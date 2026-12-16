@@ -641,14 +641,18 @@ def answer_hook(harness, frame: dict) -> HookAnswer:
 
 def answer_tool(harness, frame: dict) -> dict:
     """A tool hook: the host's `pre_tool` or `post_tool` answers it. One from another
-    session, or a host without the hook, passes the call with nothing to add. A host
+    session passes the call with nothing to add and says so (`foreign`), and a host
+    without the hook passes it too. A host with `owns_session(session_id)` (OpenCode's,
+    whose session tree holds its subagents' child sessions) answers for each session that
+    says yes; any other host for its `session_id` alone. A host
     fault answers not-ok, which the ping takes as no answer: it refuses a call a deny
     guard covers and passes any other. Tool hooks share no lock: parallel calls are
     answered together."""
     session_id = frame.get("session_id")
-    if session_id != harness.session_id:
+    owns = getattr(harness, "owns_session", None)
+    if not (owns(session_id) if owns is not None else session_id == harness.session_id):
         harness.foreign_hook(frame.get("event"), session_id)
-        return {"ok": True}
+        return {"ok": True, "foreign": True}
     name = "pre_tool" if frame.get("event") == "PreToolUse" else "post_tool"
     answer = getattr(harness, name, None)
     if answer is None:
@@ -845,6 +849,18 @@ def hook_command(ping, event: HookEvent, hooks: str, wait_s: float, *,
     return " ".join(f'"{word}"' for word in words)
 
 
+def render_opencode(event: str, reply: dict) -> str | None:
+    """A host's tool answer in the form turns' OpenCode plugin reads, one JSON object:
+    `{"deny": reason}` before a call, `{"context": text}` after one, else `{}`."""
+    reason = reply.get("deny")
+    if event == "PreToolUse" and isinstance(reason, str) and reason:
+        return json.dumps({"deny": reason}, separators=(",", ":"))
+    context = reply.get("context")
+    if event == "PostToolUse" and isinstance(context, str) and context:
+        return json.dumps({"context": context}, separators=(",", ":"))
+    return "{}"
+
+
 def render_claude(event: str, reply: dict) -> str | None:
     """A host's answer in Claude Code's hook output form: a Stop block, a `PreToolUse`
     refusal, or the text for the model as `additionalContext`; None for no output."""
@@ -870,11 +886,15 @@ class IpcHookServer:
     printing a block the ping calls `hook.printed`. The session hooks are answered by
     `answer_hook` under one lock, the tool hooks by `answer_tool` outside it, as the
     Codex server answers them. Claude Code names a turn by its `prompt_id`, which the
-    frame carries as `turn_id`."""
+    frame carries as `turn_id`. `render` gives the line (`render_opencode` for OpenCode's
+    host), and a tool hook from a session the host doesn't answer for adds `foreign`
+    true and no line, so the asker judges the call itself."""
 
-    def __init__(self, harness, name: str, *, times: hooktimes.Recorder | None = None):
+    def __init__(self, harness, name: str, *, times: hooktimes.Recorder | None = None,
+                 render: Callable[[str, dict], str | None] | None = None):
         self.harness = harness
         self.name = name
+        self.render = render_claude if render is None else render
         self.address: str | None = None
         self.times = hooktimes.Recorder(harness.name) if times is None else times
         self._event_lock = threading.RLock()
@@ -980,11 +1000,13 @@ class IpcHookServer:
             reply = answered.reply
         if not reply.get("ok"):
             return {"ok": False, "error": reply.get("error", "the host did not answer")}
+        if reply.get("foreign"):
+            return {"ok": True, "line": None, "block": False, "foreign": True}
         stamp = params.get("stamp")
         if (frame.get("session_id") == self.harness.session_id
                 and not isinstance(stamp, bool) and isinstance(stamp, (int, float))):
             self.times.add(TIMED_AS.get(event, event), (time.time() - stamp) * 1000)
-        return {"ok": True, "line": render_claude(event, reply),
+        return {"ok": True, "line": self.render(event, reply),
                 "block": bool(reply.get("block"))}
 
 
@@ -1162,9 +1184,11 @@ def main(argv=None) -> int:
     """The ping: forward one hook to its host and print the answer. `--socket` names a
     Codex host's raw socket; `--hooks` names a host's `moxi.ipc` hook server
     (`IpcHookServer`), whose address the ping makes itself. With `--guards-only` it
-    judges the call itself, with no host (`guards_ping`)."""
+    judges the call itself, with no host (`guards_ping`); with `--harness` and no event,
+    it is OpenCode's plugin's ping, which asks turns' OpenCode host first
+    (`guards_ping`)."""
     words = sys.argv[1:] if argv is None else list(argv)
-    if "--guards-only" in words:
+    if "--guards-only" in words or "--harness" in words:
         from . import guards_ping
 
         return guards_ping.main(words)
@@ -1213,6 +1237,7 @@ __all__ = [
     "IO_ENVELOPE_BYTES", "IO_FIELDS", "IO_MAX_BYTES",
     "IpcHookServer", "PRINTED_METHOD", "UNSAFE_CHARS", "answer_hook", "answer_tool",
     "fit_io", "hook_command", "hooks_name", "io_fields", "render_claude",
+    "render_opencode",
     "EVENTS", "EVENT_NAMES", "EVERY_TOOL", "HookEvent", "HookServer", "HooksUntrusted",
     "KEY_SOURCE_POSIX", "KEY_SOURCE_WINDOWS", "PING_EVENTS", "POST_TOOL", "PRE_TOOL",
     "TOOL_EVENTS", "TOOL_EVENT_NAMES",

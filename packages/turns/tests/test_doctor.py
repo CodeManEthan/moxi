@@ -736,3 +736,18 @@ def test_with_pi_not_installed_its_rows_say_so_and_none_fails(no_harnesses):
                           "moxi install turns places it once Pi is installed")
     assert doctor._absent()["pi"] == pi_setup.NOT_INSTALLED
     assert not any(r.state == "fail" for name, r in rows.items() if name.startswith("Pi"))
+
+
+def test_opencodes_pre_point_is_the_placed_plugin_and_its_after_the_classs_read(
+        monkeypatch):
+    from moxi_turns import doctor, opencode_plugin
+
+    # No plugin in place: neither point.
+    assert doctor._tool_points()["opencode"] == {"pre": False, "after": False}
+    # A placed copy of any age judges calls guards-only: `pre` from `is_placed`, while
+    # `after` stays the class's read of this turns' own copy.
+    monkeypatch.setattr(opencode_plugin, "is_placed", lambda env=None: True)
+    assert doctor._tool_points()["opencode"] == {"pre": True, "after": False}
+    monkeypatch.setattr(opencode_plugin, "points",
+                        lambda env=None: {"pre": True, "after": True, "reason": ""})
+    assert doctor._tool_points()["opencode"] == {"pre": True, "after": True}
