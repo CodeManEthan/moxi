@@ -482,6 +482,19 @@ def test_a_cross_harness_rule_accepts_only_the_plan_harness_account(tmp_path):
                     pull=False)
 
 
+def test_a_cross_harness_plan_selects_the_account_even_with_no_marks(tmp_path):
+    write_config(
+        f'[[usage_account]]\nid = "codex-plan"\nname = "Codex plan"\n'
+        f'harness = "codex"\nhome = {str(tmp_path / "codex")!r}\ndefault = true\n'
+        f'[[usage_account]]\nid = "opencode-lane"\nname = "OpenCode lane"\n'
+        f'harness = "opencode"\nhome = {str(tmp_path / "opencode")!r}\ndefault = true\n')
+    answer = limits.room("opencode", {"plan": "codex"}, now=NOW, pull=False)
+    assert answer.usage_account_id == "codex-plan"
+    with pytest.raises(ValueError, match="belongs to opencode, not codex"):
+        limits.room("opencode", {"plan": "codex"}, usage_account="opencode-lane",
+                    now=NOW, pull=False)
+
+
 def test_pull_refreshes_a_stale_codex_reading_before_the_answer(turns):
     # Older than the Codex pull (600s) and still inside limits.max_age_s (900s), so
     # the stored reading is under and a pull is due.

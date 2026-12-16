@@ -1463,7 +1463,7 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
         from moxi.config import ConfigError
 
         try:
-            account = _room_account(harness, usage_account, env)
+            account = _room_account(parsed.plan or harness, usage_account, env)
         except ConfigError:
             if usage_account is not None:
                 raise

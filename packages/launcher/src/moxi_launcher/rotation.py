@@ -356,8 +356,8 @@ def check_entry(item: Entry, found: presets.Presets, *,
         limit = values["limit"]
         if not isinstance(limit, Mapping):
             bad("limit", f"limit is {limit!r}, not a table",
-                f"write it as [rotation.{item.name}.limit] with marks, wrap_marks and "
-                "when_unknown")
+                f"write it as [rotation.{item.name}.limit] with plan, marks, "
+                "wrap_marks and when_unknown")
         else:
             for key in limit:
                 if key not in LIMIT_KEYS:
