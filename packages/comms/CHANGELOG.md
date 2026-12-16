@@ -4,6 +4,13 @@
 
 - A Claude session whose turn ends on a usage limit or an API error with no model request gets no mail until a request succeeds or the stated reset passes; its directors are told once.
 
+- A teller call's cost no longer grows with its told log: each process keeps a summary
+  per key (numbers, never a line's text) and reads only the lines written since its last
+  read, through the core's `files.open_onward`, plus the lines of the keys it answers
+  about. `retry_told` reads only the keys that may still owe a try or a heads-up. A told
+  log is rewritten once a fifth of its bytes are dead, not each time its first key
+  expires, and a line written after its key's keep has lapsed is left out, so the key
+  reads as never told. No caller changes.
 - Wrappers that run a turns host now share one adapter body and one launch path. Codex
   keeps its thread record, cache path, layer one and Windows host lookup in its own
   adapter, while the Claude and Codex wrappers keep their existing commands and
