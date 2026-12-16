@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A Claude turn that ends on a reply Claude Code made up, with no model request, says so (`synthetic`), with the API error's kind and the limit's stated reset.
 - A reporting child's stamp takes `group_by_topic`, read only with `stream_findings`.
   The child then names two or three topics first with `moxi turns report --topics
   "A, B"`, sends each finding with `--topic A`, and closes a finished topic with one

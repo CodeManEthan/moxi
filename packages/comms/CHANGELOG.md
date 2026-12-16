@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Claude session whose turn ends on a usage limit or an API error with no model request gets no mail until a request succeeds or the stated reset passes; its directors are told once.
+
 - Wrappers that run a turns host now share one adapter body and one launch path. Codex
   keeps its thread record, cache path, layer one and Windows host lookup in its own
   adapter, while the Claude and Codex wrappers keep their existing commands and
