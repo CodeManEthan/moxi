@@ -104,7 +104,7 @@ test("a Pi session's route opens its view, named by the core row's name for Pi",
   assert.deepEqual(parseRoute(`pi/${id}/a1`), { view: "unknown", line: AGENT_ONLY_CLAUDE });
   assert.equal(windowPath(target), `api/window?harness=pi&session=${id}`);
   const answer = { ...WINDOW, harness: "pi", session: id, header: { cwd: "/work/project", parent: "p1", unknown: [] } };
-  assert.equal(headerFields(answer)[0].value, "Pi");
+  assert.equal(headerFields(answer, UTC)[0].value, "Pi");
   assert.equal(headingOf(null, target), `Pi session ${id}`);
   assert.deepEqual(parentOf(answer, target), { harness: "pi", session: "p1", agent: null });
   assert.deepEqual(entryView({ agent_id: "c1", session: "c1", route: "pi/c1" }, "pi").target,
