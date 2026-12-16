@@ -36,6 +36,13 @@ failed, or whose activation it can't confirm, never passes.
 Writing, removing and reading the pair, and the settings checks the row makes, are
 `plugin_place`'s, which turns' Pi extension (`pi_setup`) shares; how OpenCode reports the
 plugin active is this module's own.
+
+Host mode. Under turns' OpenCode host the server's environment names the host's hook
+server (`HOST_ENV`), and the plugin sends each call to it through the ping (the settings'
+command without `--guards-only`) before it runs and after: the host judges the calls of
+its own session tree and adds the after-tool rows' text to a call's output. `points`
+reads whether the placed plugin can do that for an environment: only this turns' own
+copy, whose settings name this environment's ping, reads true.
 """
 
 from __future__ import annotations
@@ -61,6 +68,9 @@ PLUGIN_SUBDIR = ("opencode", "plugins")
 #: The id the shipped plugin's default export holds, which OpenCode 2 reports an
 #: activation failure by.
 PLUGIN_ID = "moxi.turns.guards"
+#: The variable naming turns' OpenCode host's hook server (its `moxi.ipc` name), which the
+#: host sets in its server's environment and the plugin reads.
+HOST_ENV = "MOXI_TURNS_OPENCODE_HOST"
 #: The doctor row's name.
 ROW = "OpenCode plugin"
 _FIX = "moxi install turns"
@@ -356,6 +366,41 @@ def _ping_here() -> list[str] | None:
         return None
 
 
+def points(env: Mapping[str, str] | None = None) -> dict:
+    """Where turns acts at an OpenCode call for `env` (`os.environ` when None), read from
+    the placed plugin: `{"pre": True, "after": True, "reason": ""}` only when the plugin
+    file in `plugin_dir(env)` is byte for byte this turns' own (`plugin_source()`) and its
+    settings name this environment's ping; else both false and `reason` says why. A
+    missing copy, an older one, or one placed by another environment's turns reads
+    false. It runs no OpenCode, so a launcher can read it for a run before any host
+    starts."""
+    from . import plugin_place
+
+    def off(reason: str) -> dict:
+        return {"pre": False, "after": False, "reason": reason}
+
+    try:
+        plugins_dir = plugin_dir(env)
+    except LookupError as exc:
+        return off(f"OpenCode's plugin folder can't be found: {exc}")
+    placed = plugin_place.read_bytes(plugins_dir / PLUGIN_FILE)
+    if placed is None:
+        return off(f"turns' OpenCode plugin is not in {plugins_dir}")
+    if placed != plugin_source().read_bytes():
+        return off(f"{plugins_dir / PLUGIN_FILE} differs from the plugin this turns ships")
+    settings = plugin_place.read_json(plugins_dir / SETTINGS_FILE)
+    here = _ping_here()
+    if here is None:
+        return off("this environment holds no ping")
+    if not isinstance(settings, dict) or settings.get("ping") != here:
+        return off(f"{plugins_dir / SETTINGS_FILE} doesn't name this environment's ping")
+    return {"pre": True, "after": True, "reason": ""}
+
+
+#: `points` by turns' public name (`turns.opencode_points`).
+opencode_points = points
+
+
 def row(env: Mapping[str, str] | None = None):
     """The plugin row passes only when OpenCode reports the guard plugin ACTIVE by its id (moxi.turns.guards).
 
@@ -430,6 +475,6 @@ def row(env: Mapping[str, str] | None = None):
                "started with --pure")
 
 
-__all__ = ["NOT_INSTALLED", "PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_ID", "PLUGIN_SUBDIR", "ROW",
+__all__ = ["HOST_ENV", "NOT_INSTALLED", "PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_ID", "PLUGIN_SUBDIR", "ROW",
            "SETTINGS_FILE", "SKIPPED", "installed", "is_placed", "place", "ping_argv", "plugin_dir",
-           "plugin_source", "remove", "row", "write_settings"]
+           "opencode_points", "plugin_source", "points", "remove", "row", "write_settings"]

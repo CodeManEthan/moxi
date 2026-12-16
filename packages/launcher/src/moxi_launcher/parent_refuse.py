@@ -49,12 +49,13 @@ def _parts():
 
 def unreachable(harness: str) -> str | None:
     """Why turns' tool-list guard would not judge the calls of a `harness` parent, or
-    None when it does: a plain harness, one whose launch runs without turns, and one
-    turns maps no live tool-list column for are all unjudged."""
+    None when it does: a harness turns reaches no session of (`catalog.traits`,
+    `turns` of `none`), one whose launch runs without turns, and one turns maps no
+    live tool-list column for are all unjudged."""
     from moxi.harnesses import display_name
 
     shown = display_name(harness)
-    if catalog.plain(harness):
+    if catalog.traits(harness).turns == "none":
         return f"turns does not reach {shown} sessions"
     links = catalog.linked(harness)
     if links is not None and "turns" not in links:

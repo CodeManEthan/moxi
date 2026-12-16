@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The stop guard and the worker ceiling cover OpenCode's calls, through turns' plugin: the
+  stop each call of the main session, the ceiling each call of a child session. Past a
+  latch, the allowlist reads OpenCode's own tools (`allowlist.view`): `bash` with its
+  `command` and `workdir`, `write`, `edit` and `read` with `filePath` or `path`, and
+  `apply_patch` with `patchText`; comms' MCP tools pass by OpenCode's names
+  (`comms_send` and the rest of `stop.OPENCODE_COMMS_TOOLS`). The stop latches an
+  OpenCode run at a compaction past its stop mark from sessions' `compaction` marker, and
+  takes each tool call, finished request and marker of OpenCode's record once
+  (`stop.Rereads`), since sessions hands a changed message on whole again. `hand_in`
+  reads OpenCode runs (`SEEN_HARNESSES`), each call in the folder its assistant message
+  names.
+
 - The index pass's sweep of Muse, Grok and Antigravity source sessions reads only the
   claims of the sessions it copies, not every claim in the index, so it takes well under
   a second where it took minutes on a large index. A reap's pass sweeps only the
