@@ -58,7 +58,7 @@ from types import MappingProxyType
 from moxi import files
 from moxi.config import ConfigError
 
-from . import catalog, presets
+from . import accounts, catalog, presets
 from .catalog import BadValue, Refused
 from .presets import ERROR, WARNING, Problem
 
@@ -226,14 +226,15 @@ def check(found: presets.Presets | None = None, *, env: Mapping[str, str] | None
     out: list[Problem] = []
     for item in entries(found):
         out += check_entry(item, found, check_rule=check_rule,
-                           check_account=check_account, available=available)
+                           check_account=check_account, available=available, env=env)
     return out
 
 
 def check_entry(item: Entry, found: presets.Presets, *,
                 check_rule: Checker | None = None,
                 check_account: AccountChecker | None = None,
-                available: Callable[[str], bool] | None = None) -> list[Problem]:
+                available: Callable[[str], bool] | None = None,
+                env: Mapping[str, str] | None = None) -> list[Problem]:
     """One entry's problems: an unknown key, a harness the catalog lacks
     (`unknown-harness`), a preset that is missing or of another harness, a preset whose
     posture rows differ from `[defaults]` without
@@ -269,6 +270,12 @@ def check_entry(item: Entry, found: presets.Presets, *,
             or not values["usage_account"].strip()):
         bad("usage_account", f"usage_account is {values['usage_account']!r}, not an "
             "account id", "write a non-empty usage account id")
+    elif harness is not None and accounts.configured(harness, env):
+        ids = [account.id for account in accounts.configured(harness, env)]
+        if item.usage_account is not None and item.usage_account not in ids:
+            bad("usage_account", f"usage_account names {item.usage_account!r}, not a "
+                f"listed {harness} account", f"use one of {', '.join(ids)}",
+                "usage-account")
     elif harness is not None and check_account is not None:
         try:
             account_problems = check_account(harness, item.usage_account)
@@ -309,6 +316,16 @@ def check_entry(item: Entry, found: presets.Presets, *,
             f"a queued run's target is {' or '.join(TARGETS)}")
     if "preset" in values:
         out += _preset_problems(item, found, harness)
+        if harness is not None and item.usage_account and accounts.configured(harness, env):
+            kind, _, name = str(item.preset).partition(".")
+            held = found.table(kind).get(name) if kind in presets.KINDS else None
+            if held is not None:
+                pinned = accounts.pin_id({**found.defaults, **held.values}, harness, env)
+                if pinned is not None and pinned != item.usage_account:
+                    bad("usage_account", f"usage_account names {item.usage_account}, but "
+                        f"preset {item.preset} pins {pinned}",
+                        "make the rotation entry and its preset name the same account, "
+                        "or keep one of the pins", "account-conflict")
     limit_s = run_limit_of(item, found)
     if limit_s is not None and item.wall_clock_s <= limit_s:
         bad("wall_clock_s", f"wall_clock_s {item.wall_clock_s} would end each run before "

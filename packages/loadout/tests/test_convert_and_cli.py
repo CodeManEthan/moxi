@@ -134,7 +134,7 @@ def test_status_json_and_its_exit_codes(lo, capsys):
     assert main(["install"]) == 0
     capsys.readouterr()
     assert main(["status"]) == 0
-    assert capsys.readouterr().out.strip().endswith("loadout: 2 ok")
+    assert capsys.readouterr().out.strip().endswith("loadout: 3 ok")
 
 
 def test_usage_and_manifest_errors_exit_2(lo, capsys):

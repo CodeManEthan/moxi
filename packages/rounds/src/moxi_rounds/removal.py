@@ -88,6 +88,8 @@ from .gitreads import Git, GitError
 #: The two folders of a build.
 WORKTREE = "worktree"
 SCRATCH = "scratch"
+#: The scratch folder of a round's own step.
+STEP = "step"
 #: The folder of the cache directory a scratch folder is renamed into before its delete.
 TRASH_DIR = "trash"
 
@@ -157,6 +159,9 @@ def judge(name: str, commissioned: Mapping, kind: str, *, settings, env=None,
     `Kept` with the first check it fails, None when nothing is at its place. `deletes`
     is the branch the same act deletes, which B4 does not count as a ref that stays.
     The caller has ended the build."""
+    if kind == STEP:
+        return judge_step(name, str(commissioned.get("step") or ""), settings=settings,
+                          env=env, place_override=_step_place_of(commissioned))
     owned = _owned(name, commissioned, kind, settings=settings, env=env)
     if not isinstance(owned, tuple):
         return owned
@@ -232,6 +237,55 @@ def changes(place: Path) -> tuple[str, ...]:
     out. Raises `GitError` when git can't read it."""
     return tuple(f"{code} {path}" for code, path in _status(_B1Git(place))
                  if code != "!!")
+
+
+def _step_place_of(commissioned: Mapping) -> Path | None:
+    recorded = commissioned.get("place")
+    return Path(places.expand_home(recorded)) if isinstance(recorded, str) and recorded \
+        else None
+
+
+def judge_step(name: str, step: str, *, settings, env=None,
+               place_override: Path | None = None) -> Proven | Kept | None:
+    """Read the rule for the scratch folder of the round's own step `step` of the round
+    `name`: `Proven` when it may go, `Kept` with the first check it fails, or None when
+    nothing is at its place. A1 and A4 come from its `.rounds-step` marker's host, round
+    and step, A2 is the step place `places` builds, and no repo root is read."""
+    del settings  # a step folder reads no build setting
+    if not step:
+        return None
+    project, slug = folders.split(name)
+    expected = places.step_scratch_place(project, slug, step, env)
+    candidate = expected if place_override is None else Path(place_override)
+    if not os.path.lexists(candidate):
+        return None
+    if place_override is not None and not (
+            candidate.parent == expected.parent
+            and candidate.name.startswith(f"{expected.name}.tmp-")):
+        return Kept(candidate, "A2", "it is not a temporary folder beside the step's place")
+    base = places.step_scratch_root(env)
+    try:
+        relative = candidate.relative_to(base)
+    except ValueError:
+        return Kept(candidate, "A2", f"it is outside rounds' roots: rounds puts this "
+                                     f"step's folder at {expected}")
+    real = Path(os.path.realpath(base))
+    place = real.joinpath(*relative.parts)
+    found = _real_dirs(real, place)
+    if found is not None:
+        return None if found is _ABSENT else found
+    marker = places.read_step_marker(place / places.STEP_MARKER)
+    if marker is None:
+        return Kept(place, "A4", "unmarked: it holds no marker of a step, so rounds "
+                                 "can't tell it made it; look at it and remove it by hand")
+    if not marker.names(round=name, step=step):
+        return Kept(place, "A4", f"its marker names {marker.round} {marker.step}, "
+                                 f"not this step")
+    if marker.host != places.host():
+        return Kept(place, "A1", f"it was made on {marker.host}, not on this machine")  # noqa: MX7 -- marker.host is a host
+    proven = Proven(kind=STEP, place=place, root=None, disposable=(), deletes=None,
+                    build="")
+    return _no_lost_work(proven) or proven
 
 
 # -- A: ownership ------------------------------------------------------------------------
@@ -628,7 +682,8 @@ def take(proven: Proven, *, env=None, on_rename: Callable[[Path], None] | None =
                         f"git did not remove it: {exc.reason}{_in_use(proven.place)}")
         return proven.place
     trash = trash_dir(env)
-    moved = owned.move_to_trash(proven.place, trash, proven.build, on_rename=on_rename,
+    entry_name = places.new_build_id() if proven.kind == STEP else proven.build
+    moved = owned.move_to_trash(proven.place, trash, entry_name, on_rename=on_rename,
                                 on_delete=on_delete)
     if isinstance(moved, owned.NotMoved):
         return Kept(proven.place, "removal", f"it could not be moved into {trash}: "
@@ -641,6 +696,7 @@ def trash_dir(env=None) -> Path:
     return paths.cache_dir(env) / TRASH_DIR
 
 
-__all__ = ["WORKTREE", "SCRATCH", "TRASH_DIR", "B1_CONFIG", "B1_STATUS", "OWN_REFS",
-           "STAYING_REFS", "Kept", "Proven", "Removed", "judge", "remove", "removes",
-           "checkout_removal", "changes", "mount_points", "take", "trash_dir", "delete"]
+__all__ = ["WORKTREE", "SCRATCH", "STEP", "TRASH_DIR", "B1_CONFIG", "B1_STATUS",
+           "OWN_REFS", "STAYING_REFS", "Kept", "Proven", "Removed", "judge", "judge_step",
+           "remove", "removes", "checkout_removal", "changes", "mount_points", "take",
+           "trash_dir", "delete"]

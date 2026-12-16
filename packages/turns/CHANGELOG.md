@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- A Claude turn that ends on a reply Claude Code made up, with no model request, says so (`synthetic`), with the API error's kind and the limit's stated reset.
+- A reporting child's stamp takes `group_by_topic`, read only with `stream_findings`.
+  The child then names two or three topics first with `moxi turns report --topics
+  "A, B"`, sends each finding with `--topic A`, and closes a finished topic with one
+  `--topic A --done` line. Each is posted as a finding: `Topics: A, B`, the finding
+  under `Topic A:`, and `Topic A is done`. A finding before the topics are named, with
+  no topic or an unnamed one, or on a done topic, a second done line and any count of
+  topics but two or three are refused, each naming the step it misses.
+- A listed `moxi turns report` command now admits its finding words in a tool-listed
+  session: `--finding`, `--done`, and `--topic` or `--topics` with a quoted argument or
+  a plain name. `moxi turns report --finding "..."` was refused there before. One
+  quoted text argument stays the limit, and a quoted argument may not start with a
+  dash, so `--file` is refused quoted as well as plain.
+- The OpenCode host offers `stop-handler`: at each main-loop idle it asks the stop
+  handler and posts a non-empty answer into the idle session as one prompt of the
+  same turn. It asks the `prompt` listeners before each delivery and puts their
+  context before the delivery's text in the same post, and with a window it follows
+  the window's new session, rooted there from then on. `opencode_host_available()`
+  now decides by the `opencode` binary alone, so the host starts on Windows, and
+  `turns.opencode.launch_config` is public.
+
 - A Claude launch now uses turns' placed plugin copy when this environment owns it. If
   the copy is behind, the owner's launch tries the core lock once, places it again and
   refreshes `endpoint.json` before loading it. A held lock, failed refresh or copy owned

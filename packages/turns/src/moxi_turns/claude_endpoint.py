@@ -763,7 +763,11 @@ class ClaudeHarness(Harness):
             # A turn with no final text ends with no answer (None), as on Codex.
             answer = body.get("answer")
             ep.turn_ended(_opt_str(body, "turn_id"), _outcome(body),
-                          answer=answer if isinstance(answer, str) and answer else None)
+                          answer=answer if isinstance(answer, str) and answer else None,
+                          error=_opt_str(body, "error"),
+                          synthetic=_opt_bool(body, "synthetic") or False,
+                          error_kind=_opt_str(body, "error_kind"),
+                          resets_at=_resets_at(body))
         elif kind == leg.R_TURN_UNCARRIED:
             turn_id = _opt_str(body, "turn_id")
             if turn_id is None or not ep.end_carried(
@@ -1363,6 +1367,23 @@ def _outcome(body: dict[str, Any]) -> str:
         return "aborted"
     reason = body.get("reason")
     return reason if reason in OUTCOMES else "error"
+
+
+def _resets_at(body: dict[str, Any]) -> float | None:
+    """A report's `resets_at`: ISO 8601 or Unix seconds, as Unix seconds."""
+    value = body.get("resets_at")
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value:
+        try:
+            from datetime import datetime
+
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
 
 
 def _stop_facts(body: dict[str, Any]) -> StopFacts:

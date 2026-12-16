@@ -3,7 +3,10 @@
 `commission` makes two folders for a build: its worktree, at
 `<worktree_dir>/<repo>/<branch>`, and its scratch folder, at
 `<cache dir>/scratch/<repo>/<branch>/<build id>`. The build id is 16 random hex digits
-drawn at `commission`, so no two builds ever share a scratch folder.
+drawn at `commission`, so no two builds ever share a scratch folder. A round's own step
+has its scratch folder at `<cache dir>/step-scratch/<project>/<slug>/<step>`, beside the
+builds', with a `.rounds-step` marker naming the round, the step, this machine's host and
+the time it was written.
 
 **Names in a path.** A branch is percent-encoded wherever a path or a ref is built from
 it (`encode`): `/` as `%2F` and `%` as `%25`. So `release` and `release/1.0` never nest
@@ -44,8 +47,12 @@ from . import log, paths
 
 #: The folder of the cache directory that holds every build's scratch folder.
 SCRATCH_DIR = "scratch"
+#: The folder of the cache directory that holds every round's own step's scratch folder.
+STEP_SCRATCH_DIR = "step-scratch"
 #: The marker's name in a scratch folder.
 SCRATCH_MARKER = ".rounds-build"
+#: The marker's name in a step's scratch folder.
+STEP_MARKER = ".rounds-step"
 #: The marker's name in a worktree's own git folder.
 WORKTREE_MARKER = "rounds-build"
 
@@ -53,6 +60,8 @@ WORKTREE_MARKER = "rounds-build"
 _BUILD_ID = re.compile(r"[0-9a-f]{16}")
 #: The fields a marker holds, in the order written.
 _FIELDS = ("build", "round", "stage", "repo", "branch", "at")
+#: The fields a step marker holds, in the order written.
+_STEP_FIELDS = ("round", "step", "host", "at")
 
 
 def encode(name: str) -> str:
@@ -136,6 +145,16 @@ def scratch_place(repo: str, branch: str, build_id: str, env=None) -> Path:
     return scratch_root(env) / repo / encode(branch) / build_id
 
 
+def step_scratch_root(env=None) -> Path:
+    """The folder that holds every round's own step's scratch folder, beside the builds'."""
+    return paths.cache_dir(env) / STEP_SCRATCH_DIR
+
+
+def step_scratch_place(project: str, slug: str, step: str, env=None) -> Path:
+    """Where the scratch folder of `step` of the round `<project>/<slug>` goes."""
+    return step_scratch_root(env) / encode(project) / encode(slug) / encode(step)
+
+
 @dataclass(frozen=True)
 class Marker:
     """What a marker names: the `build` id, and the `round`, `stage`, `repo` and
@@ -183,6 +202,55 @@ def read_marker(path: Path) -> Marker | None:
     return Marker(**{name: data[name] for name in _FIELDS})
 
 
+@dataclass(frozen=True)
+class StepMarker:
+    """What a step marker names: the `round`, its `step`, the `host` it was made on and
+    the time `at` it was written."""
+
+    round: str  # noqa: A002 -- round is the marker file's field name
+    step: str
+    host: str
+    at: str
+
+    def names(self, *, round: str, step: str) -> bool:  # noqa: A002 -- round is the marker file's field name
+        """Whether the marker names this round and step."""
+        return (self.round, self.step) == (round, step)
+
+    def line(self) -> str:
+        return json.dumps({name: getattr(self, name) for name in _STEP_FIELDS},
+                          ensure_ascii=False) + "\n"
+
+
+def step_marker(*, round: str, step: str, at: str | None = None) -> StepMarker:  # noqa: A002 -- round is the marker file's field name
+    """The marker of a step's scratch folder, written now unless `at` says when."""
+    return StepMarker(round=round, step=step, host=host(),
+                      at=log.stamp() if at is None else at)
+
+
+def read_step_marker(path: Path) -> StepMarker | None:
+    """The step marker in the file `path`, or None when there is no such regular file or
+    it holds no marker: a link is not read, and neither is a line that is not one JSON
+    object with each field a string."""
+    try:
+        if not path.is_file() or path.is_symlink():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not all(isinstance(data.get(name), str)
+                                             for name in _STEP_FIELDS):
+        return None
+    return StepMarker(**{name: data[name] for name in _STEP_FIELDS})
+
+
+def write_step_marker(path: Path, found: StepMarker) -> None:
+    """Write `found` as the new file `path`, whole and synced; `FileExistsError` when
+    something is there."""
+    if os.path.lexists(path):
+        raise FileExistsError(path)
+    files.atomic_write(path, found.line(), mode=0o644)
+
+
 def write_marker(path: Path, found: Marker) -> None:
     """Write `found` as the new file `path`, whole and synced; `FileExistsError` when
     something is there. A stop part-way leaves no marker, so the folder reads as one
@@ -216,7 +284,10 @@ def worktree_marker(place: Path) -> Marker | None:
     return None if git_dir is None else read_marker(git_dir / WORKTREE_MARKER)
 
 
-__all__ = ["SCRATCH_DIR", "SCRATCH_MARKER", "WORKTREE_MARKER", "Marker", "encode",
+__all__ = ["SCRATCH_DIR", "SCRATCH_MARKER", "STEP_MARKER", "STEP_SCRATCH_DIR",
+           "WORKTREE_MARKER", "Marker", "StepMarker", "encode",
            "new_build_id", "is_build_id", "host", "expand_home", "contract_home",
-           "worktree_dir", "scratch_root", "worktree_place", "scratch_place", "marker",
-           "read_marker", "write_marker", "worktree_git_dir", "worktree_marker"]
+           "worktree_dir", "scratch_root", "step_scratch_place", "step_scratch_root",
+           "worktree_place", "scratch_place", "marker", "read_marker", "read_step_marker",
+           "step_marker", "write_marker", "write_step_marker", "worktree_git_dir",
+           "worktree_marker"]

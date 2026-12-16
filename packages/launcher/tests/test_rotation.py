@@ -9,6 +9,7 @@ import json
 import time
 
 import pytest
+from moxi import config
 
 from moxi_launcher import cli, presets, room, rotation
 
@@ -44,7 +45,7 @@ class Usage:
         self.problems, self.names, self.raises, self.sleep_s = problems, windows, raises, sleep_s
         self.asked = []
 
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
         self.asked.append((harness, rule))
         if self.sleep_s:
             time.sleep(self.sleep_s)
@@ -159,6 +160,41 @@ def test_usage_checks_an_entrys_account_even_without_a_limit_rule():
         item, found, check_account=lambda harness, account: (_ for _ in ()).throw(
             LookupError("usage missing")))
     assert (missing.code, missing.level) == ("usage-missing", "error")
+
+
+def test_core_rows_refuse_unknown_and_conflicting_rotation_accounts(tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    write('[seat.main]\nharness = "claude"\naccount = "main"\n')
+    found = presets.read()
+    unknown = rotation.check_entry(
+        rotation.entry("claude", {"usage_account": "missing"}), found)
+    assert [(problem.key, problem.code) for problem in unknown] == [
+        ("usage_account", "usage-account")]
+    conflict = rotation.check_entry(rotation.entry(
+        "claude", {"usage_account": "backup", "preset": "seat.main"}), found)
+    assert ("usage_account", "account-conflict") in [
+        (problem.key, problem.code) for problem in conflict]
+    same = rotation.check_entry(rotation.entry(
+        "claude", {"usage_account": "main", "preset": "seat.main"}), found)
+    assert not [problem for problem in same if problem.code in
+                ("usage-account", "account-conflict")]
+
+
+def test_an_unlisted_account_applies_when_unknown_over_no_readings():
+    waiting = room.no_readings("claude", {"marks": [{"window": "5h", "percent": 90}]},
+                               account="unlisted")
+    going = room.no_readings(
+        "claude", {"marks": [{"window": "5h", "percent": 90}],
+                   "when_unknown": "go"}, account="unlisted")
+    assert (waiting.has_room, waiting.wrap, waiting.reason) == (
+        False, False, "unavailable")
+    assert (going.has_room, going.wrap, going.reason) == (True, False, "unavailable")
 
 
 def test_presets_set_and_remove_rotation_keep_every_other_byte(capsys):

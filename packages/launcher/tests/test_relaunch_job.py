@@ -102,6 +102,11 @@ class FakeTurns:
         return self.session
 
 
+#: The why slots gives for an exit dialog on the pane that lists a kind it won't stop.
+UNMATCHED_WHY = ("the item row 'subagent · Run it' is not of the kinds shell, monitor, "
+                 "scheduled task")
+
+
 class FakeSlots:
     class SlotsError(Exception):
         pass
@@ -149,10 +154,14 @@ class FakeSlots:
 
     def read_screen(self, slot, screens):
         name = self.screens[0] if len(self.screens) == 1 else self.screens.pop(0)
-        screen = self.CLAUDE_EXIT_DIALOG if name == "dialog" else None
-        if screen is not None:
+        if name == "again":
+            raise self.TryAgain("the pane is busy")
+        screen = self.CLAUDE_EXIT_DIALOG if name in ("dialog", "unmatched") else None
+        if name == "dialog":
             self.draw()
-        return SimpleNamespace(screen=screen, full=True, dead=False)
+            return SimpleNamespace(screen=screen, full=True, why="", dead=False)
+        why = UNMATCHED_WHY if screen is not None else "none of CLAUDE_EXIT_DIALOG is on the pane"
+        return SimpleNamespace(screen=screen, full=False, why=why, dead=False)
 
     def draw(self):
         """The dialog drawing itself; real slots see it as the pane's output."""
@@ -580,6 +589,48 @@ def test_no_dialog_and_no_end_is_not_exited(conn):
     assert got.outcome == "not-exited" and got.run.word == "no-dialog"
 
 
+def test_a_dialog_on_the_pane_that_never_matches_is_dialog_unmatched(conn):
+    got = go(conn, arm(conn, mode="director"), slots_api=FakeSlots(ended=False,
+                                                                    screens=("unmatched",)))
+    assert got.outcome == "not-exited" and got.run.word == "dialog-unmatched"
+    assert got.run.detail == ("the exit dialog is on the pane but does not match: "
+                              + UNMATCHED_WHY)
+    assert "answer" not in got.slots.names()
+
+
+def test_a_read_that_must_be_tried_again_keeps_the_last_reads_dialog(conn):
+    got = go(conn, arm(conn, mode="director"),
+             slots_api=FakeSlots(ended=False, screens=("unmatched", "again")))
+    assert got.run.word == "dialog-unmatched" and got.run.detail.endswith(UNMATCHED_WHY)
+    got = go(conn, arm(conn, mode="director"),
+             slots_api=FakeSlots(ended=False, screens=(None, "again")))
+    assert got.run.word == "no-dialog"
+
+
+def test_a_dialog_gone_from_the_last_read_is_no_dialog(conn):
+    got = go(conn, arm(conn, mode="director"),
+             slots_api=FakeSlots(ended=False, screens=("unmatched", None)))
+    assert got.outcome == "not-exited" and got.run.word == "no-dialog"
+
+
+def test_a_full_match_too_late_to_settle_is_dialog_unmatched_with_the_settle_detail(conn):
+    got = go(conn, arm(conn, mode="director"), slots_api=FakeSlots(ended=False),
+             settings={"relaunch.dialog_s": 0})
+    assert got.outcome == "not-exited" and got.run.word == "dialog-unmatched"
+    assert got.run.detail == (f"the exit dialog is on the pane and matched, but did not "
+                              f"hold for {job.SETTLE_S} s before the bound")
+    assert "answer" not in got.slots.names()
+
+
+def test_a_self_run_at_a_dialog_it_cannot_answer_tells_its_session_so(conn):
+    session = FakeSession()
+    got = go(conn, arm(conn), session=session, comms=FakeComms(),
+             slots_api=FakeSlots(screens=("unmatched",)), settings={"relaunch.dialog_s": 0})
+    assert got.outcome == "not-exited" and got.run.word == "dialog-unmatched"
+    assert "did not exit this session (dialog-unmatched)" in session.deliveries[0]
+    assert "the exit dialog is on the pane but does not match" in session.deliveries[0]
+
+
 def test_a_name_still_held_fails_the_relaunch(conn):
     got = go(conn, arm(conn, mode="director"), comms=FakeComms(state="held"))
     assert got.outcome == "relaunch-failed" and got.run.word == "name-held"
@@ -994,8 +1045,10 @@ def test_a_self_run_with_no_dialog_tells_its_session(conn):
     assert comms.sent == []
 
 
+@pytest.mark.parametrize("screen, word", [(None, "no-dialog"),
+                                          ("unmatched", "dialog-unmatched")])
 def test_a_no_dialog_run_checks_stuck_after_the_run_and_its_note_ended(
-        conn, monkeypatch):
+        conn, monkeypatch, screen, word):
     seen = []
 
     def after(opened, row, session_id, run_id, **options):
@@ -1005,10 +1058,10 @@ def test_a_no_dialog_run_checks_stuck_after_the_run_and_its_note_ended(
 
     monkeypatch.setattr(job.stuck, "after", after)
     got = go(conn, arm(conn), session=FakeSession(),
-             slots_api=FakeSlots(screens=(None,)),
+             slots_api=FakeSlots(screens=(screen,)),
              cache=job.LOOK,
              settings={"relaunch.dialog_s": 0, "relaunch.stuck": "off"})
-    assert got.run.word == "no-dialog"
+    assert got.run.word == word
     [(ended, events, cache)] = seen
     assert not ended.open and any(event.kind == "note" for event in events)
     assert cache is job.stuck.LOOK

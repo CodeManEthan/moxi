@@ -544,8 +544,9 @@ def plain_turn_ended(row: store.LaunchRow, *, sessions: Any | None = None) -> An
 
 
 def first_turn_ended(row: store.LaunchRow, *, turns: Any | None = None) -> bool:
-    """Whether launch `row`'s session has had a turn and has none open now, read through
-    turns; False when turns can't read it."""
+    """Whether launch `row`'s session has had a turn, has none open now and has no agent
+    it started still running (turns' `agents` at 0), read through turns; False when turns
+    can't read it, and while the agent count is unread (None) or above 0."""
     turns = _turns() if turns is None else turns
     if turns is None or catalog.plain(row.harness):
         return False
@@ -556,8 +557,9 @@ def first_turn_ended(row: store.LaunchRow, *, turns: Any | None = None) -> bool:
         facts = session.facts()
     finally:
         _close(session)
-    return (getattr(facts, "turn_number", 0) or 0) >= 1 and not getattr(
-        facts, "turn_open", True)
+    return ((getattr(facts, "turn_number", 0) or 0) >= 1
+            and not getattr(facts, "turn_open", True)
+            and getattr(facts, "agents", None) == 0)
 
 
 def _close(session: Any) -> None:
