@@ -303,8 +303,14 @@ card. No other harness catalog names a `reach` row, so their launches are unchan
 
 For a queued round job on such a harness, the launcher also adds the round stage's
 scratch folder, after the hand-off folder and once only, when rounds names an open
-build whose worktree the job runs in and the folder exists. When it passes none, the
-launch's `reach` line says why, and the launch goes on as before.
+build whose worktree the job runs in and the folder exists. A round's own step, queued
+with `--round` and `--step` and no `--stage` (a design re-check or a retro), gets its
+step's scratch folder the same way: the launcher asks rounds (interface 8,
+`make_step_scratch`) to make it where it is missing, and adds it when rounds reads it
+open, the job runs in the round's folder rounds names, and the folder exists. When it
+passes none, the launch's `reach` line says why, and the launch goes on as before. A
+harness with no `reach` row is not asked, so a Claude or Codex run's folder is made by
+its own `moxi rounds claim`.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
@@ -2636,9 +2642,14 @@ A queued run's waiter settles its own job when the run ends (a slot run gets a w
 its own too), under the lock. The outcomes, first match wins: off its branch, or its
 history rewritten, `failed` `off-branch`; ended by `queue remove --end`, `removed`; ended
 with no end written, `continuing` the first time and `failed` `lost` the second; ended at
-its wall-clock bound, by its hand-off as above; status 0, `done`; non-zero while usage
-reads a window of its harness at its limit, `continuing` as a cut-off; any other non-zero,
-`failed` `exit <n>`. A run's end is known only from the one `ended` event a live process
+its wall-clock bound, by its hand-off as above; non-zero while usage reads a window of
+its harness at its limit, `continuing` as a cut-off; a run whose launch set a run limit
+(`run_limit_s` or `run_limit_calls`) and whose session turns reports a run-limit refusal
+for, or can't tell (turns' `run_limit_reached`), never `done` on its status alone: with
+`state: done`, `done`, told that the run limit stopped it after it said it was done; with
+no hand-off, `failed` `run-limit`, told (a `state: left` from such a run is a hand-off
+nobody asked for, toward `hand-off-loop`); status 0, `done`; any other non-zero, `failed`
+`exit <n>`. A run's end is known only from the one `ended` event a live process
 wrote when it saw it end: the headless waiter, the slot waiter seeing the session gone
 while the slot's tmux server still answers (no status, so `done`), or the ender at the
 bound. A run gone with no such event and no live waiter, headless or slot (a machine
