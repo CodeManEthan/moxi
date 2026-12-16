@@ -1997,7 +1997,8 @@ def _declare_claim(verbs) -> None:
     said = ("Record yourself as working on a build (or a round's own step with --step) "
             "in a role its flow gives: the session turns serves above this command, the "
             "launcher request id when stamped, and the act's id printed last; with no "
-            "session found it still records the claim.")
+            "session found it still records the claim. A step claim also makes the "
+            "step's scratch folder and prints its line before the act line.")
     parser = verbs.add_parser("claim", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -2033,6 +2034,8 @@ def _claim(args, out) -> int:
         _warn_of(claimed.failed, args.prog, args.verb)
         if not claimed.caller.has_session:
             print(acts.no_session_line("claim", of="step"), file=out)
+        if claimed.scratch_line:
+            print(claimed.scratch_line, file=out)
         print(claimed.line, file=out, flush=True)
         return codes.OK
 

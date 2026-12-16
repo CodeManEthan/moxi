@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A round's own step gets a scratch folder at `<cache dir>/step-scratch/<project>/<slug>/<step>`,
+  with a `.rounds-step` marker naming the round, step, host and time. The read API gains
+  `make_step_scratch(name, step)` at interface 8, its one writing call, which makes the
+  folder at the first ask; a claim of the step makes it too and prints its line before
+  the act line. The sweep removes an ended round's step folders through the trash, each
+  with a fresh trash entry, and a marked temporary folder beside a step's place that is
+  older than an hour.
+
 - `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` runs a
   project's new `projects.<key>.render.command` at a build's tip, in its worktree, under
   the machine's check lock and `render.timeout_s`, to take the screenshots the render

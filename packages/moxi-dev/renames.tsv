@@ -9088,3 +9088,12 @@ turns	packages/turns/src/moxi_turns/pi_endpoint.py	__all__ = ["NAME", "EXTENSION
 turns	packages/turns/tests/test_pi_endpoint.py	status, _ = post(runner.mod_sock, leg.PATH_HOLD, {"hold": "any"})	keep	any	any
 turns	packages/turns/tests/test_pi_extension.py	JUDGE = {"id": "t.judge", "calls": ["bash"], "who": "any", "match": {"command": "danger"},	keep	any	any
 turns	packages/turns/tests/test_pi_extension.py	NO_WRITES = {"id": "t.nowrite", "calls": ["write"], "who": "any", "match": None,	keep	any	any
+rounds	packages/rounds/src/moxi_rounds/step_scratch.py	return {"round": self.name, "step": self.step, "state": self.state,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_scratch.py	return FOREIGN, f"its marker names {marker.round} {marker.step}, not this step"	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/sweeping.py	return {"round": self.name, "step": str(self.commissioned.get("step"))}	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/sweeping.py	of = f"the {called} of {names['round']} {names['step']}"	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert first["state"] == "open" and first["round"] == ROUND	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert step_left[0].candidate.names() == {"round": ROUND, "step": "verify-design"}	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/places.py	_STEP_FIELDS = ("round", "step", "host", "at")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/places.py	"""What a step marker names: the `round`, its `step`, the `host` it was made on and	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/removal.py	return Kept(place, "A4", f"its marker names {marker.round} {marker.step}, "	keep	round	round
