@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `moxi launcher fork` forks a Pi session: the fork runs `pi --fork PARENT_FILE
+  --session-id NEW`, naming the parent by the session file its newest ready recorded
+  (kept as a `record-path` launch event), and waits up to 30 seconds for that file to
+  hold a whole message. It is refused `no-record-file` when the parent recorded no file
+  and `no-parent-file` when the file holds no conversation in time. With no model on its
+  row it runs the parent file's newest model as `provider/model`.
+- A Pi launch settles its folder's trust on the command line, as a Codex launch does:
+  the new `trust_cwd` row passes `--approve`; with it off, Pi's own `trust.json` decides
+  when it saves a decision for the folder or one above it, and with none the launch
+  passes `--approve` for this launch only. The launch records the case as its `trust`
+  value and never writes `trust.json`.
+- Pi has a sign-in check, `pi auth check --no-refresh --model <model>`. A
+  `[catalog.signin]` table may name a `model_flag`, which passes the launch's model to the
+  status command; a read with no model is `unknown`.
 - A queued slot run's waiter no longer tries its first-turn exit while turns counts an
   agent the session started still running (a subagent, or on Codex a background
   terminal) or can't read the count; before, the exit was tried and held every 30

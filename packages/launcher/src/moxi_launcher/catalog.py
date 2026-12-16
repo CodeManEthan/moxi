@@ -91,8 +91,9 @@ and `COMMANDS` are read from them. Its other fields, each optional:
     signin       `[catalog.signin]`: how its sign-in is read (`signin`): `status`, the
                  status command's arguments after the found command; `login`, what the
                  user runs to sign in; `env`, the harness's own sign-in names in the
-                 environment; and `[catalog.signin.keychain]`, per system, the name of the
-                 keychain item that holds the sign-in there
+                 environment; `model_flag`, the flag the status command takes the
+                 launch's model with; and `[catalog.signin.keychain]`, per system, the
+                 name of the keychain item that holds the sign-in there
     trust        `[catalog.trust]`: how a plain harness settles a slot launch's folder
                  trust: `flag`, the session-only settings flag; `key`, the saved settings
                  list holding trusted folders; `saved`, the saved settings file read but
@@ -970,12 +971,14 @@ class Signin:
     """A harness's sign-in check, from its `[catalog.signin]` table: `status`, the status
     command's arguments after the found command; `login`, what the user runs to sign in;
     `env`, the harness's own sign-in names in the environment; `keychain`, per system,
-    the keychain item that holds the sign-in there."""
+    the keychain item that holds the sign-in there; `model_flag`, the flag the status
+    command takes the launch's model with, None when it takes none."""
 
     status: tuple[str, ...]
     login: str
     env: tuple[str, ...] = ()
     keychain: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    model_flag: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1212,7 +1215,7 @@ META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
 #: The systems `[catalog.search]` and `[catalog.signin.keychain]` name.
 SYSTEMS = ("linux", "macos", "windows")
 #: The fields of `[catalog.signin]`.
-SIGNIN_FIELDS = ("status", "login", "env", "keychain")
+SIGNIN_FIELDS = ("status", "login", "env", "keychain", "model_flag")
 #: Required and optional fields of `[catalog.trust]`.
 TRUST_FIELDS = (
     "flag",
@@ -1592,7 +1595,13 @@ def _signin(raw, bad) -> Signin | None:
             or not all(isinstance(v, str) and v.strip() for v in keychain.values())):
         raise bad("[catalog.signin.keychain] is not a table of systems, each a keychain "
                   "item's name")
-    return Signin(tuple(status), login, tuple(env), MappingProxyType(dict(keychain)))
+    model_flag = raw.get("model_flag")
+    if model_flag is not None and (not isinstance(model_flag, str)
+                                   or not model_flag.startswith("-")):
+        raise bad("[catalog.signin] model_flag is not the flag the status command takes "
+                  "a model with")
+    return Signin(tuple(status), login, tuple(env), MappingProxyType(dict(keychain)),
+                  model_flag)
 
 
 @cache

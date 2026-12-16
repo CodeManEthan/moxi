@@ -18,10 +18,23 @@ folder instead; any other `.git` file (a submodule's) gives none. A folder's ent
 only when it names a trust level; one that names none leaves Codex to ask, so the launch
 passes `trusted`. A config that can't be read or doesn't parse counts as no entry, and the
 line says so.
+
+**Pi** (`settle_pi`) follows the same three cases with its own lookup, so a launch in a
+fresh folder never sits at Pi's trust prompt: with `trust_cwd` on, `--approve`; with it
+off and a saved decision for the folder in Pi's `trust.json` (in Pi's agent folder,
+`moxi.paths.pi_agent_dir`), nothing, and Pi reads it; with it off and no decision,
+`--approve` for this launch only. The lookup is Pi's own: the file is an object of folder
+paths to `true`, `false` or `null`, and the decision is the nearest `true` or `false`
+found walking up from the launch folder's canonical path, each folder matched to a key as
+Pi matches paths (case-insensitively on Windows); `null` decides nothing. A file that
+can't be read or isn't such an object counts as no decision, and the line says so. The
+launcher reads `trust.json` and never writes it.
 """
 
 from __future__ import annotations
 
+import json
+import ntpath
 import os
 import tomllib
 from collections.abc import Mapping
@@ -29,6 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import harnesses as harness_table
+from moxi import paths
 
 #: The three cases.
 ON = "trust-cwd"
@@ -40,6 +54,10 @@ TRUSTED = "trusted"
 LEVELS = ("trusted", "untrusted")
 #: The file Codex keeps its config in, in its home folder.
 CONFIG_FILE = "config.toml"
+#: The file Pi keeps its folder trust decisions in, in its agent folder.
+PI_TRUST_FILE = "trust.json"
+#: The level a Pi launch passes in cases 1 and 3: its `--approve`, for this run only.
+APPROVED = "approved"
 
 
 @dataclass(frozen=True)
@@ -143,5 +161,64 @@ def settle(cwd: str, env: Mapping[str, str], *, trust_cwd: bool) -> Trust:
                                     "written nowhere")
 
 
-__all__ = ["CONFIG_FILE", "LEVELS", "NO_ENTRY", "ON", "TRUSTED", "USERS", "Trust",
-           "config_file", "level_of", "settle", "trust_root"]
+def pi_trust_file(env: Mapping[str, str]) -> Path:
+    """Pi's trust file for a session with environment `env`."""
+    return paths.pi_agent_dir(env) / PI_TRUST_FILE
+
+
+def pi_decision(saved: Mapping[str, object], cwd: str, *,
+                windows: bool = os.name == "nt") -> tuple[bool | None, str | None]:
+    """The decision Pi's `saved` trust entries give a launch in `cwd`, and the key it is
+    under, as Pi looks it up: the nearest folder at or above the canonical launch folder
+    with a key naming `true` or `false`. (None, None) when none does."""
+    here = str(_canonical(Path(cwd)))
+    split = ntpath.split if windows else os.path.split
+    while True:
+        for key in saved:
+            if _same_path(key, here, windows=windows) and saved[key] in (True, False):
+                return bool(saved[key]), key
+        parent = split(here)[0]
+        if parent == here or not parent:
+            return None, None
+        here = parent
+
+
+def _same_path(left: str, right: str, *, windows: bool) -> bool:
+    if windows:
+        return ntpath.normcase(ntpath.normpath(left)) == ntpath.normcase(ntpath.normpath(right))
+    return os.path.normpath(left) == os.path.normpath(right)
+
+
+def settle_pi(cwd: str, env: Mapping[str, str], *, trust_cwd: bool) -> Trust:
+    """How a Pi launch in `cwd`, for a session with environment `env`, settles its
+    folder's trust; see the module's text for the rule."""
+    if trust_cwd:
+        return Trust(ON, APPROVED, f"trust_cwd is on: {cwd} runs {APPROVED} for this launch")
+    try:
+        path = pi_trust_file(env)
+    except LookupError as exc:
+        return Trust(NO_ENTRY, APPROVED, f"Pi's agent folder can't be placed ({exc}): {cwd} "
+                                         f"runs {APPROVED} for this launch only, written "
+                                         "nowhere")
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        saved, why = {}, f"{path} does not exist"
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        saved, why = {}, f"{path} can't be read: {exc}"
+    else:
+        why = f"{path} has no decision for it"
+    if not isinstance(saved, dict):
+        saved, why = {}, f"{path} can't be read: it is not an object of folders"
+    decision, key = pi_decision(saved, cwd)
+    if decision is not None:
+        said = "trusted" if decision else "not trusted"
+        return Trust(USERS, None, f"your Pi trust file saves {key} as {said} ({path}): the "
+                                  "launcher passes nothing")
+    return Trust(NO_ENTRY, APPROVED, f"{why}: {cwd} runs {APPROVED} for this launch only, "
+                                     "written nowhere")
+
+
+__all__ = ["APPROVED", "CONFIG_FILE", "LEVELS", "NO_ENTRY", "ON", "PI_TRUST_FILE",
+           "TRUSTED", "USERS", "Trust", "config_file", "level_of", "pi_decision",
+           "pi_trust_file", "settle", "settle_pi", "trust_root"]

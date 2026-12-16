@@ -278,7 +278,10 @@ class Context:
     is the launch model's full window read from Codex's models cache, or None when it
     could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
-    gives. `runs_dir` holds the system prompt file and the
+    gives; `pi_trust` is a Pi launch's (`codex_trust.settle_pi`), None to pass nothing.
+    `pi_fork_file` is the absolute session file of the session a Pi fork forks, as the
+    parent's ready recorded it (`fork.recorded_file`), None when none is recorded.
+    `runs_dir` holds the system prompt file and the
     settings run file. `skills` lists every skill the session would see, read when the
     launch has a `skills` row (`skills.installed`), else None; `skills_dir` is the folder
     the hash-named settings file of such a Claude launch goes in. `moxi` is the command
@@ -331,6 +334,8 @@ class Context:
     compaction_enabled: bool = True
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
+    pi_trust: Trust | None = None
+    pi_fork_file: str | None = None
     runs_dir: str = ""
     skills: tuple[Skill, ...] | None = None
     skills_dir: str = ""
