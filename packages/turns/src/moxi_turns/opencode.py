@@ -16,17 +16,19 @@ That status read is where a start takes effect: the ledger re-check
 then. Before a delivery is posted the host asks the `prompt` listeners and puts their
 context before the delivery's text in the same post, separated by a blank line.
 
-**The stop handler.** At each idle of the session's main loop the host asks
-`endpoint.on_stop` before it ends the turn, with `stop_hook_active` true when this
-idle ends a turn the host already held once. A non-empty answer is posted into the
-idle session as one prompt, under a message id the host mints and records as part of
-the same turn, and the turn stays open. Each idle is held at most once, by one post
-that carries every answer given for it. One idle is asked once, whichever thread
+**The stop walk.** At each idle of the session's main loop the host asks
+`endpoint.on_stop` before it ends the turn. The endpoint checks a reporting child,
+asks the `stop` listeners, then asks the stop handler; a listener answer holds only
+the first idle, while the handler may answer a later one. `stop_hook_active` is true
+when this idle ends a turn the host already held once. A non-empty answer is posted
+into the idle session as one prompt, under a message id the host mints and records as
+part of the same turn, and the turn stays open. Each idle is held at most once, by one
+post that carries every answer given for it. One idle is asked once, whichever thread
 meets it. A post that fails ends the turn as if nothing held it, logged. A held post
-that had no answer keeps the turn open until a reconcile reads the session's
-messages: one the server took holds the turn, and one it never took ends the turn
-as if nothing held it. A held post the server answered while its loop has not
-resumed yet also holds the turn: an idle read in between ends nothing.
+that had no answer keeps the turn open until a reconcile reads the session's messages:
+one the server took holds the turn, and one it never took ends the turn as if nothing
+held it. A held post the server answered while its loop has not resumed yet also holds
+the turn: an idle read in between ends nothing.
 
 **Following `/new`.** While a window runs, a top-level session the window starts is
 followed: an open turn ends `aborted`, a delivery posted into the old session and not
@@ -1116,8 +1118,8 @@ class OpenCodeHarness(Harness):
 
     def _hold_answers(self, turn_id: str, sid: str | None, *,
                       held_before: bool) -> list[str]:
-        """Every answer given for one idle, in post order: the stop handler's
-        answer today, as its one entry."""
+        """The endpoint's answer for one idle, after its report, listener and handler
+        walk, as the held post's one entry."""
         facts = StopFacts(turn_id=turn_id, session_id=sid,
                           stop_hook_active=held_before)
         answer = self.endpoint.on_stop(facts)

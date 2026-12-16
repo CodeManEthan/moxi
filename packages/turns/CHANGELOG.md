@@ -34,7 +34,8 @@
   context before the delivery's text in the same post, and with a window it follows
   the window's new session, rooted there from then on. `opencode_host_available()`
   now decides by the `opencode` binary alone, so the host starts on Windows, and
-  `turns.opencode.launch_config` is public.
+  `turns.opencode.launch_config` is public. A registered `stop` listener now holds
+  an OpenCode turn once through that same post, before the stop handler.
 
 - A Claude launch now uses turns' placed plugin copy when this environment owns it. If
   the copy is behind, the owner's launch tries the core lock once, places it again and
