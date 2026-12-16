@@ -9,12 +9,13 @@ is refused with the code `run-limit-unreachable`, naming why. The launcher stamp
 numbers, and the launch's hand-off file when it has one, as JSON in turns'
 `RUN_LIMIT_ENV`; turns counts the open turn's calls after every guard admits them, warns
 once at its `run_limit.warn_percent`, and refuses later calls once either limit is
-reached. Zero means no limit of that kind, and two zeroes write no stamp.
+reached. Zero means no limit of that kind, and two zeroes write no stamp. A queued run's
+settle asks turns whether a limited run's session had a refusal (`reached`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from . import catalog
 
@@ -132,6 +133,27 @@ def stamps(settings: Mapping[str, object]) -> dict[str, str]:
     return {name: str(stamp)}
 
 
+def reached(harness: str, session_ids: Iterable[str | None]) -> bool | None:
+    """Whether turns refused a call of any of `session_ids` on `harness` for its run limit
+    (turns' `run_limit_reached`): True when it did for one, False when turns reads none
+    for each, None when turns can't tell (turns or its answer missing here, no session
+    id, or an id turns can't read)."""
+    turns = _turns()
+    ask = getattr(turns, "run_limit_reached", None) if turns is not None else None
+    ids = [one for one in dict.fromkeys(session_ids) if one]
+    if not callable(ask) or not ids:
+        return None
+    answers = []
+    for one in ids:
+        try:
+            answers.append(ask(harness, one))
+        except Exception:  # noqa: BLE001 -- turns can't tell: the caller reads None
+            answers.append(None)
+    if True in answers:
+        return True
+    return False if all(answer is False for answer in answers) else None
+
+
 __all__ = ["LIMIT_S", "LIMIT_CALLS", "LIMITS", "UNREACHABLE", "RunLimitRefused",
-           "headless_claude_full_endpoint", "is_limited", "refuse", "stamps",
+           "headless_claude_full_endpoint", "is_limited", "reached", "refuse", "stamps",
            "unreachable", "values"]
