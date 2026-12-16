@@ -253,6 +253,32 @@ def test_the_tail_fold_and_the_full_fold_agree(clock, sent):
         same_as_fresh(module)
 
 
+def test_a_back_dated_tail_line_revives_an_expired_summary(clock):
+    module, key = "revived", ("queue", "revived")
+    path = teller.record_path(module)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    started = clock()
+    path.write_bytes(dumped(settled_rows(key, keep_days=1)[:2]))
+    assert teller.told_records(module, key=key)
+    held = teller._index_for(path)
+
+    clock.advance(1.5 * 86400)
+    held.expire(clock())
+    assert held.sums[key].counted_dead
+
+    line = teller._new_line("try", key, send=0, n=1, pid=1)
+    line["at"] = teller._stamp(started + 0.75 * 86400)
+    with open(path, "ab") as fh:
+        fh.write(dumped([line]))
+    assert teller.told_records(module, key=key)
+
+    fresh = fresh_index(path)
+    held.expire(clock())
+    fresh.expire(clock())
+    assert held.sums[key] == fresh.sums[key]
+    assert (held.total, held.kept, held.dead) == (fresh.total, fresh.kept, fresh.dead)
+
+
 # ------------------------------------------------------------------------------- T3 to T5, T8
 
 def _full_read_after(module, path, seam, change):

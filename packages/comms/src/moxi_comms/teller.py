@@ -638,21 +638,18 @@ class _Index:
         for start, raw in onward.lines():
             self._take(onward, work, start, raw)
         for key, gen in work.items():
+            recheck_expiry = gen.counted_dead
             if gen.started:
                 self.serial += 1
                 gen.serial = self.serial
             lines = [line for _start, line in gen.entries]
             summary = _summary(lines, offsets=tuple(start for start, _line in gen.entries),
                                kept_bytes=gen.kept_bytes, serial=gen.serial)
-            summary.counted_dead = gen.counted_dead
             if gen.started:
                 self.sums.pop(key, None)
             self.sums[key] = summary
-            if gen.counted_dead:
-                self.dead += gen.kept_bytes
-            else:
-                self.kept += gen.kept_bytes
-            if gen.started:
+            self.kept += gen.kept_bytes
+            if gen.started or recheck_expiry:
                 heapq.heappush(self.heap, (summary.keep_end, summary.serial, key))
         self.mark = onward.mark()
 
