@@ -77,7 +77,9 @@ Every harness's lines and rows map into the same eleven kinds of record:
   `key.name`, an object that reads as a map, such as environment names or paths, giving
   none), the values of its top-level metadata keys (`meta`: `status`, `step_index`,
   `id`, a key ending in `_at`, `_id` or `Id`, or one holding `conversation`, each only
-  when it is a number, a boolean, null or one word of at most 64 characters), and
+  when it is a number, a boolean, null or one word of at most 64 characters; no
+  nested value shows, so a nested link such as `metadata.parentConversationId`
+  gives its key name in `keys` only), and
   `linked`, the subagent tracking file it came from. No content, tool input or tool
   output reaches it. A whole forward read (`records`, `moxi sessions read --all`) also
   reads the conversation's subagent tracking files: the `.jsonl` files in its own

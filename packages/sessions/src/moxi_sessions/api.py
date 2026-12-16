@@ -31,8 +31,9 @@ The one shape (`moxi_sessions.shape`):
   (with `MARKERS`), `Limits` (with `LimitWindow`), `Malformed` and `Other`, by name in
   `KINDS`, which also holds `hook` (`shape.Hook`: what a hook added or refused, read
   from Claude Code's transcript only), `skill_load` (`SkillLoad`, interface 8) and
-  `unmapped` (`Unmapped`, interface 10: a record kept with its type, key names and
-  metadata values, never its content);
+  `unmapped` (`Unmapped`, interface 10: a record kept with its type, key names
+  (nested keys as names only) and top-level metadata values only, never its
+  content);
   `SKILL_LOAD_VERSION` (interface 8); `UNKNOWN` and `known`; `to_json`, `from_json` and
   `document`.
 

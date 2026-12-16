@@ -3,8 +3,9 @@
 ## Unreleased
 
 - The API offers interface 10: Antigravity's reader keeps every record it doesn't map as
-  an `unmapped` record (`Unmapped`) with its type, its key names and the values of its
-  metadata keys, never its content, a tool's input or its output; interface 9 gave such a
+  an `unmapped` record (`Unmapped`) with its type, its key names (a nested object's
+  keys as names only) and the values of its top-level metadata keys only, never its
+  content, a tool's input or its output; interface 9 gave such a
   record as `other` with nothing of it. A whole forward read also gives the records of
   the conversation's subagent tracking files, each naming its file, or one record saying
   there is none.

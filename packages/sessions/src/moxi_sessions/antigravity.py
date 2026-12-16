@@ -15,7 +15,9 @@ output:
   key ending in `_at`, `_id` or `Id`, or one holding `conversation` (case-blind), when
   the value is a number, a boolean, null or one word of at most `WORD_MAX_CHARS`
   characters. Any other key gives its name alone, and no value below the top level
-  shows.
+  shows: `names` lists a nested object's key names only, and `metadata` gives no
+  nested value, so a nested link such as metadata.parentConversationId shows as
+  that key name in `keys` and gives no entry in `meta`.
 
 On a whole forward read (the mapper is handed the transcript's `path`), `finish` also
 reads the conversation's subagent tracking files: the `.jsonl` files in the
@@ -241,8 +243,8 @@ def _search_dirs(session_dir: Path) -> list[tuple[Path, str]]:
 
 
 def names(entry: dict[str, Any]) -> tuple[str, ...]:
-    """A record's key names and its objects' key names one level down, by the rule the
-    module docstring gives."""
+    """A record's key names and its objects' key names one level down, names only, by
+    the rule the module docstring gives."""
     out: list[str] = []
     for key, value in list(entry.items())[:TOP_KEYS_MAX]:
         if not _field_name(key):
@@ -254,7 +256,8 @@ def names(entry: dict[str, Any]) -> tuple[str, ...]:
 
 
 def metadata(entry: dict[str, Any]) -> dict[str, Any]:
-    """The values of a record's top-level metadata keys that are one word or less."""
+    """The values of a record's top-level metadata keys that are one word or less;
+    no nested value shows."""
     out: dict[str, Any] = {}
     for key, value in entry.items():
         if _field_name(key) and _meta_key(key) and _shown(value):

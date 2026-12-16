@@ -383,9 +383,11 @@ class Unmapped(Record):
 
     * `raw_kind`: the record's own `type`, or empty where it has none.
     * `keys`: the record's key names, and an object's key names one level down as
-      `key.name`.
+      `key.name`, names only.
     * `meta`: the values of its top-level metadata keys (ids, statuses, times, step
       indexes, a conversation link), each a number, a boolean, null or one word.
+      No nested value shows, so a nested link such as
+      metadata.parentConversationId gives its key name in `keys` only.
     * `linked`: the file it came from, relative to the session's folder, when that is not
       the transcript; else None.
     """
