@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from moxi import _bind, _cap, config, proc
+from moxi import config, proc
 from moxi_dev.testing import wait_for
 from test_live import CLAUDE_MODEL, live_env, needs, work  # noqa: F401
 
@@ -224,14 +224,23 @@ def _scope_waiters() -> dict[str, dict[str, Any]]:
     for block in shown.stdout.split("\n\n"):
         values = dict(line.partition("=")[::2] for line in block.splitlines() if line)
         unit = values.get("Id", "")
-        described = _cap.described(values.get("Description", ""))
+        description = values.get("Description", "")
+        fields = ([part.strip() for part in description[len("moxi cap; "):].split(";")]
+                  if description.startswith("moxi cap; ") else [])
         if not unit.startswith("moxi-job-"):
             continue
-        waiter = described.waiter if described is not None else None
+        waiter = (fields[-1][len("waiter "):]
+                  if fields and fields[-1].startswith("waiter ") else None)
         live = False
         if waiter:
             pid, _, ticks = waiter.partition(":")
-            live = pid.isdigit() and ticks.isdigit() and _bind.start_ticks(int(pid)) == ticks
+            try:
+                stat = Path(f"/proc/{pid}/stat").read_bytes()
+            except OSError:
+                stat = b""
+            parts = stat[stat.rfind(b")") + 2:].split()
+            started = parts[19].decode() if len(parts) >= 20 else None
+            live = pid.isdigit() and ticks.isdigit() and started == ticks
         out[unit] = {"waiter": waiter, "live": live}
     return out
 
@@ -290,9 +299,9 @@ def private_comms():
     socket = Path(api_.daemon_socket())
     log = targets.runs_dir() / "private-comms.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open("wb") as output:
+    with log.open("wb") as log_fh:
         daemon = subprocess.Popen([str(script)], env=dict(os.environ),
-                                  stdin=subprocess.DEVNULL, stdout=output,
+                                  stdin=subprocess.DEVNULL, stdout=log_fh,
                                   stderr=subprocess.STDOUT)
         try:
             wait_for(socket.exists, timeout=30,
