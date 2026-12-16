@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A limit rule may set `plan` to the harness whose plan readings it reads. Without it,
+  the rule reads the entry harness as before. A cross-plan OpenCode rule can therefore
+  read Codex's plan, but it matches the lane's spending only when OpenCode uses the same
+  ChatGPT account. Another account, an API key or another provider spends a different
+  limit, and Moxi cannot inspect OpenCode's sign-in.
 - The stop guard and the worker ceiling cover OpenCode's calls, through turns' plugin: the
   stop each call of the main session, the ceiling each call of a child session. Past a
   latch, the allowlist reads OpenCode's own tools (`allowlist.view`): `bash` with its

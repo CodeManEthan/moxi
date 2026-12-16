@@ -1129,17 +1129,20 @@ class LimitMark:
 
 @dataclass(frozen=True, slots=True)
 class Rule:
-    """Room marks, wrap marks, and what to do when a window can't be told.
+    """Room marks, wrap marks, what to do when a window can't be told, and the reader.
 
-    `when_unknown` is `wait` or `go`. A rule with no marks and no wrap marks is no rule.
+    `when_unknown` is `wait` or `go`. `plan` names the harness whose plan readings the
+    rule reads; None reads the entry harness. A rule with no marks and no wrap marks is
+    no rule.
     """
 
     marks: tuple[LimitMark, ...] = ()
     wrap_marks: tuple[LimitMark, ...] = ()
     when_unknown: str = "wait"
+    plan: str | None = None
 
 
-_RULE_FIELDS = frozenset({"marks", "wrap_marks", "when_unknown"})
+_RULE_FIELDS = frozenset({"marks", "plan", "wrap_marks", "when_unknown"})
 _MARK_FIELDS = frozenset({"window", "percent", "pace"})
 _MAIN_WINDOWS = ("5h", "7d")
 _WINDOW_MINUTES = {"5h": FIVE_HOUR, "7d": SEVEN_DAY}
@@ -1150,28 +1153,29 @@ _MINUTE_WINDOW = re.compile(r"([1-9]\d*)m\Z")
 def rule(mapping: Mapping[str, Any]) -> Rule:
     """The limit rule `mapping` describes.
 
-    Raises `RuleError`, naming the key, when the shape is refused: a window key that
-    does not parse, a mark with neither or both of `percent` and `pace`, a percent
-    outside 0 to 100, a pace that is not a number above 0, a pace mark in `wrap_marks`,
-    an unknown field, or a `when_unknown` other than `wait` or `go`.
+    `plan`, when present, names a harness in `HARNESSES`; it does not need to match the
+    harness whose room is being checked. Raises `RuleError`, naming the key, for every
+    other bad field or value.
     """
     problems = _shape_problems(mapping)
     if problems:
         raise RuleError(problems[0])
     return Rule(marks=_marks_of(mapping.get("marks", ())),
                 wrap_marks=_marks_of(mapping.get("wrap_marks", ())),
-                when_unknown=str(mapping.get("when_unknown", "wait")))
+                when_unknown=str(mapping.get("when_unknown", "wait")),
+                plan=mapping.get("plan"))
 
 
 def check_rule(harness: str, mapping: Mapping[str, Any]) -> list[str]:
     """Every problem with `mapping` as a limit rule for `harness`.
 
-    The shape problems are those `rule` raises, all of them. A harness with no reader,
-    and a main window (`5h` or `7d`) its reader does not give, are named too. A window
-    such as `7d opus` or `60m` is not a main window: it passes here and reads unread
-    when the store has none. This reads no reading.
+    The shape problems are those `rule` raises, all of them. Reader problems use
+    `mapping["plan"]` when present, otherwise `harness`. A selected harness with no
+    reader, and a main window (`5h` or `7d`) its reader does not give, are named too.
+    This reads no reading.
     """
-    return _shape_problems(mapping) + _harness_problems(harness, mapping)
+    plan = _plan_harness(harness, mapping)
+    return _shape_problems(mapping) + _harness_problems(plan, mapping)
 
 
 def _shape_problems(mapping: Any) -> list[str]:
@@ -1180,6 +1184,9 @@ def _shape_problems(mapping: Any) -> list[str]:
     problems: list[str] = []
     for key in sorted(set(mapping) - _RULE_FIELDS):
         problems.append(f"{key}: unknown field")
+    if "plan" in mapping and mapping["plan"] not in HARNESSES:
+        problems.append(
+            f"plan: {mapping['plan']!r} is not a harness whose plan limits usage reads")
     if "when_unknown" in mapping and mapping["when_unknown"] not in ("wait", "go"):
         problems.append(f"when_unknown: {mapping['when_unknown']!r} is not wait or go")
     if "marks" in mapping:
@@ -1187,6 +1194,15 @@ def _shape_problems(mapping: Any) -> list[str]:
     if "wrap_marks" in mapping:
         problems.extend(_mark_problems("wrap_marks", mapping["wrap_marks"], pace_ok=False))
     return problems
+
+
+def _plan_harness(harness: str, mapping: Any) -> str:
+    """The harness whose plan the rule reads, falling back to the entry harness when
+    the mapping or its `plan` field is not valid enough to select a reader."""
+    if not isinstance(mapping, Mapping):
+        return harness
+    plan = mapping.get("plan")
+    return plan if isinstance(plan, str) and plan in HARNESSES else harness
 
 
 def _mark_problems(name: str, marks: Any, *, pace_ok: bool) -> list[str]:
@@ -1421,11 +1437,13 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
          usage_account: str | None = None) -> Room:
     """Whether `harness` has room under `rule` at `now`.
 
-    `rule` is a limit-rule mapping or a `Rule`. None, or a rule with no marks and no
-    wrap marks, is no rule: room, and no wrap. A mapping or a `Rule` whose shape
-    `rule()` refuses raises `RuleError`. A harness with no reader, or a main window
-    (`5h` or `7d`) its reader does not give, answers `no-reader` and is not an error.
-    Any other harness name is not an error either.
+    `rule` is a limit-rule mapping or a `Rule`. Its `plan` selects the harness whose
+    readings, compatible account and wording are used; it defaults to `harness`.
+    The answer's `harness` remains the harness being checked. An explicit
+    `usage_account` must belong to the selected plan harness. None, or a rule with no
+    marks and no wrap marks, is no rule: room, and no wrap. A bad rule raises
+    `RuleError`. A selected harness with no reader, or a main window its reader does
+    not give, answers `no-reader` and is not an error.
 
     A mark is over, under or cannot be told by `_mark_over`, and the wrap marks use
     that same test. The first match decides room: no marks; no reader; some mark over
@@ -1445,7 +1463,7 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
         from moxi.config import ConfigError
 
         try:
-            account = _room_account(harness, usage_account, env)
+            account = _room_account(parsed.plan or harness, usage_account, env)
         except ConfigError:
             if usage_account is not None:
                 raise
@@ -1454,9 +1472,10 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
         return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
                             wrap=False, built=[], now=now, why=_no_rule_why(harness),
                             usage_account_id=account.id)
-    account = _room_account(harness, usage_account, env)
+    plan = parsed.plan or harness
+    account = _room_account(plan, usage_account, env)
     max_age, days = _limit_settings(env)
-    built = _build_rooms(parsed, harness=harness, now=now, pull=pull, env=env,
+    built = _build_rooms(parsed, harness=plan, now=now, pull=pull, env=env,
                          max_age=max_age, usage_account_id=account.id)
     wrap = any(item.over for item in built if item.kind == "wrap")
     if not parsed.marks:
@@ -1464,7 +1483,7 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
                             wrap=wrap, built=built, now=now,
                             why=_no_rule_why(harness, wrap=wrap),
                             usage_account_id=account.id)
-    gap = _reader_gap(harness, parsed)
+    gap = _reader_gap(plan, parsed)
     if gap is not None:
         return _room_answer(harness, has_room=False, reason="no-reader", deciding=None,
                             wrap=wrap, built=built, now=now, why=gap,
@@ -1473,7 +1492,7 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
     has_room, reason, deciding = _decide(marks, when_unknown=parsed.when_unknown)
     return _room_answer(harness, has_room=has_room, reason=reason, deciding=deciding,
                         wrap=wrap, built=built, now=now,
-                        why=_why(harness, deciding, reason=reason, has_room=has_room,
+                        why=_why(plan, deciding, reason=reason, has_room=has_room,
                                  days=days, now=now), usage_account_id=account.id)
 
 
@@ -1511,9 +1530,12 @@ def _rule_mapping(value: Rule) -> dict[str, Any]:
     """A `Rule` as the mapping `rule()` reads, so a hand-built one is checked by the
     same shape rules. A field that is not what a `Rule` holds is passed as it is, for
     the check to name."""
-    return {"marks": _marks_mapping(value.marks),
-            "wrap_marks": _marks_mapping(value.wrap_marks),
-            "when_unknown": value.when_unknown}
+    mapping = {"marks": _marks_mapping(value.marks),
+               "wrap_marks": _marks_mapping(value.wrap_marks),
+               "when_unknown": value.when_unknown}
+    if value.plan is not None:
+        mapping["plan"] = value.plan
+    return mapping
 
 
 def _marks_mapping(marks: Any) -> Any:
