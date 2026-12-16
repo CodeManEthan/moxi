@@ -323,7 +323,7 @@ the agent's `variant` setting, which needs `--agent`), `small_model`, `steps`
 `<tool>[.<pattern>]=allow|ask|deny`, a posture row), `mcp_off` (servers turned
 off for the launch), `instruction_files`, `subagent_depth`, and `config`
 (repeatable `<dotted key>=<value>`: a key a row, the posture or an owner sets is
-refused, naming it). `--read-claude-code=false` keeps the launch from reading
+refused, naming it). `--no-read-claude-code` keeps the launch from reading
 Claude Code's prompt and skills folders. `auto_approve` (`--auto`) is a posture
 row; its hidden spellings `--yolo` and `--dangerously-skip-permissions` are
 refused as it. A launch takes no comms name, standing instructions or skills

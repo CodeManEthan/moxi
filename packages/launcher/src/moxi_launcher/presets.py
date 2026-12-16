@@ -925,8 +925,9 @@ def _passed_on_problem(where: str, key: str, value: object,
                        harnesses: Sequence[str]) -> Problem | None:
     """The refusal every launch of one of `harnesses` would meet at compose for `value`
     of `key`: flags passed on (`extra_flags`) that spell an owned or a posture row, or
-    stand in for one, and config overrides (`config`) keyed as a posture row or with a
-    key the harness holds (`catalog.HELD_KEYS`)."""
+    stand in for one, and config overrides (`config`) keyed as a posture row, with a
+    key the harness holds (`catalog.HELD_KEYS`), or at a path a row, the posture or
+    an owner sets in the config object (`catalog.refuse_config_keys`)."""
     for harness in harnesses:
         try:
             if key == catalog.EXTRA:
@@ -934,9 +935,10 @@ def _passed_on_problem(where: str, key: str, value: object,
             elif key == CONFIG:
                 catalog.refuse_held_keys(harness, value)
                 catalog.refuse_posture_keys(harness, value)
+                catalog.refuse_config_keys(harness, value)
             elif key == "settings":
                 catalog.refuse_posture_settings(harness, str(value))
-        except (Owned, catalog.NoPassthrough) as exc:
+        except (Owned, catalog.NoPassthrough, catalog.ConfigKey) as exc:
             return Problem.of(where, key, exc)
     return None
 

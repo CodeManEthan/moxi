@@ -13,7 +13,7 @@
   row of `<tool>[.<pattern>]=allow|ask|deny` settings), `mcp_off`,
   `instruction_files`, `subagent_depth`, and `config` (repeatable
   `<dotted key>=<value>` settings under the rows; a key a row, the posture or an
-  owner sets is refused `config-key`, naming it). `--read-claude-code=false`
+  owner sets is refused `config-key`, naming it). `--no-read-claude-code`
   keeps a launch from reading Claude Code's folders. A launch takes no comms
   name, standing instructions or skills keep-list in these modes
   (`not-carried`); resume and fork now refuse it `harness-not-reached` in place

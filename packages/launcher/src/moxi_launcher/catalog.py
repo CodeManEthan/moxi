@@ -2641,14 +2641,23 @@ def parse_setting(item: object, row: str | None = None) -> tuple[tuple[str, ...]
 
 
 def _path_matches(pattern: tuple[str, ...], parts: tuple[str, ...]) -> bool:
-    """Whether a config key's `parts` match a refused `pattern`, part by part, `*`
-    matching any one part; a pattern ending in `*` also takes every key under it and
-    the bare name before it."""
-    if pattern and pattern[-1] == "*" and parts == pattern[:-1]:
-        return True
-    if len(pattern) != len(parts):
-        return bool(pattern) and pattern[-1] == "*" and parts[:len(pattern) - 1] == pattern[:-1]
-    return all(want == "*" or want == got for want, got in zip(pattern, parts))
+    """Whether a config path `parts` is at or under a refused `pattern`, part by
+    part, `*` matching any one part; a pattern ending in `*` takes the bare name
+    before it and every path under that name."""
+    if pattern and pattern[-1] == "*":
+        pattern = pattern[:-1]
+    return len(parts) >= len(pattern) and all(
+        want == "*" or want == got for want, got in zip(pattern, parts))
+
+
+def _set_paths(parts: tuple[str, ...], value: object) -> list[tuple[str, ...]]:
+    """Every path an item sets: its key's path and, for a table value, each path
+    under it, the table's own path included."""
+    paths = [parts]
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            paths += _set_paths(parts + (str(key),), inner)
+    return paths
 
 
 def config_refusals(harness: str) -> tuple[tuple[tuple[str, ...], str], ...]:
@@ -2677,18 +2686,29 @@ def config_refusals(harness: str) -> tuple[tuple[tuple[str, ...], str], ...]:
 
 
 def refuse_config_keys(harness: str, items: Iterable[object]) -> None:
-    """Raise `ConfigKey` when a `config` item of `harness` sets a path
-    `config_refusals` names, naming the row, the posture or the owner that sets it.
-    Every other key passes."""
+    """Raise `ConfigKey` when a `config` item of `harness` sets a path at or under
+    one `config_refusals` names, by its key or by a table value under its key,
+    naming the row, the posture or the owner that sets it. Every other key
+    passes."""
     refused = config_refusals(harness)
     if not refused:
         return
     for item in items:
-        parts, _ = parse_setting(item, "config")
+        parts, value = parse_setting(item, "config")
         key = str(item).partition("=")[0].strip()
+        best: tuple[int, int, str] | None = None
         for pattern, owner in refused:
-            if _path_matches(pattern, parts):
-                raise ConfigKey(key, owner)
+            star = bool(pattern) and pattern[-1] == "*"
+            core = pattern[:-1] if star else pattern
+            for path in _set_paths(parts, value):
+                if not _path_matches(pattern, path):
+                    continue
+                score = (len(pattern) if star and len(path) >= len(pattern)
+                         else len(core), 0 if star else 1)
+                if best is None or score > best[:2]:
+                    best = (*score, owner)
+        if best is not None:
+            raise ConfigKey(key, best[2])
 
 
 def refuse_posture_keys(harness: str, items: Iterable[object],

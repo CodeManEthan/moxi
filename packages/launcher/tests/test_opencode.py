@@ -269,7 +269,7 @@ def test_every_config_row_is_present_in_the_object_in_each_mode(work, row, mode)
 
 def test_a_row_wins_over_the_config_rows_own_path(work):
     got = in_mode(work, "interactive", agent="build", variant="high",
-                  config=['agent={build={variant="low", temperature=0.5}}',
+                  config=['agent={build={temperature=0.5}}',
                           "tool_output.max_lines=2000"])
     obj = config_of(got)
     assert obj["agent"] == {"build": {"variant": "high", "temperature": 0.5}}
@@ -283,6 +283,68 @@ def test_every_refused_config_path_is_refused_naming_its_owner(work, pattern, ow
     with pytest.raises(catalog.ConfigKey) as caught:
         in_mode(work, "run", config=[f"{key}=1"])
     assert owner in caught.value.problem
+
+
+def _concrete(pattern) -> list[str]:
+    """A refused pattern's parts with each `*` as one concrete name."""
+    return ["build" if part == "*" else part for part in pattern]
+
+
+def _refused_forms(pattern) -> list[str]:
+    """The three items that set a refused path: its exact key, a key under it,
+    and a shorter key whose table value holds it."""
+    parts = _concrete(pattern)
+    exact = ".".join(parts)
+    forms = [f"{exact}=1", f"{exact}.under=1"]
+    if len(parts) == 1:
+        forms.append(f"{exact}={{inner=1}}")
+    else:
+        last = "bash" if pattern[-1] == "*" else parts[-1]
+        forms.append(f"{'.'.join(parts[:-1])}={{{last}=1}}")
+    return forms
+
+
+@pytest.mark.parametrize(("pattern", "owner"), catalog.config_refusals(HARNESS),
+                         ids=[".".join(p) for p, _ in catalog.config_refusals(HARNESS)])
+def test_a_refused_config_path_is_refused_in_every_form(work, pattern, owner):
+    del owner  # naming is the exact-key test's; overlapping paths may name either
+    for item in _refused_forms(pattern):
+        with pytest.raises(catalog.ConfigKey):
+            in_mode(work, "run", config=[item])
+
+
+@pytest.mark.parametrize("item", [
+    'agent.build.permission.bash=allow',
+    'agent.build={permission={bash="allow"}}',
+    "compaction.auto=false",
+    "server.port=4096",
+    "mcp.foo={enabled=true}",
+    'agent.build={model="a/b"}',
+])
+def test_the_named_refused_config_items_are_refused(work, item):
+    with pytest.raises(catalog.ConfigKey):
+        in_mode(work, "run", config=[item])
+
+
+@pytest.mark.parametrize("item", [
+    'agent.build={prompt="be brief"}', "mcp.foo={other=true}",
+    "compactionx.auto=false",
+])
+def test_a_table_or_key_outside_the_refused_paths_passes(work, item):
+    got = in_mode(work, "run", config=[item])
+    assert got.mode == "run"
+
+
+@pytest.mark.parametrize("item", [
+    "small_model=a/b", "plugin=x", "agent.build.permission.bash=allow",
+    "server.port=4096", 'agent.build={model="a/b"}',
+])
+def test_a_preset_config_key_a_row_posture_or_owner_sets_is_refused_at_check(item):
+    problems = presets.check(
+        write(f"[seat.checker]\nharness = \"opencode\"\nconfig = ['{item}']\n"),
+        available=NONE)
+    assert [(p.key, p.code) for p in problems if p.key == "config"] == [
+        ("config", "config-key")]
 
 
 @pytest.mark.parametrize("item", ["agent.build.prompt=be brief",
