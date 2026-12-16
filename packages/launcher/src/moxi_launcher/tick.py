@@ -128,14 +128,15 @@ whose 1x notice alone fired goes on below and spends nothing); no hand-off from 
 with a run-limit refusal (asked of turns' `run_limit_reached` only when the launch set
 `run_limit_s` or `run_limit_calls`, and an answer turns can't give counts as a refusal),
 whatever its status, `failed` `run-limit`, told, unless it ended non-zero while usage
-reads a window of its harness at its limit, a cut-off as below; status 0, or a slot run's
+reads a window of its plan harness (its entry's `limit.plan`, else its own harness) at
+its limit, a cut-off as below; status 0, or a slot run's
 end (which has no status), `done` only when the brief turn completed;
 `brief-failed`, a host stopped before that completion, or a later harness turn ending in
 error before the session ends, `failed` with the turn's error; a turn error reported as
 HTTP 429 or 529, `server_overloaded`, at capacity, overloaded, or the harness's own
 rate-limit error, `waiting` for another launch under the same job id and a fresh brief,
 through five retries after the first attempt; non-zero
-while usage reads a window of its harness at its limit, `continuing` as a cut-off; other
+while usage reads a window of its plan harness at its limit, `continuing` as a cut-off; other
 non-zero, `failed` `exit <n>` (or `signal <n>`). A base job never continues: an
 outcome that would continue it fails it `base-not-done`. A fix job, one whose brief
 carries rounds' fixed line with role fix, spends `queue.context_handoffs` only when
@@ -573,6 +574,9 @@ class _Tick:
     def _reap(self, job: queue_store.Job, *, enabled: bool = True) -> None:
         run = job.last_run or {}
         request_id = run.get("request_id") or job.request_id
+        run_entry = next((e for e in self.entries
+                          if e.name == (run.get("entry") or job.entry)), None)
+        entry_limit = run_entry.limit if run_entry is not None else None
         row = store.get(self.conn, request_id) if request_id else None
         if row is None:
             if job.state == "launching" and request_id:
@@ -614,7 +618,7 @@ class _Tick:
                 self._admitted(admission, self._start(job, item, request_id=request_id))
                 return
             new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
-                         env=self.env, at=self.at)
+                         env=self.env, at=self.at, limit=entry_limit)
             self._settled(new)
             return
         if row.state == "failed":
@@ -643,7 +647,7 @@ class _Tick:
             end = {**end, "cause": jobcap.WAITER_GONE}
         if end is not None:
             self._settled(settle(self.conn, job, row, end, room_api=self.room_api,
-                                 env=self.env, at=self.at))
+                                 env=self.env, at=self.at, limit=entry_limit))
 
     def _checks(self) -> None:
         """Read, for each build job that ended `done` and owes it, whether its stage's
@@ -2373,9 +2377,12 @@ def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick") -> dict[str, A
 def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
            end: Mapping[str, Any], *, room_api: Any = ...,
            env: Mapping[str, str] | None = None,
-           at: datetime | None = None) -> queue_store.Job | None:
+           at: datetime | None = None,
+           limit: Mapping[str, object] | None = None) -> queue_store.Job | None:
     """Settle `job`'s ended run by the outcomes, once: None when the job is no longer
-    `launching` or `running` (another settled it)."""
+    `launching` or `running` (another settled it). `limit` is the run's entry's limit
+    rule: a `plan` naming another harness makes the cut-off test read that harness's
+    limit, accountless as the room check does, instead of the run's own harness."""
     runs = [dict(r) for r in job.runs]
     run = runs[-1] if runs else {}
     request_id = run.get("request_id") or job.request_id
@@ -2410,6 +2417,10 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     limit_refused = (not job.is_command and _run_limited(job, row)
                      and limit_answer is not False)
     completed = turn_result is not None and turn_result.completed
+    plan = limit.get("plan") if isinstance(limit, Mapping) else None
+    cross_plan = isinstance(plan, str) and bool(plan) and bool(harness) \
+        and plan != harness
+    plan_harness = plan if cross_plan else harness
     retry_attempt = 0
     backoff_delay = 0
     backoff_until: datetime | None = None
@@ -2515,13 +2526,14 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     elif completed and not (limit_refused and handoff.state is None):
         state, reason, outcome = "done", None, "done"
     elif not job.is_command and harness and not completed and (
-            limit := room.limit_reached(harness,
-                                        usage_account=run.get("usage_account"),
-                                        api=room_api)) is not None:
+            reached := room.limit_reached(
+                plan_harness,
+                usage_account=None if cross_plan else run.get("usage_account"),
+                api=room_api)) is not None:
         state, reason, outcome = "continuing", "cut-off", "cut-off"
-        cut = {"reason": "limit", "harness": harness}
-        when = (f" (expected {room.expected(limit.room_at)})" if limit.room_at else "")
-        tell = f"was cut off by {harness}'s limit; it continues when room returns{when}."
+        cut = {"reason": "limit", "harness": plan_harness}
+        when = (f" (expected {room.expected(reached.room_at)})" if reached.room_at else "")
+        tell = f"was cut off by {plan_harness}'s limit; it continues when room returns{when}."
     elif limit_refused and handoff.state is None:
         state, reason, outcome = "failed", RUN_LIMIT, RUN_LIMIT
         known = ("turns refused a call at its run limit" if limit_answer else
@@ -3257,6 +3269,20 @@ def _words(exc: BaseException) -> str:
 # -- a queued run's waiter --------------------------------------------------------------
 
 
+def _entry_limit(job: queue_store.Job) -> Mapping[str, object] | None:
+    """The limit rule of `job`'s run's rotation entry, as presets.toml reads now;
+    None when the entry or its rule can't be read."""
+    name = (job.last_run or {}).get("entry") or job.entry
+    if not name:
+        return None
+    try:
+        item = next((e for e in rotation.entries(presets.read()) if e.name == name),
+                    None)
+    except (ConfigError, OSError):
+        return None
+    return item.limit if item is not None else None
+
+
 def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
                room_api: Any = ..., teller: Any = ...,
                wait_s: float = SETTLE_WAIT_S) -> queue_store.Job | None:
@@ -3273,7 +3299,7 @@ def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
                     or job.request_id != request_id:
                 return None
             new = settle(conn, job, store.get(conn, request_id), detail,
-                         room_api=room_api)
+                         room_api=room_api, limit=_entry_limit(job))
             tell_notices(conn, _teller(teller), retry=False, seq=job.seq)
             return new
     except files.LockTimeout:

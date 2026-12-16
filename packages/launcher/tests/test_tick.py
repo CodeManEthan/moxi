@@ -2159,6 +2159,39 @@ def test_an_unidentified_non_zero_end_at_the_limit_is_a_cut_off(
     assert job.runs[0]["end"]["outcome"] == "cut-off"
 
 
+def test_a_cross_plan_run_ending_at_the_plan_limit_is_a_cut_off(brief, tmp_path):
+    class PlanUsage(Usage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.windows_asked: list[str] = []
+
+        def windows(self, harness):
+            self.windows_asked.append(harness)
+            return super().windows(harness)
+
+    usage = PlanUsage()
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[rotation.open]\nharness = "opencode"\n'
+        '[rotation.open.limit]\nplan = "codex"\n'
+        'marks = [{ window = "5h", percent = 90 }]\n')
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.state == "running", (job.state, job.reason)
+    usage.windows_asked.clear()
+    usage.asked_accounts.clear()
+    usage.at_limit = {"codex"}
+    end_row(job.request_id, 1)
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.runs[0]["end"]["outcome"] == "cut-off"
+    assert usage.windows_asked == ["codex"]
+    assert usage.asked_accounts and set(usage.asked_accounts) == {None}
+
+
 def test_a_rate_limited_brief_retries_after_backoff_then_completes(
         usage, brief, tmp_path):
     write_rotation(("c1", HARNESS_B, 1))
