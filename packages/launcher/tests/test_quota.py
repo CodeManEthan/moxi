@@ -13,9 +13,9 @@ NOW = datetime(2026, 12, 13, 20, 25, tzinfo=timezone.utc)
 
 @pytest.fixture
 def conn(tmp_path):
-    opened = store.connect(tmp_path / "launcher.db")
-    yield opened
-    opened.close()
+    db_conn = store.connect(tmp_path / "launcher.db")
+    yield db_conn
+    db_conn.close()
 
 
 def job(conn, name: str = "j") -> queue_store.Job:

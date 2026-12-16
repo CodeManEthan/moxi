@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -568,11 +569,11 @@ def held_row(conn, job):
                                harness="antigravity", target="slot", slot="3")
 
 
-def held_watch(conn, job, api, clock, *, slot=True):
+def held_watch(conn, job, api, clock, *, slot=True, exit_session=None):
     return wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=slot,
                         keep_open=False, turns=Turns(),
                         settings=lambda: {"queue.enabled": True},
-                        slots_api=api, clock=clock)
+                        exit_session=exit_session, slots_api=api, clock=clock)
 
 
 def test_startup_held_skips_a_name_an_older_slots_lacks():
@@ -585,6 +586,86 @@ def test_startup_held_skips_a_name_an_older_slots_lacks():
     assert startup.held("antigravity", older) == [api.file_screen_obj]
     assert startup.held("antigravity", SimpleNamespace()) == []
     assert startup.held("claude", api) == []
+
+
+def test_an_agy_quota_card_records_tells_and_exits_once(tmp_path, monkeypatch):
+    job = running(tmp_path, rule="")
+    seen_at = "2026-12-13T20:25:00Z"
+    monkeypatch.setattr(store, "now", lambda: seen_at)
+    api = HeldApi(
+        name="AGY_QUOTA",
+        rows=("Individual quota reached", "Resets in 104h43m"),
+    )
+    clock = Clock()
+    exits = []
+    conn = store.connect()
+    try:
+        fresh = queue_store.find(conn, job.job_id)
+        assert fresh is not None
+        run = {**fresh.last_run, "usage_account": "neon"}
+        queue_store.update(conn, fresh.seq, runs=[run])
+        watch = held_watch(
+            conn,
+            job,
+            api,
+            clock,
+            exit_session=lambda request_id: exits.append(request_id) or SimpleNamespace(
+                exit_code=0, data={"outcome": "exited"}),
+        )
+        row = held_row(conn, job)
+        watch(row)
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+    finally:
+        conn.close()
+
+    [event] = events(job, "quota-card")
+    assert event.detail == {
+        "card": "Individual quota reached",
+        "entry": "a1",
+        "harness": "antigravity",
+        "request_id": job.request_id,
+        "room_at": datetime(2026, 12, 18, 5, 8, tzinfo=timezone.utc).timestamp(),
+        "seen_at": seen_at,
+        "slot": "3",
+        "usage_account": "neon",
+    }
+    quota_notices = [event for event in events(job, "notice")
+                     if "stopped at agy's quota card" in event.detail.get("text", "")]
+    assert len(quota_notices) == 1
+    assert exits == [job.request_id]
+    assert api.keys == []
+
+
+def test_an_unread_agy_quota_reset_names_the_card_and_24_hour_fallback(
+        tmp_path, monkeypatch):
+    job = running(tmp_path, rule="")
+    seen_at = "2026-12-13T20:25:00Z"
+    monkeypatch.setattr(store, "now", lambda: seen_at)
+    api = HeldApi(
+        name="AGY_QUOTA",
+        rows=("Individual quota reached for this account", "Resets in tomorrow"),
+    )
+    conn = store.connect()
+    try:
+        held_watch(
+            conn,
+            job,
+            api,
+            Clock(),
+            exit_session=lambda request_id: SimpleNamespace(
+                exit_code=0, data={"outcome": "exited"}),
+        )(held_row(conn, job))
+    finally:
+        conn.close()
+
+    [event] = events(job, "quota-card")
+    assert event.detail["room_at"] == datetime(
+        2026, 12, 14, 20, 25, tzinfo=timezone.utc).timestamp()
+    [notice] = [event for event in events(job, "notice")
+                if "stopped at agy's quota card" in event.detail.get("text", "")]
+    assert '"Individual quota reached for this account"' in notice.detail["text"]
+    assert "Its reset did not parse, so the lane holds 24 h." in notice.detail["text"]
 
 
 def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):

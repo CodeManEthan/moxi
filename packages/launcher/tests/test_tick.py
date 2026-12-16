@@ -22,8 +22,8 @@ from moxi import exit as codes, modules
 from moxi_dev.testing import time_settings
 
 from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
-                           queue, queue_store, rotation, round_step, store, targets, tick,
-                           usage_client, waiter)
+                           queue, queue_store, quota, rotation, round_step, store, targets,
+                           tick, usage_client, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
 CLAUDE_SUPPORT = tick.claude_stable_prefix_supported
@@ -3005,6 +3005,46 @@ def test_a_run_at_its_bound_whose_hand_off_says_done_is_done(usage, brief, tmp_p
     assert tick.handoff_result(job, job.runs[0]).state == "left"
 
 
+def test_a_quota_card_end_wins_over_a_left_hand_off_and_wall_clock(
+        usage, brief, tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage)
+    job = find("j")
+    handoff = tick.handoff_path(job, job.runs[0])
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    handoff.write_text("state: left\n\nContinue later.\n")
+    at = datetime.now(timezone.utc)
+    conn = store.connect()
+    try:
+        queue_store.add_event(
+            conn,
+            job,
+            quota.EVENT,
+            quota.detail(
+                harness=HARNESS_A,
+                usage_account=job.runs[0].get("usage_account"),
+                entry="a1",
+                room_at=(at + timedelta(hours=1)).timestamp(),
+                seen_at=store.stamp(at),
+                slot="3",
+                request_id=job.request_id,
+                card_text="Individual quota reached",
+            ),
+        )
+    finally:
+        conn.close()
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    ended = find("j")
+    assert (ended.state, ended.reason, ended.runs[0]["end"]["outcome"],
+            ended.runs[0]["end"]["reason"]) == (
+                "failed", "quota-card", "quota-card", "quota-card")
+    assert launcher.requests == []
+
+
 def sleeper() -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
                             start_new_session=os.name != "nt")
@@ -3594,6 +3634,105 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
     write_rotation(("a1", HARNESS_A, 3))
     run_tick(epoch, Launcher())
     assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20)"
+
+
+def test_a_quota_card_holds_every_entry_on_its_account_and_listing_shows_it(
+        brief, tmp_path):
+    from moxi_launcher import room
+
+    class AccountUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+        JobStart = SimpleNamespace
+
+        def __init__(self):
+            super().__init__()
+            self.accounts = []
+            self.begun = []
+
+        def account_home(self, harness, account, *, env=None):
+            self.accounts.append((harness, account))
+            root = f"/accounts/{account}"
+            return SimpleNamespace(
+                usage_account_id=account,
+                harness=harness,
+                variable="AGY_CONFIG_HOME",
+                value=root,
+                source_root=f"{root}/projects",
+            )
+
+        def state_home(self, *, env=None):
+            return "/state/usage"
+
+        def begin_job(self, run_id, entry, harness, account, work, model, started_at,
+                      *, env=None):
+            self.begun.append((entry, account))
+            values = {
+                "run_id": run_id,
+                "usage_account_id": account,
+                "harness": harness,
+                "source_root": f"/accounts/{account}/projects",
+                "started_at": started_at,
+            }
+            return SimpleNamespace(as_dict=lambda: values)
+
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("""\
+[rotation.neon-one]
+harness = "antigravity"
+target = "slot"
+usage_account = "neon"
+
+[rotation.neon-two]
+harness = "antigravity"
+target = "slot"
+usage_account = "neon"
+
+[rotation.other]
+harness = "antigravity"
+target = "slot"
+usage_account = "other"
+""")
+    job = add(brief, tmp_path, "--id", "j")
+    at = datetime.now(timezone.utc)
+    room_at = at + timedelta(hours=2)
+    conn = store.connect()
+    try:
+        queue_store.add_event(
+            conn,
+            job,
+            quota.EVENT,
+            quota.detail(
+                harness="antigravity",
+                usage_account="neon",
+                entry="neon-one",
+                room_at=room_at.timestamp(),
+                seen_at=store.stamp(at),
+                slot="3",
+                request_id="r-old",
+                card_text="Individual quota reached",
+            ),
+        )
+    finally:
+        conn.close()
+
+    usage = AccountUsage()
+    launcher = Launcher()
+    run_tick(usage, launcher, at=at)
+    current = find("j")
+    assert current.state == "running" and current.entry == "other", (
+        current.state, current.reason, usage.asked_accounts)
+    assert {account for _, account in usage.accounts} == {"neon", "other"}
+    assert usage.begun == [("other", "other")]
+    expected = room.expected(room_at.timestamp())
+    assert current.runs[0]["usage_account"] == "other"
+    assert len(launcher.requests) == 1
+    lines = "\n".join(tick.listing(room_api=usage).lines)
+    for entry in ("neon-one", "neon-two"):
+        assert (f"{entry}  antigravity, in rotation, running 0 of 1, no room: "
+                f"agy's quota card: Individual quota reached, room expected {expected}") \
+            in lines
+    assert "other  antigravity, in rotation, running 1 of 1, room" in lines
 
 
 # -- queue remove --end and a waiter settling meanwhile --------------------------------------

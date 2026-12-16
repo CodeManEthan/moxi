@@ -150,6 +150,8 @@ PARSES = [
     (["handoffs", "--key", "planner"], {"verb": "handoffs", "key": "planner"}),
     (["deliver", "r-1", "--pid", "4242"],
      {"verb": "deliver", "request_id": "r-1", "pid": 4242}),
+    (["queue", "release", "--room", "neon"],
+     {"verb": "queue", "action": "release", "job": None, "room": "neon"}),
 ]
 
 
@@ -221,6 +223,8 @@ REFUSED = [
     ["handoff", "dir", "h.md"],
     ["handoff", "dir", "--key", "lead"],
     ["deliver", "r-1"],
+    ["queue", "release"],
+    ["queue", "release", "j", "--room", "neon"],
 ]
 
 
