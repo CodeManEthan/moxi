@@ -568,7 +568,9 @@ or `git add [--] <path>...`; and a new `git commit` with `-a`/`--all`,
 and history-rewriting forms such as `--amend` are refused;
 writing, editing and reading (with a `limit`) `.md` files under the handoff folder and
 under the round folder (when it names an existing folder), and Codex's `apply_patch` of
-such files;
+such files (on OpenCode, its `write`, `edit` and `read` with `filePath` or `path`, its
+`bash` with `command` and `workdir`, and its `apply_patch` with `patchText`; comms' tools
+by OpenCode's names, `comms_send` and the rest);
 `moxi repo rules`; comms' tools and `moxi comms send`, `reply`, `agents`, `whoami`,
 `history` and `remove` on the shell; `moxi launcher handoff dir`;
 `moxi launcher relaunch --self --handoff FILE` with FILE a `.md` file under the handoff
@@ -674,7 +676,8 @@ the fixed token rule.
 Markers live in `STATE/usage/ceiling/<session>/<agent>/`; `moxi usage marks` lists the
 agents past the ceiling. The guard covers Claude and Codex subagents, but a Codex child's
 own prompt is encrypted, so it cannot match a scope and falls under the default fixed-token
-rule. Turns runs no guard on OpenCode.
+rule. On OpenCode the guard runs through turns' plugin for each call of a child session,
+and reads OpenCode's own tools as the stop does (below).
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- turns' OpenCode host judges and tells its own session's tool calls. It serves a hook
+  server, named in its server's environment (`MOXI_TURNS_OPENCODE_HOST`), and turns'
+  OpenCode plugin then sends each call there through `moxi-turns-ping --harness opencode`
+  before it runs (a refusal is thrown) and after it runs (the `after-tool` rows' text is
+  appended to the tool's output). The host answers only for its own session and its
+  child sessions; any other session's call is judged as the guards-only ping judges it.
+  The host no longer asks the `after-tool` rows from its event stream, and the
+  listeners' start context, dropped before, goes before the first delivery it posts.
+  `moxi_turns.opencode_points(env)` reads whether the plugin placed for an environment
+  can do this (both points only for this turns' own copy naming that environment's ping),
+  and `OpenCodeHarness.tool_points()` gives that read where it was always neither.
+  A plugin placed by an older turns keeps judging calls guards-only until `moxi install
+  turns` places it again.
 - A Claude turn that ends on a reply Claude Code made up, with no model request, says so (`synthetic`), with the API error's kind and the limit's stated reset.
 - A reporting child's stamp takes `group_by_topic`, read only with `stream_findings`.
   The child then names two or three topics first with `moxi turns report --topics
