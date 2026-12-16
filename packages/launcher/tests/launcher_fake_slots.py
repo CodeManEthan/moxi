@@ -218,7 +218,7 @@ class Items:
 class Screen:
     name: str
     phrases: tuple[str, ...]
-    option: str
+    option: str | None
     move: bool
     then: str
     marker: str = "❯"
@@ -298,7 +298,7 @@ AGY_FILE_ACCESS = Screen(
 AGY_QUOTA = Screen(
     name="AGY_QUOTA",
     phrases=("Individual quota reached", "Resets in"),
-    option="", move=False, then="gone", marker=">", ruled=True,
+    option=None, move=False, then="gone", marker=">", ruled=True,
     answerable=False)
 AGY_CARD = Screen(
     name="AGY_CARD",
