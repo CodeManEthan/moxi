@@ -149,6 +149,82 @@ def test_opencode_stop_ends_the_window_before_restoring_the_terminal(monkeypatch
     assert [event[0] for event in events] == ["spawn", "end", "take-back"]
 
 
+def _stopping_opencode_window(monkeypatch, *, thread_alive):
+    from moxi import proc as moxi_proc
+    from moxi_turns import opencode_host
+    from moxi_turns import procs
+
+    events = []
+
+    class Proc:
+        returncode = None
+
+        def terminate(self):
+            events.append("term")
+
+    proc = Proc()
+
+    class Lifeline:
+        @staticmethod
+        def close():
+            events.append("lifeline")
+            proc.returncode = 0
+
+    proc.lifeline = Lifeline()
+
+    class RunThread:
+        def join(self, timeout=None):
+            events.append(("join", timeout))
+
+        @staticmethod
+        def is_alive():
+            return thread_alive
+
+    class Terminal:
+        @staticmethod
+        def take_back():
+            events.append("take-back")
+
+    monkeypatch.setattr(opencode_host, "WINDOW_POLL", 0.25)
+    monkeypatch.setattr(procs, "TERM_GRACE", 3.0)
+    monkeypatch.setattr(moxi_proc, "KILL_GRACE", 4.0)
+    monkeypatch.setattr(
+        opencode_host,
+        "_exited",
+        lambda found: found.returncode is not None,
+    )
+    monkeypatch.setattr(
+        opencode_host,
+        "_wait_exit",
+        lambda found, timeout_s: found.returncode is not None,
+    )
+    window = OpenCodeWindow(object(), fd=0)
+    window.proc = proc
+    window.terminal = Terminal()
+    window._thread = RunThread()
+    return window, proc, events
+
+
+def test_opencode_stop_ends_a_window_whose_run_thread_outlasts_shutdown(monkeypatch):
+    window, proc, events = _stopping_opencode_window(monkeypatch, thread_alive=True)
+
+    window.stop()
+    window._take_back()
+
+    assert proc.returncode == 0
+    assert events == [("join", 10.25), "term", "lifeline", "take-back"]
+
+
+def test_opencode_stop_ends_a_window_after_its_run_thread_died(monkeypatch):
+    window, proc, events = _stopping_opencode_window(monkeypatch, thread_alive=False)
+
+    window.stop()
+    window._take_back()
+
+    assert proc.returncode == 0
+    assert events == [("join", 10.25), "term", "lifeline", "take-back"]
+
+
 def test_ready_wait_prints_once_and_gives_up_with_current_reason():
     class Host:
         generation = None

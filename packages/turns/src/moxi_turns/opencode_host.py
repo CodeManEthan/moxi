@@ -173,6 +173,8 @@ class OpenCodeWindow:
         self.opened = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._take_back_lock = threading.Lock()
+        self._taken_back = False
 
     def start(self) -> "OpenCodeWindow":
         self._thread = threading.Thread(target=self.run, daemon=True,
@@ -184,9 +186,16 @@ class OpenCodeWindow:
         self._stop.set()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
+            from moxi import proc as moxi_proc
+
             from .procs import TERM_GRACE
 
-            thread.join(timeout=TERM_GRACE * 2)
+            timeout_s = WINDOW_POLL + TERM_GRACE + TERM_GRACE + moxi_proc.KILL_GRACE
+            thread.join(timeout=timeout_s)
+        proc = self.proc
+        if proc is not None:
+            self._end(proc)
+            self._take_back()
 
     def run(self) -> None:
         while not self._stop.is_set():
@@ -257,6 +266,8 @@ class OpenCodeWindow:
         if binary is None:
             raise OSError("no opencode binary resolves for the window")
         argv = window_argv(binary, url, harness.session_id)
+        with self._take_back_lock:
+            self._taken_back = False
         self.terminal.save()
         out = None
         if os.name != "nt":
@@ -292,7 +303,11 @@ class OpenCodeWindow:
         _wait_exit(proc, TERM_GRACE + moxi_proc.KILL_GRACE)
 
     def _take_back(self) -> None:
-        self.terminal.take_back()
+        with self._take_back_lock:
+            if self._taken_back:
+                return
+            self.terminal.take_back()
+            self._taken_back = True
 
 
 def _exited(proc: subprocess.Popen) -> bool:
