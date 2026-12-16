@@ -186,6 +186,16 @@ nothing.
 `room()` says whether a harness has room under a limit rule. You keep the rule. usage
 checks its shape.
 
+The optional `plan` key names the harness whose plan readings the rule reads. Without
+it, the rule reads the harness whose room was asked for. The answer still names that
+entry harness, but its windows, account selection and wording come from `plan`. An
+explicit `usage_account` must belong to the plan harness.
+
+For example, an OpenCode rule with `plan = "codex"` reads Codex's `5h` and `7d`
+readings. It matches the OpenCode lane's spending only when OpenCode uses the same
+ChatGPT account. Another account, an API key or another provider spends a different
+limit, and Moxi cannot inspect OpenCode's sign-in.
+
 A mark names a window and either a percent or a pace. A percent mark is over when the
 used percent is at or past the mark. A pace mark is over when the used percent is
 strictly above its line, `pace` times the fraction of the window already passed, times
@@ -213,8 +223,8 @@ reason as its state (`stale`, `unread` or `unavailable`), and room follows
 left under it. A known no beats a window that cannot be told. usage schedules nothing
 from `room_at`.
 
-`check_rule(harness, rule)` lists every problem with the rule's shape, then a harness
-with no reader or a main window that reader does not give. It reads no reading.
+`check_rule(harness, rule)` lists every problem with the rule's shape, then a selected
+plan harness with no reader or a main window that reader does not give. It reads no reading.
 `rule(rule)` reads the same shape and raises `RuleError` at the first problem. `room()`
 checks a rule the same way whether it gets a mapping or a `Rule`.
 

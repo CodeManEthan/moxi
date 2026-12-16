@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A rotation limit rule may set `plan` to the harness whose plan readings it reads;
+  without it, the entry harness is used as before. A cross-plan entry warns that Moxi
+  cannot inspect the lane's sign-in. The queue checks room against the plan harness's
+  compatible account while launching on the entry's own account.
 - A harness's catalog says in `[catalog.traits]` what the launcher does with its launched
   session: whether turns reads it and how it is found (`turns`), whether a directed wait
   reads its agents list (`agents`), whether the launcher resumes, parks and relaunches

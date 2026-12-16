@@ -1129,18 +1129,17 @@ class LimitMark:
 
 @dataclass(frozen=True, slots=True)
 class Rule:
-    """The plan reader, room marks, wrap marks, and what to do when a window can't be
-    told.
+    """Room marks, wrap marks, what to do when a window can't be told, and the reader.
 
-    `plan` names the harness whose plan readings the rule reads; None reads the entry
-    harness. `when_unknown` is `wait` or `go`. A rule with no marks and no wrap marks is
+    `when_unknown` is `wait` or `go`. `plan` names the harness whose plan readings the
+    rule reads; None reads the entry harness. A rule with no marks and no wrap marks is
     no rule.
     """
 
-    plan: str | None = None
     marks: tuple[LimitMark, ...] = ()
     wrap_marks: tuple[LimitMark, ...] = ()
     when_unknown: str = "wait"
+    plan: str | None = None
 
 
 _RULE_FIELDS = frozenset({"marks", "plan", "wrap_marks", "when_unknown"})
@@ -1154,27 +1153,26 @@ _MINUTE_WINDOW = re.compile(r"([1-9]\d*)m\Z")
 def rule(mapping: Mapping[str, Any]) -> Rule:
     """The limit rule `mapping` describes.
 
-    Raises `RuleError`, naming the key, when the shape is refused: a window key that
-    does not parse, a mark with neither or both of `percent` and `pace`, a percent
-    outside 0 to 100, a pace that is not a number above 0, a pace mark in `wrap_marks`,
-    an unknown field, or a `when_unknown` other than `wait` or `go`.
+    `plan`, when present, names a harness in `HARNESSES`; it does not need to match the
+    harness whose room is being checked. Raises `RuleError`, naming the key, for every
+    other bad field or value.
     """
     problems = _shape_problems(mapping)
     if problems:
         raise RuleError(problems[0])
-    return Rule(plan=mapping.get("plan"),
-                marks=_marks_of(mapping.get("marks", ())),
+    return Rule(marks=_marks_of(mapping.get("marks", ())),
                 wrap_marks=_marks_of(mapping.get("wrap_marks", ())),
-                when_unknown=str(mapping.get("when_unknown", "wait")))
+                when_unknown=str(mapping.get("when_unknown", "wait")),
+                plan=mapping.get("plan"))
 
 
 def check_rule(harness: str, mapping: Mapping[str, Any]) -> list[str]:
     """Every problem with `mapping` as a limit rule for `harness`.
 
-    The shape problems are those `rule` raises, all of them. A harness with no reader,
-    and a main window (`5h` or `7d`) its reader does not give, are named too. A window
-    such as `7d opus` or `60m` is not a main window: it passes here and reads unread
-    when the store has none. This reads no reading.
+    The shape problems are those `rule` raises, all of them. Reader problems use
+    `mapping["plan"]` when present, otherwise `harness`. A selected harness with no
+    reader, and a main window (`5h` or `7d`) its reader does not give, are named too.
+    This reads no reading.
     """
     plan = _plan_harness(harness, mapping)
     return _shape_problems(mapping) + _harness_problems(plan, mapping)
@@ -1439,11 +1437,13 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
          usage_account: str | None = None) -> Room:
     """Whether `harness` has room under `rule` at `now`.
 
-    `rule` is a limit-rule mapping or a `Rule`. None, or a rule with no marks and no
-    wrap marks, is no rule: room, and no wrap. A mapping or a `Rule` whose shape
-    `rule()` refuses raises `RuleError`. A harness with no reader, or a main window
-    (`5h` or `7d`) its reader does not give, answers `no-reader` and is not an error.
-    Any other harness name is not an error either.
+    `rule` is a limit-rule mapping or a `Rule`. Its `plan` selects the harness whose
+    readings, compatible account and wording are used; it defaults to `harness`.
+    The answer's `harness` remains the harness being checked. An explicit
+    `usage_account` must belong to the selected plan harness. None, or a rule with no
+    marks and no wrap marks, is no rule: room, and no wrap. A bad rule raises
+    `RuleError`. A selected harness with no reader, or a main window its reader does
+    not give, answers `no-reader` and is not an error.
 
     A mark is over, under or cannot be told by `_mark_over`, and the wrap marks use
     that same test. The first match decides room: no marks; no reader; some mark over
@@ -1530,10 +1530,12 @@ def _rule_mapping(value: Rule) -> dict[str, Any]:
     """A `Rule` as the mapping `rule()` reads, so a hand-built one is checked by the
     same shape rules. A field that is not what a `Rule` holds is passed as it is, for
     the check to name."""
-    return {"plan": value.plan,
-            "marks": _marks_mapping(value.marks),
-            "wrap_marks": _marks_mapping(value.wrap_marks),
-            "when_unknown": value.when_unknown}
+    mapping = {"marks": _marks_mapping(value.marks),
+               "wrap_marks": _marks_mapping(value.wrap_marks),
+               "when_unknown": value.when_unknown}
+    if value.plan is not None:
+        mapping["plan"] = value.plan
+    return mapping
 
 
 def _marks_mapping(marks: Any) -> Any:

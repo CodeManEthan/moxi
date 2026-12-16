@@ -56,7 +56,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from moxi import files
+from moxi import files, harnesses as harness_table
 from moxi.config import ConfigError
 
 from . import accounts, catalog, presets
@@ -365,7 +365,7 @@ def check_entry(item: Entry, found: presets.Presets, *,
                         f"a rule's keys are {', '.join(LIMIT_KEYS)}", "unknown-key")
             plan = limit.get("plan")
             if isinstance(plan, str) and harness is not None and plan != harness:
-                shown = catalog.load(harness).display_name
+                shown = harness_table.display_name(harness)
                 bad("limit.plan",
                     f"limit.plan reads {plan}'s plan for {shown}; this is correct only "
                     f"when {shown} spends the same account's plan, and Moxi cannot "
@@ -687,7 +687,7 @@ def parse_value(key: str, text: str) -> object:
         return [word.strip() for word in text.split(",") if word.strip()]
     if key.startswith("limit."):
         inner = key.split(".", 1)[1]
-        if inner == "when_unknown" and not text.lstrip().startswith('"'):
+        if inner in ("plan", "when_unknown") and not text.lstrip().startswith('"'):
             return text.strip()
         return _toml(key, text)
     if key == "fork_base":
@@ -695,8 +695,8 @@ def parse_value(key: str, text: str) -> object:
                        "write each as [[rotation.NAME.fork_base]] in presets.toml")
     if key == "limit":
         raise BadValue(key, "limit is set one key at a time",
-                       "give limit.marks='[...]', limit.wrap_marks='[...]' or "
-                       "limit.when_unknown=wait|go")
+                       "give limit.plan=HARNESS, limit.marks='[...]', "
+                       "limit.wrap_marks='[...]' or limit.when_unknown=wait|go")
     return text
 
 

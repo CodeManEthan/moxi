@@ -2073,6 +2073,14 @@ when usage or the account is unavailable; an accountless entry keeps working wit
 usage. Every selected run is bracketed in usage's passive job log from before launch
 until settlement, and its room checks use the account the run will launch on (above).
 
+A rotation entry's `[rotation.NAME.limit]` table may set `plan = "HARNESS"`. The key
+names the harness whose plan readings the rule reads and defaults to the entry harness.
+A cross-plan OpenCode rule with `plan = "codex"` is correct only when the lane spends
+the same ChatGPT account's plan. Another account, an API key or another provider spends
+a different limit, and Moxi cannot inspect OpenCode's sign-in. `presets check` warns
+instead of refusing the entry. The room check selects the plan harness's compatible
+account; the launch still uses the entry's `usage_account`.
+
 The settings, each a flag of `queue add`:
 
 | flag | default | what |

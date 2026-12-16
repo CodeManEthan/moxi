@@ -1428,6 +1428,44 @@ def test_the_room_check_asks_with_the_rotation_usage_account_when_no_core_row(
     assert "usage-error" not in (job.reason or "")
 
 
+def test_a_cross_plan_rooms_on_the_plan_account_but_launches_on_the_lane_account(
+        brief, tmp_path):
+    class CrossPlanUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+        JobStart = SimpleNamespace
+
+        def account_home(self, harness, account, *, env=None):
+            assert (harness, account) == ("opencode", "lane")
+            return SimpleNamespace(
+                usage_account_id="lane", harness=harness,
+                variable="OPENCODE_CONFIG_DIR", value="/accounts/lane",
+                source_root="/accounts/lane")
+
+        def begin_job(self, run_id, entry, harness, account, work, model, started_at,
+                      *, env=None):
+            values = dict(run_id=run_id, usage_account_id=account, harness=harness,
+                          source_root="/accounts/lane", started_at=started_at)
+            return SimpleNamespace(as_dict=lambda: values)
+
+    usage = CrossPlanUsage()
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[rotation.open]\nharness = "opencode"\nusage_account = "lane"\n'
+        '[rotation.open.limit]\nplan = "codex"\n'
+        'marks = [{ window = "5h", percent = 90 }]\n')
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+
+    job = find("j")
+    assert job.state == "running", (job.state, job.reason)
+    assert job.last_run["usage_account"] == "lane"
+    assert usage.asked_accounts == [None]
+    assert launcher.requests[0].account_choice.id == "lane"
+    assert launcher.requests[0].stamps == {"MOXI_USAGE_ACCOUNT": "lane"}
+
+
 def test_an_unlisted_queue_launch_applies_the_rule_over_no_readings(brief, tmp_path):
     main = tmp_path / "accounts" / "main"
     outside = tmp_path / "outside"
