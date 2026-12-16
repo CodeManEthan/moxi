@@ -1,4 +1,4 @@
-"""Reply reminders on Codex through turns, and on OpenCode's existing delivery."""
+"""Reply reminders on Codex and OpenCode through turns' stop handler."""
 
 from __future__ import annotations
 
@@ -8,14 +8,10 @@ import pytest
 from conftest import clock_reads_warm, frame_kinds, wait_until
 
 from moxi_comms import codex_threads, owed
-from moxi_comms.adapters import opencode as oc
-from moxi_comms.adapters import opencode_roster
 from moxi_comms.adapters.codex import CodexAdapter
 from moxi_comms.adapters.codex_roster import CodexAgent
-from moxi_comms.adapters.opencode import OpenCodeAdapter
-from moxi_comms.adapters.opencode_roster import OpenCodeAgent
-from fake_opencode import FakeOpenCode
 from fake_turns import FakeSession, fake_find
+from opencode_host_kit import fast_backoff, hosted_adapter
 
 CODEX = "planner@proj-a"
 OPENCODE = "coder@proj-a"
@@ -130,138 +126,50 @@ def test_an_interrupted_turn_voids_the_reminder_and_marks_the_digest_unhandled(
     assert unanswered(rig) == {}
 
 
-# OpenCode: reply reminders on comms' own delivery.
-
-class Handle:
-    def __init__(self, fake):
-        self.fake = fake
-        self.alive = True
-        self.returncode = None
-
-    def wait_listening(self, timeout=None):
-        return self.fake.url
-
-    def stop(self):
-        pass
-
+# OpenCode: reply reminders through turns' stop handler (the hosted body the Codex
+# cases above already drive; what is OpenCode's own is the window's `/new`).
 
 @pytest.fixture
-def fake():
-    server = FakeOpenCode(password=PASSWORD, default_model="opencode/minimax-m3.1-flash-free",
-                          heartbeat=0.5, auto=False).start()
-    yield server
-    server.stop()
-
-
-@pytest.fixture
-def opencode(rig, fake, tmp_path, monkeypatch):
-    monkeypatch.setattr(oc, "FLUSH_RETRY", 0.05)
-    agent = OpenCodeAgent(qualified=OPENCODE, name="coder", scope="proj-a",
-                          cwd=str(tmp_path),
-                          session_file=opencode_roster.session_path(OPENCODE),
-                          models=["opencode/minimax-m3.1-flash-free"])
-    adapter = OpenCodeAdapter(agent, spawn=False, server=Handle(fake), password=PASSWORD,
-                              autoreconnect=True, backoff=itertools.repeat(0.05),
-                              clock=rig.clock)
-    fake.on_log = adapter.on_log_line
+def opencode(rig, tmp_path):
+    adapter, _session = hosted_adapter(
+        rig, tmp_path, qualified=OPENCODE, autoreconnect=True,
+        backoff=fast_backoff())
     adapter.start()
     yield adapter
     adapter.stop()
 
 
-def texts(fake):
-    return [" ".join(part.get("text", "") for part in (body or {}).get("parts") or [])
-            for method, path, body in fake.requests
-            if method == "POST" and path.endswith("/prompt_async")]
-
-
-def opencode_owes(rig, adapter, fake, text="ship it"):
+def opencode_owes(rig, adapter, text="ship it"):
     msg = rig.post_as_operator([OPENCODE], text)
     assert wait_until(lambda: msg.id in adapter.reply_ledger.debts)
-    assert wait_until(lambda: adapter.busy)
+    assert wait_until(lambda: adapter.fake.open_turn is not None)
     injected(rig, OPENCODE, msg)
     return msg
 
 
-def test_an_opencode_debt_reads_back_through_the_claim_sockets_mail(rig, opencode, fake):
-    msg = opencode_owes(rig, opencode, fake)
+def test_an_opencode_debt_reads_back_through_the_claim_sockets_mail(rig, opencode):
+    msg = opencode_owes(rig, opencode)
     owed_rows = opencode.claims.dispatch("mail", None)["owed"]
     assert [(row["message_id"], row["why"]) for row in owed_rows] == [(msg.id, "operator")]
     assert owed_rows[0]["delivered_at"] is not None
 
 
-def reminders(fake):
-    return [text for text in texts(fake) if text.startswith("comms: you are ending this turn")]
-
-
-def test_an_owing_turn_end_with_no_work_posts_the_reminder_as_the_adapters_line(
-        rig, opencode, fake, frames):
-    msg = opencode_owes(rig, opencode, fake)
-    sid = opencode.session_id
-    fake.finish(sid)
-    assert wait_until(lambda: reminders(fake)), texts(fake)
+def test_an_owing_opencode_stop_is_held_by_turns_holder(rig, opencode):
+    msg = opencode_owes(rig, opencode)
     debt = opencode.reply_ledger.debts[msg.id]
-    assert reminders(fake) == [owed.reminder_text([debt], rig.clock())]
-    # The adapter marks itself blocked once the reminder's post returns, a moment
-    # after the stub has the reminder.
+    answer = opencode.fake.stop(stop_hook_active=False, task_types=(), crons=0)
+    assert answer == owed.reminder_text([debt], rig.clock())
+    assert opencode.blocked and debt.pending
+
+
+def test_a_window_clear_empties_the_debts_and_ends_the_reminder(rig, opencode, frames):
+    opencode_owes(rig, opencode)
+    sid = opencode.thread_id
+    opencode.fake.stop(stop_hook_active=False, task_types=(), crons=0)
     assert wait_until(lambda: opencode.blocked)
-    assert opencode.turn_blocks == 1 and debt.pending
-    assert frame_kinds(frames, "turn")[-1]["handled_ids"] == [msg.id]
-    assert wait_until(lambda: opencode.busy)
-    assert opencode.pending == {}
-
-
-def test_the_reminder_turns_end_counts_it_and_unanswered_is_sent(
-        rig, opencode, fake, frames):
-    msg = opencode_owes(rig, opencode, fake)
-    sid = opencode.session_id
-    fake.finish(sid)
-    assert wait_until(lambda: opencode.blocked and opencode.busy)
-    turns = len(frame_kinds(frames, "turn"))
-    fake.finish(sid)
-    assert wait_until(lambda: msg.id in unanswered(rig))
-    assert unanswered(rig)[msg.id]["owing"] == OPENCODE
-    assert wait_until(lambda: not opencode.blocked)
-    assert opencode.reply_ledger.debts == {} and opencode.turn_blocks == 0
-    assert len(reminders(fake)) == 1
-    ended = frame_kinds(frames, "turn")
-    assert len(ended) == turns + 1
-    assert ended[-1]["handled_ids"] == [] and ended[-1]["unhandled_ids"] == []
-
-
-def test_another_turn_end_before_the_reminders_voids_it(rig, opencode, fake, monkeypatch):
-    msg = opencode_owes(rig, opencode, fake)
-    sid = opencode.session_id
-    real = opencode.deliver_line
-    taken = []
-
-    def lost(line, *, message_id=None):
-        taken.append(line)
-        return True
-
-    monkeypatch.setattr(opencode, "deliver_line", lost)
-    fake.finish(sid)
-    assert wait_until(lambda: opencode.blocked)
-    assert len(taken) == 1
-    monkeypatch.setattr(opencode, "deliver_line", real)
-    fake.control("type", {"session": sid, "text": "his own prompt"})
-    assert wait_until(lambda: opencode.busy)
-    fake.finish(sid)
-    assert wait_until(lambda: reminders(fake))
-    assert not opencode.reply_ledger.debts[msg.id].counted
-    assert unanswered(rig) == {}
-
-
-def test_a_window_clear_empties_the_debts_and_ends_the_reminder(rig, opencode, fake, frames):
-    opencode_owes(rig, opencode, fake)
-    sid = opencode.session_id
-    fake.finish(sid)
-    assert wait_until(lambda: opencode.blocked)
-    fake.control("new-session", {})
-    # The follow sets `session_id` before it empties the debts and sends the ready last,
-    # so the test waits on the ready.
+    opencode.fake.clear()
     assert wait_until(lambda: [f for f in frame_kinds(frames, "ready")
                                if f.get("source") == "clear"])
-    assert opencode.session_id != sid
+    assert opencode.thread_id != sid
     assert opencode.reply_ledger.debts == {} and not opencode.blocked
     assert unanswered(rig) == {}
