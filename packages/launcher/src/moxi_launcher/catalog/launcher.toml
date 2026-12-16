@@ -4,7 +4,7 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex", "grok", "muse", "antigravity", "opencode"]
+values = ["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi"]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
@@ -44,6 +44,15 @@ doc = "Start in notes' inbox folder of this slug, a new one-off, made at launch.
 fork = "copy"
 label = "Inbox folder"
 carry = false
+
+[account]
+type = "string"
+default = ""
+doc = "The core account id this launch runs under."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Account"
 
 [profile_dir]
 type = "path"

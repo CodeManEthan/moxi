@@ -103,9 +103,15 @@ out of the harness. This package is turns' whole public API, the announcement's
                                             # host as a process of its own:
                                             # wait_ready(harness_pid=its pid)
     turns.opencode_host_available()      # True when the OpenCode host can start (an
-                                         # opencode binary, and Unix sockets here)
+                                         # opencode binary resolves)
+    turns.opencode.launch_config(options, instructions_path)
+                                         # the config object the host lays into its
+                                         # server: options, with turns' instructions
+                                         # named when there is an instructions file
     lookup = turns.opencode_command_lookup(binary, version, env)   # OpenCode's agent
                                          # shell and its bare-moxi application path
+    turns.pi_leg_available()             # True when turns can serve a Pi run's
+                                         # endpoint (Unix sockets here)
     turns.Guard(name, calls, *, who="any", match=None, match_flags="", judge=None,
                 deny="", wants=(), on_error="allow", deadline_ms=500, switch=None,
                 sessions=None, doc="", step="call")
@@ -151,6 +157,10 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # of that harness
     turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
     turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
+    turns.opencode_points(env=None)   # {"pre", "after", "reason"}: whether turns acts
+                              # at OpenCode's calls for env's environment, read from the
+                              # plugin placed there (both true only for this turns' own
+                              # copy naming this environment's ping)
     s.invocation(invocation)  # {state, end} of a child firing this session holds
     turns.command_word_index(command, *, dialect="sh")   # the index of the word naming
                               # what a command runs, past assignments (PowerShell's too),
@@ -194,6 +204,8 @@ _WHERE = {
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
     "opencode_host_available": "opencode_host",
     "opencode_command_lookup": "opencode_shell",
+    "opencode_points": "opencode_plugin",
+    "pi_leg_available": "pi_endpoint",
     **dict.fromkeys(("Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost",
                      "Ended", "Ran", "Shells", "LeftShell", "Failed", "Ready",
                      "TurnStarted", "TurnSteered", "TurnEnded", "DeliveryRef", "Gone",
@@ -226,6 +238,8 @@ __all__ = [
     "opencode",
     "opencode_host_available",
     "opencode_command_lookup",
+    "opencode_points",
+    "pi_leg_available",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
     "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
     "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",

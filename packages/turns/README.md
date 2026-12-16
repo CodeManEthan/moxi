@@ -77,8 +77,15 @@ one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
 `opencode attach` in its terminal unless it runs with `--no-window`. With no window it
 answers every permission ask of its session and its subagents' at once, `reject`
 (`once` with `--auto-approve`), as `opencode run` does, so a run nobody watches never
-waits on one; with a window the person answers them. It needs Unix sockets, which some
-Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can start.
+waits on one; with a window the person answers them. `moxi_turns.opencode_host_available()`
+says whether it can start: an `opencode` binary resolves. At each main-loop idle it
+asks the stop handler and posts a non-empty answer into the idle session as one
+prompt of the same turn, it puts the `prompt` listeners' context before each
+delivery it posts, and the listeners' start context before the first one, and with a
+window it follows the window's new session. It judges and tells its own session's tool
+calls and its subagents' through turns' plugin (below, "Under turns' OpenCode host").
+`moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
+object the host lays into its server.
 
 ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
 session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
@@ -270,9 +277,12 @@ example `moxi config set turns guards.removal true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. A listed `moxi turns report` command also admits one single-quoted argument,
-  or one double-quoted argument with its shell-active characters backslash-escaped; the
-  second form carries apostrophes. No command may follow it. Claude Code exposes this
+  <tool>`. A listed `moxi turns report` command also admits one text argument,
+  single-quoted or double-quoted with its shell-active characters backslash-escaped (the
+  second form carries apostrophes), and its finding words: `--finding`, `--done`, and
+  `--topic` or `--topics` with a quoted argument or a plain name. A quoted argument may
+  not start with a dash, unless a space follows it or it is a negative number, so a
+  quoted `--file` or a prefix of it is refused like a plain one. No command may follow it. Claude Code exposes this
   shell call as Bash, including Git Bash on Windows; a Windows host with no Bash refuses
   command entries at launch. A refused shell call also names the plain-pipeline rule and
   every admitted shell form, or says that there are none. It fails closed: a broken
@@ -499,6 +509,27 @@ The plugin uses only the runtime's own modules. It is one default export with th
 its `setup`, so an OpenCode 2 run is guarded as an OpenCode 1 run is; turns' OpenCode
 host itself starts OpenCode 1 only.
 
+Under turns' OpenCode host. The host serves a hook server and names it in its server's
+environment (`MOXI_TURNS_OPENCODE_HOST`). With that variable set, the plugin runs the
+ping without `--guards-only`, with `--point pre` before each call and `--point after`
+after it (OpenCode 1's `tool.execute.after`). The ping asks the host, which judges the
+call by its own guard table before it runs and asks the `after-tool` rows after; the
+plugin appends their text to the tool's output after a blank line, so the model reads
+it. The host answers only for its own session and that session's child sessions: an
+`opencode` run started inside a hosted session's shell inherits the variable, and its
+calls are judged as the guards-only ping judges them. When the host doesn't answer, the
+ping judges the call itself and an after call adds nothing. Without the variable the
+plugin is the guards-only plugin above. OpenCode 2's `setup` registers the before hook
+only.
+
+The host's tool points are read from the placed plugin: `moxi_turns.opencode_points(env)`
+gives `{"pre", "after", "reason"}`, both true only when the plugin in that environment's
+plugin folder is byte for byte this turns' own and its settings name this environment's
+ping. A missing copy, one from an older turns, or one another environment placed reads
+false, with the reason; `moxi install turns` places it again. The host logs the read at
+each server start, and `OpenCodeHarness.tool_points()` gives it for the process's own
+environment.
+
 `moxi install turns` places that plugin and its settings file in your OpenCode plugin
 folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
 (`%USERPROFILE%\.config\opencode\plugins` on Windows), so every OpenCode run on the
@@ -534,6 +565,9 @@ and sends the report itself:
     moxi turns report "Found: ..."
     moxi turns report --file report.md
     moxi turns report --finding "Found so far: ..."
+    moxi turns report --topics "Deploy history, Config"
+    moxi turns report --finding "Found so far: ..." --topic "Config"
+    moxi turns report --topic "Config" --done
 
 The command hands the text to the session's own endpoint, which holds it for the check
 and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
@@ -541,7 +575,15 @@ A Claude Code fork is told `End with one word.` in place of `Stop now.`, so its 
 reply is as short as it can be.
 With `stream_findings` in the stamp, `--finding` posts one unchecked finding at once
 without changing the held final report, its tries or the invocation's state. A report
-route without a finding post refuses it.
+route without a finding post refuses it. With `group_by_topic` in the stamp as well, the
+child names two or three topics first with `--topics` (names separated by commas,
+posted as `Topics: A, B`), each finding names one of them with `--topic` and is posted
+under the line `Topic A:`, and a finished topic gets one done line with `--topic A
+--done`, posted as `Topic A is done`. A finding before the topics are named, with no
+topic or one not named, or on a done topic is refused, as are a second done line for a
+topic, a second naming and any count but two or three; each refusal names the step it
+misses. Topic names match with case ignored. Without `stream_findings`,
+`group_by_topic` is not read.
 At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
 and the references that must point to something real (`path`: a backticked path, relative
 to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).

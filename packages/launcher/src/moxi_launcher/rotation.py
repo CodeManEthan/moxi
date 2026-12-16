@@ -10,6 +10,7 @@ the seats, the project presets and `[defaults]`:
     accepts = ["build", "check", "recheck", "draft", "bookkeeping", "trial", "command"]
 
     [rotation.codex.limit]           # the limit rule: its keys and shape are usage's
+    plan = "codex"                    # optional: read another harness's plan
     marks = [{ window = "5h", percent = 90 }, { window = "7d", percent = 97 }]
     wrap_marks = [{ window = "5h", percent = 92 }]
 
@@ -55,10 +56,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from moxi import files
+from moxi import files, harnesses as harness_table
 from moxi.config import ConfigError
 
-from . import catalog, presets
+from . import accounts, catalog, presets
 from .catalog import BadValue, Refused
 from .presets import ERROR, WARNING, Problem
 
@@ -82,7 +83,12 @@ REF_WAIT_S = 10.0
 #: read now.
 UNREADABLE = "fork-base-unreadable"
 #: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
-LIMIT_KEYS = ("marks", "wrap_marks", "when_unknown")
+LIMIT_KEYS = (
+    "marks",
+    "plan",
+    "when_unknown",
+    "wrap_marks",
+)
 #: The targets a queued run may take.
 TARGETS = ("headless", "slot")
 MAX_RUNNING = (1, 20)
@@ -226,14 +232,15 @@ def check(found: presets.Presets | None = None, *, env: Mapping[str, str] | None
     out: list[Problem] = []
     for item in entries(found):
         out += check_entry(item, found, check_rule=check_rule,
-                           check_account=check_account, available=available)
+                           check_account=check_account, available=available, env=env)
     return out
 
 
 def check_entry(item: Entry, found: presets.Presets, *,
                 check_rule: Checker | None = None,
                 check_account: AccountChecker | None = None,
-                available: Callable[[str], bool] | None = None) -> list[Problem]:
+                available: Callable[[str], bool] | None = None,
+                env: Mapping[str, str] | None = None) -> list[Problem]:
     """One entry's problems: an unknown key, a harness the catalog lacks
     (`unknown-harness`), a preset that is missing or of another harness, a preset whose
     posture rows differ from `[defaults]` without
@@ -269,6 +276,12 @@ def check_entry(item: Entry, found: presets.Presets, *,
             or not values["usage_account"].strip()):
         bad("usage_account", f"usage_account is {values['usage_account']!r}, not an "
             "account id", "write a non-empty usage account id")
+    elif harness is not None and accounts.configured(harness, env):
+        ids = [account.id for account in accounts.configured(harness, env)]
+        if item.usage_account is not None and item.usage_account not in ids:
+            bad("usage_account", f"usage_account names {item.usage_account!r}, not a "
+                f"listed {harness} account", f"use one of {', '.join(ids)}",
+                "usage-account")
     elif harness is not None and check_account is not None:
         try:
             account_problems = check_account(harness, item.usage_account)
@@ -309,6 +322,16 @@ def check_entry(item: Entry, found: presets.Presets, *,
             f"a queued run's target is {' or '.join(TARGETS)}")
     if "preset" in values:
         out += _preset_problems(item, found, harness)
+        if harness is not None and item.usage_account and accounts.configured(harness, env):
+            kind, _, name = str(item.preset).partition(".")
+            held = found.table(kind).get(name) if kind in presets.KINDS else None
+            if held is not None:
+                pinned = accounts.pin_id({**found.defaults, **held.values}, harness, env)
+                if pinned is not None and pinned != item.usage_account:
+                    bad("usage_account", f"usage_account names {item.usage_account}, but "
+                        f"preset {item.preset} pins {pinned}",
+                        "make the rotation entry and its preset name the same account, "
+                        "or keep one of the pins", "account-conflict")
     limit_s = run_limit_of(item, found)
     if limit_s is not None and item.wall_clock_s <= limit_s:
         bad("wall_clock_s", f"wall_clock_s {item.wall_clock_s} would end each run before "
@@ -333,13 +356,23 @@ def check_entry(item: Entry, found: presets.Presets, *,
         limit = values["limit"]
         if not isinstance(limit, Mapping):
             bad("limit", f"limit is {limit!r}, not a table",
-                f"write it as [rotation.{item.name}.limit] with marks, wrap_marks and "
-                "when_unknown")
+                f"write it as [rotation.{item.name}.limit] with plan, marks, "
+                "wrap_marks and when_unknown")
         else:
             for key in limit:
                 if key not in LIMIT_KEYS:
                     bad(f"limit.{key}", f"limit.{key} is not a limit rule's key",
                         f"a rule's keys are {', '.join(LIMIT_KEYS)}", "unknown-key")
+            plan = limit.get("plan")
+            if isinstance(plan, str) and harness is not None and plan != harness:
+                shown = harness_table.display_name(harness)
+                bad("limit.plan",
+                    f"limit.plan reads {plan}'s plan for {shown}; this is correct only "
+                    f"when {shown} spends the same account's plan, and Moxi cannot "
+                    f"inspect {shown}'s sign-in",
+                    f"sign {shown} in to the account whose {plan} plan this rule reads; "
+                    "another account, an API key or another provider spends a different "
+                    "limit", "plan-account-unchecked", WARNING)
             if check_rule is not None and harness is not None and item.has_rule:
                 try:
                     found_problems = check_rule(harness, dict(limit))
@@ -363,10 +396,11 @@ def check_entry(item: Entry, found: presets.Presets, *,
 def steer_unreachable(harness: str, target: str, *,
                       available: Callable[[str], bool] | None = None) -> str | None:
     """Why a wrap-up steer can't reach a queued run of `harness` on `target` here, or None
-    when turns can reach it: turns reaches no plain harness's session; without turns
-    nothing is reached; and a headless Codex run is reached only under turns' Codex host,
-    which needs turns' codex extra and, headless, Unix sockets (none on Windows)."""
-    if catalog.plain(harness):
+    when turns can reach it: turns reaches no session of a harness whose traits say so
+    (`catalog.traits`, `turns` of `none`); without turns nothing is reached; and a
+    headless Codex run is reached only under turns' Codex host, which needs turns' codex
+    extra and, headless, Unix sockets (none on Windows)."""
+    if catalog.traits(harness).turns == "none":
         return f"turns reaches no {harness} session"
     if not presets._avail(available)("turns"):
         return "turns is not installed"
@@ -653,7 +687,7 @@ def parse_value(key: str, text: str) -> object:
         return [word.strip() for word in text.split(",") if word.strip()]
     if key.startswith("limit."):
         inner = key.split(".", 1)[1]
-        if inner == "when_unknown" and not text.lstrip().startswith('"'):
+        if inner in ("plan", "when_unknown") and not text.lstrip().startswith('"'):
             return text.strip()
         return _toml(key, text)
     if key == "fork_base":
@@ -661,8 +695,8 @@ def parse_value(key: str, text: str) -> object:
                        "write each as [[rotation.NAME.fork_base]] in presets.toml")
     if key == "limit":
         raise BadValue(key, "limit is set one key at a time",
-                       "give limit.marks='[...]', limit.wrap_marks='[...]' or "
-                       "limit.when_unknown=wait|go")
+                       "give limit.plan=HARNESS, limit.marks='[...]', "
+                       "limit.wrap_marks='[...]' or limit.when_unknown=wait|go")
     return text
 
 

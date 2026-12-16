@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- OpenCode's hosted reply check posts its reminder once again and settles the debt after
+  the identity replies.
+- comms' API advertises OpenCode's hosted wrapper in `WRAPPERS`, `HEADLESS` and
+  `ENDS_ON_BIND_TIMEOUT`; `BIND_WAIT` includes its wait. A named OpenCode launch can
+  now run headless with the same exit rule as Claude Code and Codex.
+
+- `moxi comms opencode` runs on turns' OpenCode host, as `moxi comms codex` runs on
+  turns' Codex host: a `--name` form taking the host's flags (`--model`, `--agent`,
+  `--options-file`, `--instructions-file`, joined after layer one, `--auto-approve`,
+  `--resume`, `--fork`, `--no-window`), and the roster form, which still chooses a free
+  model at launch, now from `opencode models --verbose` in the order of OpenCode's model
+  list file, and passes it as `--model` and `small_model`. comms runs no OpenCode server
+  of its own and posts no reminder itself; the reply check runs in the host's stop
+  handler. A roster row that names `binary` is refused (the host finds OpenCode on PATH),
+  `--opencode` and `--ready-wait-s` are gone, and a request on another model is no
+  longer noted. The session record's helpers are `adapters/opencode_record.py`, the
+  model choice `adapters/opencode_models.py`.
+
+- A Claude session whose turn ends on a usage limit or an API error with no model request gets no mail until a request succeeds or the stated reset passes; its directors are told once.
+
+- A teller call's cost no longer grows with its told log: each process keeps a summary
+  per key (numbers, never a line's text) and reads only the lines written since its last
+  read, through the core's `files.open_onward`, plus the lines of the keys it answers
+  about. `retry_told` reads only the keys that may still owe a try or a heads-up. A told
+  log is rewritten once a fifth of its bytes are dead, not each time its first key
+  expires, and a line written after its key's keep has lapsed is left out, so the key
+  reads as never told. No caller changes.
 - Wrappers that run a turns host now share one adapter body and one launch path. Codex
   keeps its thread record, cache path, layer one and Windows host lookup in its own
   adapter, while the Claude and Codex wrappers keep their existing commands and

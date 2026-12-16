@@ -244,6 +244,131 @@ def test_a_route_without_finding_support_refuses_one_clearly(tmp_path):
     assert r.owes
 
 
+# -- findings by topic ------------------------------------------------------------------
+
+
+def topical(tmp_path, route=None, **kw):
+    return reporter(tmp_path, duty(stream_findings=True, group_by_topic=True, **kw),
+                    route=route)
+
+
+def test_group_by_topic_stamps_only_when_set_and_reads_only_with_streaming():
+    d = duty(stream_findings=True, group_by_topic=True)
+    assert rp.read_duty({rp.REPORT_ENV: d.stamp()}) == d and d.by_topic
+    assert "group_by_topic" not in json.loads(duty(stream_findings=True).stamp())
+    assert not duty(group_by_topic=True).by_topic
+    raw = json.loads(d.stamp())
+    raw["group_by_topic"] = "yes"
+    with pytest.raises(rp.DutyError, match="group_by_topic is true or false"):
+        rp.read_duty({rp.REPORT_ENV: json.dumps(raw)})
+
+
+def test_the_start_line_tells_the_topic_steps_only_when_grouping():
+    text = rp.duty_text(duty(stream_findings=True, group_by_topic=True))
+    assert 'moxi turns report --topics "A, B, C"' in text
+    assert '--finding "<text>" --topic "A"' in text
+    assert 'moxi turns report --topic "A" --done' in text
+    assert "act on a topic once it is done" in text
+    assert "--topic" not in rp.duty_text(duty(stream_findings=True))
+    assert "--topic" not in rp.duty_text(duty(group_by_topic=True))
+
+
+def test_topics_are_named_once_two_or_three_and_posted(tmp_path):
+    r, parent, route = topical(tmp_path)
+    for names, why in (("A", "name two or three topics; you named 1"),
+                       ("A, B, C, D", "name two or three topics; you named 4"),
+                       ("A, , B", "a topic's name is non-empty text"),
+                       ("A, a", "each topic is named once"),
+                       ("A, " + "x" * 81, "one line of at most 80 characters")):
+        with pytest.raises(ValueError, match=why):
+            r.name_topics(names)
+    assert route.findings == []
+    assert r.name_topics(" Deploy history ,Config") == "topics named: Deploy history, Config"
+    assert route.findings == [("cred-g1", "i1", "Topics: Deploy history, Config")]
+    with pytest.raises(ValueError, match="the topics are named already: Deploy history, "
+                                         "Config"):
+        r.name_topics("A, B")
+    assert r.owes and parent.calls == []
+
+
+def test_a_finding_needs_the_topics_first_and_one_of_them(tmp_path):
+    r, _, route = topical(tmp_path)
+    with pytest.raises(ValueError, match="name your two or three topics first"):
+        r.finding("Found: early", topic="A")
+    r.name_topics("A, B, C")
+    with pytest.raises(ValueError, match="a finding names its topic with --topic, one "
+                                         "of: A, B, C"):
+        r.finding("Found: no topic")
+    with pytest.raises(ValueError, match="'D' is not one of your topics: A, B, C"):
+        r.finding("Found: elsewhere", topic="D")
+    assert r.finding("Found: one\nand more", topic="b") == rp.FINDING_SENT
+    assert route.findings[1:] == [("cred-g1", "i1", "Topic B:\nFound: one\nand more")]
+
+
+def test_a_topic_gets_one_done_line_and_no_finding_after_it(tmp_path):
+    r, _, route = topical(tmp_path)
+    with pytest.raises(ValueError, match="name your two or three topics first"):
+        r.topic_done("A")
+    r.name_topics("A, B")
+    with pytest.raises(ValueError, match="'C' is not one of your topics"):
+        r.topic_done("C")
+    assert r.topic_done("a") == "topic done: A"
+    assert route.findings[-1] == ("cred-g1", "i1", "Topic A is done")
+    with pytest.raises(ValueError, match="topic A has its done line already"):
+        r.topic_done("A")
+    with pytest.raises(ValueError, match="topic A is done; a finding on it is refused"):
+        r.finding("Found: late", topic="A")
+    assert r.finding("Found: on b", topic="B") == rp.FINDING_SENT
+    assert len(route.findings) == 3 and r.owes
+
+
+def test_topic_lines_are_refused_without_grouping_or_streaming(tmp_path):
+    r, _, route = reporter(tmp_path, duty(stream_findings=True))
+    with pytest.raises(ValueError, match="does not group findings by topic; send the "
+                                         "finding without --topic"):
+        r.finding("Found: one", topic="A")
+    for step in (lambda: r.name_topics("A, B"), lambda: r.topic_done("A")):
+        with pytest.raises(ValueError, match="does not group findings by topic"):
+            step()
+    quiet, _, _ = reporter(tmp_path, duty(group_by_topic=True))
+    for step in (lambda: quiet.name_topics("A, B"), lambda: quiet.topic_done("A"),
+                 lambda: quiet.finding("x", topic="A")):
+        with pytest.raises(ValueError, match="does not stream findings"):
+            step()
+    assert route.findings == []
+
+
+def test_a_topic_line_the_route_refuses_is_not_kept(tmp_path):
+    route = Route(refuse="the parent is gone")
+    r, _, _ = topical(tmp_path, route=route)
+    with pytest.raises(ValueError, match="the parent is gone"):
+        r.name_topics("A, B")
+    route.refuse = None
+    r.name_topics("A, B")
+    route.refuse = "the parent is gone"
+    with pytest.raises(ValueError, match="the parent is gone"):
+        r.topic_done("A")
+    route.refuse = None
+    assert r.topic_done("A") == "topic done: A"
+
+
+def test_topic_lines_are_refused_once_the_invocation_ends_and_reset_when_it_moves(
+        tmp_path):
+    r, _, _ = topical(tmp_path)
+    r.name_topics("A, B")
+    r.topic_done("A")
+    r.move("i2")
+    with pytest.raises(ValueError, match="name your two or three topics first"):
+        r.finding("Found: x", topic="A")
+    r.name_topics("A, B")
+    assert r.topic_done("A") == "topic done: A"
+    r.gone(None)
+    for step in (lambda: r.name_topics("C, D"), lambda: r.topic_done("B"),
+                 lambda: r.finding("x", topic="B")):
+        with pytest.raises(rp.NoReportOwed):
+            step()
+
+
 def test_a_failing_report_refuses_tries_stops_then_fails_loudly(tmp_path, caplog):
     r, parent, route = reporter(tmp_path, duty(fields=("Found",), tries=2))
     assert r.at_stop() == rp.NOT_SENT
@@ -607,8 +732,11 @@ class OwnSession:
         self.answer = answer
         self.sent = []
 
-    def report(self, text, *, finding=False):
-        self.sent.append((text, finding))
+    def report(self, text, *, finding=False, topic=None, topics=None, done=False):
+        if topic is None and topics is None and not done:
+            self.sent.append((text, finding))
+        else:
+            self.sent.append((text, finding, topic, topics, done))
         return self.answer
 
     def close(self):
@@ -639,6 +767,60 @@ def test_report_finding_exits_refused_when_the_duty_does_not_stream(pair, monkey
     assert turns_cli.main(["report", "--finding", "Found: one"]) == 3
     assert "this report duty does not stream findings" in capsys.readouterr().err
     assert route.findings == []
+
+
+def test_report_hands_the_topic_lines_to_its_own_session(monkeypatch, capsys):
+    own = OwnSession({"held": True, "reason": "topics named: A, B", "invocation": "i1"})
+    monkeypatch.setattr(turns_cli, "_own_session", lambda: own)
+    assert turns_cli.main(["report", "--topics", "A, B"]) == 0
+    assert capsys.readouterr().out.strip() == "topics named: A, B"
+    assert turns_cli.main(["report", "--finding", "Found: x", "--topic", "A"]) == 0
+    assert turns_cli.main(["report", "--topic", "A", "--done"]) == 0
+    assert own.sent == [(None, False, None, "A, B", False),
+                        ("Found: x", True, "A", None, False),
+                        (None, False, "A", None, True)]
+
+
+@pytest.mark.parametrize("argv", [
+    ["report", "--topics", "A, B", "x"],
+    ["report", "--topics", "A, B", "--topic", "A"],
+    ["report", "--topics", "A, B", "--done", "--topic", "A"],
+    ["report", "--done"],
+    ["report", "--done", "--topic", "A", "x"],
+    ["report", "--done", "--topic", "A", "--finding"],
+    ["report", "x", "--topic", "A"],
+])
+def test_report_refuses_topic_flags_given_wrongly_before_any_session(argv, monkeypatch,
+                                                                     capsys):
+    monkeypatch.setattr(turns_cli, "_own_session", lambda: pytest.fail("no session"))
+    assert turns_cli.main(argv) == 2
+    assert capsys.readouterr().err.startswith("moxi turns report: ")
+
+
+@_POSIX
+def test_topic_lines_through_the_childs_endpoint(make_endpoint, monkeypatch):
+    route = Route()
+    monkeypatch.setattr(rp, "route", lambda name="session", entries=None: route)
+    import os
+    env = {**os.environ, rp.REPORT_ENV: duty(parent="p-real", stream_findings=True,
+                                             group_by_topic=True).stamp()}
+    child, _ = make_endpoint(session_id="c-topics", env=env)
+    session = Session(child.address, child.session(), endpoint_dir=child.dir)
+    try:
+        assert session.report("x", finding=True, topic="A") == {
+            "held": False, "reason": "name your two or three topics first with `moxi "
+            "turns report --topics \"A, B, C\"`", "invocation": "i1"}
+        assert session.report(None, topics="A, B")["reason"] == "topics named: A, B"
+        assert session.report("x", finding=True, topic="A")["held"] is True
+        assert session.report(None, topic="A", done=True)["reason"] == "topic done: A"
+        with pytest.raises(Exception, match="done takes a topic alone"):
+            session.report(None, done=True)
+        with pytest.raises(Exception, match="topic names a finding's topic"):
+            session.report("x", topic="A")
+    finally:
+        session.close()
+    assert [text for _, _, text in route.findings] == [
+        "Topics: A, B", "Topic A:\nx", "Topic A is done"]
 
 
 def test_report_refused_or_with_no_session(monkeypatch, capsys):

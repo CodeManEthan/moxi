@@ -529,3 +529,21 @@ def test_each_pass_retries_the_landed_lines(monkeypatch):
     notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
 
     assert ("landed",) in asked
+
+
+def test_a_pass_closes_install_steps_the_record_carries(monkeypatch):
+    from moxi_rounds import install_steps
+
+    calls = []
+
+    def record(**kwargs):
+        calls.append(kwargs)
+        return install_steps.Close(marked=())
+
+    monkeypatch.setattr(install_steps, "installed", record)
+    install_round(monkeypatch, lambda: [])
+    notice_timer.scan(settings=settings(), comms=None, clock=lambda: 0)
+    notice_timer.scan(settings=settings(), comms=None, clock=lambda: 1)
+
+    assert [one["by"] for one in calls] == ["rounds", "rounds"]
+    assert calls[0]["settings"]["defaults.stall_notice_minutes"] == 60

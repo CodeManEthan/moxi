@@ -613,7 +613,7 @@ def _wrapper_status(qualified: str, env) -> list:
     """The newest lines of an `opencode` wrapper's status line for this name: what it
     said while its window covered its own terminal. Read from the session file the
     wrapper writes; nothing when there is none."""
-    from .adapters import opencode, opencode_roster
+    from .adapters import opencode_record, opencode_roster
     from .config import ConfigError
 
     path = opencode_roster.session_path(qualified)
@@ -623,7 +623,7 @@ def _wrapper_status(qualified: str, env) -> list:
             path = agent.session_file
     except ConfigError:
         pass
-    lines = opencode.status_lines(path)[-WRAPPER_STATUS_SHOWN:]
+    lines = opencode_record.status_lines(path)[-WRAPPER_STATUS_SHOWN:]
     if not lines:
         return []
     return ["", "moxi-comms-opencode status (newest last):"] + [
@@ -1288,7 +1288,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="verb", required=True)
 
     # `claude`, `codex` and `opencode` are the wrappers (`adapters/session.py`,
-    # `adapters/codex_wrapper.py`, `adapters/opencode.py`), each with a parser of its own;
+    # `adapters/codex_wrapper.py`, `adapters/opencode_wrapper.py`), each with a parser of its own;
     # `main` hands it every argument after the verb. Listed here so `--help` names them.
     sub.add_parser("claude", add_help=False,
                    help="start a Claude Code session with a comms identity "
@@ -1299,10 +1299,10 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                         "Codex host (`codex --help` for its options). The options of "
                         "`moxi comms` itself, such as --backend, do not apply to it")
     sub.add_parser("opencode", add_help=False,
-                   help="start an OpenCode session for an identity in the config file's "
-                        "[opencode] roster, in this terminal (`opencode --help` for its "
-                        "options; experimental). The options of `moxi comms` itself, such "
-                        "as --backend, do not apply to it")
+                   help="start an OpenCode session with a comms identity, through "
+                        "turns' OpenCode host (`opencode --help` for its options). The "
+                        "options of `moxi comms` itself, such as --backend, do not apply "
+                        "to it")
 
     s = sub.add_parser("send", help="message an identity by name")
     s.add_argument("to", help="name, or a comma-separated list (one post, one thread)")
@@ -1608,8 +1608,8 @@ def main(argv=None, ctx: Context | None = None, *, prog: str = PROG) -> int:
         from .adapters import codex_wrapper
         return codex_wrapper.main(argv[1:], prog=f"{prog} codex")
     if argv[:1] == ["opencode"]:
-        from .adapters import opencode
-        return opencode.main(argv[1:], prog=f"{prog} opencode")
+        from .adapters import opencode_wrapper
+        return opencode_wrapper.main(argv[1:], prog=f"{prog} opencode")
     args = build_parser(prog).parse_args(argv)
     ctx = ctx or Context(backend=getattr(args, "backend", None))
     try:

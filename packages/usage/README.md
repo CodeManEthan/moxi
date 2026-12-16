@@ -186,6 +186,16 @@ nothing.
 `room()` says whether a harness has room under a limit rule. You keep the rule. usage
 checks its shape.
 
+The optional `plan` key names the harness whose plan readings the rule reads. Without
+it, the rule reads the harness whose room was asked for. The answer still names that
+entry harness, but its windows, account selection and wording come from `plan`. An
+explicit `usage_account` must belong to the plan harness.
+
+For example, an OpenCode rule with `plan = "codex"` reads Codex's `5h` and `7d`
+readings. It matches the OpenCode lane's spending only when OpenCode uses the same
+ChatGPT account. Another account, an API key or another provider spends a different
+limit, and Moxi cannot inspect OpenCode's sign-in.
+
 A mark names a window and either a percent or a pace. A percent mark is over when the
 used percent is at or past the mark. A pace mark is over when the used percent is
 strictly above its line, `pace` times the fraction of the window already passed, times
@@ -213,8 +223,8 @@ reason as its state (`stale`, `unread` or `unavailable`), and room follows
 left under it. A known no beats a window that cannot be told. usage schedules nothing
 from `room_at`.
 
-`check_rule(harness, rule)` lists every problem with the rule's shape, then a harness
-with no reader or a main window that reader does not give. It reads no reading.
+`check_rule(harness, rule)` lists every problem with the rule's shape, then a selected
+plan harness with no reader or a main window that reader does not give. It reads no reading.
 `rule(rule)` reads the same shape and raises `RuleError` at the first problem. `room()`
 checks a rule the same way whether it gets a mapping or a `Rule`.
 
@@ -275,12 +285,21 @@ retry sends it recorded as offline or cache-unread, for up to an hour. Without t
 
 ### Accounts and queued jobs
 
-`[[usage_account]]` rows give a stable `id`, display `name`, `harness`, and `home`.
+Accounts come from the core `accounts` list. Once that list has a row for a harness, a
+`[[usage_account]]` row is optional and adds only `id` and `plan`. The harness defaults
+to Claude when the row omits it. Usage ignores `name`, `home`, `default`, and `harness`
+in that row because the core list decides them; `moxi doctor usage` names those keys as
+removable. Add and name an account in the core list, then add a usage row only when you
+want to configure its tier or window shape.
+
+Before the core list has a row for a harness, usage keeps reading its old account rows
+in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
 `home = "default"` means the harness's normal home; another absolute or home-relative
 path selects that harness home. One row per harness may set `default = true`; a sole row
-is the default automatically. Optional `plan` facts carry the account's tier and window
-shape. Source roots are derived from the core harness table, normalized, and must not
-overlap.
+is the default automatically. Source roots for these rows may not overlap. Usage asks
+sessions for an account's transcript root when the harness's home variable selects it.
+For a legacy OpenCode, Muse, or Antigravity row with a folder home, that folder itself is
+the source root.
 
 The launcher selects an account before a queued run, stamps its id, and brackets the run
 with `begin_job` and `finish_job`. usage records the account and plan epoch at the start,
@@ -559,7 +578,9 @@ or `git add [--] <path>...`; and a new `git commit` with `-a`/`--all`,
 and history-rewriting forms such as `--amend` are refused;
 writing, editing and reading (with a `limit`) `.md` files under the handoff folder and
 under the round folder (when it names an existing folder), and Codex's `apply_patch` of
-such files;
+such files (on OpenCode, its `write`, `edit` and `read` with `filePath` or `path`, its
+`bash` with `command` and `workdir`, and its `apply_patch` with `patchText`; comms' tools
+by OpenCode's names, `comms_send` and the rest);
 `moxi repo rules`; comms' tools and `moxi comms send`, `reply`, `agents`, `whoami`,
 `history` and `remove` on the shell; `moxi launcher handoff dir`;
 `moxi launcher relaunch --self --handoff FILE` with FILE a `.md` file under the handoff
@@ -665,7 +686,8 @@ the fixed token rule.
 Markers live in `STATE/usage/ceiling/<session>/<agent>/`; `moxi usage marks` lists the
 agents past the ceiling. The guard covers Claude and Codex subagents, but a Codex child's
 own prompt is encrypted, so it cannot match a scope and falls under the default fixed-token
-rule. Turns runs no guard on OpenCode.
+rule. On OpenCode the guard runs through turns' plugin for each call of a child session,
+and reads OpenCode's own tools as the stop does (below).
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a

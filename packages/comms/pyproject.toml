@@ -69,7 +69,7 @@ moxi-comms-daemon = "moxi_comms.daemon:main"
 moxi-comms-shim = "moxi_comms.adapters.claude_shim:main"
 moxi-comms-claude = "moxi_comms.adapters.session:main"
 moxi-comms-codex = "moxi_comms.adapters.codex:main"
-moxi-comms-opencode = "moxi_comms.adapters.opencode:main"
+moxi-comms-opencode = "moxi_comms.adapters.opencode_wrapper:main"
 moxi-comms-provision = "moxi_comms.provision:main"
 
 # The module's one announcement, read by moxi.modules.

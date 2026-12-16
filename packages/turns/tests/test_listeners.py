@@ -335,7 +335,7 @@ def test_a_listener_written_for_the_first_events_reads_the_longer_event():
                          "payload", "kind", "own", "delivery_by", "delivery_senders",
                          "opens", "deadline", "invocation", "child", "end", "recent_turns",
                          "tool_input", "tool_response", "tool_io_dropped", "api",
-                         "reply_text"]
+                         "reply_text", "interaction"]
     full = turns.SessionEvent("after-tool", "claude", "s-1", {}, None, None, None, None,
                               "/w", "a-1", "Bash", "tu-1", is_error=False, point="after", record_path="/r.jsonl")
     assert (full.cwd, full.agent_id, full.point, full.record_path) == (
@@ -736,6 +736,7 @@ def test_each_adapter_states_its_tool_points():
     assert Harness().after_tool_point() is None
     for cls in (ClaudeHarness, CodexHarness):
         assert cls.tool_points() == {"pre": True, "after": True}
+    # OpenCode's are read from the plugin placed for this environment: none in a test.
     assert OpenCodeHarness.tool_points() == {"pre": False, "after": False}
 
 

@@ -1583,7 +1583,8 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "rows. set rotation NAME writes a run queue rotation "
                                       "entry: harness, in_rotation, preset, off_posture, "
                                       "max_running, accepts, target, and the limit rule as "
-                                      "limit.marks='[...]', limit.wrap_marks='[...]' and "
+                                      "limit.plan=HARNESS, limit.marks='[...]', "
+                                      "limit.wrap_marks='[...]' and "
                                       "limit.when_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
                          help="list (the default), list child, show NAME, check, set "

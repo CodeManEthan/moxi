@@ -1,9 +1,13 @@
 """Usage-account config, root attribution and plans."""
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 
+import moxi.harnesses
+import moxi.paths
 from moxi.config import ConfigError, check_text
 from moxi_usage import accounts, client, index, limits, readings, settings
 
@@ -19,21 +23,33 @@ def toml_path(path):
     return json.dumps(str(path))
 
 
+def home_env():
+    """The test process environment without a harness home override."""
+    env = dict(os.environ)
+    for facts in moxi.harnesses.built_in().values():
+        if facts.own_dir_env:
+            env.pop(facts.own_dir_env, None)
+    return env
+
+
 def test_default_home_ignores_the_process_harness_override(tmp_path):
-    env = {"HOME": str(tmp_path / "home"), "CLAUDE_CONFIG_DIR": str(tmp_path / "queue")}
+    env = home_env()
+    env["CLAUDE_CONFIG_DIR"] = str(tmp_path / "queue")
+    home_dir = moxi.paths.home(env)
     text = ('[[usage_account]]\nid = "ultra"\nname = "Ultra"\n'
             'harness = "claude"\nhome = "default"\ndefault = true\n')
     (account,) = parsed(text, env)
     assert account.source_root == accounts.normalize(
-        tmp_path / "home" / ".claude" / "projects", env)
+        home_dir / ".claude" / "projects", env)
 
 
 def test_a_pi_account_home_is_its_agent_dir(tmp_path):
     """A Pi account's home is the folder `PI_CODING_AGENT_DIR` names, and its sessions
     root is `sessions` under it, as Pi keeps them there by default; `home = "default"`
     is Pi's own folder, whatever the process's variable says."""
-    env = {"HOME": str(tmp_path / "home"),
-           "PI_CODING_AGENT_DIR": str(tmp_path / "queue")}
+    env = home_env()
+    env["PI_CODING_AGENT_DIR"] = str(tmp_path / "queue")
+    home_dir = moxi.paths.home(env)
     text = (f'[[usage_account]]\nid = "work"\nname = "Work"\nharness = "pi"\n'
             f'home = {toml_path(tmp_path / "work")}\n'
             '[[usage_account]]\nid = "own"\nname = "Own"\nharness = "pi"\n'
@@ -41,7 +57,7 @@ def test_a_pi_account_home_is_its_agent_dir(tmp_path):
     work, own = parsed(text, env)
     assert work.source_root == accounts.normalize(tmp_path / "work" / "sessions", env)
     assert own.source_root == accounts.normalize(
-        tmp_path / "home" / ".pi" / "agent" / "sessions", env)
+        home_dir / ".pi" / "agent" / "sessions", env)
 
 
 def test_launcher_account_home_names_pis_own_dir_variable(tmp_path):
@@ -59,7 +75,7 @@ def test_alternate_home_and_plan_are_checked_and_fingerprinted(tmp_path):
             'plan = {tier = "Max 10x", source = "configured", windows = ['
             '{id = "plan", name = "5h", minutes = 300}, '
             '{id = "plan", name = "7d", minutes = 10080, allowance = 10, unit = "x"}] }\n')
-    (account,) = parsed(text, {"HOME": str(tmp_path)})
+    (account,) = parsed(text, home_env())
     assert account.source_root == accounts.normalize(tmp_path / "max" / "projects")
     assert account.plan is not None and account.plan.complete
     same = accounts.Plan(account.plan.tier, account.plan.windows,
@@ -70,12 +86,14 @@ def test_alternate_home_and_plan_are_checked_and_fingerprinted(tmp_path):
     assert reordered.fingerprint == account.plan.fingerprint
 
 
-def test_a_relative_alternate_expands_under_home_and_a_sole_row_is_default(tmp_path):
+def test_a_relative_alternate_expands_under_home_and_a_sole_row_is_default():
     text = ('[[usage_account]]\nid = "max"\nname = "Max"\nharness = "claude"\n'
             'home = "accounts/max"\n')
-    (account,) = parsed(text, {"HOME": str(tmp_path)})
+    env = home_env()
+    home_dir = moxi.paths.home(env)
+    (account,) = parsed(text, env)
     assert account.source_root == accounts.normalize(
-        tmp_path / "accounts" / "max" / "projects")
+        home_dir / "accounts" / "max" / "projects", env)
     assert account.default
 
 
@@ -102,14 +120,16 @@ def test_bad_rows_are_refused(text, problem):
 
 def test_implicit_accounts_and_exact_root_resolution(tmp_path):
     # USERPROFILE too: on Windows Pi's home is it, else the profile folder, never HOME.
-    env = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
-           "XDG_DATA_HOME": str(tmp_path / "data")}
+    env = home_env()
+    home_dir = moxi.paths.home(env)
+    env["USERPROFILE"] = str(home_dir)
+    env["XDG_DATA_HOME"] = str(tmp_path / "data")
     found = accounts.all_accounts(check_text("usage", settings.schema(), ""), env=env)
     assert {account.id for account in found} == {
         "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"}
     pi = next(account for account in found if account.harness == "pi")
     assert pi.source_root == accounts.normalize(
-        tmp_path / ".pi" / "agent" / "sessions", env)
+        home_dir / ".pi" / "agent" / "sessions", env)
     claude = next(account for account in found if account.harness == "claude")
     assert accounts.resolve("claude", claude.source_root,
                             check_text("usage", settings.schema(), ""), env=env) == claude
@@ -219,3 +239,137 @@ def test_detected_plan_changes_close_the_old_epoch(tmp_path):
         assert ids[0] == ids[1] and ids[2] != ids[1]
     finally:
         conn.close()
+
+
+# --- once the core accounts list has rows ------------------------------------------------
+
+PLAN = ('plan = {tier = "Ultra", source = "configured", windows = ['
+        '{id = "plan", name = "7d", minutes = 10080}] }\n')
+
+
+@pytest.fixture
+def core_list(tmp_path, monkeypatch):
+    """The core list gives Claude two accounts: `main` at its own folder, `spare` at a
+    folder of its own and the default."""
+    import moxi.config
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    spare = tmp_path / "spare"
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "spare", "harness": "claude", "name": "Spare", "home": str(spare),
+         "default": True}], by="test")
+    return spare
+
+
+def test_the_core_list_decides_and_a_usage_row_adds_only_its_plan(core_list):
+    write_config('[[usage_account]]\nid = "main"\nname = "Old"\nharness = "claude"\n'
+                 'home = "/nowhere"\ndefault = true\n' + PLAN)
+    found = [account for account in accounts.all_accounts() if account.harness == "claude"]
+    assert [(a.id, a.name, a.default, a.configured) for a in found] == [
+        ("main", "Main", False, True), ("spare", "Spare", True, True)]
+    main, spare = found
+    assert main.plan is not None and main.plan.tier == "Ultra"
+    assert spare.plan is None
+    assert spare.source_root == accounts.normalize(core_list / "projects")
+    assert main.source_root == accounts.normalize(
+        moxi_home() / ".claude" / "projects")
+    lanes = [lane for lane in index.configured_lanes() if lane.harness == "claude"]
+    assert [lane.id for lane in lanes] == ["account:main", "account:spare"]
+
+
+def moxi_home():
+    import moxi.paths
+
+    return moxi.paths.home()
+
+
+def test_a_row_of_only_id_and_plan_is_a_claude_row(core_list):
+    write_config('[[usage_account]]\nid = "spare"\n' + PLAN)
+    spare = accounts.by_id("spare")
+    assert spare.plan is not None and spare.home == str(core_list)
+
+
+def test_a_usage_row_whose_id_the_core_list_lacks_is_refused(core_list):
+    with pytest.raises(ConfigError, match="'gone'"):
+        settings.check('[[usage_account]]\nid = "gone"\n' + PLAN)
+    with pytest.raises(ConfigError, match="no claude account"):
+        settings.check('[[usage_account]]\nid = "codex"\nharness = "claude"\n')
+
+
+def test_a_legacy_row_may_not_repeat_a_core_account_id(core_list):
+    with pytest.raises(ConfigError, match="repeats the id 'main'"):
+        settings.check('[[usage_account]]\nid = "main"\nname = "Muse"\n'
+                       'harness = "muse"\nhome = "default"\n')
+
+
+def test_an_unreadable_harness_value_is_a_config_error(core_list):
+    with pytest.raises(ConfigError, match="has no harness"):
+        settings.check('[[usage_account]]\nid = "main"\nname = "Main"\n'
+                       'harness = []\nhome = "default"\n')
+
+
+def test_ignored_keys_are_named_in_doctor_as_removable(core_list):
+    from moxi_usage import doctor
+
+    write_config('[[usage_account]]\nid = "main"\nname = "Main"\nharness = "claude"\n'
+                 'home = "default"\n[[usage_account]]\nid = "spare"\n' + PLAN)
+    current = settings.current()
+    assert accounts.ignored(current) == [(1, "main", ("harness", "home", "name"))]
+    row = doctor.accounts_row()
+    assert row.state == "ok"
+    assert "row 1 (main): harness, home, name" in row.detail and "removable" in row.detail
+
+
+def test_the_launcher_gets_the_core_default_and_its_variable(core_list):
+    write_config("")
+    selected = client.account_home("claude")
+    assert (selected.usage_account_id, selected.variable, selected.value) == (
+        "spare", "CLAUDE_CONFIG_DIR", accounts.normalize(core_list))
+    main = client.account_home("claude", "main")
+    assert (main.variable, main.value) == ("CLAUDE_CONFIG_DIR", None)
+
+
+def test_the_launcher_and_source_root_use_the_windows_profile(tmp_path, monkeypatch):
+    from moxi import accounts as core
+
+    monkeypatch.setattr(moxi.paths, "_WINDOWS", True)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
+    monkeypatch.setenv("WIN_PD_OVERRIDE_APPDATA", str(tmp_path / "roaming"))
+    monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", str(tmp_path / "local"))
+    moxi.config.set_value("moxi", "accounts", [{
+        "id": "spare", "harness": "claude", "name": "Spare",
+        "home": "~/.claude-backup",
+    }], by="test")
+    write_config("")
+
+    env = home_env()
+    env[moxi.paths.LOCATORS[0]] = str(tmp_path / "shell-home")
+    selected = client.account_home("claude", env=env)
+    account = core.by_id("spare", env)
+    assert account is not None
+    ((variable, value),) = core.env_for(account).items()
+    assert (selected.variable, selected.value) == (variable, accounts.normalize(value, env))
+    assert selected.source_root == accounts.normalize(Path(selected.value) / "projects", env)
+
+
+def test_a_root_belongs_to_the_account_whose_home_holds_it(core_list):
+    found = accounts.resolve("claude", core_list / "projects")
+    assert found is not None and found.id == "spare"
+    assert accounts.resolve("claude", core_list.parent / "elsewhere" / "projects") is None
+
+
+def test_a_home_whose_sessions_dont_follow_a_variable_is_its_own_root(tmp_path):
+    env = home_env()
+    env["XDG_DATA_HOME"] = str(tmp_path / "data")
+    (account,) = parsed(f'[[usage_account]]\nid = "o"\nname = "O"\nharness = "opencode"\n'
+                        f'home = {toml_path(tmp_path / "o")}\n', env)
+    assert account.source_root == accounts.normalize(tmp_path / "o", env)
+
+
+def test_a_legacy_row_may_spell_the_harness_default_home():
+    env = home_env()
+    home_dir = moxi.paths.home(env)
+    (account,) = parsed('[[usage_account]]\nid = "c"\nname = "C"\nharness = "claude"\n'
+                        'home = "~/.claude"\n', env)
+    assert account.source_root == accounts.normalize(home_dir / ".claude" / "projects", env)

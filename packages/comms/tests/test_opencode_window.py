@@ -28,12 +28,9 @@ pytestmark = pytest.mark.skipif(
 IDENTITY = "coder@proj-a"
 
 
-#: How the pty starts the wrapper: as its script runs it, or as the verb `moxi comms
-#: opencode`, which hands every argument after the verb to the same wrapper.
+#: How the pty starts the wrapper: as its script runs it.
 RUN_SCRIPT = ("import runpy; runpy.run_module('moxi_comms.adapters.opencode', "
               "run_name='__main__', alter_sys=True)")
-RUN_VERB = ("import sys; from moxi_comms import cli; "
-            "raise SystemExit(cli.main(['opencode', *sys.argv[1:]], prog='moxi comms'))")
 
 
 class OpenCodePty(PtyWrapper):
@@ -245,22 +242,6 @@ def test_a_launch_with_no_own_moxi_is_refused_before_opencode_starts(
     assert ("this environment has no `moxi` script, so the agent could not be told "
             "which comms to run") in captured.err
     assert w.events() == [], "OpenCode was not asked for config or started"
-
-
-def test_the_comms_verb_runs_the_wrapper_under_its_own_name(oc_rig):
-    """An older comms put its OpenCode wrapper on PATH as a console script, beside the
-    Claude and Codex ones. comms' verb `moxi comms opencode` is that command: the same wrapper,
-    the same session and binding, and every line it writes names it as typed."""
-    w = oc_rig
-    proc = w.launch(run=RUN_VERB)
-    assert wait_until(lambda: w.events("window"), 20.0), proc.text()
-    assert bound(w.rig)
-    assert proc.wait(20.0) == 0
-    assert wait_until(lambda: not bound(w.rig)), "closing the window took it offline"
-    out = proc.text()
-    assert f"`moxi comms opencode {IDENTITY}` launches it again, on a new session" in out
-    assert "moxi comms opencode: logging to " in out
-    assert "moxi-comms-opencode" not in out
 
 
 def test_the_comms_help_lists_the_opencode_verb(capsys):

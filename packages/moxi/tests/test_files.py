@@ -143,22 +143,25 @@ def test_atomic_write_retries_a_sharing_violation(tmp_path, monkeypatch):
 # -- lock --------------------------------------------------------------------------------
 
 #: A holder prints its own pid: on Windows a venv's python.exe starts the interpreter as its
-#: child, so `Popen.pid` is not the pid the lock records.
+#: child, so `Popen.pid` is not the pid the lock records. With "shared" it holds the file
+#: through `shared_lock`.
 HOLDER = textwrap.dedent("""
     import os, sys, time
     from moxi import files
-    with files.lock(sys.argv[1]):
+    take = files.shared_lock if sys.argv[3] == "shared" else files.lock
+    with take(sys.argv[1]):
         print("held", os.getpid(), flush=True)
         time.sleep(float(sys.argv[2]))
 """)
 
 
-def hold(path: Path, seconds: float = 30.0) -> subprocess.Popen:
+def hold(path: Path, seconds: float = 30.0, *, shared: bool = False) -> subprocess.Popen:
     """A real process that holds the lock on `path` until killed or `seconds` pass, with
-    `own_pid` the pid it reports itself. A holder that never says so is waited for, and
-    its exit code and stderr go in the failure."""
+    `own_pid` the pid it reports itself; shared, through `shared_lock`. A holder that
+    never says so is waited for, and its exit code and stderr go in the failure."""
     err = tempfile.TemporaryFile()
-    proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(path), str(seconds)],
+    mode = "shared" if shared else "exclusive"
+    proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(path), str(seconds), mode],
                             stdout=subprocess.PIPE, stderr=err, text=True)
     line = proc.stdout.readline()
     said, _, pid = line.strip().partition(" ")
@@ -182,8 +185,8 @@ def hold(path: Path, seconds: float = 30.0) -> subprocess.Popen:
 def holder(tmp_path):
     procs = []
 
-    def start(path, seconds=30.0):
-        proc = hold(path, seconds)
+    def start(path, seconds=30.0, *, shared=False):
+        proc = hold(path, seconds, shared=shared)
         procs.append(proc)
         return proc
 
@@ -235,9 +238,8 @@ def test_no_timeout_waits_for_the_holder(tmp_path, holder):
     assert time.monotonic() - started >= 0.3
 
 
-def test_a_killed_holder_frees_the_lock_at_once(tmp_path, holder):
-    path = tmp_path / "x.lock"
-    proc = holder(path)
+def kill_holder(proc: subprocess.Popen) -> None:
+    """Kill a holder `hold` started and wait until the process that held is gone."""
     proc.kill()
     try:
         os.kill(proc.own_pid, signal.SIGTERM)
@@ -248,8 +250,143 @@ def test_a_killed_holder_frees_the_lock_at_once(tmp_path, holder):
     # a moment after it.
     with contextlib.suppress(psutil.NoSuchProcess):
         psutil.Process(proc.own_pid).wait(PROC_WAIT_S)
+
+
+def test_a_killed_holder_frees_the_lock_at_once(tmp_path, holder):
+    path = tmp_path / "x.lock"
+    kill_holder(holder(path))
     with files.lock(path, timeout_s=PROC_WAIT_S):
         pass
+
+
+# -- shared_lock and lock_held -----------------------------------------------------------
+
+def test_two_readers_hold_one_lock_file_at_once(tmp_path, holder):
+    path = tmp_path / "x.lock"
+    path.touch()
+    holder(path, shared=True)
+    holder(path, shared=True)
+    with files.shared_lock(path, timeout_s=0):
+        assert not files.lock_held(path)
+
+
+def test_a_reader_excludes_lock_across_processes(tmp_path, holder):
+    path = tmp_path / "x.lock"
+    path.touch()
+    proc = holder(path, seconds=2.0, shared=True)
+    started = time.monotonic()
+    with pytest.raises(files.LockTimeout):
+        with files.lock(path, timeout_s=0):
+            pass
+    assert time.monotonic() - started < 0.5
+    with files.lock(path, timeout_s=PROC_WAIT_S):
+        assert proc.wait(PROC_WAIT_S) == 0
+
+
+def test_lock_excludes_a_reader_across_processes(tmp_path, holder):
+    path = tmp_path / "x.lock"
+    proc = holder(path)
+    started = time.monotonic()
+    with pytest.raises(files.LockTimeout) as caught:
+        with files.shared_lock(path, timeout_s=0):
+            pass
+    assert time.monotonic() - started < 0.5
+    assert caught.value.holder == proc.own_pid
+    assert caught.value.path == path
+    started = time.monotonic()
+    with pytest.raises(files.LockTimeout):
+        with files.shared_lock(path, timeout_s=0.3):
+            pass
+    assert 0.3 <= time.monotonic() - started < 2.0
+
+
+def test_shared_and_exclusive_holds_of_one_process_exclude_each_other(tmp_path):
+    path = tmp_path / "x.lock"
+    path.touch()
+    with files.shared_lock(path):
+        with files.shared_lock(path, timeout_s=0):
+            pass
+        with pytest.raises(files.LockTimeout):
+            with files.lock(path, timeout_s=0):
+                pass
+        assert not files.lock_held(path)
+    with files.lock(path):
+        with pytest.raises(files.LockTimeout) as caught:
+            with files.shared_lock(path, timeout_s=0):
+                pass
+        assert caught.value.holder == os.getpid()
+        assert files.lock_held(path)
+    assert not files.lock_held(path)
+    with files.shared_lock(path, timeout_s=0):
+        pass
+
+
+def test_a_missing_lock_file_is_never_created(tmp_path):
+    lock_dir = tmp_path / "locks"
+    lock_dir.mkdir()
+    path = lock_dir / "x.lock"
+    with pytest.raises(FileNotFoundError):
+        with files.shared_lock(path, timeout_s=0):
+            pass
+    assert list(lock_dir.iterdir()) == []
+    assert not files.lock_held(path)
+    assert list(lock_dir.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: a lock file another handle holds open can't be unlinked")
+def test_a_lock_file_unlinked_while_a_reader_waits_is_missing(tmp_path, monkeypatch):
+    path = tmp_path / "x.lock"
+    waiting = threading.Semaphore(0)
+    seen = []
+    real = files._try_shared
+
+    def spy(fd):
+        waiting.release()
+        return real(fd)
+
+    monkeypatch.setattr(files, "_try_shared", spy)
+
+    def reader():
+        try:
+            with files.shared_lock(path, timeout_s=PROC_WAIT_S):
+                seen.append("held")
+        except (FileNotFoundError, files.LockTimeout) as exc:
+            seen.append(type(exc))
+
+    with files.lock(path):
+        thread = threading.Thread(target=reader)
+        thread.start()
+        assert waiting.acquire(timeout=PROC_WAIT_S)
+        path.unlink()
+    thread.join(PROC_WAIT_S)
+    assert seen == [FileNotFoundError]
+
+
+def test_a_killed_reader_frees_the_lock_at_once(tmp_path, holder):
+    path = tmp_path / "x.lock"
+    path.touch()
+    kill_holder(holder(path, shared=True))
+    with files.lock(path, timeout_s=PROC_WAIT_S):
+        pass
+    kill_holder(holder(path))
+    assert not files.lock_held(path)
+
+
+def test_lock_held_asks_without_taking(tmp_path, holder):
+    path = tmp_path / "x.lock"
+    proc = holder(path)
+    assert files.lock_held(path)
+    assert files.lock_held(path)
+    assert path.read_text().strip() == str(proc.own_pid)
+    readers = tmp_path / "y.lock"
+    readers.touch()
+    holder(readers, shared=True)
+    holder(readers, shared=True)
+    assert not files.lock_held(readers)
+    with pytest.raises(files.LockTimeout):
+        with files.lock(readers, timeout_s=0):
+            pass
 
 
 def test_the_lock_is_not_reentrant(tmp_path):

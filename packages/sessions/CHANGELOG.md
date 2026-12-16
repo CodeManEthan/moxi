@@ -14,6 +14,20 @@
   `moxi-ui>=0.2.9`.
 - `moxi_sessions.testing.today_at` takes a `zone`, for a test whose page cuts days in a
   zone other than the machine's.
+- `records_since` reads a transcript file through the core's forward reader
+  (`moxi.files.open_onward`), which now owns the checks that a cursor's file is still the
+  same one. Cursors read as before: one stored by an earlier sessions resumes at its
+  offset, and the cursor a read hands back is the one it handed back before. A file
+  whose `ino` reads 0 on one side (some FAT volumes and network shares) is now checked
+  by its size and the hash of its first 4 KiB, where before it always read from the
+  start with `reset` true.
+- The API offers interface 10: Antigravity's reader keeps every record it doesn't map as
+  an `unmapped` record (`Unmapped`) with its type, its key names (a nested object's
+  keys as names only) and the values of its top-level metadata keys only, never its
+  content, a tool's input or its output; interface 9 gave such a
+  record as `other` with nothing of it. A whole forward read also gives the records of
+  the conversation's subagent tracking files, each naming its file, or one record saying
+  there is none.
 - The API offers interface 9: `turn_end` and `TurnEnd` say whether an Antigravity
   session's last turn has ended, read from its own transcript. A turn counts as ended
   only when its last record is a final model answer and no background command it

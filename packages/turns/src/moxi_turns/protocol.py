@@ -61,7 +61,7 @@ ENDPOINT_FILES = (HELLO, MOD_SOCK, HELLO_TMP, INSTRUCTIONS, CLAUDE_SETTINGS)
 
 #: turns' methods. `rpc.hello` comes first on every connection and `moxi.ipc` answers it.
 METHODS = ("session", "facts", "agents", "deliver", "steer", "wait", "command", "watch",
-           "stops.handle", "stops.answer")
+           "stops.handle", "stops.answer", "interactions", "interaction.answer")
 #: The one notification a stop handler's connection carries.
 STOP_ASKED = "stop.asked"
 
