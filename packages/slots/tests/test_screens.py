@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from moxi_slots import api, cli, screens
-from moxi_slots.screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
+from moxi_slots.screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_QUOTA, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
                                 CLAUDE_DEV_CHANNELS, CLAUDE_EXIT_DIALOG, CLAUDE_THEME_PICKER,
                                 CLAUDE_TRUST_DIR, CLAUDE_WELCOME, SCREENS, Items, Screen,
                                 bare, find, match, plain, region)
@@ -173,9 +173,9 @@ def test_a_ruled_screen_reads_only_below_the_rule_of_a_rule_less_capture():
     assert not held.present and held.why == "no full-width rule on screen"
 
 
-def test_the_six_read_only_screens_are_never_answerable():
+def test_the_seven_read_only_screens_are_never_answerable():
     assert {s.name for s in SCREENS if not s.answerable} == \
-        {"AGY_CARD", "AGY_FILE_ACCESS", "AGY_TRUST_DIR", "CLAUDE_THEME_PICKER",
+        {"AGY_CARD", "AGY_FILE_ACCESS", "AGY_QUOTA", "AGY_TRUST_DIR", "CLAUDE_THEME_PICKER",
          "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG"}
     assert CLAUDE_CHROME_DIALOG.option == "No, keep browser tools off"
     assert all(s.to_json()["answerable"] is False for s in FIRST_RUN)
@@ -241,6 +241,15 @@ def test_agy_card_matches_a_synthetic_wrapped_option():
 def test_agy_file_access_wins_before_the_general_card():
     held = find(SCREENS, agy_file_access_capture(200), 200)
     assert held.screen is AGY_FILE_ACCESS
+
+
+def test_agy_quota_matches_the_captured_card_and_wins_before_the_general_card():
+    text = (Path(__file__).parent / "fixtures" / "agy-1.5.30-quota-card.txt").read_text()
+    held = match(AGY_QUOTA, text, 80)
+    assert held.present and held.full, held.why
+    assert find(SCREENS, text, 80).screen is AGY_QUOTA
+    assert text.count("Individual quota reached") == 2
+    assert text.count("Error ID:") == 2
 
 
 def test_agy_card_counts_markers_only_on_numbered_option_rows():
@@ -702,6 +711,9 @@ def test_the_screen_shapes():
     assert AGY_FILE_ACCESS.move and AGY_FILE_ACCESS.then == "gone"
     assert AGY_FILE_ACCESS.marker == ">" and AGY_FILE_ACCESS.ruled
     assert not AGY_FILE_ACCESS.answerable
+    assert AGY_QUOTA.move is False and AGY_QUOTA.then == "gone"
+    assert AGY_QUOTA.marker == ">" and AGY_QUOTA.ruled
+    assert not AGY_QUOTA.answerable and AGY_QUOTA.option is None
     assert AGY_CARD.move and AGY_CARD.then == "gone"
     assert AGY_CARD.marker == ">" and AGY_CARD.ruled and AGY_CARD.card
     assert not AGY_CARD.answerable
@@ -711,6 +723,7 @@ def test_the_screen_shapes():
 def test_the_api_re_exports_the_screens():
     assert api.AGY_CARD is AGY_CARD
     assert api.AGY_FILE_ACCESS is AGY_FILE_ACCESS
+    assert api.AGY_QUOTA is AGY_QUOTA
     assert api.AGY_TRUST_DIR is AGY_TRUST_DIR
     assert api.CLAUDE_TRUST_DIR is CLAUDE_TRUST_DIR
     assert api.CLAUDE_DEV_CHANNELS is CLAUDE_DEV_CHANNELS

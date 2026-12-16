@@ -109,7 +109,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc, times
 
-from . import catalog, queue_store, rotation, round_step, run_limit, store
+from . import catalog, queue_store, quota, rotation, round_step, run_limit, store
 
 #: The settings key holding the round step key `(round, stage, step, brief_sha256)` of a
 #: job the tick's pull made (`moxi_launcher.round_pull`); a copy by `--again` drops it.
@@ -1194,6 +1194,45 @@ def release(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
                 {"outcome": "released", "job": new.as_json()})
 
 
+def release_room(entry: str, *, env: Mapping[str, str] | None = None) -> Said:
+    """Clear the active quota-card hold recorded for rotation `entry`."""
+    from . import presets
+
+    found = presets.read(env=env)
+    item = next((one for one in rotation.entries(found) if one.name == entry), None)
+    if item is None:
+        raise QueueRefused("no-entry", f"no rotation entry is named {entry}",
+                           "moxi launcher queue list")
+    conn = store.connect(env=env)
+    try:
+        held = quota.for_entry(conn, entry, item.harness)
+        if held is None or held.event.job_seq is None:
+            raise QueueRefused(
+                "no-quota-card", f"{entry} has no active quota-card hold",
+                "moxi launcher queue list")
+        job = queue_store.get(conn, held.event.job_seq)
+        if job is None:
+            raise QueueRefused(
+                "no-quota-card", f"{entry} has no active quota-card hold",
+                "moxi launcher queue list")
+        detail = {
+            "entry": entry,
+            "harness": held.event.detail.get("harness"),
+            "quota_event": held.event.id,
+            "usage_account": held.event.detail.get("usage_account"),
+        }
+        changed = queue_store.add_event(
+            conn, job, quota.CLEARED_EVENT, detail,
+            once_key=f"{quota.CLEARED_EVENT}:{held.event.id}")
+    finally:
+        conn.close()
+    if not changed:
+        raise QueueRefused("no-quota-card", f"{entry}'s quota-card hold is already clear",
+                           "moxi launcher queue list")
+    return Said((f"released room for {entry}: quota-card hold cleared",),
+                {"entry": entry, "outcome": "room-released"})
+
+
 def remove(job_id: str, *, end: bool = False,
            env: Mapping[str, str] | None = None) -> Said:
     """Take a job out: one with no run going, or with `end` a running one, whose run is
@@ -1329,5 +1368,5 @@ __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NO
            "harness_column", "harness_list",
            "marks_words",
            "pulled_id",
-           "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
+           "handoff_shown", "hold", "move_first", "off_posture", "release", "release_room", "remove", "run_still_runs",
            "show"]

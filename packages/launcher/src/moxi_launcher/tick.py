@@ -220,8 +220,9 @@ from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import (accounts, catalog, jobcap, live, presets, queue, queue_store, queued_check, room,
-               rotation, round_pull, round_step, store, targets, usage_client, waiter)
+from . import (accounts, catalog, jobcap, live, presets, queue, queue_store, queued_check,
+               quota, room, rotation, round_pull, round_step, store, targets, usage_client,
+               waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -1181,6 +1182,15 @@ class _Tick:
         except (catalog.Refused, ConfigError, LookupError, ValueError) as exc:
             answer = room.Answer(has_room=False, wrap=False, reason=room.USAGE_ERROR,
                                  why=str(exc))
+            self.shown[item.name] = answer
+            return answer
+        quota_hold = quota.hold(self.conn, item.harness, account_id, at=self.at)
+        if quota_hold is not None:
+            answer = room.Answer(
+                has_room=False, wrap=False, reason=quota.REASON,
+                why=f"agy's quota card: {quota_hold.card}",
+                room_at=quota_hold.room_at,
+                detail={"event": quota_hold.event.id})
             self.shown[item.name] = answer
             return answer
         key = f"{item.name}:{account_id}"
@@ -2329,6 +2339,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     # Read once, before the outcome: a hand-off from a run that committed is no loop.
     commits = run_commits(run) if run and not job.is_command and not moved else {}
     handoff = HandoffResult(None) if job.is_command else handoff_result(job, run, env)
+    quota_event = quota.for_request(conn, str(request_id)) if request_id else None
     fired = (marks_fired(row, end)
              if not job.is_command and handoff.state in ("left", None) else MarksFired())
     turn_result = None
@@ -2350,6 +2361,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = f"failed (off-branch: {moved}).", True
     elif run.get("ended_by_hand"):
         state, reason, outcome = "removed", "removed by hand", "removed"
+    elif quota_event is not None:
+        state, reason, outcome = "failed", quota.REASON, quota.REASON
     elif job.is_command and end.get("lost"):
         state, reason, outcome = "failed", "lost", "lost"
         tell, behind = "failed (lost: its waiter ended without writing an end).", True
@@ -2482,6 +2495,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"]["error"] = turn_result.error
         if end.get("cause") == waiter.WALL_CLOCK and not cut:
             run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
+        if quota_event is not None:
+            run["end"]["reason"] = quota.REASON
         if end.get("cause") in (jobcap.MEMORY, jobcap.WAITER_GONE):
             run["end"]["cause"] = end["cause"]
         handle = run.get("usage_job")

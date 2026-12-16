@@ -295,6 +295,11 @@ AGY_FILE_ACCESS = Screen(
     phrases=("Allow access to this file?", "No, deny access"),
     option="Yes, allow access", move=True, then="gone", marker=">", ruled=True,
     answerable=False)
+AGY_QUOTA = Screen(
+    name="AGY_QUOTA",
+    phrases=("Individual quota reached", "Resets in"),
+    option="", move=False, then="gone", marker=">", ruled=True,
+    answerable=False)
 AGY_CARD = Screen(
     name="AGY_CARD",
     phrases=("↑/↓ Navigate", "esc to cancel"),
@@ -308,6 +313,7 @@ AGY_TRUST_DIR = Screen(
     answerable=False)
 SCREENS = {"AGY_CARD": AGY_CARD,
            "AGY_FILE_ACCESS": AGY_FILE_ACCESS,
+           "AGY_QUOTA": AGY_QUOTA,
            "AGY_TRUST_DIR": AGY_TRUST_DIR,
            "CLAUDE_TRUST_DIR": CLAUDE_TRUST_DIR,
            "CLAUDE_DEV_CHANNELS": CLAUDE_DEV_CHANNELS,

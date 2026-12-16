@@ -531,12 +531,16 @@ class HeldApi:
         pass
 
     def __init__(self, *, name="AGY_FILE_ACCESS", error=False, rows=()):
+        self.quota_screen_obj = SimpleNamespace(name="AGY_QUOTA")
         self.file_screen_obj = SimpleNamespace(name="AGY_FILE_ACCESS")
         self.card_screen_obj = SimpleNamespace(
             name="AGY_CARD", phrases=("↑/↓ Navigate", "esc to cancel"), marker=">")
         self.AGY_FILE_ACCESS = self.file_screen_obj
+        self.AGY_QUOTA = self.quota_screen_obj
         self.AGY_CARD = self.card_screen_obj
-        self.screen_obj = self.card_screen_obj if name == "AGY_CARD" else self.file_screen_obj
+        self.screen_obj = ({"AGY_CARD": self.card_screen_obj,
+                            "AGY_QUOTA": self.quota_screen_obj}.get(
+                                name, self.file_screen_obj))
         self.showing = True
         self.error = error
         self.rows = tuple(rows)
@@ -575,7 +579,8 @@ def test_startup_held_skips_a_name_an_older_slots_lacks():
     from moxi_launcher import startup
 
     api = HeldApi()
-    assert startup.held("antigravity", api) == [api.file_screen_obj, api.card_screen_obj]
+    assert startup.held("antigravity", api) == [api.quota_screen_obj, api.file_screen_obj,
+                                                 api.card_screen_obj]
     older = SimpleNamespace(AGY_FILE_ACCESS=api.file_screen_obj)
     assert startup.held("antigravity", older) == [api.file_screen_obj]
     assert startup.held("antigravity", SimpleNamespace()) == []
@@ -650,7 +655,8 @@ def test_an_agy_card_is_told_with_its_anchored_question(tmp_path):
         assert len(notices) == 1
         assert 'is held at agy\'s card "Run this command?" in slot 3' \
             in notices[0].detail["text"]
-        assert api.reads == [("3", [api.file_screen_obj, api.card_screen_obj])]
+        assert api.reads == [("3", [api.quota_screen_obj, api.file_screen_obj,
+                                     api.card_screen_obj])]
     finally:
         conn.close()
 

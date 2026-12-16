@@ -62,7 +62,7 @@ from typing import Any, TextIO
 
 from moxi import files, modules, times
 
-from . import catalog, first, queue_store, startup, store
+from . import catalog, first, queue_store, quota, startup, store
 
 #: How often the waiter reads the queue's switch, in seconds.
 SWITCH_POLL_S = 30.0
@@ -435,10 +435,13 @@ class Watch:
         showing = bool(held_events and held_events[-1].kind == HELD_EVENT)
         if seen is not None and getattr(seen, "screen", None) is not None \
                 and getattr(seen, "full", False):
-            if showing:
-                return
             screen = seen.screen
             name = str(getattr(screen, "name", screen))
+            if name == "AGY_QUOTA":
+                self._quota_card(row, seen, job)
+                return
+            if showing:
+                return
             question = _card_question(seen) if name == "AGY_CARD" else None
             count = 1 + sum(1 for e in held_events
                             if e.kind == HELD_EVENT and e.detail.get("screen") == name)
@@ -497,6 +500,52 @@ class Watch:
                 _locked(self.lock, LOCK_WAIT_S, clear)
             except files.LockTimeout:
                 return
+
+    def _quota_card(self, row: store.LaunchRow, seen: Any,
+                    job: queue_store.Job) -> None:
+        """Record an agy quota card once, tell it and end its run."""
+        seen_at = store.now()
+        read = quota.card(tuple(getattr(seen, "rows", ()) or ()),
+                          seen_at=store.parse_time(seen_at))
+        run = job.last_run or {}
+        usage_account = run.get("usage_account")
+        usage_account = str(usage_account) if usage_account is not None else None
+        entry = str(run.get("entry") or job.entry or "")
+        detail = quota.detail(
+            harness=row.harness, usage_account=usage_account, entry=entry,
+            room_at=read.room_at, seen_at=seen_at, slot=row.slot,
+            request_id=self.request_id, card_text=read.text, parsed=read.parsed)
+        from . import room, tick
+
+        expected = room.expected(read.room_at)
+        parse_words = ("" if read.parsed else
+                       " Its reset did not parse, so the lane holds 24 h.")
+        text = (f'{job.job_id} stopped at agy\'s quota card in slot {row.slot}: '
+                f'"{read.text}". {entry} has no room until {expected} '
+                f"(agy's own reset). Jobs for {row.harness} on this account wait for "
+                f"it.{parse_words} {tick._held_behind_words(self.conn, job)}")
+
+        def write() -> bool:
+            fresh = _running_job(self.conn, self.request_id)
+            if fresh is None or quota.for_request(self.conn, self.request_id) is not None:
+                return False
+            if not queue_store.add_event(
+                    self.conn, fresh, quota.EVENT, detail,
+                    once_key=f"{quota.EVENT}:event:{self.request_id}"):
+                return False
+            for event in tick.notices(
+                    self.conn, fresh, text, f"{quota.EVENT}:{self.request_id}",
+                    behind=True):
+                queue_store.add_event(self.conn, fresh, event.kind, event.detail,
+                                      once_key=event.once_key)
+            return True
+
+        try:
+            wrote = _locked(self.lock, LOCK_WAIT_S, write)
+        except files.LockTimeout:
+            return
+        if wrote or quota.for_request(self.conn, self.request_id) is not None:
+            self._exit_once(line=f"quota card: ended for {entry} until {expected}")
 
 
 def _sessions_api() -> Any | None:

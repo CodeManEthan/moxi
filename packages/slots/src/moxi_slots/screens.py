@@ -83,7 +83,8 @@ class Items:
 class Screen:
     """A screen slots may answer.
 
-    `phrases` must all be in the region, in order; `option` is the row to choose;
+    `phrases` must all be in the region, in order; `option` is the row to choose, or
+    None for a read-only screen recognized by its phrases alone;
     `marker` marks the chosen row; `items`, when set, limits the item rows to its kinds;
     `move` says whether Up and Down may move the marker toward the option (when it is
     False the key is Enter alone); `then` is what must follow Enter: `ended` (the pane
@@ -95,7 +96,7 @@ class Screen:
 
     name: str
     phrases: tuple[str, ...]
-    option: str
+    option: str | None
     move: bool
     then: str
     marker: str = MARKER
@@ -107,8 +108,9 @@ class Screen:
     def __post_init__(self):
         if self.then not in (ENDED, GONE):
             raise ValueError(f"then is {ENDED!r} or {GONE!r}, not {self.then!r}")
-        if not self.phrases or not self.option or not self.marker:
-            raise ValueError("a screen needs phrases, an option and a marker")
+        if not self.phrases or not self.marker or (self.answerable and not self.option):
+            raise ValueError("a screen needs phrases and a marker, and an answerable "
+                             "screen needs an option")
         if self.card and self.answerable:
             raise ValueError("a card screen is read, never answered")
 
@@ -194,6 +196,14 @@ AGY_FILE_ACCESS = Screen(
     option="Yes, allow access", move=True, then=GONE, marker=">", ruled=True,
     answerable=False)
 
+#: Antigravity CLI's quota card, drawn mid-run below a full-width rule when the account
+#: has no quota left. slots reads it by its two phrases and never answers it.
+AGY_QUOTA = Screen(
+    name="AGY_QUOTA",
+    phrases=("Individual quota reached", "Resets in"),
+    option=None, move=False, then=GONE, marker=">", ruled=True,
+    answerable=False)
+
 #: Any Antigravity CLI permission card, recognized by the question, numbered options
 #: and footer it draws below the pane's last full-width rule. slots never answers it.
 AGY_CARD = Screen(
@@ -205,7 +215,7 @@ AGY_CARD = Screen(
 #: Every screen slots ships.
 SCREENS = (CLAUDE_EXIT_DIALOG, CLAUDE_TRUST_DIR, CLAUDE_DEV_CHANNELS,
            CLAUDE_BYPASS_WARNING, CLAUDE_THEME_PICKER, CLAUDE_WELCOME,
-           CLAUDE_CHROME_DIALOG, AGY_FILE_ACCESS, AGY_CARD, AGY_TRUST_DIR)
+           CLAUDE_CHROME_DIALOG, AGY_QUOTA, AGY_FILE_ACCESS, AGY_CARD, AGY_TRUST_DIR)
 
 
 def plain(text: str) -> str:
@@ -418,16 +428,17 @@ def match(screen: Screen, text: str, width: int, *, in_mode: bool = False) -> Ma
     else:
         card_why = ""
         marks = [i for i, row in enumerate(found) if marked(row, screen.marker)]
-        options = [i for i, row in enumerate(found)
-                   if bare(row, screen.marker) == screen.option]
+        options = ([i for i, row in enumerate(found)
+                    if bare(row, screen.marker) == screen.option]
+                   if screen.option is not None else [])
         mark = marks[0] if len(marks) == 1 else None
-        option = options[-1] if options else None
+        option = options[-1] if options else (0 if screen.option is None else None)
     why = ""
     if in_mode:
         why = "the pane is in copy mode"
     elif card_why:
         why = card_why
-    elif option is None:
+    elif option is None and screen.option is not None:
         why = f"no row is the option {screen.option!r}"
     elif len(marks) != 1 and screen.answerable:
         why = f"{len(marks)} rows are marked with {screen.marker!r}, not one"
@@ -447,7 +458,7 @@ def find(screens: Sequence[Screen], text: str, width: int, *,
     return None
 
 
-__all__ = ["AGY_CARD", "AGY_FILE_ACCESS", "AGY_TRUST_DIR", "MARKER", "RULE", "TOP_RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
+__all__ = ["AGY_CARD", "AGY_FILE_ACCESS", "AGY_QUOTA", "AGY_TRUST_DIR", "MARKER", "RULE", "TOP_RULE", "ENDED", "GONE", "Items", "Screen", "CLAUDE_EXIT_DIALOG",
            "CLAUDE_TRUST_DIR", "CLAUDE_DEV_CHANNELS", "CLAUDE_BYPASS_WARNING",
            "CLAUDE_THEME_PICKER", "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG", "SCREENS",
            "plain", "rows",
