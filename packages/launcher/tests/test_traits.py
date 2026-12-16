@@ -18,9 +18,10 @@ from types import SimpleNamespace
 import launcher_plain_kit as kit
 import pytest
 
-from moxi_launcher import (catalog, exits, first, fork, parent_refuse, park, presets,
-                           relaunch, resume, rotation, run_limit, store, target, targets,
-                           tick, waits, watch, wrapup)
+from moxi_launcher import (agent_names, catalog, exits, first, fork, joiner, keepwarm,
+                           pagehandlers, parent_refuse, park, presets, recycle, relaunch,
+                           resume, rotation, run_limit, store, target, targets, tick, waits,
+                           watch, wrapup)
 from moxi_launcher.catalog import CatalogError, Traits
 
 SRC = Path(catalog.__file__).resolve().parent
@@ -51,6 +52,12 @@ def fake(monkeypatch):
     monkeypatch.setattr(catalog, "HARNESSES", (*catalog.HARNESSES, FAKE))
     monkeypatch.setattr(store, "HARNESSES", (*store.HARNESSES, FAKE))
     monkeypatch.setattr(first, "WINDOWS", False)
+    for module, name in ((recycle, "CACHE_ROOTS"),
+                         (joiner, "CACHE_ESTIMATES"),
+                         (joiner, "TRANSCRIPT_ROOTS")):
+        if hasattr(module, name):
+            table = getattr(module, name)
+            monkeypatch.setitem(table, FAKE, table["claude"])
 
     def set_traits(traits: Traits | None) -> str:
         held["traits"] = Traits() if traits is None else traits
@@ -307,6 +314,80 @@ def probe_cold_leads(harness, monkeypatch):
     return len(found)
 
 
+def probe_keep_warm(harness, monkeypatch):
+    """Keep-warm is offered only where the launcher reads a prompt cache."""
+    monkeypatch.setattr(recycle, "resolved", lambda *a, **k: launch_row(harness))
+    monkeypatch.setattr(keepwarm, "on", lambda *a, **k: False)
+    verdict = keepwarm._ask(None, SID, None, None, None, None, None, {}, dry_run=False)
+    return verdict.word
+
+
+def probe_recycle_expiry(harness, monkeypatch):
+    """Recycle on expiry is offered only where the launcher reads a prompt cache."""
+    monkeypatch.setattr(recycle, "resolved", lambda *a, **k: launch_row(harness))
+    verdict = recycle._expiry(None, SID, None, None, None, None, None, {}, dry_run=False)
+    return verdict.word
+
+
+def probe_cache_read(harness, monkeypatch):
+    """A launch's prompt cache is read only when its cache trait says it is."""
+    read = []
+    api = SimpleNamespace(read=lambda *a, **k: read.append((a, k)) or object(),
+                          projects_root=lambda env: "/cache/projects")
+    row = launch_row(harness, env_json=json.dumps({"CLAUDE_CONFIG_DIR": "/cache"}))
+    recycle.cache_read(api, row, SID, {})
+    return bool(read)
+
+
+def probe_cache_fact(harness, monkeypatch):
+    """Home publishes a cache fact only when the harness has a cache."""
+    clock = SimpleNamespace(kind="warm", ttl_s=300.0, age_s=10.0,
+                            ttl_source="config", basis="measured")
+    return joiner.cache_fact(harness, clock, 1_000.0) is not None
+
+
+def probe_transcripts_root(harness, monkeypatch):
+    """Home finds a transcript root only when the harness has a cache."""
+    sessions = SimpleNamespace(projects_root=lambda env: "/cache/projects")
+    row = launch_row(harness, env_json=json.dumps({"CLAUDE_CONFIG_DIR": "/cache"}))
+    return joiner.transcripts_root(sessions, row, {}) is not None
+
+
+def probe_joiner_work(harness, monkeypatch):
+    """Home reads a launch when either cache or turns can give it facts."""
+    monkeypatch.setattr(joiner, "READS", ())
+    launch = SimpleNamespace(session_id=SID, row=launch_row(harness))
+    return bool(joiner.work(SimpleNamespace(), launch))
+
+
+def probe_name_sequence(harness, monkeypatch):
+    """A project preset draws a name when the harness carries an identity."""
+    preset = presets.Preset("project", "kestrel", {"harness": harness})
+    return agent_names.has_sequence(preset)
+
+
+def probe_default_identity(harness, monkeypatch):
+    """Home offers a default identity only when the harness binds its own."""
+    return harness in pagehandlers.default_harnesses()
+
+
+def probe_fill_identity(harness, monkeypatch):
+    """Preset resolution fills a name when the harness carries an identity."""
+    preset = presets.Preset("project", "kestrel", {"harness": harness})
+    values = {}
+    sources = {}
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_names, "has_sequence", lambda _preset: True)
+        patch.setattr(agent_names, "next_name",
+                      lambda *a, **k: ("kestrel-lead", "pattern"))
+        patch.setattr(agent_names, "sequence_key", lambda *a, **k: "preset:kestrel")
+        patch.setattr(presets, "mode_of", lambda *a, **k: ("mode", True, []))
+        presets._settle_identity_and_mode(
+            harness, "slot", None, preset=preset, project=None, values=values,
+            sources=sources, warnings=[], env={}, available=lambda _name: True)
+    return values.get("identity") is not None
+
+
 NO_SESSION = "turns reaches no <harness> session"
 
 #: Each site: the traits it reads, its probe, and today's answers for Claude, Codex and
@@ -346,20 +427,19 @@ SITES = {
                                   (None, None, NO_SESSION)),
     "run_limit.unreachable": (("turns",), probe_run_limit, (None, None, NO_SESSION)),
     "watch.cold_leads": (("turns",), probe_cold_leads, (1, 1, 0)),
-}
-
-#: The sites that decide what they do with a launch's prompt cache, or its comms name,
-#: from `catalog.plain`, by the trait whose question each answers.
-PLAIN_SITES = {
-    "agent_names.has_sequence": "identity",
-    "joiner.cache_fact": "cache",
-    "joiner.transcripts_root": "cache",
-    "joiner.work": "cache",
-    "keepwarm._ask": "cache",
-    "pagehandlers.default_harnesses": "identity",
-    "presets._settle_identity_and_mode": "identity",
-    "recycle._expiry": "cache",
-    "recycle.cache_read": "cache",
+    "keepwarm._ask": (("cache",), probe_keep_warm,
+                       ("off", "off", "plain-harness")),
+    "recycle._expiry": (("cache",), probe_recycle_expiry,
+                         ("off", "off", "plain-harness")),
+    "recycle.cache_read": (("cache",), probe_cache_read, (True, True, False)),
+    "joiner.cache_fact": (("cache",), probe_cache_fact, (True, True, False)),
+    "joiner.transcripts_root": (("cache",), probe_transcripts_root, (True, True, False)),
+    "joiner.work": (("cache", "turns"), probe_joiner_work, (True, True, False)),
+    "agent_names.has_sequence": (("identity",), probe_name_sequence, (True, True, False)),
+    "pagehandlers.default_harnesses": (("identity",), probe_default_identity,
+                                       (True, False, False)),
+    "presets._settle_identity_and_mode": (("identity",), probe_fill_identity,
+                                           (True, True, False)),
 }
 #: The composer's sites: what composes a harness's launch, which `catalog.plain` names.
 COMPOSER_SITES = ("cli._catalog", "compose.compose", "compose.context",
@@ -463,7 +543,7 @@ def test_every_trait_a_site_reads_changes_its_answer(site, fake, monkeypatch):
 
 def test_every_trait_is_read_by_a_site():
     read = {key for reads, *_ in SITES.values() for key in reads}
-    assert read | set(PLAIN_SITES.values()) == set(catalog.TRAITS)
+    assert read == set(catalog.TRAITS)
 
 
 def plain_reads() -> set[str]:
@@ -485,8 +565,36 @@ def plain_reads() -> set[str]:
     return found
 
 
-def test_no_launcher_site_reads_plain_but_the_composer_s_and_the_cache_and_name_sites():
-    assert plain_reads() == set(COMPOSER_SITES) | set(PLAIN_SITES)
+def test_no_launcher_site_reads_plain_but_the_composer_s():
+    assert plain_reads() == set(COMPOSER_SITES)
+
+
+def test_every_cached_harness_has_each_harness_specific_cache_detail():
+    cached = {harness for harness in catalog.HARNESSES if catalog.traits(harness).cache}
+    assert set(recycle.CACHE_ROOTS) == cached
+    assert set(joiner.CACHE_ESTIMATES) == cached
+    assert set(joiner.TRANSCRIPT_ROOTS) == cached
+
+
+def test_pi_s_cache_details_are_its_shipped_answers():
+    clock = SimpleNamespace(kind="warm", ttl_s=300.0, age_s=10.0,
+                            ttl_source="default", basis=None)
+    assert joiner.cache_fact("pi", clock, 1_000.0)["estimated"] is True
+    assert joiner.transcripts_root(object(), launch_row("pi"), {}) is None
+    read = []
+    api = SimpleNamespace(read=lambda *a, **k: read.append((a, k)) or object())
+    recycle.cache_read(api, launch_row("pi"), SID, {})
+    assert read == [(("pi", SID), {})]
+
+
+def test_cache_and_activity_reads_skip_independently_when_cache_is_false(
+        fake, monkeypatch):
+    harness = fake(Traits(turns="host"))
+    launch = SimpleNamespace(session_id=SID, row=launch_row(harness))
+    each = SimpleNamespace(cache=object(), sessions=object(),
+                           call=lambda *a, **k: pytest.fail("made a cache read"))
+    assert joiner.read_cache(each, launch) == {}
+    assert joiner.read_activity(each, launch) == {}
 
 
 def test_a_session_of_no_shipped_harness_is_read_as_one_with_every_trait_on():
