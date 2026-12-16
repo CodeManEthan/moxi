@@ -83,7 +83,7 @@ def test_refusals_need_turns_guard(monkeypatch):
 
 #: The harnesses whose parent calls turns' tool-list guard judges. Every other harness,
 #: a new one included, is refused `not-yet` until its guard column is live.
-JUDGED = frozenset({"claude"})
+JUDGED = frozenset({"claude", "pi"})
 
 
 def refusals_on(harness, entries):

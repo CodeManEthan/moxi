@@ -6,6 +6,16 @@
   agent the session started still running (a subagent, or on Codex a background
   terminal) or can't read the count; before, the exit was tried and held every 30
   seconds until the subagents ended.
+- A Pi launch or resume puts its first turn in a run file passed as `@<file>`, so the
+  whole multi-line turn reaches Pi where its command is a Windows batch file. One plain
+  line beside the file tells the model the file is its request, so it acts on the brief
+  rather than reading it as an attachment.
+- The launcher can start Pi in a terminal, a slot or headless, and resume a Pi session
+  by the id it minted before the first start. Pi has catalog and page rows for its model,
+  thinking level, tools, context and extension layers, and session folder. With turns,
+  launches load turns' Pi extension and switch off Pi's automatic compaction. A headless
+  launch is refused where turns cannot serve Pi's endpoint, because it would run
+  unguarded; terminal and slot launches still start there with turns' notice.
 - Child reports take `group_by_topic`, passed to turns' report duty: with
   `stream_findings`, the child names two or three topics first, tags each finding with
   one and sends one done line per finished topic. The README's composed helper fork
