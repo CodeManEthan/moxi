@@ -219,6 +219,8 @@ STEPS: Sequence[str] = (
     CREATE INDEX usage_job_windows_account
       ON usage_job_windows(usage_account_id, harness, limit_id, window_minutes);
     """,
+    # a source session's mark of the claimed requests its tokens were copied from
+    "ALTER TABLE usage_jobs ADD COLUMN source_mark TEXT",
 )
 
 _COLUMNS = ("harness", "limit_id", "window_minutes", "slot", "used_percent", "resets_at",

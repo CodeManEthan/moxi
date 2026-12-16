@@ -29,9 +29,10 @@ A row must give at least one fact. A row that gives any price or tier replaces e
 and tier the table has for the model, so such a row must give `input` and `output` too; a
 row that gives only `window`, `max_output` or `provider` changes only those.
 
-The other keys the schema checks only as lists are `usage_account`, the stable account id,
-display name, harness, home and optional plan rows checked by `accounts.configured`;
-`claude.archive_roots`, more Claude Code
+The other keys the schema checks only as lists are `usage_account`, checked by
+`accounts.configured`. Once the core accounts list has a row of the harness, such a row
+adds only the account id and optional plan; its harness defaults to Claude. Before then,
+the row also gives the display name, harness and home. `claude.archive_roots`, more Claude Code
 trees for the token index to read: each a `[[claude.archive_roots]]` row with `path`, a
 directory holding a `projects/` tree, and `id`, which names its lane (`archive:<id>`).
 `archive_roots(settings)` reads them in config order; and `notice`, the limit notices the

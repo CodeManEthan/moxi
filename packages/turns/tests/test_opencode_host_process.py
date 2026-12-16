@@ -130,9 +130,10 @@ def test_the_entry_is_declared_and_needs_no_extra():
 @pytest.mark.parametrize("binary,unix,available", [
     ("/x/opencode", True, True),
     (None, True, False),
-    ("/x/opencode", False, False),
+    ("/x/opencode", False, True),
+    (None, False, False),
 ])
-def test_the_host_is_available_with_a_binary_and_unix_sockets(monkeypatch, binary, unix,
+def test_the_host_is_available_by_the_binary_alone(monkeypatch, binary, unix,
                                                                available):
     import moxi_turns
 
@@ -140,11 +141,34 @@ def test_the_host_is_available_with_a_binary_and_unix_sockets(monkeypatch, binar
     if unix:
         monkeypatch.setattr(socket, "AF_UNIX", object(), raising=False)
     else:
-        # A Windows Python without Unix sockets.
+        # A Windows Python without Unix sockets gives the same answer.
         monkeypatch.delattr(socket, "AF_UNIX", raising=False)
     assert moxi_turns.opencode_host_available is opencode_host.opencode_host_available
     assert moxi_turns.opencode_host_available() is available
     assert "opencode_host_available" in moxi_turns.__all__
+
+
+def test_no_opencode_host_module_names_a_raw_socket():
+    import moxi_turns.guards_ping as guards_ping
+    import moxi_turns.opencode as _opencode
+    import moxi_turns.opencode_host as _opencode_host
+    import moxi_turns.opencode_plugin as _opencode_plugin
+    import moxi_turns.opencode_server as _opencode_server
+
+    for module in (_opencode, _opencode_host, _opencode_server, _opencode_plugin,
+                   guards_ping):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        for name in ("AF_UNIX", "protocol.connect", "protocol.probe", "LineConn"):
+            assert name not in source, (module.__name__, name)
+
+
+def test_opencode_launch_config_is_public():
+    from pathlib import Path as _Path
+
+    assert "launch_config" in opencode.__all__
+    assert opencode.launch_config({"model": "p/m"}, None) == {"model": "p/m"}
+    given = _Path("/x/instructions.md")
+    assert opencode.launch_config({}, given) == {"instructions": [str(given)]}
 
 
 # -- the window, in process ------------------------------------------------------------------

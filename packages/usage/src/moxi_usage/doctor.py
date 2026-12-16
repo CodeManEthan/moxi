@@ -6,6 +6,9 @@ at what usage's answers rest on:
 * `store`: the canonical usage state directory, and whether the launcher's last queue
   tick observed the same one. A disagreement warns; without launcher the row still
   names the directory.
+* `accounts`: `ok` naming each configured account usage counts, and each usage row's
+  `harness`, `home`, `default` or `name` that is ignored because the core list has a row
+  of its harness, as removable; `warn` when the config can't be read.
 * `models.snapshot`: `warn` when the model table in effect (the snapshot `moxi usage
   prices update` wrote, else the shipped table) is older than `prices.max_age_days`, or
   when a snapshot is on disk but cannot be read, so the shipped table rules.
@@ -75,6 +78,7 @@ def rows(*, now: float | None = None,
     seconds (the clock when None); `env` the environment the roots are read from."""
     when = time.time() if now is None else now
     yield store_row(env=env)
+    yield accounts_row(env=env)
     found = open_index(env)
     try:
         yield from model_rows(found, now=when, env=env)
@@ -106,6 +110,32 @@ def store_row(*, env: Mapping[str, str] | None = None) -> Row:
     detail = (f"{current}; launcher has not recorded a queue tick yet"
               if observed is None else f"{current}; launcher agrees")
     return Row(MODULE, "store", "ok", detail)
+
+
+def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
+    """The accounts usage counts, and the usage row keys the core accounts list makes
+    ignored."""
+    from . import accounts, settings
+
+    try:
+        current = settings.current(env)
+        found = accounts.all_accounts(current, env=env)
+        unused = accounts.ignored(current, env=env)
+    except ConfigError as exc:
+        return Row(MODULE, "accounts", "warn",
+                   f"the accounts can't be read: {exc}", _CONFIG)
+    listed = ", ".join(f"{account.id} ({account.harness})" for account in found
+                       if account.configured)
+    detail = (f"configured: {listed}" if listed
+              else "no configured accounts: each harness reads its own folder")
+    if not unused:
+        return Row(MODULE, "accounts", "ok", detail)
+    rows = "; ".join(f"row {number} ({ident}): {', '.join(keys)}"
+                     for number, ident, keys in unused)
+    return Row(MODULE, "accounts", "ok",
+               f"{detail}. Ignored, as the core accounts list gives them, and "
+               f"removable: {rows}",
+               f"remove those keys from [[usage_account]] in {_CONFIG}")
 
 
 # --- the model table --------------------------------------------------------------------

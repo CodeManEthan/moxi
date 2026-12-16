@@ -1690,7 +1690,8 @@ def test_the_command_record_has_a_taken_and_a_settled_line_per_command(claude, m
     assert out.get(timeout=3) == turns.Ran("s-2")
     got = _record("s-1")
     assert [x["line"] for x in got] == ["taken", "settled"]
-    assert got[1]["result"] == {"kind": "ran", "new_session_id": "s-2", "shells": None}
+    assert got[1]["result"] == {"kind": "ran", "new_session_id": "s-2", "shells": None,
+                                "warning": None}
 
 
 def test_a_command_the_runner_never_runs_leaves_only_its_taken_line(claude, monkeypatch):

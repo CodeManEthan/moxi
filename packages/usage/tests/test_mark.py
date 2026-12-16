@@ -567,6 +567,20 @@ def test_the_floor_is_zero_while_a_main_purpose_is_fired_and_never_with_both_off
     assert mark.floor(s.event()) == FLOOR_1X
 
 
+def test_a_harness_usage_has_no_reader_for_is_never_read_and_never_fired(caplog):
+    s = Session()
+    for _ in range(4):
+        s.context(ONE_X + 1_000)
+    unknown = SimpleNamespace(**{**vars(s.event()), "harness": "copilot"})
+    with caplog.at_level(logging.WARNING, logger="moxi.usage"):
+        assert mark.floor(unknown) == mark.NEVER
+        assert mark.on_tool(unknown) is None
+        assert mark.on_tool(SimpleNamespace(**{**vars(unknown), "agent_id": "a1"})) is None
+    assert caplog.text == ""
+    assert mark.state_file("copilot", s.t.session_id) is None
+    assert ("copilot", s.t.session_id) not in mark._sessions
+
+
 def test_the_floor_is_zero_while_no_mark_is_available():
     s = Session()
     for _ in range(4):
