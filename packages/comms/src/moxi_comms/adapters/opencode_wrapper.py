@@ -326,7 +326,6 @@ def choose_model(launch: Launch, *, say=None) -> None:
     if model:
         launch.flags = opencode_roster.row_flags(model) + launch.flags
         launch.small_model = model
-        launch.options = dict(launch.options, model=model, small_model=model)
     for text in notices:
         if say is not None:
             say(text)
@@ -468,7 +467,11 @@ def main(argv=None, prog: str = PROG) -> int:
             time.sleep(hold)
     sys.stdout.flush()
     sys.stderr.flush()
-    return start(launch, host, prog=prog)   # pragma: no cover - replaces this process
+    try:
+        return start(launch, host, prog=prog)  # pragma: no cover - replaces this process
+    except Refused as exc:
+        print(f"{prog}: {exc}", file=sys.stderr)
+        return exc.code
 
 
 def _cannot_start(host, launch: Launch) -> Refused | None:
@@ -481,9 +484,6 @@ def _cannot_start(host, launch: Launch) -> Refused | None:
     if not moxi_turns.opencode_host_available():
         return Refused("turns' OpenCode host can't start: no opencode binary is on PATH "
                        "or in OpenCode's installer directory", moxi_exit.ERROR)
-    refusal = batch_refusal(str(host), enumerate(launch.host_argv(host)[1:], start=1))
-    if refusal is not None:
-        return Refused(refusal)
     if launch.window:
         from .terminal import in_terminal_foreground, terminal_fd
 
@@ -505,6 +505,37 @@ def _write_files(launch: Launch) -> None:
         launch.write_options()
 
 
+def _prepare_host_line(host, launch: Launch) -> None:
+    """Check the final host line's batch-file spelling and read its options before the
+    adapter starts. The instructions file is checked with the whole line after bind,
+    when it exists."""
+    line = launch.host_argv(host)
+    refusal = batch_refusal(str(host), enumerate(line[1:], start=1))
+    if refusal is not None:
+        raise Refused(refusal)
+    try:
+        instructions = line.index("--instructions-file", 1)
+    except ValueError:                                     # pragma: no cover - contract
+        raise Refused("the host line does not name its instructions file")
+    without_instructions = line[1:instructions] + line[instructions + 2:]
+    read = launch_args(without_instructions)
+    launch.options = read["options"]
+
+
+def _write_instructions_and_check(launch: Launch, host, env: dict, roster=None) -> None:
+    """Write the instructions after bind, then have turns read the exact line the host
+    will receive before that host starts."""
+    _write_instructions(launch, env, roster)
+    try:
+        read = launch_args(launch.host_argv(host)[1:])
+    except Refused:
+        _remove(launch)
+        raise
+    if read["options"] != launch.options:                  # pragma: no cover - contract
+        _remove(launch)
+        raise Refused("the host read different options from its checked line")
+
+
 def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_WAIT,
           exec_=os.execve, roster=None) -> int:
     """Fork the session's adapter, wait for its word, write the instructions and exec
@@ -513,12 +544,17 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
     env = launch.env()
     stamp_tools(env, launch.tools_url)
     _write_files(launch)
+    try:
+        _prepare_host_line(host, launch)
+    except Refused:
+        _remove(launch)
+        raise
     return hosted_wrapper.launch(
         launch, str(host), launch.host_argv(host), env,
         adapter_process=lambda harness_pid, handle, word_fd: _adapter_process(
             launch, env, harness_pid, handle, word_fd),
         who=launch.agent.qualified, prog=prog, ready_wait=ready_wait, exec_=exec_,
-        after_bind=lambda: _write_instructions(launch, env, roster),
+        after_bind=lambda: _write_instructions_and_check(launch, host, env, roster),
         on_refused=lambda: _remove(launch),
         spawn_and_wait=lambda: spawn_and_wait(
             launch, host, env, prog=prog, ready_wait=ready_wait, roster=roster))
@@ -640,7 +676,11 @@ def spawn_and_wait(launch: Launch, host, env: dict, *, prog: str = PROG,
               file=sys.stderr)
         _remove(launch)
         return exit_of(code)
-    _write_instructions(launch, env, roster)
+    try:
+        _write_instructions_and_check(launch, host, env, roster)
+    except Refused:
+        adapter.lifeline.close()
+        raise
     try:
         launched = moxi_proc.spawn(launch.host_argv(host),
                                    lifeline="fd" if launch.headless else "watch", env=env)

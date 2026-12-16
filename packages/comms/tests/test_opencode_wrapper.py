@@ -6,7 +6,9 @@ the refusals. Nothing here starts a host; the real host runs in
 from __future__ import annotations
 
 import json
+import sys
 
+import moxi_turns
 import pytest
 
 from moxi import exit as moxi_exit
@@ -37,13 +39,25 @@ def roster_file(tmp_path, extra: str = "") -> str:
 # --------------------------------------------------------------------------- the grammar
 
 def host_flags(tmp_path) -> dict:
-    """Every flag of turns' OpenCode host grammar, with a value its parser takes."""
+    """Every flag from turns' OpenCode host parser, with arguments both parsers take."""
     options = tmp_path / "options.json"
     options.write_text('{"share": "disabled"}')
-    return {"--model": ["--model", "prov/m"], "--agent": ["--agent", "plan"],
-            "--options-file": ["--options-file", str(options)],
-            "--auto-approve": ["--auto-approve"], "--resume": ["--resume", "ses_1"],
-            "--fork": ["--fork", "ses_2"], "--no-window": ["--no-window"]}
+    samples = {
+        "agent": ["--agent", "plan"],
+        "auto_approve": ["--auto-approve"],
+        "fork": ["--fork", "ses_2"],
+        "instructions_file": ["--instructions-file", str(options)],
+        "model": ["--model", "prov/m"],
+        "options_file": ["--options-file", str(options)],
+        "resume": ["--resume", "ses_1"],
+        "window": ["--no-window"],
+    }
+    host_module = sys.modules[moxi_turns.opencode_host_available.__module__]
+    actions = [action for action in host_module._parser()._actions
+               if action.option_strings and action.dest not in {"cwd", "help"}]
+    assert set(samples) == {action.dest for action in actions}, \
+        "a host flag needs a wrapper sample"
+    return {action.option_strings[0]: samples[action.dest] for action in actions}
 
 
 def test_every_flag_of_turns_host_grammar_passes_the_wrapper_and_turns_parser(tmp_path):
@@ -52,7 +66,10 @@ def test_every_flag_of_turns_host_grammar_passes_the_wrapper_and_turns_parser(tm
         assert flag in ow.build_parser().format_help(), flag
     for flag, argv in flags.items():
         launch = plan("--name", "probe", *argv, cwd=tmp_path)
-        assert argv[0] in launch.flags
+        if flag == "--instructions-file":
+            assert launch.caller_instructions == '{"share": "disabled"}'
+        else:
+            assert argv[0] in launch.flags
         line = launch.host_argv("host")
         assert line[:3] == ["host", "--cwd", str(tmp_path)]
         assert line[-2] == "--instructions-file"
@@ -160,11 +177,37 @@ def test_the_chosen_model_goes_as_a_flag_and_as_small_model(tmp_path, monkeypatc
     line = launch.host_argv("host")
     assert line[line.index("--model") + 1] == "opencode/glm-5.3-flash-free"
     assert line[line.index("--options-file") + 1] == str(launch.options_path)
-    launch.write()
-    launch.write_options()
+    assert launch.options == {}, "the final host line, not hand composition, supplies these"
+
+    reads, batch_words = [], []
+    real_launch_args, real_batch_refusal = ow.launch_args, ow.batch_refusal
+
+    def read(argv):
+        reads.append(list(argv))
+        return real_launch_args(argv)
+
+    def batch(program, words):
+        words = list(words)
+        batch_words.extend(word for _, word in words)
+        return real_batch_refusal(program, words)
+
+    def shared(item, binary, argv, env, **kw):
+        kw["after_bind"]()
+        return 0
+
+    monkeypatch.setattr(ow, "launch_args", read)
+    monkeypatch.setattr(ow, "batch_refusal", batch)
+    monkeypatch.setattr(hosted_wrapper, "launch", shared)
+    assert ow.start(launch, "host", roster={"agents": []}) == 0
     assert json.loads(launch.options_path.read_text()) == {
         "small_model": "opencode/glm-5.3-flash-free"}
-    assert ow.launch_args(line[1:-4])["options"]["model"] == "opencode/glm-5.3-flash-free"
+    assert launch.options == {"model": "opencode/glm-5.3-flash-free",
+                              "small_model": "opencode/glm-5.3-flash-free"}
+    line = launch.host_argv("host")
+    i = line.index("--instructions-file")
+    assert reads == [line[1:i] + line[i + 2:], line[1:]], \
+        "turns reads the prepared and exact final line"
+    assert batch_words == line[1:], "the batch-file check sees every final argument"
     ow._remove(launch)
 
 

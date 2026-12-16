@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -15,13 +16,12 @@ import pytest
 from conftest import LIVE_S, clock_reads_warm, cursor_of, wait_until
 
 from moxi_comms.adapters import opencode_record, opencode_roster
-from test_codex_turns_host import spawn, stop  # noqa: F401 -- the fixture and its stop
+from moxi_dev.testing import toml_string
+from test_codex_turns_host import STOP_GRACE, spawn  # noqa: F401 -- the fixture
 
 TURNS_FAKE = Path(__file__).resolve().parents[2] / "turns" / "tests" / "fake_opencode.py"
 
 pytestmark = [
-    pytest.mark.skipif(sys.platform == "win32",
-                       reason="Windows: the wrapper's fork; the Windows road spawns"),
     pytest.mark.skipif(not TURNS_FAKE.exists(), reason="turns' fake OpenCode is not here"),
 ]
 
@@ -79,8 +79,23 @@ def run_wrapper(spawn, tmp_path, *argv, cwd=None):  # noqa: F811
                 "MOXI_TURNS_RUNTIME_DIR": env["MOXI_COMMS_RUNTIME_DIR"]})
     proc = spawn([sys.executable, "-m", "moxi_comms.adapters.opencode_wrapper", *argv],
                  cwd=str(cwd or tmp_path), env=env, stdout=subprocess.PIPE,
-                 stderr=subprocess.STDOUT, text=True)
+                 stderr=subprocess.STDOUT, text=True,
+                 creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP
+                                if sys.platform == "win32" else 0))
     return proc, records
+
+
+def stop(proc) -> str:
+    """Stop the wrapper as its platform stops a hosted terminal process."""
+    if proc.poll() is None:
+        proc.send_signal(signal.CTRL_BREAK_EVENT if sys.platform == "win32"
+                         else signal.SIGTERM)
+    try:
+        output = proc.communicate(timeout=STOP_GRACE)[0]
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        output = proc.communicate()[0]
+    return output or ""
 
 
 def test_mail_reaches_the_hosted_session_and_settles_at_its_turns_end(
@@ -118,7 +133,7 @@ def test_a_roster_launch_runs_on_the_model_it_chose(rig, tmp_path, spawn):  # no
     work = tmp_path / "work"
     work.mkdir()
     config = tmp_path / "candidate.toml"
-    config.write_text(f'[opencode.agents."{IDENTITY}"]\ncwd = "{work}"\n')
+    config.write_text(f'[opencode.agents."{IDENTITY}"]\ncwd = {toml_string(work)}\n')
     proc, records = run_wrapper(spawn, tmp_path, IDENTITY, "--config", str(config),
                                 "--no-window")
     try:
