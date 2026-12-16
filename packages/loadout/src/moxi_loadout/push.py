@@ -4,7 +4,9 @@ committer, with every line it sends scanned by secrets first.
 The push is a feature that repo and secrets turn on: with both installed it is on;
 without either, `push()` refuses with one line naming what is missing and the install
 line that adds it. Both are reached in process through `moxi.modules.load`, at the
-point of use.
+point of use: repo's interface 3, whose shared reader `read_added` gives every line the
+scan judges, and secrets' interface 1. Loadout keeps no git read of its own for the
+scan.
 
 `push()` runs on demand only, never on a timer. With the loadout folder in a git work
 tree and a branch checked out:
@@ -13,14 +15,23 @@ tree and a branch checked out:
    fetches it into `refs/remotes/<remote>/<branch>`. A remote it can't read refuses,
    since the scan can't know what is outgoing.
 2. It scans every commit reachable from `HEAD` and not from that tip (on a first push,
-   every commit), the user's own commits included, with secrets' `scan_lines` and the
-   sets `push.sets`: the lines each adds, its author and committer lines (at the path
-   `@author`, as notes' push gate scans them), its message (at `@message`) and the path
-   of each file it adds (at `@path`). A hit refuses.
+   every commit), oldest first, the user's own commits included, with secrets'
+   `scan_lines` and the sets `push.sets`: the lines each adds, its author and committer
+   lines (`name <email>` as `git log --encoding=UTF-8 --format=%an <%ae>` and `%cn
+   <%ce>` print them, at the path `@author`, lines 1 and 2, as notes' push gate scans
+   them), its message as `git log --encoding=UTF-8 --format=%B` prints it (at
+   `@message`, a line each, trailing newlines dropped) and the path of each file it adds
+   (at `@path`, line N the Nth new file in git's path order). A merge's lines and new
+   files are those it adds against every parent, so a merge brings in only what it wrote
+   itself, and a new file it drops leaves its number empty. When `push.sets` leaves out
+   `private-names`, it asks repo whether each of the remote's push URLs reads without
+   credentials. If any one does, the destination is public and gets a second
+   `private-names` scan with no private allowances; a private or unknown destination
+   keeps the setting. A hit refuses.
 3. It runs repo's committer with the spec `loadout/push`, whose path is the loadout
    folder's in its repo, in two passes. The spec's prepare step scans the lines a pass
-   staged, and the paths of the files it adds, with the same sets and refuses the pass on
-   a hit. The first pass commits and pushes nothing; a refused or failed first pass ends
+   staged, and the paths of the files it adds (numbered among the folder's new files),
+   with the same sets and refuses the pass on a hit. The first pass commits and pushes nothing; a refused or failed first pass ends
    the push with nothing sent. The second pass pushes the branch to `push.remote` when
    it is ahead, with no wait after a failed push, and commits whatever changed in
    between, through the same scan. The first pass, having no remote, also clears the
@@ -55,6 +66,10 @@ can't be read is read as empty, which only takes allowances away, and the result
 why. A set that can't run (a private-names list that can't be read) fails the push, so
 nothing unscanned goes out.
 
+The public-destination check uses repo's `reads_anonymously`, reached through the same
+loaded API as its other calls. An older repo API without that call is an unknown answer,
+so the setting stands.
+
 The spec is built at each run and not saved in the repo's git config, so `moxi repo
 commit`, which runs every saved spec, never pushes the loadout folder without the scan
 of step 2. `moxi repo specs` still lists it, with its last result.
@@ -75,14 +90,17 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from moxi_loadout import pushscan
-from moxi_loadout.pushscan import Hit
+from moxi import times
 
 #: The committer spec's name.
 SPEC = "loadout/push"
-#: The modules the push needs, each reached through its interface 1.
+#: The modules the push needs.
 NEEDS = ("repo", "secrets")
-INTERFACE = 1
+#: The interface each needed module is reached through: repo's 3 holds `read_added`.
+INTERFACES = {
+    "repo": 3,
+    "secrets": 1,
+}
 STATUSES = ("pushed", "clean", "refused", "failed")
 EXIT_CODES = {"pushed": 0, "clean": 0, "refused": 3, "failed": 1}
 #: Seconds the push waits for another committer pass's lock.
@@ -94,6 +112,47 @@ GIT_TIMEOUT_S = 60.0
 #: The allowlist files, as secrets reads them.
 PUBLIC_ALLOW = ".secrets-allow"
 PRIVATE_ALLOW = "secrets-allow-private"
+#: Why a private-name hit is checked even though `push.sets` leaves that set out.
+PUBLIC_REMOTE_NOTE = ("the remote reads without credentials, so private names are checked "
+                      "here whatever push.sets says")
+#: The path a commit's author and committer lines are scanned at, as notes' push gate
+#: scans them, so one allowlist line keeps a name in either.
+AUTHOR = "@author"
+#: The path a commit's message is scanned at.
+MESSAGE = "@message"
+#: The path the names of the files a commit adds are scanned at.
+PATH = "@path"
+
+
+@dataclass(frozen=True)
+class Hit:
+    """One hit: `commit` is the commit's full id, or None for a staged line; `rule` is
+    `<set>/<rule id>`; `fingerprint` is secrets' `sha256:` and 16 hex digits of the
+    matched text, which an allowlist line takes."""
+
+    commit: str | None
+    path: str
+    line: int
+    rule: str
+    fingerprint: str
+
+    def words(self) -> str:
+        """`<commit's 12> <path> line <n> <rule>`, or `staged <path> ...` for the index;
+        `<commit's 12> author <rule>` (or `committer`), `<commit's 12> message line <n>
+        <rule>` for a commit's own lines, and `<commit's 12> path <n> <rule>` (or `staged
+        path <n> ...`) for the name of the Nth file it adds."""
+        where = self.commit[:12] if self.commit else "staged"
+        if self.path == AUTHOR:
+            return f"{where} {'author' if self.line == 1 else 'committer'} {self.rule}"
+        if self.path == MESSAGE:
+            return f"{where} message line {self.line} {self.rule}"
+        if self.path == PATH:
+            return f"{where} path {self.line} {self.rule}"
+        return f"{where} {self.path} line {self.line} {self.rule}"
+
+    def as_dict(self) -> dict:
+        return {"commit": self.commit, "path": self.path, "line": self.line,
+                "rule": self.rule, "fingerprint": self.fingerprint}
 
 
 @dataclass(frozen=True)
@@ -161,7 +220,7 @@ class Result:
             acts.append("rewrite the commits that hold them (git rebase -i --rebase-merges "
                         f"{self._upstream(made)})")
         what = ", ".join(acts)
-        if self.allow_file:
+        if self.allow_file and self._allowable_hits():
             what += f", or keep a hit that is no secret in {self.allow_file}"
         return (f"{what}, then moxi loadout push, which names each hit and the allowlist "
                 "line for it")
@@ -179,27 +238,27 @@ class Result:
             out.append(f"run: {self.fix}")
         staged = [h for h in self.hits if h.commit is None]
         made = [h for h in self.hits if h.commit is not None]
-        if [h for h in staged if h.path != pushscan.PATH]:
+        if [h for h in staged if h.path != PATH]:
             out.append("a staged hit is in a file not yet committed: fix the file, then "
                        "run moxi loadout push again")
-        if [h for h in staged if h.path == pushscan.PATH]:
+        if [h for h in staged if h.path == PATH]:
             out.append("a staged hit in a file's name (path N is the Nth new file under the "
                        "loadout folder, in git's path order): rename the file, then run "
                        "moxi loadout push again")
-        people = [h for h in made if h.path == pushscan.AUTHOR]
+        people = [h for h in made if h.path == AUTHOR]
         if people:
             out.append("a hit in an author or committer line: set user.name and user.email "
                        "to what may go out, rewrite those commits with it (git rebase "
                        "--rebase-merges --exec 'git commit --amend --no-edit --reset-author "
                        f"--allow-empty' {self._upstream(people)}), then run moxi loadout "
                        "push again")
-        said = [h for h in made if h.path == pushscan.MESSAGE]
+        said = [h for h in made if h.path == MESSAGE]
         if said:
             out.append("a hit in a commit's message: reword the commit (git rebase -i "
                        f"--rebase-merges {self._upstream(said)} and reword it, or git commit "
                        "--amend when it is the newest), then run moxi loadout push again; "
                        "revoke a real secret too")
-        names = [h for h in made if h.path == pushscan.PATH]
+        names = [h for h in made if h.path == PATH]
         if names:
             out.append("a hit in a file's name: path N is the Nth name git show "
                        "--diff-merges=first-parent --no-renames --diff-filter=A --name-only "
@@ -207,21 +266,27 @@ class Result:
                        "commit that adds it (git rebase -i --rebase-merges "
                        f"{self._upstream(names)} and edit it, or git commit --amend when it "
                        "is the newest), then run moxi loadout push again")
-        made = [h for h in made if h.path not in (pushscan.AUTHOR, pushscan.MESSAGE,
-                                                  pushscan.PATH)]
+        made = [h for h in made if h.path not in (AUTHOR, MESSAGE, PATH)]
         if made:
             out.append("a hit in a commit stays in that commit after the file is fixed, and "
                        "the push would send it: rewrite the commit (git rebase -i "
                        f"--rebase-merges {self._upstream(made)} and edit it, or git commit "
                        "--amend when it is the newest), then run moxi loadout push again; "
                        "revoke a real secret too")
-        if self.hits and self.allow_file:
+        allowable = self._allowable_hits()
+        if allowable and self.allow_file:
             out.append(f"a hit that is no secret: add its line to {self.allow_file} (path, "
                        "rule, fingerprint, date, why, tab-separated), then push again:")
-            today = time.strftime("%Y-%m-%d", time.localtime(self.at))
-            for h in dict.fromkeys((h.path, h.rule, h.fingerprint) for h in self.hits):
+            today = times.day(self.at)
+            for h in dict.fromkeys((h.path, h.rule, h.fingerprint) for h in allowable):
                 out.append("  " + "\t".join((*h, today, "<why it is no secret>")))
         return out
+
+    def _allowable_hits(self) -> list[Hit]:
+        """Hits a private allowance can keep for this destination."""
+        if PUBLIC_REMOTE_NOTE not in self.notes:
+            return list(self.hits)
+        return [h for h in self.hits if not h.rule.startswith("private-names/")]
 
     def _upstream(self, hits) -> str:
         """What a rebase that rewrites `hits`' commits starts from: the oldest one's parent,
@@ -262,8 +327,8 @@ def listed(hits) -> str:
 
 
 #: The kind of line a hit is in, by its path; any other path is a file's line.
-KINDS = {pushscan.AUTHOR: "author or committer lines", pushscan.MESSAGE: "messages",
-         pushscan.PATH: "file names"}
+KINDS = {AUTHOR: "author or committer lines", MESSAGE: "messages",
+         PATH: "file names"}
 
 
 def counted(hits) -> str:
@@ -292,7 +357,7 @@ def links() -> tuple[dict, list[str], list[str]]:
         if not modules.available(name):
             missing.append(name)
             continue
-        found = modules.load(name, interface=INTERFACE)
+        found = modules.load(name, interface=INTERFACES[name])
         if found.state == "absent":
             missing.append(name)
         elif not found.ok or found.api is None:
@@ -381,7 +446,7 @@ class PushState:
 
 
 def _when(at: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+    return times.moment(at)
 
 
 def push_state(*, timeout_s: float = 3.0) -> PushState:
@@ -492,8 +557,9 @@ class _Git:
     def __init__(self, repo, root):
         self.repo, self.root = repo, root
 
-    def __call__(self, *args: str, stdin_data: str | None = None,
-                 timeout_s: float = GIT_TIMEOUT_S):
+    def __call__(self, *args: str, stdin_data: bytes | str | None = None,
+                 timeout_s: float = GIT_TIMEOUT_S, binary: bool = True):
+        del binary  # repo's reader always asks for bytes, as this does
         return self.repo.git(self.root, *args, stdin_data=stdin_data, timeout_s=timeout_s,
                              binary=True)
 
@@ -538,8 +604,6 @@ def _push() -> Result:
 
 
 def _run(repo, secrets, machine, loadout_dir) -> Result:
-    from moxi_loadout import pushscan
-
     remote, sets = machine.push_remote, machine.push_sets
     here = _Git(repo, loadout_dir)
     code, out, err = here.text("rev-parse", "--path-format=absolute", "--show-toplevel",
@@ -571,6 +635,18 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
                       fix=f"git -C {top} remote add {remote} <url>, or moxi config set "
                           "loadout push.remote <a remote>", **base)
 
+    public_remote = False
+    if "private-names" not in sets:
+        # git push sends to every push URL, so one that reads anonymously makes it public.
+        code, out, err = git.text("remote", "get-url", "--push", "--all", remote)
+        urls = [u.strip() for u in out.splitlines() if u.strip()]
+        if code != 0 or not urls:
+            return Result("failed", f"git can't read {remote}'s push URL: "
+                          f"{_last_line(err, code)}", **base)
+        reads_anonymously = getattr(repo, "reads_anonymously", None)
+        if reads_anonymously is not None:
+            public_remote = any(reads_anonymously(u) for u in urls)
+
     # 1. The remote's tip of the branch, fetched.
     tip = None
     code, out, err = git.text("ls-remote", "--exit-code", remote, ref,
@@ -592,14 +668,25 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
     allow, notes = _allowlist(secrets, top, common)
     allow_file = os.path.join(common, PRIVATE_ALLOW)
     base.update(allow_file=allow_file, notes=notes)
+    public_allow = secrets.Allowlist() if public_remote else None
+
+    def scan_for_remote(lines, *, commit: str | None):
+        found = scan(lines, sets, allow, commit=commit, scan_lines=secrets.scan_lines)
+        if public_allow is not None:
+            added = scan(lines, ("private-names",), public_allow, commit=commit,
+                         scan_lines=secrets.scan_lines)
+            if added and PUBLIC_REMOTE_NOTE not in base["notes"]:
+                base["notes"] = (*base["notes"], PUBLIC_REMOTE_NOTE)
+            found.extend(added)
+        return found
+
     code, _, _ = git.text("rev-parse", "-q", "--verify", "HEAD^{commit}")
     born = code == 0
     try:
-        commits = pushscan.outgoing_lines(git, "HEAD", tip) if born else []
+        commits = outgoing_lines(repo, git, tip) if born else []
         hits = [h for sha, lines in commits
-                for h in pushscan.scan(lines, sets, allow, commit=sha,
-                                       scan_lines=secrets.scan_lines)]
-    except (pushscan.ScanError, secrets.SetUnavailable, ValueError) as exc:
+                for h in scan_for_remote(lines, commit=sha)]
+    except (repo.ReadError, secrets.SetUnavailable, ValueError) as exc:
         return Result("failed", f"the scan can't run: {exc}", **base)
     if hits:
         code, out, _ = git.text("rev-list", "--max-parents=0", "HEAD")
@@ -613,15 +700,14 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
     unscanned: list[str] = []
 
     def prepare(ctx):
-        def staged_git(*args, stdin_data=None):
+        def staged_git(*args, stdin_data=None, binary=True):
+            del binary  # repo's reader always asks for bytes, as this does
             return ctx.git(*args, stdin_data=stdin_data, timeout_s=GIT_TIMEOUT_S,
                            binary=True)
         try:
-            lines = pushscan.staged_lines(staged_git, repo.literal_pathspec(pathspec),
-                                          [c.path for c in ctx.changes])
-            found = pushscan.scan(lines, sets, allow, commit=None,
-                                  scan_lines=secrets.scan_lines)
-        except (pushscan.ScanError, secrets.SetUnavailable, ValueError) as exc:
+            lines = staged_lines(repo, staged_git, pathspec, [c.path for c in ctx.changes])
+            found = scan_for_remote(lines, commit=None)
+        except (repo.ReadError, secrets.SetUnavailable, ValueError) as exc:
             unscanned.append(str(exc))
             return repo.Prepared(refuse=f"the scan can't run: {exc}")
         if found:
@@ -655,6 +741,68 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
     if done.pushed:
         return Result("pushed", pushed=len(commits) + made, **base)
     return Result("clean", **base)
+
+
+# -- what the scan judges ------------------------------------------------------------------
+
+def outgoing_lines(repo, git, tip: str | None) -> list[tuple[str, list]]:
+    """Each commit reachable from `HEAD` and not from `tip` (every commit reachable from
+    `HEAD` when `tip` is None), oldest first, with the lines it sends: the lines it adds,
+    the name of each file it adds at `PATH`, its author and committer at `AUTHOR` (lines 1
+    and 2) and its message at `MESSAGE`. `repo` is repo's interface 3, whose `read_added`
+    reads them; `git` runs git in the work tree."""
+    batches = repo.read_added(
+        git, revisions=("--reverse", "HEAD", *([f"^{tip}"] if tip else [])),
+        want=("headers", "lines", "message", "paths"), to="UTF-8")
+    return [(batch.commit, [*batch.lines, *path_lines(batch.paths),
+                            (AUTHOR, 1, repo.identity(batch, "author")),
+                            (AUTHOR, 2, repo.identity(batch, "committer")),
+                            *message_lines(batch)])
+            for batch in batches]
+
+
+def staged_lines(repo, git, pathspec: str, paths) -> list[tuple[str, int, str]]:
+    """The lines the index adds against `HEAD` (the empty tree on an unborn branch) under
+    the literal `pathspec`, then the name of each file it adds at `PATH`, numbered among
+    the pathspec's new files, for the files in `paths` alone."""
+    keep = set(paths)
+    [batch] = repo.read_added(git, index=True, paths=(pathspec,), want=("lines", "paths"))
+    return [*(t for t in batch.lines if t[0] in keep), *path_lines(batch.paths, keep)]
+
+
+def path_lines(paths, keep=None) -> list[tuple[str, int, str]]:
+    """Each `(number, path)` at `PATH`, line N the Nth new file; those `keep` lacks left
+    out, their numbers kept."""
+    return [(PATH, n, path) for n, path in paths if keep is None or path in keep]
+
+
+def message_lines(batch) -> list[tuple[str, int, str]]:
+    """A commit's message as `git log --encoding=UTF-8 --format=%B` prints it, a line each
+    at `MESSAGE`, trailing newlines dropped. The reader gives the stored bytes; when git
+    converts the commit from its `encoding` header (`batch.converts`), so does this, and
+    git keeps a commit it can't convert as stored, as this keeps one Python can't. `%B`
+    ends at a NUL byte, and so does this."""
+    text = batch.message
+    encoding = next((value for name, value in batch.headers if name == "encoding"), None)
+    if encoding and batch.converts:
+        raw = text.encode("utf-8", "surrogateescape")
+        # iconv's `//TRANSLIT` and `//IGNORE` suffixes name how to convert, not what from.
+        try:
+            text = raw.decode(encoding.split("//", 1)[0])
+        except (LookupError, UnicodeDecodeError):
+            pass
+    text = text.split("\0", 1)[0]
+    return [(MESSAGE, n, line) for n, line in enumerate(text.rstrip("\n").split("\n"), 1)]
+
+
+def scan(lines, sets, allow, *, commit: str | None, scan_lines) -> list[Hit]:
+    """The hits in one commit's (or the index's) lines that `allow` doesn't keep.
+    `scan_lines` is secrets' function; it raises `SetUnavailable` when a set can't run and
+    `ValueError` for a set name it doesn't know."""
+    if not lines:
+        return []
+    return [Hit(commit, h.path, h.line, f"{h.hit.set}/{h.hit.rule}", h.hit.fingerprint)
+            for h in scan_lines(lines, sets, allow=allow)]
 
 
 def _rejected_behind(git, remote: str, branch: str, error: str) -> bool:
@@ -698,6 +846,33 @@ def _allowlist(secrets, top: str, common: str) -> tuple[object, tuple[str, ...]]
     return secrets.Allowlist(), (f"the allowlist reads as empty: {why}",)
 
 
-__all__ = ["SPEC", "NEEDS", "STATUSES", "EXIT_CODES", "Result", "PushState", "links",
-           "install_line", "missing_words", "listed", "counted", "KINDS", "pull_line", "author", "push", "push_state",
-           "last"]
+__all__ = [
+    "AUTHOR",
+    "EXIT_CODES",
+    "Hit",
+    "INTERFACES",
+    "KINDS",
+    "MESSAGE",
+    "NEEDS",
+    "PATH",
+    "PUBLIC_REMOTE_NOTE",
+    "PushState",
+    "Result",
+    "SPEC",
+    "STATUSES",
+    "author",
+    "counted",
+    "install_line",
+    "last",
+    "links",
+    "listed",
+    "message_lines",
+    "missing_words",
+    "outgoing_lines",
+    "path_lines",
+    "pull_line",
+    "push",
+    "push_state",
+    "scan",
+    "staged_lines",
+]

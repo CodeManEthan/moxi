@@ -16,7 +16,8 @@ row adds none. `in_set(name)` matches it by name, so recording needs no module d
 - `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
   `XDG_RUNTIME_DIR`, `HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`,
   `WIN_PD_OVERRIDE_APPDATA` and `WIN_PD_OVERRIDE_LOCAL_APPDATA`;
-- `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR` and `GROK_HOME`;
+- `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`, `GROK_HOME` and
+  `PI_CODING_AGENT_DIR`;
 - `PATH` and `PATHEXT`.
 
 What the core reads for other purposes (the stray check's `UV_TOOL_DIR` and `APPDATA`)
@@ -326,10 +327,11 @@ def _find_version() -> str:
 
 # -- the keyboard ---------------------------------------------------------------------------
 
-# The pipe a Cygwin or MSYS pty (Git Bash's mintty) gives a native program as its input.
+# The pipes a Cygwin or MSYS pty (Git Bash's mintty) gives a native program as its
+# standard input and output.
 # Current Git for Windows adds a `-nat` suffix to the name.
 _PTY_PIPE = re.compile(
-    r"(?:\\\\\.\\pipe)?\\(?:cygwin|msys)-[0-9a-f]+-pty[0-9]+-from-master(?:-nat)?",
+    r"(?:\\\\\.\\pipe)?\\(?:cygwin|msys)-[0-9a-f]+-pty[0-9]+-(from|to)-master(?:-nat)?",
     re.IGNORECASE)
 
 
@@ -341,12 +343,17 @@ def keyboard(stdin=None) -> bool:
     program it runs without a console. Only the input is asked; a closed or missing input
     is no keyboard."""
     stdin = sys.stdin if stdin is None else stdin
+    return _stream_terminal(stdin, is_output=False)
+
+
+def _stream_terminal(stream, *, is_output: bool) -> bool:
+    """True when the stream is its platform's terminal side."""
     try:
-        fd = stdin.fileno()
+        fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
         return False
     if _WINDOWS:
-        return console(fd) or pty_pipe(fd)
+        return console(fd) or pty_pipe(fd, is_output=is_output)
     try:
         return os.isatty(fd)
     except OSError:
@@ -365,25 +372,33 @@ def console(fd: int) -> bool:
         return False
 
 
-def pty_pipe(fd: int) -> bool:
-    """True when descriptor `fd` is a Cygwin or MSYS pty's master-side pipe (Windows)."""
+def _pipe_name(fd: int) -> str | None:
+    """The Windows pipe name for `fd`, or None when it has none."""
     try:
         import msvcrt
 
         from .. import _win
 
-        name = _win.pipe_name(msvcrt.get_osfhandle(fd))
+        return _win.pipe_name(msvcrt.get_osfhandle(fd))
     except (ImportError, OSError):
-        return False
-    return name is not None and is_pty_pipe(name)
+        return None
 
 
-def is_pty_pipe(name: str) -> bool:
-    """True when a pipe's name is a Cygwin or MSYS pty's master side as input:
-    `\\\\.\\pipe\\cygwin-<hex>-pty<N>-from-master` or the `msys-` form, either with or
-    without a `-nat` suffix, and with or without the `\\\\.\\pipe` start (the system gives
-    the name without it)."""
-    return _PTY_PIPE.fullmatch(name) is not None
+def pty_pipe(fd: int, *, is_output: bool = False) -> bool:
+    """True when descriptor `fd` is a Cygwin or MSYS pty pipe on the selected side
+    (Windows): input by default, output with `is_output=True`."""
+    name = _pipe_name(fd)
+    return name is not None and is_pty_pipe(name, is_output=is_output)
+
+
+def is_pty_pipe(name: str, *, is_output: bool = False) -> bool:
+    """True when a pipe's name is a Cygwin or MSYS pty's selected side:
+    `\\\\.\\pipe\\cygwin-<hex>-pty<N>-from-master` for input, or `-to-master` for
+    output, with the `msys-` form accepted too. Either may have a `-nat` suffix and omit
+    the `\\\\.\\pipe` start (the system gives the name without it)."""
+    match = _PTY_PIPE.fullmatch(name)
+    return match is not None and match.group(1).lower() == (
+        "to" if is_output else "from")
 
 
 # -- the moxi command's step ---------------------------------------------------------------

@@ -58,6 +58,13 @@ def _report(ep, invocation, text):
     s.close()
 
 
+def _wait_submitted(harness, count=1):
+    deadline = time.monotonic() + 5
+    while len(harness.submitted) < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(harness.submitted) >= count
+
+
 def test_recent_turns_are_on_the_prompt_event(parent):
     assert parent.prompt("hi", "composer") == "row text"
     assert RECENT == [(("new q", "new a"), ("x", "y"))]
@@ -98,6 +105,151 @@ def test_hold_none_with_a_while_running_report_is_handed_in(parent):
     assert parent.invocations.state("t4")["end"] == "passed"
 
 
+def _jump_clock(monkeypatch, jump_s: float):
+    """Move `endpoint.time.monotonic` forward once, on the first call of `jump`."""
+    import moxi_turns.endpoint as endpoint_mod
+
+    real = time.monotonic
+    state = {"extra": 0.0, "used": False}
+
+    def mono():
+        return real() + state["extra"]
+
+    def jump() -> None:
+        if not state["used"]:
+            state["used"] = True
+            state["extra"] += jump_s
+
+    monkeypatch.setattr(endpoint_mod.time, "monotonic", mono)
+    return jump
+
+
+def test_a_late_after_tool_answer_leaves_the_wake_items(parent, monkeypatch):
+    """An after-tool answer past the harness's wait does not take the hidden items."""
+    parent.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
+    parent.turn_started("turn-1")
+    parent.place_report("w1", "kept", kind="deliver", report_kind="finding")
+    parent._after_tool.rows = {
+        "late:after": Listener("late", frozenset({"after-tool"}), "listener_targets:after")}
+    jump = _jump_clock(monkeypatch, parent.after_tool_wait_s + 1.0 + 0.05)
+
+    def late(event, rows, reply_text_rows=None):
+        jump()
+        return "heard"
+
+    monkeypatch.setattr(parent._after_tool, "ask", late)
+    assert parent.after_tool("Read") == "heard"
+    assert parent.after_tool("Read") == "Finding from sub:\nkept\n\nheard"
+
+
+def test_a_late_wake_prompt_leaves_the_items_for_the_next_tool(parent, monkeypatch):
+    """A wake prompt answered past the harness's wait does not take the hidden items."""
+    import moxi_turns.endpoint as endpoint_mod
+
+    parent.harness.auto = False
+    parent.register_child("w2", "sub", delivery="with-prompt", late_report="wake")
+    parent.place_report("w2", "kept", kind="deliver", report_kind="finding")
+    _wait_submitted(parent.harness)
+    wake = parent.harness.submitted[0]
+    jump = _jump_clock(monkeypatch, parent.prompt_wait_s + 1.0 + 0.05)
+    real = endpoint_mod.turns_listeners.ask_prompt
+
+    def late_ask(*args, **kwargs):
+        jump()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(endpoint_mod.turns_listeners, "ask_prompt", late_ask)
+    assert parent.prompt(wake.text, None, delivery_id=wake.id) == "row text"
+    parent.turn_started("turn-1")
+    assert parent.after_tool("Read") == "Finding from sub:\nkept"
+
+
+def test_a_wake_finding_rides_one_main_loop_tool_result_and_changes_no_state(parent):
+    parent.register_child("w1", "sub", delivery="with-prompt", late_report="wake")
+    parent.turn_started("turn-1")
+    parent.place_report("w1", "the hidden finding", kind="deliver",
+                        report_kind="finding")
+    assert parent.invocations.state("w1") == {"state": "open", "end": None}
+    assert parent.after_tool("Read", agent_id="agent-1") is None
+    assert parent.after_tool("Read") == "Finding from sub:\nthe hidden finding"
+    assert parent.after_tool("Read") is None
+    parent.turn_ended("turn-1", "answer")
+    assert not parent.harness.submitted
+
+
+def test_idle_wake_shows_one_line_and_builds_hidden_context_at_its_prompt(parent):
+    parent.harness.auto = False
+    parent.register_child("w2", "sub", delivery="with-prompt", late_report="wake")
+    parent.place_report("w2", "first", kind="deliver", report_kind="finding")
+    parent.place_report("w2", "second", kind="deliver", report_kind="finding")
+    _wait_submitted(parent.harness)
+    wake = parent.harness.submitted[0]
+    assert wake.text == "Message from sub"
+    assert "first" not in wake.text and "second" not in wake.text
+    context = parent.prompt(wake.text, None, delivery_id=wake.id)
+    assert context == ("row text\n\nFinding from sub:\nfirst\n\n"
+                       "Finding from sub:\nsecond")
+    assert parent.invocations.state("w2") == {"state": "open", "end": None}
+
+
+def test_a_wake_is_withdrawn_when_a_tool_result_drained_its_context(parent):
+    parent.harness.auto = False
+    parent.register_child("w3", "sub", delivery="with-prompt", late_report="wake")
+    parent.place_report("w3", "drained", kind="deliver", report_kind="finding")
+    _wait_submitted(parent.harness)
+    wake = parent.harness.submitted[0]
+    parent.turn_started("person-turn")
+    assert parent.after_tool("Read") == "Finding from sub:\ndrained"
+    parent.turn_ended("person-turn", "answer")
+    assert parent.entering(wake.id) == "dropped"
+
+
+@pytest.mark.parametrize("settled", ["lost", "refused"])
+def test_a_lost_or_refused_wake_releases_its_slot_without_spinning(parent, settled):
+    parent.harness.auto = False
+    parent.register_child("w6", "sub", delivery="with-prompt", late_report="wake")
+    parent.place_report("w6", "first", kind="deliver", report_kind="finding")
+    _wait_submitted(parent.harness)
+    first_wake = parent.harness.submitted[0]
+    if settled == "lost":
+        parent.lost(first_wake.id, "untied: no turn")
+    else:
+        parent.on_refused(first_wake.id, "unsupported")
+    assert len(parent.harness.submitted) == 1
+
+    parent.place_report("w6", "second", kind="deliver", report_kind="finding")
+    _wait_submitted(parent.harness, 2)
+    second_wake = parent.harness.submitted[1]
+    assert parent.prompt(second_wake.text, None, delivery_id=second_wake.id) == (
+        "row text\n\nFinding from sub:\nfirst\n\nFinding from sub:\nsecond")
+
+
+def test_a_final_report_uses_the_same_wake_without_leaving_it_in_flight(parent):
+    parent.harness.auto = False
+    parent.register_child("w4", "sub", delivery="with-prompt", late_report="wake")
+    parent.invocations.accepted("w4")
+    parent.place_report("w4", "the final report", kind="deliver")
+    _wait_submitted(parent.harness)
+    wake = parent.harness.submitted[0]
+    assert parent.invocations.state("w4") == {"state": ENDED, "end": "passed"}
+    assert parent.prompt(wake.text, None, delivery_id=wake.id) == \
+        "row text\n\nReport from sub:\nthe final report"
+
+
+def test_a_finding_and_final_report_share_one_wake_in_arrival_order(parent):
+    parent.harness.auto = False
+    parent.register_child("w5", "sub", delivery="with-prompt", late_report="wake")
+    parent.place_report("w5", "the finding", kind="deliver", report_kind="finding")
+    parent.invocations.accepted("w5")
+    parent.place_report("w5", "the report", kind="deliver")
+    _wait_submitted(parent.harness)
+    assert len(parent.harness.submitted) == 1
+    wake = parent.harness.submitted[0]
+    assert parent.prompt(wake.text, None, delivery_id=wake.id) == (
+        "row text\n\nFinding from sub:\nthe finding\n\nReport from sub:\nthe report")
+    assert parent.invocations.state("w5") == {"state": ENDED, "end": "passed"}
+
+
 def test_register_invocation_registers_without_a_prompt(parent):
     answer = parent.register_child("t5", "sub", delivery="while-running")
     assert answer["state"] == "open"
@@ -116,9 +268,9 @@ def _wait_forked(harness, count=1):
     assert len(harness.forked) >= count
 
 
-def _fork(ep, harness, spec=SPEC):
-    ep.register_child(str(spec["invocation"]), "sub", delivery="while-running",
-                      launch_s=30)
+def _fork(ep, harness, spec=SPEC, *, delivery="while-running", late_report="at-once"):
+    ep.register_child(str(spec["invocation"]), "sub", delivery=delivery,
+                      late_report=late_report, launch_s=30)
     d = ep.fork("do it", by="launcher", name="sub", report=dict(spec))
     ep.invocations.launched(str(spec["invocation"]), d.id)
     _wait_forked(harness)
@@ -133,6 +285,20 @@ def test_a_subagent_answer_is_checked_and_placed(parent):
     assert ep.fork_ended(d.id, "found: the thing") == "accepted"
     assert ep.wait(d.id, "ended", 5).answer == "found: the thing"
     assert ep.invocations.state("s1")["end"] == "passed"
+
+
+def test_a_subagent_final_report_uses_the_hidden_wake(parent):
+    ep, harness = parent, parent.harness
+    harness.auto = False
+    d = _fork(ep, harness, delivery="with-prompt", late_report="wake")
+    ep.fork_started(d.id, "a1")
+    assert ep.fork_ended(d.id, "found: the thing") == "accepted"
+    _wait_submitted(harness)
+    wake = harness.submitted[0]
+    assert wake.text == "Message from sub"
+    assert ep.prompt(wake.text, None, delivery_id=wake.id) == (
+        "row text\n\nReport from sub:\nfound: the thing")
+    assert ep.invocations.state("s1") == {"state": ENDED, "end": "passed"}
 
 
 def test_a_refused_subagent_answer_goes_back_as_the_next_round(parent):
@@ -258,6 +424,24 @@ def test_a_fork_tool_list_is_enforced_by_agent_id(parent):
         main_write = ToolCall("claude", "s-1", None, "Write",
                               input={"file_path": "/tmp/x"}, cwd="/tmp", env={})
         assert harness.guards.ask(main_write, [], step="call").deny is None
+    finally:
+        harness.guards.close()
+
+
+def test_a_fork_without_a_tool_list_is_registered_as_a_child(parent):
+    from moxi_turns.guards.run import GuardRunner
+
+    ep, harness = parent, parent.harness
+    harness.guards = GuardRunner("claude", env={})
+    try:
+        ep.register_child("s1", "sub", delivery="while-running", launch_s=30)
+        d = ep.fork("do it", by="launcher", name="sub", report=dict(SPEC))
+        ep.invocations.launched("s1", d.id)
+        _wait_forked(harness)
+        ep.fork_started(d.id, "a1")
+        assert harness.guards.fork_list("a1") == ""
+        assert ep.fork_ended(d.id, "found: done") == "accepted"
+        assert harness.guards.fork_list("a1") is None
     finally:
         harness.guards.close()
 

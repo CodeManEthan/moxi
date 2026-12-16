@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from moxi_sessions.testing import today_at
 
@@ -30,3 +31,16 @@ def test_an_oldest_record_that_would_be_yesterday_compresses_them_all():
     now = at(1, 0)
     assert today_at(3600, oldest_s=3600, now=now) == at(0, 30)
     assert today_at(1800, oldest_s=3600, now=now) == at(0, 45)
+
+
+def test_a_named_zone_keeps_records_on_that_zones_today():
+    zone = "Asia/Kolkata"
+    local = ZoneInfo(zone)
+    now = datetime(2026, 11, 15, 18, 40, tzinfo=timezone.utc).timestamp()
+    times = [today_at(age, oldest_s=1440, now=now, zone=zone) for age in (1440, 720)]
+    assert times == sorted(times)
+    assert all(
+        datetime.fromtimestamp(at, local).date() == datetime.fromtimestamp(now, local).date()
+        for at in times
+    )
+    assert times[0] == datetime(2026, 11, 16, 0, 5, tzinfo=local).timestamp()

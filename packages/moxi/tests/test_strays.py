@@ -13,6 +13,7 @@ import pytest
 
 import moxi.cli as cli
 import moxi.strays as strays
+from moxi import paths
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="the fixtures lay out POSIX environments")
@@ -94,6 +95,7 @@ def test_the_user_site_holding_a_module_is_a_stray(box):
     assert found.line().endswith("python -m pip uninstall moxi-turns")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_another_moxi_on_path_brings_its_env_s_modules(box):
     other = box.root / "venvs" / "old"
     env_with(other, "moxi_comms-0.1.0", "moxi_turns-0.1.0")
@@ -107,6 +109,7 @@ def test_another_moxi_on_path_brings_its_env_s_modules(box):
     assert found[0].remove_command() == f"{other}/bin/python -m pip uninstall moxi-comms"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_this_env_s_moxi_on_path_is_not_a_stray(box, monkeypatch):
     other = box.root / "venvs" / "mine"
     env_with(other, "moxi_comms-0.1.0")
@@ -118,6 +121,7 @@ def test_this_env_s_moxi_on_path_is_not_a_stray(box, monkeypatch):
     assert strays.scan(box.env) == []
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_moxi_on_path_inside_a_uv_tool_is_found_once(box):
     tool = box.tools / "moxi-comms"
     env_with(tool, "moxi_comms-0.1.0")
@@ -170,6 +174,63 @@ def test_a_new_tool_changes_the_key(box):
 
 def test_a_changed_path_changes_the_key(box):
     assert strays.cache_key(box.env) != strays.cache_key({**box.env, "PATH": "/elsewhere"})
+
+
+# -- registered dependents ---------------------------------------------------------------
+
+def core_config(box, text: str) -> None:
+    path = paths.core().config_file(box.env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def register(box, *roots: Path) -> None:
+    """The core config registers each of `roots` as a dependent."""
+    core_config(box, "".join(f'[[dependents]]\nname = "d{i}"\nenv = {json.dumps(str(r))}\n'
+                             for i, r in enumerate(roots)))
+
+
+def test_a_stray_inside_a_registered_dependent_is_left_out(box):
+    env_with(box.tools / "moxi-cache", "moxi_cache-0.1.0")
+    env_with(box.tools / "moxi-relay", "moxi_relay-0.1.0")
+    key = strays.cache_key(box.env)
+    register(box, box.tools / "moxi-cache")
+    assert [s.module for s in strays.find(box.env)] == ["relay"]
+    # The cache holds the whole scan under the same key; the filter runs after it.
+    record = json.loads(strays.record_path(box.env).read_text())
+    assert record["key"] == key == strays.cache_key(box.env)
+    assert sorted(s["module"] for s in record["strays"]) == ["cache", "relay"]
+    assert [s.module for s in strays.find(box.env)] == ["relay"]
+
+
+def test_a_registered_root_leaves_out_every_stray_below_it(box):
+    env_with(box.tools / "moxi-cache", "moxi_cache-0.1.0")
+    dist_info(box.user, "moxi_relay-0.1.0")
+    register(box, box.tools)
+    assert [(s.module, s.kind) for s in strays.find(box.env)] == [("relay", "user")]
+
+
+def test_a_registered_stray_is_not_told(box):
+    env_with(box.tools / "moxi-cache", "moxi_cache-0.1.0")
+    register(box, box.tools / "moxi-cache")
+    out = io.StringIO()
+    assert strays.tell(out, box.env) == [] and out.getvalue() == ""
+
+
+@pytest.mark.parametrize("text", ["bogus_key = 1\n", "dependents = [\n",
+                                  'dependents = "not a list"\n'])
+def test_a_core_config_that_refuses_leaves_every_stray_in(box, text):
+    env_with(box.tools / "moxi-cache", "moxi_cache-0.1.0")
+    core_config(box, text)
+    assert [s.module for s in strays.find(box.env)] == ["cache"]
+
+
+def test_no_stray_reads_no_config(box, monkeypatch):
+    import moxi.dependents
+
+    monkeypatch.setattr(moxi.dependents, "roots",
+                        lambda env=None: pytest.fail("read the dependents"))
+    assert strays.find(box.env) == []
 
 
 # -- told once -------------------------------------------------------------------------

@@ -59,7 +59,7 @@ def test_reader_times_follow_the_time_settings(clock):
         f"waiting on the operator, computed {minute}",
         f"longest stretch with nothing logged: 0s, since {minute}, "
         "while no step was due",
-        f"run 17, since {minute}",
+        f"still running: run 17, since {minute}",
         f"from: report.md   by: critic   at: {minute}",
         f"builder pid=4321 host=box-1 {minute} proj-a/a-round B10",
         minute,
@@ -79,7 +79,7 @@ def test_show_sites_follow_kolkata_exactly():
               "kind": "ruling", "rules": None, "stages": None, "chose": None,
               "by": "lead", "at": AT, "said": None, "answers": None,
               "supersedes": None, "revokes": None, "replaced_by": None,
-              "revoked_by": None}
+              "revoked_by": None, "tags": []}
     verdict = {"version": 2, "verdict": "publishable", "pass": "full", "by": "critic",
                "model": "model", "flags": [], "report": "verify.md", "sha256": "abc",
                "at": AT, "recorded_by": "lead", "findings": [], "applied": [],

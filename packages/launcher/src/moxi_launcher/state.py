@@ -44,8 +44,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from moxi import exit as codes
+from moxi import times
 
-from . import keepwarm, live, relaunch, selfrecycle, slots, store, target
+from . import jobcap, keepwarm, live, relaunch, selfrecycle, slots, store, target
 from .recycle import LOOK, cache_read
 
 #: The outcomes, beside `blocked`, after which a launch needs a look.
@@ -136,6 +137,26 @@ class KeepWarmState:
 
 
 @dataclass(frozen=True)
+class OperatorTell:
+    """One direct operator tell: its key, copy state, ring answer and explanation."""
+
+    key: tuple[str, ...]
+    copy: str
+    ring: str
+    why: str | None = None
+
+    @property
+    def red(self) -> bool:
+        return self.ring != "rung"
+
+    @property
+    def said(self) -> str:
+        key = "/".join(self.key) or "unknown"
+        words = f"operator: {'red, ' if self.red else ''}{key}: copy {self.copy}, ring {self.ring}"
+        return f"{words} ({self.why})" if self.why else words
+
+
+@dataclass(frozen=True)
 class SessionState:
     """A launched session's state. `red` says it needs a look; `word` is `blocked` or
     `failed` when it does; `why` is the run's word and detail and `since` when it began;
@@ -147,6 +168,7 @@ class SessionState:
     recycle: RecycleState
     keep_warm: KeepWarmState
     red: bool
+    operators: tuple[OperatorTell, ...] = ()
     since: str | None = None
     why: str | None = None
     word: str | None = None
@@ -159,7 +181,8 @@ class SessionState:
         """What `moxi launcher show` prints."""
         head = (f"session {self.session_id} (launch {self.request_id}): " if self.session_id
                 else f"launch {self.request_id} (no session id): ")
-        head += (f"red, {self.word} since {self.since}: {self.why}" if self.red else "ok")
+        head += (f"red, {self.word} since {times.moment(self.since)}: {self.why}"
+                 if self.red else "ok")
         relaunched = self.relaunch
         line = f"relaunch: {relaunched.state or 'none'}"
         run = relaunched.run
@@ -175,9 +198,9 @@ class SessionState:
             rec += f" ({recycled.mark})"
         last = recycled.last
         if last is not None:
-            rec += f"; last: {last.kind} {last.said} at {last.updated_at}"
+            rec += f"; last: {last.kind} {last.said} at {times.moment(last.updated_at)}"
         if recycled.told_at:
-            rec += f"; told to recycle itself at {recycled.told_at}"
+            rec += f"; told to recycle itself at {times.moment(recycled.told_at)}"
         warm = self.keep_warm
         kw = f"keep warm: {warm.said}"
         if warm.on:
@@ -185,8 +208,8 @@ class SessionState:
             if warm.nudges:
                 kw += f"; nudges in a row: {warm.nudges}"
             if warm.last is not None:
-                kw += f"; last: {warm.last.said} at {warm.last.updated_at}"
-        return (head, line, rec, kw)
+                kw += f"; last: {warm.last.said} at {times.moment(warm.last.updated_at)}"
+        return (head, line, rec, kw, *(tell.said for tell in self.operators))
 
 
 # -- the read ---------------------------------------------------------------------------
@@ -229,7 +252,8 @@ def of_launch(conn: sqlite3.Connection, row: store.LaunchRow, *, slots_api: Any 
         recycle=_recycle(conn, row, own, lines),
         keep_warm=_keep_warm(conn, row, own, lines, sid, cache, env),
         red=red is not None, since=red[1] if red else None, why=red[2] if red else None,
-        word=red[0] if red else None, run_id=red[3] if red else None)
+        word=red[0] if red else None, run_id=red[3] if red else None,
+        operators=_operators(conn, runs))
 
 
 def line(run: store.Run, gone: Any) -> RunLine:
@@ -247,6 +271,19 @@ def note_not_taken(events: Sequence[store.RunEvent]) -> store.RunEvent | None:
     if notes and notes[-1].detail.get("verdict") != "taken":
         return notes[-1]
     return None
+
+
+def _operators(conn: sqlite3.Connection, runs: Sequence[store.Run]) -> tuple[OperatorTell, ...]:
+    """The direct operator tells on these runs, oldest first."""
+    events = [event for run in runs for event in store.run_events(conn, run.run_id)
+              if event.kind == "operator"]
+    events.sort(key=lambda event: (event.at, event.id))
+    return tuple(OperatorTell(
+        key=tuple(str(word) for word in event.detail.get("key") or ()),
+        copy=str(event.detail.get("copy") or "none"),
+        ring=str(event.detail.get("ring") or "off"),
+        why=str(event.detail["why"]) if event.detail.get("why") else None)
+        for event in events)
 
 
 def _red(conn: sqlite3.Connection,
@@ -358,8 +395,9 @@ def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | 
     named, or with none, of the session this process runs in (found through turns). A
     launch with no session id is named by request id. Either is found as an act finds it,
     so a live session's current id resolves before its launch has learned it. Exits 0
-    with the state, adding `process:` and JSON `end` when its process ended; raises a
-    refusal for an id no launch holds."""
+    with the state, adding `process:` and JSON `end` when its process ended, and
+    `memory:` with JSON `cap` and `peak_mib` when it ran under a job scope (`jobcap`);
+    raises a refusal for an id no launch holds."""
     env = dict(os.environ if caller_env is None else caller_env)
     with relaunch._store(conn) as c:
         if session_id is None:
@@ -373,12 +411,33 @@ def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | 
                 raise target.NotLaunched()
         got = of_launch(c, row, slots_api=slots_api, cache=cache, caller_env=env)
         end = live.end_words(c, row)
-        lines = got.lines() + ((f"process: {end}",) if end else ())
+        memory = jobcap.words(row)
+        lines = (got.lines() + ((f"process: {end}",) if end else ())
+                 + ((f"memory: {memory}",) if memory else ()))
     return relaunch.Result(codes.OK, lines,
                            data={**got.as_json(), "end": end,
+                                 "cap": dict(jobcap.cap_of(row) or {}) or None,
+                                 "peak_mib": jobcap.peak_of(row),
                                  "outcome": got.word or "ok"})
 
 
-__all__ = ["ARMED_UNTOLD", "FAILED", "NOTE_NOT_TAKEN", "RECYCLE_MODES", "RETIRED_AT_LIMIT", "KeepWarmState", "RelaunchState",
-           "RecycleState", "RunLine", "SessionState", "line", "note_not_taken",
-           "of_launch", "show", "state"]
+__all__ = [
+    # keep-sorted start
+    "ARMED_UNTOLD",
+    "FAILED",
+    "KeepWarmState",
+    "NOTE_NOT_TAKEN",
+    "OperatorTell",
+    "RECYCLE_MODES",
+    "RETIRED_AT_LIMIT",
+    "RecycleState",
+    "RelaunchState",
+    "RunLine",
+    "SessionState",
+    "line",
+    "note_not_taken",
+    "of_launch",
+    "show",
+    "state",
+    # keep-sorted end
+]

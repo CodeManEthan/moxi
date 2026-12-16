@@ -282,7 +282,7 @@ def session_restart_point(session_id: str, *, agent_id: str | None = None,
                           session_roots: Mapping[str, Any] | None = None,
                           marks: Any = None) -> SessionPoint:
     """The restart point of `session_id`, or of its agent `agent_id`, worked out from its
-    own calls. `harness` is `claude`, `codex` or `opencode`; None asks each, and a session
+    own calls. `harness` is one of `HARNESSES`; None asks each, and a session
     more than one holds is not found. `marks` are the marks worked out (named marks or
     multiples `<k>x`), the three named marks when None. Raises `moxi.config.ConfigError`
     when sessions' or usage's config cannot be read."""
@@ -387,6 +387,10 @@ def mark(session_id: str, *, harness: str | None = None,
     live_point = (session_restart_point(session_id, harness=held_by, env=env,
                                         session_roots=session_roots,
                                         marks=wanted_marks) if wanted_marks else None)
+    if live_point is not None and live_point.point is not None:
+        reported = ctx.window if ctx.window is not UNKNOWN else None
+        listener.bound_thresholds(live_point.point, hard_mark=None,
+                                  reported_window=reported, env=env)
     purposes = []
     for name, wanted in ((listener.NOTICE, notice), (listener.CROSSING, crossing)):
         if wanted == OFF:

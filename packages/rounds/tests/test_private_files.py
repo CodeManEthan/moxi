@@ -13,6 +13,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 from moxi_rounds import commissioning, doctor, log, opening, places, private_files
 from moxi_rounds.errors import Refused, RoundsError
@@ -152,10 +153,8 @@ def test_a_source_that_is_a_link_to_a_file_is_copied_as_a_file(repo, opened, tmp
     real = tmp_path / "elsewhere.md"
     real.write_text("linked\n", encoding="utf-8")
     (repo.root / "AGENTS.md").unlink()
-    try:
-        os.symlink(real, repo.root / "AGENTS.md")
-    except OSError:
-        pytest.skip("this system makes no symlink here")
+    need_symlinks()
+    os.symlink(real, repo.root / "AGENTS.md")
 
     made = commission()
 
@@ -515,10 +514,8 @@ def test_a_copy_replaced_by_a_link_is_work(repo, opened):
     made = commission()
     copy = made.worktree / "AGENTS.md"
     copy.unlink()
-    try:
-        os.symlink(repo.root / "AGENTS.md", copy)
-    except OSError:
-        pytest.skip("this system makes no symlink here")
+    need_symlinks()
+    os.symlink(repo.root / "AGENTS.md", copy)
 
     assert judge(event_of(opened)).check == "B3"
 
@@ -610,7 +607,7 @@ def verify(path: Path, head: str) -> None:
 
     report = path.parent / "build-report.md"
     report.write_text("# report\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{head}"']) + "\n```\n",
         encoding="utf-8")
     verdicts.record(ROUND, report, by="critic")

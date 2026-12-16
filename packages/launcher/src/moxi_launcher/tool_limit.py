@@ -20,7 +20,9 @@ definitions and its prompt cache. The stamp, turns' `TOOLS_ENV`, carries the lis
 session's starting folder, and turns' guard reads it.
 
 **A reporting child** is always allowed its report command: `with_report` adds
-`REPORT_COMMAND` to its list, a `read-only` one included, before it composes.
+`REPORT_COMMAND` to its list, a `read-only` one included, before it composes. A fork
+child that sets no limit of its own gets it added to the list it copies from its parent
+(`children.tool_rows`); a child whose session has no limit is given none.
 """
 
 from __future__ import annotations

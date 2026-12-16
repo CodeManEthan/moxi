@@ -1,12 +1,21 @@
 """Releasing a package: `moxi publishing bump`, `tag` and the `ci` steps.
 
-`bump` sets the next version of each package named, in edits it leaves unstaged for one
-commit: its `[project] version`; its CHANGELOG, whose `## Unreleased` heading becomes the
-version's dated heading under a new empty `## Unreleased`; each README link into the
-repository from the old release tag to the new one; then `uv lock`. It refuses, writing
-nothing, a package whose CHANGELOG has no `## Unreleased` or has more than one, and a
-requirement another member places on a bumped package that the new version would no
-longer meet.
+`bump` releases each package named, in edits it leaves unstaged for one commit: its
+`[project] version`; its floors on the other members it requires; its CHANGELOG, whose
+`## Unreleased` heading becomes the version's dated heading under a new empty
+`## Unreleased`; each README link into the repository from the old release tag to the new
+one; then `uv lock`. The version comes from the CHANGELOG: a version its newest dated
+heading names is raised by `--part`, and an undated one (above that heading, or with
+none) is released as it stands unless the raise is higher. Each floor in `dependencies`
+rises to the sibling's version as the run leaves the tree; one in an extra does so only
+when the sibling is in the run or released at that version. It refuses, writing nothing,
+a run that leaves out a member its packages' `dependencies` need, directly or through
+others, that has unreleased changes, naming the run that takes them along; a version
+below the newest dated one; a package the tag gate's check 4 would refuse; a CHANGELOG
+with no `## Unreleased`, more than one, or an empty one; a floor it would set on a
+requirement written with a clause other than `>=` and `<`; a requirement whose ceiling
+the new version would break; and a cycle in the `dependencies` of the packages named. It
+prints the order to tag them in.
 
 `tag` runs the tag gate (`moxi_publishing.tags.gate`) at a commit of main and makes the
 package's annotated release tag only when every check passes; it pushes nothing. The
@@ -93,21 +102,372 @@ def _set_version(text: str, old: str, new: str) -> str | None:
     return None
 
 
-def _unreleased_lines(text: str) -> list[int]:
-    """The line numbers, from 1, of each `## Unreleased` heading in `text`. A merge can
-    leave two, when both sides opened the section."""
-    return [i for i, line in enumerate(text.split("\n"), 1) if line.rstrip() == UNRELEASED]
+def _date_changelog(text: str, number: int, version: str, date: str) -> str:
+    """`text` with its `## Unreleased` heading on line `number` (from 1) become
+    `## <version> (<date>)` under a new empty `## Unreleased`, line endings kept."""
+    lines = text.splitlines(keepends=True)
+    line = lines[number - 1]
+    eol = line[len(line.rstrip("\r\n")):] or "\n"
+    lines[number - 1] = f"{UNRELEASED}{eol}{eol}## {version} ({date})" + (
+        eol if line.endswith(("\r", "\n")) else "")
+    return "".join(lines)
 
 
-def _date_changelog(text: str, version: str, date: str) -> str | None:
-    """`text` with its `## Unreleased` heading become `## <version> (<date>)` under a new
-    empty `## Unreleased`, or None when it has no such heading."""
+def _release_version(version: str, newest: str | None,
+                     part: str) -> tuple[str, bool] | None:
+    """The version a release of a member at `version` takes, and whether `version` is
+    dated: the newest dated version `newest` raised by `part` when `version` is it;
+    otherwise (undated) the higher of `version` and `newest` raised, or `version` when
+    nothing is dated. None when `version` is below `newest`. Raises `InvalidVersion`
+    when `newest` is no version."""
+    from packaging.version import Version
+
+    if newest is None:
+        return version, False
+    raised = next_version(newest, part)
+    if Version(version) == Version(newest):
+        return raised, True
+    if Version(version) < Version(newest):
+        return None
+    return (version if Version(version) >= Version(raised) else raised), False
+
+
+def _place(member) -> str:
+    """How a refusal names a member: its folder, or its name for a root member."""
+    return member.dist if member.path == "." else member.path
+
+
+def _tag_order(ws, plan: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The lines saying the order to tag the run `plan` ({dist: new version}) in, read
+    over `dependencies` only, and the refusal of a cycle among them, if any."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    from moxi_publishing import tags
+
+    needs: dict[str, list[str]] = {}
+    for dist in plan:
+        needs[dist] = []
+        for text in ws.members[dist].project.get("dependencies") or []:
+            try:
+                name = canonicalize_name(Requirement(text).name)
+            except (InvalidRequirement, TypeError):
+                continue
+            if name in plan and name != dist and name not in needs[dist]:
+                needs[dist].append(name)
+    cycle = _cycle(needs)
+    if cycle:
+        return [], [f"{' -> '.join(cycle)}: a cycle in dependencies; the tag gate's check 5 "
+                    "holds each tag until the members it requires are on the index, so no "
+                    "order can tag them"]
+    order: list[str] = []
+    while len(order) < len(plan):
+        order.append(next(d for d in plan if d not in order
+                          and all(n in order for n in needs[d])))
+    lines = ["once this commit is on main, tag the run in this order:"]
+    for dist in order:
+        name = tags.tag_name(dist, _spelled(plan[dist]))
+        if not needs[dist]:
+            lines.append(f"  tag {name} and push it")
+            continue
+        waits = [f"{n} {_spelled(plan[n])}" for n in needs[dist]]
+        said = waits[0] if len(waits) == 1 else f"{', '.join(waits[:-1])} and {waits[-1]}"
+        lines.append(f"  when {said} {'is' if len(waits) == 1 else 'are'} on the index, "
+                     f"tag {name} and push it")
+    return lines, []
+
+
+def _cycle(needs: dict[str, list[str]]) -> list[str]:
+    """A cycle in the graph `needs`, as its members with the first repeated at the end;
+    empty when there is none."""
+    done: set[str] = set()
+    for start in needs:
+        if start in done:
+            continue
+        path = [start]
+        stack = [(start, iter(needs[start]))]
+        while stack:
+            node, rest = stack[-1]
+            nxt = next(rest, None)
+            if nxt is None:
+                stack.pop()
+                path.pop()
+                done.add(node)
+            elif nxt in path:
+                return path[path.index(nxt):] + [nxt]
+            elif nxt not in done:
+                stack.append((nxt, iter(needs[nxt])))
+                path.append(nxt)
+    return []
+
+
+def _spelled(version: str) -> str:
+    """`version` in its normalised spelling, as a release tag writes it."""
+    from packaging.version import Version
+
+    return str(Version(version))
+
+
+def _sibling_requirements(ws, member, requirements) -> list:
+    """The readable requirements among `requirements` that `member` places on another
+    workspace member, as (its canonical name, the requirement, its text). One on
+    `member` itself, or on a package that is no member, is left out."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    out = []
+    for text in requirements if isinstance(requirements, list) else []:
+        try:
+            req = Requirement(text)
+        except (InvalidRequirement, TypeError):
+            continue
+        name = canonicalize_name(req.name)
+        if name in ws.members and name != member.dist:
+            out.append((name, req, text))
+    return out
+
+
+def _member_paths(ws, member) -> list[str]:
+    """The git pathspecs of `member`'s folder: its path in the workspace (the whole repo
+    for a root member, less the workspace's `uv.lock`), less its top-level `tests` folder
+    and every other member's folder inside it."""
+    import posixpath
+
+    base = posixpath.normpath(member.path)
+    base = "" if base == "." else base
+    specs = [f":(top,literal){base}" if base else ":(top)",
+             f":(top,literal,exclude){posixpath.join(base, 'tests')}"]
+    if not base:
+        specs.append(":(top,literal,exclude)uv.lock")
+    for other in ws.members.values():
+        path = posixpath.normpath(other.path)
+        if other.dist != member.dist and path != "." and (
+                not base or path.startswith(base + "/")):
+            specs.append(f":(top,literal,exclude){path}")
+    return specs
+
+
+def _unreleased_change(git, root: str, ws, dist: str) -> str | None:
+    """Why the member `dist` has changes no release of it holds, or None when it is
+    released and unchanged: the repo has its release tag at its `project.version`, its
+    `## Unreleased` section has no line, and no file in its folder differs between the
+    tag's commit and the work tree. Raises `Failure` when git can't compare them."""
+    from moxi_publishing import tags
+
+    member = ws.members[dist]
+    version = member.version or ""
+    commit = tags.release_commit(git, dist, version)
+    text = _read(root, member.file(tags.CHANGELOG)) or ""
+    read = tags.read_changelog(text)
+    if commit is None:
+        if read.dated(version) is not None:
+            return f"its version {version} is dated but has no release tag here"
+        return f"its version {version} is not released yet"
+    if read.section:
+        return f"its {UNRELEASED} section has lines"
+    specs = _member_paths(ws, member)
+    found: list[str] = []
+    for args in (("diff", "--name-only", "-z", commit, "--"),
+                 ("ls-files", "--others", "--exclude-standard", "-z", "--")):
+        done = git(*args, *specs)
+        if done.returncode != 0:
+            err = (done.stderr or b"").decode("utf-8", "replace").strip()
+            raise Failure(f"git {args[0]} can't compare {_place(member)} with its release "
+                          f"tag: {err}", 1)
+        found += [p.decode("utf-8", "surrogateescape")
+                  for p in done.stdout.split(b"\0") if p]
+    if not found:
+        return None
+    more = f" and {len(found) - 1} more" if len(found) > 1 else ""
+    return (f"{found[0]}{more} changed since "
+            f"{tags.tag_name(dist, _spelled(version))}")
+
+
+def _closure_problems(git, root: str, ws, named: list[str], part: str) -> list[str]:
+    """The refusal of a run that leaves out a member it needs: each member its members'
+    `dependencies` name, directly or through others, that has unreleased changes, with
+    the command naming them all; and each needed member the tag gate's check 4 would
+    refuse. Empty when the run needs nothing more."""
+    from moxi_publishing import tags
+
+    needed: dict[str, tuple[str, str]] = {}   # {dist: (the member requiring it, why)}
+    queue = list(named)
+    while queue:
+        member = ws.members[queue.pop(0)]
+        for name, _req, _text in _sibling_requirements(
+                ws, member, member.project.get("dependencies")):
+            if name in named or name in needed:
+                continue
+            why = _unreleased_change(git, root, ws, name)
+            if why is not None:
+                needed[name] = (member.dist, why)
+                queue.append(name)
+    if not needed:
+        return []
+    lines = [f"{by} requires {dist}, which has unreleased changes: {why}"
+             for dist, (by, why) in needed.items()]
+    flag = "" if part == "patch" else f" --part {part}"
+    lines.append(f"release them in one run: moxi publishing bump "
+                 f"{' '.join(named + list(needed))}{flag}")
+    for dist, (by, _why) in needed.items():
+        member = ws.members[dist]
+        text = _read(root, member.file(tags.CHANGELOG)) or ""
+        if tags.release_commit(git, dist, member.version or "") is None and \
+                tags.read_changelog(text).dated(member.version or "") is not None:
+            lines.append(f"if {dist} {member.version} was released, fetch its tag (git fetch "
+                         "--tags); if its release commit waits for its tag, tag it first")
+        try:
+            why = tags.why_not_ready(ws, dist)
+        except tags.ReleaseError as exc:
+            raise Failure(f"the release lists can't be read: {exc}", 1) from None
+        if why is not None:
+            lines.append(f"{why}; the tag gate's check 4 would refuse its tag, and {by} "
+                         "requires it")
+    return lines
+
+
+@dataclass
+class _Floors:
+    """What setting one released member's floors comes to."""
+
+    rewrites: dict[str, str] = field(default_factory=dict)  # {requirement as written: new}
+    lines: list[str] = field(default_factory=list)          # each floor set
+    notes: list[str] = field(default_factory=list)          # each extra floor that stays
+    problems: list[str] = field(default_factory=list)
+
+
+def _floors(git, ws, member, plan: dict[str, str], named: set[str]) -> _Floors:
+    """The floors of the released `member` on the other members it requires, as the run
+    `plan` ({dist: new version}) leaves the tree: in `dependencies`, each sibling's new
+    version when it is in the run, else its `project.version`; in an extra, the same only
+    when the sibling is in the run or released at that version, else the floor stays and
+    a note says so. A ceiling is kept, and a requirement with no floor gains one. A
+    requirement written with a clause other than `>=` and `<`, or as a URL, is refused,
+    as is one whose ceiling the new floor breaks."""
+    from packaging.requirements import Requirement
+    from packaging.version import InvalidVersion, Version
+
+    from moxi_publishing import tags
+
+    out = _Floors()
+    pyproject = member.file("pyproject.toml")
+    groups = [("dependencies", member.project.get("dependencies"))]
+    extras = member.project.get("optional-dependencies")
+    groups += sorted((f"extra {k}", v) for k, v in extras.items()) \
+        if isinstance(extras, dict) else []
+    for where, reqs in groups:
+        for name, req, text in _sibling_requirements(ws, member, reqs):
+            if name in named and name not in plan:
+                continue  # named, and refused on its own account
+            sibling = ws.members[name]
+            if name in plan:
+                target = plan[name]
+            elif where == "dependencies" or tags.release_commit(
+                    git, name, sibling.version or "") is not None:
+                target = sibling.version or ""
+            else:
+                target = None
+            try:
+                Version(target if target is not None else sibling.version or "")
+            except InvalidVersion:
+                out.problems.append(f"{sibling.file('pyproject.toml')}: project.version "
+                                    f"{sibling.version!r} is no version to set "
+                                    f"{member.dist}'s floor on {name} to")
+                continue
+            floor = tags.requirement_floor(req)
+            if floor.version is not None and target is not None and \
+                    Version(floor.version) == Version(target):
+                continue
+            if target is None:
+                if floor.version is not None and Version(floor.version) == Version(
+                        sibling.version or ""):
+                    continue
+                kept = next((str(c) for c in req.specifier
+                             if c.operator in (">=", ">", "==", "~=")
+                             and c.version.removesuffix(".*") == floor.version), None)
+                stays = f"{name}'s floor stays {kept}" if kept else f"{name} keeps no floor"
+                out.notes.append(f"{member.dist} {where}: {stays}; its version in the tree, "
+                                 f"{sibling.version}, is neither released nor in this run "
+                                 f"(add {name} to the run to raise it)")
+                continue
+            if req.url or floor.has_other_clause:
+                how = "as a URL" if req.url else "with " + ", ".join(
+                    sorted(c.operator for c in req.specifier
+                           if c.operator not in (">=", "<")))
+                out.problems.append(f"{pyproject}: {text!r} ({where}) is written {how}; bump "
+                                    "sets the floor of a requirement written with >= and < "
+                                    f"only: write it so, or set its floor to {target} by hand")
+                continue
+            new = _with_floor(req, text, target)
+            if not Requirement(new).specifier.contains(target, prereleases=True):
+                out.problems.append(f"{pyproject}: {text!r} would not admit {name} {target}; "
+                                    "change it in the same commit")
+                continue
+            out.rewrites[text] = new
+            out.lines.append(f"{member.dist} {where}: {text} -> {new}")
+    return out
+
+
+def _with_floor(req, text: str, floor: str) -> str:
+    """`req`, written as `text` with `>=` and `<` only, with the floor `>=floor` first and
+    then its ceilings, its extras kept and its marker kept as written."""
+    import re
+
+    extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
+    kept = sorted(str(c) for c in req.specifier if c.operator == "<")
+    written = re.search(r"\s*;.*\Z", text, re.S) if req.marker else None
+    marker = written.group(0) if written else ""
+    return f"{req.name}{extras}{','.join([f'>={floor}'] + kept)}{marker}"
+
+
+def _set_requirements(text: str, rewrites: dict[str, str]) -> str | None:
+    """`text` (a pyproject.toml) with each requirement string `rewrites` names, in the
+    `[project]` and `[project.optional-dependencies]` tables, replaced by its new text in
+    the same quote style; None when the result doesn't read back as those requirements."""
+    import json
+    import re
+    import tomllib
+
+    strings = re.compile(
+        r'''"(?:\\(?:["\\btnfr]|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})|[^"\\\r\n])*"'''
+        r"|'[^'\r\n]*'"
+    )
+
+    def replace(match: re.Match) -> str:
+        written = match.group(0)
+        try:
+            old = tomllib.loads(f"value = {written}")["value"]
+        except tomllib.TOMLDecodeError:
+            return written
+        new = rewrites.get(old)
+        if new is None:
+            return written
+        if written.startswith("'"):
+            return f"'{new}'" if "'" not in new else written
+        return json.dumps(new, ensure_ascii=False)
+
     lines = text.split("\n")
+    table = None
     for i, line in enumerate(lines):
-        if line.rstrip() == UNRELEASED:
-            lines[i:i + 1] = [UNRELEASED, "", f"## {version} ({date})"]
-            return "\n".join(lines)
-    return None
+        header = re.match(r"^\s*\[([^\[\]]+)\]\s*(#.*)?$", line)
+        if header:
+            table = header.group(1).strip()
+            continue
+        if table not in ("project", "project.optional-dependencies"):
+            continue
+        lines[i] = strings.sub(replace, line)
+    out = "\n".join(lines)
+    try:
+        project = tomllib.loads(out).get("project", {})
+    except tomllib.TOMLDecodeError:
+        return None
+    reqs = list(project.get("dependencies") or [])
+    for group in (project.get("optional-dependencies") or {}).values():
+        reqs += group if isinstance(group, list) else []
+    if any(old in reqs for old in rewrites) or not all(
+            new in reqs for new in rewrites.values()):
+        return None
+    return out
 
 
 def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
@@ -120,6 +480,7 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
 
     from packaging.requirements import InvalidRequirement, Requirement
     from packaging.utils import canonicalize_name
+    from packaging.version import InvalidVersion, Version
 
     from moxi import files
     from moxi_publishing import flag, tags
@@ -131,9 +492,14 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
         ws = tags.work_tree_workspace(root)
     except tags.ReleaseError as exc:
         raise Failure(f"the workspace can't be read: {exc}", 1) from None
-    date = today or datetime.date.today().isoformat()
+    git = tags.repo_git(root)
+    date = today or datetime.date.today().isoformat()  # noqa: MX7 -- a date written to a file
     plan: dict[str, str] = {}
+    seen: set[str] = set()
+    named: list[str] = []
+    notes: list[str] = []
     problems: list[str] = []
+    edits: dict[str, bytes] = {}
     for package in packages:
         dist = canonicalize_name(package)
         member = ws.members.get(dist)
@@ -141,40 +507,83 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
             raise Failure(f"{package} is no workspace member", 2)
         if member.version is None:
             raise Failure(f"{member.file('pyproject.toml')} has no static version", 1)
-        plan[dist] = next_version(member.version, part)
-    edits: dict[str, bytes] = {}
-    for dist, new in plan.items():
-        member = ws.members[dist]
+        try:
+            Version(member.version)
+        except InvalidVersion:
+            raise Failure(f"{member.file('pyproject.toml')}: project.version "
+                          f"{member.version!r} is no version", 1) from None
+        if dist in seen:
+            continue
+        seen.add(dist)
+        named.append(dist)
         old = member.version
         changelog = member.file(tags.CHANGELOG)
         text = _read(root, changelog)
-        twice = [] if text is None else _unreleased_lines(text)
-        dated = None if text is None else _date_changelog(text, new, date)
-        if len(twice) > 1:
+        read = tags.read_changelog(text or "")
+        newest = read.newest.version if read.newest is not None else None
+        try:
+            released = _release_version(old, newest, part)
+        except InvalidVersion:
+            problems.append(f"{changelog}: the newest dated heading, "
+                            f"{read.newest.line.strip()!r}, names no version")
+            continue
+        if released is None:
+            problems.append(f"{_place(member)}: project.version {old} is below the newest "
+                            f"dated heading, {newest}; set it back to the version main has, "
+                            "and leave it to the release")
+            continue
+        new, dated = released
+        plan[dist] = new
+        try:
+            why = tags.why_not_ready(ws, dist)
+        except tags.ReleaseError as exc:
+            raise Failure(f"the release lists can't be read: {exc}", 1) from None
+        if why is not None:
+            problems.append(f"{why}; the tag gate's check 4 would refuse its tag")
+        if dated and tags.release_commit(git, dist, old) is None:
+            notes.append(f"{dist}: {old} is dated but has no release tag here, so this run "
+                         f"releases {new} and {old} stays untagged; if {old}'s release "
+                         "commit is waiting for its tag, discard these edits and tag it "
+                         f"first (moxi publishing tag {dist})")
+        if len(read.unreleased) > 1:
             problems.append(f"{changelog} has {UNRELEASED} on lines "
-                            f"{', '.join(map(str, twice))}; join them into one section, "
-                            "or the lines under the others stay out of the release")
-        elif dated is None:
+                            f"{', '.join(map(str, read.unreleased))}; join them into one "
+                            "section, or the lines under the others stay out of the release")
+        elif not read.unreleased:
             problems.append(f"{changelog} has no {UNRELEASED} heading to release")
+        elif not read.section:
+            problems.append(f"{changelog}'s {UNRELEASED} section is empty; write what this "
+                            "release changes")
+        elif read.dated(new) is not None:
+            problems.append(f"{changelog} already dates {new}; a dated version is never "
+                            "dated again")
         else:
-            edits[changelog] = dated.encode("utf-8")
-        pyproject = member.file("pyproject.toml")
-        versioned = _set_version(_read(root, pyproject) or "", old, new)
-        if versioned is None:
-            problems.append(f"{pyproject}: no [project] version = \"{old}\" line to set")
-        else:
-            edits[pyproject] = versioned.encode("utf-8")
+            edits[changelog] = _date_changelog(text, read.unreleased[0], new,
+                                               date).encode("utf-8")
+        if new != old:
+            pyproject = member.file("pyproject.toml")
+            versioned = _set_version(_read(root, pyproject) or "", old, new)
+            if versioned is None:
+                problems.append(f"{pyproject}: no [project] version = \"{old}\" line to set")
+            else:
+                edits[pyproject] = versioned.encode("utf-8")
         readme = member.project.get("readme")
         readme = readme if isinstance(readme, str) else "README.md"
         readme_path = member.file(readme)
         text = _read(root, readme_path)
         if text is not None:
-            old_tag, new_tag = tags.tag_name(dist, old), tags.tag_name(dist, new)
-            moved = text.replace(f"/blob/{old_tag}/", f"/blob/{new_tag}/").replace(
-                f"/tree/{old_tag}/", f"/tree/{new_tag}/")
+            new_tag = tags.tag_name(dist, _spelled(new))
+            moved = text
+            for was in dict.fromkeys(v for v in (old, newest) if v is not None):
+                old_tag = tags.tag_name(dist, _spelled(was))
+                if old_tag != new_tag:
+                    moved = moved.replace(f"/blob/{old_tag}/", f"/blob/{new_tag}/").replace(
+                        f"/tree/{old_tag}/", f"/tree/{new_tag}/")
             if moved != text:
                 edits[readme_path] = moved.encode("utf-8")
     for other in ws.members.values():
+        if other.dist in plan:
+            continue  # its floors are set below, each against its sibling's new version
         reqs = list(other.project.get("dependencies") or [])
         extras = other.project.get("optional-dependencies") or {}
         reqs += [r for group in extras.values() if isinstance(group, list) for r in group]
@@ -191,13 +600,34 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
                     plan[name], prereleases=True):
                 problems.append(f"{other.file('pyproject.toml')}: {text!r} would not admit "
                                 f"{name} {plan[name]}; change it in the same commit")
+    problems += _closure_problems(git, root, ws, named, part)
+    changed: list[str] = []
+    for dist in plan:
+        member = ws.members[dist]
+        pyproject = member.file("pyproject.toml")
+        floors = _floors(git, ws, member, plan, seen)
+        changed += floors.lines
+        notes += floors.notes
+        problems += floors.problems
+        if floors.rewrites and not floors.problems:
+            text = edits[pyproject].decode("utf-8") if pyproject in edits else _read(
+                root, pyproject) or ""
+            floored = _set_requirements(text, floors.rewrites)
+            if floored is None:
+                problems.append(f"{pyproject}: its requirements can't be rewritten in place; "
+                                "set the floors by hand: "
+                                + ", ".join(floors.rewrites.values()))
+            else:
+                edits[pyproject] = floored.encode("utf-8")
+    order, cycle = _tag_order(ws, plan)
+    problems += cycle
     if problems:
         return Result(problems + ["nothing was changed"], 3)
     for rel, data in edits.items():
         target = os.path.join(root, rel)
         files.atomic_write(target, data, mode=os.stat(target).st_mode & 0o777)
     result = Result([f"{dist}: {ws.members[dist].version} -> {new}"
-                     for dist, new in plan.items()])
+                     for dist, new in plan.items()] + changed + notes)
     if lock:
         from moxi import proc
 
@@ -210,14 +640,17 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
             raise Failure(f"the versions are set, but uv lock failed: {err}", 1)
         result.lines.append("uv.lock updated")
     result.lines.append("the edits are left unstaged for one commit")
+    result.lines += order
     return result
 
 
 def _read(root: str, rel: str) -> str | None:
+    """The text of the file `rel` under `root`, its line endings as written; None when
+    it is missing."""
     import os
 
     try:
-        with open(os.path.join(root, rel), encoding="utf-8") as fh:
+        with open(os.path.join(root, rel), encoding="utf-8", newline="") as fh:
             return fh.read()
     except FileNotFoundError:
         return None
@@ -749,6 +1182,13 @@ def template(name: str) -> bytes:
     return files("moxi_publishing").joinpath("templates", name).read_bytes()
 
 
+def is_template(data: bytes, name: str) -> bool:
+    """Whether `data`, a workflow file's bytes, is the template of `name`. A file whose
+    lines end CRLF counts as the template (a Windows checkout with `core.autocrlf`
+    writes them so, and commits LF)."""
+    return data.replace(b"\r\n", b"\n") == template(name)
+
+
 def workflows_write(path: str) -> Result:
     """`moxi publishing workflows write PATH`: the two workflow files into the repo's
     `.github/workflows/`, each replaced by its template. Raises `Failure`."""
@@ -764,7 +1204,7 @@ def workflows_write(path: str) -> Result:
         data = template(name)
         try:
             with open(target, "rb") as fh:
-                same = fh.read() == data
+                same = is_template(fh.read(), name)
         except FileNotFoundError:
             same = None
         except OSError as exc:
@@ -786,4 +1226,4 @@ def workflows_write(path: str) -> Result:
 __all__ = ["REMOTE", "PARTS", "UNRELEASED", "RESOLUTIONS", "WORKFLOWS", "Result",
            "ReleaseTest", "next_version", "bump", "main_branch", "tag", "tag_message",
            "ci_gate", "ci_notes", "ci_siblings", "release_test", "floors_raised",
-           "wheel_imports", "locked_versions", "template", "workflows_write"]
+           "wheel_imports", "locked_versions", "template", "is_template", "workflows_write"]

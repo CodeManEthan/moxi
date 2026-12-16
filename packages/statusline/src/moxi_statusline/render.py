@@ -47,6 +47,7 @@ RENDER_IMPORTS = (
     "moxi",
     "moxi._guard",
     "moxi._mark",
+    "moxi._win",
     "moxi.config",
     "moxi.modules",
     "moxi.names",

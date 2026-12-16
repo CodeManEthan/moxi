@@ -15,9 +15,9 @@ import pytest
 from moxi import proc
 from moxi.config import Settings
 from moxi.paths import Layout
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, time_settings
 
-from moxi_launcher import job, notices, settings, store
+from moxi_launcher import job, notices, quiet, settings, store
 from moxi_launcher import job as job_module
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
@@ -102,6 +102,11 @@ class FakeTurns:
         return self.session
 
 
+#: The why slots gives for an exit dialog on the pane that lists a kind it won't stop.
+UNMATCHED_WHY = ("the item row 'subagent · Run it' is not of the kinds shell, monitor, "
+                 "scheduled task")
+
+
 class FakeSlots:
     class SlotsError(Exception):
         pass
@@ -149,10 +154,14 @@ class FakeSlots:
 
     def read_screen(self, slot, screens):
         name = self.screens[0] if len(self.screens) == 1 else self.screens.pop(0)
-        screen = self.CLAUDE_EXIT_DIALOG if name == "dialog" else None
-        if screen is not None:
+        if name == "again":
+            raise self.TryAgain("the pane is busy")
+        screen = self.CLAUDE_EXIT_DIALOG if name in ("dialog", "unmatched") else None
+        if name == "dialog":
             self.draw()
-        return SimpleNamespace(screen=screen, full=True, dead=False)
+            return SimpleNamespace(screen=screen, full=True, why="", dead=False)
+        why = UNMATCHED_WHY if screen is not None else "none of CLAUDE_EXIT_DIALOG is on the pane"
+        return SimpleNamespace(screen=screen, full=False, why=why, dead=False)
 
     def draw(self):
         """The dialog drawing itself; real slots see it as the pane's output."""
@@ -335,6 +344,7 @@ def test_a_self_wait_that_never_quiets_expires_and_is_noted(conn):
 
 
 def test_a_self_wait_goes_past_a_subagent_turns_judged_stale_and_records_it(conn):
+    time_settings("Asia/Kolkata", "12-hour")
     wrote = time.time() - 2 * 3600
     stale = SimpleNamespace(id="a1", kind="subagent", state="idle", final=False,
                             description="probe", last_write_at=wrote)
@@ -343,7 +353,7 @@ def test_a_self_wait_goes_past_a_subagent_turns_judged_stale_and_records_it(conn
     [detail] = [e.detail for e in store.run_events(conn, got.run.run_id)
                 if e.kind == "passed-stale"]
     assert detail == {"id": "a1", "description": "probe",
-                      "last_write_at": time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(wrote)),
+                      "last_write_at": quiet._utc(wrote),
                       "why": "judged stale by turns"}
 
 
@@ -577,6 +587,48 @@ def test_no_dialog_and_no_end_is_not_exited(conn):
     got = go(conn, arm(conn, mode="director"), slots_api=FakeSlots(ended=False,
                                                                     screens=(None,)))
     assert got.outcome == "not-exited" and got.run.word == "no-dialog"
+
+
+def test_a_dialog_on_the_pane_that_never_matches_is_dialog_unmatched(conn):
+    got = go(conn, arm(conn, mode="director"), slots_api=FakeSlots(ended=False,
+                                                                    screens=("unmatched",)))
+    assert got.outcome == "not-exited" and got.run.word == "dialog-unmatched"
+    assert got.run.detail == ("the exit dialog is on the pane but does not match: "
+                              + UNMATCHED_WHY)
+    assert "answer" not in got.slots.names()
+
+
+def test_a_read_that_must_be_tried_again_keeps_the_last_reads_dialog(conn):
+    got = go(conn, arm(conn, mode="director"),
+             slots_api=FakeSlots(ended=False, screens=("unmatched", "again")))
+    assert got.run.word == "dialog-unmatched" and got.run.detail.endswith(UNMATCHED_WHY)
+    got = go(conn, arm(conn, mode="director"),
+             slots_api=FakeSlots(ended=False, screens=(None, "again")))
+    assert got.run.word == "no-dialog"
+
+
+def test_a_dialog_gone_from_the_last_read_is_no_dialog(conn):
+    got = go(conn, arm(conn, mode="director"),
+             slots_api=FakeSlots(ended=False, screens=("unmatched", None)))
+    assert got.outcome == "not-exited" and got.run.word == "no-dialog"
+
+
+def test_a_full_match_too_late_to_settle_is_dialog_unmatched_with_the_settle_detail(conn):
+    got = go(conn, arm(conn, mode="director"), slots_api=FakeSlots(ended=False),
+             settings={"relaunch.dialog_s": 0})
+    assert got.outcome == "not-exited" and got.run.word == "dialog-unmatched"
+    assert got.run.detail == (f"the exit dialog is on the pane and matched, but did not "
+                              f"hold for {job.SETTLE_S} s before the bound")
+    assert "answer" not in got.slots.names()
+
+
+def test_a_self_run_at_a_dialog_it_cannot_answer_tells_its_session_so(conn):
+    session = FakeSession()
+    got = go(conn, arm(conn), session=session, comms=FakeComms(),
+             slots_api=FakeSlots(screens=("unmatched",)), settings={"relaunch.dialog_s": 0})
+    assert got.outcome == "not-exited" and got.run.word == "dialog-unmatched"
+    assert "did not exit this session (dialog-unmatched)" in session.deliveries[0]
+    assert "the exit dialog is on the pane but does not match" in session.deliveries[0]
 
 
 def test_a_name_still_held_fails_the_relaunch(conn):
@@ -817,6 +869,16 @@ class PolicyComms(FakeComms):
         return super().send_as(module, name, to, text)
 
 
+class OperatorComms(PolicyComms):
+    def __init__(self, **kw):
+        super().__init__(policy=(), **kw)
+        self.operator = []
+
+    def tell_operator(self, module, name, key, text, ring_line, *, ring=True):
+        self.operator.append((module, name, tuple(key), text, ring_line, ring))
+        return SimpleNamespace(copy_state="sent", ring_state="rung" if ring else "off")
+
+
 FAILED = launched_result(state="failed", outcome=None, reason="spawn-failed")
 
 
@@ -863,6 +925,58 @@ def test_a_comms_without_policy_directors_adds_none(conn):
 def test_a_scoped_launch_notices_the_global_policy_name_as_comms_spells_it(conn):
     got = told(conn, PolicyComms(), scope="work", values={"director": ["boss"]})
     assert got == [["boss", "fleet-lead"]]
+
+
+def own_live_row(conn):
+    identity = proc.identity(os.getpid())
+    conn.execute("UPDATE launches SET values_json = ?, pid = ?, pid_started = ? "
+                 "WHERE request_id = 'r1'",
+                 ('{"director":["planner"]}', identity.pid, identity.started))
+    return store.get(conn, "r1")
+
+
+def test_an_old_live_session_is_left_out_of_its_own_notice(conn):
+    run = arm(conn, mode="director")
+    recipients, left_out = notices.awake_recipients(
+        conn, run, own_live_row(conn), PolicyComms(policy=()))
+    assert recipients == [] and left_out
+
+
+def test_a_respawned_session_keeps_its_identity_as_a_recipient(conn):
+    run = arm(conn, mode="director")
+    row = own_live_row(conn)
+    store.add_run_event(conn, run.run_id, "respawn", {"request_id": "new"})
+    recipients, left_out = notices.awake_recipients(
+        conn, run, row, PolicyComms(policy=()))
+    assert recipients == ["planner"] and not left_out
+
+
+def test_an_ended_session_keeps_its_identity_for_whoever_takes_the_name_next(conn):
+    run = arm(conn, mode="director")
+    row = own_live_row(conn)
+    conn.execute("UPDATE launches SET pid = 999999999, pid_started = 1 "
+                 "WHERE request_id = 'r1'")
+    row = store.get(conn, "r1")
+    recipients, left_out = notices.awake_recipients(
+        conn, run, row, PolicyComms(policy=()))
+    assert recipients == ["planner"] and not left_out
+
+
+def test_a_notice_with_only_its_old_live_identity_uses_the_fallback(conn):
+    run = arm(conn, mode="director")
+    comms = PolicyComms(policy=())
+    notices.notify(conn, run, own_live_row(conn), "not-exited", comms=comms,
+                   fallback="queue-owner", retry_s=0)
+    assert [sent[2] for sent in comms.sent] == [["queue-owner"]]
+
+
+def test_a_notice_with_no_awake_agent_uses_only_the_operator_copy_at_off(conn):
+    run = arm(conn, mode="director")
+    comms = OperatorComms()
+    notices.notify(conn, run, own_live_row(conn), "not-exited", comms=comms,
+                   retry_s=0, operator_key=("outcome", run.run_id), ring=False)
+    assert comms.sent == []
+    assert len(comms.operator) == 1 and comms.operator[0][-1] is False
 
 
 def test_the_notice_reaches_the_seats_director_where_fleet_lead_was_never_bound(conn):
@@ -929,6 +1043,28 @@ def test_a_self_run_with_no_dialog_tells_its_session(conn):
     assert got.outcome == "not-exited" and got.run.word == "no-dialog"
     assert "did not exit this session (no-dialog)" in session.deliveries[0]
     assert comms.sent == []
+
+
+@pytest.mark.parametrize("screen, word", [(None, "no-dialog"),
+                                          ("unmatched", "dialog-unmatched")])
+def test_a_no_dialog_run_checks_stuck_after_the_run_and_its_note_ended(
+        conn, monkeypatch, screen, word):
+    seen = []
+
+    def after(opened, row, session_id, run_id, **options):
+        seen.append((store.get_run(opened, run_id), store.run_events(opened, run_id),
+                     options["cache"]))
+        return SimpleNamespace()
+
+    monkeypatch.setattr(job.stuck, "after", after)
+    got = go(conn, arm(conn), session=FakeSession(),
+             slots_api=FakeSlots(screens=(screen,)),
+             cache=job.LOOK,
+             settings={"relaunch.dialog_s": 0, "relaunch.stuck": "off"})
+    assert got.run.word == word
+    [(ended, events, cache)] = seen
+    assert not ended.open and any(event.kind == "note" for event in events)
+    assert cache is job.stuck.LOOK
 
 
 def test_a_director_run_not_exited_still_tells_its_directors(conn):

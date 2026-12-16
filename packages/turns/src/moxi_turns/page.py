@@ -1,10 +1,10 @@
 """turns' page: the routes its page server answers, declared as data.
 
-    GET /api/sessions   every session turns can reach, now, with the server's `now`
-    GET /api/shells     running Codex shell tails for one live session
-    GET /api/hooks      kept OpenCode hook results for one session
     GET /api/events     the stream; its one topic, `sessions`, is the same list without
                         `now`, sent whole at each change
+    GET /api/hooks      kept OpenCode hook results for one session
+    GET /api/sessions   every session turns can reach, now, with the server's `now`
+    GET /api/shells     running Codex shell tails for one live session
 
 The page is read-only: it has no act. Putting input into a session from the page would be
 a new way in, and turns offers none.
@@ -82,6 +82,7 @@ FACTS = lb.Out("table", nullable=True, items={
     "at": _WHEN,
     "ended_at": _MAYBE_WHEN,
     "live_error": _MAYBE,
+    "interactions": lb.Out("int", nullable=True),
 })
 
 #: One subagent, teammate or background shell, as `agents()` gives it.
@@ -117,7 +118,7 @@ SHELLS = {
 }
 
 SHELLS_QUERY = {
-    "harness": lb.Field("enum", values=("claude", "codex", "opencode")),
+    "harness": lb.Field("string"),
     "session": lb.Field("string"),
 }
 
@@ -145,6 +146,7 @@ SESSION = lb.Out("table", items={
     "capabilities": lb.Out("list", items=_TEXT),
     "endpoint_version": _MAYBE,
     "mod_version": _MAYBE,
+    "transport": _MAYBE,
     "trouble": lb.Out("string", mark="redact", nullable=True),
     "facts": FACTS,
     "agents": AGENTS,
@@ -197,16 +199,35 @@ PAGE = lb.Page(
     assets="web",
     budget=BUDGET,
     routes=(
+        # keep-sorted start
+        lb.Route("/api/events", "read", _target("events"), stream=True,
+                 topics={TOPIC: lb.Out("table", items=LIST)}),
+        lb.Route("/api/hooks", "read", _target("hooks"), query=HOOKS_QUERY,
+                 returns={"records": lb.Out("list", items=HOOK_RESULT)}),
         lb.Route("/api/sessions", "read", _target("sessions"),
                  returns={"now": _WHEN, **LIST}),
         lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
                  returns=SHELLS),
-        lb.Route("/api/hooks", "read", _target("hooks"), query=HOOKS_QUERY,
-                 returns={"records": lb.Out("list", items=HOOK_RESULT)}),
-        lb.Route("/api/events", "read", _target("events"), stream=True,
-                 topics={TOPIC: lb.Out("table", items=LIST)}),
+        # keep-sorted end
     ),
 )
 
-__all__ = ["AGENT", "AGENTS", "BUDGET", "FACTS", "HOOKS_QUERY", "HOOK_RESULT", "LIST",
-           "PAGE", "REACH", "READY", "SESSION", "SHELL", "SHELLS", "SHELLS_QUERY", "TOPIC"]
+__all__ = [
+    # keep-sorted start
+    "AGENT",
+    "AGENTS",
+    "BUDGET",
+    "FACTS",
+    "HOOKS_QUERY",
+    "HOOK_RESULT",
+    "LIST",
+    "PAGE",
+    "REACH",
+    "READY",
+    "SESSION",
+    "SHELL",
+    "SHELLS",
+    "SHELLS_QUERY",
+    "TOPIC",
+    # keep-sorted end
+]

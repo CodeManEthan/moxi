@@ -4,11 +4,11 @@ memory keeps a stemmed keyword index of every harness's session transcripts, rea
 each harness keeps them. Its verb is `moxi memory` and its library is
 `moxi_memory.api`. Through turns it gives every session one start line, two lists of
 recent sessions and a short reminder at each prompt, and starts its ingest child as
-sessions run. comms and the launcher are optional links.
+sessions run. comms, the launcher, notes and repo are optional links.
 """
 
 ANNOUNCES = 1
-INTERFACES = frozenset({2})
+INTERFACES = frozenset({2, 3, 4})
 API = "moxi_memory.api"
 #: What `moxi memory` runs, in process, as `main(argv, prog="moxi memory")`.
 CLI = "moxi_memory.cli:main"
@@ -17,17 +17,20 @@ SUMMARY = ("Search past sessions: a stemmed keyword index of every harness's tra
 OPTIONAL = {
     "comms": "Each session's comms identity at start, so the start lists show an agent "
              "its own recent sessions and name the agent behind each project session.",
-    "launcher": "The subconscious and chat recall: the child presets memory ships run "
-                "through the launcher, the subconscious at each prompt of a session that "
-                "turns it on, chat recall from the recall tool. Without it neither runs; "
-                "search still works. It also gives each session's launch kind, so "
+    "launcher": "Chat recall: the child preset memory ships runs through the launcher "
+                "from the recall tool. A child preset of your own can use memory's recall "
+                "brief. Without the launcher no recall child runs; search still works. "
+                "It also gives each session's launch kind, so "
                 "scratch and fork launches stay out of default search and out of the "
-                "start lists.",
+                "start lists, and where each fork began, so an export holds a fork's own "
+                "turns; without it an export leaves every fork out.",
     "connector": "search_memory and recall in the Claude apps, through the connector's "
                  "MCP host, each hit redacted for a chat. The recall tool also needs the "
                  "launcher, which runs its chat-recall child.",
     "notes": "The notes a recall reads beside past sessions: the session's notes "
              "directory, or the notes root.",
+    "repo": "The commit and push of a project's export (moxi memory export) through "
+            "repo's committer; without it the export writes its files for you to commit.",
     "secrets": "secrets' personal-data set, by name. secrets is already one of memory's "
                "dependencies and the connector extra brings the set's validators, so "
                "search_memory redacts with every chat set without this extra.",

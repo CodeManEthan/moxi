@@ -159,12 +159,12 @@ def test_units_from_is_kept_as_a_string_and_never_called(site):
 # --- ANNOUNCES ---------------------------------------------------------------------------
 
 def test_a_newer_schema_is_broken_and_says_to_upgrade(site):
-    site.module("alpha", ANNOUNCES="4",
-                DAEMONS="{'relay': {'command': 'x', 'a_key_from_schema_four': 1}}")
+    site.module("alpha", ANNOUNCES="6",
+                DAEMONS="{'relay': {'command': 'x', 'a_key_from_schema_six': 1}}")
     found = modules.load("alpha")
     assert found.state == BROKEN
-    assert found.reason == "announces schema 4; this moxi knows up to 3; upgrade moxi"
-    assert modules.ANNOUNCES == 3
+    assert found.reason == "announces schema 6; this moxi knows up to 5; upgrade moxi"
+    assert modules.ANNOUNCES == 5
 
 
 SWITCHED = ("{'relay': {'command': 'moxi-alpha-relay', 'socket': {'setting': 'port', "
@@ -209,6 +209,56 @@ def test_a_timers_stop_is_refused_under_schema_two_and_read_under_three(site):
     assert found.state == PRESENT and found.timers["tick"]["stop"] == "process"
 
 
+SLICED = "{'relay': {'command': 'moxi-alpha-relay', 'slice': 'moxi-sessions.slice'}}"
+
+
+def test_a_daemons_slice_is_refused_under_schema_three_and_read_under_four(site):
+    """A daemon's `slice` came with schema 4: a module that announces less can't mean it."""
+    site.module("alpha", ANNOUNCES="3", DAEMONS=SLICED)
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert found.reason == (
+        "its announcement moxi_alpha.module has DAEMONS['relay'] slice = "
+        "'moxi-sessions.slice', a daemon key that comes with ANNOUNCES = 4; the module "
+        "announces 3")
+    site.module("alpha", ANNOUNCES="4", DAEMONS=SLICED)
+    sys.modules.pop("moxi_alpha.module", None)
+    modules.reset()
+    found = modules.load("alpha")
+    assert found.state == PRESENT and found.daemons["relay"]["slice"] == "moxi-sessions.slice"
+
+
+STOP_COMMAND = ("{'relay': {'command': 'moxi-alpha-relay', "
+                "'stop_command': 'moxi-alpha-stop'}}")
+
+
+def test_a_daemons_stop_command_is_refused_under_schema_four_and_read_under_five(site):
+    """A daemon's `stop_command` came with schema 5."""
+    site.module("alpha", ANNOUNCES="4", DAEMONS=STOP_COMMAND)
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert found.reason == (
+        "its announcement moxi_alpha.module has DAEMONS['relay'] stop_command = "
+        "'moxi-alpha-stop', a daemon key that comes with ANNOUNCES = 5; the module "
+        "announces 4")
+    site.module("alpha", ANNOUNCES="5", DAEMONS=STOP_COMMAND)
+    sys.modules.pop("moxi_alpha.module", None)
+    modules.reset()
+    found = modules.load("alpha")
+    assert found.state == PRESENT
+    assert found.daemons["relay"]["stop_command"] == "moxi-alpha-stop"
+
+
+@pytest.mark.parametrize("value", ["'app.slice'", "'moxi.slice'", "'moxi-a-b.slice'",
+                                   "'moxi-sessions'", "1"])
+def test_a_daemons_slice_is_one_of_moxis(site, value):
+    site.module("alpha", ANNOUNCES="4",
+                DAEMONS="{'relay': {'command': 'moxi-alpha-relay', 'slice': %s}}" % value)
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert "slice" in found.reason and "moxi-<group>.slice" in found.reason
+
+
 def test_a_timers_stop_is_group_or_process(site):
     site.module("alpha", ANNOUNCES="3", TIMERS=STOPPED.replace("'process'", "'tree'"))
     found = modules.load("alpha")
@@ -243,6 +293,8 @@ TIMER = "'command': 'moxi-alpha-sweep', 'every': '5m', 'switch': 'sweep.on'"
     ({"DAEMONS": "{'relay': {%s, 'args': '--quiet'}}" % DAEMON}, "args"),
     ({"DAEMONS": "{'relay': {%s, 'doc': 'two\\nlines'}}" % DAEMON}, "doc"),
     ({"DAEMONS": "{'relay': {%s, 'stop': 'tree'}}" % DAEMON}, "stop"),
+    ({"ANNOUNCES": "5", "DAEMONS": "{'relay': {%s, 'stop_command': '/bad'}}" % DAEMON},
+     "stop_command"),
     ({"DAEMONS": "{'relay': {%s, 'upgrade': 'never'}}" % DAEMON}, "upgrade"),
     ({"DAEMONS": "{'relay': {%s, 'memory_high': '512MB'}}" % DAEMON}, "memory_high"),
     ({"DAEMONS": "{'relay': {%s, 'memory_swap_max': 0}}" % DAEMON}, "memory_swap_max"),
@@ -453,8 +505,8 @@ def test_run_time_entries_take_their_own_forms():
 
 # --- names the core keeps ----------------------------------------------------------------
 
-@pytest.mark.parametrize("name", ["moxi", "set", "unset", "runtime", "installs", "test",
-                                  "anchor"])
+@pytest.mark.parametrize("name", ["moxi", "set", "unset", "answer", "runtime", "installs",
+                                  "test", "anchor"])
 def test_a_name_the_core_keeps_is_broken(site, name):
     site.module(name)
     found = modules.load(name)

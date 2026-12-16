@@ -13,8 +13,9 @@ declares `[tool.uv.workspace]`). It writes `packages/<module>/`:
   inside its fence;
 - `src/moxi_<module>/` with an announcement that offers nothing yet;
 - `tests/test_contract.py`, the contract check over the package;
-- `LICENSE` (the repository's MIT text), a one-line `README.md`, a `CHANGELOG.md` whose
-  first entry is the package's first version, and `.gitignore`.
+- `LICENSE` (the repository's MIT text), a one-line `README.md`, a `CHANGELOG.md` that
+  opens with `## Unreleased` and the summary line (the package's version, 0.1.0, stays
+  undated until its first release names it), and `.gitignore`.
 
 Then it adds `packages/<module>` to the root's workspace `members` and `moxi-<module>`
 to its `[tool.uv.sources]` (editing the text, so comments stay) and runs `uv lock` at
@@ -54,7 +55,7 @@ from moxi import names
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 SUFFIX = ".tmpl"
 DEFAULT_CORE_RANGE = ">=0.1.6,<0.2"
-#: A new package's first version, in its pyproject and its CHANGELOG's first entry.
+#: A new package's first version, in its pyproject; its first release dates it.
 VERSION = "0.1.0"
 #: Where the core keeps the catalogue, from the repository's root.
 CATALOGUE = "packages/moxi/src/moxi/catalogue.toml"

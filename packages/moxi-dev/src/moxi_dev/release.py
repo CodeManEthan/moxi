@@ -16,8 +16,8 @@ It reads the root `pyproject.toml`'s workspace members and each member's own
    `[project.urls]`. A package that does not support all three may instead declare
    `[tool.moxi-dev.operating-system-classifier-exception]` with a one-line `reason` and
    a `pointer` to the work that will end the exception; the check prints every such
-   package. Each member also has a `CHANGELOG.md` whose first version heading is its
-   `version`, and which its sdist's `only-include`, when it sets one, names; and its
+   package. Each member also has a `CHANGELOG.md` in the shape below, which its sdist's
+   `only-include`, when it sets one, names; and its
    README links to nothing by a relative path, `](LICENSE)` included. PyPI shows
    the README as the project's page, where a relative link leads nowhere. A link to a
    heading of the same page (`#...`) is let through. A link to a file in the repository
@@ -28,6 +28,21 @@ It reads the root `pyproject.toml`'s workspace members and each member's own
 4. When the root's `[tool.moxi-publishing]` keeps a `ready` list, every member is on
    exactly one of it and `not-ready`, so a member added to the workspace is never ready
    until a commit says so. The reading is moxi-publishing's, the one its tag gate uses.
+
+A CHANGELOG has one `## Unreleased` heading, above every version heading, where a build
+writes its lines; the first version heading after it is dated, `## V (YYYY-MM-DD)`, and
+the headings below that newest dated one are history, not read. `project.version` is the
+newest dated version, or an undated one above it, which the next release takes. A
+CHANGELOG with no `## Unreleased` is read the old way for now: its first version heading
+must be `version`. moxi-publishing's CHANGELOG reader reads both.
+
+Given the fork point of a change (`audit(root, fork=...)`, as `moxi-dev check` passes it
+when it reads changed paths), the step also compares each member's `pyproject.toml` at
+the fork with the work tree: outside a release no change alters a member's
+`project.version` or raises its floor on another member, in `dependencies` or an extra
+(moxi-publishing's workspace and floor readers). A member's release commit, the one that
+dates its version in its CHANGELOG, is exempt, and so is a member new since the fork.
+The release sets both (`moxi publishing bump`).
 
 Each problem names the member, the field and the fix. `scan` returns them all.
 """
@@ -98,8 +113,11 @@ def scan(root: Path) -> list[Problem]:
     return problems
 
 
-def audit(root: Path) -> tuple[list[Problem], list[ClassifierException]]:
-    """Release problems and the valid operating-system classifier exceptions."""
+def audit(root: Path, *, fork: str | None = None
+          ) -> tuple[list[Problem], list[ClassifierException]]:
+    """Release problems and the valid operating-system classifier exceptions. Given
+    `fork`, the commit a change left its base at, also each version changed and floor
+    raised since then (`raise_problems`)."""
     try:
         data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
         names = data["tool"]["uv"]["workspace"]["members"]
@@ -122,6 +140,8 @@ def audit(root: Path) -> tuple[list[Problem], list[ClassifierException]]:
         if exception is not None:
             exceptions.append(exception)
     problems += readiness_problems(root)
+    if fork is not None:
+        problems += raise_problems(root, fork)
     return problems, exceptions
 
 
@@ -504,24 +524,200 @@ def _sdist_changelog(member: _Member) -> list[Problem]:
                     f"add {CHANGELOG}, so the source distribution carries it")]
 
 
+#: What a refusal says the release does, so a build leaves it alone.
+_RELEASE_SETS = "the release names the version"
+
+
 def _changelog(member: _Member) -> list[Problem]:
+    """The member's CHANGELOG against its version: the new shape when it has a
+    `## Unreleased` heading, else the old reading."""
+    from moxi_publishing.release import UNRELEASED
+
     version = member.version
     if version is None:
         return []
-    want = f"## {version} (<date>)"
     try:
         text = (member.path / CHANGELOG).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return [Problem(member.name, CHANGELOG, "missing",
-                        f"add one whose first entry is headed {want}")]
+                        f"add one that opens with {UNRELEASED} and a line on what the "
+                        f"package does")]
+    log = tags.read_changelog(text)
+    if not log.unreleased:
+        return _old_changelog(member, version, text)
+    return _changelog_shape(member, log) + _version_against(member, version, log)
+
+
+def _old_changelog(member: _Member, version: Version, text: str) -> list[Problem]:
+    """A CHANGELOG with no `## Unreleased`: its first version heading is `version`."""
+    from moxi_publishing.release import UNRELEASED
+
     heading = _first_version_heading(text)
     if heading is None:
         return [Problem(member.name, CHANGELOG, "has no version heading",
-                        f"head its first entry {want}")]
+                        f"add {UNRELEASED} above its entries; {_RELEASE_SETS}")]
     if not _same_version(heading, version):
         return [Problem(member.name, CHANGELOG,
                         f"its first version heading is {heading}, but project.version is "
                         f"{version}",
-                        f"add an entry headed {want} above the rest, or set the version "
-                        f"the changelog names")]
+                        "a build adds no version heading: move the first heading's lines "
+                        "under the heading below it, remove it, and leave the version "
+                        "alone")]
     return []
+
+
+def _changelog_shape(member: _Member, log: tags.Changelog) -> list[Problem]:
+    """One `## Unreleased` above every version heading, and no version heading between
+    it and the newest dated one."""
+    from moxi_publishing.release import UNRELEASED
+
+    problems = []
+    if len(log.unreleased) > 1:
+        lines = ", ".join(str(number) for number in log.unreleased)
+        problems.append(Problem(
+            member.name, CHANGELOG, f"has {len(log.unreleased)} {UNRELEASED} headings "
+            f"(lines {lines})",
+            f"join them: move the lines under each later {UNRELEASED} up under the "
+            f"first, and remove the later headings"))
+    first = log.unreleased[0]
+    above = [h for h in log.headings if h.number < first]
+    if above:
+        problems.append(Problem(
+            member.name, CHANGELOG,
+            f"its {UNRELEASED} (line {first}) is below the version heading {above[0].line}",
+            f"move {UNRELEASED}, with its lines, above every version heading; then move "
+            f"the lines of each undated version heading above the newest dated one under "
+            f"it, and remove those headings"))
+        return problems
+    for heading in log.undated:
+        dated = "the newest dated heading" if log.newest is not None else "any dated heading"
+        problems.append(Problem(
+            member.name, f"{CHANGELOG}:{heading.number}",
+            f"{heading.line.strip()} is a version heading between {UNRELEASED} and "
+            f"{dated}",
+            f"move its lines under {UNRELEASED} and remove the heading; {_RELEASE_SETS}"))
+    return problems
+
+
+def _version_against(member: _Member, version: Version,
+                     log: tags.Changelog) -> list[Problem]:
+    """`version` is the newest dated version or an undated one above it."""
+    if log.newest is None:
+        return []
+    try:
+        newest = Version(log.newest.version)
+    except InvalidVersion:
+        return []
+    if version >= newest:
+        return []
+    return [Problem(member.name, "project.version",
+                    f"{version} is below the newest dated heading, {log.newest.version}",
+                    "set it back to the version main has, and leave it to the release")]
+
+
+# --- 5. no raise outside a release ------------------------------------------------------------
+
+#: What a raise refusal says the release does.
+_RELEASE_RAISES = "the release sets it (moxi publishing bump)"
+
+
+def raise_problems(root: Path, fork: str) -> list[Problem]:
+    """Each member whose `project.version` differs from `fork`'s, and each floor a
+    member places on another member, in `dependencies` or an extra, that rose since
+    `fork`. A member whose CHANGELOG dates its tree version, where the fork's didn't,
+    is its release and is exempt; a member new since the fork is skipped. A work tree
+    that can't be read is left to the rest of the step, which reports it."""
+    git = tags.repo_git(str(root))
+    try:
+        here = tags.work_tree_workspace(str(root))
+    except tags.ReleaseError:
+        return []
+    try:
+        before = tags.workspace(git, fork)
+    except tags.ReleaseError as exc:
+        return [Problem("pyproject.toml", "tool.uv.workspace.members",
+                        f"the workspace at the fork point {fork[:12]} can't be read ({exc})",
+                        "check against a base whose workspace reads, with --base REV")]
+    problems = []
+    for dist, member in here.members.items():
+        was = before.members.get(dist)
+        if was is None or _releases(root, git, fork, member, was):
+            continue
+        if (isinstance(member.version, str) and isinstance(was.version, str)
+                and member.version != was.version
+                and not tags.same_version(member.version, was.version)):
+            problems.append(Problem(
+                member.path, "project.version",
+                f"{was.version} at the fork, {member.version} here",
+                f"a build leaves the version alone and {_RELEASE_RAISES}; set it back to "
+                f"{was.version}"))
+        problems += _floor_raises(member, was, here)
+    return problems
+
+
+def _releases(root: Path, git, fork: str, member: tags.Member, was: tags.Member) -> bool:
+    """Whether the change is `member`'s release: its CHANGELOG here dates its version,
+    and its CHANGELOG at `fork` doesn't."""
+    if not isinstance(member.version, str):
+        return False
+    try:
+        text = (root / member.file(CHANGELOG)).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    if tags.read_changelog(text).dated(member.version) is None:
+        return False
+    try:
+        data = tags.read_file(git, fork, was.file(CHANGELOG))
+        earlier = data.decode("utf-8") if data is not None else ""
+    except (tags.ReleaseError, UnicodeDecodeError):
+        earlier = ""
+    return tags.read_changelog(earlier).dated(member.version) is None
+
+
+def _floors(project: dict, members) -> dict[tuple[str, str, str], list[tuple[str, tags.Floor]]]:
+    """{(field, member, marker): [(requirement, floor)]} for each readable requirement
+    `project` places on a member of `members` other than itself."""
+    own = project.get("name")
+    own = canonicalize_name(own) if isinstance(own, str) else None
+    found: dict[tuple[str, str, str], list[tuple[str, tags.Floor]]] = {}
+    for field, text in _requirements(project):
+        try:
+            requirement = Requirement(text)
+            floor = tags.requirement_floor(requirement)
+        except (InvalidRequirement, tags.ReleaseError):
+            continue
+        name = canonicalize_name(requirement.name)
+        if name == own or name not in members:
+            continue
+        key = (field, name, str(requirement.marker or ""))
+        found.setdefault(key, []).append((text, floor))
+    return found
+
+
+def _floor_raises(member: tags.Member, was: tags.Member,
+                  here: tags.Workspace) -> list[Problem]:
+    earlier = _floors(was.project, here.members)
+    problems = []
+    for key, now in _floors(member.project, here.members).items():
+        if key not in earlier:
+            continue  # a new requirement is no raise
+        field = key[0]
+        before_text, before = max(earlier[key], key=lambda pair: _floor_order(pair[1]))
+        for text, floor in now:
+            if not floor.raises(before):
+                continue
+            problems.append(Problem(
+                member.path, field,
+                f"{before_text} at the fork, {text} here, which raises its floor from "
+                f"{before.version or 'none'} to {floor.version}",
+                f"a build leaves floors on other packages alone and {_RELEASE_RAISES}; "
+                + (f"set the floor back to {before.version}" if before.version
+                   else "remove the floor")))
+    return problems
+
+
+def _floor_order(floor: tags.Floor) -> tuple[int, Version]:
+    """A sort key for floors, none the lowest."""
+    if floor.version is None:
+        return (0, Version("0"))
+    return (1, Version(floor.version))

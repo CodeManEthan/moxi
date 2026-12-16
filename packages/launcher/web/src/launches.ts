@@ -4,24 +4,24 @@
 // heading: `Launches`, how many launches were made today, and `All launches` at its right
 // while there is more to show.
 //
-// The list shows the newest launches, each with when it was made, its name, its preset,
-// harness, model and effort, and its state in a word; a failed one has its reason under it
-// in the problem colour. A click opens a launch: where it ran and its comms name, its
+// The list shows the newest launches, each with when it was made, ui's mark of its
+// harness, its name, its preset, harness, model and effort, and its state in a word; a
+// failed one has its reason under it in the problem colour. A click opens a launch: where it ran and its comms name, its
 // folder, `launch <request id>`, `Resume` on an ended launch that can be resumed (opening
 // Home's box on that session without launching anything itself), its reason, and for a live
-// launch the `state` component, red when the session needs a look, as the launcher's page
-// draws them. `All launches` shows every launch read and reads the next older page of the
-// log in place.
+// launch the `state` component, red when the session needs a look. `All launches` shows
+// every launch read and reads the next older page of the log in place.
 //
 // Each launch has an address on Home, `#launch-<request id>`: the address the document
 // opens with, or a later change of its hash, opens that launch's row and brings it into
-// view. A launch not among the rows read is read by its id and shown under them.
+// view. A launch not among the rows read is read by its id and shown under them. The
+// address `#launches` brings the list's heading into view.
 //
 // It reads `/api/launches`, `/api/state` and `/api/sessions` each time it is connected and
-// each time the document is shown again, then follows the topics `launches` and `sessions`,
-// as the launcher's page does. Each `/api/launches` page pairs with `/api/sessions` on the
-// same `before`, and an addressed launch reads `/api/sessions?request=<id>`, joined by
-// `request_id`; `/api/sessions` is read again when a row turns `running` to `ended` and
+// each time the document is shown again, then follows the topics `launches` and `sessions`.
+// Each `/api/launches` page pairs with `/api/sessions` on the same `before`, and an
+// addressed launch reads `/api/sessions?request=<id>`, joined by `request_id`;
+// `/api/sessions` is read again when a row turns `running` to `ended` and
 // when `launches` brings a launch the list did not hold. A failed `/api/sessions` read
 // draws no `Resume` and no error. A `launches` value that leaves out a row shown now is
 // read again from the route instead. What it read before stays drawn while it reads again,
@@ -34,15 +34,16 @@
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, navigate, place, subscribe } from "/m/ui/client.js";
+import { api, gateway, navigate, place, subscribe, times } from "/m/ui/client.js";
 
 import { boxPath, boxRoute } from "./address-model.ts";
 import { Feed, parseLaunches, parseStates } from "./feed.ts";
 import type { LaunchRow, Launches, States } from "./feed.ts";
 import {
-  addressOf, endedFromRunning, hasMore, homeLaunch, keptOlder, olderSessionsPath, onePath, oneSessionPath, PAGE,
-  pastByRequest, requestOf, rowReport, shownLaunches, stateWords, unseenLaunches, withoutRequests,
+  endedFromRunning, hasMore, homeLaunch, keptOlder, olderSessionsPath, onePath, oneSessionPath, PAGE,
+  pastByRequest, rowReport, shownLaunches, stateWords, unseenLaunches, withoutRequests,
 } from "./launches-model.ts";
+import { addressOf, LIST_ADDRESS, requestOf } from "./launch-address.ts";
 import type { HomeLaunch } from "./launches-model.ts";
 import { dropsShown, launchesView, olderLaunchesPath, parsePasts } from "./panel.ts";
 import type { LaunchesView, Past } from "./panel.ts";
@@ -64,7 +65,7 @@ export class LauncherLaunches extends LitElement {
     /* One grid for the whole list, which each row and its line take up as a subgrid, so the
        time's column is as wide as the widest time shown (a 12-hour time, a date with its
        year) and every row's name starts at the same place. */
-    ul { display: grid; grid-template-columns: max-content minmax(0, 9em) minmax(0, 1fr) auto;
+    ul { display: grid; grid-template-columns: max-content max-content minmax(0, 9em) minmax(0, 1fr) auto;
          margin: 0; padding: 0; list-style: none; }
     li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; border-bottom: 1px solid var(--moxi-border); }
     li:first-child { border-top: 1px solid var(--moxi-border); }
@@ -73,11 +74,12 @@ export class LauncherLaunches extends LitElement {
             text-align: left; cursor: pointer; }
     .time, .how, .word { color: var(--moxi-text-dim); }
     .time { font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 14px; }
+    moxi-ui-harness { align-self: center; margin-right: 10px; }
     .name, .how { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 14px; }
     .word { white-space: nowrap; justify-self: end; }
     .word.problem, .problem { color: var(--moxi-error); }
-    .reason { grid-column: 2 / -1; margin: -4px 0 0; padding: 0 2px 8px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
-    .open { grid-column: 2 / -1; display: grid; gap: 2px; padding: 0 2px 10px; font-size: 13px; line-height: 18px;
+    .reason { grid-column: 3 / -1; margin: -4px 0 0; padding: 0 2px 8px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+    .open { grid-column: 3 / -1; display: grid; gap: 2px; padding: 0 2px 10px; font-size: 13px; line-height: 18px;
             color: var(--moxi-text-dim); min-width: 0; }
     .open p { margin: 0; overflow-wrap: anywhere; }
     .open a { color: var(--moxi-accent); text-decoration: none; }
@@ -95,10 +97,11 @@ export class LauncherLaunches extends LitElement {
     .said { margin: 0; padding: 6px 0 2px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
     @media (max-width: 720px) {
-      ul { grid-template-columns: max-content minmax(0, 1fr) auto; }
+      ul { grid-template-columns: max-content max-content minmax(0, 1fr) auto; }
       .line { row-gap: 2px; }
       .time { padding-right: 10px; }
-      .how { grid-row: 2; grid-column: 2 / -1; padding-right: 0; font-size: 13px; white-space: normal;
+      moxi-ui-harness { align-self: start; margin-top: 0; }
+      .how { grid-row: 2; grid-column: 3 / -1; padding-right: 0; font-size: 13px; white-space: normal;
              overflow-wrap: anywhere; }
     }
   `;
@@ -153,13 +156,22 @@ export class LauncherLaunches extends LitElement {
   #finding = false;
   /** The launch whose row is to be brought into view once it is drawn. */
   #scrollTo: string | null = null;
+  /** Whether the next draw brings the list's heading into view, for `#launches`. */
+  #scrollToList = false;
   #shown = (): void => {
     if (document.visibilityState !== "visible") return;
     void this.#launches?.refresh();
     void this.#states?.refresh();
     void this.#readNewestSessions();
   };
-  #addressed = (): void => this.#seek(requestOf(location.hash));
+  #addressed = (): void => {
+    if (location.hash !== LIST_ADDRESS) {
+      this.#seek(requestOf(location.hash));
+      return;
+    }
+    this.#scrollToList = true;
+    this.requestUpdate();
+  };
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -299,7 +311,7 @@ export class LauncherLaunches extends LitElement {
     const launches = this.#launches;
     if (launches === null) return null;
     const sought = this.sought?.row ?? null;
-    return launchesView(launches, this.#states, new Set(), sought === null ? this.older : [...this.older, sought]);
+    return launchesView(launches, this.#states, times, new Set(), sought === null ? this.older : [...this.older, sought]);
   }
 
   /** Opens the launch an address names and brings it into view. */
@@ -390,7 +402,7 @@ export class LauncherLaunches extends LitElement {
   /** Tells Home the row's line, when it changed. */
   #tell(): void {
     const view = gateway() ? null : this.#view();
-    const report = view === null ? null : rowReport(view, this.more, new Date());
+    const report = view === null ? null : rowReport(view, this.more, times, Date.now() / 1000);
     const said = JSON.stringify(report);
     if (said === this.#told) return;
     this.#told = said;
@@ -406,6 +418,11 @@ export class LauncherLaunches extends LitElement {
       cell.dataset.placed = session;
       place(cell, "launcher", "state", { session }).catch(() => null);
     }
+    const head = this.#scrollToList && this.open ? this.renderRoot.querySelector<HTMLElement>(".head") : null;
+    if (head !== null) {
+      this.#scrollToList = false;
+      head.scrollIntoView({ block: "start" });
+    }
     const request = this.#scrollTo;
     if (request === null || !this.open) return;
     const line = [...this.renderRoot.querySelectorAll<HTMLElement>("li[data-request]")]
@@ -419,8 +436,8 @@ export class LauncherLaunches extends LitElement {
   render() {
     const view = this.#view();
     if (!this.open || view === null || view.state === "gone" || view.state === "loading") return nothing;
-    const now = new Date();
-    const count = rowReport(view, this.more, now)?.parts[0]?.text ?? null;
+    const now = Date.now() / 1000;
+    const count = rowReport(view, this.more, times, now)?.parts[0]?.text ?? null;
     const head = html`<div class="head"><h2>Launches${count === null ? nothing
       : html`<span class="count" data-line="count">${count}</span>`}</h2>${hasMore(view, this.all, this.more)
       ? html`<button type="button" data-act="all" ?disabled=${this.reading}
@@ -429,7 +446,7 @@ export class LauncherLaunches extends LitElement {
       return html`${head}<p class="said problem" data-line="error">The launch log could not be read: ${view.detail}</p>`;
     }
     const kept = new Set(this.sought === null ? [] : [this.sought.request]);
-    const rows = shownLaunches(view, this.all, kept).map((item) => homeLaunch(item, now, this.pasts));
+    const rows = shownLaunches(view, this.all, kept).map((item) => homeLaunch(item, times, now, this.pasts));
     const sought = this.sought;
     const missing = sought?.missing && !view.rows.some((row) => row.request === sought.request) ? sought.request : null;
     return html`${head}
@@ -445,7 +462,9 @@ export class LauncherLaunches extends LitElement {
     const open = this.opened.has(row.request);
     return html`<li data-request=${row.request} data-address=${addressOf(row.request)} data-open=${String(open)}>
       <button type="button" class="line" aria-expanded=${open ? "true" : "false"} @click=${() => this.#toggle(row.request)}>
-        <span class="time">${row.time}</span><span class="name">${row.name}</span><span class="how">${row.how}</span><span
+        <span class="time">${row.time}</span><moxi-ui-harness name=${row.harness} label=${row.harnessName}
+          model=${row.model ?? nothing}></moxi-ui-harness><span class="name" title=${row.title}>${row.name}</span><span
+          class="how">${row.how}</span><span
           class=${row.failed ? "word problem" : "word"} data-field="state">${row.word}</span>
       </button>
       ${row.failed && row.reason && !open ? html`<p class="reason problem" data-field="reason">${row.reason}</p>` : nothing}

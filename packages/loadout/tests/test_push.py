@@ -1,4 +1,4 @@
-"""`moxi loadout push`: the settings, the patch reader, the result's words, the refusals
+"""`moxi loadout push`: the settings, a message's lines, the result's words, the refusals
 without repo or secrets, real pushes to a bare remote beside a work tree, and interface 1
 (`push`, `push_state`, `reads`) with the doctor's push row.
 
@@ -19,11 +19,11 @@ from pathlib import Path
 import loadout_kit as kit
 import pytest
 
-from moxi_loadout import api, cli, doctor, push, pushscan, settings
+from moxi_loadout import api, cli, doctor, push, settings
 
 GLOBS = ("packages/loadout/src/moxi_loadout/push.py",
-         "packages/loadout/src/moxi_loadout/pushscan.py",
-         "packages/loadout/tests/test_push.py")
+         "packages/loadout/tests/test_push.py",
+         "packages/repo/src/moxi_repo/added.py")
 
 
 def token(seed: int = 7) -> str:
@@ -64,28 +64,44 @@ def test_the_config_check_refuses_a_set_secrets_does_not_have():
     settings.check_text('[push]\nsets = ["credentials", "broad"]\n')
 
 
-# -- the patch reader -----------------------------------------------------------------------
+# -- a message's lines ----------------------------------------------------------------------
 
-def test_the_patch_reader_gives_each_added_line_with_its_number_and_path():
-    patch = (b'diff --git a/x y.md b/x y.md\n--- a/x y.md\n+++ b/x y.md\n'
-             b"@@ -1,0 +2,2 @@\n+one\n+@@ -9 +9 @@\n"
-             b'diff --git "a/caf\\303\\251.md" "b/caf\\303\\251.md"\nnew file mode 100644\n'
-             b"@@ -0,0 +1 @@\n+three\n\\ No newline at end of file\n"
-             b"diff --git a/z b/z\n@@ -4 +4 @@\n-old\n+new\n")
-    assert pushscan.parse_patch(patch) == [
-        ("x y.md", 2, "one"), ("x y.md", 3, "@@ -9 +9 @@"), ("café.md", 1, "three"),
-        ("z", 4, "new")]
+def batch(message: str, encoding: str | None = None, *, converts: bool = True):
+    """A commit as repo's reader gives it: the stored bytes as UTF-8 with surrogates."""
+    from types import SimpleNamespace
+
+    headers = (("author", "a <a@example.invalid> 1 +0000"),
+               *((("encoding", encoding),) if encoding else ()))
+    return SimpleNamespace(message=message, headers=headers, converts=converts)
 
 
-def test_a_patch_naming_two_paths_for_one_file_is_refused():
-    with pytest.raises(pushscan.ScanError):
-        pushscan.parse_patch(b"diff --git a/x b/y\n")
+def stored(data: bytes) -> str:
+    return data.decode("utf-8", "surrogateescape")
+
+
+@pytest.mark.parametrize("message, encoding, converts, lines", [
+    # Trailing newlines go; a CR stays, as git log prints it.
+    ("subject\n\nbody\r\nend\n\n", None, True, ["subject", "", "body\r", "end"]),
+    # %B ends at a NUL byte.
+    ("one\0two\n", None, True, ["one"]),
+    # Converted from the encoding git converts the commit from.
+    (stored("Gärtner\n".encode("latin-1")), "ISO-8859-1", True, ["Gärtner"]),
+    (stored("Gärtner\n".encode("latin-1")), "ISO-8859-1//TRANSLIT", True, ["Gärtner"]),
+    # Kept as stored where git keeps it, or where Python has no such encoding.
+    (stored(b"G\xe4rtner\n"), "ISO-8859-1", False, [stored(b"G\xe4rtner")]),
+    (stored(b"G\xe4rtner\n"), "x-no-such-encoding", True, [stored(b"G\xe4rtner")]),
+    (stored(b"G\xe4rtner\n"), "UTF-8", True, [stored(b"G\xe4rtner")]),
+])
+def test_a_message_is_scanned_as_git_log_prints_its_body(message, encoding, converts,
+                                                           lines):
+    assert push.message_lines(batch(message, encoding, converts=converts)) == [
+        (push.MESSAGE, n, line) for n, line in enumerate(lines, 1)]
 
 
 # -- the result's words ---------------------------------------------------------------------
 
 def hit(commit="0123456789abcdef0123", path="skills/a/SKILL.md", line=3):
-    return pushscan.Hit(commit, path, line, "credentials/github-pat", "sha256:00112233aabbccdd")
+    return push.Hit(commit, path, line, "credentials/github-pat", "sha256:00112233aabbccdd")
 
 
 def test_a_refusal_names_the_commit_path_line_and_rule_and_says_what_to_do():
@@ -148,6 +164,36 @@ def private_names(*words: str) -> None:
     from moxi import config
 
     config.set_value("secrets", "private_names.words", list(words), by="test")
+
+
+def push_sets(*sets: str) -> None:
+    from moxi import config
+
+    config.set_value("loadout", "push.sets", list(sets), by="test")
+
+
+def anonymous_read_answer(monkeypatch, *, answer) -> list[str]:
+    """Make the repo API loaded through loadout give one anonymous-read answer, or the
+    answer `answer(url)` gives when it is a function, and return the URLs asked."""
+    real_links = push.links
+    asked = []
+
+    def links():
+        apis, missing, broken = real_links()
+        repo = apis["repo"]
+
+        class AnsweringRepo:
+            def __getattr__(self, name):
+                return getattr(repo, name)
+
+            def reads_anonymously(self, url):
+                asked.append(url)
+                return answer(url) if callable(answer) else answer
+
+        return {**apis, "repo": AnsweringRepo()}, missing, broken
+
+    monkeypatch.setattr(push, "links", links)
+    return asked
 
 
 class World:
@@ -250,6 +296,143 @@ def test_a_hit_the_private_allowlist_keeps_is_pushed(world):
     result = push.push()
     assert result.status == "pushed", result.line()
     assert world.remote_tip() == run(world.work, "rev-parse", "HEAD").strip()
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_public_remote_checks_private_names_without_private_allowances(
+        world, monkeypatch):
+    push_sets("credentials")
+    private_names("quillfeather")
+    (world.work / ".git" / push.PRIVATE_ALLOW).write_text(
+        "*\tprivate-names/private-name\ttext:quillfeather\t2026-01-01\tprivate repo\n",
+        encoding="utf-8")
+    (world.loadout_dir / "global.md").write_text("Quillfeather notes.\n", encoding="utf-8")
+    asked = anonymous_read_answer(monkeypatch, answer=True)
+
+    result = push.push()
+
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == [
+        "staged loadout/global.md line 1 private-names/private-name"]
+    assert result.notes[-1] == push.PUBLIC_REMOTE_NOTE
+    assert asked == [str(world.remote)]
+    assert not any("allowlist" in line for line in result.advice())
+    assert world.remote_tip() is None
+
+
+PRIVATE_ALLOW_LINES = (
+    "*\tprivate-names/private-name\ttext:quillfeather\t2026-01-01\tprivate repo\n"
+    "@author\tprivate-names/private-name\ttext:quillfeather\t2026-01-01\tprivate repo\n")
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_public_remote_refuses_a_private_name_in_an_outgoing_commits_file_line(
+        world, monkeypatch):
+    push_sets("credentials")
+    private_names("quillfeather")
+    (world.work / ".git" / push.PRIVATE_ALLOW).write_text(PRIVATE_ALLOW_LINES,
+                                                          encoding="utf-8")
+    (world.loadout_dir / "global.md").write_text("Quillfeather notes.\n", encoding="utf-8")
+    bad = commit_by_hand(world.work, "a hand commit")
+    anonymous_read_answer(monkeypatch, answer=True)
+
+    result = push.push()
+
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == [
+        f"{bad[:12]} loadout/global.md line 1 private-names/private-name"]
+    assert result.notes[-1] == push.PUBLIC_REMOTE_NOTE
+    assert world.remote_tip() is None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_public_remote_refuses_a_private_name_in_an_outgoing_commits_author(
+        world, monkeypatch):
+    push_sets("credentials")
+    private_names("quillfeather")
+    (world.work / ".git" / push.PRIVATE_ALLOW).write_text(PRIVATE_ALLOW_LINES,
+                                                          encoding="utf-8")
+    bad = commit_by_hand(world.work, "by another name", env={
+        "GIT_AUTHOR_NAME": "Quillfeather Jones", "GIT_AUTHOR_EMAIL": "aj@example.invalid",
+        "GIT_COMMITTER_NAME": "sample-user", "GIT_COMMITTER_EMAIL": "c@example.invalid"})
+    anonymous_read_answer(monkeypatch, answer=True)
+
+    result = push.push()
+
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == [
+        f"{bad[:12]} author private-names/private-name"]
+    assert result.hits[0].path == "@author"
+    assert result.notes[-1] == push.PUBLIC_REMOTE_NOTE
+    assert world.remote_tip() is None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_remote_with_a_public_second_push_url_is_public(world, monkeypatch, tmp_path):
+    push_sets("credentials")
+    private_names("quillfeather")
+    public = tmp_path / "public.git"
+    run(tmp_path, "init", "-q", "--bare", "-b", "main", str(public))
+    run(world.work, "remote", "set-url", "--add", "--push", "origin", str(world.remote))
+    run(world.work, "remote", "set-url", "--add", "--push", "origin", str(public))
+    (world.loadout_dir / "global.md").write_text("Quillfeather notes.\n", encoding="utf-8")
+    asked = anonymous_read_answer(monkeypatch, answer=lambda url: url == str(public))
+
+    result = push.push()
+
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == [
+        "staged loadout/global.md line 1 private-names/private-name"]
+    assert result.notes[-1] == push.PUBLIC_REMOTE_NOTE
+    assert asked == [str(world.remote), str(public)]
+    assert world.remote_tip() is None
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+@pytest.mark.parametrize("answer", [False, None])
+def test_a_private_or_unknown_remote_keeps_credentials_only(world, monkeypatch, answer):
+    push_sets("credentials")
+    private_names("quillfeather")
+    (world.loadout_dir / "global.md").write_text("Quillfeather notes.\n", encoding="utf-8")
+    anonymous_read_answer(monkeypatch, answer=answer)
+
+    result = push.push()
+
+    assert result.status == "pushed", result.line()
+    assert world.remote_has("loadout/global.md")
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_an_older_repo_api_keeps_credentials_only(world, monkeypatch):
+    push_sets("credentials")
+    private_names("quillfeather")
+    (world.loadout_dir / "global.md").write_text("Quillfeather notes.\n", encoding="utf-8")
+    real_links = push.links
+
+    def links():
+        apis, missing, broken = real_links()
+        repo = apis["repo"]
+
+        class OlderRepo:
+            def __getattr__(self, name):
+                if name == "reads_anonymously":
+                    raise AttributeError(name)
+                return getattr(repo, name)
+
+        return {**apis, "repo": OlderRepo()}, missing, broken
+
+    monkeypatch.setattr(push, "links", links)
+
+    result = push.push()
+
+    assert result.status == "pushed", result.line()
+    assert world.remote_has("loadout/global.md")
 
 
 @pytest.mark.slow
@@ -413,8 +596,8 @@ def test_the_extras_ask_for_the_repo_and_secrets_whose_calls_the_push_makes():
     def floor(spec: str) -> tuple[int, ...]:
         return tuple(int(x) for x in re.search(r">=([0-9.]+)", spec).group(1).split("."))
 
-    # repo 0.1.3 names git()'s stdin_data= and timeout_s=; secrets 0.1.1 reads an
-    # allowlist with git_dir=.
+    # repo 0.1.3 names git()'s stdin_data= and timeout_s= and offers interface 3's
+    # read_added and reads_anonymously; secrets 0.1.1 reads an allowlist with git_dir=.
     assert floor(extras["repo"][0]) >= (0, 1, 3)
     assert floor(extras["secrets"][0]) >= (0, 1, 1)
 
@@ -559,7 +742,9 @@ def test_the_push_row_gives_a_slow_first_start_of_git_most_of_its_time(world, mo
     monkeypatch.setattr(push._Git, "__call__", cold_start)
     row = doctor._push()
     assert row.state == "ok", row.detail
-    assert len(given) == 2 and given[0] <= doctor.PUSH_GIT_SECONDS
+    # The first call gets the time left, the deadline less the clock; where the clock
+    # hasn't moved since the deadline was set, floating point can put that a hair over.
+    assert len(given) == 2 and given[0] <= doctor.PUSH_GIT_SECONDS + 1e-6
 
 
 # -- the first commit, and the names of the files a commit adds -----------------------------
@@ -567,8 +752,8 @@ def test_the_push_row_gives_a_slow_first_start_of_git_most_of_its_time(world, mo
 def test_a_hit_in_a_commit_with_no_parent_says_to_rewrite_from_the_root():
     first, later = "0123456789abcdef0123", "fedcba9876543210fedc"
     result = push.Result("refused", "4 hits", (
-        hit(first), hit(first, pushscan.MESSAGE, 1), hit(first, pushscan.PATH, 2),
-        hit(first, pushscan.AUTHOR, 1)), remote="origin", branch="main", at=0,
+        hit(first), hit(first, push.MESSAGE, 1), hit(first, push.PATH, 2),
+        hit(first, push.AUTHOR, 1)), remote="origin", branch="main", at=0,
         roots=(first,))
     advice = "\n".join(result.advice())
     assert "~1" not in advice
@@ -578,17 +763,6 @@ def test_a_hit_in_a_commit_with_no_parent_says_to_rewrite_from_the_root():
     # A commit with a parent still starts from that parent.
     later_hit = push.Result("refused", "1 hit", (hit(later),), at=0, roots=(first,))
     assert f"git rebase -i --rebase-merges {later[:12]}~1" in "\n".join(later_hit.advice())
-
-
-def test_the_patch_reader_gives_the_paths_of_the_files_a_patch_adds():
-    patch = (b"diff --git a/old.md b/old.md\n--- a/old.md\n+++ b/old.md\n"
-             b"@@ -1 +1 @@\n-x\n+new file mode 100644\n"
-             b"diff --git a/gone.md b/gone.md\ndeleted file mode 100644\n"
-             b'diff --git "a/caf\\303\\251/e.md" "b/caf\\303\\251/e.md"\n'
-             b"new file mode 100644\nindex 0000000..e69de29\n"
-             b"diff --git a/n/x.md b/n/x.md\nnew file mode 100755\n--- /dev/null\n"
-             b"+++ b/n/x.md\n@@ -0,0 +1 @@\n+text\n")
-    assert pushscan.new_paths(patch) == ["café/e.md", "n/x.md"]
 
 
 @pytest.mark.slow
@@ -668,8 +842,8 @@ def test_every_rewrite_the_advice_gives_keeps_the_merges():
     first = "0123456789abcdef0123"
     for roots in ((), (first,)):
         result = push.Result("refused", "5 hits", (
-            hit(first), hit(first, pushscan.MESSAGE, 1), hit(first, pushscan.PATH, 2),
-            hit(first, pushscan.AUTHOR, 1), hit(None)), remote="origin", branch="main",
+            hit(first), hit(first, push.MESSAGE, 1), hit(first, push.PATH, 2),
+            hit(first, push.AUTHOR, 1), hit(None)), remote="origin", branch="main",
             allow_file="/r/.git/x", at=0, roots=roots)
         said = [*result.advice(), result.next_step()]
         rebases = [part for line in said for part in line.split("git rebase")[1:]]
@@ -750,7 +924,7 @@ def test_a_line_holding_a_private_name_twice_refuses_once_with_the_count(world):
 @pytest.mark.parametrize("hits, fix", [
     ((hit(None),), "fix or rename the staged files, or keep a hit that is no secret in "
                    "/r/.git/x, then moxi loadout push"),
-    ((hit(), hit("fedcba9876543210fedc", pushscan.MESSAGE, 2)),
+    ((hit(), hit("fedcba9876543210fedc", push.MESSAGE, 2)),
      "rewrite the commits that hold them (git rebase -i --rebase-merges 0123456789ab~1), "
      "or keep a hit that is no secret in /r/.git/x, then moxi loadout push"),
     ((hit(None), hit()),
@@ -771,8 +945,8 @@ def test_the_push_row_after_a_refusal_counts_the_hits_and_says_what_clears_them(
 
 def test_the_push_row_counts_the_hits_by_commit_and_kind():
     a, b = "0123456789abcdef0123", "fedcba9876543210fedc"
-    hits = (hit(a), hit(a), hit(b), hit(b, pushscan.MESSAGE, 9), hit(None, "x.md", 1),
-            hit(None, pushscan.PATH, 1), hit(a, pushscan.AUTHOR, 2))
+    hits = (hit(a), hit(a), hit(b), hit(b, push.MESSAGE, 9), hit(None, "x.md", 1),
+            hit(None, push.PATH, 1), hit(a, push.AUTHOR, 2))
     last = push.Result("refused", "", hits, remote="origin", branch="main", at=0)
     assert last.summary() == ("refused: not pushed: 7 hits in 2 commits and staged (4 in "
                               "file lines, 1 in messages, 1 in file names, 1 in author or "

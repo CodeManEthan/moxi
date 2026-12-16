@@ -5,8 +5,8 @@ It stamps the session's identity into the environment, makes the session's RUNTI
 directory, forks the session's adapter, and execs `claude`:
 
   * **The adapter** (`claude_adapter`) is a comms process, one per session. The wrapper
-    takes a handle on its own process (a pidfd: the pid `claude` keeps once this process
-    execs it), forks, and the child detaches (its own session, its standard streams to
+    reads its own start time (the pid `claude` keeps once this process execs it), forks,
+    the child takes its handle on that pid and start time, and detaches (its own session, its standard streams to
     comms' log) with the environment `claude` gets. Before `claude` starts it binds the
     name with the daemon and listens on the claim socket, `MOXI_COMMS_CLAIM_SOCKET`, with
     the `claude` process as the claim's root: the wrapper waits for its ready byte, so an
@@ -42,6 +42,27 @@ directory, forks the session's adapter, and execs `claude`:
     endpoint command), the launch is refused before anything starts, with
     `moxi.exit.ERROR`.
 
+**A headless launch** (`--headless`) runs the session with nobody in it, through turns'
+Claude host: the wrapper execs `moxi-turns-claude-host --cwd <cwd> --session-id <U> --
+<turns' additions> <passthrough> -n <label>` (found by `moxi.paths.script`, never on
+PATH), which runs each turn as one `claude -p` run on the session. It hands the session
+its brief (`--brief TEXT`, or `--brief-file F`) as its first turn, writing it to
+`brief.md` (0600) in the session's runtime directory, and ends by its exit rule (`--exit
+WHEN`, repeatable: `done`, `cold`, `idle=<D>`, `after=<D>`; `done` when none is given;
+`headless.launch_plan` reads them as the Codex wrapper does), by `moxi comms
+exit-session`, or when its host or its adapter ends. The host holds a lifeline whose
+other end only the adapter holds (`moxi.proc.exec_env`). The session id is the host's
+own flag: a new session's, the one `launch_session_id` names; a continued one's, the
+`--resume U` the passthrough holds, which goes to the host whole; a fork's, the
+wrapper's, with the passthrough's `--resume R --fork-session` going to the host whole.
+The `--session-id U` the wrapper adds to a plain launch's passthrough is not added here.
+Refused with exit 2 before anything starts: `--exit`, `--brief` and `--brief-file`
+without `--headless`; `--headless` without a brief or with both; anything
+`headless.parse_exit` refuses; a resume with no session id; and every line turns' host
+would refuse (`turns.claude_host_refusal`). A host that `moxi.paths.script` can't find
+ends the launch with `moxi.exit.ERROR`. A rule with `idle=` or `after=` and no `cold`
+gets one warning line.
+
 It also passes the session's NATIVE LABEL: `-n`, rendered here by `native_name()`
 (see there for the spelling). Two flags, two namespaces -- `--agent` carries a ROLE file
 and is whoever launches the session's to pass, `-n` carries the label and is comms' to
@@ -58,10 +79,9 @@ The identity is stamped into the session's environment at launch (`MOXI_COMMS_NA
 beside the adapter's claim socket (`MOXI_COMMS_CLAIM_SOCKET`). `moxi comms send` inside that
 session reads who it is speaking as from the claim socket; the stamp alone sends nothing.
 
-The wrapper also stamps how its own comms is run, `MOXI_COMMS_COMMAND` (its `moxi`
-script by absolute path, `context.own_comms`). comms' listener names it in the session's
-layer one, so the agent runs this install's comms and not whatever `moxi` its shell's
-PATH finds first.
+The wrapper compares its own `moxi` script with the launching PATH and stamps the chosen
+`MOXI_COMMS_COMMAND` and `MOXI_COMMS_PATH_CLASS`. comms' listener renders their path line.
+When both paths identify the same script, the command is bare and the line is absent.
 
 `--director <name>` (repeatable) declares this session's directors. The names are
 qualified HERE -- bare -> the global identity, `name@scope` explicit, `name@global`
@@ -80,18 +100,24 @@ import argparse
 import os
 import shutil
 import sys
+import threading
+import time
 from pathlib import Path
 
 from moxi import exit as moxi_exit
 
 from .. import directors as directors_mod
-from ..constants import (CLAIM_SOCKET_ENV, COMMAND_ENV, GLOBAL_ENV, NAME_ENV, PROJECT_ENV,
-                         SCOPE_ENV, SHIM_SOCKET_ENV)
-from ..context import own_comms
+from ..constants import (CLAIM_SOCKET_ENV, COMMAND_ENV, GLOBAL_ENV, NAME_ENV,
+                         PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
+from ..context import POSIX, comms_command, own_script
 from ..mcp import additions as mcp_additions
-from ..paths import claim_socket, log_dir, runtime_root
+from ..paths import claim_socket, log_dir
 from ..scoping import GLOBAL, NAME_RE, project_key, qualify
-from .word import BOUND, FAILED, await_word, exit_of, teller
+from . import headless as headless_mod
+from . import hosted_wrapper
+from .cmdline import batch_refusal
+from .hosted_wrapper import _open_log
+from .word import BOUND, FAILED, STARTING, await_word, exit_of, teller
 
 #: The old wrapper stamp, scrubbed from a child's environment so a nested session
 #: does not inherit its parent's (no comms code reads it).
@@ -103,6 +129,10 @@ SOCKET_ENV = SHIM_SOCKET_ENV
 READY_WAIT = 15.0
 #: The separator the native layer wears where the comms identity wears `@`.
 NATIVE_AT = "-at-"
+#: turns' Claude host, the console script a headless launch execs.
+HOST = "moxi-turns-claude-host"
+#: A headless launch's brief, in the session's runtime directory.
+BRIEF_NAME = "brief.md"
 
 
 def native_name(name: str, scope: str) -> str:
@@ -145,7 +175,7 @@ def sessions_dir(env=None) -> Path:
     holding its roster memory. Its claim socket is beside it in RUNTIME/comms
     (`paths.claim_socket(<session id>)`), where the core's short path takes over when
     the session directory would make a socket path too long."""
-    return runtime_root(env) / "comms-sessions"
+    return hosted_wrapper.sessions_dir(env)
 
 
 # Every variable comms sets on a session. A child's comms identity is composed ONLY of
@@ -156,7 +186,7 @@ def sessions_dir(env=None) -> Path:
 #: as the outer identity.
 INHERITED_COMMS_ENV = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV,
                        "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", SOCKET_ENV, "MOXI_COMMS_SOCKET",
-                       PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV,
+                       PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, PATH_CLASS_ENV,
                        *mcp_additions.STAMPS)
 
 
@@ -217,11 +247,18 @@ class Session:
 
     def __init__(self, session_id: str, *, name=None, scope=None,
                  global_=False, project=None, directors=(), native=None, comms=None,
-                 policy_directors=()):
+                 path_class=None, policy_directors=(),
+                 exit_rule: headless_mod.ExitRule | None = None,
+                 brief: str | None = None):
         self.id = session_id
+        #: A headless launch's exit rule and brief; None for a launch with a person.
+        self.exit_rule = exit_rule
+        self.brief = brief
         #: How the launching install's comms is run (`context.own_comms`), stamped as
         #: `MOXI_COMMS_COMMAND` for the listener to name in layer one; None stamps none.
         self.comms = comms
+        #: How the agent shell's bare moxi lookup compared with `self.comms`.
+        self.path_class = path_class
         #: The session id this launch names to `claude`, or None for an
         #: unnamed resume, which states none until the adapter's first look.
         self.stated_id: str | None = None
@@ -247,6 +284,14 @@ class Session:
         #: The adapter's claim socket, keyed by the session id as its claim file is.
         self.claim_socket = claim_socket(session_id)
 
+    @property
+    def headless(self) -> bool:
+        return self.exit_rule is not None
+
+    @property
+    def brief_path(self) -> Path:
+        return self.dir / BRIEF_NAME
+
     # ------------------------------------------------------------------ pieces
     def env(self, base=None) -> dict:
         """The session's environment: the identity stamp, the claim socket and the
@@ -258,6 +303,8 @@ class Session:
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)   # scrubbed above; this session's
         if self.comms:
             env[COMMAND_ENV] = self.comms                # scrubbed above too
+            if self.path_class:
+                env[PATH_CLASS_ENV] = self.path_class
         return env
 
     def write(self) -> Path:
@@ -265,16 +312,34 @@ class Session:
         listener's roster memory, and nothing else: no
         settings file. Files a launch by an earlier comms left under this session id
         (`mcp.json`, `settings.json`) are removed rather than left to mislead."""
-        self.dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.dir.parent, 0o700)
-        os.chmod(self.dir, 0o700)
+        from moxi import files as moxi_files
+
+        moxi_files.private_dir(self.dir.parent)
+        moxi_files.private_dir(self.dir)
         for stale in ("mcp.json", "settings.json"):
             (self.dir / stale).unlink(missing_ok=True)
         return self.dir
 
+    def write_brief(self) -> Path:
+        """Write a headless launch's brief to its 0600 file in the session's directory."""
+        from moxi import files as moxi_files
+
+        moxi_files.atomic_write(self.brief_path, self.brief or "", mode=0o600)
+        return self.brief_path
+
     def log_path(self) -> Path:
         """Where the session's adapter writes its log."""
         return log_dir() / f"claude-{self.id}.log"
+
+    def host_argv(self, host, extra=(), *, cwd: str, claude: str = "claude") -> list[str]:
+        """A headless launch's line: turns' Claude host with the session's working
+        directory and id, then `--` and what each run of `claude` gets, the passthrough
+        and the native label as `claude_argv` renders them. The id is the host's own
+        flag, never a passthrough word: the host refuses `--session-id` there."""
+        line = [str(host), "--cwd", cwd, "--session-id", self.id]
+        if claude != "claude":
+            line += ["--claude", claude]
+        return [*line, "--", *self.claude_argv(extra)[1:]]
 
     def claude_argv(self, extra=(), claude: str = "claude") -> list[str]:
         """The `claude` argv, ending in the native ADDRESS this session answers to.
@@ -362,18 +427,11 @@ def _flag_value(passthrough, *names):
 
 
 def _claim_socket_is_live(path) -> bool:
-    """True when another launch of the same session id still serves its claim socket.
-    A stale socket file or none at all is False."""
-    import socket
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(0.5)
-    try:
-        s.connect(str(path))
-        return True
-    except OSError:
-        return False
-    finally:
-        s.close()
+    """True when another launch of the same session id still serves its claim socket
+    (`claimfile.serves`). A stale socket file or none at all is False."""
+    from .. import claimfile
+
+    return claimfile.serves(path)
 
 
 def launch_session_id(passthrough, own=None):
@@ -572,8 +630,25 @@ def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | No
                                   opted_out=opted_out)
 
 
-def main(argv=None, prog: str = "moxi-comms-claude") -> int:
-    own, passthrough = split_passthrough(argv)
+def _claude_comms(env=None, *, find_script=None, which=shutil.which):
+    """This install's command and Claude Code's launching-PATH classification.
+
+    Claude Code may prepend another install through the user's shell snapshot after
+    launch; that residual is documented in comms' README. The wrapper changes no PATH.
+    """
+    effective = os.environ if env is None else env
+    path = own_script(find_script)
+    if path is None:
+        return None
+    try:
+        found = which("moxi", path=effective.get("PATH"))
+    except Exception:  # noqa: BLE001 -- lookup failures are the unavailable class
+        found = None
+    return comms_command(path, POSIX, found)
+
+
+def build_parser(prog: str = "moxi-comms-claude") -> argparse.ArgumentParser:
+    """The wrapper's own flags: everything before the first `--`."""
     ap = argparse.ArgumentParser(
         prog=prog,
         description="start a Claude Code session with a comms identity",
@@ -602,6 +677,26 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     ap.add_argument("--claude", default="claude", help="the claude binary")
     ap.add_argument("--dry-run", action="store_true",
                     help="make the session directory and print the launch line; fork and exec nothing")
+    nobody = ap.add_argument_group("a headless launch",
+                                   "a session nobody sits in, ended by its exit rule")
+    nobody.add_argument("--headless", action="store_true",
+                        help="no window: turns' Claude host runs each turn as a claude -p "
+                             "run on the session, the brief is the first turn, mail "
+                             "starts turns while the cache is warm, and the session ends "
+                             "by --exit")
+    nobody.add_argument("--exit", action="append", default=[], metavar="WHEN",
+                        help="when the session ends (repeatable, the first to fire wins): "
+                             "done, cold, idle=<D>, after=<D>, D like 90m or 2h "
+                             "(default: done)")
+    nobody.add_argument("--brief", metavar="TEXT", help="the session's first turn")
+    nobody.add_argument("--brief-file", metavar="F",
+                        help="a file whose text is the session's first turn")
+    return ap
+
+
+def main(argv=None, prog: str = "moxi-comms-claude") -> int:
+    own, passthrough = split_passthrough(argv)
+    ap = build_parser(prog)
     args = ap.parse_args(own)
     from ..config import ConfigError, load
     try:
@@ -636,11 +731,30 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
               "half goes in --scope or --global, never in the name.", file=sys.stderr)
         return 2
 
+    try:
+        exit_rule, brief = headless_mod.launch_plan(
+            headless=args.headless, exit_values=args.exit, brief=args.brief,
+            brief_file=args.brief_file, harness="claude")
+    except ValueError as exc:
+        print(f"{prog}: {exc}", file=sys.stderr)
+        return 2
+
     import uuid
     try:
         stated, named_argv = launch_session_id(passthrough, args.session_id)
     except ValueError as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
+        return 2
+    if stated is None and sys.platform == "win32":
+        # Windows keeps no pid across a launch, so only the id says which session is
+        # this launch's (`claude_adapter`).
+        print(f"{prog}: on Windows a resumed session must be named: use --resume "
+              "<session id>", file=sys.stderr)
+        return 2
+    if exit_rule is not None and stated is None:
+        print(f"{prog}: --headless continues a session only by its id, and this "
+              "passthrough resumes one without naming it; give --resume <session id>",
+              file=sys.stderr)
         return 2
     # An unnamed resume states no id until the look; its runtime dir is still named, by
     # the wrapper's own --session-id when it has one, in lowercase as a stated id is.
@@ -650,11 +764,15 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         # The box's policy directors join the launch's own here, once (`effective`).
         full, policy = directors_mod.effective(
             args.director, cfg, own=own, use_policy=not args.no_policy_directors)
+        choice = _claude_comms()
         session = Session(session_id, name=args.name,
                           scope=args.scope, global_=args.global_,
                           project=args.project,
                           directors=full, policy_directors=policy,
-                          native=args.native, comms=own_comms())
+                          native=args.native,
+                          comms=None if choice is None else choice.command,
+                          path_class=None if choice is None else choice.path_class,
+                          exit_rule=exit_rule, brief=brief)
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
@@ -685,11 +803,31 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     for note in additions.notes:
         print(f"{prog}: {note}", file=sys.stderr)
     env.update(additions.env)
+    host = None
+    if session.headless:
+        # turns' Claude host takes the id as its own flag, so the `--session-id` this
+        # wrapper adds for a new or forked session is not a passthrough word; a resume
+        # or a fork in the passthrough goes to the host whole.
+        from moxi import paths as moxi_paths
+
+        try:
+            host = moxi_paths.script(HOST)
+        except FileNotFoundError:
+            host = None
+        cmd = session.host_argv(host or HOST, [*not_given(additions.argv, passthrough),
+                                               *passthrough],
+                                cwd=os.getcwd(), claude=args.claude)
+        refusal = moxi_turns.claude_host_refusal(cmd[1:], env=env)
+        if refusal is not None:
+            print(f"{prog}: turns' Claude host would refuse this launch: {refusal}",
+                  file=sys.stderr)
+            return 2
+    else:
+        # The named id goes first, ahead of any `--` in the passthrough; turns' additions
+        # follow the wrapper's own flags and come before the passthrough.
+        cmd = session.claude_argv([*named_argv, *not_given(additions.argv, passthrough),
+                                   *passthrough], claude=args.claude)
     session.write()
-    # The named id goes first, ahead of any `--` in the passthrough; turns' additions
-    # follow the wrapper's own flags and come before the passthrough.
-    cmd = session.claude_argv([*named_argv, *not_given(additions.argv, passthrough),
-                               *passthrough], claude=args.claude)
 
     print(f"session {session.id}")
     print(f"  identity   {session.name} @ {session.scope}")
@@ -705,13 +843,40 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     if tools_url is not None:
         print(f"  tools      {tools_url} (token in {mcp_additions.TOKEN_ENV}, minted at "
               "launch)")
+    if session.headless:
+        print(f"  headless   no window; ends on {', '.join(session.exit_rule.values)}, "
+              "exit-session, or its host or adapter ending")
+        print(f"  brief      {session.brief_path} ({len(session.brief)} chars, the first "
+              "turn)")
     print("  launch     " + " ".join(cmd))
+    if session.headless and session.exit_rule.cold_gap:
+        print(f"{prog}: {headless_mod.COLD_GAP}", file=sys.stderr)
     if args.dry_run:
         return 0
-    binary = shutil.which(args.claude)
-    if binary is None:
-        print(f"{prog}: no {args.claude!r} on PATH", file=sys.stderr)
-        return 2
+    if session.headless:
+        if host is None:
+            print(f"{prog}: turns' Claude host ({HOST}) is not installed in this "
+                  "environment; install moxi-turns here, the turns that has it",
+                  file=sys.stderr)
+            return moxi_exit.ERROR
+        binary = str(host)
+    else:
+        from moxi import paths as moxi_paths
+
+        binary = moxi_paths.which(args.claude, env)
+        if binary is None:
+            print(f"{prog}: no {args.claude!r} on PATH", file=sys.stderr)
+            return 2
+        # The user's words: the passthrough, then the label `-n` carries, last.
+        label = 1 if session.name else 0
+        first = len(cmd) - 2 * label - len(passthrough)
+        words = list(enumerate(passthrough, start=first))
+        if label:
+            words.append((len(cmd) - 1, cmd[-1]))
+        refusal = batch_refusal(binary, words)
+        if refusal is not None:
+            print(f"{prog}: {refusal}", file=sys.stderr)
+            return 2
     sys.stdout.flush()
     sys.stderr.flush()
     return launch(session, binary, cmd, env, prog=prog)
@@ -724,9 +889,10 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
            exec_=os.execve):
     """Fork the session's adapter, wait for its word, and exec `claude`.
 
-    This process takes a pidfd on itself first: it becomes `claude` at the exec, keeping
-    its pid, so the handle is the adapter's watch on `claude`, and a reused pid cannot
-    stand in for it. The adapter is forked twice over (its first parent leaves at once),
+    This process reads its own start time first: it becomes `claude` at the exec,
+    keeping its pid, so the adapter takes its handle on this pid after the fork and
+    checks it against that start time (`claude_adapter.watch_root`), and a reused pid
+    cannot stand in for `claude`. The adapter is forked twice over (its first parent leaves at once),
     so it is never `claude`'s child and is not left a zombie under it, and it runs in a
     session of its own. The wrapper waits for its word (`adapters.word`), at most
     `ready_wait` seconds, and says once that it is waiting when the word hasn't come
@@ -736,53 +902,31 @@ def launch(session: Session, binary: str, cmd: list[str], env: dict, *,
     `TEMPFAIL`. No word in `ready_wait` ends it too, with `TEMPFAIL`: `claude` never
     starts under a name the daemon hasn't bound. The wrapper closes its end of the pipe
     and exits, so the adapter's `BOUND`, if it comes, reaches nobody, and the adapter
-    stops."""
-    from .terminal import pidfd_open   # not at the top: it needs termios, and the listener
-    #                                    imports this module
+    stops.
 
-    harness_pid = os.getpid()
-    handle = pidfd_open(harness_pid)
-    r, w = os.pipe()
-    child = os.fork()
-    if child == 0:                                         # pragma: no cover - forked
-        code = 70
-        try:
-            os.close(r)
-            os.setsid()
-            if os.fork() == 0:
-                code = 70
-                try:
-                    code = _adapter_process(session, env, harness_pid, handle, w)
-                finally:
-                    os._exit(code)
-            code = 0
-        finally:
-            os._exit(code)
-    os.close(w)
-    os.waitpid(child, 0)
-    os.close(handle)
+    On Windows, which has no fork and no pid-keeping exec, `spawn_and_wait` does it.
+
+    A headless launch writes its brief first, and execs turns' Claude host (`binary`,
+    `cmd` its line) holding a lifeline: a pipe made before the fork whose write end only
+    the adapter keeps (close-on-exec, so nothing it starts holds it) and whose read end
+    the host gets (`moxi.proc.exec_env`). The host ends when the adapter does, by any
+    death."""
+    if session.headless:
+        session.write_brief()
     who = qualify(session.name, session.scope) if session.name else "the session"
-    word = await_word(r, ready_wait, notice=lambda: print(
-        f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
-        file=sys.stderr, flush=True))
-    os.close(r)
-    if word is None:
-        print(f"{prog}: {who} was not launched: the comms daemon did not answer in "
-              f"{ready_wait:g}s; try again, or run moxi comms doctor (its log: "
-              f"{session.log_path()})", file=sys.stderr)
-        return moxi_exit.TEMPFAIL
-    if word[0] != BOUND:
-        code, why = word
-        print(f"{prog}: {who} was not launched: "
-              f"{why or 'the adapter ended before it bound'} (its log: "
-              f"{session.log_path()})", file=sys.stderr)
-        return exit_of(code)
-    return exec_(binary, cmd, env)
+    return hosted_wrapper.launch(
+        session, binary, cmd, env,
+        adapter_process=lambda harness_pid, handle, ready_fd: _adapter_process(
+            session, env, harness_pid, handle, ready_fd),
+        who=who, prog=prog, ready_wait=ready_wait, exec_=exec_,
+        spawn_and_wait=lambda: spawn_and_wait(
+            session, binary, cmd, env, prog=prog, ready_wait=ready_wait))
 
 
-def _adapter_process(session: Session, env: dict, harness_pid: int, handle: int,
+def _adapter_process(session: Session, env: dict, harness_pid: int, handle,
                      ready_fd: int, *, respawned: bool = False,
-                     on_word=None) -> int:                 # pragma: no cover - forked
+                     on_word=None, launched=None,
+                     stdin_lifeline: bool = False) -> int:  # pragma: no cover - forked
     """The forked adapter: the session's environment, standard streams to its log, then
     `claude_adapter.serve` until `claude` has ended. `respawned` is a new adapter for a
     session whose adapter is gone (`respawn`). `on_word(code, reason)` is called with
@@ -791,26 +935,17 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle: int,
     At its end the adapter removes the session's directory (the roster memory's) and
     sweeps its claim socket. A respawned one does so only once `claude` has ended: one
     that ends while `claude` runs, its bind refused, leaves the directory and its memory
-    for the adapter that binds next."""
+    for the adapter that binds next.
+
+    `launched()` names the process the wrapper ran (Windows; None: the root itself).
+    With `stdin_lifeline` fd 0 is the wrapper's lifeline and is left as it is."""
     import logging
 
-    os.environ.clear()
-    os.environ.update(env)
     log_path = session.log_path()
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    out = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    null = os.open(os.devnull, os.O_RDONLY)
-    os.dup2(null, 0)
-    os.dup2(out, 1)
-    os.dup2(out, 2)
-    os.close(null)
-    os.close(out)
-    sys.stdout = os.fdopen(1, "w", buffering=1)
-    sys.stderr = os.fdopen(2, "w", buffering=1)
-    logging.basicConfig(level="INFO", stream=sys.stderr, force=True,
-                        format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    hosted_wrapper.adapter_stdio(env, log_path, stdin_lifeline=stdin_lifeline)
 
     from . import claude_adapter
+    from .respawn import write_note
     tell = teller(ready_fd)
 
     def say(code: str, reason: str = "") -> bool:
@@ -825,7 +960,9 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle: int,
     try:
         shim = adapter_shim(session, harness_pid)
         return claude_adapter.serve(shim, harness_pid, handle, say=say,
-                                    respawned=respawned)
+                                    respawned=respawned, brief=session.brief,
+                                    exit_rule=session.exit_rule, launched=launched,
+                                    unplaced=lambda line: write_note(session.dir, line))
     finally:
         say(FAILED, "the adapter ended")
         if not respawned or claude_adapter.ended(handle):
@@ -837,6 +974,350 @@ def _adapter_process(session: Session, env: dict, harness_pid: int, handle: int,
             remove_socket(session.claim_socket)
 
 
+# ------------------------------------------------------------- Windows: spawn and wait
+
+#: How the Windows wrapper starts the session's adapter: this interpreter, the spec as
+#: its one argument (`adapter_main`).
+ADAPTER_CODE = ("from moxi_comms.adapters.session import adapter_main; "
+                "raise SystemExit(adapter_main())")
+
+
+def _quiet(*_args) -> None:
+    """A console signal handler that does nothing: Ctrl-C and Ctrl-Break are the
+    program's, never the wrapper's."""
+
+
+def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
+                   prog: str = "moxi-comms-claude",
+                   ready_wait: float = READY_WAIT) -> int:     # pragma: no cover - Windows
+    """Windows: the wrapper stays for the session as its root. It starts the adapter
+    holding a stdin lifeline, waits for its word on the adapter's stdout as `launch`
+    waits on its pipe, then starts the program as a plain child in the same console in
+    a kill-on-close job (`spawn(lifeline="watch")`), names that launched process on the
+    adapter's stdin, waits for it and exits with its code. An adapter that ends while
+    the program runs is replaced (`Keeper`). A headless launch's host holds a lifeline
+    of its own (`lifeline="fd"`), which the wrapper closes when the adapter ends, so the
+    host stops then too. Ctrl-C and Ctrl-Break go to the program:
+    the wrapper's own handlers do nothing, and a Python handler isn't passed to a
+    child."""
+    import json
+    import signal
+    import subprocess
+
+    from moxi import files as moxi_files
+    from moxi import proc as moxi_proc
+
+    for name in ("SIGINT", "SIGBREAK"):
+        signal.signal(getattr(signal, name), _quiet)
+    root = moxi_proc.identity(os.getpid())
+    if root is None:
+        print(f"{prog}: the session was not launched: this process could not read its "
+              "own start time", file=sys.stderr)
+        return moxi_exit.ERROR
+    spec = {"key": session.id, "stated": session.stated_id,
+            "root": [root.pid, repr(root.started)],
+            "exit": list(session.exit_rule.values) if session.headless else None}
+    log_path = session.log_path()
+    moxi_files.private_dir(log_path.parent)
+
+    def start_adapter(**extra):
+        log_fd = _open_log(log_path)
+        try:
+            return moxi_proc.spawn(
+                [sys.executable, "-c", ADAPTER_CODE, json.dumps({**spec, **extra})],
+                lifeline="stdin", stdout=subprocess.PIPE, stderr=log_fd, env=env)
+        finally:
+            os.close(log_fd)
+
+    adapter = start_adapter()
+    who = qualify(session.name, session.scope) if session.name else "the session"
+    word = await_word(adapter.stdout.fileno(), ready_wait, notice=lambda: print(
+        f"{prog}: waiting for the comms daemon to bind {who} (up to {ready_wait:g}s)",
+        file=sys.stderr, flush=True))
+    adapter.stdout.close()
+    if word is None or word[0] != BOUND:
+        adapter.lifeline.close()
+        if word is None:
+            print(f"{prog}: {who} was not launched: the comms daemon did not answer in "
+                  f"{ready_wait:g}s; try again, or run moxi comms doctor (its log: "
+                  f"{log_path})", file=sys.stderr)
+            return moxi_exit.TEMPFAIL
+        code, why = word
+        print(f"{prog}: {who} was not launched: "
+              f"{why or 'the adapter ended before it bound'} (its log: {log_path})",
+              file=sys.stderr)
+        return exit_of(code)
+    argv = [binary, *cmd[1:]]
+    try:
+        launched = moxi_proc.spawn(argv, lifeline="fd" if session.headless else "watch",
+                                   env=env)
+    except OSError as exc:
+        adapter.lifeline.close()
+        print(f"{prog}: {binary} could not be started: {exc}", file=sys.stderr)
+        return moxi_exit.ERROR
+    started = moxi_proc.identity(launched.pid)
+    named = f"{launched.pid} {repr(started.started) if started else '-'}\n".encode()
+
+    def name_launched(proc) -> None:
+        try:
+            proc.stdin.write(named)
+            proc.stdin.flush()
+        except OSError:
+            pass                                # the adapter has ended; the program runs on
+
+    def respawn(stopped_at: str):
+        new = start_adapter(respawn=stopped_at)
+        name_launched(new)
+        return new
+
+    name_launched(adapter)
+    keeper = Keeper(session.id, respawn, log_path=log_path, note_dir=session.dir)
+    adapters = [adapter]
+    try:
+        while launched.poll() is None:
+            if adapter is not None and adapter.poll() is not None:
+                if session.headless:
+                    # The host ends when its adapter does, by any death.
+                    launched.lifeline.close()
+                    break
+                adapter = keeper.lost(f"{time.time():.0f}")
+                if adapter is not None:
+                    adapters.append(adapter)
+            time.sleep(WRAPPER_POLL_S)
+        return launched.wait()
+    finally:
+        launched.lifeline.close()
+        for each in adapters:
+            each.lifeline.close()
+
+
+#: How often the Windows wrapper reads whether its program or its adapter has ended.
+WRAPPER_POLL_S = 0.2
+#: The logger name of the Windows wrapper's lines in the session's log.
+WRAPPER_LOG = "comms.claude.wrapper"
+
+
+class Keeper:
+    """Windows: the wrapper replaces its session's adapter when it is lost while the
+    program runs. The wrapper is the session's root, outside the daemon's job, and holds
+    the session's environment, its root, the launched process and the named id in
+    memory, so `start(stopped_at)` starts a new adapter as the launch's (a `Popen` with
+    the word's pipe on its stdout), marked a respawn: it holds the session's respawn
+    lock and leaves the session's note at its first word. The wrapper writes its lines
+    and the new adapter's word to the session's log (`log_path`) and prints nothing:
+    the program owns the console. `note_dir` is the session's directory, where its note
+    goes.
+
+    No new one is started when the adapter let its claim go (the claim file is gone,
+    or is another kind's). At most `RESPAWN_CAP` start in `RESPAWN_WINDOW_S`, counted
+    here; past that the wrapper leaves the note that mail has stopped and replaces it
+    no more."""
+
+    def __init__(self, key: str, start, *, log_path, note_dir, clock=time.monotonic,
+                 word_wait_s: float | None = None):
+        from .respawn import WORD_WAIT_S
+
+        self.key = key
+        self.start = start
+        self.log_path = Path(log_path)
+        self.note_dir = Path(note_dir)
+        self.clock = clock
+        self.word_wait_s = WORD_WAIT_S if word_wait_s is None else word_wait_s
+        self._times: list[float] = []
+        self.done = False
+
+    def lost(self, stopped_at: str):
+        """The adapter ended while the program runs, at `stopped_at` (epoch seconds): a
+        new one, or None when none is started (then or ever again)."""
+        from .. import claimfile, listener
+        from .respawn import CLAUDE_KIND, RESPAWN_CAP, RESPAWN_WINDOW_S, write_note
+
+        if self.done:
+            return None
+        record = claimfile.read(self.key)
+        if record is None or record.get("kind") != CLAUDE_KIND:
+            self.done = True
+            self.say(f"the comms adapter of claim {self.key} ended and let its claim go; "
+                     "no new one is started")
+            return None
+        who = (record.get("claim") or {}).get("qualified") or "this session"
+        now = self.clock()
+        recent = [t for t in self._times if now - t < RESPAWN_WINDOW_S]
+        why = None
+        if len(recent) >= RESPAWN_CAP:
+            why = (f"it was replaced {RESPAWN_CAP} times in "
+                   f"{RESPAWN_WINDOW_S / 60:.0f} minutes, so its wrapper starts no more")
+        else:
+            self._times = [*recent, now]
+            self.say(f"the comms adapter of claim {self.key} is gone while the session "
+                     "runs; this wrapper starts a new one")
+            try:
+                new = self.start(stopped_at)
+            except OSError as exc:
+                why = f"a new one can't be started: {exc}"
+        if why is not None:
+            self.done = True
+            line = listener.mail_stopped_line(
+                who, why, then="relaunch the session to get its mail back")
+            self.say(line)
+            from moxi import files as moxi_files
+
+            moxi_files.private_dir(self.note_dir)
+            write_note(self.note_dir, line)
+            return None
+        if getattr(new, "stdout", None) is not None:
+            threading.Thread(target=self._hear, args=(new,), daemon=True,
+                             name="comms-claude-respawn-word").start()
+        return new
+
+    def _hear(self, proc) -> None:
+        try:
+            word = await_word(proc.stdout.fileno(), self.word_wait_s)
+        finally:
+            proc.stdout.close()
+        self.say("the new comms adapter gave no word in time" if word is None else
+                 f"the new comms adapter says {word[0]!r} {word[1]}".rstrip())
+
+    def say(self, text: str) -> None:
+        """One line in the session's log, in the adapter's format."""
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")  # noqa: MX7 -- the log's asctime form
+        line = f"{stamp} {WRAPPER_LOG} INFO {text}\n"  # noqa: MX7 -- the log's asctime form
+        try:
+            out = _open_log(self.log_path)
+        except OSError:
+            return
+        try:
+            os.write(out, line.encode())
+        except OSError:
+            pass
+        finally:
+            os.close(out)
+
+
+class LaunchedLine:
+    """Windows: the adapter's stdin, the wrapper's lifeline, read on a thread from the
+    adapter's start. Its first line names the launched process (`launched()`); its end,
+    before or after that line, means the wrapper is gone (`gone`)."""
+
+    def __init__(self, fd: int = 0):
+        self.pid: int | None = None
+        self.gone = threading.Event()
+        threading.Thread(target=self._read, args=(fd,), daemon=True,
+                         name="comms-claude-lifeline").start()
+
+    def launched(self) -> int | None:
+        return self.pid
+
+    def _read(self, fd: int) -> None:
+        buf = b""
+        try:
+            while True:
+                chunk = os.read(fd, 256)
+                if not chunk:
+                    return
+                if self.pid is None:
+                    buf += chunk
+                    if b"\n" in buf:
+                        first = buf.split(b"\n", 1)[0].split()
+                        try:
+                            self.pid = int(first[0]) if first else None
+                        except ValueError:
+                            self.pid = None
+        except OSError:
+            return
+        finally:
+            self.gone.set()
+
+
+class RootWatch:
+    """Windows: the adapter's watch on its session, in the shape of a
+    `moxi.proc.Handle`. The session has ended when the root (the wrapper) has ended,
+    when the wrapper's lifeline has closed, or when a headless ending asked for it:
+    `end` ends only this adapter, and the wrapper, which sees it end, stops the host."""
+
+    def __init__(self, handle, line: LaunchedLine):
+        self.handle = handle
+        self.line = line
+        self._ending = threading.Event()
+
+    def ended(self) -> bool:
+        return (self._ending.is_set() or self.line.gone.is_set()
+                or self.handle.ended())
+
+    def wait(self, timeout_s: float | None = None) -> bool:
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        while not self.ended():
+            left = 0.1 if deadline is None else min(0.1, deadline - time.monotonic())
+            if left <= 0:
+                return False
+            self.handle.wait(left)
+        return True
+
+    def end(self, grace_s: float = 0.0) -> None:
+        self._ending.set()
+
+    def close(self) -> None:
+        self.handle.close()
+
+
+def adapter_main(argv=None) -> int:                                 # pragma: no cover
+    """Windows: the session's adapter, started by `spawn_and_wait` with its spec (the
+    session's key, the id the launch named, the root's pid and start time, a headless
+    launch's exit rule) as its one argument. It leaves the console first, so no console
+    event reaches it, takes its stdout off fd 1 to tell its word on, reads the launched
+    process from its stdin, takes its handle on the root and serves. A spec with
+    `respawn` (the old adapter's stop, epoch seconds) is a new adapter the wrapper
+    started for a lost one (`Keeper`): it holds the session's respawn lock for its life,
+    remakes the session's directory and leaves the session's note at its first word."""
+    import contextlib
+    import ctypes
+    import json
+
+    from moxi import files as moxi_files
+    from moxi.proc import Handle
+
+    from .respawn import lock_path, note_writer, session_of
+
+    spec = json.loads((argv if argv is not None else sys.argv[1:])[0])
+    ctypes.WinDLL("kernel32").FreeConsole()
+    ready_fd = os.dup(1)
+    env = dict(os.environ)
+    session = session_of(spec["key"], env)
+    session.stated_id = spec.get("stated")
+    if spec.get("exit") is not None:
+        session.exit_rule = headless_mod.parse_exit(spec["exit"], harness="claude")
+        session.brief = session.brief_path.read_text(encoding="utf-8")
+    stopped_at = spec.get("respawn")
+    line = LaunchedLine(0)
+    pid, started = int(spec["root"][0]), spec["root"][1]
+    with contextlib.ExitStack() as held:
+        if stopped_at is not None:
+            try:
+                held.enter_context(moxi_files.lock(lock_path(spec["key"]), timeout_s=0))
+            except moxi_files.LockTimeout:
+                teller(ready_fd)(STARTING)
+                return 0
+            session.write()
+        try:
+            handle = Handle.open(pid, _started(started))
+        except (OSError, ValueError) as exc:
+            teller(ready_fd)(FAILED, f"its process could not be watched: {exc}")
+            return moxi_exit.ERROR
+        on_word = (None if stopped_at is None
+                   else note_writer(spec["key"], session.dir, stopped_at))
+        return _adapter_process(session, env, pid, RootWatch(handle, line), ready_fd,
+                                respawned=stopped_at is not None, on_word=on_word,
+                                launched=line.launched, stdin_lifeline=True)
+
+
+def _started(text: str):
+    """A start time as `repr` wrote it: a float, or the text itself."""
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
 def adapter_shim(session: Session, harness_pid: int, **extra):
     """The session's `ClaudeShim`: its claim (name, scope, both director lists) keyed by the
     session id, its claim socket in the session's directory with the `claude` process as
@@ -844,7 +1325,8 @@ def adapter_shim(session: Session, harness_pid: int, **extra):
     to `claude`, stated from the bind until the first look replaces it; an
     unnamed resume states none. Never an inherited `CLAUDE_CODE_SESSION_ID` (a wrapper
     run inside another session carries that session's). A name another session holds is
-    refused, not waited for: the wrapper ends that launch before `claude` starts."""
+    refused, not waited for: the wrapper ends that launch before `claude` starts. A
+    headless launch's claim records `headless` and its exit rule as `exit`."""
     from ..membership import TREE, root_of
     from .claude_shim import ClaudeShim
 
@@ -855,7 +1337,9 @@ def adapter_shim(session: Session, harness_pid: int, **extra):
                       policy_directors=session.policy_directors, autoreconnect=True,
                       session_id="", claim_key=session.id,
                       claim_socket=session.claim_socket,
-                      claim_roots=[root] if root else [], listen_claims=True, **extra)
+                      claim_roots=[root] if root else [], listen_claims=True,
+                      headless_exit=(session.exit_rule.values if session.headless
+                                     else None), **extra)
     shim.session_id = session.stated_id
     shim.WAIT_WHEN_HELD = False
     return shim

@@ -13,7 +13,7 @@ import warnings
 
 import corpus
 import pytest
-from conftest import needs_re2
+from conftest import needs_re2, use_engine
 
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_secrets import engine, fallback, scan
@@ -40,7 +40,7 @@ def test_every_pattern_compiles_verbatim_on_re2_and_translated_on_python_re():
     import re2
 
     patterns = every_pattern()
-    assert len(patterns) == 330
+    assert len(patterns) == 334
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         for p in patterns:
@@ -55,7 +55,7 @@ def test_every_local_rule_is_in_the_shared_dialect():
     sets = scan_mod.load_sets()
     local = [r for name in scan_mod.GITLEAKS_SETS for r in sets.data["sets"][name]["rules"]
              if r["source"] == "local"]
-    assert len(local) == 16
+    assert len(local) == 19
     for r in local:
         re2.compile(r["regex"]["pattern"])
         re.compile(r["regex"]["fallback"])
@@ -182,6 +182,22 @@ def test_platform_facts_survive_a_libc_that_will_not_answer(monkeypatch):
         assert engine.re2_wheel_fits(facts) is False
 
 
+def test_platform_facts_ask_platform_no_wmi_query(monkeypatch):
+    import platform
+
+    asked = []
+
+    def query(*keys):
+        asked.append(keys)
+        raise OSError("timed out")
+
+    monkeypatch.setattr(platform, "_uname_cache", None)
+    monkeypatch.setattr(platform, "_wmi_query", query, raising=False)
+    facts = engine.platform_facts()
+    assert asked == []
+    assert (facts["system"], facts["machine"]) == (platform.system(), platform.machine())
+
+
 @pytest.mark.parametrize("fits", [True, False])
 def test_optional_names_re2_exactly_where_a_wheel_fits(monkeypatch, fits):
     import runpy
@@ -208,6 +224,20 @@ def worker_command(monkeypatch, fallback_engine):
 
 
 SETS2 = ("credentials", "broad")
+
+
+def test_a_row_on_the_fallback_starts_with_its_worker_up(monkeypatch):
+    # A worker's first start compiles its byte code, into an empty folder under the test
+    # fence, and on a loaded machine that took longer than a scan's 1 s deadline: the
+    # row's first scan read unscanned. The fallback rows start once the worker is up.
+    fallback.shutdown()
+    try:
+        use_engine("fallback", monkeypatch)
+        assert fallback._worker is not None and fallback._worker.alive()
+        assert fallback.last_failure is None
+    finally:
+        fallback.shutdown()
+        engine.reset()
 
 
 def assert_unscanned(text, hits):

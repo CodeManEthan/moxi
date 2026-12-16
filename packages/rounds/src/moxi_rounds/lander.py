@@ -17,8 +17,10 @@ queue --repo KEY` as the fix for a member that waits with no lander.
 
 **How it is started** (`start`): in a transient user unit (`systemd-run --user
 --collect`), so it leaves the starting session's process group and cgroup and does not
-end with the builder's session; where that can't be run, in a new session of its own
-(`setsid`). Either way it runs the interpreter that started it, `python -m moxi rounds
+end with the builder's session; where that can't be run, detached from the caller with no
+shell between (`moxi.proc.spawn(..., detached=True)`: a session of its own on POSIX, a
+detached process outside the caller's job on Windows), its output appended to its log by
+the core. Either way it runs the interpreter that started it, `python -m moxi rounds
 land --repo KEY`, in the repo's root, with the starter's `PATH`, `HOME`, git's and gh's
 credentials (`SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`), the XDG
 roots and every `MOXI_` variable (`ENV_KEPT`, `KEPT_PREFIX`), since a user unit starts
@@ -39,6 +41,18 @@ own lander, which finds the lock free. So while a member waits, a lander
 runs, or the next command that reads the queue starts one.
 
 Each pass of its loop is `step`, run every `POLL_S` while it holds the lock.
+
+**A carry's check** runs in a thread of the lander, beside its passes
+(`batching._Pass.start_carry`), in the carry worktree `batching.CARRY_PLACE`, its tag in that
+worktree's git folder; each pass reads its end first. When the lander ends while the
+check runs (a crash, a kill, a restart), the thread ends with it. In a transient unit
+systemd ends the check's processes with the unit; started detached, they run on with no
+limit, holding their place in the machine's check line. The next lander's first pass
+finds the `carry check` with no end and no check of its own (`batching._Pass.sweep_carry`):
+it ends every process carrying the tag and says so once in `lander.log`, records the
+killed run's end (`carry check ended`), which counts nothing, and the batch is carried
+again as if it had not been. A process it can't end holds that batch's carry, said once
+and named in that record, and no check starts until it has ended.
 """
 
 from __future__ import annotations
@@ -53,7 +67,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import files
+from moxi import files, proc
 
 from . import batching, folders, queue_file, telling
 from . import settings as own
@@ -116,7 +130,7 @@ def seen_running(repo: str, env=None) -> bool:
         return False
     try:
         return "land" in psutil.Process(int(first[0])).cmdline()
-    except (psutil.Error, OSError):
+    except (psutil.Error, OSError, SystemError):
         return False
 
 
@@ -172,10 +186,7 @@ def start(repo: str, *, env=None, spawn: Callable[[list[str], dict], None] | Non
             done = None
         if done is not None and done.returncode == 0:
             return Started("unit", log, unit)
-    # The shell appends the lander's output to its log, so no file is opened here.
-    subprocess.Popen(["sh", "-c", 'exec "$@" >>"$0" 2>&1', str(log), *command], cwd=root,
-                     env=run_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
+    proc.spawn(command, detached=True, output=log, cwd=root, env=run_env)
     return Started("session", log)
 
 
@@ -199,7 +210,7 @@ def queue_repos(settings=None) -> list[str]:
 def settled(repo: str, queue: queue_file.Queue, *, env=None) -> bool:
     """Whether nothing keeps the lander: no member waits, no batch runs (one whose
     members all left runs until the lander ends it), no message comms could not take is
-    still being tried (`telling.trying`, bounded by `telling.UNSENT_S`), and no head
+    still being tried by the shared teller (`telling.trying`), and no head
     the lander pushed is still owed a read (`batching.main_owed`)."""
     return (not queue.queued() and not queue.running_batches()
             and not telling.trying(queue) and not batching.main_owed(queue))

@@ -282,6 +282,7 @@ class CodexHarness(Harness):
     name = "codex"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "compact",
                      "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
+                     "reply-text",
                      "mcp-token", "environ", "keep"})
     mod_version = None
 
@@ -592,6 +593,10 @@ class CodexHarness(Harness):
         given = dict(given) if isinstance(given, dict) else {}
         decision = decide(self.guards.entries, tool, agent_id, given)
         if decision.deny is not None:
+            from . import run_limit
+
+            if decision.deny == run_limit.NO_GUARD:
+                run_limit.mark_refused(self.name, self.session_id, env=self.endpoint.env)
             return {"deny": decision.deny}
         if not decision.ask:
             return {}
@@ -619,8 +624,6 @@ class CodexHarness(Harness):
             if context is not None:
                 rows = [rid for rid, floor in self.endpoint.floors.values().items()
                         if context >= floor]
-                if not rows:
-                    return {}
         text = self.endpoint.after_tool(
             tool, tool_use_id=_text(frame.get("tool_use_id")), agent_id=agent_id,
             point="after", rows=rows, record_path=self._record_path(frame))

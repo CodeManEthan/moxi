@@ -12,8 +12,9 @@ values; a tool denied under a preset beside the preset's own rule; and, at phone
 palette that fills the screen with `Close`.
 
 A second, small install holds only ui and the launcher: no projects, so a project
-preset's Project cell is empty, and no sessions, so `Open` goes to the launcher's page; a
-presets file that can't be read shows both triggers and its problem at each palette's foot.
+preset's Project cell is empty, and no sessions, so `Open` opens the launch's row in
+Home's Launches list; a presets file that can't be read shows both triggers and its
+problem at each palette's foot.
 
 The full shell runs the fake slots in slots' place, and both a fake `claude` first on
 their `PATH`, so no launch starts a real session. The full shell's log is seeded with one
@@ -267,7 +268,7 @@ def test_home_opens_with_no_preset_and_a_project_picked_applies_none(page):
     # proj-a has a project preset of its own; Home opens with none applied all the same.
     expect_faces(piece, "none", "none")
     kit.assert_colour(trigger(piece, "project").locator(".p"), "text-dim")
-    expect(piece.locator(".chip")).to_have_text("claude · default model▾")
+    kit.expect_chip(piece.locator(".chip"), "claude · default model▾")
     # A project picked on the line moves the line and applies none.
     pick_place(piece, "proj-b")
     pick_place(piece, "proj-a")
@@ -275,10 +276,10 @@ def test_home_opens_with_no_preset_and_a_project_picked_applies_none(page):
     # A project preset applies only when picked; a project picked then takes it off.
     pick_preset(piece, "project", "project:proj-a")
     expect_faces(piece, "proj-a", "none")
-    expect(piece.locator(".chip")).to_have_text("claude · sonnet · low▾")
+    kit.expect_chip(piece.locator(".chip"), "claude · sonnet · low▾")
     pick_place(piece, "proj-b")
     expect_faces(piece, "none", "none")
-    expect(piece.locator(".chip")).to_have_text("claude · default model▾")
+    kit.expect_chip(piece.locator(".chip"), "claude · default model▾")
     piece.locator("textarea").fill("say the word none")
     body = press(page, piece)
     assert "seat" not in body and "project_preset" not in body, body
@@ -389,7 +390,7 @@ def test_a_preset_picked_is_named_in_the_launch_and_its_values_reach_the_command
     # The seat's home is the line's place now.
     expect(piece.locator(".where .face")).to_have_text("proj-b▾")
     expect_faces(piece, "none", "planner")
-    expect(piece.locator(".chip")).to_have_text("claude · opus · high▾")
+    kit.expect_chip(piece.locator(".chip"), "claude · opus · high▾")
     expect(piece.locator(".opt")).to_have_text("Options")
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
     expect(piece.locator('[data-line="preset"]')).to_have_count(0)
@@ -407,7 +408,7 @@ def test_a_preset_picked_is_named_in_the_launch_and_its_values_reach_the_command
     pick_place(piece, "proj-a")
     expect(piece.locator(".where .face")).to_have_text("proj-a▾")
     expect_faces(piece, "none", "planner")
-    expect(piece.locator(".chip")).to_have_text("claude · opus · high▾")
+    kit.expect_chip(piece.locator(".chip"), "claude · opus · high▾")
     piece.locator("textarea").fill("say the word planner again")
     body = press(page, piece)
     assert body["seat"] == "planner" and body["values"]["project"] == "proj-a", body
@@ -572,7 +573,7 @@ def test_at_each_width_the_palettes_open_inside_the_page(shell, fake, ui_context
 
 # --- the small install -----------------------------------------------------------------------
 
-def test_without_projects_a_project_preset_names_no_project_and_open_goes_to_the_launcher(
+def test_without_projects_a_project_preset_names_no_project_and_open_goes_to_the_launch_on_home(
         small, ui_contexts, size):
     page = ui_contexts(small, viewport=size).pages[0]
     piece = kit.open_home(page)
@@ -592,7 +593,11 @@ def test_without_projects_a_project_preset_names_no_project_and_open_goes_to_the
         menu = open_palette(piece, "seat")
         expect(menu.locator("[data-count]")).to_have_text("5 seats · 1 running")
         menu.locator('.pr[data-preset="seat:reviewer"]').get_by_role("link", name="Open reviewer").click()
-        expect(page).to_have_url(re.compile(r"/m/launcher/$"))
+        # Without sessions, the launch's row in Home's Launches list, opened.
+        expect(page).to_have_url(re.compile(f"/m/ui/#launch-{request_id}$"))
+        row = page.locator(f"moxi-launcher-launches li[data-request='{request_id}']")
+        expect(row).to_have_attribute("data-open", "true")
+        expect(row.locator("[data-field='request']")).to_have_text(f"launch {request_id}")
     finally:
         kit.end(small, request_id)
 

@@ -467,11 +467,17 @@ class FakeOpenCode:
         """A prompt of the person's own (a window's)."""
         self.prompt(sid, mint("msg"), text=text)
 
+    def window_new(self, title=None) -> dict:
+        """A top-level session a window's `/new` starts: no parent, on the stream."""
+        return self.create_session(title)
+
     # ------------------------------------------------------------- control
     def control(self, op: str, body: dict) -> dict:
         sid = body.get("session")
         if op == "finish":
             self.finish(sid, finish=body.get("finish", "stop"))
+        elif op == "new":
+            return self.window_new(body.get("title"))
         elif op == "type":
             self.type(sid, body.get("text", "typed"))
         elif op == "ask":
@@ -578,11 +584,14 @@ def main(argv) -> int:
 
 
 def install(bin_dir: Path, name: str = "opencode") -> Path:
+    """Write a stand-in `name` into `bin_dir` that runs this stub, and return its path."""
+    from moxi_dev.testing import console_script
+
     bin_dir.mkdir(parents=True, exist_ok=True)
-    script = bin_dir / name
-    script.write_text(f"#!/bin/sh\nexec {sys.executable} {Path(__file__).resolve()} \"$@\"\n")
-    script.chmod(0o755)
-    return script
+    return console_script(bin_dir, name, (
+        "import runpy, sys\n"
+        f"sys.argv[0] = {str(Path(__file__).resolve())!r}\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"))
 
 
 def control(url: str, op: str, **body) -> dict:

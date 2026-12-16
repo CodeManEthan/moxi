@@ -19,8 +19,10 @@ children see. That is looked at on a request that needs the snapshot, at most ev
 and the request goes on with the table it found; it never waits for the refresh, except
 for the first one after the shell starts. A refresh whose listing or any export failed
 (a command that timed out at a busy logon, a module caught half-written by an upgrade) is
-run again on such a look, after 2 s and then twice as long each time, up to 60 s, until
-one succeeds.
+run again after 2 s and then twice as long each time, up to 60 s, until one succeeds.
+While the wait is under 60 s the refresh runs again when it falls due, with no request
+needed, so a page that drew a failed first view and sends nothing more still gets the
+modules; a wait of 60 s is run on the first look after it.
 
 A module's components (`COMPONENTS`) are checked here, every rule of the contract. A bad
 one is not placed; the modules view lists it with the reason. A module whose export
@@ -86,8 +88,12 @@ _PLACES = ("page", "block", "inline")
 _ATTRIBUTE_TYPES = ("string", "int", "bool", "enum")
 #: The band's groups of pages; a page that names neither is in the last.
 _GROUPS = ("daily", "setup")
-#: What a home component may be on Home: its one main piece, or a row.
-_HOME_AS = ("main", "row")
+#: What a home component may be on Home: a component that reports facts about things
+#: another one draws, its one main piece, or a row.
+_HOME_AS = ("facts", "main", "row")
+#: The kinds of key a facts component reports about and a row component takes facts
+#: about: a harness name, or a session's launch id.
+_ABOUT = ("harness", "session")
 #: The `order` a page or a home piece has when it gives none from 0 to `_ORDER_MAX`.
 _ORDER = 500
 _ORDER_MAX = 999
@@ -194,6 +200,14 @@ def _component(module: str, name: object, decl: object,
             return None, f"its home_as is {home_as!r}, not one of {', '.join(_HOME_AS)}"
         if not home or place != "block":
             return None, "it has home_as but is not a block placed at home"
+    about = decl.get("about")
+    if about is not None:
+        if about not in _ABOUT:
+            return None, f"its about is {about!r}, not one of {', '.join(_ABOUT)}"
+        if home_as not in ("facts", "row"):
+            return None, "it has about but is not a facts or row component on Home"
+    elif home_as == "facts":
+        return None, "it reports facts on Home but has no about to say what they are about"
     group = decl.get("group")
     return {
         "name": name,
@@ -206,6 +220,7 @@ def _component(module: str, name: object, decl: object,
         "place": place,
         "home": home,
         "home_as": home_as,
+        "about": about,
         "group": (group if group in _GROUPS else _GROUPS[-1]) if place == "page" else None,
         "order": _order(decl.get("order")) if place == "page" or home_as else None,
         "band_unless": _band_unless(decl.get("band_unless")) if place == "page" else None,
@@ -227,10 +242,12 @@ def check_components(module: str, components: object, *, has_page: bool,
     reads as `setup` and 500, so the page keeps its place in the band. A page may carry
     `band_unless`, the modules whose presence takes its entry out of the band (its address
     still opens it); a value that is not a list of module names reads as none, so the page
-    keeps its entry. A home block may carry `home_as`, `main` or `row`, and then an `order`
-    read the same way; any other `home_as`, or one on a component that is not a home
-    block, refuses the component. A component the fields do not apply to carries them as
-    None. Lower `order` comes first. Home shows the one `main` piece with the lowest
+    keeps its entry. A home block may carry `home_as`, `main`, `row` or `facts`, and then
+    an `order` read the same way; any other `home_as`, or one on a component that is not a
+    home block, refuses the component. A `facts` or `row` component may carry `about`,
+    `session` or `harness`, and a `facts` one must; any other `about`, one on another
+    component, or a `facts` component without one refuses the component. A component the
+    fields do not apply to carries them as None. Lower `order` comes first. Home shows the one `main` piece with the lowest
     `order`: under 100 is for a piece that is the reason most people open Moxi.
     """
     placed: list[dict[str, Any]] = []
@@ -430,6 +447,7 @@ class ModuleSnapshot:
         self._looked: float | None = None
         self._retry_at: float | None = None
         self._retry_wait = 0.0
+        self._retry_timer: asyncio.TimerHandle | None = None
         self._task: asyncio.Task[None] | None = None
         self._again = False
         self._ready: asyncio.Event | None = None
@@ -470,8 +488,7 @@ class ModuleSnapshot:
         if self._marks is None:
             return
         if self._retry_at is not None and now >= self._retry_at:
-            self._retry_at = None
-            self.request()
+            self._retry_due()
         elif _mtimes(self.dirs()) != self._marks:
             self.request()
 
@@ -489,6 +506,7 @@ class ModuleSnapshot:
     async def aclose(self) -> None:
         """Stop refreshing; a command already running is left to its own time limit."""
         self._closed = True
+        self._cancel_retry()
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -527,13 +545,30 @@ class ModuleSnapshot:
                 return
 
     def _retry(self, *, failed: bool) -> None:
-        """After a refresh: when it failed, the time the next look runs it again, each
-        wait twice the last from `every` up to `RETRY_MAX`; when it succeeded, none."""
+        """After a refresh: when it failed, the time it runs again, each wait twice the
+        last from `every` up to `RETRY_MAX`; when it succeeded, none. A wait under
+        `RETRY_MAX` runs it when it falls due as well as on a look; the longest only on a
+        look. Call on the shell's loop."""
+        self._cancel_retry()
         if not failed:
             self._retry_at, self._retry_wait = None, 0.0
             return
         self._retry_wait = min(max(self._retry_wait * 2, self.every), RETRY_MAX)
         self._retry_at = self.clock() + self._retry_wait
+        if self._retry_wait < RETRY_MAX and not self._closed:
+            self._retry_timer = asyncio.get_running_loop().call_later(
+                self._retry_wait, self._retry_due)
+
+    def _retry_due(self) -> None:
+        """A failed refresh's retry has fallen due: run it, once."""
+        self._cancel_retry()
+        self._retry_at = None
+        self.request()
+
+    def _cancel_retry(self) -> None:
+        if self._retry_timer is not None:
+            self._retry_timer.cancel()
+            self._retry_timer = None
 
     def read(self) -> View:
         """One refresh's commands and checks: blocking, so the shell runs it on a worker

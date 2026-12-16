@@ -29,8 +29,6 @@ from moxi_dev.testing import PROC_WAIT_S
 
 from test_reply_enforcement import PLANNER, REVIEWER, P, R
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "T" * 43

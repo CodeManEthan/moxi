@@ -185,7 +185,7 @@ def _modified(path: str) -> str | None:
         mtime = os.lstat(path).st_mtime
     except OSError:
         return None
-    return datetime.date.fromtimestamp(mtime).isoformat()
+    return datetime.date.fromtimestamp(mtime).isoformat()  # noqa: MX7 -- a date written to a file
 
 
 def apply(plan: Plan) -> Plan:

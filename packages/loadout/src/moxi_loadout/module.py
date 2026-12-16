@@ -1,10 +1,11 @@
 """The announcement of Moxi's loadout module, which moxi.modules reads.
 
 loadout places the user's own skills, agent files, hooks, permission rules, MCP servers
-and global instruction file for each harness (Claude Code, Codex and OpenCode), from one
+and global instruction file for each harness (Claude Code, Codex, OpenCode and Pi), from one
 folder the user keeps and its manifest, `loadout.toml`. Skills and agent files go through
 the core's one placer, `moxi.place`. With repo and secrets, `moxi loadout push` commits
-and pushes the folder after a secrets scan. Its API, interface 1, is the push, the push's
+and pushes the folder after a secrets scan of what repo's shared reader (repo's interface
+3) says the push adds. Its API, interface 1, is the push, the push's
 state and the global text files a harness reads (`moxi_loadout.api`).
 """
 
@@ -14,7 +15,8 @@ API = "moxi_loadout.api"
 #: The verb `moxi loadout`: install, status, add, remove, enable, disable, list, take,
 #: move-aside, global and push.
 CLI = "moxi_loadout.cli:main"
-SUMMARY = 'Your own skills, agents and settings, placed for each harness: Claude Code, Codex and OpenCode.'
+SUMMARY = ('Your own skills, agents and settings, placed for each harness: Claude Code, '
+           'Codex, OpenCode and Pi.')
 OPTIONAL = {
     "projects": "Name a project section by its project key, not only by its path.",
     "repo": "A commit to your loadout folder reinstalls it; with secrets, moxi loadout push "
@@ -22,11 +24,13 @@ OPTIONAL = {
     "secrets": "With repo, moxi loadout push scans every line it would send, each "
                "commit's author, committer, message and new file names included, and "
                "refuses on a secret.",
+    "turns": "Keep Pi MCP entries from shadowing servers a Moxi launch registers.",
     "ui": "The loadout page in the browser UI shell: items, states, the global file and "
           "installs.",
 }
 GATED = {}
-#: CLAUDE_CONFIG_DIR, CODEX_HOME, OPENCODE_CONFIG_DIR and XDG_CONFIG_HOME are the
+#: CLAUDE_CONFIG_DIR, CODEX_HOME, OPENCODE_CONFIG_DIR, PI_CODING_AGENT_DIR and
+#: XDG_CONFIG_HOME are the
 #: harnesses' own, read where the harness homes are found.
 INTERNAL_ENV = {
     "MOXI_LOADOUT_CALLER": "set to page-job by loadout's page jobs, so what the run says "

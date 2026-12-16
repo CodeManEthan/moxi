@@ -13,7 +13,7 @@
     running() -> tuple[Running, ...]        # interface 2: the launches running now
     fork(session_id) -> LaunchResult        # interface 3: fork a session, live or not
     exit_session(session_id) -> Result      # interface 3: exit a quiet launched session
-    slots_here() -> bool                    # interface 3: whether tmux slots run here
+    slots_here() -> bool                    # interface 3: whether slots run here
     reuse_mismatch(request, parent_request_id)    # interface 5: compared row names
     launch_env(row) -> dict                 # interface 5: one row's recorded environment
     session_roots(row) -> dict              # interface 5: one row's transcript roots
@@ -21,6 +21,9 @@
                                             # child, its invocation minted
     wait_report(request_id, timeout_s) -> Report    # interface 5: that child's report
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
+    usage_state_home() -> str | None        # interface 5: queue-observed usage store
+    fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
+    stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
 
@@ -78,7 +81,9 @@ replay keeps its row's name.
 names in `filled`: a value the caller filled in from an earlier launch), and `filled`,
 those rows' names. A row the request leaves out that the launch's harness doesn't offer
 is there as `left-out` too. From them the request can be told from what its preset and
-the defaults gave. A replay takes neither, and records neither.
+the defaults gave. A launch that drew its comms name from its preset's name sequence also
+records the sequence's key (`NAME_SEQUENCE`). A replay takes none of them, and records
+none.
 
 **A request id is a launch's idempotency key.** A request whose id is already in the
 launch log starts nothing: `launch` returns the stored row's outcome, `duplicate` set. It
@@ -143,7 +148,10 @@ them (`STAMPS`), and a replay given stamps keeps its own the same way.
 **Fresh headless reuse** (interface 5): `LaunchRequest.reuse` takes only a recorded
 Claude conversation by fork or resume. The request is otherwise resolved fresh. Every
 catalog row except the job-owned and per-launch rows must match the parent, or the
-launcher refuses it as `reuse-mismatch` before writing a row. Both launches must be
+launcher refuses it as `reuse-mismatch` before writing a row. A comms name drawn from a
+name sequence matches as that sequence (`compared_value`): two launches that drew from
+one sequence match whatever names they drew, a drawn name never matches a fixed one, and
+a parent whose filled name recorded no sequence is compared by the name. Both launches must be
 headless Claude launches. `launch_env` and `session_roots` let callers read that launch
 under its recorded usage and transcript roots.
 
@@ -165,6 +173,15 @@ A launch learns some ids after its session starts (a Codex launch's id, the new 
 `/clear`), so an id that answers None now may answer a kind later. The read writes
 nothing but an older log's schema update, as any opening does; a launch log held too long
 raises `Busy`, and the caller asks again.
+
+**A fork's fork point** (interface 6): `fork_points(session_ids)` gives, for each id whose
+launch is a fork (`fork_of` set), the session id it copied and the `created_at` of the
+fork's first launch, in one opening of the launch log. A resume of a fork records the
+fork's `fork_of` again but a later `created_at`, so the read follows `resume_of` back to
+the launch that made the fork, and a resumed fork keeps its first point. A fork of a fork
+has a launch of its own, so its point is its own. An id no launch holds, a launch that is
+no fork, and a resume whose earlier launch the log no longer holds answer None: the
+caller can't tell where the fork's own turns begin.
 
 **The launches running now** (interface 2): `running()` gives each launch not `failed`
 that records a process or an endpoint, newest first, with whether its process runs now
@@ -191,28 +208,57 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from moxi import exit as exits
 from moxi import files
 from moxi import harnesses as harness_table
 from moxi import modules as moxi_modules
 from moxi import store as core_store
-from moxi import terminal
 
-from . import (caller, catalog, compose, fence, first, handoffs, identity, live, names, parks,
-               presets, recycle, slots, store, targets, waiter)
+# keep-sorted start
+from . import accounts
+from . import caller
+from . import catalog
+from . import compose
+from . import first
+from . import handoffs
+from . import identity
+from . import live
+from . import names
+from . import parks
+from . import presets
+from . import recycle
 from . import signin as signin_mod
-from .compose import Composition, common
-from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
+from . import slots
+from . import store
+from . import targets
+from . import usage_client
+from . import waiter
+from .compose import Composition
+from .compose import common
+from .compose.common import KEEP_WARM_ENV
+from .compose.common import RECYCLE_ON_EXPIRY_ENV
 from .first import TURNS_ENV
-from .listeners import RELAUNCH_ENV, REQUEST_ENV
+from .listeners import RELAUNCH_ENV
+from .listeners import REQUEST_ENV
 from .slots import SLOTS_ENV
+# keep-sorted end
 
 if TYPE_CHECKING:
+    # keep-sorted start
     from . import keepwarm
+    # keep-sorted end
 
 log = logging.getLogger("moxi.launcher.api")
+
+
+def usage_state_home(*, env: Mapping[str, str] | None = None) -> str | None:
+    """The usage store last observed by a queue tick, under interface 5."""
+    from .usage_client import recorded_state_home
+
+    return recorded_state_home(env)
+
 
 #: A refusal: what `check` lists and `launch` raises, with `code`, `problem`, `hint` and
 #: `exit_code`.
@@ -402,7 +448,9 @@ class LaunchRequest:
     caller filled in from an earlier launch (`filled`; a name that is no typed row counts
     for nothing), the caller's directory, and the request id, Claude session id and
     actor, each minted or read from the environment when left None. `declaration` is the
-    id `moxi launcher declare` gave for this launch, checked and used at its insert."""
+    id `moxi launcher declare` gave for this launch, checked and used at its insert.
+    `sequence_identity` is the identity a queued run already drew from its project
+    preset's name sequence; every other launch leaves it None."""
 
     seat: str | None = None
     project_preset: str | None = None
@@ -418,6 +466,7 @@ class LaunchRequest:
     filled: Sequence[str] = ()
     stamps: Mapping[str, str] = field(default_factory=dict)
     declaration: str | None = None
+    sequence_identity: str | None = None
     #: The child presets turned on by name for this launch (`--child`).
     children: Sequence[str] = ()
     wall_clock_s: int | None = None
@@ -430,12 +479,42 @@ class LaunchRequest:
     stable_prefix: bool | None = None
     #: Extra queue-owned words after the hand-off destination instruction.
     context_handoff: str | None = None
+    #: A queued run's exact hand-off file, set only by the queue: the run's `stop_at` is
+    #: then the queue's stop, whose way out is the queue's next run, so it needs no slot
+    #: and no `recycle_at_limit = relaunch`. None for every other launch.
+    queue_stop: str | None = None
+    #: A headless queued run's job id, set only by the queue on every such run, marked or
+    #: not: its session is stamped with it (`queue_foreground.QUEUE_JOB_ENV`). None for
+    #: every other launch.
+    queue_job: str | None = None
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None
     #: The mark of a launch asked from another machine (`Remote`); None for one typed or
     #: asked on this machine.
     remote: Remote | None = None
+    #: A launch for a round's step: `{round, stage, step, role}`, recorded on its row as
+    #: `round_step`; None for every other launch.
+    round_step: Mapping[str, object] | None = None
+    #: A queue rotation entry's legacy account pin. Preset resolution remains below the
+    #: command and above this pin; it is not a public request row.
+    rotation_account: str | None = None
+    #: The legacy usage selection already read for ``rotation_account``.
+    selected_account: usage_client.Selected | None = None
+    #: The queue's resolved account. Once present, launch composition uses this exact
+    #: choice instead of reading a changed preset, list default or rotation pin again.
+    account_choice: accounts.Choice | None = None
+    #: The queue process environment before its account choice was applied, used only to
+    #: name an inherited harness folder that lost.
+    account_caller_env: Mapping[str, str] | None = None
+    #: A queued round job's scratch folders, set only by the queue: a plain composer
+    #: adds them to its catalog's `reach` row after the hand-off folder. Empty for
+    #: every other launch.
+    queue_dirs: Sequence[str] = ()
+    #: Why no scratch folder was passed, set only by the queue beside `queue_dirs`:
+    #: a plain composer records it as the launch's `reach` line when it adds none.
+    #: None when a folder was passed or no round job was read.
+    queue_dirs_line: str | None = None
 
 
 @dataclass(frozen=True)
@@ -444,9 +523,11 @@ class ChildMark:
     caller launched (`caller.launch_child`): `of`, the parent's session id, empty for a
     caller's child with no parent; `name`, the child's name; `lifetime`, when it ends; the session
     name it runs under (`session_name`); `rows`, the catalog rows its child preset sets,
-    over the rows the fork copies; and `stamps`, variables the launcher sets on it itself
-    (turns' report duty among them), which a caller's `stamps` may not set. The new row
-    records `of`, `name` and `lifetime` as `child_of`, `child` and `lifetime`."""
+    over the rows the fork copies; `stamps`, variables the launcher sets on it itself
+    (turns' report duty among them), which a caller's `stamps` may not set; and
+    `children`, the children its own child preset turns on (`Child.as_json` each), which
+    its row records under `children`. The new row records `of`, `name` and `lifetime` as
+    `child_of`, `child` and `lifetime`."""
 
     of: str
     name: str
@@ -454,6 +535,7 @@ class ChildMark:
     session_name: str = ""
     rows: Mapping[str, object] = field(default_factory=dict)
     stamps: Mapping[str, str] = field(default_factory=dict)
+    children: Sequence[Mapping[str, object]] = ()
 
 
 @dataclass(frozen=True)
@@ -549,7 +631,7 @@ class LaunchResult:
     """What one launch did, as its row in the launch log says.
 
     `state` and `reason` are the row's; `exit_code` is what the command exits with. `pid`
-    is the process started, and `slot` the tmux slot it runs in for a slot launch.
+    is the process started, and `slot` the slot it runs in for a slot launch.
     `duplicate` is set when the request id was already in the
     launch log, so nothing was started and this is the stored row's outcome. `warnings`
     are one line each, `line` one line for the caller. `outcome` is the first turn's, when
@@ -584,7 +666,7 @@ class LaunchResult:
 
 
 def launch(request, *, env: Mapping[str, str] | None = None,
-           warn: Callable[[str], None] | None = None, page: bool = False) -> LaunchResult:
+           warn: Callable[[str], None] | None = None) -> LaunchResult:
     """Launch what `request` asks for. Raises a refusal, with nothing written, before the
     row; returns the row's outcome after it. See the module's text for the order.
 
@@ -603,7 +685,6 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     if remote is not None:
         _refuse_remote(resolved)
     reuse_parent = _reuse_parent(request, resolved, env)
-    _person_only(request, resolved, page=page)
     if resolved.target == "slot":
         # Crashed slots become park entries with reservations before any slot is chosen,
         # so the target's check and slots' choice both see them held.
@@ -621,7 +702,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     ids = _with_ids(request, resolved.harness)
     child, base = _child_base(request, caller)
     composition = compose.build(ids, resolved, env=env, child_env=child,
-                                create=True)
+                                create=True, fork_of_name=_parent_name(reuse_parent))
     target = targets.get(composition.target)
     launch_env = common.child_env(child, composition, moxi_modules.session_env())
     located = reading = None
@@ -632,7 +713,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         reading = _remote_signin(composition, launch_env)
     values = composition.values
     resume = bool(getattr(request, "resume_of", None))
-    session_id = ids.session_id if composition.harness == "claude" or resume else None
+    session_id = (ids.session_id if composition.harness in store.MINTED or resume
+                  else None)
 
     handoff_key = handoffs.key_of_row(SimpleNamespace(
         identity=resolved.identity, preset_kind=resolved.preset_kind,
@@ -739,7 +821,7 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     if bad_id is not None:
         raise bad_id
     resolved = _resolve(request, env)
-    _reuse_parent(request, resolved, env)
+    reuse_parent = _reuse_parent(request, resolved, env)
     resolved = _named(request, resolved, env)
     if getattr(request, "replay", False):
         caller = dict(os.environ if env is None else env)
@@ -747,7 +829,8 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
         composition = compose.build(_with_ids(request, resolved.harness), resolved,
                                     env=env, child_env=child)
     else:
-        composition = compose.build(request, resolved, env=env)
+        composition = compose.build(request, resolved, env=env,
+                                    fork_of_name=_parent_name(reuse_parent))
     return dataclasses.replace(composition,
                                warnings=_warnings(resolved, composition))
 
@@ -900,10 +983,16 @@ def _with_remote(values: Mapping[str, object], remote: Remote | None
 # -- the parts ----------------------------------------------------------------------------
 
 
-def _resolve(request, env: Mapping[str, str] | None = None):
+def _resolve(request, env: Mapping[str, str] | None = None, *,
+             draw_name: bool = True):
     if getattr(request, "replay", False):
         return _replayed(request)
-    resolved = presets.resolve(request, env=env)
+    resolved = accounts.apply(
+        presets.resolve(request, env=env, draw_name=draw_name), env,
+        choice=getattr(request, "account_choice", None),
+        caller_env=getattr(request, "account_caller_env", None),
+        rotation_account=getattr(request, "rotation_account", None),
+        selected=getattr(request, "selected_account", None))
     appended = tuple(getattr(request, "append_flags", ()) or ())
     if not appended:
         return resolved
@@ -917,7 +1006,7 @@ def _resolve(request, env: Mapping[str, str] | None = None):
 
 _REUSE_JOB_ROWS = frozenset({
     "brief", "brief_file", "handoff", "handoff_to", "posture", "cwd", "warn_at",
-    "max_budget_usd", "name",
+    "stop_at", "max_budget_usd", "name",
 })
 _REUSE_OWN_ROWS = frozenset({
     "target", "slot", "session_id", "resume", "append_system_prompt_file", "plugin_dir",
@@ -925,6 +1014,35 @@ _REUSE_OWN_ROWS = frozenset({
 STABLE_PREFIX = "stable_prefix"
 #: The key a launch's values keep the stamps its request gave under.
 STAMPS = "stamps"
+#: The key a launch's values keep the name sequence its `identity` was drawn from under
+#: (`presets.Resolved.name_sequence`), set only when the launch drew its name.
+NAME_SEQUENCE = "name_sequence"
+
+
+def compared_value(name: str, value: object, *, sequence: str | None = None) -> object:
+    """Row `name`'s `value` as reuse compares it (`compared_rows`, `reuse_mismatch`): an
+    `identity` drawn from a name sequence (`sequence`, its key) as that sequence, so two
+    launches that drew from one sequence compare equal whatever names they drew, and a
+    drawn one never equals a fixed one; every other row, and an identity drawn from no
+    recorded sequence, as its value."""
+    if name == "identity" and sequence:
+        return {NAME_SEQUENCE: sequence}
+    return value
+
+
+def _parent_sequences(resolved, parent_values: Mapping[str, object]
+                      ) -> tuple[str | None, str | None]:
+    """The name sequences `reuse_mismatch` compares the fresh launch's and its parent's
+    identities under: each launch's recorded key, or neither when the parent's identity
+    was filled and recorded no key (a launch recorded before keys were, or a name filled
+    in by the caller), which then compares by value."""
+    fresh = getattr(resolved, "name_sequence", None) or None
+    old = str(parent_values.get(NAME_SEQUENCE) or "") or None
+    sources = parent_values.get("sources")
+    filled = isinstance(sources, Mapping) and sources.get("identity") == presets.FILLED
+    if old is None and filled:
+        return None, None
+    return fresh, old
 
 
 def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
@@ -946,24 +1064,31 @@ def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
             or parent.values.get(STABLE_PREFIX) is not True):
         mismatches.append(STABLE_PREFIX)
     parent_values = catalog.drop_retired(parent.harness, parent.values)[0]
+    fresh_sequence, old_sequence = _parent_sequences(resolved, parent_values)
     rows = {**catalog.launcher().rows, **catalog.load(parent.harness).rows}
     for name, row in rows.items():
         if name in _REUSE_JOB_ROWS or name in _REUSE_OWN_ROWS:
             continue
-        fresh = resolved.values.get(name, catalog.unset(row))
-        old = parent_values.get(name, catalog.unset(row))
+        fresh = compared_value(name, resolved.values.get(name, catalog.unset(row)),
+                               sequence=fresh_sequence)
+        old = compared_value(name, parent_values.get(name, catalog.unset(row)),
+                             sequence=old_sequence)
         if fresh != old:
             mismatches.append(name)
     return tuple(dict.fromkeys(mismatches))
 
 
 def compared_rows(request: LaunchRequest, *,
-                  env: Mapping[str, str] | None = None) -> dict[str, object]:
+                  env: Mapping[str, str] | None = None,
+                  draw_name: bool = True) -> dict[str, object]:
     """The rows `reuse_mismatch` compares, as `request` resolves fresh: every row of the
     launcher's and its harness's catalogs but the job-owned and per-launch ones, an absent
-    row as its unset value, and `target` and `stable_prefix` beside them. Two requests
-    with equal answers pass the comparison against each other's launch."""
-    resolved = _resolve(request, env)
+    row as its unset value, each as `compared_value` gives it (a drawn identity as its
+    sequence), and `target` and `stable_prefix` beside them. Two requests with equal
+    answers pass the comparison against each other's launch. With `draw_name` False the
+    resolution draws no name: a probe's rows still compare a sequence identity as its
+    sequence."""
+    resolved = _resolve(request, env, draw_name=draw_name)
     rows = {**catalog.launcher().rows, **catalog.load(resolved.harness).rows}
     out: dict[str, object] = {
         "harness": resolved.harness, "target": resolved.target,
@@ -971,7 +1096,8 @@ def compared_rows(request: LaunchRequest, *,
     for name, row in rows.items():
         if name in _REUSE_JOB_ROWS or name in _REUSE_OWN_ROWS:
             continue
-        out[name] = resolved.values.get(name, catalog.unset(row))
+        out[name] = compared_value(name, resolved.values.get(name, catalog.unset(row)),
+                                   sequence=getattr(resolved, "name_sequence", None))
     return out
 
 
@@ -997,30 +1123,11 @@ def _reuse_parent(request: Any, resolved: Any,
     return parent
 
 
-def _person_only(request, resolved, *, page: bool) -> None:
-    """Apply the last person-only check before a launch writes anything."""
-    if not fence.person_only(resolved.harness):
-        return
-    if (getattr(request, "replay", False) or getattr(request, "filled", ())
-            or getattr(request, "declaration", None) is not None):
-        fence.refuse_person_only(resolved.harness)
-    if resolved.target not in fence.PAGE_TARGETS:
-        fence.refuse_person_only(resolved.harness)
-    if page:
-        fence.refuse_page_request(
-            resolved.harness,
-            seat=getattr(request, "seat", None),
-            project_preset=getattr(request, "project_preset", None),
-            values=getattr(request, "typed", None),
-            extra=getattr(request, "extra", ()),
-            left_out=getattr(request, "left_out", ()),
-            filled=getattr(request, "filled", ()),
-        )
-        if terminal.agent() is not None:
-            fence.refuse_person_only(resolved.harness)
-        return
-    if not terminal.keyboard() or terminal.agent() is not None:
-        fence.refuse_person_only(resolved.harness)
+def _parent_name(parent: store.LaunchRow | None) -> str | None:
+    """The comms name a reuse parent's launch ran as, as `identity.shown` writes it."""
+    if parent is None or not parent.identity:
+        return None
+    return identity.shown(parent.identity, parent.scope or None)
 
 
 def _named(request, resolved, env: Mapping[str, str] | None = None):
@@ -1072,13 +1179,16 @@ LAST = "last"
 MODEL_PIN = "model-pin"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, a fresh launch's record of what its request gave, and a new inbox
-#: one-off's slug, whose folder the row's directory already is.
+#: its own field, a fresh launch's record of what its request gave, a new inbox
+#: one-off's slug, whose folder the row's directory already is, a round step's mark,
+#: which belongs to the launch made for the step, and the name sequence of a drawn name,
+#: which a replay keeps or replaces but never draws.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
-                 presets.INBOX)
+                 presets.INBOX, "round_step", NAME_SEQUENCE)
 #: What a child's fork does not take from the stored values besides: the children the
-#: session's launch turned on, so a child never fires children. A fork made by hand
-#: keeps them.
+#: session's launch turned on, so a child never fires its parent's children; it takes
+#: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
+#: made by hand keeps them.
 FORK_DROPS = ("children",)
 
 
@@ -1107,6 +1217,8 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
         return kept
     if resolved.children:
         values = {**values, "children": [child.as_json() for child in resolved.children]}
+    elif getattr(getattr(request, "child", None), "children", None):
+        values = {**values, "children": [dict(c) for c in request.child.children]}
     sources = dict(resolved.sources)
     for name in getattr(request, "left_out", None) or ():
         if not str(name).startswith(presets.CHILD_PREFIX):
@@ -1127,6 +1239,12 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     bound = getattr(request, "wall_clock_s", None)
     if bound is not None:
         kept[waiter.BOUND] = int(bound)
+    round_step = getattr(request, "round_step", None)
+    if round_step:
+        kept["round_step"] = dict(round_step)
+    name_sequence = getattr(resolved, "name_sequence", None)
+    if name_sequence:
+        kept[NAME_SEQUENCE] = str(name_sequence)
     return {**values, "sources": sources, "filled": filled, **kept}
 
 
@@ -1205,15 +1323,33 @@ def _fork_name(request: ReplayRequest) -> tuple[str | None, str | None]:
     """The comms name and scope a fork made by hand takes: its session's name with
     `-fork-` and a tag from the fork's request id (`builder@acme` forked as request
     `3f2a1b9c-...` is `builder-fork-3f2a1b9c@acme`), so each fork of one session has a
-    name of its own; (None, None) for a child fork, a session with no comms name, or
-    where comms is not installed."""
-    row = request.row
-    if request.child is not None or not row.identity or not slots.links("comms"):
+    name of its own; (None, None) for a session with no comms name, or where comms is
+    not installed. A child fork takes one only when a child of its own reports to it
+    (`child_comms_name`)."""
+    if request.child is not None and not reports_to_it(request.child.children):
+        return None, None
+    return child_comms_name(request.row, request.request_id)
+
+
+def reports_to_it(kids: Sequence[Mapping[str, object]]) -> bool:
+    """Whether any of a child's own children (`ChildMark.children`) reports to it through
+    comms, so it needs a comms name to receive the report."""
+    return any((dict(kid.get("report") or {})).get("to") == "parent"
+               and str(kid.get("route") or "session") == "session" for kid in kids)
+
+
+def child_comms_name(row: store.LaunchRow,
+                     request_id: str | None) -> tuple[str | None, str | None]:
+    """The comms name and scope a fork of `row`, or a child launched from it, takes:
+    `row`'s name with `-fork-` and a tag from `request_id`. Never a child's own granted
+    sender name, `<local>-<child>`: a child's name holds no hyphen. (None, None) for a
+    row with no comms name, or where comms is not installed."""
+    if not row.identity or not slots.links("comms"):
         return None, None
     local, at, domain = str(row.identity).partition("@")
-    tag = "".join(c for c in str(request.request_id or "").lower()
+    tag = "".join(c for c in str(request_id or "").lower()
                   if c.isascii() and c.isalnum())[:8] or uuid.uuid4().hex[:8]
-    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None
+    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None  # noqa: MX7 -- at is the identity's @ separator
 
 
 def _forked(request: ReplayRequest) -> Replayed:
@@ -1222,9 +1358,10 @@ def _forked(request: ReplayRequest) -> Replayed:
     preset, start posture, brief or handoff. A fork made by hand takes a comms name of
     its own (`_fork_name`), checked as any launch's is, so the children it keeps start as
     in any session; a fork comms' wrapper can't run here takes none, with a warning.
-    A child fork (`request.child`) takes no comms name, its child preset's rows over
-    those, its session name, and the request's `brief` as its first turn, and takes none
-    of the row's children, which a fork made by hand keeps."""
+    A child fork (`request.child`) takes no comms name unless a child of its own reports
+    to it, its child preset's rows over those, its session name, and the request's
+    `brief` as its first turn, and takes none of the row's children, which a fork made
+    by hand keeps: it takes the children its own preset turns on in their place."""
     row = request.row
     if request.relaunch_of or request.resume_of:
         raise ValueError("a fork is not a relaunch or a resume")
@@ -1254,6 +1391,8 @@ def _forked(request: ReplayRequest) -> Replayed:
     if request.child is not None:
         values.update({str(k): v for k, v in dict(request.child.rows).items()})
         values.update(name=request.child.session_name, brief=request.brief or "")
+        if request.child.children:
+            values["children"] = [dict(kid) for kid in request.child.children]
     if request.slot is not None:
         values["slot"] = str(request.slot)
     model_pin = request.model_pin if request.model_pin and not values.get("model") else None
@@ -1546,9 +1685,10 @@ def _comms_api():
 
 
 def _with_ids(request, harness: str):
-    """`request` with its request id, and a Claude launch's session id, minted when it
-    gives none. A resume's session id is the one it resumes, never minted; a replay that
-    has none to resume is refused."""
+    """`request` with its request id, and the session id of a launch whose harness the
+    launcher mints it for (`store.MINTED`), minted when it gives none. A resume's session
+    id is the one it resumes, never minted; a replay that has none to resume is
+    refused."""
     if getattr(request, "replay", False):
         session_id = request.session_id
         if request.resume_of:
@@ -1557,21 +1697,22 @@ def _with_ids(request, harness: str):
                 raise Refusal("resume", f"launch {request.row.request_id} has no session id "
                                         "to resume", "a Codex launch made without turns' "
                                                      "host has none: use codex resume")
-        elif harness == "claude" and not session_id:
+        elif harness in store.MINTED and not session_id:
             session_id = str(uuid.uuid4())
         return dataclasses.replace(request,
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
              "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "child")
+             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child",
+             "queue_dirs", "queue_dirs_line")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
     reuse = getattr(request, "reuse", None)
     if reuse is not None and reuse.kind == "resume":
         session_id = reuse.session_id
-    if harness == "claude" and not session_id:
+    if harness in store.MINTED and not session_id:
         session_id = str(uuid.uuid4())
     return SimpleNamespace(**given, request_id=request_id, session_id=session_id)
 
@@ -1595,7 +1736,7 @@ def _actor(request, caller: Mapping[str, str]) -> str:
 def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
                 handoff_key: str | None = None) -> None:
     """What a launch makes before its start: Claude's system prompt file and settings run
-    file, a plain launch's first-turn run file, a scratch
+    file, a plain or Pi launch's first-turn run file, a scratch
     launch's directory (0700, never removed by the launcher), a new inbox one-off's
     folder (made by notes, `make_inbox`), and the handoff folder its
     identity block names when it has a handoff key. The scratch folder's parent is made
@@ -1663,6 +1804,67 @@ def launch_kinds(session_ids: Iterable[str], *,
     return store.kinds(session_ids, timeout=timeout_s)
 
 
+def stuck(session_id: str, *, timeout_s: float = 1.0) -> bool:
+    """Whether ``session_id`` has a stuck mark with no model request since it.
+
+    False when no launch holds the id, no launch log exists, the request history cannot
+    be read, the unanswered-input threshold has not been reached, or no ``stuck`` event
+    marks the current request-free stretch. Raises ``Busy`` when the launch log is held
+    past ``timeout_s`` seconds, and ``moxi.store.StoreTooNew`` when a newer launcher
+    wrote it.
+    """
+    from . import stuck as stuck_read
+
+    with store.reading(timeout=timeout_s) as conn:
+        if conn is None or (row := store.resolve(conn, session_id)) is None:
+            return False
+        if not stuck_read._marked(conn, row, session_id, None):
+            return False
+        found = stuck_read.read(conn, row, session_id)
+        return found.stuck and stuck_read._marked(
+            conn, row, session_id, found.newest_request_at)
+
+
+class ForkPoint(NamedTuple):
+    """Where a fork began (interface 6): `parent`, the session id the fork copied, and
+    `created_at`, when the launcher wrote the fork's first launch row, UTC ISO 8601 text
+    as the launch log stores it (`store.stamp`)."""
+
+    parent: str
+    created_at: str
+
+
+def fork_points(session_ids: Iterable[str], *,
+                timeout_s: float = 1.0) -> dict[str, ForkPoint | None]:
+    """Interface 6: each of `session_ids`' fork point, read in one opening of the launch
+    log; None for an id whose launch is no fork, that no launch holds, or whose first fork
+    launch the log no longer holds. With no launch log every id answers None. Raises
+    `Busy` when the log is held past `timeout_s` seconds, and `moxi.store.StoreTooNew`
+    when a newer launcher wrote it."""
+    ids = list(dict.fromkeys(session_ids))
+    if not ids:
+        return {}
+    with store.reading(timeout=timeout_s) as conn:
+        if conn is None:
+            return dict.fromkeys(ids)
+        return {sid: _fork_point(conn, sid) for sid in ids}
+
+
+def _fork_point(conn: sqlite3.Connection, session_id: str) -> ForkPoint | None:
+    """The fork point of the launch `session_id` belongs to: its `resume_of` chain
+    followed back to the launch that made the fork."""
+    row = store.resolve(conn, session_id)
+    seen: set[str] = set()
+    while row is not None and row.fork_of and row.resume_of:
+        seen.add(row.request_id)
+        if row.resume_of in seen:
+            return None
+        row = store.get(conn, row.resume_of)
+    if row is None or not row.fork_of:
+        return None
+    return ForkPoint(row.fork_of, row.created_at)
+
+
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
          stamps: Mapping[str, str] | None = None, request_id: str | None = None,
          brief: str | None = None, brief_file: str | None = None,
@@ -1708,9 +1910,9 @@ def exit_session(session_id: str, *, dry_run: bool = False,
 
 
 def slots_here() -> bool:
-    """Interface 3: whether tmux slots run here, as the launcher reads it for a slot
+    """Interface 3: whether slots run here, as the launcher reads it for a slot
     launch and for a launch row's `when.slot` condition: slots is installed and its
-    `supported()` says so. False on native Windows, where slots refuse to run. Never
+    `supported()` says so. Never
     raises."""
     from .catalog import slots_here as here
 
@@ -1806,7 +2008,8 @@ def _result(composition: Composition, request_id: str, session_id: str | None,
         state=started.state, exit_code=started.exit_code, session_id=session_id,
         mode=composition.mode, reason=started.reason, pid=started.pid,
         argv=composition.argv, warnings=warnings,
-        line=started.line or f"launch {request_id} {started.state}",
+        line=(started.line or f"launch {request_id} {started.state}")
+             + _account_note(composition.values, composition.harness),
         outcome=started.outcome, slot=started.slot, base=base, finding=started.finding,
         slot_made=started.slot_made)
 
@@ -1819,7 +2022,21 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
         mode=row.values.get("mode"), reason=row.reason, pid=row.pid, duplicate=True,
         argv=tuple(row.argv), slot=row.slot,
         line=f"launch {row.request_id} was already made; it is {row.state}{reason}, and "
-             "nothing was started again")
+             "nothing was started again" + _account_note(row.values, row.harness))
+
+
+def _account_note(values: Mapping[str, object], harness: str) -> str:
+    """The printed note when an inherited harness folder lost to account resolution."""
+    inherited = values.get(accounts.INHERITED_PROFILE_DIR)
+    if not inherited:
+        return ""
+    account = values.get(accounts.ACCOUNT) or accounts.UNLISTED
+    source = values.get(accounts.ACCOUNT_SOURCE) or "account resolution"
+    facts = harness_table.built_in().get(harness) or harness_table.known().get(harness)
+    variable = facts.own_dir_env if facts is not None and facts.own_dir_env \
+        else "CLAUDE_CONFIG_DIR"
+    return (f"; inherited {variable} {inherited} not used; account {account} "
+            f"from {source}")
 
 
 __all__ = [
@@ -1831,6 +2048,7 @@ __all__ = [
     "DeclarationOtherName",
     "DeclarationUnknown",
     "DeclarationUsed",
+    "ForkPoint",
     "IdentityRefused",
     "IdentityTaken",
     "KEEP_WARM_ENV",
@@ -1860,10 +2078,12 @@ __all__ = [
     "TURNS_ENV",
     "alive",
     "check",
+    "child_comms_name",
     "child_env",
     "exit_code",
     "exit_session",
     "fork",
+    "fork_points",
     "launch",
     "launch_child",
     "launch_env",
@@ -1874,12 +2094,15 @@ __all__ = [
     "prepare",
     "preview",
     "release_hold",
+    "reports_to_it",
     "reuse_mismatch",
     "running",
     "session_roots",
     "settable_rows",
     "slots_here",
+    "stuck",
     "turn_result_path",
+    "usage_state_home",
     "wait_report",
     # keep-sorted end
 ]

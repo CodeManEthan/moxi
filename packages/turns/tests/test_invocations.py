@@ -128,6 +128,24 @@ def test_word_before_the_launch_bound_keeps_it_open(made, word):
     assert invs.state("i1")["state"] in (OPEN, IN_FLIGHT)
 
 
+def test_the_life_bound_starts_at_launched_and_caps_only_an_open_invocation(made):
+    invs, told = made()
+    invs.register("i1", "sub", launch_s=1, life_s=0.2)
+    time.sleep(0.15)
+    assert invs.state("i1")["state"] == OPEN
+    invs.launched("i1", "launch-1")
+    time.sleep(0.1)
+    assert invs.state("i1")["state"] == OPEN
+    assert _until(lambda: told)
+    assert told[0].end == "capped" and "from launch" in told[0].reason
+
+    invs.register("i2", "sub", launch_s=1, life_s=0.1)
+    invs.launched("i2", "launch-2")
+    invs.accepted("i2")
+    time.sleep(0.2)
+    assert invs.state("i2")["state"] == IN_FLIGHT
+
+
 def test_a_newer_firing_supersedes_an_open_one_of_the_same_child(made):
     invs, told = made()
     invs.register("i1", "sub", launch_s=30)
@@ -281,6 +299,17 @@ def test_a_child_endpoint_that_never_comes_up_ends_it_child_gone(made):
     invs.launched("i1", "launch-1", session_id="child-s")
     assert _until(lambda: told)
     assert told[0].end == "child-gone" and "never came up" in told[0].reason
+
+
+def test_a_life_bound_does_not_extend_the_search_for_the_childs_endpoint(made):
+    """A missing endpoint ends at the launch bound, even when a life bound is set."""
+    invs, told = made(find=lambda sid: None)
+    invs.register("i1", "sub", launch_s=0.3, life_s=30)
+    begun = time.monotonic()
+    invs.launched("i1", "launch-1", session_id="child-s")
+    assert _until(lambda: told)
+    assert told[0].end == "child-gone" and "never came up" in told[0].reason
+    assert time.monotonic() - begun < 2
 
 
 # -- through the endpoint ---------------------------------------------------------------

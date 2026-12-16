@@ -16,14 +16,18 @@ packages/moxi/src/moxi/_settle.py	nohup	the POSIX command that starts a program 
 packages/moxi/src/moxi/ipc/_pipe.py	INFINITE	the Windows API's constant for a wait with no timeout
 packages/moxi/src/moxi/modules.py	EntryPoint.load	the method of importlib.metadata's EntryPoint class that imports the entry point
 packages/moxi/src/moxi/place.py	ERROR_NOT_SAME_DEVICE	the Windows API's error code for a move from one volume to another
+packages/moxi/src/moxi/proc.py	CREATE_SUSPENDED	the Windows API's creation flag that starts a process with its thread suspended
 packages/moxi/src/moxi/proc.py	KERN_PROC_PID	the macOS sysctl name for one process's kinfo_proc
 packages/moxi/src/moxi/proc.py	kp_eproc.e_ppid	the parent pid field of macOS's struct kinfo_proc
 packages/moxi/src/moxi/proc.py	kp_proc.p_pid	the pid field of macOS's struct kinfo_proc
 packages/moxi/src/moxi/proc.py	kthreadd	Linux's kernel thread daemon, pid 2
 packages/moxi/src/moxi/proc.py	p_pid	the pid field of macOS's struct kinfo_proc
 packages/moxi/src/moxi/terminal/_walk.py	hidepid	the Linux /proc mount option that hides other users' processes
+packages/moxi/src/moxi/terminal/_walk.py	pypy3	PyPy's interpreter program, named as one of the Python base names the walk reads as an interpreter
+packages/moxi/src/moxi/units/_listener.py	TCPS_LISTEN	macOS's TCP state of a listening socket, in netinet/tcp_fsm.h
 packages/moxi/tests/test_run.py	CommandLineToArgvW	the Windows API function whose rules split a command line
 packages/moxi/tests/test_settle_procs.py	nohup	the POSIX command that starts a program with hang-ups ignored
+packages/moxi/tests/test_units_listener.py	tcpi_state	the TCP state field of macOS's struct tcp_connection_info
 packages/publishing/src/moxi_publishing/doctor.py	pushInsteadOf	git's config key that rewrites a remote's URL for pushes only
 packages/repo/src/moxi_repo/commit_rules.py	core.commentString	a git config key, the comment prefix of commit messages
 packages/repo/src/moxi_repo/commit_rules.py	find_separator	the function in git's trailer code that finds a trailer's separator
@@ -33,6 +37,8 @@ packages/sessions/src/moxi_sessions/codex.py	interacted	a kind of Codex's SubAge
 packages/sessions/src/moxi_sessions/codex.py	security_risk_score	an event_msg payload type Codex can write to a rollout
 packages/sessions/src/moxi_sessions/codex.py	should_persist_event_msg	the function in Codex's rollout policy that picks the event_msg types it persists
 packages/sessions/src/moxi_sessions/codex.py	should_persist_response_item	the function in Codex's rollout policy that picks the response_item types it persists
+packages/sessions/src/moxi_sessions/pi.py	PI_CODING_AGENT_SESSION_DIR	the environment variable Pi reads its session folder from
+packages/sessions/src/moxi_sessions/pi.py	sessionDir	the key of Pi's settings that names its session folder
 packages/sessions/src/moxi_sessions/shape.py	gen_ai.conversation.id	an attribute name of the OpenTelemetry GenAI conventions
 packages/sessions/src/moxi_sessions/shape.py	gen_ai.provider.name	an attribute name of the OpenTelemetry GenAI conventions
 packages/sessions/src/moxi_sessions/shape.py	gen_ai.request.model	an attribute name of the OpenTelemetry GenAI conventions
@@ -41,12 +47,16 @@ packages/sessions/src/moxi_sessions/shape.py	gen_ai.response.model	an attribute 
 packages/sessions/src/moxi_sessions/shape.py	gen_ai.tool.call.id	an attribute name of the OpenTelemetry GenAI conventions
 packages/sessions/src/moxi_sessions/shape.py	gen_ai.tool.name	an attribute name of the OpenTelemetry GenAI conventions
 packages/sessions/src/moxi_sessions/shape.py	isApiErrorMessage	a boolean Claude Code writes on a transcript line
+packages/sessions/src/moxi_sessions/source.py	PI_CODING_AGENT_SESSION_DIR	the environment variable Pi reads its session folder from
+packages/sessions/src/moxi_sessions/source.py	sessionDir	the key of Pi's settings that names its session folder
 packages/turns/src/moxi_turns/additions.py	mcp__name__tool	the shape of an MCP tool rule in Claude Code's permission syntax
 packages/turns/src/moxi_turns/claude_endpoint.py	AgentStatus	Claude Code's type for an agent's status
 packages/turns/src/moxi_turns/codex.py	multi_agent_v2	the name of a Codex feature that spawns subagents
 packages/turns/src/moxi_turns/codex_protocol.py	CollabAgentStatus	Codex's app-server type for a collab agent's status
 packages/turns/src/moxi_turns/codex_protocol.py	multi_agent_v2	the name of a Codex feature that spawns subagents
+packages/turns/src/moxi_turns/tool_list.py	models.generateImages	a function Pi's codemode gives a script, which makes an image model call
 packages/turns/tests/test_codex_tool_hooks.py	matches_matcher	the Codex function that reads a hook's tool matcher
+packages/turns/tests/test_tool_list.py	normalizePath	the function of Pi's that places a path it is given
 packages/ui/src/moxi_ui/gateway/endpoint.py	sun_path	the path field of the system's Unix socket address struct
 packages/ui/src/moxi_ui/listen.py	SD_LISTEN_FDS_START	systemd's constant for the first descriptor it passes a socket-activated service
 packages/ui/src/moxi_ui/loopback/serve.py	cr_uid	the uid field of macOS's struct xucred
@@ -55,5 +65,13 @@ packages/ui/src/moxi_ui/testing/phone.py	SSLSocket.shutdown	the shutdown method 
 packages/ui/tests/squatter.py	Server.close_clients	the asyncio Server method added in Python 3.13
 packages/ui/web/src/passkey.ts	toJSON	the WebAuthn method that gives a credential as JSON
 packages/secrets/src/moxi_secrets/paths.py	--env-file	an example of a flag joined to a path by "=", as container tools take it
+packages/slots/src/moxi_slots/wezterm.py	--prefer-mux	WezTerm CLI flag forbidden by slots' single CLI call rule
+packages/slots/src/moxi_slots/watcher.py	--daemonize	WezTerm mux server flag not used because slots runs the mux in the foreground
+packages/slots/tests/test_live_launch.py	LC_CTYPE	the POSIX locale variable for character classes, which Python on macOS sets at its start under a C locale
+packages/slots/tests/test_live_launch.py	__CF_USER_TEXT_ENCODING	the variable macOS CoreFoundation keeps a process's text encoding in, which Python on macOS sets at its start
+packages/comms/src/moxi_comms/claimhold.py	CREATE_SUSPENDED	the Windows process creation flag that starts a child suspended
+packages/moxi/tests/test_settle.py	nohup	the POSIX command that starts a program immune to hangups
 packages/moxi/src/moxi/_win.py	CREATE_SUSPENDED	the Windows API's creation flag that starts a process with its thread suspended
 packages/moxi/src/moxi/_win.py	CreateProcess	the Windows API function that starts a process
+packages/moxi/src/moxi/paths.py	normalizePath	the function of Pi's that places a path it is given
+packages/moxi/tests/test_paths.py	getAgentDir	the function of Pi's that gives its agent folder

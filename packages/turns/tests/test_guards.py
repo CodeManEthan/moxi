@@ -533,7 +533,7 @@ def test_an_own_judge_needs_its_own_file():
 
 @pytest.mark.parametrize("entry, why", [
     ("rel/guards.toml", "not an absolute path"),
-    ("/x/guards.yaml", "a .toml or a .py file"),
+    (os.path.abspath("/x/guards.yaml"), "a .toml or a .py file"),
 ])
 def test_a_file_entry_of_the_wrong_form_is_a_problem(entry, why):
     loaded = load([entry])
@@ -551,6 +551,7 @@ def test_a_missing_or_raising_py_file_fails_as_a_whole(tmp_path):
 
 def test_a_tilde_entry_is_a_file(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     (tmp_path / "g.toml").write_text('[[guard]]\nname = "g"\ncalls = {}\ndeny = "n"\n')
     assert [o.id for o in load(["~/g.toml"]).on] == ["file:g.g"]
     assert guards.is_file_entry("~/g.toml") and not guards.is_file_entry("turns.removal")
@@ -560,7 +561,10 @@ def test_a_tilde_entry_is_a_file(tmp_path, monkeypatch):
 
 def test_turns_settings_declare_the_keys_with_their_defaults():
     keys = config.schema().keys
-    expect = {"guards.run": ("list", [], "use"),
+    expect = {"acp.v2_harnesses": ("list", [], "start"),
+              "acp.commands": ("table", {}, "start"),
+              "acp.bundled_cli": ("list", [], "start"),
+              "guards.run": ("list", [], "use"),
               "guards.removal": ("bool", False, "use"),
               "guards.no_nested_agents": ("bool", False, "use"),
               "guards.question_mode": ("bool", False, "use"),

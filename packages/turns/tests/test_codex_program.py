@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
@@ -16,6 +17,7 @@ import pytest
 import fake_codex
 import moxi_turns
 from conftest import write_config
+from moxi_dev.testing import toml_string
 from moxi_turns import codex_appserver, codex_hooks, codex_shell
 from moxi_turns.codex import CodexHarness, rows
 from moxi_turns.procs import with_stdin
@@ -46,7 +48,7 @@ def stub(bare_path, monkeypatch, tmp_path):
 
 
 def _program(turns_env, value: str) -> None:
-    write_config(turns_env, f"[codex]\nprogram = {value!r}\n")
+    write_config(turns_env, f"[codex]\nprogram = {toml_string(value)}\n")
 
 
 class Recording(FakeAppServer):
@@ -83,11 +85,12 @@ def test_with_a_full_path_set_the_host_and_the_pull_run_it(turns_env, stub):
         assert Recording.argvs[0][0] == str(path)
     finally:
         endpoint.stop("the test ended")
+    assert (_binary_row().state, _binary_row().detail) == ("ok", str(path))
+    if sys.platform == "win32":
+        pytest.skip("Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
     reading = moxi_turns.codex_rate_limits(timeout_s=10)
     assert reading is not None and reading.via == "app-server"
     assert len(fake_codex.events(records, "app-server")) == 1
-    row = _binary_row()
-    assert (row.state, row.detail) == ("ok", str(path))
 
 
 def test_a_bare_name_is_looked_up_on_path(turns_env, stub, monkeypatch):

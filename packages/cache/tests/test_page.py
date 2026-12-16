@@ -25,8 +25,6 @@ from moxi import modules
 from moxi_cache import api, page, pagehandlers, records
 from moxi_dev.testing import PROC_WAIT_S
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="cache runs on Linux only")
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "T" * 43
@@ -99,7 +97,8 @@ def value(rows: list[dict], reading: dict | None = None, today: str = TODAY) -> 
     """The topic's value when the page server is up."""
     return {"state": "up", "detail": None, "today": today, "reading": reading,
             "clocks": rows, "harness_names": {"claude": "Claude Code",
-                                                "codex": "Codex", "opencode": "OpenCode"}}
+                                                "codex": "Codex", "opencode": "OpenCode",
+                                                "pi": "Pi"}}
 
 
 def conforms(sent, shape) -> bool:
@@ -254,7 +253,7 @@ def test_clocks_sends_every_record_in_exactly_the_declared_shape():
     assert set(body) == {"now", "state", "detail", "today", "reading", "clocks",
                          "harness_names"}
     assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
-                                      "opencode": "OpenCode"}
+                                      "opencode": "OpenCode", "pi": "Pi"}
     assert before <= body["now"] <= time.time()
     assert (body["state"], body["detail"], body["today"]) == ("up", None, TODAY)
     assert body["reading"] is None
@@ -545,7 +544,7 @@ def test_the_topic_publishes_the_error_and_then_up_once_the_listing_recovers(mon
             assert data == {"state": "error", "detail": UNEXPECTED.format("PermissionError"),
                             "today": TODAY, "reading": None, "clocks": [],
                             "harness_names": {"claude": "Claude Code", "codex": "Codex",
-                                              "opencode": "OpenCode"}}
+                                              "opencode": "OpenCode", "pi": "Pi"}}
             raising.pop(0)
             _, data = await stream.next(PROC_WAIT_S)
             assert data["detail"] == UNEXPECTED.format("RuntimeError")
@@ -611,7 +610,6 @@ WITHOUT_UI = textwrap.dedent("""
 
     import moxi_cache.api
     import moxi_cache.cli
-    import moxi_cache.doctor
     import moxi_cache.module
     import moxi_cache.segment
     import moxi_cache.watch
@@ -649,7 +647,7 @@ def test_the_announcement_names_the_page_and_its_components():
     from moxi_cache import module
 
     assert module.PAGE == "moxi_cache.page:PAGE"
-    assert module.OPTIONAL == {"ui": "The cache panel and its chip in the browser UI shell."}
+    assert module.OPTIONAL["ui"] == "The cache panel and its chip in the browser UI shell."
     assert set(module.COMPONENTS) == {"page", "chip"}
     assert module.COMPONENTS["chip"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "the harness's session id"}}

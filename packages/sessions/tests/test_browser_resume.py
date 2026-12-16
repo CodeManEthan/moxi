@@ -21,7 +21,7 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from moxi_sessions.testing import ClaudeTranscript
+from moxi_sessions.testing import ClaudeTranscript, PiSession
 from test_browser_list import env_of, open_list, sid
 from test_browser_opened import open_row
 
@@ -33,6 +33,7 @@ with_launcher = pytest.mark.skipif(not any(found.name == "launcher" for found in
                                    reason="moxi-launcher is not installed")
 
 SID = sid(1)
+PI_SID = "0190d000-0000-7000-8000-000000000001"
 PANEL = "#moxi-panel > moxi-sessions-page"
 RESUME = "/m/launcher/api/resume"
 PAST = "**/m/launcher/api/sessions?session=*"
@@ -47,6 +48,17 @@ def seed(env: dict[str, str]) -> None:
     transcript.user("Find out why the deploy failed.", origin="human")
     transcript.assistant("Found it: the warmer starts first.")
     transcript.write()
+
+
+def seed_pi(env: dict[str, str]) -> None:
+    """One Pi session flat in the session folder the shell's environment sets, as Pi files
+    it there, so Pi finds it by its id."""
+    session = PiSession(env["PI_CODING_AGENT_SESSION_DIR"], session_id=PI_SID, cwd="/work/proj-pi",
+                        start=time.time() - 300)
+    session.path = Path(env["PI_CODING_AGENT_SESSION_DIR"]) / session.path.name
+    session.user("Rename the flag.")
+    session.assistant("Renamed it.")
+    session.write()
 
 
 def past(**fields) -> dict:
@@ -67,9 +79,9 @@ def posts_of(page) -> list[str]:
     return found
 
 
-def asked(page, action):
-    """Runs `action` and waits for launcher's answer about `SID` it makes the page ask."""
-    with page.expect_response(lambda response: f"/m/launcher/api/sessions?session={SID}" in response.url):
+def asked(page, action, session: str = SID):
+    """Runs `action` and waits for launcher's answer about `session` it makes the page ask."""
+    with page.expect_response(lambda response: f"/m/launcher/api/sessions?session={session}" in response.url):
         action()
 
 
@@ -85,20 +97,23 @@ def opened_box(page, posts: list[str]) -> None:
     assert posts == []
 
 
-def session_head(page):
+def session_head(page, harness: str = "claude", session: str = SID):
     """The session page's header, once launcher has answered about its session."""
-    asked(page, lambda: page.goto(f"/m/sessions/claude/{SID}"))
+    asked(page, lambda: page.goto(f"/m/sessions/{harness}/{session}"), session)
     return page.locator(PANEL).locator('[data-part="head"]')
 
 
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
-    return env_of(tmp_path_factory.mktemp("resume-full"))
+    base = tmp_path_factory.mktemp("resume-full")
+    options = env_of(base)
+    return {"env": {**options["env"], "PI_CODING_AGENT_SESSION_DIR": str(base / "pi-sessions")}}
 
 
 @pytest.fixture(scope="module")
 def seeded(ui_shell) -> None:
     seed(ui_shell.env)
+    seed_pi(ui_shell.env)
 
 
 @pytest.fixture(scope="module")
@@ -126,6 +141,27 @@ def test_a_session_launcher_never_launched_draws_no_resume(seeded, ui_page):
     expect(detail.locator('[data-action="box"]')).to_have_count(0)
 
     head = session_head(ui_page)
+    expect(head.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
+    expect(ui_page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
+
+
+@with_launcher
+def test_a_pi_session_shows_its_resume_command_and_no_resume_link(seeded, ui_page):
+    view = open_list(ui_page)
+    detail = None
+
+    def open_it() -> None:
+        nonlocal detail
+        _, detail = open_row(view, "pi", PI_SID)
+
+    asked(ui_page, open_it, PI_SID)
+    expect(detail.locator('[data-line="resume"] code')).to_have_text(f"pi --session {PI_SID}")
+    expect(detail.locator('[data-line="resume"] .k')).to_have_text("Resume")
+    expect(detail.locator(".foot > *")).to_have_text(["Open", "Copy id"])
+    expect(detail.locator('[data-action="box"]')).to_have_count(0)
+    expect(ui_page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
+
+    head = session_head(ui_page, "pi", PI_SID)
     expect(head.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
     expect(ui_page.get_by_role("link", name="Resume", exact=True)).to_have_count(0)
 

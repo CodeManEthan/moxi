@@ -201,7 +201,7 @@ def test_a_tool_name_two_providers_declare_is_refused_for_both(front):
         tools = (await request(f, "POST", "/mcp", {"jsonrpc": "2.0", "id": 2,
                                                    "method": "tools/list", "params": {}},
                                headers=bearer())).json()["result"]["tools"]
-        assert [t["name"] for t in tools] == ["only_alpha"]
+        assert [t["name"] for t in tools] == ["facilitate", "only_alpha"]
         got = await request(f, "POST", "/mcp", call("echo"), headers=bearer())
         assert got.json()["result"]["isError"]
         assert one.calls == two.calls == []
@@ -221,7 +221,7 @@ def test_a_provider_whose_start_raises_loads_no_tools_while_the_other_serves(fro
         tools = (await request(f, "POST", "/mcp", {"jsonrpc": "2.0", "id": 2,
                                                    "method": "tools/list", "params": {}},
                                headers=bearer())).json()["result"]["tools"]
-        assert [t["name"] for t in tools] == ["echo"]
+        assert [t["name"] for t in tools] == ["facilitate", "echo"]
         rows = f.host.registry.status_rows()
         assert rows[0] == ("bad", "fail", "its start failed: RuntimeError")
         assert ("good bound", "ok", "the fake is up") in rows
@@ -346,7 +346,7 @@ def test_the_host_fields_are_the_request_rows_own():
     from moxi_connector.provider import HOST_FIELDS
 
     full = Call("0123456789ab", "POST", "mcp", 0.0, forwarded_for="203.0.113.9",
-                dropped=True)
+                dropped=True, fields={"facilitate": "on", "reminded": True})
     assert set(full.row()) == HOST_FIELDS
 
 
@@ -396,6 +396,34 @@ def test_a_good_entry_loads_its_provider(monkeypatch):
         name="demo", target="fake_provider_mod:P", distribution="moxi-demo")])
     [entry] = providers_mod.load()
     assert entry.state == "loaded" and isinstance(entry.provider, Provider)
+
+
+def test_providers_of_interfaces_three_and_six_each_get_their_own_session_taker(monkeypatch):
+    """Loaded from the group: an interface-3 provider is handed the session id alone, an
+    interface-6 one the identifier with it, and one that declares both only the latter."""
+    from moxi import modules
+
+    got: list[tuple] = []
+    older = Provider(on_chat_session=lambda session: got.append(("older", session)))
+    newer = Provider(on_identified_session=lambda identifier, session: bool(
+        got.append(("newer", identifier, session))) or True)
+    both = Provider(on_chat_session=lambda session: got.append(("both-old", session)),
+                    on_identified_session=lambda identifier, session: bool(
+                        got.append(("both", identifier, session))))
+    monkeypatch.setitem(sys.modules, "fake_takers_mod",
+                        SimpleNamespace(OLDER=older, NEWER=newer, BOTH=both))
+    monkeypatch.setattr(modules, "extensions", lambda group: [
+        SimpleNamespace(name=name, target=f"fake_takers_mod:{name.upper()}",
+                        distribution=f"moxi-{name}") for name in ("older", "newer", "both")])
+    registry = providers_mod.Registry(providers_mod.load())
+    run(registry.start({}))
+    takers = registry.takers()
+    assert [module for module, _ in takers] == ["both", "newer", "older"]
+    answers = {module: take("claude-call", "session_x") for module, take in takers}
+    assert answers == {"both": False, "newer": True, "older": None}
+    assert sorted(got) == [("both", "claude-call", "session_x"),
+                           ("newer", "claude-call", "session_x"), ("older", "session_x")]
+    assert not any(row.name.endswith("session") for row in registry.status_rows())
 
 
 # -- the seam rule: the host imports nothing of a provider --------------------------------
@@ -528,3 +556,46 @@ def test_a_port_another_listener_holds_is_port_taken():
         assert taken.sock is None and taken.why == "port-taken"
     finally:
         held.close()
+
+
+def _launchd_passing(sock):
+    """A stand-in for launchd's `launch_activate_socket` that hands over a copy of
+    `sock`'s descriptor under the connector's key."""
+    from moxi_connector import listen
+
+    def activate(key):
+        assert key == listen.LISTENERS
+        return 0, [sock.dup().detach()]
+    return activate
+
+
+def test_a_listener_on_127_0_0_1_that_launchd_passes_is_taken():
+    import socket
+
+    from moxi_connector import listen
+
+    held = listen.bind(0)
+    try:
+        taken = listen.inherited(env={}, activate=_launchd_passing(held), platform="darwin")
+        try:
+            assert taken is not None
+            assert taken.getsockname() == held.getsockname()
+            assert taken.type == socket.SOCK_STREAM and not taken.getblocking()
+        finally:
+            taken.close()
+    finally:
+        held.close()
+
+
+def test_a_socket_launchd_passes_bound_but_not_listening_is_refused():
+    import socket
+
+    from moxi_connector import listen
+
+    bound = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        bound.bind(("127.0.0.1", 0))
+        with pytest.raises(listen.Unusable, match="isn't listening"):
+            listen.inherited(env={}, activate=_launchd_passing(bound), platform="darwin")
+    finally:
+        bound.close()

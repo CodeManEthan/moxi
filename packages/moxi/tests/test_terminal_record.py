@@ -31,7 +31,8 @@ posix_only = pytest.mark.skipif(WINDOWS, reason="POSIX modes and ttys")
     "MOXI_CACHE_DEVICE", "MOXI_LOADOUT_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
     "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "HOME", "USERPROFILE",
     "HOMEDRIVE", "HOMEPATH", "WIN_PD_OVERRIDE_APPDATA", "WIN_PD_OVERRIDE_LOCAL_APPDATA",
-    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "GROK_HOME", "PATH", "PATHEXT"])
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "GROK_HOME", "PI_CODING_AGENT_DIR",
+    "PATH", "PATHEXT"])
 def test_the_set_holds_each_name_the_resolvers_read(name):
     assert in_set(name, fold=False)
 
@@ -41,7 +42,8 @@ def test_the_set_s_harness_names_are_every_shipped_row_s_home_variable():
     from moxi.terminal import _record
 
     homes = {row.own_dir_env for row in harnesses.built_in().values() if row.own_dir_env}
-    assert homes == {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "GROK_HOME"}
+    assert homes == {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "GROK_HOME",
+                     "PI_CODING_AGENT_DIR"}
     assert homes <= _record.FIXED
 
 
@@ -372,7 +374,7 @@ def test_on_windows_a_terminal_is_a_keyboard_only_as_a_console_or_the_pty_pipe(m
     handle must be a console's or the pty pipe."""
     asked = []
     monkeypatch.setattr(_record, "console", lambda fd: asked.append(fd) or False)
-    monkeypatch.setattr(_record, "pty_pipe", lambda fd: False)
+    monkeypatch.setattr(_record, "pty_pipe", lambda fd, *, is_output: False)
     leader, follower = os.openpty()
     try:
         with os.fdopen(follower, "rb", closefd=False) as fh:
@@ -394,7 +396,7 @@ def test_the_console_test_is_false_off_windows_and_for_a_bad_descriptor():
 
 
 def test_a_pipe_counts_only_on_windows(monkeypatch):
-    monkeypatch.setattr(_record, "pty_pipe", lambda fd: True)
+    monkeypatch.setattr(_record, "pty_pipe", lambda fd, *, is_output: True)
     monkeypatch.setattr(_record, "console", lambda fd: False)
     r, w = os.pipe()
     try:

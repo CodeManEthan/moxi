@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from moxi.paths import Layout
 
+import launcher_starts as starts
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
@@ -49,8 +50,8 @@ def env(tmp_path) -> dict:
     """A launch's environment: its own home, and Claude Code's config folder in it."""
     home = tmp_path / "h"
     home.mkdir()
-    return {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / "cc"), "PATH":
-            os.environ["PATH"]}
+    return {"HOME": str(home), "USERPROFILE": str(home),
+            "CLAUDE_CONFIG_DIR": str(home / "cc"), "PATH": os.environ["PATH"]}
 
 
 def config_of(env) -> Path:
@@ -175,7 +176,8 @@ def test_the_write_is_a_rename_beside_the_file_and_keeps_the_mode(tmp_path, env,
     assert seed.seed(repo, env).outcome == seed.SEEDED
     [(src, dst)] = renames
     assert dst == path and src.parent == path.parent and src != path
-    assert path.stat().st_mode & 0o7777 == mode
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o7777 == mode
     assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
 
 
@@ -188,14 +190,37 @@ def test_a_file_changed_once_between_read_and_rename_is_read_again(tmp_path, env
         calls.append(p)
         if len(calls) == 1:
             doc = json.loads(p.read_text())
-            doc["numStartups"] = 42
+            doc["numStartups"] = 4200
             p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
     got = seed.seed(repo, env, between=writer)
     assert got.outcome == seed.SEEDED and len(calls) == 2
     after = json.loads(path.read_text())
     # The other writer's change is kept, and the key added on top of it.
-    assert after["numStartups"] == 42
+    assert after["numStartups"] == 4200
+    assert after["projects"][str(repo)] == {"hasTrustDialogAccepted": True}
+
+
+def test_a_same_size_write_in_the_same_clock_step_is_seen_as_a_change(tmp_path, env):
+    repo = git_repo(tmp_path / "repo")
+    path = write_config(config_of(env))
+    calls = []
+
+    def writer(p: Path):
+        # A write of the same size that leaves the time as it was: what two writes in one
+        # step of Windows' clock look like.
+        calls.append(p)
+        if len(calls) == 1:
+            info = p.stat()
+            text = p.read_text(encoding="utf-8").replace('"dark"', '"mist"')
+            p.write_text(text, encoding="utf-8")
+            os.utime(p, ns=(info.st_atime_ns, info.st_mtime_ns))
+            assert p.stat().st_size == info.st_size
+
+    got = seed.seed(repo, env, between=writer)
+    assert got.outcome == seed.SEEDED and len(calls) == 2
+    after = json.loads(path.read_text())
+    assert after["theme"] == "mist"
     assert after["projects"][str(repo)] == {"hasTrustDialogAccepted": True}
 
 
@@ -206,7 +231,8 @@ def test_a_file_changed_twice_is_not_written_and_keeps_the_other_writers_bytes(t
     written = []
 
     def writer(p: Path):
-        text = json.dumps({**CONFIG, "numStartups": 50 + len(written)}, indent=2) + "\n"
+        text = json.dumps({**CONFIG, "numStartups": 500 * 10 ** len(written)},
+                          indent=2) + "\n"
         p.write_text(text, encoding="utf-8")
         written.append(text)
 
@@ -348,7 +374,7 @@ def test_a_trusted_root_with_the_setting_off_shows_no_screen_and_goes_on(
 @pytest.mark.parametrize("target", ["terminal", "headless"])
 def test_a_terminal_or_headless_launch_writes_nothing(tmp_path, harness, rig, launch_config,
                                                      monkeypatch, target):
-    monkeypatch.setattr(targets, "_execve", lambda *a: None)
+    starts.stand_in(monkeypatch, starts.ignored)
     monkeypatch.setattr(targets, "_spawn", lambda *a, **kw: 99)
     repo = git_repo(tmp_path / "repo")
     trust_setting(on=True)
@@ -381,7 +407,7 @@ def digest(path: Path) -> tuple[bytes, int]:
                                     pytest.param("slot", marks=pytest.mark.slot_target)])
 def test_a_launch_changes_only_the_trust_key_and_only_in_a_claude_slot_launch(
         tmp_path, harness, rig, launch_config, monkeypatch, target, harness_name):
-    monkeypatch.setattr(targets, "_execve", lambda *a: None)
+    starts.stand_in(monkeypatch, starts.ignored)
     monkeypatch.setattr(targets, "_spawn", lambda *a, **kw: 99)
     repo = git_repo(tmp_path / "repo")
     path = Layout("launcher").config_file()

@@ -212,6 +212,7 @@ def test_out_refuses_a_rounds_dir_and_a_rounds_own_dir(rounds, capsys, inside):
     assert not list(rounds.rglob("questions.json"))
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_out_refuses_the_rounds_dir_of_another_project_reached_by_a_link(
         rounds, tmp_path, add_project, capsys):
     add_project("proj-b", notes_root=tmp_path / "other")

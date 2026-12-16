@@ -57,6 +57,9 @@ U_KEYS = ("anon", "shmem", "kernel", "slab_reclaimable")
 #: The core's settings this module reads, each shipped 0 or false.
 POLICY_KEYS = ("memory_cap.checks", "memory_cap.dev_scopes", "memory_cap.required",
                "memory_cap.static_max_mib", "memory_cap.tests", "memory_cap.tests_max_mib")
+#: The memory gate's settings (`moxi.memgate`), read with them, each shipped 0.
+GATE_KEYS = ("memory_gate.job_need_mib", "memory_gate.psi_some_avg60_max",
+             "memory_gate.reserve_mib")
 #: What each backend measures, as the doctor names it.
 MEASURES = {
     "scope": "the cgroup's charge, page cache reclaimed before the kernel acts at MemoryMax",
@@ -72,8 +75,14 @@ _SLICE_ROOT = "moxi"
 # The waiter `capped_argv` binds a scope or watch to: this process. Tests replace it.
 _own_pid = os.getpid
 _NAME = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
-#: How a scope with a waiter is described: the reaper reads the waiter back from it.
+#: How a scope's Description starts: `moxi cap; ` and its fields, joined by `; `.
+CAP_WORDS = "moxi cap; "
+#: How a scope with a waiter and no other field is described: the reaper reads the
+#: waiter back from it.
 WAITER_WORDS = "moxi cap; waiter "
+#: The field a scope's Description carries when its starter ends its run at a line below
+#: its MemoryHigh (`Cap.line`).
+LINE_FIELD = "line"
 
 
 class CapError(OSError):
@@ -91,7 +100,10 @@ class Cap:
     max, and set only where the user manager reports the figures it throttles on. `group`
     is one of `GROUPS`, `kind` one of `KINDS`, and `name` the middle of the unit's name,
     the kind's own name when not given. With `waiter`, given by keyword, the scope is
-    bound to the process that starts it and ends with it.
+    bound to the process that starts it and ends with it. With `line`, given by keyword
+    and only on a run cap with a `high_mib`, its starter declares that it ends the run at
+    a line below that MemoryHigh, so the memory gate counts the scope's room up to its
+    MemoryHigh, not its MemoryMax (`moxi.memgate`).
     """
 
     max_mib: int | None
@@ -101,6 +113,7 @@ class Cap:
     kind: str = "run"
     name: str | None = None
     waiter: bool = field(default=True, kw_only=True)
+    line: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -129,6 +142,36 @@ class Cap:
             if self.high_mib >= self.max_mib:
                 raise ValueError(f"a cap's high_mib ({self.high_mib}) is below its "
                                  f"max_mib ({self.max_mib})")
+        if self.line and (self.kind != "run" or self.high_mib is None):
+            raise ValueError("only a run cap with a high_mib declares a line")
+
+
+@dataclass(frozen=True)
+class Described:
+    """A Moxi scope's Description, read by `described`: the waiter its last field names
+    (`waiter`, the `<pid>:<ticks>` as written, which may be malformed; None when it names
+    none), and whether it declares a line (`line`)."""
+
+    waiter: str | None
+    line: bool
+
+
+def described(words: str) -> Described | None:
+    """A scope's Description read by its fields, or None when it doesn't start with
+    `moxi cap; ` (`CAP_WORDS`), so is not one `capped_argv` wrote.
+
+    The fields follow `moxi cap; `, joined by `; `. A last field `waiter <pid>:<ticks>`
+    names the waiter; a `line` field (`LINE_FIELD`) declares the line; any other field,
+    `no waiter` among them, is ignored. `capped_argv` writes the waiter field, when there
+    is one, last, and any other field before it, so a Description that starts with
+    `moxi cap; waiter ` (`WAITER_WORDS`) has no other field."""
+    if not words.startswith(CAP_WORDS):
+        return None
+    fields = [part.strip() for part in words[len(CAP_WORDS):].split(";")]
+    waiter = None
+    if fields[-1] == "waiter" or fields[-1].startswith("waiter "):
+        waiter = fields.pop()[len("waiter"):].strip()
+    return Described(waiter=waiter, line=LINE_FIELD in fields)
 
 
 def _unit_kind(unit: str) -> str:
@@ -360,8 +403,9 @@ def capped_argv(plan: CapPlan, argv: Sequence[str | os.PathLike], *,
     if cap.waiter and ticks is None:
         raise CapError("this process's start time can't be read, so no scope can be "
                        "bound to it")
-    description = (f"{WAITER_WORDS}{waiter_pid}:{ticks}" if cap.waiter
-                   else "moxi cap; no waiter")
+    fields = [LINE_FIELD] if cap.line and host.line_figures else []
+    fields.append(f"waiter {waiter_pid}:{ticks}" if cap.waiter else "no waiter")
+    description = CAP_WORDS + "; ".join(fields)
     out = ["systemd-run", "--user", "--scope", "--quiet"]
     if host.expands:
         out.append("--expand-environment=no")
@@ -537,8 +581,9 @@ def _watch_cap(env: Mapping[str, str], above: HeldCap | None) -> HeldCap | None:
 
 @dataclass(frozen=True)
 class Policy:
-    """The core's `memory_cap.*` settings as one read: which caps are on, the figures
-    that are settings, and whether every run must be capped."""
+    """The core's `memory_cap.*` and `memory_gate.*` settings as one read: which caps
+    are on, the figures that are settings, whether every run must be capped, and the
+    memory gate's figures (`reserve_mib` 0: the gate is off)."""
 
     required: bool = False
     tests: bool = False
@@ -546,6 +591,9 @@ class Policy:
     dev_scopes: bool = False
     checks: bool = False
     tests_max_mib: int = 0
+    reserve_mib: int = 0
+    psi_some_avg60_max: float = 0.0
+    job_need_mib: int = 0
 
     def on(self) -> list[str]:
         """The keys whose caps are on, by name."""
@@ -554,19 +602,29 @@ class Policy:
 
 
 def cap_policy(env: Mapping[str, str] | None = None) -> Policy:
-    """The `memory_cap.*` keys read from the core's config file now, so a change shows at
-    the next call. A figure below 0 raises `moxi.config.ConfigError`, as a file that
-    can't be read does."""
+    """The `memory_cap.*` and `memory_gate.*` keys read from the core's config file now,
+    so a change shows at the next call. A cap figure below 0 raises
+    `moxi.config.ConfigError`, as a file that can't be read does. Gate figures are
+    validated when the gate reads them, so a bad gate figure cannot stop a capped run."""
+    return _read_policy(env, validate_gate=False)
+
+
+def _gate_policy(env: Mapping[str, str] | None = None) -> Policy:
+    """The core's cap and gate settings, with both sets of figures validated."""
+    return _read_policy(env, validate_gate=True)
+
+
+def _read_policy(env: Mapping[str, str] | None, *, validate_gate: bool) -> Policy:
     from . import config
 
     settings = config.load("moxi", config._core_schema(), env=env)
     values = {}
-    for key in POLICY_KEYS:
+    for key in (*POLICY_KEYS, *GATE_KEYS):
         value = settings[key]
-        if key.endswith("_mib") and value < 0:
-            raise config.ConfigError(settings.file, key, f"is {value}, below 0",
-                                     "set it to 0 or more MiB")
-        values[key.removeprefix("memory_cap.")] = value
+        if (key in POLICY_KEYS or validate_gate) and not isinstance(value, bool) and value < 0:
+            fix = "set it to 0 or more MiB" if key.endswith("_mib") else "set it to 0 or more"
+            raise config.ConfigError(settings.file, key, f"is {value}, below 0", fix)
+        values[key.partition(".")[2]] = value
     return Policy(**values)
 
 
@@ -636,7 +694,7 @@ def _group_row(policy: Policy, system: System):
     return Row("moxi", "memory cap tests group", "ok", detail)
 
 
-__all__ = ["BACKENDS", "CAP_JOB_ENV", "CAP_WATCH_ENV", "Cap", "CapError", "CapPlan", "GROUPS",
-           "HeldCap", "Host", "KINDS", "Policy", "System", "cap_plan", "cap_policy",
+__all__ = ["BACKENDS", "CAP_JOB_ENV", "CAP_WATCH_ENV", "Cap", "CapError", "CapPlan", "GATE_KEYS",
+           "GROUPS", "HeldCap", "Host", "KINDS", "Policy", "System", "cap_plan", "cap_policy",
            "capped_argv", "capped_here", "doctor_rows", "find_host", "set_group_figure",
            "slice_name"]

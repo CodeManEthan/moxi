@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import launcher_starts as starts
 import launcher_fake_turns as fake_turns
 from moxi import modules as moxi_modules
 from launcher_fake_harness import Harness
@@ -42,13 +43,10 @@ def work(tmp_path) -> Path:
 
 @pytest.fixture
 def no_exec(monkeypatch):
-    """exec stood in for: records what it was handed."""
+    """The terminal's start stood in for: records what it was handed."""
     seen = []
-
-    def execve(command, argv, env):
-        seen.append({"command": command, "argv": argv, "env": env})
-
-    monkeypatch.setattr(targets, "_execve", execve)
+    starts.stand_in(monkeypatch, lambda command, argv, env, cwd: seen.append(
+        {"command": command, "argv": argv, "env": env}))
     here = os.getcwd()
     yield seen
     os.chdir(here)
@@ -193,6 +191,24 @@ def test_a_child_fork_takes_its_mark_rows_name_stamps_and_brief(work, harness, n
     assert new.values["name"] == "sub-lead" and "children" not in new.values
     assert new.env["MOXI_TURNS_REPORT"] == '{"child":"sub"}'
     assert fork.child_launch(new) and not fork.child_launch(row("r1"))
+
+
+def test_a_child_fork_keeps_the_children_its_own_preset_turns_on(work, harness, no_exec):
+    parent(work)
+    conn = store.connect()
+    try:
+        stored = {**row("r1").values, "children": [{"preset": "sub", "trigger": "x"}]}
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'",
+                     (json.dumps(stored),))
+        conn.commit()
+    finally:
+        conn.close()
+    own = [{"preset": "part", "trigger": "none", "report": {"to": "none"}}]
+    mark = api.ChildMark(of=SID, name="sub", lifetime="until-report",
+                         session_name="sub-lead", children=own)
+    result, _ = fork.start(SID, request_id="r2", child=mark, brief="Split it.")
+    assert result.exit_code == 0
+    assert row("r2").values["children"] == own
 
 
 def _with_children(children):

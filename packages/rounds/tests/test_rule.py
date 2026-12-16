@@ -4,6 +4,8 @@ what each is recorded with, and what is refused."""
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from moxi import cli
 
@@ -36,15 +38,16 @@ def run(target, *argv, text=SAID, record="comms:12"):
 
 
 def printed(ruling_id, said, holder="proj-a/a-round", *, words="the operator's words",
-            question=None, chose=None):
+            question=None, chose=None, tags="none"):
     """What `rule` prints for one ruling: the sentence as recorded, the operator's
      `words` kept with it (None for none), the question it answers with the option
-    `chose`, `(key, line)`, it chose."""
+    `chose`, `(key, line)`, it chose, and its `tags` as printed (None for no line)."""
     kept = "" if words is None else f"said: {words}\n"
     answers = "" if question is None else f"answers {question[0]}: {question[1]}\n"
     if chose is not None:
         answers += f"chose {chose[0]}: {chose[1]}\n"
-    return f"Recorded as {ruling_id}: {said}\n{kept}{answers}"
+    carried = "" if tags is None else f"tags: {tags}\n"
+    return f"Recorded as {ruling_id}: {said}\n{kept}{answers}{carried}"
 
 
 def round_log(rounds, slug="a-round"):
@@ -141,7 +144,8 @@ def test_a_ruling_on_a_round_is_recorded_under_the_projects_stored_key(rounds, c
     assert run("PROJ-A/a-round") == 0
 
     assert len(rulings(round_log(rounds))) == 1
-    assert not write.round_lock("PROJ-A", "a-round").exists()
+    # By name: on Windows and macOS a folder name is matched without case.
+    assert "PROJ-A" not in os.listdir(write.round_lock("PROJ-A", "a-round").parent.parent)
 
 
 def test_the_one_named_with_as_records_it_else_the_os_user(rounds, monkeypatch):
@@ -478,7 +482,7 @@ def test_a_parking_is_an_act_on_the_process_and_needs_no_sentence(staged, capsys
         "state": "parked", "record": "comms:12", "kind": "process", "rules": "park:Q1"}
     found = question(round_log(staged))
     assert (found.state, found.until, found.blocks) == ("parked", None, ("B1",))
-    assert capsys.readouterr().out == printed("C1", "park:Q1", words=None)
+    assert capsys.readouterr().out == printed("C1", "park:Q1", words=None, tags=None)
 
 
 def test_a_sentence_given_with_an_act_is_kept(staged, capsys):
@@ -487,7 +491,7 @@ def test_a_sentence_given_with_an_act_is_kept(staged, capsys):
     assert run("proj-a/a-round", "withdraw:Q1", text="It no longer matters.") == 0
 
     assert log.read(round_log(staged))[-1]["text"] == "It no longer matters."
-    assert capsys.readouterr().out == printed("C1", "It no longer matters.")
+    assert capsys.readouterr().out == printed("C1", "It no longer matters.", tags=None)
     assert run("proj-a/a-round", "park:Q1", text="  ") == 2
 
 
@@ -772,7 +776,7 @@ def test_a_standing_ruling_from_a_round_is_written_under_both_locks(rounds, hold
                     standing=True, wait_s=0.2)
 
     assert stopped.value.file == write.project_lock("proj-a")
-    assert stopped.value.holder == held.pid
+    assert stopped.value.holder == held.own_pid
     assert logs(rounds) == before
     # The round's lock was let go when the project's could not be had.
     assert not write.round_lock("proj-a", "a-round").read_bytes()
@@ -787,7 +791,7 @@ def test_a_standing_ruling_from_a_round_waits_for_the_rounds_lock_too(rounds, ho
                     standing=True, wait_s=0.2)
 
     assert stopped.value.file == write.round_lock("proj-a", "a-round")
-    assert stopped.value.holder == held.pid
+    assert stopped.value.holder == held.own_pid
     assert logs(rounds) == before
 
 

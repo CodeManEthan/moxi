@@ -1072,6 +1072,17 @@ describe('the tool-list stand-in', () => {
     expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r3', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
     expect(ran(w)).toEqual([])
   })
+
+  test('a refusal-only stamp refuses before its table and while the table names the stand-in', async ($: E, on) => {
+    const refusals = '{"children":[{"name":"recall","list":["command:moxi memory search"]}]}'
+    const w = world(on, { env: { MOXI_TURNS_REFUSE: refusals } })
+    await start($)
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
+    await w.hello({ guards: [listEntry] })
+    await w.line({ op: 'guards', table: [listEntry], guards_ok: true, stand_in: ['tool_list'] })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
+    expect(ran(w)).toEqual([])
+  })
 })
 
 describe('the run-limit stand-in', () => {
@@ -1122,6 +1133,19 @@ describe('the run-limit stand-in', () => {
     expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
     await w.line({ op: 'guards', table: [limitEntry], guards_ok: true, stand_in: ['run_limit'] })
     expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r3', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(ran(w)).toEqual([])
+  })
+
+  test('a run-limit stand-in refusal after a table came tells the endpoint once a session', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_RUN_LIMIT: '{"s":60,"calls":8}' } })
+    await start($)
+    const told = () => w.got.filter(g => g.path === '/run-limit/refused').map(g => g.body)
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(told()).toEqual([])
+    await w.hello({ guards: [listEntry], guards_ok: true, stand_in: ['run_limit'] })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r3', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(told()).toEqual([{ session_id: 'S-1' }])
     expect(ran(w)).toEqual([])
   })
 

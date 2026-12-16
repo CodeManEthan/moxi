@@ -1,0 +1,1 @@
+packages/ui/web/src/phones.ts: ${rows.map((row) => html`<li data-line="row">${stamp(row.at)} <b>${row.kind}</b> <code>${row.detail}</code></li>`)}

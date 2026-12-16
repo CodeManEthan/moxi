@@ -629,13 +629,27 @@ def test_nothing_on_the_host_loop_uses_its_default_executor(serving, sessions):
 
 # ======================================================================= the host seam
 
+#: How a Windows named pipe's address starts; such an address is a name, not a file.
+PIPE_PREFIX = "\\\\.\\pipe\\"
+
+
+def address_there(address) -> bool:
+    """Whether the daemon's address is still there: its socket file, or on Windows its
+    pipe, asked by listing the pipes. A stat opens the pipe, which fails while its one
+    instance is busy."""
+    text = str(address)
+    if text.startswith(PIPE_PREFIX):
+        return text[len(PIPE_PREFIX):] in os.listdir(PIPE_PREFIX)
+    return os.path.exists(text)
+
+
 def test_the_endpoint_stops_before_the_daemon_socket_closes(serving):
     daemon = serving()
     seen = []
     real = daemon.mcp_endpoint.stop
 
     async def stop():
-        seen.append(daemon.socket_path.exists() and daemon.host._server.is_serving())
+        seen.append(address_there(daemon.socket_path) and daemon.host._server.is_serving())
         await real()
 
     daemon.host.stop_hook = stop

@@ -27,8 +27,9 @@ import sysconfig
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
-from moxi_repo import gitconf
+from moxi_repo import checks, gitconf
 
 POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32",
                                 reason="POSIX sh git hooks; the Windows run is owed")
@@ -229,6 +230,7 @@ def make_env(root: Path, *, site: Path | None, with_workspace: bool = True) -> P
     (root / "bin").mkdir()
     base = Path(sys._base_executable).resolve()
     python = root / "bin" / "python"
+    need_symlinks()
     python.symlink_to(base)
     (root / "pyvenv.cfg").write_text(
         f"home = {base.parent}\ninclude-system-site-packages = false\n"
@@ -305,6 +307,10 @@ def demo(hook_env, tmp_path, monkeypatch) -> "Demo":
     monkeypatch.syspath_prepend(str(hook_env["site"]))
     python = str(hook_env["python"])
     monkeypatch.setattr(gitconf, "interpreter", lambda: python)
+    # The machine's other gits are the machine's: a macOS runner's /usr/bin/git, older
+    # than the one on PATH, would add the doctor a row no test asked for. A test that
+    # means to read that row sets its own.
+    monkeypatch.setattr(checks, "OTHER_GITS", {})
     gitconfig = tmp_path / "gitconfig"
     gitconfig.write_text("[user]\n\tname = sample-bot\n\temail = bot@example.invalid\n"
                          "[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n"

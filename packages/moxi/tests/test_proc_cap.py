@@ -69,6 +69,9 @@ JOB = _cap.Cap(None, swap_max_mib=2560, group="jobs", kind="job", name="job")
     ({"max_mib": 128, "group": "all"}, "group is one of"),
     ({"max_mib": 128, "kind": "pane"}, "kind is one of"),
     ({"max_mib": 128, "name": "Bad Name"}, "lower-case words"),
+    ({"max_mib": 128, "line": True}, "only a run cap with a high_mib declares a line"),
+    ({"max_mib": 128, "swap_max_mib": 64, "kind": "job", "line": True},
+     "only a run cap with a high_mib declares a line"),
 ])
 def test_a_cap_refuses_figures_it_cannot_hold(kwargs, words):
     with pytest.raises(ValueError, match=words):
@@ -216,6 +219,21 @@ def test_below_253_the_binder_ends_a_run_whole_and_leaves_a_job_scope_alone():
     assert binder_whole(new_run) == "-"
 
 
+@pytest.mark.skipif(not LINUX, reason="the binder names its waiter by Linux start ticks")
+def test_a_lined_scope_puts_its_line_field_before_its_waiter_field():
+    cap = _cap.Cap(9536, high_mib=8000, name="check", line=True)
+    argv = _cap.capped_argv(scope_plan(cap), ["pytest"])
+    ticks = _bind.start_ticks(os.getpid())
+    [description] = [part for part in argv if part.startswith("--description=")]
+    assert description == f"--description=moxi cap; line; waiter {os.getpid()}:{ticks}"
+    unbound = _cap.Cap(9536, high_mib=8000, name="check", line=True, waiter=False)
+    assert "--description=moxi cap; line; no waiter" in _cap.capped_argv(
+        scope_plan(unbound), ["pytest"])
+    no_high = _cap.capped_argv(scope_plan(cap, line_figures=False), ["pytest"])
+    assert f"--description=moxi cap; waiter {os.getpid()}:{ticks}" in no_high
+    assert "MemoryHigh=8000M" not in props(no_high)
+
+
 def test_a_scope_with_no_waiter_has_no_waiter_in_its_description_or_binder():
     cap = _cap.Cap(None, swap_max_mib=64, group="sessions", kind="job", name="pane",
                    waiter=False)
@@ -291,7 +309,7 @@ def test_run_with_a_cap_keeps_its_timeout_and_end_leftovers(stand_in, tmp_path):
                     cap=WATCH, end_leftovers=True)
     left = int(done.stdout.split()[0])
     time.sleep(0.2)
-    assert proc.identity(left) is None or not proc.alive(proc.identity(left))
+    assert (ident := proc.identity(left)) is None or not proc.alive(ident)
     time.sleep(3.2)
     assert not marker.exists()
 
@@ -527,3 +545,24 @@ def test_proc_carries_the_cap_names_and_loads_them_at_first_use():
         assert name in proc.__all__ and getattr(proc, name) is not None
     with pytest.raises(AttributeError):
         proc.no_such_name  # noqa: B018 -- the attribute read is the test
+
+
+FSTAT_ARGV = [sys.executable, "-c", "import os, sys; os.fstat(int(sys.argv[1]))"]
+
+
+@pytest.mark.skipif(not POSIX, reason="Windows caps a spawn with a job and hands on no descriptor")
+@pytest.mark.parametrize("handed", [True, False])
+def test_a_watch_capped_spawn_hands_on_its_pass_fds_at_their_numbers(tmp_path, handed):
+    fd = os.open(tmp_path / "held", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        child = proc.spawn([*FSTAT_ARGV, str(fd)], cap=WATCH,
+                           pass_fds=(fd,) if handed else (), stderr=subprocess.DEVNULL)
+        assert child.wait(timeout=30) == (0 if handed else 1)
+    finally:
+        os.close(fd)
+
+
+def test_pass_fds_on_windows_is_refused(monkeypatch):
+    monkeypatch.setattr(proc, "_WINDOWS", True)
+    with pytest.raises(ValueError, match="POSIX only"):
+        proc.spawn(["true"], pass_fds=(5,))

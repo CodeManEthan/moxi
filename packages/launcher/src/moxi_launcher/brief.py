@@ -25,6 +25,11 @@ _RATE_LIMIT = re.compile(
     r"(?:\b(?:http(?: status)?\s*)?(?:429|529)\b|rate[- _]?limit(?:ed|ing)?|"
     r"too many requests|overload(?:ed|ing)?|server[- _]?overloaded|at capacity)",
     re.IGNORECASE)
+#: The JSON blocks that carry what a tool call returned. What a tool returned is the
+#: session's business, never the harness's error or rate limit.
+_TOOL_RESULTS = frozenset({"tool_result", "mcp_tool_result"})
+#: A Claude Code `rate_limit_event`'s statuses that let the request through.
+_LIMIT_ALLOWED = frozenset({"allowed", "allowed_warning"})
 _API_ERROR_LINE = re.compile(
     r"^(?:"
     r"(?:api\s+)?error:\s*(?:429|529)\b.*|"
@@ -93,16 +98,22 @@ def from_end(request_id: str, *, argv: Sequence[str], status: object, signal: ob
              slot: bool = False, env: Mapping[str, str] | None = None) -> Result:
     """Adapt a launch end to its harness-turn result.
 
-    A wrapped headless launch must have written its authoritative record. A plain
-    harness's zero exit, or a slot's clean end, is successful regardless of free text in
-    its log unless the harness emitted a JSON record with ``is_error`` true or type
-    ``error``. Only a run already failed by a nonzero exit, a missing wrapped record, or
-    a structured error uses log text to distinguish a rate limit from another failure.
+    A wrapped headless launch's adapter writes its authoritative record. With none, a
+    log whose last Claude Code ``result`` record is a ``success`` that is not
+    ``is_error`` completed its turn; any other wrapped launch failed. A plain harness's
+    zero exit, or a slot's clean end, is successful regardless of free text in its log
+    unless the harness emitted a JSON record with ``is_error`` true or type ``error``.
+    Only a run already failed by a nonzero exit, a missing wrapped record, or a
+    structured error uses log text to distinguish a rate limit from another failure.
+    A tool call's result is never read as either, and a ``rate_limit_event`` counts only
+    when its status refuses the request.
     """
     recorded = read(request_id, env=env)
     if recorded is not None:
         return recorded
     if wrapped_headless(argv):
+        if _last_result_succeeded(_log_lines(request_id, env)):
+            return Result(completed=True, brief_completed=True)
         error = _log_error(request_id, failed=True, env=env)
         if error:
             return Result(completed=False, error=error,
@@ -129,9 +140,8 @@ def wrapped_headless(argv: Sequence[str]) -> bool:
         for index in range(max(0, len(argv) - 1)))
 
 
-def _log_error(request_id: str, *, failed: bool,
-               env: Mapping[str, str] | None = None) -> str | None:
-    """A structured log error, or a native error line when the run already failed."""
+def _log_lines(request_id: str, env: Mapping[str, str] | None = None) -> list[str]:
+    """The non-empty lines of the run log's last `LOG_TAIL_BYTES`, or none."""
     path = targets.run_log(request_id, env)
     try:
         with path.open("rb") as log_fh:
@@ -140,8 +150,27 @@ def _log_error(request_id: str, *, failed: bool,
             log_fh.seek(max(0, size - LOG_TAIL_BYTES))
             text = log_fh.read().decode("utf-8", errors="replace")
     except OSError:
-        return None
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+        return []
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _last_result_succeeded(lines: Sequence[str]) -> bool:
+    """Whether the last Claude Code `result` record in `lines` ended its turn: subtype
+    `success` and `is_error` false."""
+    for line in reversed(lines):
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and value.get("type") == "result":
+            return value.get("subtype") == "success" and value.get("is_error") is False
+    return False
+
+
+def _log_error(request_id: str, *, failed: bool,
+               env: Mapping[str, str] | None = None) -> str | None:
+    """A structured log error, or a native error line when the run already failed."""
+    lines = _log_lines(request_id, env)
     for line in reversed(lines):
         try:
             value = json.loads(line)
@@ -177,6 +206,8 @@ def _json_error(value: Any) -> object | None:
     if not isinstance(value, dict):
         return None
     kind = value.get("type")
+    if kind in _TOOL_RESULTS:
+        return None
     is_error_record = (
         value.get("is_error") is True
         or isinstance(kind, str) and kind.casefold() == "error")
@@ -200,11 +231,26 @@ def _json_rate_limit(value: Any) -> object | None:
                 return error
         return None
     if isinstance(value, dict):
+        kind = value.get("type")
+        if kind in _TOOL_RESULTS:
+            return None
+        if kind == "rate_limit_event":
+            return _refused_limit(value.get("rate_limit_info"))
         for found in value.values():
             error = _json_rate_limit(found)
             if error is not None:
                 return error
     return None
+
+
+def _refused_limit(info: Any) -> str | None:
+    """The words for a Claude Code `rate_limit_event` that refused the request, or None
+    for one whose status lets it through or names none."""
+    status = info.get("status") if isinstance(info, dict) else None
+    if not isinstance(status, str) or not status or status in _LIMIT_ALLOWED:
+        return None
+    kind = info.get("rateLimitType")
+    return f"rate limit {status}" + (f" ({kind})" if isinstance(kind, str) and kind else "")
 
 
 def _error_text(value: Any) -> object | None:

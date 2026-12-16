@@ -2,7 +2,6 @@
 export, the query and body allowlist, and projection."""
 
 import json
-import sys
 import textwrap
 
 import pytest
@@ -435,7 +434,7 @@ def test_build_table_refuses_a_bad_asset_table(make_package, files, dirs):
         export(page)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need a privilege on Windows")
+@pytest.mark.usefixtures("needs_symlinks")
 def test_build_table_refuses_an_asset_entry_that_is_not_a_file(make_package, tmp_path):
     package = make_package("pagepkg_dangling", ["app.js"])
     (tmp_path / package / "web" / "gone.js").symlink_to(tmp_path / "nowhere.js")

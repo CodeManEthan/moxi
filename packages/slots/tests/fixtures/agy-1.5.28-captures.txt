@@ -1,0 +1,52 @@
+=== trust-200-root ===
+Accessing workspace:
+
+/work/project
+
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+                                                        auto · Gemini 4 Neon · high
+=== trust-200-subdir ===
+Accessing workspace:
+
+/work/project/sub
+
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+                                                        auto · Gemini 4 Neon · high
+=== ready-200 ===
+      ▄▀▀▄        Antigravity CLI 1.5.28
+     ▀▀▀▀▀▀       signed in
+    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (High)
+   ▄▀▀    ▀▀▄     /work/project
+  ▄▀▀      ▀▀▄
+
+──────────────────────────────────────────────────────────────────────────────
+> say ready and stop
+
+  ready
+
+──────────────────────────────────────────────────────────────────────────────
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+=== trust-80 ===
+Accessing workspace:
+/work/project/with-a-path-that-wraps-over-two-
+rows
+Do you trust the contents of this project?
+Antigravity CLI requires permission to read, edit, and execute files here.
+> Yes, I trust this folder
+  No, exit
+  ↑/↓ Navigate · enter Confirm
+                                  auto · Gemini 4 Neon · high

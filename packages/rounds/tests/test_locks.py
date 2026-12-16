@@ -36,7 +36,7 @@ def shown(view, result):
 
 
 def files_under(root_dir):
-    return sorted(str(path.relative_to(root_dir)) for path in root_dir.rglob("*")
+    return sorted(path.relative_to(root_dir).as_posix() for path in root_dir.rglob("*")
                   if path.is_file())
 
 
@@ -49,7 +49,7 @@ def test_the_cores_lock_locks_the_file_it_is_given_and_writes_the_holders_pid(
     proc = holder(path)
 
     assert files_under(locks_dir) == ["a.lock"]
-    assert path.read_text().split() == [str(proc.pid)]
+    assert path.read_text().split() == [str(proc.own_pid)]
     with files.lock(locks_dir / "another.lock", timeout_s=0):
         pass  # only the file given is locked, not its folder
 
@@ -64,8 +64,8 @@ def test_the_cores_lock_names_the_holders_pid_when_the_wait_runs_out(tmp_path, h
             pass
 
     assert time.monotonic() - started >= 0.2
-    assert caught.value.holder == proc.pid and caught.value.path == path
-    assert f"pid {proc.pid}" in str(caught.value)
+    assert caught.value.holder == proc.own_pid and caught.value.path == path
+    assert f"pid {proc.own_pid}" in str(caught.value)
 
 
 def test_the_cores_lock_is_free_again_once_its_holder_is_gone(tmp_path, holder):
@@ -74,7 +74,7 @@ def test_the_cores_lock_is_free_again_once_its_holder_is_gone(tmp_path, holder):
     proc.communicate(timeout=30)
 
     with files.lock(path, timeout_s=0):
-        assert path.read_text().split() != [str(proc.pid)]
+        assert path.read_text().split() != [str(proc.own_pid)]
 
 
 # -- where the lock files are ------------------------------------------------------------
@@ -86,6 +86,10 @@ def test_a_rounds_lock_and_a_projects_lock_are_in_the_state_dir(tmp_path):
     assert (write.round_lock("proj-a", "a-round", env)
             == locks / "rounds" / "proj-a" / "a-round.lock")
     assert write.project_lock("proj-a", env) == locks / "projects" / "proj-a.lock"
+    assert (write.round_render_lock("proj-a", "a-round", env)
+            == locks / "round-renders" / "proj-a" / "a-round.lock")
+    assert (write.project_render_lock("proj-a", env)
+            == locks / "project-renders" / "proj-a.lock")
 
 
 def test_no_projects_key_puts_one_lock_at_or_inside_another(holder):
@@ -93,7 +97,10 @@ def test_no_projects_key_puts_one_lock_at_or_inside_another(holder):
     # project's lock file is named with.
     keys = ["x", "x.project.lock", "x.lock", "projects", "rounds"]
     locks = ([write.project_lock(key) for key in keys]
-             + [write.round_lock(key, slug) for key in keys for slug in ("a-round", "x")])
+             + [write.project_render_lock(key) for key in keys]
+             + [write.round_lock(key, slug) for key in keys for slug in ("a-round", "x")]
+             + [write.round_render_lock(key, slug)
+                for key in keys for slug in ("a-round", "x")])
 
     assert len(set(locks)) == len(locks)
     for one in locks:
@@ -102,7 +109,7 @@ def test_no_projects_key_puts_one_lock_at_or_inside_another(holder):
 
     held = [holder(path) for path in locks]
 
-    assert all(path.is_file() and path.read_text().split() == [str(proc.pid)]
+    assert all(path.is_file() and path.read_text().split() == [str(proc.own_pid)]
                for path, proc in zip(locks, held, strict=True))
 
 
@@ -128,8 +135,9 @@ def test_a_write_leaves_no_lock_file_in_the_rounds_dir(where):
     assert files_under(where.rounds_dir) == [
         "a-round/round-note.md", "a-round/round.jsonl", "project.jsonl",
         "questions.md", "rulings.md"]
-    assert files_under(paths.locks_dir()) == ["projects/proj-a.lock",
-                                               "rounds/proj-a/a-round.lock"]
+    assert files_under(paths.locks_dir()) == [
+        "project-renders/proj-a.lock", "projects/proj-a.lock",
+        "round-renders/proj-a/a-round.lock", "rounds/proj-a/a-round.lock"]
     assert not where.rounds_dir.is_relative_to(paths.locks_dir())
 
 
@@ -154,10 +162,10 @@ def taken(monkeypatch):
 
         def __enter__(self):
             self.lock.__enter__()
-            seen.append(("take", self.path.name))
+            seen.append(("take", self.path.relative_to(paths.locks_dir()).as_posix()))
 
         def __exit__(self, *raised):
-            seen.append(("free", self.path.name))
+            seen.append(("free", self.path.relative_to(paths.locks_dir()).as_posix()))
             return self.lock.__exit__(*raised)
 
     monkeypatch.setattr(write.files, "lock", Recorded)
@@ -167,20 +175,38 @@ def taken(monkeypatch):
 def test_a_verb_that_writes_both_logs_takes_the_rounds_lock_first(where, taken):
     write.record(where, by="planner", event=shown, with_project=True)
 
-    assert taken == [("take", "a-round.lock"), ("take", "proj-a.lock"),
-                     ("free", "proj-a.lock"), ("free", "a-round.lock")]
+    assert taken == [
+        ("take", "rounds/proj-a/a-round.lock"),
+        ("take", "projects/proj-a.lock"),
+        ("free", "projects/proj-a.lock"),
+        ("free", "rounds/proj-a/a-round.lock"),
+        ("take", "round-renders/proj-a/a-round.lock"),
+        ("free", "round-renders/proj-a/a-round.lock"),
+        ("take", "project-renders/proj-a.lock"),
+        ("free", "project-renders/proj-a.lock"),
+    ]
 
 
 def test_a_verb_on_a_round_alone_takes_only_the_rounds_lock(where, taken):
     write.record(where, by="planner", event=done)
 
-    assert taken == [("take", "a-round.lock"), ("free", "a-round.lock")]
+    assert taken == [
+        ("take", "rounds/proj-a/a-round.lock"),
+        ("free", "rounds/proj-a/a-round.lock"),
+        ("take", "round-renders/proj-a/a-round.lock"),
+        ("free", "round-renders/proj-a/a-round.lock"),
+    ]
 
 
 def test_a_verb_on_a_project_alone_takes_only_the_projects_lock(where, taken):
     write.record(write.Where("proj-a", where.rounds_dir), by="planner", event=shown)
 
-    assert taken == [("take", "proj-a.lock"), ("free", "proj-a.lock")]
+    assert taken == [
+        ("take", "projects/proj-a.lock"),
+        ("free", "projects/proj-a.lock"),
+        ("take", "project-renders/proj-a.lock"),
+        ("free", "project-renders/proj-a.lock"),
+    ]
 
 
 def test_a_verb_refused_on_the_projects_lock_lets_the_rounds_lock_go(
@@ -191,7 +217,10 @@ def test_a_verb_refused_on_the_projects_lock_lets_the_rounds_lock_go(
         write.record(where, by="planner", event=shown, with_project=True, wait_s=0.1)
 
     assert caught.value.file == write.project_lock("proj-a")
-    assert taken == [("take", "a-round.lock"), ("free", "a-round.lock")]
+    assert taken == [
+        ("take", "rounds/proj-a/a-round.lock"),
+        ("free", "rounds/proj-a/a-round.lock"),
+    ]
     assert not where.project_log.exists()
 
 
@@ -209,9 +238,9 @@ def test_a_verb_that_finds_the_lock_held_refuses_after_its_wait_and_names_the_pi
 
     error = caught.value
     assert 0.2 <= waited < 10
-    assert error.holder == proc.pid and error.waited_s == 0.2
+    assert error.holder == proc.own_pid and error.waited_s == 0.2
     assert error.file == write.round_lock("proj-a", "a-round")
-    assert f"pid {proc.pid}" in error.reason and f"pid {proc.pid}" in error.fix
+    assert f"pid {proc.own_pid}" in error.reason and f"pid {proc.own_pid}" in error.fix
     assert isinstance(error, RoundsError) and error.exit_code == exits.REFUSED == 3
     assert where.round_log.read_bytes() == before
 
@@ -248,7 +277,7 @@ def test_a_held_project_lock_stops_a_verb_on_the_project(where, holder):
         write.record(write.Where("proj-a", where.rounds_dir), by="planner", event=shown,
                      wait_s=0)
 
-    assert caught.value.holder == proc.pid
+    assert caught.value.holder == proc.own_pid
     assert not where.project_log.exists()
 
 

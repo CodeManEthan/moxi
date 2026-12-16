@@ -26,8 +26,10 @@ profile:
    one came straight from a browser. The shell's own listener applies Origin and Fetch
    Metadata rules instead.
 4. **The token.** A module server needs `X-Moxi-Token`, the token in its runtime file.
-5. **The table.** A path or method the page doesn't declare is an empty 404, and an act
-   without `Content-Type: application/json` is a 403.
+5. **The table.** A path or method the page doesn't declare is an empty 404, an act
+   without `Content-Type: application/json` is a 403, and so is an upload without
+   `Content-Type: application/octet-stream`. A browser sends neither type to another
+   site without a preflight, which gate 2 refuses.
 
 Gates 1 and 3 don't run on a Unix socket, which no browser can open and which lives in a
 directory only you can enter. Every listener binds loopback only.
@@ -102,8 +104,9 @@ PAGE = lb.Page(
 )
 ```
 
-- A path is literal and matched exactly. A `read` is a GET and an `act` is a POST with a
-  JSON object body, so no GET ever acts.
+- A path is literal and matched exactly. A `read` is a GET, an `act` is a POST with a
+  JSON object body, and an `upload` is a POST whose body is a file (see "Upload routes"),
+  so no GET ever acts.
 - Every query and body key is declared by a `Field`. An unknown or mistyped key is a 400
   that names the key and never repeats the value.
 - Every answer is cut to `returns` before it is sent, at every depth. A key the handler
@@ -193,6 +196,46 @@ Route("/api/stop", "act", "moxi_usage.pagehandlers:stop",
 - The export carries `confirmed` and `status` for every route, so the shell reads them as
   data. A route without `confirmed` works exactly as before, and ignores the header.
 
+### Upload routes
+
+A route whose body is a file, such as an export a person drops on a page, is an upload
+route:
+
+```python
+Route("/api/uploads/file", "upload", "moxi_usage.pagehandlers:take_file",
+      query={"run": Field("string", max=64), "n": Field("int", max=100000)},
+      returns={"size_bytes": Out("int")},
+      upload_cap_bytes=2048 * 1024 * 1024, upload_dir="incoming"),
+```
+
+- `upload_cap_bytes` is required: a whole number of bytes, at least 1, with no default,
+  no unlimited value and no 1 MiB ceiling. A body is a 413 as soon as it passes the cap,
+  or at once when its `Content-Length` says it will.
+- `upload_dir` names the route's folder by one segment of lower-case words joined by `-`,
+  never by a path. The base makes it under the module's own state directory with
+  `moxi.files.private_dir`: mode 0700 on Linux and macOS, and on Windows an access list
+  that grants only you, protected from its parent's, passed on to what is made inside, and
+  read back. A folder that can't be made private refuses the upload (500) with nothing
+  written.
+- The request is a POST with `Content-Type: application/octet-stream` and the file as its
+  whole body. The base writes the body, as it arrives, to a new file in the folder,
+  created there and never opened over one that exists (0600 on Linux and macOS, the
+  folder's list on Windows), so the body is never held whole.
+- The handler gets `call.upload`, an `Upload` with the file's `path` and `size_bytes`,
+  and the checked query. The file is the handler's from then on: it moves or removes it.
+- Nothing is left behind: a body refused with 413, a client that goes away mid-body, a
+  body that ends short of its `Content-Length` (400) and a handler that raises each have
+  their file removed before the answer; a handler cancelled when the server stops has its
+  file removed too.
+- An upload route takes no `body` fields and no `body_cap`, is never confirmed, never
+  streams, and has its gates as an act's: the shell needs your sign-in and its key.
+- The gateway never reaches an upload route: `Page` refuses one with `gateway=True`, with
+  no setting or flag to change that, so a phone uploads nothing. The shell's proxy sends
+  the body to the page server as it arrives, and counts its 30 s to the answer's first
+  byte from the body's end.
+- The export carries each route's `upload_cap_bytes`, null on every other kind, so a page
+  can refuse a file past the cap before sending it.
+
 A page module reaches this as `moxi.modules.load("ui", interface=3).api.loopback`, and
 imports nothing else outside the standard library and the core.
 
@@ -203,8 +246,9 @@ out of its package's `__init__`, its announcement and its `API` module. Otherwis
 the page's table imports its handlers too.
 
 `gate_matrix(page)` is a test helper. It sends each route the requests the base must
-refuse (the wrong method, an unknown key, no token, an act without JSON, and a request
-refused at the Host, OPTIONS and Origin gates), checks each status, and runs no handler.
+refuse (the wrong method, an unknown key, no token, an act without JSON, an upload
+without `application/octet-stream`, and a request refused at the Host, OPTIONS and Origin
+gates), checks each status, runs no handler and makes no upload folder.
 
 ## Running a page server
 

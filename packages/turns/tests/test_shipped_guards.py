@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import random
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -61,7 +62,8 @@ def guards_switches() -> set[str]:
 
 def test_the_declarations_match_the_design():
     assert REMOVAL.calls == {"claude": ("Bash",), "codex": ("Bash",),
-                             "opencode": ("bash", "shell")} and REMOVAL.who == "any"
+                             "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
+    assert REMOVAL.who == guards.WHO[0]
     assert REMOVAL.match == {"command": guards.REMOVAL_MATCH} and REMOVAL.match_flags == "i"
     assert regex_problem(guards.REMOVAL_MATCH) is None
     assert (REMOVAL.judge, REMOVAL.on_error, REMOVAL.switch) == (
@@ -536,6 +538,7 @@ def endpoint(turns_env):
         w.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_end_to_end_the_switched_on_guards_reach_the_table_and_judge(endpoint, argv):
     fake = endpoint("[guards]\nremoval = true\nquestion_mode = true\n")
     table = {e["id"]: e for e in fake.first["guards"]}
@@ -569,6 +572,7 @@ def test_end_to_end_the_switched_on_guards_reach_the_table_and_judge(endpoint, a
     assert reminded["context"] == qm.REMINDER
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_end_to_end_a_subagents_agent_call_is_refused_without_a_trip(endpoint):
     fake = endpoint('[guards]\nrun = ["turns.no-nested-agents"]\n')
     (entry,) = fake.first["guards"]
@@ -579,6 +583,7 @@ def test_end_to_end_a_subagents_agent_call_is_refused_without_a_trip(endpoint):
 
 # -- the record of the last table ------------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_first_line_and_each_ready_write_the_record_of_the_table(endpoint, turns_env):
     from moxi_turns.guards import seen
 
@@ -597,6 +602,7 @@ def test_the_first_line_and_each_ready_write_the_record_of_the_table(endpoint, t
         "removal": False, "no_nested_agents": True, "ask_step": False}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_an_empty_table_records_all_three_false(endpoint):
     from moxi_turns.guards import seen
 

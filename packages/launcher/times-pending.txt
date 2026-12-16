@@ -1,0 +1,9 @@
+packages/launcher/src/moxi_launcher/listen_children.py: return frozenset(f"{local}-{name}{at}{domain}" for name in names)
+packages/launcher/src/moxi_launcher/presets.py: raise ConfigError(where, f"{at}.child", "is not a table of child tables",
+packages/launcher/src/moxi_launcher/presets.py: f"write each as [{at}.child.NAME]")
+packages/launcher/src/moxi_launcher/quiet.py: return time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
+packages/launcher/src/moxi_launcher/targets.py: return f"{holder}{when}"
+packages/launcher/src/moxi_launcher/tick.py: reasons.append(f"backoff {item.name} until {store.stamp(until)}")
+packages/launcher/src/moxi_launcher/tick.py: key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
+packages/launcher/src/moxi_launcher/tick.py: tell = f"was cut off by {harness}'s limit; it continues when room returns{when}."
+packages/launcher/web/src/prompt.ts: @click=${(event: MouseEvent) => this.#openAt(event, outsidePlace)}>${OPEN}</a>`}</span></div>`;

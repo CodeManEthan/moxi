@@ -15,8 +15,8 @@ import time
 import pytest
 
 from moxi.modules import Refused as UninstallRefused
-from moxi_slots import cli, doctor, places, registry, setup, slots, tmux
-from moxi_slots.errors import Refused, UsageError
+from moxi_slots import backend, cli, doctor, places, registry, setup, slots, tmux
+from moxi_slots.errors import Refused, TmuxError, UsageError
 from moxi_slots.model import ENDED, FREE, MISSING, OCCUPIED, Last
 
 from slots_kit import pane_field, record, run_window, wait_for
@@ -92,6 +92,26 @@ def test_create_makes_a_missing_slot_again(server):
     assert slots.create([3]) == [3]
     found = slots.show(3)
     assert found.state == FREE and found.name == "keep"
+
+
+def test_a_failed_remake_keeps_the_slots_created_time(server, monkeypatch):
+    slots.create([2])
+    tmux.call("kill-session", "-t", "=slot-2")
+    before = registry.read().rows[2].created
+    made = type(backend.current()).create_slot
+
+    def fail_two(self, number, reg):
+        if number == 2:
+            raise TmuxError("slot 2 could not be made")
+        made(self, number, reg)
+
+    monkeypatch.setattr(type(backend.current()), "create_slot", fail_two)
+    time.sleep(0.01)
+    with pytest.raises(TmuxError):
+        slots.create([1, 2])
+    rows = registry.read().rows
+    assert rows[2].created == before
+    assert rows[1].created > before
 
 
 def test_create_and_attach_stop_at_max_slots(server):

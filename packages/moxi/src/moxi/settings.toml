@@ -28,8 +28,8 @@ common = true
 # under $CODEX_HOME, else ~/.codex (not ~/.agents/skills, which other harnesses read too);
 # `~` is expanded), and for the agent test display_name, programs (bare process names),
 # own_dir_env (the variable that moves its own folder), own_dir and tool_marks (variables
-# its tools set on every command). Moxi ships rows for claude, codex, opencode, grok, muse
-# and antigravity: a row of one of those names may set display_name and add programs and
+# its tools set on every command). Moxi ships rows for claude, codex, opencode, grok, muse,
+# antigravity and pi: a row of one of those names may set display_name and add programs and
 # tool_marks, and its own_dir_env and own_dir are not read.
 [harnesses]
 type = "list"
@@ -41,6 +41,34 @@ doc = "The harness table: each row's name, its skills and agents folders (empty:
 read = "use"
 label = "Harnesses"
 line = "An empty folder means the harness's built-in one."
+
+# One row per account of a harness, for someone with several sign-ins of one harness,
+# each in its own folder. A row holds id (letters, digits, _ and -, unique, never changed),
+# harness (claude or codex: a harness whose home variable moves both its transcripts and
+# its sign-in), name (shown), home ("default" for the harness's own folder with no
+# override, or a folder; `~` is expanded and a relative folder is under the home) and
+# default (at most one per harness; a harness's only row is its default). With no row of
+# a harness it has one account, at the folder its variable gives this process.
+[accounts]
+type = "list"
+default = []
+doc = "The accounts of each harness: each row's id, harness, name, home (\"default\" or a folder) and default; a harness with no row has one account at its own folder."
+read = "use"
+label = "Accounts"
+line = "Several sign-ins of one harness, each in its own folder."
+
+# One row per Python environment outside this install that holds Moxi packages and reads
+# the same config files, as a project's own venv that uses Moxi as a library does: name (a
+# lower-case word), env (the environment's folder; `~` is expanded) and an optional sync,
+# the command that brings it level with this install, which the doctor shows and never
+# runs. Moxi ships none.
+[dependents]
+type = "list"
+default = []
+doc = "Python environments outside this install that hold Moxi packages and read the same config files: each row's name, env (the environment's folder) and optional sync (the command that brings it level with this install)."
+read = "use"
+label = "Other environments that use Moxi"
+line = "The doctor checks that each one's Moxi code matches this install and that its readers accept your config."
 
 [memory_cap.checks]
 type = "bool"
@@ -96,6 +124,36 @@ read = "use"
 label = "All test runs' cap"
 line = "In MiB, for every test run outside the check lock together; 0 for none."
 group = "Memory caps"
+unit = "MiB"
+
+[memory_gate.job_need_mib]
+type = "int"
+default = 0
+doc = "The room, in MiB, a queue launch of an agent or command job needs from the memory gate; where the launcher's memory.job_max_mib is set, that figure is used instead."
+read = "use"
+label = "A job's need"
+line = "In MiB; the job scope's own figure wins where one is set."
+group = "Memory gate"
+unit = "MiB"
+
+[memory_gate.psi_some_avg60_max]
+type = "float"
+default = 0.0
+doc = "The memory pressure (some avg60, a percent) above which no queue launch starts; 0 reads no pressure. Read only while the gate is on, and only on Linux."
+read = "use"
+label = "Most memory pressure"
+line = "A percent of the last minute; 0 reads none."
+group = "Memory gate"
+unit = "percent"
+
+[memory_gate.reserve_mib]
+type = "int"
+default = 0
+doc = "What a queue launch must leave free, in MiB, after the room every running Moxi scope may still take and its own need; 0 turns the memory gate off."
+read = "use"
+label = "Memory kept free"
+line = "In MiB; 0 turns the gate off and every launch starts as it comes."
+group = "Memory gate"
 unit = "MiB"
 
 [time.zone]

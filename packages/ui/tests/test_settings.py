@@ -6,14 +6,17 @@ from __future__ import annotations
 
 import json
 import ntpath
+import os
 import posixpath
 import socket
 import subprocess
-from pathlib import PureWindowsPath
+import time
+from pathlib import PurePosixPath, PureWindowsPath
 
 import pytest
 from moxi_ui.loopback.api import Conflict, Refused
 from moxi.paths import Layout, python
+from moxi_dev.testing import WINDOWS, timed_slack
 from moxi_ui import settings
 from moxi_ui.page import PAGE
 from moxi_ui.settings import MARK_NEXT_START, MARK_NOW, MARK_SWITCH
@@ -158,7 +161,7 @@ def test_each_key_carries_its_value_as_json_and_whether_it_is_not_the_default():
     assert settings.descriptor("demo", _key("dir", "path", "/a", ""))["json"] == '"/a"'
     assert settings.descriptor("demo", _key("dir", "path", None, ""))["json"] == "null"
     # A path default under the home folder reads as the value the home gives it.
-    env = {"HOME": "/h"}
+    env = {"HOME": "/h", "USERPROFILE": "/h"}
     assert not settings.descriptor("demo", _key("dir", "path", "/h/x", "~/x"), env=env)["changed"]
     assert settings.descriptor("demo", _key("dir", "path", "/h/y", "~/x"), env=env)["changed"]
     # A list of tables travels whole, so the page never parses TOML.
@@ -192,6 +195,8 @@ def test_a_path_default_compares_as_a_path_with_windows_separators_and_case(monk
 
 def test_a_path_default_compares_as_a_path_on_posix(monkeypatch):
     monkeypatch.setattr(settings, "_paths", posixpath)
+    # A POSIX home on any system (a `Path` on Windows spells `/h` as `\h`).
+    monkeypatch.setattr(settings, "home", lambda env=None: PurePosixPath("/h"))
     env = {"HOME": "/h"}
 
     def changed(value, default):
@@ -234,19 +239,37 @@ def test_a_sections_count_leaves_out_what_the_page_does_not_draw_among_its_rows(
     assert settings.is_drawn("demo", {"name": "a", "needs_absent": False, "elsewhere": None})
 
 
+#: Where the config root sits in the home (`XDG_CONFIG_HOME`'s default, or the roaming
+#: folder on Windows), and where a module's config folder sits in that root.
+ROOT_IN_HOME = ("AppData", "Roaming") if WINDOWS else (".config",)
+CONFIG_IN_ROOT = ("moxi", "config") if WINDOWS else ("moxi",)
+
+
+def _placed(home, config_root):
+    """An environment placing the home and the config root, as this system reads them."""
+    if WINDOWS:
+        return {"USERPROFILE": str(home), "WIN_PD_OVERRIDE_APPDATA": str(config_root),
+                "WIN_PD_OVERRIDE_LOCAL_APPDATA": str(home / "AppData" / "Local")}
+    return {"HOME": str(home), "XDG_CONFIG_HOME": str(config_root)}
+
+
 def test_a_sections_file_writes_the_home_as_a_tilde(tmp_path):
-    env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / ".config")}
-    assert settings.file_of("demo", env) == "~/.config/moxi/demo/config.toml"
-    assert settings.file_of("moxi", env) == "~/.config/moxi/moxi/config.toml"
-    elsewhere = {"HOME": str(tmp_path / "h"), "XDG_CONFIG_HOME": str(tmp_path / "conf")}
-    assert settings.file_of("demo", elsewhere) == str(tmp_path / "conf/moxi/demo/config.toml")
+    env = _placed(tmp_path, tmp_path.joinpath(*ROOT_IN_HOME))
+
+    def tilde(module):
+        return os.path.join("~", *ROOT_IN_HOME, *CONFIG_IN_ROOT, module, "config.toml")
+
+    assert settings.file_of("demo", env) == tilde("demo")
+    assert settings.file_of("moxi", env) == tilde("moxi")
+    elsewhere = _placed(tmp_path / "h", tmp_path / "conf")
+    assert settings.file_of("demo", elsewhere) == str(
+        tmp_path.joinpath("conf", *CONFIG_IN_ROOT, "demo", "config.toml"))
     # A home that is only a prefix of the path's folder is not the home folder.
-    near = {"HOME": str(tmp_path / "c"), "XDG_CONFIG_HOME": str(tmp_path / "conf")}
+    near = _placed(tmp_path / "c", tmp_path / "conf")
     assert not settings.file_of("demo", near).startswith("~")
     assert settings.file_of("Not A Module", env) is None
     run = Run(stdout=b"[]", schema=None)
-    assert settings.read_section("demo", cwd="/rt", env=env, run=run)["file"] == \
-        "~/.config/moxi/demo/config.toml"
+    assert settings.read_section("demo", cwd="/rt", env=env, run=run)["file"] == tilde("demo")
 
 
 # --- the commands, recorded --------------------------------------------------------------
@@ -339,6 +362,241 @@ def test_the_exit_codes_of_a_write():
         settings.change("demo", "on", cwd="/rt", env=None, run=Run())
 
 
+# --- install choices ----------------------------------------------------------------------
+
+
+def _asked(name, *, answered, suggested=False, value=False, source="default", **extra):
+    return _key(name, "bool", value=value, default=False, source=source,
+                install={"question": f"the {name} question", "answered": answered,
+                         "suggested": suggested}, **extra)
+
+
+#: A recorded `show --json` with three install questions: one unanswered and suggested on,
+#: one unanswered, and one the file sets, which counts as answered.
+ASKED = [_asked("guard.push", answered=False, suggested=True),
+         _asked("guard.ask", answered=False),
+         _asked("guard.force", answered=True, value=True, source="file"),
+         _key("count", "int", 3, 1)]
+
+
+def test_an_install_question_carries_its_mark_and_every_other_key_none():
+    keys = _by_name(settings.descriptor("demo", item) for item in ASKED)
+    assert keys["guard.push"]["install"] == {"question": "the guard.push question",
+                                             "answered": False, "suggested": True}
+    assert keys["guard.force"]["install"]["answered"] is True
+    assert keys["count"]["install"] is None
+    # An older core prints no mark; a mark of the wrong shape reads as none.
+    plain = _key("x", "bool", value=False, default=False)
+    assert settings.descriptor("demo", plain)["install"] is None
+    assert settings.descriptor("demo", {**plain, "install": {"answered": False}})["install"] is None
+    assert all(set(key) == set(settings.KEY_SHAPE.items) for key in keys.values())
+
+
+def test_an_answer_runs_moxi_config_answer_by_ui_after_the_schema_read():
+    run = Run(stdout=b"demo: guard.push answered on (by ui)\n", schema=ASKED)
+    done = settings.answer("demo", "guard.push", on=True, cwd="/rt", env=None, run=run)
+    assert done == {"ok": True, "lines": ["demo: guard.push answered on (by ui)"],
+                    "warning": None, "fix": None}
+    argv, kwargs = run.writes[0]
+    assert argv == [str(python()), "-P", "-m", "moxi", "config", "answer", "--by", "ui", "--",
+                    "demo", "guard.push", "on"]
+    assert kwargs == {"timeout_s": settings.WRITE_TIMEOUT_S, "cwd": "/rt", "env": None}
+    settings.answer("demo", "guard.ask", on=False, cwd="/rt", env=None, run=run)
+    assert run.writes[1][0][-1] == "off"
+
+
+def test_an_answer_is_refused_for_a_key_no_question_names_and_a_locked_key():
+    run = Run(schema=ASKED)
+    for key in ("count", "nosuch"):
+        with pytest.raises(Refused) as refused:
+            settings.answer("demo", key, on=True, cwd="/rt", env=None, run=run)
+        assert refused.value.text == f"{key} is not one of demo's install questions"
+    with pytest.raises(Refused) as refused:
+        settings.answer("demo", "guard.push", on=True, cwd="/rt", env=None,
+                        locked={"demo.guard"}, run=run)
+    assert "locked for this run" in refused.value.text
+    terminal = [_asked("gate", answered=False, terminal={"on": "moxi demo gate enable",
+                                                         "off": "moxi demo gate disable"})]
+    with pytest.raises(Refused) as refused:
+        settings.answer("demo", "gate", on=True, cwd="/rt", env=None,
+                        run=Run(schema=terminal))
+    assert refused.value.text == "demo gate is changed at the terminal: moxi demo gate enable"
+    assert run.writes == []
+
+
+def test_an_answer_to_a_question_answered_since_the_read_is_a_conflict_and_writes_nothing():
+    run = Run(schema=ASKED)
+    with pytest.raises(Conflict) as moved:
+        settings.answer("demo", "guard.force", on=False, cwd="/rt", env=None, run=run)
+    assert "answered since the page read it" in moved.value.text
+    assert run.writes == []
+
+
+def test_the_review_counts_drawn_unanswered_choices_and_names_the_first_module():
+    listing = [{"name": "zeta", "state": "present", "settings": "s.toml",
+                "questions": {"a": "A?"}},
+               {"name": "beta", "state": "present", "settings": "s.toml", "questions": {}},
+               {"name": "alpha", "state": "present", "settings": "s.toml",
+                "questions": {"b": "B?"}},
+               {"name": "gone", "state": "broken", "settings": "s.toml",
+                "questions": {"c": "C?"}}]
+    assert settings.review_modules(listing) == ["alpha", "zeta"]
+
+    def section(module, keys):
+        return {"module": module, "keys": [settings.descriptor(module, k) for k in keys]}
+    elsewhere = _asked("hidden", answered=False, elsewhere="Set on another page.")
+    sections = [section("alpha", [_asked("x", answered=True), elsewhere]),
+                section("zeta", ASKED)]
+    assert settings.review_of(sections) == {"count": 2, "module": "zeta"}
+    assert settings.review_of(sections[:1]) == {"count": 0, "module": None}
+
+
+def _printed(*entries, tail=""):
+    """`_SHOWS`'s stdout holding `entries` as it prints them, one JSON line each, then
+    `tail`."""
+    return ("".join("\n" + json.dumps(entry) + "\n" for entry in entries) + tail).encode()
+
+
+def _answer(module, code=0, out=None, err=""):
+    return {"module": module, "returncode": code,
+            "stdout": json.dumps(ASKED) if out is None else out, "stderr": err}
+
+
+def _alone(module, run):
+    return settings.read_section(module, cwd="/rt", env=None, run=run)
+
+
+def test_the_review_reads_every_modules_show_in_one_process_and_each_reads_as_its_own_run():
+    beta = _answer("beta", 2, "", "moxi: beta is not installed\n")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, _printed(
+            _answer("alpha"), beta, {**_answer("gamma"), "returncode": "0"}, "stray",
+            tail=json.dumps(_answer("delta"))[:9]), b"")
+
+    done = settings.read_shows(["alpha", "beta", "gamma", "delta", "Not A Module"],
+                               cwd="/rt", env={"A": "1"}, run=run)
+    [(argv, kwargs)] = calls
+    assert argv[:4] == [str(python()), "-P", "-c", settings._SHOWS]
+    assert argv[4:] == ["alpha", "beta", "gamma", "delta"]
+    assert kwargs == {"timeout_s": settings.CONFIG_TIMEOUT, "cwd": "/rt", "env": {"A": "1"}}
+    assert sorted(done) == ["alpha", "beta", "delta", "gamma"]
+    # An answer reads as the module's own run would.
+    alone = _alone("alpha", Run(stdout=json.dumps(ASKED).encode(), schema=None))
+    assert _alone("alpha", settings._given(done["alpha"])) == alone
+    gone = _alone("beta", settings._given(done["beta"]))
+    assert gone["readonly"] and gone["error"] == "beta is not installed"
+    # One of the wrong shape, or a line not ended, is no answer: the process's end is.
+    for name in ("gamma", "delta"):
+        assert _alone(name, settings._given(done[name]))["error"] == \
+            f"moxi config {name} show exited 0 with no answer"
+
+    # What the process printed before it ran past its limit is kept; the rest ran past.
+    def past(argv, **_kwargs):
+        raise subprocess.TimeoutExpired(argv, 10, output=_printed(_answer("alpha")))
+
+    done = settings.read_shows(["alpha", "beta"], cwd="/rt", env=None, run=past)
+    assert _alone("alpha", settings._given(done["alpha"])) == alone
+    assert _alone("beta", settings._given(done["beta"]))["error"] == \
+        "moxi config beta show ran past 10 s"
+
+    def silent(argv, **_kwargs):
+        raise subprocess.TimeoutExpired(argv, 10, output=None)
+
+    done = settings.read_shows(["alpha"], cwd="/rt", env=None, run=silent)
+    assert _alone("alpha", settings._given(done["alpha"]))["error"] == \
+        "moxi config alpha show ran past 10 s"
+    # A process that could not run, or died, gives each module that end.
+    done = settings.read_shows(["alpha"], cwd="/rt", env=None,
+                               run=Run(raises=OSError("no python"), schema=None))
+    assert _alone("alpha", settings._given(done["alpha"]))["error"] == \
+        "moxi config could not run: no python"
+    done = settings.read_shows(["alpha"], cwd="/rt", env=None,
+                               run=Run(code=-11, stderr=b"Segmentation fault", schema=None))
+    assert _alone("alpha", settings._given(done["alpha"]))["error"] == "Segmentation fault"
+    assert settings.read_shows(["Not A Module"], cwd="/rt", env=None, run=run) == {}
+    assert len(calls) == 1
+
+
+class Shows:
+    """The review's one process, faked: each module answers `ASKED`, one in `fail` exits
+    2, and one in `hang` gives no answer, so the process runs past its limit with what the
+    others printed. It records each run, so a second one shows."""
+
+    def __init__(self, *, hang=(), fail=()):
+        self.hang, self.fail = set(hang), set(fail)
+        self.runs = []
+
+    def __call__(self, argv, *, timeout_s, cwd, env):
+        self.runs.append((argv, timeout_s))
+        modules = argv[4:]
+        printed = _printed(*(
+            _answer(module, 2, "", f"moxi: {module} failed\n") if module in self.fail
+            else _answer(module) for module in modules if module not in self.hang))
+        if self.hang & set(modules):
+            raise subprocess.TimeoutExpired(argv, timeout_s, output=printed)
+        return subprocess.CompletedProcess(argv, 0, printed, b"")
+
+    @property
+    def one(self):
+        """Whether the review ran the one process alone, with the one read limit."""
+        return [(argv[3], argv[4:], timeout_s) for argv, timeout_s in self.runs] == [
+            (settings._SHOWS, NAMES, settings.CONFIG_TIMEOUT)]
+
+
+NAMES = ["alpha", "beta", "gamma", "delta", "epsilon"]
+
+
+def _review(shows):
+    return settings.review_sections(NAMES, cwd="/rt", env=None, listing={}, locked=(),
+                                    run=shows)
+
+
+def _each():
+    """The choices one module's `ASKED` leaves to review."""
+    return settings.review_of([_alone("alpha", Run(stdout=json.dumps(ASKED).encode(),
+                                                   schema=None))])["count"]
+
+
+def test_the_review_reads_every_module_in_one_process_and_nothing_else():
+    shows = Shows()
+    sections = _review(shows)
+    assert [section["module"] for section in sections] == NAMES
+    assert settings.review_of(sections) == {"count": 5 * _each(), "module": "alpha"}
+    assert shows.one
+
+
+def test_one_hanging_module_costs_the_review_only_its_own_choices():
+    shows = Shows(hang={"beta"})
+    sections = _review(shows)
+    # Every other module's choices are counted, and beta's read counts as ran past.
+    assert [section["module"] for section in sections] == NAMES
+    assert settings.review_of(sections) == {"count": 4 * _each(), "module": "alpha"}
+    assert sections[1]["readonly"] and \
+        sections[1]["error"] == "moxi config beta show ran past 10 s"
+    # The one process and its one limit, so the review ends with it; nothing read again.
+    assert shows.one
+
+
+def test_every_module_hanging_ends_the_review_with_its_one_process():
+    shows = Shows(hang=set(NAMES))
+    sections = _review(shows)
+    assert all(section["readonly"] and section["error"] ==
+               f"moxi config {section['module']} show ran past 10 s" for section in sections)
+    assert settings.review_of(sections) == {"count": 0, "module": None}
+    assert shows.one
+
+
+def test_one_module_failing_fast_costs_only_its_own_choices():
+    shows = Shows(fail={"beta"})
+    sections = _review(shows)
+    assert settings.review_of(sections) == {"count": 4 * _each(), "module": "alpha"}
+    assert sections[1]["readonly"] and sections[1]["error"] == "beta failed"
+    assert shows.one
+
+
 # --- a real `moxi config` ----------------------------------------------------------------
 
 
@@ -367,11 +625,90 @@ def test_a_write_runs_moxi_config_in_a_child_and_a_refused_value_carries_its_tex
     assert keys["idle_s"]["source"] == "default"
 
 
+def test_one_process_reads_each_question_modules_section_as_its_own_run_does():
+    from moxi import proc
+
+    cwd = str(Layout("ui").runtime_dir(create=True))
+    done = proc.run([str(python()), "-P", "-m", "moxi", "modules", "--json"], timeout_s=60,
+                    cwd=cwd)
+    listed = json.loads(done.stdout)["modules"]
+    by_name = {item["name"]: item for item in listed}
+    asked = settings.review_modules(listed)
+    # The core and ui are read as well, and a name no module has, so the row holds a key
+    # with no question and a read that fails, whatever is installed.
+    names = [*asked, *(name for name in ("moxi", "ui") if name not in asked), "nosuch"]
+    runs = []
+
+    def run(argv, **kwargs):
+        runs.append(argv[4:])
+        return proc.run(argv, **kwargs)
+
+    joined = settings.review_sections(names, cwd=cwd, env=None, listing=by_name, locked=(),
+                                      run=run)
+    # One process for them all, and nothing else.
+    assert runs == [names]
+    # Each section equal, error text included, so the review's count and first module are
+    # the separate runs'.
+    alone = [settings.read_section(name, cwd=cwd, env=None, listing=by_name)
+             for name in names]
+    for name, section, own in zip(names, joined, alone, strict=True):
+        assert section == own, name
+    assert settings.review_of(joined) == settings.review_of(alone)
+    sections = dict(zip(names, joined, strict=True))
+    assert sections["nosuch"]["readonly"] and sections["ui"]["keys"]
+
+
+#: What one hanging module's show may cost the review past the read's limit: the
+#: process's end and the kill.
+HUNG_PAST_S = 2.0
+
+
+@pytest.mark.timed
+def test_a_hanging_modules_show_holds_up_no_other_in_the_one_process(timed_reading):
+    from moxi import proc
+
+    cwd = str(Layout("ui").runtime_dir(create=True))
+    done = proc.run([str(python()), "-P", "-m", "moxi", "modules", "--json"], timeout_s=60,
+                    cwd=cwd)
+    by_name = {item["name"]: item for item in json.loads(done.stdout)["modules"]}
+    # ui first: its show hangs, so a process that read the modules one after another
+    # would answer none of them.
+    names = ["ui", "moxi", "nosuch"]
+    hang = ("import moxi.cli, time\n"
+            "shown = moxi.cli._VERBS['config']\n"
+            "def hung(argv):\n"
+            "    if argv[:1] == ['ui']:\n"
+            "        time.sleep(3600)\n"
+            "    return shown(argv)\n"
+            "moxi.cli._VERBS['config'] = hung\n")
+    runs = []
+
+    def run(argv, **kwargs):
+        runs.append(argv[4:])
+        return proc.run([*argv[:3], hang + argv[3], *argv[4:]], **kwargs)
+
+    started = time.monotonic()
+    sections = settings.review_sections(names, cwd=cwd, env=None, listing=by_name,
+                                        locked=(), run=run)
+    took = time.monotonic() - started
+    assert runs == [names]
+    assert sections[0]["error"] == "moxi config ui show ran past 10 s"
+    for name, section in zip(names[1:], sections[1:], strict=True):
+        assert section == settings.read_section(name, cwd=cwd, env=None,
+                                                listing=by_name), name
+    assert sections[1]["keys"] and not sections[1]["readonly"]
+    budget = settings.CONFIG_TIMEOUT + HUNG_PAST_S
+    timed_reading(took, budget, "s")
+    assert settings.CONFIG_TIMEOUT <= took < budget * timed_slack(), took
+
+
 def test_the_settings_routes_are_on_the_shells_page():
     paths = {route.path: route for route in PAGE.routes}
     assert paths["/api/settings"].kind == "read"
     assert paths["/api/settings/set"].kind == "act"
     assert paths["/api/settings/unset"].kind == "act"
+    assert paths["/api/settings/answer"].kind == "act"
+    assert paths["/api/settings/review"].kind == "read"
 
 
 # --- through a real shell ----------------------------------------------------------------
@@ -768,7 +1105,7 @@ APPLIES = "Applies to sessions launched after this. Running sessions keep their 
 
 
 def _table_env(tmp_path):
-    return {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / ".config")}
+    return _placed(tmp_path, tmp_path.joinpath(*ROOT_IN_HOME))
 
 
 def _row(name, type_, value, default=None, *, env=None, **extra):

@@ -52,8 +52,12 @@ as directives, and every other message as information from a peer.
 
 ## Install
 
-Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). macOS and Windows are
-not supported yet.
+Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows the daemon
+and the `moxi comms` commands run, and you start the daemon yourself (`moxi-comms-daemon`;
+no service is written, and Ctrl+Break in its console stops it cleanly). A Claude Code
+session there reads the roster at its start, but no mail is delivered into it yet:
+delivery goes through turns' Claude leg, which is POSIX only. The Codex and OpenCode
+wrappers need a POSIX terminal and don't run there. macOS is not supported yet.
 
 ```sh
 uv tool install moxi
@@ -128,6 +132,15 @@ so these two are `planner` and `reviewer`; add `@scope` only to keep apart two a
 one name in different projects. Each session is shown a short block at start explaining
 how to send and reply, and the current roster.
 
+That block uses bare `moxi` only when the wrapper's lookup positively identifies this
+install. Otherwise it gives this install's absolute command in the agent shell's syntax.
+Claude Code may later prepend another install through the user's shell-configuration
+snapshot; its wrapper cannot see that later PATH or an alias from it, so this is a known
+limit of Claude Code's comparison. The wrapper never changes PATH.
+
+`--headless` runs a Claude Code session with no window and nobody in it, which holds its
+name until its exit rule ends it (see "A headless session" below).
+
 In either session, ask the model to message the other, or type the command yourself:
 
 ```sh
@@ -141,12 +154,26 @@ name starts. A name that has never had a session needs `--new-name` on the
 send; without it the send is refused. `moxi comms help <term>` explains any word a session
 meets.
 
+If a hand to a running session comes back unhandled without a turn, the daemon keeps
+the message queued and schedules another hand when its 5-second wait ends, even if the
+session stays idle. The wait doubles after each unhandled hand, up to 10 minutes,
+separately for each name and message. An answered turn or a binding to a new session id
+clears the wait; reconnecting an adapter to the same session does not. When launcher is
+installed, comms also hands no queued rows to a session launcher marks stuck. If
+launcher is absent, cannot be read, or the binding has no session id, only the retry
+wait applies. These holds apply at every
+`relaunch.stuck` setting, including `off`, and neither drops the queued rows. Both
+govern only comms handing mail to a session: a session that reads its own mail through
+the connector's `check_messages` gets every unread message whatever its wait or stuck
+mark, and that read clears the message's wait.
+
 ## Features
 
 | | status |
 |---|---|
 | Local backend (SQLite record), daemon, `moxi comms` CLI | supported |
 | Claude Code sessions through `moxi comms claude` | supported, through Moxi turns: the session must load turns' Claude plugin; until its adapter finds the session's turns endpoint, mail to it waits and a send says `waiting` |
+| A headless Claude Code or Codex session (`--headless`), ended by its exit rule | supported for Claude Code, through Moxi turns' Claude host; experimental for Codex |
 | The daemon as a systemd user unit, written by `moxi install comms` | supported |
 | Held mail, catch-up on start, delivery at turn boundaries | supported |
 | Attribution and the binding history | supported |
@@ -154,7 +181,9 @@ meets.
 | Codex adapter (`moxi-comms-codex`) | experimental |
 | OpenCode adapter (`moxi-comms-opencode`) | experimental |
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
-| macOS, Windows through WSL2 | not yet |
+| Windows: the daemon (started by hand) and the `moxi comms` commands, sending from your own terminal | supported |
+| Windows: delivery into Claude Code sessions; the Codex and OpenCode wrappers | not yet |
+| macOS | not yet |
 
 ## Commands
 
@@ -180,7 +209,7 @@ meets.
 | `moxi comms exit-session <name> [--scope S \| --global]` | end a headless session by its name, and wait for the name to be released |
 | `moxi comms reserved renew <name>` | mint a fresh token for a send-only name a module reserved, into this process's credential chain; with `--word`, `<name>` is a word a module declares for scoped senders |
 | `moxi comms migrate [--dry-run]` | move an older comms' files into `comms.db` now (the daemon's start does it too) |
-| `moxi comms claude` | launch a named Claude Code session (also `"$(uv tool dir)/moxi/bin/moxi-comms-claude"`) |
+| `moxi comms claude` | launch a named Claude Code session (also `"$(uv tool dir)/moxi/bin/moxi-comms-claude"`); `--headless` runs one with no window and nobody in it |
 | `moxi comms codex` | launch a named Codex session through Moxi turns' Codex host (experimental) |
 | `moxi comms opencode` | launch an OpenCode session for a roster identity (also `"$(uv tool dir)/moxi/bin/moxi-comms-opencode"`; experimental) |
 | `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"` | the daemon, in the foreground |
@@ -215,15 +244,18 @@ and the refusal names what holds it. While the grant stands, no session binds th
 no program registers it and nobody mails it. `claim` hands the grant's credential to
 the first caller, once, and stores only its hash. A grant still unclaimed past the
 bound it was given is revoked. A second claim, a revoked grant or an unknown one is
-refused `grant-refused`. `deliver` posts one message from that sender to its
+refused `grant-refused`. `deliver` posts one final report from that sender to its
 recipient, with `[no reply]`, and hands the invocation id to the recipient with the
-message. The result says whether the daemon accepted it, why nothing was posted, or
-that the post left and no answer came back. turns posts that message through the
+message. A finding post carries the same invocation and stays distinct from the final
+report in the store and in each adapter hand-in. The result says whether the daemon
+accepted it, why nothing was posted, or that the post left and no answer came back.
+turns posts that message through the
 entry point group `moxi.turns.report_routes`: comms' entry there is `session`, the
 object `moxi_comms.grants:ROUTE`. Its `claim(grant)` answers one string that carries
 the grant id and the credential, kept only in the memory of the process that claimed,
 and its `deliver(claim, invocation, text)` answers None when the daemon accepted the
-post and the reason otherwise. A post that left and got no answer answers its reason
+post and the reason otherwise; `finding(claim, invocation, text)` does the same for a
+streamed finding. A post that left and got no answer answers its reason
 too, since turns can only count it refused: the parent may then see the report both
 posted and told undeliverable.
 `revoke_grant` revokes one grant and frees
@@ -233,7 +265,8 @@ process is gone, one whose launch has ended, or one still unclaimed past the bou
 was given. A launch the launcher does not list is left alone. That list omits a launch
 that failed before it had a process, and it keeps only the newest launches, so those
 wait for `revoke_grant`.
-This is interface 4.
+This is interface 4. `comms.db` schema step 9 adds the granted post's kind; existing
+rows become final reports at the next write.
 
 A module that has to tell someone something once, from outside every session, uses the
 **teller**, `moxi_comms.api.tell` (comms' API, interface 4): it sends under the module's
@@ -243,12 +276,32 @@ can't be reached. The module's next call of `retry_told` carries on what is stil
 `told_records` reads the record back, and `moxi doctor` shows a `told:` row for each
 module that has one.
 
+Comms API interface 7 adds the operator tell. A module that has to tell the operator
+directly uses `moxi_comms.api.tell_operator(module, name, key, text, ring_line)`: it
+tells `text` through the teller, once per key, to the connector identity (`claude-app` by
+default), whose mail the Claude apps read, and, only when that copy is new, rings the chat
+once with `ring_line` (at most 120 characters). A ring that is too soon by 65 seconds or less is
+waited out and tried once more; `off` and `failed` are returned and not tried again. It
+answers the copy's state and the ring's answer, so two callers that tell one key ring the
+chat once. While comms' config can't be read there is no connector identity: nothing is
+sent and the answer says so. While the chat's recorded address is stale the ring reads
+`off`, and the copy waits in the connector identity's mail.
+
 Comms API interface 5 adds a generic queue-notice owner. `[policy] queue_owner` is a
 qualified standing comms identity; its shipped default is empty, so Moxi builds in no
 agent name. A teller call with `to_queue_owner=True` always includes the configured
 owner, keeps any named copies, de-duplicates an identity in both roles, and gives the
 owner's copy no expiry. `moxi comms doctor` says whether the setting is empty, invalid,
 not provisioned or ready.
+
+Comms API interface 6 adds the heads-up for an alert its recipient hasn't read. A teller
+call given `heads_up`, the alert's one-line subject, sends one more line for each name in
+`to` whose delivery reads `held-cold`, `unbound` or `waiting`: to `[policy]
+heads_up_to`, or to the queue owner when that is empty, naming the recipient, the
+module, the subject, when it was sent and why comms holds it, never the alert itself.
+Each goes once, under the alert's key plus `heads-up` and the recipient's name, and
+none goes to the recipient itself or to a name the alert already reached. Both
+settings ship empty, so out of the box no heads-up is sent.
 
 When one recipient's copy of a message expires undelivered, comms keeps a durable
 obligation for that copy and tries a non-expiring, owner-only notice under
@@ -369,10 +422,11 @@ the detail.
 cwd  = "/home/me/src/my-project"
 ```
 
-### A headless Codex session
+### A headless session
 
-`moxi comms codex --name <name> --headless --brief "TEXT"` (or `--brief-file F`) starts a
-Codex session with no window that holds its name like any other. The brief is its first
+`moxi comms claude --name <name> --headless --brief "TEXT"` (or `--brief-file F`, and
+`moxi comms codex` the same) starts a session with no window that holds its name like any
+other. The brief is its first
 turn; after that, mail sent to the name starts turns while its cache is warm, as in a
 session nobody types into. It ends by its exit rule, `--exit WHEN`, which repeats; the
 first value to fire ends it:
@@ -393,6 +447,20 @@ released. Nothing holds the name after that.
 Mail sent once its cache is cold is held, as for any agent, and nothing in a headless
 session starts the turn that would read it: it waits for the name's next holder. With
 `idle=` or `after=` and no `cold`, the wrapper prints a warning saying so.
+
+A headless Claude Code session runs through Moxi turns' Claude host
+(`moxi-turns-claude-host`, which `moxi install comms` brings with turns): each turn is
+one `claude -p` run on the same session, so you can open the session later with `claude
+--resume <id>`. A background subagent or monitor a turn started runs on after the turn's
+answer and reports in a turn of its own, and mail that arrives meanwhile joins the same
+run; `--interrupt` mail goes into the running turn. `-- --resume <id>` continues an
+earlier session, and `-- --resume <id> --fork-session` forks one; a resume that names no
+id (`--continue`) is refused. The host refuses `-p`, `--bare`, `--worktree`, a
+`--session-id` after `--` (the wrapper names the session itself), a `--settings` that
+turns hooks off and the rest [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/adapters.md#a-headless-claude-code-session)
+lists, and the wrapper refuses each before anything starts. A headless
+session's adapter that dies ends the session with it: no new adapter is started for it.
+Claude Code 2.1.332 or later is needed.
 
 The wrapper runs the session in your terminal's foreground, as every comms wrapper does,
 so it ends when that terminal closes. To leave it running, start it detached: through the
@@ -642,6 +710,19 @@ That installs `moxi-comms[connector]`, which brings the host, comms' own `secret
 (secrets with its personal-data set) and python-stdnum, the validators that set runs
 with.
 
+`send`, `send_and_wait` and `check_messages` put up to five unread late replies or
+urgent messages first in their answers. Each says why it came first, how old it is and
+whether it may repeat because an earlier answer was cut before the connector wrote it.
+`agents` takes no mail, but says how many late replies and urgent messages wait.
+
+`check_messages` reads the remaining unread mail newest first by default. Set `order` to
+`oldest` for the earlier order. Its answer gives each message's age, the page's age
+range, the total still waiting and an exact `clear_upto` message id. Set `clear_upto`
+only when you ask the app to clear older mail, and only to the bound from its last
+written `check_messages` answer. A clear marks ordinary mail at or below that id read
+after the clear answer is written. It keeps urgent mail and replies to the name's asks,
+and every cleared message remains in `moxi comms history`.
+
 comms also gives the connector's `startup` tool, which a new chat calls first, its
 `mail` section, titled `Mail for you`: one line naming that name, how many messages wait
 for it, how old the oldest is and who sent them (`You are claude-app in comms. 2 messages
@@ -686,6 +767,8 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
   (`1 more waits for check_messages`) and left for `check_messages`. When nothing can be
   carried, or the chat sets can't run, the ring is one fixed notice line instead, with
   the count and up to three senders' names (none while redaction can't run).
+  A ring chooses unread late replies and urgent mail before the older pushed buffer. It
+  never takes a reply while that chat's `send_and_wait` is waiting for it.
 - **How it is read.** A ring the CLI accepted marks the messages it carried read, and
   `check_messages` doesn't return them. Every other end leaves them unread, and
   `check_messages` returns them: a refused ring; one whose outcome is unknown (a

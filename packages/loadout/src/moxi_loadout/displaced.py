@@ -77,7 +77,8 @@ class Keeper:
         copy can't be made, and then the write must not be made."""
         from moxi.files import atomic_write, private_dir
 
-        stamp = self._stamp or time.strftime(STAMP, time.gmtime())
+        stamp = self._stamp or time.strftime(  # noqa: MX7 -- a stored UTC stamp
+            STAMP, time.gmtime())
         harness_dir = private_dir(root() / stamp / (harness or "dest"))
         name = Path(target).name
         dest, n = harness_dir / name, 1

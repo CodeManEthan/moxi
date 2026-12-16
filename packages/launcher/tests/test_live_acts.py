@@ -18,7 +18,9 @@ installed package).
 cache's timers ask about a Claude session only near the end of its cache lifetime, most
 often an hour after its last request, so the recycle and keep-warm tests make the ask
 themselves with a stand-in for cache's read; a director's relaunch stands in for the
-caller's comms identity. Everything else in them is live.
+caller's comms identity. Everything else in them is live. The asks cache's own timer
+makes, chosen by the launch record, on every system and under the supervisor, are
+`test_live_timer_asks`.
 """
 
 from __future__ import annotations
@@ -699,8 +701,3 @@ def test_a_compact_at_the_limit(live_env, work, own_slots):
     pytest.skip("usage is not built: recycle_at_limit is not offered, and no crossing "
                 "comes")
 
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="the macOS asks run on macOS")
-def test_on_macos_a_keep_warm_ask_and_an_expiry_ask_fire(live_env, work):
-    needs_claude_with_turns(work, live_env)
-    pytest.skip("as on Linux, a Claude session's cache lifetime can't be shortened")

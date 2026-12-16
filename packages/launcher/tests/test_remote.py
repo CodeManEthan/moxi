@@ -21,6 +21,10 @@ posix_harness = pytest.mark.skipif(
     sys.platform == "win32", reason="the far headless run starts the stand-in harness "
     "through its waiter, whose .cmd shim this test doesn't follow on Windows")
 
+#: The system's name as a report of this machine prints it: the rig's far machine is this
+#: one.
+HERE_SYSTEM = {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux")
+
 
 @pytest.fixture(autouse=True)
 def no_turns(monkeypatch):
@@ -194,15 +198,19 @@ def test_no_ssh_client_here_is_refused(rig, capsys):
 def test_the_words_read_a_brief_file_here_and_warn_of_a_home_path(tmp_path):
     brief = tmp_path / "b.md"
     brief.write_text("do it", encoding="utf-8")
-    got = remote.run_words(["--cwd", "/home/you/w", "--brief-file", str(brief),
-                            "--add-dir=/home/you/x", "--", "--cwd", "/home/you/z"],
-                           "mac-c", home="/home/you")
-    assert got.words == ("--cwd", "/home/you/w", "--brief", "--add-dir=/home/you/x", "--",
-                         "--cwd", "/home/you/z")
+    home = tmp_path / "home"
+    work = home / "w"
+    added = home / "x"
+    later = home / "z"
+    got = remote.run_words(["--cwd", str(work), "--brief-file", str(brief),
+                            f"--add-dir={added}", "--", "--cwd", str(later)],
+                           "mac-c", home=str(home))
+    assert got.words == ("--cwd", str(work), "--brief", f"--add-dir={added}", "--",
+                         "--cwd", str(later))
     assert got.brief == "do it"
     assert got.warnings == tuple(
         f"{v} is a path under this machine's home folder; if you meant mac-c's home, "
-        "quote the ~ (--cwd '~/work')" for v in ("/home/you/w", "/home/you/x"))
+        "quote the ~ (--cwd '~/work')" for v in (work, added))
 
 
 def test_split_machine_takes_out_only_its_two_flags():
@@ -408,7 +416,7 @@ def test_signins_there_finds_a_harness_in_its_search_dir(rig, capsys, monkeypatc
     assert by["codex"]["state"] == "signed-in" and by["codex"]["search_dir"] == str(search_dir)
     assert by["claude"]["state"] == "not-installed"
     code, out, _ = run(capsys, "signins", "--machine", "box-a", "--harness", "claude")
-    assert out.splitlines()[0] == "box-a (Linux):"
+    assert out.splitlines()[0] == f"box-a ({HERE_SYSTEM}):"
     assert "not installed" in out and str(search_dir) in out
 
 

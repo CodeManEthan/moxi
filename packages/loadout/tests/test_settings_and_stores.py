@@ -29,6 +29,7 @@ def test_the_defaults_put_the_loadout_dir_in_loadouts_data_dir():
         "claude": {"skills": ".claude/skills", "agents": ".claude/agents"},
         "codex": {"skills": ".codex/skills", "agents": ".codex/agents"},
         "opencode": {"skills": ".opencode/skills", "agents": ".opencode/agents"},
+        "pi": {"skills": ".pi/skills"},
     }
 
 
@@ -108,7 +109,9 @@ def test_each_lock_path_makes_its_private_dir_first():
     state = Layout("loadout").state_dir()
     assert not state.exists()
     assert stores.manifest_lock() == state / "manifest.lock"
-    assert stat.S_IMODE(state.stat().st_mode) == 0o700
+    assert state.is_dir()
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(state.stat().st_mode) == 0o700
     assert stores.install_lock() == state / "install.lock"
     lock = stores.harness_lock("~/.codex/config.toml")
     assert lock.parent == state / "locks" and lock.parent.is_dir()

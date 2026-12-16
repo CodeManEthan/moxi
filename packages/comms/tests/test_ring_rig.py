@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import subprocess
 import sys
 import threading
@@ -17,11 +18,12 @@ from types import SimpleNamespace
 
 import pytest
 from connector_kit import check
-from conftest import wait_until, write_config
+from conftest import reply_wait_s, wait_until, write_config
 from moxi import modules
 
 from moxi_comms import chat_address as address
 from moxi_comms import connector, ring
+from moxi_comms import machine_line
 from moxi_comms.client import DaemonOffline
 from moxi_comms.connector import tools as tools_mod
 from moxi_comms.connector.link import Link
@@ -108,11 +110,11 @@ def link(rig):
     got.stop()
 
 
-def ringing(rig, link, answer=None, *, hold=False, clock=None):
+def ringing(rig, link, answer=None, *, hold=False, clock=None, tool_wait_s=5):
     """Real tools over the rig's link, with a ringer on a fake clock and a fake runner,
     and an address recorded an hour before the clock."""
     tools = tools_mod.Tools(link, result=Result, on_refused=Result.refused,
-                            wait_default_s=2, wait_max=5, record=rig.record)
+                            wait_default_s=2, wait_max=tool_wait_s, record=rig.record)
     runner = Runner(answer, hold=hold)
     clock = clock or Clock()
     tools.ringer = Ringer(tools, identity=ME, clock=clock, run=runner,
@@ -179,6 +181,7 @@ def test_each_row_settles_on_the_daemon_as_its_class_says(rig, link, answer, rea
     r = ringing(rig, link, answer)
     ids = [post(rig, f"m{i}") for i in range(2)]
     assert wait_until(lambda: pending_ids(link) == ids)
+    rig.clock.advance(5)
     once(r)
     assert len(r.run.calls) == 1 and ends(r.run.calls[0][2]) == ids
     if read:
@@ -188,7 +191,86 @@ def test_each_row_settles_on_the_daemon_as_its_class_says(rig, link, answer, rea
     else:
         assert wait_until(lambda: pending_ids(link) == ids)
         got = call(r.tools, "check_messages")
-        assert [m["id"] for m in got.structured["messages"]] == ids
+        assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
+        assert all(m["may_repeat"] for m in got.structured["messages"])
+        assert "may repeat" in got.text
+
+
+def test_random_interleavings_leave_each_message_shown_or_owed(
+        rig, link):
+    planner(rig)
+    r = ringing(rig, link)
+    ids = []
+    for n in range(18):
+        body = machine_line.compose([ME], f"urgent {n}", interrupt=True)
+        ids.append(str(rig.record.post_as_identity(
+            "planner@proj-a", rig.names_channel, body).id))
+    assert wait_until(lambda: int(link.unread({"limit": 0})["total"]) == len(ids))
+
+    rng = random.Random(41)
+    actions = ["check_messages", "send", "send_and_wait", "ring"] * 3
+    actions.extend(rng.choice(actions) for _ in range(12))
+    rng.shuffle(actions)
+    new_carries = {mid: 0 for mid in ids}
+    confirmed = set()
+
+    def note(messages, *, written):
+        for message in messages:
+            mid = str(message["id"])
+            if mid not in new_carries:
+                continue
+            if not message["may_repeat"]:
+                new_carries[mid] += 1
+            if written:
+                confirmed.add(mid)
+
+    for action in actions:
+        if action == "ring":
+            before = {str(message["message_id"]): bool(message.get("may_repeat"))
+                      for message in link.unread(
+                          {"order": "newest", "front": "only"}).get("messages") or ()}
+            previous = len(r.run.calls)
+            r.clock.t += 600
+            once(r)
+            if len(r.run.calls) == previous:
+                continue
+            rung = ends(r.run.calls[-1][2])
+            for mid in rung:
+                if mid in new_carries and not before.get(mid, False):
+                    new_carries[mid] += 1
+                confirmed.add(mid)
+            continue
+
+        outcome = rng.choice(("written", "failed", "hung-up"))
+        args = {
+            "check_messages": {"limit": rng.randint(1, 5)},
+            "send": {"to": "planner@proj-a", "text": "property send"},
+            "send_and_wait": {
+                "to": "main@proj-b", "text": "property wait", "wait_s": 1},
+        }[action]
+
+        async def invoke():
+            ctx = Ctx()
+            got = await getattr(r.tools, action)(args, ctx)
+            check(r.tools, action, got)
+            if outcome != "hung-up":
+                await ctx.answered(written=outcome == "written")
+            return got
+
+        got = run(invoke())
+        carried_messages = [*(got.structured.get("front") or ()),
+                            *(got.structured.get("messages") or ())]
+        note(carried_messages, written=outcome == "written")
+        if outcome == "hung-up" and carried_messages:
+            link.stop()
+            link.start()
+            assert wait_until(lambda: link.bound)
+
+    owed = {str(message["message_id"]) for message in link.unread(
+        {"order": "newest", "limit": 100}).get("messages") or ()}
+    assert set(ids) <= confirmed | owed
+    assert not confirmed & owed
+    assert max(new_carries.values()) <= 1
 
 
 # --------------------------------------------------------------------------- check_messages
@@ -230,7 +312,7 @@ def test_a_check_messages_whose_settle_fails_writes_its_ids_done(rig, link, monk
 
     monkeypatch.setattr(link, "settle", down)
     got = call(r.tools, "check_messages")
-    assert [m["id"] for m in got.structured["messages"]] == ids
+    assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
     assert states() == {i: "done" for i in ids}
     monkeypatch.setattr(link, "settle", real)
     link.stop()                                       # the binding's close: unread again
@@ -238,7 +320,7 @@ def test_a_check_messages_whose_settle_fails_writes_its_ids_done(rig, link, monk
     assert wait_until(lambda: link.bound and pending_ids(link) == ids)
     assert once(r) is None and r.run.calls == []
     got = call(r.tools, "check_messages")
-    assert [m["id"] for m in got.structured["messages"]] == ids
+    assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
 
 
 # --------------------------------------------------------------------------- send_and_wait
@@ -254,7 +336,8 @@ async def stopped(ringer):
 
 def test_no_ring_is_claimed_while_send_and_wait_runs_and_its_reply_never_rings(rig, link):
     shim = planner(rig)
-    r = ringing(rig, link)
+    wait_s = reply_wait_s(2)  # the sent id, then the shim queue
+    r = ringing(rig, link, tool_wait_s=wait_s)
 
     def reply():
         mid = sent_id(rig)
@@ -265,7 +348,7 @@ def test_no_ring_is_claimed_while_send_and_wait_runs_and_its_reply_never_rings(r
         r.ringer.start()
         ctx = Ctx()
         task = asyncio.ensure_future(r.tools.send_and_wait(
-            {"to": "planner@proj-a", "text": "ok?", "wait_s": 5}, ctx))
+            {"to": "planner@proj-a", "text": "ok?", "wait_s": wait_s}, ctx))
         await asyncio.to_thread(reply)
         got = await task
         check(r.tools, "send_and_wait", got)
@@ -303,15 +386,15 @@ def test_a_reply_after_the_call_gave_up_is_rung_once(rig, link):
     assert call(r.tools, "check_messages").structured["messages"] == []
 
 
-def test_a_reply_shown_from_the_record_is_done_and_never_rung(rig, link):
-    """The window is full of other mail, so the wait finds the reply in the record before
-    its push. It is written done, and stays unrung after `Tools.shown` lets it go and
-    after a connector restart."""
+def test_a_reply_read_from_overflow_is_settled_and_never_rung(rig, link):
+    """The window is full of other mail, so the reply lands in overflow. The wait takes
+    it through `unread`, settles it shown and keeps it out of rings after a restart."""
     shim = planner(rig)
     for i in range(64):
         post(rig, f"other {i}")
     assert wait_until(lambda: len(link.pending()) == 64)
-    r = ringing(rig, link)
+    wait_s = reply_wait_s(2)  # the sent id, then the shim queue
+    r = ringing(rig, link, tool_wait_s=wait_s)
 
     def reply():
         mid = sent_id(rig)
@@ -321,7 +404,7 @@ def test_a_reply_shown_from_the_record_is_done_and_never_rung(rig, link):
     async def go():
         ctx = Ctx()
         task = asyncio.ensure_future(r.tools.send_and_wait(
-            {"to": "planner@proj-a", "text": "ok?", "wait_s": 5}, ctx))
+            {"to": "planner@proj-a", "text": "ok?", "wait_s": wait_s}, ctx))
         await asyncio.to_thread(reply)
         got = await task
         check(r.tools, "send_and_wait", got)
@@ -330,22 +413,21 @@ def test_a_reply_shown_from_the_record_is_done_and_never_rung(rig, link):
 
     got = run(go())
     reply_id = got.structured["reply"]["id"]
-    assert got.structured["reply"]["text"] == "found" and reply_id in r.tools.shown
-    assert states()[reply_id] == "done"
-    r.tools.shown.clear()                              # as SHOWN_MAX would drop it
-    for _ in range(4):                                 # ring the window out; the reply follows
+    reply_read = link.unread({"reply_to": got.structured["message_id"],
+                              "author": "planner@proj-a"})
+    assert got.structured["reply"]["text"] == "found"
+    assert reply_read["reply_state"] == "shown" and reply_read["messages"] == []
+    assert reply_id not in pending_ids(link)
+    for _ in range(4):                                 # ring the full window out
         r.clock.t += 600
         once(r)
-        assert wait_until(lambda: link.pending())
-        if reply_id in pending_ids(link):
-            break
-    assert reply_id in pending_ids(link) and reply_id not in carried(r)
+    assert reply_id not in carried(r)
     r.clock.t += 600
     once(r)
     assert reply_id not in carried(r)
     restarted = ringing(rig, link, clock=Clock(r.clock.t + 600))
     once(restarted)
-    assert reply_id not in carried(restarted) and reply_id in pending_ids(link)
+    assert reply_id not in carried(restarted) and reply_id not in pending_ids(link)
 
 
 # --------------------------------------------------------------------------- startup during a ring

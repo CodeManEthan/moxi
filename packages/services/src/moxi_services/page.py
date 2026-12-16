@@ -82,7 +82,7 @@ DOC_MAX = 1024
 #: A job id's length, which a status read's `job` never passes.
 JOB_MAX = 64
 #: The kinds and days a request may name, as services' rows spell them.
-KINDS = ("daemon", "timer")
+KINDS = ("daemon", "timer", "triggered")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 _TEXT = lb.Out("string")
@@ -149,7 +149,7 @@ TIMING = lb.Out("table", nullable=True, items={
 #: One row as the page shows it.
 #:
 #: - `id` is `<module>/<name>`; `form` is `module`, `written` or `adopted`; `kind`
-#:   `daemon` or `timer`.
+#:   `daemon`, `timer` or `triggered` (a service another unit's run starts).
 #: - `flag` is its on/off (null when it can't be read); `switch` the settings key that is
 #:   its on/off, null for the store's flag; `has_switch` False for a module unit that
 #:   declares none, which can be stopped but not turned off.

@@ -31,7 +31,7 @@ import moxi.modules
 import moxi.proc
 from moxi import units
 
-from .rows import MODULE, ModuleRow, UserRow
+from .rows import MODULE, ModuleRow, UserRow, unit_kind
 
 #: services' switch table: one bool entry per adopted Linux timer, by its row's name.
 TABLE = "adopted"
@@ -112,10 +112,11 @@ def read_with_sockets(rows: Iterable[Row]
             modules.add(MODULE)
         elif row.unit not in foreign:
             foreign.append(row.unit)
-            kinds[row.unit] = row.kind
+            kinds[row.unit] = unit_kind(row.kind)
     if not modules and not foreign:
         return {row.id: None for row in rows}, {}
-    # Each adopted unit is read as its row's kind; only Task Scheduler reads the hint.
+    # Each adopted unit is read as its row's kind, a triggered row as a daemon; only
+    # Task Scheduler reads the hint.
     states = units.status(sorted(modules), foreign=foreign, kinds=kinds)
     by_unit: dict[tuple[str | None, str], units.UnitState] = {}
     sockets: dict[tuple[str | None, str], units.UnitState] = {}
@@ -230,8 +231,9 @@ def unit_of(row: Row) -> str | None:
 
 
 def read_foreign(ref: str, kind: str) -> units.UnitState | None:
-    """What the supervisor says of foreign unit `ref`, read as a `kind`."""
-    found = units.status([], foreign=[ref], kinds={ref: kind})
+    """What the supervisor says of foreign unit `ref`, read as a `kind`. A triggered
+    row's unit is a service, so the core reads it as a daemon."""
+    found = units.status([], foreign=[ref], kinds={ref: unit_kind(kind)})
     return next((st for st in found if st.name == ref), None)
 
 

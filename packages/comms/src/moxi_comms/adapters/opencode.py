@@ -92,9 +92,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from moxi import files as moxi_files
+
 from ..client import DaemonError, DaemonClient, DaemonOffline, backoff_delays
 from ..config import ConfigError
-from ..context import BARE_COMMS, MOXI_COMMS_PATH_LINE, layer_one_form, own_comms  # noqa: F401
+from ..context import (BARE_COMMS, MOXI_COMMS_PATH_LINE, comms_command, layer_one_form,
+                       own_script)  # noqa: F401
 from . import opencode_roster
 from .harness import (REQUEUE, SOURCE_CLEAR, SOURCE_COMPACT, SOURCE_STARTUP, TURN_COMPLETED,
                       HarnessAdapter, TurnLedger, launch_stamp, plan_comms, plan_head)
@@ -177,8 +180,7 @@ def read_record(path: Path) -> dict:
 def write_record(path: Path, record: dict) -> None:
     """Whole file, atomic replace, 0600 in a 0700 directory."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+    moxi_files.private_dir(path.parent)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w") as fh:
@@ -471,7 +473,7 @@ def written_entry(url: str, token: str) -> dict:
 
 
 def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
-                   form: str | None = None) -> str:
+                   form: str | None = None, path_class: str | None = None) -> str:
     """Layer one for an OpenCode session: the context block, the line naming the
     `comms` to use, then the labeled roster snapshot (or the offline line), the same
     text a Codex thread gets; in a tools `form`, the tools block first and the CLI
@@ -481,7 +483,8 @@ def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
     from .shim_roster import LABEL, OFFLINE, usable
 
     roster = f"{LABEL}\n{render_agents(roster_info)}" if usable(roster_info) else OFFLINE
-    return layer_one(roster, directors=directors, comms=comms, form=form)
+    return layer_one(roster, directors=directors, comms=comms, form=form,
+                     path_class=path_class)
 
 
 def fetch_roster(socket_path=None, timeout: float = 2.0):
@@ -571,7 +574,8 @@ class OpenCodeAdapter(HarnessAdapter):
                  password: str | None = None, autoreconnect: bool = True, backoff=None,
                  status_sink=None, clock=time.time, log_path=None,
                  comms_path: str | None = None, layer_one: bool = True,
-                 silence: float | None = None, base_env=None):
+                 silence: float | None = None, base_env=None,
+                 comms_path_class: str | None = None):
         super().__init__(agent, socket_path=socket_path, autoreconnect=autoreconnect,
                          backoff=backoff, status_sink=status_sink or self._status,
                          clock=clock)
@@ -580,6 +584,7 @@ class OpenCodeAdapter(HarnessAdapter):
         self.password = password if password is not None else secrets.token_urlsafe(24)
         self.log_path = log_path
         self.comms_path = comms_path or BARE_COMMS
+        self.comms_path_class = comms_path_class
         self.layer_one = layer_one
         self.silence = silence
         self.base_env = base_env
@@ -839,8 +844,7 @@ class OpenCodeAdapter(HarnessAdapter):
         """Layer one, in its tools form when this launch carries comms' tools (the pair
         is in `added_env` only when turns rendered comms' server)."""
         path = self.layer_one_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(path.parent, 0o700)
+        moxi_files.private_dir(path.parent)
         from ..directors import launch_declared
 
         # The director sentence keys on the launch's own directors, not the policy ones.
@@ -848,7 +852,8 @@ class OpenCodeAdapter(HarnessAdapter):
                                    getattr(self.agent, "policy_directors", ()))
         text = layer_one_text(fetch_roster(self.socket_path), self.comms_path,
                               directors=declared,
-                              form=layer_one_form(getattr(self, "added_env", {})))
+                              form=layer_one_form(getattr(self, "added_env", {})),
+                              path_class=getattr(self, "comms_path_class", None))
         path.write_text(text)
 
     def _new_server(self, model: str | None) -> Server:
@@ -878,37 +883,30 @@ class OpenCodeAdapter(HarnessAdapter):
         notice, with why and the age of the list the launch then chooses from.
 
         It refreshed when the command exits 0 in time with no `MODELS_FETCH_FAILED`
-        line on stderr. It runs in a process group of its own, so an overrun is killed
-        whole. The list is the person's own model cache, which OpenCode rewrites itself
-        hourly; a server started within 5 minutes of the write skips its own refresh."""
-        import signal
+        line on stderr. It runs through the core's `moxi.proc.run`, so an overrun is
+        killed whole, with everything it started, on every system. The list is the
+        person's own model cache, which OpenCode rewrites itself hourly; a server
+        started within 5 minutes of the write skips its own refresh."""
         import subprocess
+
+        from moxi import proc as moxi_proc
 
         env = self.server_env(self._probe_model())
         argv = [self.binary, *MODELS_REFRESH_ARGS]
         reason = None
         try:
-            proc = subprocess.Popen(argv, cwd=self.agent.cwd, env=env,
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, text=True,
-                                    start_new_session=True)
+            done = moxi_proc.run(argv, timeout_s=MODELS_REFRESH_TIMEOUT, env=env,
+                                 cwd=self.agent.cwd, first_signal="SIGKILL")
+        except subprocess.TimeoutExpired:
+            reason = f"no answer within {MODELS_REFRESH_TIMEOUT:g}s"
         except OSError as exc:
             reason = f"opencode did not run: {exc}"
         else:
-            try:
-                _out, err = proc.communicate(timeout=MODELS_REFRESH_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                proc.communicate()
-                reason = f"no answer within {MODELS_REFRESH_TIMEOUT:g}s"
-            else:
-                if proc.returncode != 0:
-                    reason = f"exit {proc.returncode}"
-                elif MODELS_FETCH_FAILED in (err or ""):
-                    reason = MODELS_FETCH_FAILED
+            err = (done.stderr or b"").decode(errors="replace")
+            if done.returncode != 0:
+                reason = f"exit {done.returncode}"
+            elif MODELS_FETCH_FAILED in err:
+                reason = MODELS_FETCH_FAILED
         if reason is None:
             log.info("OpenCode's model list refreshed for %s", self.agent.qualified)
             return None
@@ -1622,6 +1620,19 @@ def server_log_file(qualified: str) -> Path:
     return opencode_sessions_dir() / f"{qualified}.server.log"
 
 
+def _opencode_comms(binary: str, version: str, env, *, find_script=None, lookup=None):
+    """This install's command classified by turns' OpenCode shell mirror."""
+    path = own_script(find_script)
+    if path is None:
+        return None
+    if lookup is None:
+        import moxi_turns
+
+        lookup = moxi_turns.opencode_command_lookup
+    result = lookup(binary, version, env)
+    return comms_command(path, result.shell.kind, result.path)
+
+
 def print_plan(agent, roster, *, binary, version, comms_path, tools_url=None,
                out=None) -> None:
     from ..mcp.additions import TOKEN_ENV
@@ -1648,12 +1659,21 @@ def print_plan(agent, roster, *, binary, version, comms_path, tools_url=None,
     say(f"  log        {wrapper_log_file(agent.qualified)}")
 
 
+#: How long a closed Windows console's handler waits for the wrapper to stop (its window
+#: ended, the server stopped, the identity unbound) before it returns and the system
+#: ends the wrapper; inside the system's five seconds.
+CONSOLE_CLOSE_WAIT = 3.0
+#: The signals that stop the wrapper, those of them the system has.
+STOP_SIGNALS = ("SIGTERM", "SIGINT", "SIGQUIT", "SIGBREAK")
+
+
 def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window tests run it
     import signal
 
     from .opencode_window import EXIT_GAVE_UP, GaveUp, OpenCodeWindow
     from .session import tools_endpoint, tools_off
-    from .terminal import JOB_CONTROL_SIGNALS, Terminal, in_terminal_foreground, terminal_fd
+    from .terminal import (JOB_CONTROL_SIGNALS, WINDOWS, Terminal, in_terminal_foreground,
+                           on_console_close, terminal_fd)
 
     args = build_parser(prog).parse_args(argv)
     try:
@@ -1663,8 +1683,9 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
     binary = opencode_roster.resolve_binary(args.opencode or agent.binary)
-    comms_path = own_comms()
     version = binary_version(binary, env=agent.env()) if binary else "not found"
+    choice = _opencode_comms(binary, version, agent.env()) if binary else None
+    comms_path = None if choice is None else choice.command
     # comms' tools: the daemon is asked here; the token is minted only at the launch
     # (`prepare_launch`), never on a dry run.
     tools_url, tools_why = tools_endpoint()
@@ -1690,19 +1711,29 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
               "window takes that terminal.", file=sys.stderr)
         return 2
     log_path = wrapper_log_file(agent.qualified)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(log_path.parent, 0o700)
+    moxi_files.private_dir(log_path.parent)
     logging.basicConfig(level=args.log_level, filename=str(log_path),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     print(f"{prog}: logging to {log_path}", file=sys.stderr, flush=True)
 
     adapter = OpenCodeAdapter(agent, binary=binary, comms_path=comms_path,
+                              comms_path_class=choice.path_class,
                               log_path=server_log_file(agent.qualified))
     adapter.prepare_launch(tools_url, tools_why)
     for note in adapter.additions_notes:
         print(f"{prog}: {note}", file=sys.stderr, flush=True)
     stopping = threading.Event()
     hangup = threading.Event()
+    stopped = threading.Event()
+    sessions = []
+
+    def _console_closed():
+        log.info("the console was closed: stopping")
+        if sessions:
+            sessions[0].console_closed()
+        hangup.set()
+        stopping.set()
+        stopped.wait(CONSOLE_CLOSE_WAIT)
 
     def _bye(signum, _frame):
         log.info("signal %d: stopping", signum)
@@ -1713,11 +1744,15 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
         hangup.set()
         stopping.set()
 
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGQUIT):
-        signal.signal(sig, _bye)
-    signal.signal(signal.SIGHUP, _hangup)
+    for name in STOP_SIGNALS:
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _bye)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, _hangup)
     for sig in JOB_CONTROL_SIGNALS:
         signal.signal(sig, signal.SIG_IGN)
+    if WINDOWS:
+        on_console_close(_console_closed)
     try:
         try:
             adapter.start()
@@ -1730,6 +1765,7 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
                                  log_path=log_path, stopping=stopping, hangup=hangup,
                                  ready_wait=args.ready_wait_s, env=adapter.window_env(),
                                  prog=prog)
+        sessions.append(session)
         try:
             return session.run()
         except GaveUp as exc:
@@ -1743,6 +1779,7 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
         adapter.stop()
         if not hangup.is_set():
             say_after(adapter, prog=prog)
+        stopped.set()
 
 
 def show_notice(adapter, hold: float, stopping=None, out=None, *,

@@ -23,6 +23,17 @@
    `noqa: MX6 -- <why>`. `moxi-dev check`'s machine-text step refuses them in shipped
    code, docs and tests (a test's made-up home folder passes; a private name takes no
    mark, and what is public on purpose goes in secrets' `private_names.allowed`).
+7. Text that shows a moment formats it through `moxi.times` in Python or `times` on a
+   page. Stored machine stamps and intentional exceptions carry
+   `noqa: MX7 -- <why>`. `moxi-dev check` reads every `.py` and `.ts` file under a
+   package's `src` or `web/src`, apart from tests, `testing/` kits, vendored code,
+   `.d.ts` files and the two formatters. While a package is being converted, each
+   remaining source line has one identical `<path>: <stripped source line>` row in that
+   package's `times-pending.txt`. The rows form a multiset: removing source removes its
+   row, and stale rows fail. Edit a listed line only to switch it to the formatter and
+   remove its row, or, when the edit shows no new time, to rewrite its row to the new
+   text. A new line that shows a time calls the formatter. A scoped check compares each
+   list with the merge base, and no list may grow.
 
 ### Names anyone can see: config keys, flags, verbs, scripts, parameters, tools and output
 
@@ -97,9 +108,9 @@ A line a check refuses on purpose carries `# noqa: <code> -- <why>`. In a
 `settings.toml` the mark goes on the key's `[table]` line. The codes are ruff's (`N`,
 `A`, `FBT`, and `F821` for an undefined name, marked only where the name is defined in a
 way ruff can't see) and the naming check's own: `MX1` units, `MX2` environment constants, `MX3`
-one word per concept, `MX4` verbs and switch keys; the pronoun step's `MX5`; and the
-machine-text step's `MX6`. A Markdown or TypeScript line writes `MX5` or `MX6` in its own
-comment syntax. The check refuses a bare `# noqa`,
+one word per concept, `MX4` verbs and switch keys; the pronoun step's `MX5`; the
+machine-text step's `MX6`; and the shown-time step's `MX7`. A Markdown or TypeScript
+line writes `MX5`, `MX6` or `MX7` in its own comment syntax. The check refuses a bare `# noqa`,
 and a mark for one of these codes without its `-- <why>`. A console script's name is
 held by contract check 7, which takes no mark.
 

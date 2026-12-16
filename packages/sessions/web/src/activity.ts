@@ -14,13 +14,16 @@
 //   operator's names is For you, one by the operator is yours and shows at every level.
 // - Rounds (rounds): each event of a round the name leads or builds in, one item per
 //   event, and the operator's open questions asked in the span, which show at every level.
-// - Background (sessions): a subagent's start, and its end where the harness says it.
+// - Background (sessions): a subagent's start, and its end where the harness says it; a
+//   background shell's start, and its end where one is recorded (`shells.ts`).
 //
 // Every kind covers the span of the records read so far: an item older than the oldest
 // record read is left out until `Earlier` reads back to it. Every string here goes into
 // the page as text.
 
 import type { Entry, Row } from "./feed.ts";
+import { shellKey } from "./shells.ts";
+import type { Shell } from "./shells.ts";
 import type { Span } from "./thread.ts";
 import { fmtBytes } from "./views.ts";
 import type { Item } from "./views.ts";
@@ -146,10 +149,19 @@ export function hideOnly(levels: Readonly<Record<Kind, Level>>, kind: Kind): Rec
     : levels[one] === "hidden" ? "shown" : levels[one]])) as Record<Kind, Level>;
 }
 
-/** How many of the thread's items are of each kind, drawn or hidden. */
-export function countsOf(items: readonly ThreadItem[]): Record<Kind, number> {
+/** Whether `item` is a paired shell start omitted at `minimal`, where the end carries the
+ * shell's one line. */
+export function omittedAtMinimal(item: ThreadItem, levels: Readonly<Record<Kind, Level>>): boolean {
+  return levels.bg === "minimal" && item.type === "shell" && !item.ended && item.paired;
+}
+
+/** How many of the thread's items are of each kind, drawn or hidden. When `levels` has
+ * Background at `minimal`, a shell with both its start and its end in the thread counts
+ * once, matching its one line. */
+export function countsOf(items: readonly ThreadItem[], levels?: Readonly<Record<Kind, Level>>): Record<Kind, number> {
   const counts = Object.fromEntries(KINDS.map((kind) => [kind, 0])) as Record<Kind, number>;
   for (const item of items) {
+    if (levels !== undefined && omittedAtMinimal(item, levels)) continue;
     const kind = kindOf(item);
     if (kind !== null) counts[kind] += 1;
   }
@@ -465,9 +477,11 @@ export type ThreadItem =
   | { type: "yours"; key: string; at: number; mail: Mail; name: string }
   | { type: "round"; key: string; at: number; kind: "round"; event: RoundEvent; newest: boolean }
   | { type: "question"; key: string; at: number; question: Question; name: string }
-  | { type: "bg"; key: string; at: number; kind: "bg"; agent: Entry; ended: boolean };
+  | { type: "bg"; key: string; at: number; kind: "bg"; agent: Entry; ended: boolean }
+  | { type: "shell"; key: string; at: number; kind: "bg"; shell: Shell; ended: boolean; paired: boolean };
 
-/** An item that always has a time: one from another module's read, or a subagent's. */
+/** An item that always has a time: one from another module's read, a subagent's or a
+ * shell's. */
 type Timed = Extract<ThreadItem, { at: number }>;
 
 /** The kind of an item, or null for one shown at every level. */
@@ -494,6 +508,8 @@ export interface ThreadFacts {
   named: { span: Span; named: Named }[] | null;
   /** sessions' subagents; null when unlisted. */
   subagents: readonly Entry[] | null;
+  /** sessions' shells; null (or left out) when unread. */
+  shells?: readonly Shell[] | null;
 }
 
 /** The time of the oldest record read that has one; null with none. */
@@ -521,7 +537,7 @@ const isCall = (row: Row): row is Row & { call_id: string } =>
 
 /** A kept hook result's item. */
 const keptItem = (hook: KeptHook): Extract<ThreadItem, { type: "kept" }> =>
-  ({ type: "kept", key: `kept:${hook.tool_use_id}:${hook.at}`, at: hook.at, kind: "hook", hook });
+  ({ type: "kept", key: `kept:${hook.tool_use_id}:${hook.at}`, at: hook.at, kind: "hook", hook }); // noqa: MX7 -- a stable item key
 
 /** Each kept hook result whose call is among the records read, by the index of the record
  * it follows: the call's last record (its result where that is read, else the call). */
@@ -680,6 +696,18 @@ function activityItems(facts: ThreadFacts, from: number): Timed[] {
       out.push({ type: "bg", key: `bg:${agent.agent_id}:end`, at: end, kind: "bg", agent, ended: true });
     }
   }
+  // A shell's start, where its start was seen, and its end, where one is recorded. A start
+  // whose end is in the thread too is `paired`: its one line is drawn on the end.
+  for (const shell of facts.shells ?? []) {
+    const key = `shell:${shellKey(shell)}`;
+    const ended = shell.status !== "open" && shell.ended_at !== null && shell.ended_at >= from;
+    if (shell.started_at !== null && shell.noted_at !== null && shell.noted_at >= from) {
+      out.push({ type: "shell", key: `${key}:start`, at: shell.noted_at, kind: "bg", shell, ended: false, paired: ended });
+    }
+    if (ended) {
+      out.push({ type: "shell", key: `${key}:end`, at: shell.ended_at as number, kind: "bg", shell, ended: true, paired: true });
+    }
+  }
   return out.sort((a, b) => a.at - b.at);
 }
 
@@ -768,4 +796,3 @@ export function bgWords(agent: Entry, ended: boolean): string {
   const what = typeof agent.description === "string" && agent.description !== "" ? ` · ${agent.description}` : "";
   return `Subagent started · ${type}${what}`;
 }
-

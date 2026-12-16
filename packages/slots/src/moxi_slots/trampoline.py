@@ -39,6 +39,11 @@ from collections.abc import Mapping
 #: launch.
 TERM_NAMES = ("TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMUX",
               "TMUX_PANE")
+#: Prefixes of terminal variables on native Windows (`WEZTERM_*` for WezTerm, `WT_*` for
+#: Windows Terminal). The tmux `TERM_NAMES` above are a subset of the Windows terminal-
+#: names rule, which compares names case-insensitively.
+WINDOWS_TERM_PREFIXES = ("WEZTERM_", "WT_")
+_TERM_NAMES_UPPER = frozenset(name.upper() for name in TERM_NAMES)
 #: What the file holds once the launch is read: the launch is gone from it.
 TAKEN = "taken"
 #: What the file holds just before `execve`.
@@ -48,6 +53,30 @@ FAILED = "failed: "
 #: The exit status of a launch that did not run (as a shell's "command not found").
 NOT_RUN = 127
 PROG = "moxi-slots-exec"
+
+
+def is_windows_term_name(name: str) -> bool:
+    """Whether `name` is a terminal-owned variable on native Windows (`TERM_NAMES` or
+    any `WEZTERM_*` / `WT_*`, matched case-insensitively)."""
+    upper = name.upper()
+    return upper in _TERM_NAMES_UPPER or any(upper.startswith(p)
+                                             for p in WINDOWS_TERM_PREFIXES)
+
+
+def strip_windows_term_names(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` with every Windows terminal-owned variable removed (case-insensitively)."""
+    return {k: v for k, v in env.items() if not is_windows_term_name(k)}
+
+
+def windows_child_env(launch_env: Mapping[str, str],
+                      pane_env: Mapping[str, str]) -> dict[str, str]:
+    """The child's whole environment on native Windows: `launch_env` minus every Windows
+    terminal-owned variable, plus each such variable present in `pane_env`."""
+    env = strip_windows_term_names(launch_env)
+    for key, value in pane_env.items():
+        if is_windows_term_name(key):
+            env[key] = value
+    return env
 
 
 def child_env(launch_env: Mapping[str, str], pane_env: Mapping[str, str]) -> dict[str, str]:

@@ -1,7 +1,7 @@
 """The composers: one launch's resolved values in, its argv and environment out.
 
 `compose(values, ctx)` is pure. It picks the harness's composer (`compose.claude`,
-`compose.codex`, or `compose.plain` for every plain harness, `catalog.plain`), which
+`compose.codex`, `compose.pi`, or `compose.plain` for every plain harness, `catalog.plain`), which
 works out the launch's mode, applies the modes rule, spells every row the mode takes in
 its fixed order, places the opening prompt before every flag, stamps the environment and
 refuses what is past a size limit. `values` are the launch's
@@ -10,10 +10,14 @@ holds everything else a composer reads.
 
 `context(...)` gathers that `ctx` for one launch: the installed modules, the texts the
 launch names (its brief, handoff and instructions files are read here, and the settings
-its own `--settings` gives when it carries the bypass warning's skip key), a Codex
-launch's folder trust (`codex_trust`, which reads Codex's config), the handoff
-folder, turns' Codex host, and, for a Claude launch without comms, turns' launch
-additions, which write nothing.
+its own `--settings` gives when the launcher merges per-run settings), a Codex
+launch's folder trust (`codex_trust`, which reads Codex's config, or `folder_trust`,
+which reads a plain harness's saved JSON) and full model window
+from its models cache, the skills a launch with a `skills` row would see
+(`skills.installed`), the handoff
+folder, turns' Codex host, for a Claude launch without comms and for a Pi launch,
+turns' launch additions, which write nothing, and for a headless Pi launch with turns,
+whether turns can serve its endpoint here (`pi_leg`).
 
 `build(request, resolved)` is the two together, and is what both `preview` and the launch
 call, so for one request, its ids given, `preview` shows the argv that runs. A replay of a
@@ -24,6 +28,7 @@ with what it adds: its posture, a resume, the relaunch's header and stamps.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import os
 import uuid
 from collections.abc import Iterable, Mapping
@@ -34,8 +39,9 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import catalog, codex_trust, first, handoffs, presets, slots
-from . import claude, codex, common, plain
+from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, presets,
+                settings, skills, slots, store)
+from . import claude, codex, common, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
                      identity_block, scrub, stamps, write_prompt)
@@ -48,7 +54,9 @@ LINKS = ("turns", "comms", "slots", "projects", "notes", "usage")
 TURNS_INTERFACE = 2
 #: turns' Codex host, its own process.
 HOST = presets.CODEX_HOST
-COMPOSERS = {"claude": claude, "codex": codex}
+#: The harnesses a launch asks turns' launch additions for, without comms.
+ADDITIONS = ("claude", "pi")
+COMPOSERS = {"claude": claude, "codex": codex, "pi": pi}
 
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
@@ -56,10 +64,16 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     harness."""
     harness = values.get("harness") or "claude"
     if catalog.plain(harness):
-        return plain.compose(values, ctx)
-    if harness not in COMPOSERS:
+        composition = plain.compose(values, ctx)
+    elif harness not in COMPOSERS:
         raise ValueError(f"no composer for harness {harness!r}")
-    return COMPOSERS[harness].compose(values, ctx)
+    else:
+        composition = COMPOSERS[harness].compose(values, ctx)
+    if not ctx.compaction_enabled and not composition.compaction_controlled:
+        warning = f"compaction stays on: {harness} has no per-run control Moxi knows"
+        composition = dataclasses.replace(
+            composition, warnings=(*composition.warnings, warning))
+    return composition
 
 
 def installed() -> frozenset[str]:
@@ -119,17 +133,51 @@ def context(values: Mapping[str, object], *, request_id: str,
     instructions = values.get("instructions") or _read(
         "instructions_file", values.get("instructions_file"))
 
+    compaction_enabled = bool(settings.current()["compaction.enabled"])
+    keeps = harness in skills.HARNESSES and bool(skills.kept_names(values))
+    listing = (skills.installed(harness, str(values.get("cwd") or ""), launch_env,
+                                skills.added_dirs(values) if harness == "claude" else ())
+               if keeps else None)
+    defaults = common.with_defaults(harness, values)
+    cat = catalog.load(str(harness))
+    plain_trust = None
+    trusted_workspaces: tuple[str, ...] = ()
+    saved_settings: Mapping[str, object] = {}
+    git_dirs = None
+    git_line = None
+    trust_slot = (catalog.plain(harness) and cat.trust is not None
+                  and defaults.get("target") == "slot" and bool(values.get("cwd")))
+    if trust_slot:
+        assert cat.trust is not None
+        plain_trust, trusted_workspaces, saved_settings = folder_trust.settle(
+            str(values["cwd"]), launch_env, cat.trust)
+        if cat.trust.git is not None:
+            git_dirs, git_line = folder_trust.git_dirs(str(values["cwd"]))
+
     user_settings = None
-    if common.skip_key_owed(harness, common.with_defaults(harness, values)):
-        given = common.settings_value(values.get(catalog.EXTRA) or ())
+    if ((not compaction_enabled and harness == "claude")
+            or common.skip_key_owed(harness, defaults)
+            or (keeps and harness == "claude") or trust_slot):
+        given = common.given_settings(values)
         if given is not None:
-            user_settings = common.read_settings(given, str(values.get("cwd") or "."))
+            try:
+                user_settings = common.read_settings(given, str(values.get("cwd") or "."))
+            except Unreadable as exc:
+                if not trust_slot:
+                    raise
+                raise folder_trust.TrustUnsettled(
+                    "settings", f"your settings value can't be read as a JSON object "
+                    f"({exc.problem}), so the launcher can't add this folder's trust to "
+                    "it", "fix the value, or launch agy in a terminal") from exc
 
     trust = None
     if harness == "codex" and values.get("cwd"):
         trust = codex_trust.settle(
             str(values["cwd"]), launch_env,
-            trust_cwd=bool(common.with_defaults(harness, values).get("trust_cwd")))
+            trust_cwd=bool(defaults.get("trust_cwd")))
+    codex_context_window = None
+    if harness == "codex" and not compaction_enabled:
+        codex_context_window = codex.context_window(values.get("model"), launch_env)
 
     comms = bool(values.get("identity")) and "comms" in links
     comms_api = presets.comms_api() if comms else None
@@ -151,12 +199,16 @@ def context(values: Mapping[str, object], *, request_id: str,
             harness, cwd=values.get("cwd") or None, env=launch_env)
     host = host_script() if harness == "codex" else None
     additions = None
-    if harness == "claude" and "turns" in links and not comms:
+    if harness in ADDITIONS and "turns" in links and not comms:
         granted = common.commands(values)
         base = {**scrub(launch_env, moxi_modules.session_env()),
                 **stamps(request_id, turns=True, granted=granted)}
         additions = launch_additions(cwd=str(values.get("cwd") or ""), env=base,
-                                     session_id=session_id, granted=granted)
+                                     session_id=session_id, granted=granted,
+                                     harness=harness)
+    pi_leg = None
+    if harness == "pi" and "turns" in links and values.get("target") == "headless":
+        pi_leg = pi_leg_available()
 
     return Context(request_id=request_id, session_id=session_id, mode=mode, actor=who,
                    modules=links, chosen=frozenset(chosen), project_key=project_key,
@@ -165,21 +217,37 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
-                   user_settings=user_settings, codex_trust=trust,
+                   user_settings=user_settings, compaction_enabled=compaction_enabled,
+                   codex_context_window=codex_context_window, codex_trust=trust,
+                   plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,
+                   saved_settings=saved_settings, git_dirs=git_dirs,
+                   git_line=git_line,
                    runs_dir=str(Layout(MODULE).state_dir(launch_env) / "runs"),
+                   skills=listing,
+                   skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
                    moxi=moxi_command(), host=host,
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
                                        and presets.comms_codex_resume()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
-                   **dict(replay or {}))
+                   pi_leg=pi_leg, **dict(replay or {}))
+
+
+def pi_leg_available() -> bool:
+    """Whether turns can serve a Pi run's endpoint here: turns' own answer
+    (`pi_leg_available()`), false from a turns that can't be reached or does not offer
+    it, so a headless Pi launch is never taken as guarded when turns can't say it is."""
+    api = first.turns_api(quiet=True)
+    available = getattr(api, "pi_leg_available", None) if api is not None else None
+    return bool(available()) if callable(available) else False
 
 
 def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None,
-                     granted: Iterable[str] = common.COMMANDS) -> Additions:
-    """turns' launch additions for a Claude launch without comms, asked once, with the
-    commands the launch grants (`common.commands`), which turns renders into its own
+                     granted: Iterable[str] = common.COMMANDS,
+                     harness: str = "claude") -> Additions:
+    """turns' launch additions for a `harness` launch (Claude without comms, or Pi),
+    asked once, with the commands the launch grants (`common.commands`), which turns renders into its own
     `MOXI_TURNS_COMMANDS`. turns'
     own error, or its `ValueError` for a harness or command it does not know, is a
     `TurnsAdditions` refusal, so `preview` and the launch say it in one line."""
@@ -193,7 +261,7 @@ def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None
     caught = (ValueError,) + ((turns_error,) if isinstance(turns_error, type)
                               and issubclass(turns_error, BaseException) else ())
     try:
-        got = call("claude", cwd=cwd, env=dict(env), session_id=session_id,
+        got = call(harness, cwd=cwd, env=dict(env), session_id=session_id,
                    commands=tuple(granted))
     except caught as exc:
         raise TurnsAdditions(None, f"turns could not give this launch its additions: "
@@ -206,9 +274,12 @@ def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None
 
 def build(request, resolved, *, env: Mapping[str, str] | None = None,
           child_env: Mapping[str, str] | None = None,
-          modules: frozenset[str] | None = None, create: bool = False) -> Composition:
+          modules: frozenset[str] | None = None, create: bool = False,
+          fork_of_name: str | None = None) -> Composition:
     """Compose the launch `request` asks for, from its `resolved` values
-    (`presets.resolve`'s `Resolved`).
+    (`presets.resolve`'s `Resolved`). `fork_of_name` is the comms name the session a
+    fresh fork forks ran as (`identity.shown`'s form), read from that session's
+    launch row; a replay fork reads it from its own row.
 
     `request` gives `request_id`, `session_id` and `actor`, each read as None when it is
     missing (an id is then minted, the actor read from the environment). A scratch launch
@@ -233,7 +304,7 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
     replay = _replay(request)
-    if (values.get("harness") or "claude") == "claude" and not session_id:
+    if (values.get("harness") or "claude") in store.MINTED and not session_id:
         session_id = str(uuid.uuid4())
     if replay is None and (getattr(resolved, "scratch", False)
                            or (values.get("scratch") and not values.get("cwd"))):
@@ -256,8 +327,17 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                   preset_kind=getattr(resolved, "preset_kind", None),
                   preset_name=getattr(resolved, "preset_name", None),
                   env=env, child_env=child_env, modules=modules,
-                  create=create, replay=replay if replay is not None else _stamped(request))
+                  create=create, replay=_with_fork_name(
+                      replay if replay is not None else _stamped(request), fork_of_name))
     return compose(values, ctx)
+
+
+def _with_fork_name(fields: dict[str, object] | None, name: str | None
+                    ) -> dict[str, object] | None:
+    """`fields` with `fork_of_name` set to `name` when they make a fork that names none."""
+    if fields is None or not fields.get("fork_of") or not name or fields.get("fork_of_name"):
+        return fields
+    return {**fields, "fork_of_name": name}
 
 
 def _replay(request) -> dict[str, object] | None:
@@ -275,21 +355,29 @@ def _replay(request) -> dict[str, object] | None:
     return {"posture": getattr(request, "posture", None),
             "resume": bool(getattr(request, "resume_of", None)),
             "fork_of": getattr(request, "fork_of", None) or None,
+            "fork_of_name": (identity.shown(request.row.identity,
+                                            request.row.scope or None)
+                             if getattr(request, "fork_of", None) and request.row.identity
+                             else None),
             "relaunched": relaunched, "extra_stamps": stamped,
             "stable_prefix": request.row.values.get("stable_prefix") is True}
 
 
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
-    mark's stamps (`api.ChildMark`), and its reuse and prompt-layout fields, or None
-    when it gives none of them."""
+    mark's stamps (`api.ChildMark`), its reuse and prompt-layout fields, and a queued
+    run's hand-off words, stop file and job id, or None when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
     if child is not None:
         stamped.update({str(k): str(v) for k, v in dict(child.stamps).items()})
     reuse = getattr(request, "reuse", None)
     if (not stamped and reuse is None and not getattr(request, "stable_prefix", False)
-            and not getattr(request, "context_handoff", None)):
+            and not getattr(request, "context_handoff", None)
+            and not getattr(request, "queue_stop", None)
+            and not getattr(request, "queue_job", None)
+            and not getattr(request, "queue_dirs", None)
+            and not getattr(request, "queue_dirs_line", None)):
         return None
     out: dict[str, object] = {"extra_stamps": stamped}
     if reuse is not None:
@@ -297,6 +385,10 @@ def _stamped(request) -> dict[str, object] | None:
         out["fork_of"] = reuse.session_id if reuse.kind == "fork" else None
     out["stable_prefix"] = bool(getattr(request, "stable_prefix", False))
     out["context_handoff"] = getattr(request, "context_handoff", None)
+    out["queue_stop"] = getattr(request, "queue_stop", None)
+    out["queue_job"] = getattr(request, "queue_job", None)
+    out["queue_dirs"] = tuple(getattr(request, "queue_dirs", None) or ())
+    out["queue_dirs_line"] = getattr(request, "queue_dirs_line", None)
     return out
 
 
@@ -311,9 +403,10 @@ def _read(row: str, name: object) -> str | None:
                          f"fix the path, or leave {row} out") from exc
 
 
-__all__ = ["COMPOSERS", "HOST", "LINKS", "TURNS_INTERFACE", "Additions", "Composition",
+__all__ = ["ADDITIONS", "COMPOSERS", "HOST", "LINKS", "TURNS_INTERFACE", "Additions", "Composition",
            "Context", "NoBrief", "NotYet", "PromptFile", "SettingsFile", "TooLong",
            "TurnsAdditions", "Unreadable",
            "build", "compose", "context", "child_env", "first_turn", "host_script",
-           "identity_block", "installed", "launch_additions", "moxi_command", "scrub", "stamps",
+           "identity_block", "installed", "launch_additions", "moxi_command",
+           "pi_leg_available", "scrub", "stamps",
            "write_prompt"]

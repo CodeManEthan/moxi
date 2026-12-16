@@ -265,7 +265,7 @@ def _made_words(planned: Planned, made: str | None) -> str:
     if made is None:
         return (f"ran git init in {root}, which was empty" if git
                 else f"{root} was there already, empty")
-    return f"made {made}" + (f" and ran git init in {root}" if git else "")
+    return f"made {made}" + (f" and ran git init in {root}" if git else "")  # noqa: MX7 -- made is a path
 
 
 def _add_command(planned: Planned, typed_notes_root: str | None) -> str:

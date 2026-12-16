@@ -160,6 +160,20 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
                for one in value["rounds"] for part in one["phrase"])
 
 
+def test_every_line_serves_its_stage_s_facts_and_every_round_when_it_opened(kit):
+    value = board_value(kit)
+    for one in value["rounds"]:
+        assert one["opened_at"]
+        assert [version["n"] for version in one["versions"]] == list(
+            range(1, len(one["versions"]) + 1))
+        assert all(set(line) == set(page.LINE.items) for line in one["lines"])
+    waits = [wait for one in value["rounds"] for line in one["lines"]
+             for wait in line["waits"]]
+    assert waits
+    assert all(wait["kind"] in board.steps.WAIT_KINDS for wait in waits)
+    assert all(wait["reason"] and wait["fix"] for wait in waits)
+
+
 def test_a_huge_question_is_cut_on_the_board(kit):
     value = board_value(kit)
     longest = max(len(one["text"]) for one in value["waiting"]["questions"])
@@ -197,12 +211,23 @@ def _calls(value: dict) -> list[dict]:
               for one in waiting["decisions"]]
     calls += [{"what": "wait", "round": one["round"], "id": one["id"]}
               for one in waiting["waits"]]
+    calls += [{"what": "switch", "round": one["round"], "id": one["id"]}
+              for one in waiting["switches"]]
     calls += [{"what": what, "round": row["holder"], "id": row["id"]}
               for what, row in [("ruling", {"holder": BUSY, "id": "C1"})]]
     return calls
 
 
+def switched(kit) -> None:
+    """A switch of `billing-export`'s B3, not due and not answered: the operator's on
+    or off."""
+    page_kit.append(kit / "billing-export", "switch.recorded", id="N1",
+                    what="a row in the billing table", how="fill it in", needs="lead",
+                    stage="B3")
+
+
 def test_every_record_fits_its_shape(kit):
+    switched(kit)
     value = board_value(kit)
     calls = _calls(value)
     answers = run(("/api/rounds", None), *(("/api/record", one) for one in calls))[1:]
@@ -313,6 +338,23 @@ def test_each_round_and_its_card_name_its_lead(kit):
     assert _round(value, BUSY)["lead"] == {"name": "kestrel-lead", "from": "round"}
     assert _round(value, FRESH)["lead"] is None
     assert card["record"]["lead"] == {"name": "kestrel-lead", "from": "round"}
+
+
+def test_the_operators_switches_ride_under_waiting_and_their_record_resolves(kit):
+    assert ph._empty("2026-01-02T00:00:00Z")["waiting"]["switches"] == []
+    switched(kit)
+    [(_, value), (_, found)] = run(
+        ("/api/rounds", None),
+        ("/api/record", {"what": "switch", "round": BUSY, "id": "N1"}))
+
+    [item] = value["waiting"]["switches"]
+    assert (item["round"], item["id"], item["asks"], item["due"]) == (
+        BUSY, "N1", "answer", False)
+    assert item["how"] == "fill it in" and item["stage"] == "B3"
+    assert found["gone"] is False
+    assert found["record"]["item"]["id"] == "N1"
+    assert found["record"]["answer"] == f"moxi rounds rule {BUSY} N1=on|off --record PTR"
+    assert _round(value, BUSY)["group"] == "yours"
 
 
 def test_parked_questions_are_listed_apart_and_not_put_to_the_operator(kit):

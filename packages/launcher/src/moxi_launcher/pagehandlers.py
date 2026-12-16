@@ -1,4 +1,4 @@
-"""The handlers of the launcher's page.
+"""The handlers of the launcher's page server.
 
 The reads answer from the launcher's own calls: the catalog (`catalog.offered`'s rows, as
 the UI shell's form reads them), the presets file checked (`presets.check`), the launch
@@ -176,7 +176,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -188,18 +188,41 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import (agent_names, api, catalog, children, fence, first, identity, job, joiner, names, parks,
-               presets, queue, queue_store, relaunch, settings, slots, state, store,
-               target, targets, tick)
+# keep-sorted start
+from . import agent_names
+from . import api
+from . import catalog
+from . import children
+from . import first
+from . import identity
+from . import job
+from . import joiner
+from . import names
+from . import parks
+from . import presets
+from . import queue
+from . import queue_store
+from . import relaunch
 from . import resume as resuming
+from . import settings
+from . import slots
+from . import state
+from . import store
+from . import target
+from . import targets
+from . import tick
 from .compose import common
-from .live import alive, live
-from .page import LAUNCH, LIMIT, RUN
+from .live import alive
+from .live import live
+from .page import LAUNCH
+from .page import LIMIT
+from .page import RUN
 from .resume import sessions as past_sessions
+# keep-sorted end
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
-    raise ImportError(f"the launcher's page needs the ui module: {_ui.reason}")
+    raise ImportError(f"the launcher's page server needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 #: The detail of a read that failed in a way it did not expect.
@@ -354,15 +377,26 @@ def child_keys() -> dict[str, Any]:
                               for name, spec in children.REPORT_KEYS.items()]}
 
 
+#: The note a child key a fork leaves unused carries on the page.
+_UNUSED_FOR_FORK = "unused for a fork"
+
+
 def child_fields(harness: str, available: Callable[[str], bool]) -> dict[str, Any]:
-    """The generated definition, attachment, report and catalog fields for children."""
+    """The generated definition, attachment, report and catalog fields for children.
+
+    A start's list holds the catalog rows that start takes, none named as a child key, and
+    for a fork each key it leaves unused (`children.FORK_UNUSED`), shown off with the note
+    `unused for a fork`: the form draws that descriptor in the key's place."""
     keys = child_keys()
     definition, report = keys["definition_fields"], keys["report_fields"]
     attachment = [entry for entry in definition if entry["name"] != "from"]
-    rows = [row for row in (*catalog.launcher(), *catalog.load(harness)) if row.settable]
+    rows = [row for row in (*catalog.launcher(), *catalog.load(harness))
+            if row.settable and row.name not in children.KEYS]
     fresh = [field(row, available, harness) for row in rows]
     fork = [field(row, available, harness) for row in rows
             if row.fork == "own" or row.name in children.FORK_ROWS]
+    fork += [{**entry, "needs_absent": True, "note": _UNUSED_FOR_FORK}
+             for entry in definition if entry["name"] in children.FORK_UNUSED]
     return {"definition_fields": definition, "attachment_fields": attachment,
             "report_fields": report, "rows_by_start": {"fork": fork, "fresh": fresh}}
 
@@ -371,21 +405,19 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
     """Every row a user may set for a `harness` launch, the launcher's then the harness's,
     in catalog order, with those this install doesn't offer marked so."""
     rows = [*catalog.launcher(), *catalog.load(harness)]
-    if fence.person_only(harness):
-        rows = [row for row in rows if fence.page_row(harness, row.name)]
     return [field(row, available, harness) for row in rows if row.settable]
 
 
 def read_catalog(call: Any) -> dict[str, Any]:
     """`GET /api/catalog`: per harness, the rows a launch may set; and the keys a child
-    preset takes, which the page types a child's table by whatever harness it runs on."""
+    preset takes, which Home's preset sheet types a child's table by whatever harness it
+    runs on."""
     with call.busy("read"):
         try:
             from moxi.harnesses import display_name
 
             available = _available()
             harnesses = [{"name": harness,
-                          "person_only": fence.person_only(harness),
                           "fields": fields(harness, available),
                           "child": child_fields(harness, available)
                           if children.runs_children(harness) else None}
@@ -760,8 +792,6 @@ def form_rows(laid: presets.Layered) -> list[dict[str, Any]]:
     for row in (*catalog.launcher(), *catalog.load(laid.harness)):
         if not row.settable or row.name not in laid.values:
             continue
-        if fence.person_only(laid.harness) and not fence.page_row(laid.harness, row.name):
-            continue
         value, source = laid.values[row.name], laid.sources[row.name]
         withheld = (row.name in WITHHELD and source in (presets.DEFAULTS, presets.PRESET)
                     and catalog.is_set(value))
@@ -831,8 +861,6 @@ def form(seat: str | None = None, project_preset: str | None = None,
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
-        if fence.person_only(harness) and (request.seat or request.project_preset):
-            fence.refuse_person_only(harness)
         laid = presets.layered(request, harness=harness, available=available)
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
@@ -897,10 +925,29 @@ def _alone(query: Mapping[str, Any], key: str) -> None:
         raise lb.Refused(f"{key} is asked alone, without {', '.join(sorted(set(query) - {key}))}")
 
 
-def launch_row(row: store.LaunchRow, stale_after: float, now: datetime) -> dict[str, Any]:
-    """One launch log row as the page shows it."""
+def harness_name(harness: str, known: dict[str, str] | None = None) -> str:
+    """The name a person knows `harness` by (`moxi.harnesses.display_name`), else
+    `harness` itself. `known` keeps each name worked out, so one read of a list asks for
+    each harness once. Never raises."""
+    if known is not None and harness in known:
+        return known[harness]
+    try:
+        from moxi.harnesses import display_name
+
+        shown = display_name(harness)
+    except Exception:
+        shown = harness
+    if known is not None:
+        known[harness] = shown
+    return shown
+
+
+def launch_row(row: store.LaunchRow, stale_after: float, now: datetime,
+               known: dict[str, str] | None = None) -> dict[str, Any]:
+    """One launch log row as the page shows it; `known` as `harness_name` takes it."""
     data = {key: getattr(row, key, None) for key in LAUNCH.items}
-    return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),
+    return {**data, "harness_name": harness_name(row.harness, known),
+            "stale": row.stale(stale_after, now), "name": names.shown(row),
             "model": api._spelled(row.values.get("model")),
             "effort": api._spelled(row.values.get("effort"))}
 
@@ -946,7 +993,8 @@ def launches(*, limit: int = LIMIT, before: str | None = None,
         elif conn is not None:
             rows = store.log(conn, limit=limit, before=before)
     after, now = store.stale_after_s(), datetime.now(timezone.utc)
-    return _up(launches=[launch_row(row, after, now) for row in rows], refused=refused,
+    known: dict[str, str] = {}
+    return _up(launches=[launch_row(row, after, now, known) for row in rows], refused=refused,
                why=why, slot_made=made)
 
 
@@ -1291,7 +1339,8 @@ def unreadable(row: store.LaunchRow, err: BaseException) -> dict[str, Any]:
     _log_once(err, f"reading the state of launch {row.request_id} failed")
     return {"session_id": row.newest_session_id or row.session_id or "",
             "request_id": row.request_id, "relaunch": None, "recycle": None,
-            "keep_warm": None, "red": False, "since": None, "why": None, "word": None,
+            "keep_warm": None, "red": False, "operators": [], "since": None, "why": None,
+            "word": None,
             "run_id": None, "unreadable": UNREADABLE.format(type(err).__name__)}
 
 
@@ -1463,12 +1512,28 @@ def _queue_summary(raw: Mapping[str, Any]) -> str | None:
     return queue.command_line(argv[:3])
 
 
-def _queue_job_row(raw: Mapping[str, Any], group: str) -> dict[str, Any]:
+def _queue_notices(notices: Sequence[queue_store.QueueEvent]) -> list[dict[str, Any]]:
+    """Each terminal and hold notice of one queued job: its kind, told state, whether it
+    is resolved, and its owner and copy outcomes."""
+    return [{"kind": str(event.detail.get("kind") or "notice"),
+             "state": str((event.told or {}).get("state") or "not-yet-told"),
+             "resolved": queue_store.notice_resolved(event),
+             "owner": dict((event.told or {}).get("owner")
+                           or {"name": None, "state": None}),
+             "copies": [dict(one) for one in (event.told or {}).get("copies") or ()]}
+            for event in notices]
+
+
+def _queue_job_row(raw: Mapping[str, Any], group: str,
+                   notices: Sequence[queue_store.QueueEvent] = (),
+                   known: dict[str, str] | None = None) -> dict[str, Any]:
     """One queued job from `tick.listing()`'s data, shaped for `/api/queue` and the
-    `queue` topic. Keeps `queue list`'s order without sorting."""
+    `queue` topic. Keeps `queue list`'s order without sorting; `known` as
+    `harness_name` takes it."""
     pos = raw.get("position")
     bound_s = raw.get("bound_s")
     is_command = raw.get("harness") == "command"
+    harness = "command" if is_command else str(raw["harness"])
     return {
         "seq": int(raw["seq"]),
         "job_id": str(raw["job_id"]),
@@ -1476,7 +1541,8 @@ def _queue_job_row(raw: Mapping[str, Any], group: str) -> dict[str, Any]:
         "state": str(raw["state"]),
         "reason": str(raw["reason"]) if raw.get("reason") is not None else None,
         "work": str(raw["work"]),
-        "harness": "command" if is_command else str(raw["harness"]),
+        "harness": harness,
+        "harness_name": harness_name(harness, known),
         "harnesses": _queue_harnesses(raw),
         "summary": _queue_summary(raw),
         "cwd": str(raw["cwd"]),
@@ -1495,6 +1561,7 @@ def _queue_job_row(raw: Mapping[str, Any], group: str) -> dict[str, Any]:
         "created_at": str(raw["created_at"]),
         "updated_at": str(raw["updated_at"]),
         "ended_at": str(raw["ended_at"]) if raw.get("ended_at") is not None else None,
+        "notices": _queue_notices(notices),
     }
 
 
@@ -1504,11 +1571,15 @@ def gather_queue() -> dict[str, Any]:
     try:
         listed = tick.listing().data
         entries = [_queue_rotation(item) for item in listed.get("entries") or ()]
-        jobs = [
-            *(_queue_job_row(item, "running") for item in listed.get("running") or ()),
-            *(_queue_job_row(item, "waiting") for item in listed.get("waiting") or ()),
-            *(_queue_job_row(item, "ended") for item in listed.get("ended") or ()),
-        ]
+        grouped = [(group, item) for group in ("running", "waiting", "ended")
+                   for item in listed.get(group) or ()]
+        with _store() as conn:
+            notice_rows = ({} if conn is None else {
+                int(item["seq"]): [event for event in queue_store.events(conn, int(item["seq"]))
+                                   if event.kind == "notice"] for _, item in grouped})
+        known: dict[str, str] = {}
+        jobs = [_queue_job_row(item, group, notice_rows.get(int(item["seq"]), ()), known)
+                for group, item in grouped]
         return _up(entries=entries, presets_error=listed.get("presets_error"),
                    walked=int(listed.get("walked") or 0), jobs=jobs)
     except Exception as exc:
@@ -1678,10 +1749,12 @@ async def tick_queue(call: Any) -> dict[str, Any]:
             "lines": list(done.lines)}
 
 
-def running_entry(found: api.Running) -> dict[str, Any]:
+def running_entry(found: api.Running, known: dict[str, str] | None = None) -> dict[str, Any]:
     """A launch running now as `/api/running` sends it, with nothing joined: its folder
-    is the last segment of its directory, and the directory itself is not sent."""
+    is the last segment of its directory, and the directory itself is not sent; `known`
+    as `harness_name` takes it."""
     return {"request_id": found.request_id, "harness": found.harness,
+            "harness_name": harness_name(found.harness, known),
             "session_id": found.session_id, "name": found.name, "identity": found.identity,
             "seat": found.seat, "where": {"target": found.target, "slot": found.slot,
                       "project_key": found.project_key,
@@ -1699,12 +1772,13 @@ def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None) -> dic
     except Exception as exc:
         return _failed(exc, "gathering the running launches failed", count=0, sessions=[])
     kept = joined or {}
+    known: dict[str, str] = {}
     entries = []
     for launch in found:
         facts = kept.get(launch.request_id) or {}
         if facts.get("session_id", launch.session_id) != launch.session_id:
             facts = {}
-        entries.append({**running_entry(launch),
+        entries.append({**running_entry(launch, known),
                         **{key: facts[key] for key in UNJOINED if key in facts}})
     return _up(count=len(entries), sessions=entries)
 
@@ -1920,7 +1994,7 @@ def ticket(body: Mapping[str, Any], request_id: str,
     wait = int(settings.current()["page.launch_wait_s"])
     expires = int(time.time() if now is None else now) + wait
     at = store.stamp(datetime.fromtimestamp(expires, timezone.utc))
-    return f"{request_id}.{expires}.{_signed(body, request_id, expires)}", at
+    return f"{request_id}.{expires}.{_signed(body, request_id, expires)}", at  # noqa: MX7 -- a signed token
 
 
 def verify(body: Mapping[str, Any],
@@ -2069,9 +2143,6 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if harness not in catalog.HARNESSES:
         raise catalog.BadValue("harness", f"harness cannot be {harness!r}",
                                f"set it to one of {', '.join(catalog.HARNESSES)}")
-    fence.refuse_page_request(harness, seat=seat, project_preset=project_preset,
-                              values=values, left_out=asked_out,
-                              filled=body.get("filled") or ())
     # A row's empty state is a leave-out, however the form spells it.
     for name, value in list(values.items()):
         row = catalog.row(harness, name)
@@ -2280,9 +2351,11 @@ def launches_of(conn: sqlite3.Connection | None, key: str, value: str, *,
 #: never as the newest launch's request gave them.
 IDENTITY_ROWS = ("identity", "scope")
 def default_harnesses() -> tuple[str, ...]:
-    """The harnesses a default identity is offered for: every one but Codex and the plain
-    harnesses (`catalog.plain`), whose launches carry no identity."""
-    return tuple(h for h in catalog.HARNESSES if h != "codex" and not catalog.plain(h))
+    """The harnesses a default identity is offered for: every one but Codex, Pi and the
+    plain harnesses (`catalog.plain`), whose launches carry no identity: a Pi launch with
+    a comms name is refused while comms has no Pi wrapper."""
+    return tuple(h for h in catalog.HARNESSES
+                 if h not in ("codex", "pi") and not catalog.plain(h))
 #: The launch states of a launch that has not yet started, whose identity is not yet
 #: bound.
 NOT_STARTED = ("spawning", "failed")
@@ -2682,8 +2755,6 @@ def recents(query: Mapping[str, Any]) -> dict[str, Any]:
     listed: list[dict[str, Any]] = []
     asked: list[dict[str, Any]] = []
     for row in found:
-        if fence.person_only(row.harness):
-            continue
         handed = request_of(row, available)
         if handed in asked:
             continue
@@ -2732,8 +2803,6 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     if row is None or not made_again(row, first.actor()):
         return _not_again({"code": "no-recent", "row": None,
                            "problem": NO_RECENT.format(request_id), "hint": NO_RECENT_HINT})
-    if fence.person_only(row.harness):
-        return _not_again(_refusal(fence.PersonOnly(row.harness)))
     available = _available()
     handed = request_of(row, available)
     values = {**handed["values"], "target": query["target"]}
@@ -2834,7 +2903,7 @@ def launched(body: Mapping[str, Any]) -> Any:
         "project_preset": request.project_preset, "typed": dict(request.typed),
         "extra": list(request.extra), "left_out": list(request.left_out),
         "filled": list(request.filled), "off_posture": request.off_posture,
-        "via": "page"})
+    })
 
 
 def _run_job(request_id: str, data: Mapping[str, Any], used: str = USED) -> Any:
@@ -2948,19 +3017,113 @@ def resume(call: Any) -> Any:
                     "command": None}
 
 
-__all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "HEAD_MAX", "NOT_ON_PATH", "NO_RECENT", "NO_RECENT_HINT",
-           "NO_SLOTS", "PROJECTS", "RECENTS_MAX", "REFUSALS", "REGATHER",
-           "RESUME_USED", "STATUS", "TICK", "TOPICS", "UNEXPECTED", "UNJOINED", "UNREADABLE", "USED", "WHOSE",
-           "WITHHELD", "alive", "body_of", "canonical", "danger", "events", "field", "fields", "form", "form_rows",
-           "gather_launches", "gather_queue", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
-           "launched", "launches", "launches_of", "live", "live_states", "made_again", "modes", "name_now", "on_path", "page_key",
-           "places", "preview", "previewed", "read_catalog", "remove_preset", "removed_preset",
-           "remove_child_preset", "removed_child_preset", "save_child_attachment",
-           "saved_child_attachment", "save_child_preset", "saved_child_preset",
-           "save_preset", "saved_preset", "read_form", "read_last", "read_launches", "read_queue",
-           "read_queue_job", "queue_job_detail", "hold_queue_job", "release_queue_job",
-           "remove_queue_job", "tick_queue",
-           "read_name", "read_places", "read_presets", "read_recent", "read_recents", "read_running", "read_runs", "read_sessions", "read_state",
-           "read_targets", "recent", "recents", "refusal", "request_of", "resumable", "resume", "resumed", "run_entry", "running_entry",
-           "session_state", "spelled", "spelled_table", "targets_now", "ticket", "tokens", "unreadable",
-           "verify", "whose"]
+__all__ = [
+    # keep-sorted start
+    "EVENT_CUT",
+    "FIRST_JOIN_WAIT_S",
+    "GIVEN",
+    "HEAD_MAX",
+    "KEY_BYTES",
+    "KEY_FILE",
+    "NOT_ON_PATH",
+    "NO_RECENT",
+    "NO_RECENT_HINT",
+    "NO_SLOTS",
+    "PROJECTS",
+    "RECENTS_MAX",
+    "REFUSALS",
+    "REGATHER",
+    "RESUME_USED",
+    "STATUS",
+    "TICK",
+    "TOPICS",
+    "UNEXPECTED",
+    "UNJOINED",
+    "UNREADABLE",
+    "USED",
+    "WHOSE",
+    "WITHHELD",
+    "alive",
+    "body_of",
+    "canonical",
+    "danger",
+    "events",
+    "field",
+    "fields",
+    "form",
+    "form_rows",
+    "gather_launches",
+    "gather_queue",
+    "gather_running",
+    "gather_sessions",
+    "handed_rows",
+    "harness_name",
+    "head",
+    "hold_queue_job",
+    "last",
+    "launch",
+    "launch_request",
+    "launch_row",
+    "launched",
+    "launches",
+    "launches_of",
+    "live",
+    "live_states",
+    "made_again",
+    "modes",
+    "name_now",
+    "on_path",
+    "page_key",
+    "places",
+    "preview",
+    "previewed",
+    "queue_job_detail",
+    "read_catalog",
+    "read_form",
+    "read_last",
+    "read_launches",
+    "read_name",
+    "read_places",
+    "read_presets",
+    "read_queue",
+    "read_queue_job",
+    "read_recent",
+    "read_recents",
+    "read_running",
+    "read_runs",
+    "read_sessions",
+    "read_state",
+    "read_targets",
+    "recent",
+    "recents",
+    "refusal",
+    "release_queue_job",
+    "remove_child_preset",
+    "remove_preset",
+    "remove_queue_job",
+    "removed_child_preset",
+    "removed_preset",
+    "request_of",
+    "resumable",
+    "resume",
+    "resumed",
+    "run_entry",
+    "running_entry",
+    "save_child_attachment",
+    "save_child_preset",
+    "save_preset",
+    "saved_child_attachment",
+    "saved_child_preset",
+    "saved_preset",
+    "session_state",
+    "spelled",
+    "spelled_table",
+    "targets_now",
+    "tick_queue",
+    "ticket",
+    "tokens",
+    "unreadable",
+    "verify",
+    "whose",
+    # keep-sorted end
+]

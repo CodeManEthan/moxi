@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -51,12 +53,36 @@ def hold(holder, k: int, *, memory_mib: int | None = None, record: bool = True,
     path = check_line.slot_path(lock(), k)
     held = holder(path)
     if record:
-        ident = proc.identity(held.pid)
+        ident = proc.identity(held.own_pid)
         check_line.write_holder(path, {
-            "pid": held.pid, "created": ident.started, "round": name, "stage": "B1",
+            "pid": held.own_pid, "created": ident.started, "round": name, "stage": "B1",
             "step": "check", "repo": "proj-a", "check_lock": k,
+            "measure": check_line.system_measure(),
             **({} if memory_mib is None else {"memory_mib": memory_mib})})
     return held
+
+
+def refuse_holder_reads(monkeypatch, lock_path: Path, times: int | None, *,
+                        windows: bool) -> list[float]:
+    """Make the first `times` opens of the holder record beside `lock_path` (every open,
+    for None) raise `PermissionError`, as Windows raises while a new record is renamed
+    over the file, with `check_line._WINDOWS` set to `windows`. The list returned gains
+    one entry per open of the file: `check_line._monotonic()` at that open."""
+    target = check_line.holder_file(lock_path)
+    real = Path.read_text
+    opens: list[float] = []
+
+    def read_text(self, *args, **kwargs):
+        if self != target:
+            return real(self, *args, **kwargs)
+        opens.append(check_line._monotonic())
+        if times is None or len(opens) <= times:
+            raise PermissionError(13, "The process cannot access the file", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(check_line, "_WINDOWS", windows)
+    return opens
 
 
 def take_now(**options):
@@ -122,6 +148,7 @@ def growing(k: int, *, expect_mib: int | None = None, use_mib: int | None = None
     """A held place whose run declares 7168 MiB, with what its record says it is
     expected to reach and uses now."""
     record = {write.ROUND: f"r{k}", "stage": "B1", "memory_mib": 7168,
+              "measure": check_line.system_measure(),
               **({} if expect_mib is None else {"expect_mib": expect_mib}),
               **({} if use_mib is None else {"use_mib": use_mib})}
     return check_line.Held(k, record, orphan=orphan)
@@ -207,6 +234,67 @@ def test_one_place_behaves_as_one_lock_and_reads_no_memory(fenced):
     assert not check_line.holder_file(lock()).exists()
 
 
+# -- reading a holder record -------------------------------------------------------------
+
+@pytest.fixture
+def clock(monkeypatch) -> list[float]:
+    """A fake clock for check_line's waits: each `_sleep` moves it on by its seconds."""
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(check_line, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(check_line, "_sleep", sleep)
+    return now
+
+
+@pytest.mark.parametrize("read", ["holder", "read_holder"])
+def test_on_windows_a_refused_open_is_made_again_and_gives_the_record(
+        fenced, monkeypatch, clock, read):
+    check_line.write_holder(lock(), fields())
+    opens = refuse_holder_reads(monkeypatch, lock(), 3, windows=True)
+
+    found = getattr(check_line, read)(lock())
+
+    assert found is not None and found.items() >= fields().items()
+    assert len(opens) == 4 and clock[0] < 1.0
+
+
+@pytest.mark.parametrize("read", ["holder", "read_holder"])
+def test_on_windows_an_open_refused_past_the_bound_gives_none(
+        fenced, monkeypatch, clock, read):
+    check_line.write_holder(lock(), fields())
+    opens = refuse_holder_reads(monkeypatch, lock(), None, windows=True)
+
+    assert getattr(check_line, read)(lock()) is None
+
+    assert len(opens) > 1
+    assert check_line.HOLDER_READ_RETRY_S <= clock[0] < 1.0
+    assert clock[0] - check_line.HOLDER_READ_RETRY_S <= check_line.HOLDER_READ_STEP_S
+    assert all(b - a == pytest.approx(check_line.HOLDER_READ_STEP_S)
+               for a, b in zip(opens, opens[1:]))
+
+
+@pytest.mark.parametrize("read", ["holder", "read_holder"])
+def test_on_posix_a_refused_open_gives_none_at_once(fenced, monkeypatch, clock, read):
+    check_line.write_holder(lock(), fields())
+    opens = refuse_holder_reads(monkeypatch, lock(), 1, windows=False)
+
+    assert getattr(check_line, read)(lock()) is None
+    assert opens == [0.0] and clock[0] == 0.0
+
+
+@pytest.mark.parametrize("windows", [True, False])
+@pytest.mark.parametrize("read", ["holder", "read_holder"])
+def test_a_holder_record_not_there_gives_none_at_once(fenced, monkeypatch, clock, read,
+                                                       windows):
+    opens = refuse_holder_reads(monkeypatch, lock(), 0, windows=windows)
+
+    assert getattr(check_line, read)(lock()) is None
+    assert opens == [0.0] and clock[0] == 0.0
+
+
 def test_two_places_hold_two_runs_and_a_third_is_refused(fenced, holder):
     hold(holder, 1, memory_mib=100)
     with check_line.slot(lock(), fields(), memory_mib=100, at_once=2, wait=False,
@@ -267,7 +355,7 @@ def test_no_wait_with_one_place_says_what_it_said_before(fenced, holder):
     other = hold(holder, 1, record=False)
     words = refused()
     assert words == (f"another check holds or waits for the machine's check lock {lock()}: "
-                     f"held by pid {other.pid}; 0 waiting")
+                     f"held by pid {other.own_pid}; 0 waiting")
 
 
 def test_a_wait_with_no_line_progress_reaches_the_stall_limit(fenced, holder):
@@ -280,8 +368,36 @@ def test_a_wait_with_no_line_progress_reaches_the_stall_limit(fenced, holder):
     assert caught.value.timed_out
     assert caught.value.words == (
         "check line stalled for 0.05 s while waiting for the machine's check lock, "
-        f"held by pid {other.pid}; 0 ahead of you")
+        f"held by pid {other.own_pid}; 0 ahead of you")
     assert check_line.tickets(lock()) == []
+    other.stdin.close()
+
+
+def test_a_wait_with_a_total_limit_ends_there_though_the_line_keeps_moving(
+        fenced, holder, monkeypatch):
+    other = hold(holder, 1, record=False)
+    now = 0.0
+    behind: list = []
+
+    def sleep(_seconds):
+        nonlocal now
+        now += 0.4
+        assert now < 10.0, "the wait ran past its total limit"
+        if behind:
+            check_line.remove(behind.pop())
+        else:
+            behind.append(check_line.take(lock(), fields("proj-a/behind")))
+
+    monkeypatch.setattr(check_line, "_monotonic", lambda: now)
+    monkeypatch.setattr(check_line, "_sleep", sleep)
+
+    with pytest.raises(check_line.NotFree) as caught:
+        with check_line.slot(lock(), fields(), first=True, stall_s=1.0, limit_s=2.0):
+            pass
+
+    assert caught.value.timed_out and 2.0 <= now < 2.8
+    assert caught.value.words.startswith("check line still busy after 2 s while ")
+    assert [one.path for one in check_line.tickets(lock())] == behind
     other.stdin.close()
 
 
@@ -321,8 +437,8 @@ def test_a_third_waiter_reads_holder_and_run_progress_past_the_stall_limit(
         elif polls == 5:
             check_line.remove(second)
 
-    monkeypatch.setattr(check_line.time, "monotonic", lambda: now)
-    monkeypatch.setattr(check_line.time, "sleep", sleep)
+    monkeypatch.setattr(check_line, "_monotonic", lambda: now)
+    monkeypatch.setattr(check_line, "_sleep", sleep)
 
     with check_line.slot(lock(), fields(), memory_mib=100, at_once=2, available=plenty,
                          stall_s=1.0) as taken:
@@ -335,8 +451,10 @@ def test_a_place_whose_holder_was_killed_reads_free_in_the_waiting_line(fenced, 
     hold(holder, 1, memory_mib=100)
     killed = hold(holder, 2, memory_mib=100, name="proj-a/killed")
     killed.kill()
+    os.kill(killed.own_pid, signal.SIGTERM)
     killed.wait(timeout=PROC_WAIT_S)
-    assert check_line.lock_pid(check_line.slot_path(lock(), 2)) == killed.pid
+    wait_for(lambda: proc.identity(killed.own_pid) is None, what="the holder to end")
+    assert check_line.lock_pid(check_line.slot_path(lock(), 2)) == killed.own_pid
     words = check_line._held_words(lock(), 2, 0)
     assert words.startswith("waiting for the check lock: 1 of 2 held (proj-a/other B1 for ")
     assert "killed" not in words and "check lock 2" not in words
@@ -351,9 +469,9 @@ def test_back_at_one_place_the_lines_read_as_one_lock_with_check_2_on_disk(fence
     check_line.slot_path(lock(), 2).touch()
     other = hold(holder, 1, record=False)
     assert check_line._held_words(lock(), 1, 0) == (
-        f"waiting for the machine's check lock, held by pid {other.pid}; 0 ahead of you")
+        f"waiting for the machine's check lock, held by pid {other.own_pid}; 0 ahead of you")
     assert refused() == (f"another check holds or waits for the machine's check lock "
-                         f"{lock()}: held by pid {other.pid}; 0 waiting")
+                         f"{lock()}: held by pid {other.own_pid}; 0 waiting")
 
 
 def test_at_one_place_a_held_place_above_it_keeps_the_count_words(fenced, holder):
@@ -527,6 +645,65 @@ def test_a_lowered_need_admits_a_waiting_run_without_a_restart(fenced, holder, m
         other.stdin.close()
 
 
+def test_turning_by_package_on_admits_a_waiting_run_by_its_estimate(fenced, holder,
+                                                                    monkeypatch):
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    for _ in range(5):
+        check_line.remember_peak(lock(), "proj-a", "check", 2048, measure=check_line.system_measure())
+    other = hold(holder, 1, memory_mib=7168)
+    reader = Reader(at_once=2, need_mib=14592)
+    waiter = Waiter(reader)
+    try:
+        waiter.polls(5)
+        assert waiter.said == [MEMORY_LINE.format(need="14.2G", poll=0.01)]
+
+        reader.set(by_package=True, reserve_mib=4096, growth_mib=6144)
+        waiter.polls(3)
+        assert waiter.taken is None and waiter.failed is None
+        reader.set(growth_mib=4096)
+        wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
+        assert waiter.failed is None
+        assert waiter.taken.decision.need_mib == 10240
+        assert waiter.taken.decision.own_need == check_line.Need(2048, 4096, 4096,
+                                                                 by_pick=False)
+        assert waiter.said[1] == (
+            "check lock 2 of 2 is free; waiting for memory: 11.7G available, a check "
+            "needs 12.0G (its repo's estimate 2.0G, 4.0G reserve and 6.0G for the rest "
+            "of the machine); read every 0.01 s")
+        assert waiter.said[2].endswith(
+            " s, beside proj-a/other B1 (11.7G available, 10.0G needed)")
+        assert check_line.holder(waiter.taken.path)["expect_mib"] == 2048
+    finally:
+        waiter.end()
+        other.stdin.close()
+
+
+def test_turning_by_memory_on_opens_a_place_beside_every_held_one(fenced, holder,
+                                                                  monkeypatch):
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    others = [hold(holder, k, memory_mib=7168) for k in (1, 2)]
+    reader = Reader(at_once=2, need_mib=3072)
+    waiter = Waiter(reader)
+    try:
+        waiter.polls(5)
+        assert waiter.taken is None and waiter.failed is None
+        assert waiter.said[0].startswith("waiting for the check lock: 2 of 2 held (")
+
+        reader.set(by_memory=True)
+        wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
+        assert waiter.failed is None
+        assert (waiter.taken.k, waiter.taken.decision.reason) == (3, "beside")
+        assert waiter.taken.decision.reserved_mib == 2 * 3072
+        assert checking.lock_fields(waiter.taken)["places_held"] == 2
+        assert " s, beside proj-a/other B1, proj-a/other B1 (11.7G available, 6.0G kept " \
+            "for growth, 3.0G needed)" in waiter.said[-1]
+        assert waiter.said[-1].startswith("got check lock 3 after ")
+    finally:
+        waiter.end()
+        for other in others:
+            other.stdin.close()
+
+
 def test_a_raised_at_once_opens_a_place_to_a_waiting_run(fenced, holder, monkeypatch):
     monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
     other = hold(holder, 1, memory_mib=7168)
@@ -536,7 +713,7 @@ def test_a_raised_at_once_opens_a_place_to_a_waiting_run(fenced, holder, monkeyp
         waiter.polls(5)
         assert waiter.taken is None and waiter.failed is None
         assert waiter.said == [f"waiting for the machine's check lock, held by pid "
-                               f"{other.pid} (proj-a/other B1, for 0 min); 0 ahead of you"]
+                               f"{other.own_pid} (proj-a/other B1, for 0 min); 0 ahead of you"]
 
         reader.set(at_once=2)
         wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
@@ -587,8 +764,8 @@ def test_a_samplers_writes_do_not_reset_the_stall_clock(fenced, holder, monkeypa
         check_line.holder_file(lock()).write_text(json.dumps({
             **record, "use_mib": polls * 10, "peak_mib": polls * 10}), encoding="utf-8")
 
-    monkeypatch.setattr(check_line.time, "monotonic", lambda: now)
-    monkeypatch.setattr(check_line.time, "sleep", sleep)
+    monkeypatch.setattr(check_line, "_monotonic", lambda: now)
+    monkeypatch.setattr(check_line, "_sleep", sleep)
 
     with pytest.raises(check_line.NotFree) as caught:
         with check_line.slot(lock(), fields(), memory_mib=7168, at_once=2,
@@ -599,6 +776,67 @@ def test_a_samplers_writes_do_not_reset_the_stall_clock(fenced, holder, monkeypa
     assert caught.value.words.startswith("check line stalled for 2 s: check lock 2 of 2")
     assert polls == 5
     other.stdin.close()
+
+
+class Sleeper:
+    """A thread that sleeps and reads the clock through the `time` module in a loop, as a
+    thread another test left behind may, counting its rounds."""
+
+    def __init__(self):
+        self.rounds = 0
+        self._changed = threading.Condition()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            time.sleep(0.001)
+            time.monotonic()
+            with self._changed:
+                self.rounds += 1
+                self._changed.notify_all()
+
+    def ran(self, more: int) -> None:
+        """Wait until the thread has run `more` rounds past this call."""
+        with self._changed:
+            until = self.rounds + more
+            self._changed.wait_for(lambda: self.rounds >= until, PROC_WAIT_S)
+
+    def end(self):
+        self._stop.set()
+        self._thread.join(PROC_WAIT_S)
+
+
+def test_a_fake_wait_clock_counts_only_the_waits_own_polls_while_another_thread_sleeps(
+        fenced, holder, monkeypatch):
+    other = hold(holder, 1, memory_mib=7168)
+    sleeper = Sleeper()
+    own = threading.get_ident()
+    now = 0.0
+    polls = 0
+
+    def sleep(_seconds):
+        nonlocal now, polls
+        polls += 1
+        now += 0.4
+        if threading.get_ident() == own:
+            sleeper.ran(2)
+
+    monkeypatch.setattr(check_line, "_monotonic", lambda: now)
+    monkeypatch.setattr(check_line, "_sleep", sleep)
+    try:
+        with pytest.raises(check_line.NotFree) as caught:
+            with check_line.slot(lock(), fields(), memory_mib=7168, at_once=2,
+                                 need_mib=14592, available=lambda: 12000, stall_s=2.0):
+                pass
+        sleeper.ran(2)
+    finally:
+        sleeper.end()
+        other.stdin.close()
+
+    assert caught.value.timed_out
+    assert (polls, now) == (5, 2.0)
 
 
 # -- whether a run lives -----------------------------------------------------------------

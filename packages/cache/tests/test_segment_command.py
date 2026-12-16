@@ -24,7 +24,8 @@ def child(code: str, *args, cwd=None) -> subprocess.CompletedProcess:
                           env=dict(os.environ))
 
 
-def put_record(age=125.0, seen_ago=0.0, kind="warm", **thresholds):
+def put_record(age=125.0, seen_ago=0.0, kind="warm", **thresholds) -> float:
+    """Write the session's record, aged `age` seconds; returns the time it was written at."""
     now = time.time()
     records_dir = records.record_dir()
     records_dir.mkdir(parents=True, exist_ok=True)
@@ -36,6 +37,7 @@ def put_record(age=125.0, seen_ago=0.0, kind="warm", **thresholds):
         if value is None:
             del rec[name]
     (records_dir / f"{SID}.json").write_text(json.dumps(rec))
+    return now
 
 
 def test_cache_keeps_no_render_hook_of_its_own():
@@ -55,18 +57,32 @@ def test_loading_the_api_and_the_cli_does_not_load_the_segment():
     assert proc.stdout.strip() == "False", proc.stderr
 
 
-def run_segment(*args) -> subprocess.CompletedProcess:
+def run_segment(*args, at: float | None = None, start_s: float = 0.0) -> subprocess.CompletedProcess:
+    """Run `moxi cache segment` in a child. With `at`, the child's wall clock reads `at`
+    throughout, so an age the row expects to the second doesn't move with the time the
+    child takes to start; `start_s` stretches that start by a sleep before the clock is read."""
     code = '''
         import sys
+        import time
+        at, start_s = sys.argv[1], float(sys.argv[2])
+        time.sleep(start_s)
+        if at:
+            time.time = lambda: float(at)
         from moxi import cli
-        sys.exit(cli.main(["cache", "segment", *sys.argv[1:]]))
+        sys.exit(cli.main(["cache", "segment", *sys.argv[3:]]))
     '''
-    return child(code, *args)
+    return child(code, "" if at is None else repr(at), repr(start_s), *args)
 
 
 def test_moxi_cache_segment_prints_the_text():
-    put_record(age=125)
-    proc = run_segment(SID)
+    at = put_record(age=125)
+    proc = run_segment(SID, at=at)
+    assert proc.returncode == 0 and proc.stdout == "cache:2m5s\n", proc.stderr
+
+
+def test_an_age_read_to_the_second_holds_however_long_the_child_takes_to_start():
+    at = put_record(age=125)
+    proc = run_segment(SID, at=at, start_s=1.1)
     assert proc.returncode == 0 and proc.stdout == "cache:2m5s\n", proc.stderr
 
 
@@ -77,18 +93,18 @@ def test_moxi_cache_segment_colour_and_dim():
 
 
 def test_moxi_cache_segment_json():
-    put_record(age=60)
-    doc = json.loads(run_segment(SID, "--json").stdout)
+    at = put_record(age=60)
+    doc = json.loads(run_segment(SID, "--json", at=at).stdout)
     assert doc["text"] == "cache:1m0s" and doc["band"] == "warm" and doc["dim"] is False
     assert set(doc) == {"text", "band", "age_s", "ttl_s", "dim"}
 
 
 def test_moxi_cache_segment_bands_and_dims_by_the_records_own_values():
-    put_record(age=125, seen_ago=100, warn_before=3500, stale_after=600)
-    proc = run_segment(SID, "--color")
+    at = put_record(age=125, seen_ago=100, warn_before=3500, stale_after=600)
+    proc = run_segment(SID, "--color", at=at)
     assert proc.stdout == "\033[33mcache:2m5s\033[0m\n", proc.stderr
-    put_record(age=3000, seen_ago=10, warn_before=60, stale_after=5)
-    proc = run_segment(SID, "--color")
+    at = put_record(age=3000, seen_ago=10, warn_before=60, stale_after=5)
+    proc = run_segment(SID, "--color", at=at)
     assert proc.stdout == "\033[2m\033[32mcache:50m0s\033[0m\n", proc.stderr
 
 

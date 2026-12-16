@@ -1,7 +1,7 @@
 [project]
 name = "moxi-loadout"
 version = "0.1.6"
-description = "Your own skills, agents and settings, placed for each harness: Claude Code, Codex and OpenCode."
+description = "Your own skills, agents and settings, placed for Claude Code, Codex, OpenCode and Pi."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -25,6 +25,9 @@ dependencies = ["moxi>=0.1.13,<0.2", "pyyaml>=6.0,<7"]
 # Project sections named by key: loadout resolves a key to its root through projects'
 # API, reached only through moxi.modules.load("projects") at the point of use.
 projects = ["moxi-projects>=0.1,<0.2"]
+# Pi MCP entries must not shadow servers a launch registers through turns. Loadout reads
+# turns' names only when turns is installed; without it, no launch registers those servers.
+turns = ["moxi-turns>=0.2.11,<0.3"]
 # A commit or a merge that changes the loadout folder reinstalls it: loadout registers
 # its two git hook pieces with repo, reached only through moxi.modules.load("repo").
 # With secrets too, `moxi loadout push` commits and pushes the folder through repo's

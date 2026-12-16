@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules, proc
 from moxi.paths import Layout
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_launcher import job as job_module
 from moxi_launcher import relaunch, store, target
@@ -616,7 +617,9 @@ def _fifo(tmp_path):
 @pytest.mark.parametrize("make, words", [
     (_missing, "can't be read"),
     (_handoff_dir, "is not a regular file"),
-    (_fifo, "is not a regular file"),
+    pytest.param(_fifo, "is not a regular file",
+                 marks=pytest.mark.skipif(sys.platform == "win32",
+                                          reason="Windows: no named pipe made by mkfifo")),
     (_empty, "is empty"),
     (_blank, "is blank"),
     (_not_utf8, "is not UTF-8 text"),
@@ -1192,7 +1195,7 @@ def test_the_warm_check_reads_the_cache_under_the_launchs_own_config_dir(tmp_pat
 
         @staticmethod
         def projects_root(env):
-            return env["CLAUDE_CONFIG_DIR"] + "/projects"
+            return str(Path(env["CLAUDE_CONFIG_DIR"]) / "projects")
 
     conn = store.connect(tmp_path / "rooted.db")
     try:
@@ -1201,7 +1204,7 @@ def test_the_warm_check_reads_the_cache_under_the_launchs_own_config_dir(tmp_pat
         with pytest.raises(relaunch.Refused) as caught:
             call(conn, cache=cache, slots_api=FakeSlots())
         assert caught.value.code == "warm"
-        assert cache.roots == [{"projects_root": "/seat/projects"}]
+        assert cache.roots == [{"projects_root": str(Path("/seat") / "projects")}]
     finally:
         conn.close()
 
@@ -1251,7 +1254,7 @@ def test_the_held_words_name_a_live_subagent_with_its_last_write_and_stale_time(
                                     last_write_at=wrote)])
     result = call(conn, session=session)
     assert result.exit_code == 75 and result.data["word"] == "subagents"
-    stale_at = relaunch.quiet._utc(wrote + 3600.0)
+    stale_at = relaunch.quiet._shown(wrote + 3600.0)
     line = result.lines[0]
     assert line.startswith('held: subagents: 1 still working: "build check" (subagent, '
                            'waiting, last wrote 25 min ago, reads stale at '
@@ -1500,7 +1503,7 @@ def waiting_in(monkeypatch, tmp_path):
     handoff_dir = tmp_path / "seat-handoffs"
     handoff_dir.mkdir()
     monkeypatch.setattr(relaunch.handoffs, "handoff_dir_of_row",
-                        lambda row, create=True: handoff_dir)
+                        lambda row, create=True, **kwargs: handoff_dir)
     return handoff_dir
 
 
@@ -1552,6 +1555,83 @@ def test_a_waiting_handoff_already_given_is_not_used_again(conn, tmp_path, monke
     with pytest.raises(relaunch.Refused) as caught:
         call(conn, handoff=None, slots_api=FakeSlots())
     assert caught.value.code == "handoff"
+
+
+# -- outside handoff -------------------------------------------------------------------------
+
+
+def test_an_outside_relaunch_uses_the_newest_self_handoff(conn, tmp_path, monkeypatch):
+    handoff_dir = waiting_in(monkeypatch, tmp_path)
+    older = handoff(handoff_dir, name="2026-11-23-planner.md")
+    newest = handoff(handoff_dir, name="2026-11-24-planner.md")
+    ended(conn, "not-exited", mode="self", handoff_path=str(older))
+    ended(conn, "not-exited", mode="self", handoff_path=str(newest))
+
+    chosen = relaunch.prepare_outside_handoff(
+        conn, store.get(conn, "r1"), SID, sessions=None)
+
+    assert chosen == newest
+
+
+def test_an_invalid_newest_self_handoff_falls_through_to_the_waiting_handoff(
+        conn, tmp_path, monkeypatch):
+    handoff_dir = waiting_in(monkeypatch, tmp_path)
+    older = handoff(handoff_dir, name="2026-11-23-planner.md")
+    waiting = handoff(handoff_dir, name="2026-11-25-planner.md")
+    ended(conn, "not-exited", mode="self", handoff_path=str(older))
+    ended(conn, "not-exited", mode="self",
+          handoff_path=str(handoff_dir / "2026-11-24-planner.md"))
+
+    chosen = relaunch.prepare_outside_handoff(
+        conn, store.get(conn, "r1"), SID, sessions=None)
+
+    assert chosen == waiting
+
+
+def test_an_outside_relaunch_uses_the_fresh_waiting_handoff(conn, tmp_path,
+                                                             monkeypatch):
+    handoff_dir = waiting_in(monkeypatch, tmp_path)
+    chosen = handoff(handoff_dir, name="2026-11-24-planner.md")
+
+    assert relaunch.prepare_outside_handoff(
+        conn, store.get(conn, "r1"), SID, sessions=None) == chosen
+
+
+def test_an_outside_relaunch_writes_a_checked_pointer_handoff(conn, tmp_path,
+                                                               monkeypatch):
+    handoff_dir = waiting_in(monkeypatch, tmp_path)
+    earlier = handoff(handoff_dir, name="2025-12-31-planner.md")
+    old = datetime(2025, 12, 31, tzinfo=timezone.utc).timestamp()
+    os.utime(earlier, (old, old))
+    available = relaunch.modules.available
+    monkeypatch.setattr(relaunch.modules, "available",
+                        lambda name: True if name == "sessions" else available(name))
+
+    chosen = relaunch.prepare_outside_handoff(
+        conn,
+        store.get(conn, "r1"),
+        SID,
+        stopped_at="2026-12-12T17:30:00Z",
+        sessions=None,
+    )
+
+    assert chosen.parent == handoff_dir
+    assert relaunch.check_handoff(str(chosen), conn, store.get(conn, "r1"), SID,
+                                  sessions=None, by_director=True) == chosen
+    text = chosen.read_text(encoding="utf-8")
+    assert f"newest earlier handoff is {earlier}" in text
+    assert f"`moxi sessions read {SID}`" in text
+
+
+def test_an_outside_relaunch_with_no_handoff_dir_leaves_the_job_to_hold(
+        conn, monkeypatch):
+    def no_handoff_dir(*args, **kwargs):
+        raise relaunch.handoffs.NoNotesDir("/work")
+
+    monkeypatch.setattr(relaunch.handoffs, "handoff_dir_of_row", no_handoff_dir)
+
+    assert relaunch.prepare_outside_handoff(
+        conn, store.get(conn, "r1"), SID, sessions=None) is None
 
 
 # -- following the run ------------------------------------------------------------------------
@@ -1612,9 +1692,9 @@ def test_status_shows_the_run_the_latest_wait_first_then_every_event(conn):
     assert result.lines[0] == f"run {run.run_id}: relaunch (self) of session {SID} in slot 3: " \
                               "armed"
     assert result.lines[1].startswith("waiting on: person: a client was active 40 s ago")
-    assert [line.split(" ", 1)[1] for line in result.lines[2:]] == [
-        "wait word turn, detail turn 4 is open",
-        "wait word person, detail a client was active 40 s ago"]
+    assert [line.split(" wait ", 1)[1] for line in result.lines[2:]] == [
+        "word turn, detail turn 4 is open",
+        "word person, detail a client was active 40 s ago"]
     assert result.data["outcome"] == "armed" and result.data["wait"]["word"] == "person"
     assert [e["kind"] for e in result.data["events"]] == ["wait", "wait"]
 
@@ -1682,6 +1762,33 @@ def test_a_directors_relaunch_line_says_when_comms_could_not_be_read(conn):
 def test_a_directors_relaunch_without_comms_names_no_bind(conn):
     run = came_back(conn, state=None)
     assert "comms" not in relaunch.status(run.run_id, conn=conn).lines[0]
+
+
+def test_an_outside_relaunch_status_says_what_came_back(conn):
+    run = store.insert_run(conn, kind="relaunch", mode="outside", request_id="r1",
+                           session_id=SID, by="launcher", slot="3", job="slots:x")
+    store.end_run(conn, run.run_id, "relaunched", new_request_id="r2")
+    store.add_run_event(conn, run.run_id, "ended", {
+        "outcome": "relaunched", "word": None, "detail": None,
+        "new_request_id": "r2", "session_id": "new-sid", "identity": "planner",
+        "posture": "relaunched (handoff: /work/h.md)", "model": "opus",
+        "model_how": "row", "identity_state": "held",
+    })
+
+    assert relaunch.status(run.run_id, conn=conn).lines[0] == (
+        f"run {run.run_id}: relaunched planner in slot 3 as session new-sid, posture "
+        "relaunched (handoff: /work/h.md), model opus (the row's); comms bound; new "
+        "launch r2")
+
+
+def test_an_outside_answer_needs_no_next_step_and_other_holds_name_theirs(conn):
+    answered = ended(conn, "held", mode="outside", word="answered")
+    person = ended(conn, "held", mode="outside", word="person")
+    subagents = ended(conn, "held", mode="outside", word="subagents")
+
+    assert "Next:" not in relaunch.run_line(answered)
+    assert "once they've left" in relaunch.run_line(person)
+    assert "once they finish" in relaunch.run_line(subagents)
 
 
 def stale_run(conn, *, mode="self", exited=True):
@@ -1784,7 +1891,9 @@ def test_a_stop_sends_the_runs_job_sigterm_and_says_what_it_does(conn, child):
     assert result.lines == (f"stop sent to run {run.run_id}: it ends stopped before the "
                             "exit; from the exit on, it ends after the relaunch is tried",)
     assert result.data == {"run_id": run.run_id, "outcome": "stop-sent", "pid": child.pid}
-    assert child.wait(PROC_WAIT_S) == -relaunch.STOP_SIGNAL
+    # Windows ends it outright, with the signal's number as its exit code.
+    assert child.wait(PROC_WAIT_S) == (relaunch.STOP_SIGNAL if sys.platform == "win32"
+                                       else -relaunch.STOP_SIGNAL)
 
 
 def test_a_repair_run_is_stopped_too(conn, child):
@@ -1839,6 +1948,35 @@ def test_a_stop_whose_pid_has_ended_is_refused(conn, child):
     with pytest.raises(relaunch.Refused) as caught:
         relaunch.stop_run(run.run_id, conn=conn, slots_api=JobSlots(running_job(child.pid)))
     assert caught.value.code == "job-gone"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a zombie is POSIX")
+def test_a_stop_whose_job_ended_but_is_still_listed_is_refused(conn, child):
+    import psutil
+
+    def sent(pid, sig):
+        raise AssertionError("a stop was sent to an ended job")
+
+    child.kill()  # not reaped: psutil still lists it, as a zombie
+    wait_for(lambda: psutil.Process(child.pid).status() == psutil.STATUS_ZOMBIE,
+             PROC_WAIT_S, what="the killed child to be a zombie")
+    run = open_relaunch(conn)
+    with pytest.raises(relaunch.Refused) as caught:
+        relaunch.stop_run(run.run_id, conn=conn, slots_api=JobSlots(running_job(child.pid)),
+                          kill=sent)
+    assert caught.value.code == "job-gone" and store.get_run(conn, run.run_id).open
+
+
+def test_a_stop_this_user_may_not_send_is_refused_and_leaves_the_run_open(conn, child):
+    def denied(pid, sig):
+        raise PermissionError(13, "Access is denied")
+
+    run = open_relaunch(conn)
+    with pytest.raises(relaunch.Refused) as caught:
+        relaunch.stop_run(run.run_id, conn=conn, slots_api=JobSlots(running_job(child.pid)),
+                          kill=denied)
+    assert caught.value.code == "stop-denied" and store.get_run(conn, run.run_id).open
+    assert child.poll() is None
 
 
 # -- repair -----------------------------------------------------------------------------------

@@ -81,9 +81,6 @@ command = "opencode"
 # among them), more permission keys, or no plugin at all, so turns' guards don't run.
 env_remove = ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
               "OPENCODE_PERMISSION", "OPENCODE_PURE"]
-# OpenCode also reads Claude Code's folders unless it is told not to.
-reads = ["~/.config/opencode", ".opencode", "opencode.json", "opencode.jsonc", "AGENTS.md",
-         "~/.claude", ".claude", "CLAUDE.md"]
 
 [catalog.search]
 linux = ["~/.opencode/bin"]

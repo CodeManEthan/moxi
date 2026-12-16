@@ -29,9 +29,14 @@ export interface ComponentInfo {
     place: "page" | "block" | "inline";
     /** Whether the shell's own views may place it. */
     home: boolean;
-    /** Where Home places a `home` block: its one main spot or a row under it. Null for a
+    /** Where Home places a `home` block: its one main spot, a row under it, or a hidden
+     * place for a component that reports facts about things another row draws. Null for a
      * block of the modules view and for a component that is no home block. */
-    home_as: "main" | "row" | null;
+    home_as: "main" | "row" | "facts" | null;
+    /** On a `facts` component, what its facts are about; on a `row` component, the kind of
+     * thing it draws and takes facts about: a session (by launch id) or a harness (by
+     * name). Null on any other component, and on a row that takes no facts. */
+    about: "session" | "harness" | null;
     /** A page's group in the band of pages; null on a component that is no page. */
     group: "daily" | "setup" | null;
     /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a
@@ -415,6 +420,27 @@ export interface TabEvent {
 export interface MeterElement extends HTMLElement {
 }
 /**
+ * `<moxi-ui-harness>`, the mark of a harness: a rounded square with two letters in the
+ * harness's colour on a light tint of it, defined by this script. It draws what its
+ * attributes carry:
+ *
+ * - `name` is the harness's name. The five Moxi ships draw their own letters in a kind
+ *   colour: claude `Cl` (`--moxi-kind-4`), codex `Cx` (`--moxi-kind-1`), grok `Gk`
+ *   (`--moxi-kind-2`), muse `Mu` (`--moxi-kind-3`), antigravity `Ag` (`--moxi-kind-5`).
+ *   Each reads `--moxi-harness-<name>` first, so a theme sets a harness's colour in one
+ *   line. Any other name draws letters from the name alone (its first letter upper case and
+ *   its second lower case; if those are a shipped harness's, the first and last; if those
+ *   are too, the first and `x`) in `--moxi-text-dim`; `command` draws `>_` in the same, and
+ *   `any` a `*` in an outline. Names separated by commas draw a mark each, side by side.
+ * - the tint is 10% of the colour over `--moxi-bg-raised`.
+ * - `label` is the display name the page passes; ui holds none. `model` is the model.
+ *   The mark is an image to assistive tech named `<label> · <model>` (`label` unset, the
+ *   name; `model` unset, the name alone), and the same words are its tooltip.
+ * - `size`: `small` (16px), `large` (28px) or `xlarge` (36px); unset, 20px, a row's.
+ */
+export interface HarnessElement extends HTMLElement {
+}
+/**
  * `<moxi-ui-spark>`, a sparkline, defined by this script: `values`, numbers separated by
  * commas or spaces, drawn evenly from left to right with a dot on the last. An entry that
  * is not a number is a gap in the line. `min` and `max` fix the scale, else it is the
@@ -488,6 +514,7 @@ declare global {
         "moxi-ui-tabs": TabsElement;
         "moxi-ui-tab": TabElement;
         "moxi-ui-meter": MeterElement;
+        "moxi-ui-harness": HarnessElement;
         "moxi-ui-spark": SparkElement;
         "moxi-ui-popover": PopoverElement;
         "moxi-ui-switch": SwitchElement;

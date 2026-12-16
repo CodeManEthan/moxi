@@ -115,7 +115,7 @@ def _stamp(now: float) -> str:
 
 
 def _day(now: float) -> str:
-    return _utc(now).strftime("%Y-%m-%d")
+    return _utc(now).strftime("%Y-%m-%d")  # noqa: MX7 -- the day file's name
 
 
 class Audit:

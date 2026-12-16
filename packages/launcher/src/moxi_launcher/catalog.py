@@ -40,9 +40,9 @@ the catalog's own:
     condition
              a condition on this system or the launch's harness that must hold for the
              row to be offered, by name (`CONDITIONS`): `cache-timer`, cache's timer
-             asks about the harness's sessions and can read a session's environment here;
+             asks about the harness's sessions;
              `profile-dir`, the selected harness publishes a profile variable;
-             `slots-here`, tmux slots run here; `usage-state-home`, usage publishes its
+             `slots-here`, slots run here; `usage-state-home`, usage publishes its
              state-home variable
     retired_values
              on an `enum` row: a table from each value the row no longer takes to what
@@ -78,8 +78,6 @@ and `COMMANDS` are read from them. Its other fields, each optional:
     composer     "plain" for the general composer (`compose/plain.py`), which composes
                  the harness from this file alone; absent for a harness with its own
     command      the program a plain launch runs, required with `composer = "plain"`
-    launched_by  "anyone" (the default) or "person": whether only the person may start
-                 the harness's launches
     links        the Moxi modules the harness's launches use; a launch of it composes as
                  if no other were installed, so a launcher row that `requires` another is
                  not offered for it (`Row.unoffered`). Absent: every module
@@ -87,8 +85,6 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  false any flag passed on is refused (`NoPassthrough`), and
                  `[defaults] extra_flags` is left out of the harness's launches
     env_remove   environment names taken out of the child's environment, after the scrub
-    reads        the folders the harness reads skills, rules, hooks or settings from:
-                 `~/...` for the account's, a bare relative path for a project's
     search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
                  the harness's own installers use, tried in order after `PATH` for a
                  launch or a sign-in read asked from another machine (`targets.locate`)
@@ -119,12 +115,22 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                                  found: `none`; `session-id`, by the session id the
                                  launcher mints; `host`, by the pid of turns' host process
                                  for the harness
+    trust        `[catalog.trust]`: how a plain harness settles a slot launch's folder
+                 trust: `flag`, the session-only settings flag; `key`, the saved settings
+                 list holding trusted folders; `saved`, the saved settings file read but
+                 never written; optional `git`, read rules for a linked worktree's git
+                 folders; and optional `quiet`, session-only values for unattended slots
 
 A plain harness's mode tables also take `args` (the words after the command), `targets`
 (the launch targets that compose in the mode, each in one mode), `target_values` (row
 values the mode always sets for one target), `prompt` (where the first turn goes: `argv`,
-the first word after `args`; `file`, a run file whose path follows `prompt_flag`; absent,
-the mode takes none) and `prompt_flag`.
+the first word after `args`; `flag`, the word after `prompt_flag`; `file`, a run file
+whose path follows `prompt_flag`; absent, the mode takes none), `prompt_flag` and
+`compaction_off`: what a launch in the mode adds while the launcher's
+`compaction.enabled` is off, `args` (words after the rows) and `env` (names set in the
+child's environment), when the harness has a per-run control for its automatic
+compaction. A mode without one launches with a warning instead. A harness with its own
+composer takes `compaction_off` too, beside `words`, and its composer reads it.
 
 What this module gives the rest of the launcher:
 
@@ -173,7 +179,7 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode")
+HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode", "pi")
 
 
 class _FromFiles(Mapping):
@@ -250,6 +256,9 @@ POSTURE_FLAGS = {
 #: OpenCode: `--pure` loads no plugin, so turns' guards would not run; where a server
 #: listens and who may reach it are turns' host's; a session is resumed and forked only
 #: through the launcher's resume and fork; and the launch's directory is the launcher's.
+#: Of Pi: a session is resumed, forked and kept only through the launcher; turns'
+#: extension must load; the agent folder is the environment's `PI_CODING_AGENT_DIR`;
+#: the output mode is the composer's; and folder trust is settled by the launcher.
 HELD_FLAGS = {
     "codex": {
         "--resume": "resume a past session with moxi launcher resume",
@@ -284,9 +293,29 @@ HELD_FLAGS = {
         "-s": "resume a past session with moxi launcher resume",
         "-u": "who may reach OpenCode's server is turns' host's; leave -u out",
     },
+    "pi": {
+        "--agent-dir": "Pi's agent folder is the environment's PI_CODING_AGENT_DIR; set "
+                       "that in place of --agent-dir",
+        "--approve": "the launcher settles the folder's trust; leave --approve out",
+        "--continue": "resume a past session with moxi launcher resume",
+        "--export": "a launch runs a session; export one with pi --export outside a launch",
+        "--fork": "fork a session with moxi launcher fork",
+        "--mode": "the launch's output mode is the launcher's; leave --mode out",
+        "--no-approve": "the launcher settles the folder's trust; leave --no-approve out",
+        "--no-extensions": "turns' extension must load; leave --no-extensions out",
+        "--no-session": "a launch keeps its session, which resume and fork read; leave "
+                        "--no-session out",
+        "--resume": "resume a past session with moxi launcher resume",
+        "--session": "resume a past session with moxi launcher resume",
+        "-a": "the launcher settles the folder's trust; leave -a out",
+        "-c": "resume a past session with moxi launcher resume",
+        "-na": "the launcher settles the folder's trust; leave -na out",
+        "-ne": "turns' extension must load; leave -ne out",
+        "-r": "resume a past session with moxi launcher resume",
+    },
 }
 #: Whose flags each harness's `HELD_FLAGS` are, as a refusal names them.
-HELD_OWNERS = {"codex": "turns' Codex host", "opencode": "OpenCode"}
+HELD_OWNERS = {"codex": "turns' Codex host", "opencode": "OpenCode", "pi": "Pi"}
 #: OpenCode 1.19.5's yargs aliases across the root, TUI and `run` commands. Its parser
 #: enables boolean negation, camel-case expansion, dot notation, short-option groups and
 #: number parsing, and the command enables `populate--`; every other parser setting is
@@ -938,12 +967,24 @@ class Help:
 
 
 @dataclass(frozen=True)
+class CompactionControl:
+    """A mode's per-run control for its harness's automatic compaction
+    (`compaction_off`): the words a launch adds after its rows (`args`) and the names it
+    sets in the child's environment (`env`) while `compaction.enabled` is off."""
+
+    args: tuple[str, ...] = ()
+    env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True)
 class Mode:
     """One `[catalog.modes.<mode>]` table: how a refusal names the mode's command
     (`words`), and for a plain harness the words after its command (`args`), the launch
     targets that compose in it (`targets`), row values fixed for one of those targets
-    (`target_values`), where the first turn goes (`prompt`: `argv`, `file`, or None when
-    the mode takes none) and the flag a `file` prompt's path follows (`prompt_flag`)."""
+    (`target_values`), where the first turn goes (`prompt`: `argv`, `flag`, `file`, or
+    None when the mode takes none), the flag a `flag` prompt's text or a `file` prompt's
+    path follows (`prompt_flag`) and, for any harness, its per-run compaction control
+    (`compaction_off`, None when it has none)."""
 
     name: str
     words: str
@@ -953,6 +994,7 @@ class Mode:
         default_factory=lambda: MappingProxyType({}))
     prompt: str | None = None
     prompt_flag: str | None = None
+    compaction_off: CompactionControl | None = None
 
 
 @dataclass(frozen=True)
@@ -984,18 +1026,39 @@ class Traits:
 
 
 @dataclass(frozen=True)
+class TrustGit:
+    """A plain harness's read rules for a linked worktree's git folders."""
+
+    key: str
+    allow: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Trust:
+    """A plain harness's folder-trust metadata: its session settings `flag`, the `key`
+    holding trusted folders, the `saved` settings file read for the record, optional
+    linked-worktree read rules and optional unattended-slot settings."""
+
+    flag: str
+    key: str
+    saved: str
+    git: TrustGit | None = None
+    quiet: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True)
 class Catalog:
     """One parsed catalog file: a harness's rows, or the launcher's (`harness` is
     `LAUNCHER`). A harness's file also says, in its `[catalog]` table, how its launches
     are made: `modes`, its `[catalog.modes.*]` tables in file order; `composer`, `plain`
     for the general composer or None for the harness's own; `command`, the program a plain
-    launch runs; `launched_by`, `anyone` or `person`; `links`, the Moxi modules its
-    launches use (None for every one); `passthrough`, whether unknown flags pass on;
-    `env_remove`, the names taken out of the child's environment; `reads`, the folders
-    the harness reads skills, rules, hooks or settings from; `search`, per system, the
-    folders its installers use; `signin`, how its sign-in is read (None when its file
-    says nothing of it); and `traits`, what the launcher does with its launched session
-    (`Traits`)."""
+    launch runs; `links`, the Moxi modules its launches use (None for every one);
+    `passthrough`, whether unknown flags pass on; `reach`, the path-list row that takes
+    folders the launcher tells a plain harness it may write;
+    `env_remove`, the names taken out of the child's environment; `search`, per system,
+    the folders its installers use; `signin`, how its sign-in is read; `traits`, what
+    the launcher does with its launched session (`Traits`); and `trust`, how a plain
+    harness settles folder trust (each None when its file says nothing of it)."""
 
     harness: str
     rows: Mapping[str, Row]
@@ -1005,15 +1068,15 @@ class Catalog:
     modes: Mapping[str, Mode] = field(default_factory=lambda: MappingProxyType({}))
     composer: str | None = None
     command: str | None = None
-    launched_by: str = "anyone"
     links: tuple[str, ...] | None = None
     passthrough: bool = True
+    reach: str | None = None
     env_remove: tuple[str, ...] = ()
-    reads: tuple[str, ...] = ()
     search: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({}))
     signin: Signin | None = None
     traits: Traits = field(default_factory=Traits)
+    trust: Trust | None = None
 
     def __getitem__(self, name: str) -> Row:
         return self.rows[name]
@@ -1189,7 +1252,7 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
                 raise CatalogError(source, row_.name, f"is offered_with "
                                    f"{row_.offered_with!r}, which is not a launcher row")
         return Catalog(LAUNCHER, MappingProxyType(rows), source)
-    fields_ = _meta(meta, harness, source, mode_names)
+    fields_ = _meta(meta, harness, source, mode_names, rows)
     fields_["modes"] = _check_target_values(fields_["modes"], rows, source)
     catalog = Catalog(harness, MappingProxyType(rows), source, **fields_)
     covered = {mode for help_ in catalog.helps for mode in help_.modes}
@@ -1200,8 +1263,9 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 
 
 #: The `[catalog]` table's fields.
-META_FIELDS = ("harness", "checked", "help", "composer", "command", "launched_by", "links",
-               "passthrough", "env_remove", "reads", "modes", "search", "signin", "traits")
+META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
+               "passthrough", "reach", "env_remove", "modes", "search", "signin",
+               "traits", "trust")
 #: The keys of `[catalog.traits]`, each with the values it takes; an absent key takes
 #: its first value (`Traits`, whose fields document each one).
 TRAITS: Mapping[str, tuple[object, ...]] = MappingProxyType({
@@ -1221,16 +1285,47 @@ UNSHIPPED_TRAITS = Traits(agents=True, batch_prompt=True, cache=True, fork=True,
 SYSTEMS = ("linux", "macos", "windows")
 #: The fields of `[catalog.signin]`.
 SIGNIN_FIELDS = ("status", "login", "env", "keychain")
+#: Required and optional fields of `[catalog.trust]`.
+TRUST_FIELDS = (
+    "flag",
+    "git",
+    "key",
+    "quiet",
+    "saved",
+)
+TRUST_REQUIRED_FIELDS = (
+    "flag",
+    "key",
+    "saved",
+)
+#: Fields of `[catalog.trust.git]` and `[catalog.trust.quiet]`.
+TRUST_GIT_FIELDS = (
+    "allow",
+    "key",
+)
+TRUST_QUIET_FIELDS = ("showFeedbackSurvey",)
+#: A linked-worktree rule is one read of one folder supplied by the launcher.
+TRUST_GIT_ALLOW = re.compile(r"read_file\(\{(dotgit|common)\}\)")
 #: The fields of one `[catalog.modes.<mode>]` table; a harness with its own composer
-#: takes `words` alone.
-MODE_FIELDS = ("words", "args", "targets", "target_values", "prompt", "prompt_flag")
+#: takes `words` and `compaction_off` alone (`OWN_MODE_FIELDS`).
+MODE_FIELDS = (
+    "args",
+    "compaction_off",
+    "prompt",
+    "prompt_flag",
+    "target_values",
+    "targets",
+    "words",
+)
+#: The fields of a `[catalog.modes.<mode>]` table of a harness with its own composer.
+OWN_MODE_FIELDS = ("compaction_off", "words")
+#: The fields of a mode's `compaction_off` table.
+COMPACTION_FIELDS = ("args", "env")
 #: The composer a plain harness names: the general one, `compose/plain.py`.
 PLAIN = "plain"
-#: Who may start a harness's launches (`launched_by`): anyone, or only the person.
-LAUNCHED_BY = ("anyone", "person")
 #: Where a plain mode puts a launch's first turn (`prompt`): the first word after its
-#: `args`, or a run file whose path follows `prompt_flag`.
-PROMPTS = ("argv", "file")
+#: `args`, the word after `prompt_flag`, or a run file whose path follows `prompt_flag`.
+PROMPTS = ("argv", "file", "flag")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -1253,21 +1348,23 @@ def _mode_names(meta, harness: str, source: str) -> tuple[str, ...]:
 
 def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
     """A harness file's `[catalog.modes.*]` tables, checked: each names its command's
-    `words`; a plain harness's also its `targets`, its `args` and where its first turn
-    goes. No target composes in two modes."""
+    `words` and may give its harness's per-run compaction control; a plain harness's
+    also its `targets`, its `args` and where its first turn goes. No target composes in
+    two modes."""
     plain = composer == PLAIN
     out: dict[str, Mode] = {}
     seen: dict[str, str] = {}
     for name, spec in (raw or {}).items():
         where = f"[catalog.modes.{name}]"
-        allowed = MODE_FIELDS if plain else ("words",)
+        allowed = MODE_FIELDS if plain else OWN_MODE_FIELDS
         if not isinstance(spec, dict) or set(spec) - set(allowed):
             raise bad(f"{where} takes only {', '.join(allowed)}")
         words = spec.get("words")
         if not isinstance(words, str) or not words.strip() or "\n" in words:
             raise bad(f"{where} has no words: how a refusal names its command")
         if not plain:
-            out[name] = Mode(name, words)
+            out[name] = Mode(name, words,
+                             compaction_off=_compaction_control(spec, where, bad))
             continue
         args, targets = spec.get("args", []), spec.get("targets")
         if not _str_list(args):
@@ -1299,15 +1396,39 @@ def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
         if prompt is not None and prompt not in PROMPTS:
             raise bad(f"{where} prompt is {prompt!r}; use one of {', '.join(PROMPTS)}, "
                       "or leave it out for a mode that takes no first turn")
-        if (prompt == "file") != (prompt_flag is not None):
-            raise bad(f"{where} has a prompt_flag exactly when its prompt is file")
+        if (prompt in ("file", "flag")) != (prompt_flag is not None):
+            raise bad(f"{where} has a prompt_flag exactly when its prompt is file or flag")
         if prompt_flag is not None and not (isinstance(prompt_flag, str)
                                             and _FLAG.fullmatch(prompt_flag)):
             raise bad(f"{where} prompt_flag {prompt_flag!r} is not a flag")
         out[name] = Mode(name=name, words=words, args=tuple(args), targets=tuple(targets),
                          target_values=MappingProxyType(fixed), prompt=prompt,
-                         prompt_flag=prompt_flag)
+                         prompt_flag=prompt_flag,
+                         compaction_off=_compaction_control(spec, where, bad))
     return out
+
+
+def _compaction_control(spec: Mapping, where: str, bad) -> CompactionControl | None:
+    """A mode table's `compaction_off`, checked: a nonempty table of `args`, a list
+    of words, and `env`, a table of environment names to string values; None when the
+    table has none."""
+    raw = spec.get("compaction_off")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not raw or set(raw) - set(COMPACTION_FIELDS):
+        raise bad(f"{where} compaction_off is not a table of "
+                  f"{' and '.join(COMPACTION_FIELDS)}")
+    args, env = raw.get("args", []), raw.get("env", {})
+    if not _str_list(args) or not all(arg.strip() for arg in args):
+        raise bad(f"{where} compaction_off.args is not a list of words")
+    if not isinstance(env, dict) or not all(
+            isinstance(name, str) and _ENV_NAME.fullmatch(name) and isinstance(value, str)
+            for name, value in env.items()):
+        raise bad(f"{where} compaction_off.env is not a table of environment names to "
+                  "strings")
+    if not args and not env:
+        raise bad(f"{where} compaction_off sets neither args nor env")
+    return CompactionControl(args=tuple(args), env=MappingProxyType(dict(env)))
 
 
 def _check_target_values(tables: Mapping[str, Mode], rows: Mapping[str, Row],
@@ -1343,7 +1464,7 @@ def _check_target_values(tables: Mapping[str, Mode], rows: Mapping[str, Row],
     return MappingProxyType(checked_tables)
 
 
-def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
+def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, Row]) -> dict:
     """The `[catalog]` table's fields, as `Catalog` takes them."""
     def bad(problem):
         return CatalogError(source, None, problem)
@@ -1370,10 +1491,6 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
     if composer == PLAIN and "modes" not in meta:
         raise bad("[catalog] has no modes tables, which a plain harness needs")
     tables = _mode_tables(meta.get("modes"), composer, bad)
-    launched_by = meta.get("launched_by", "anyone")
-    if launched_by not in LAUNCHED_BY:
-        raise bad(f"[catalog] launched_by is {launched_by!r}; use one of "
-                  f"{', '.join(LAUNCHED_BY)}")
     links = meta.get("links")
     if links is not None and (not _str_list(links) or len(set(links)) != len(links)
                               or not all(names.is_module_name(m) for m in links)):
@@ -1381,16 +1498,18 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
     passthrough = meta.get("passthrough", True)
     if not isinstance(passthrough, bool):
         raise bad(f"[catalog] passthrough is {passthrough!r}, not a bool")
+    reach = meta.get("reach")
+    if reach is not None:
+        if composer != PLAIN:
+            raise bad("[catalog] reach is only for a plain harness")
+        if not isinstance(reach, str) or reach not in rows:
+            raise bad(f"[catalog] reach {reach!r} names no harness row")
+        reach_row = rows[reach]
+        if reach_row.type != "list" or reach_row.items != "path":
+            raise bad(f"[catalog] reach {reach!r} is not a list of paths")
     env_remove = meta.get("env_remove", [])
     if not _str_list(env_remove) or not all(_ENV_NAME.fullmatch(n) for n in env_remove):
         raise bad("[catalog] env_remove is not a list of environment names")
-    reads = meta.get("reads", [])
-    if not _str_list(reads) or not all(
-            item.strip() and (item.startswith("~/") or not (
-                item.startswith(("/", "\\", "~")) or re.match(r"[A-Za-z]:", item)))
-            for item in reads):
-        raise bad("[catalog] reads is not a list of folders, each ~/... or a path "
-                  "relative to the project")
     checked = meta.get("checked")
     if checked is not None and not (isinstance(checked, str)
                                     and _VERSION.fullmatch(checked)):
@@ -1412,13 +1531,14 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
         if not _str_list(others) or not all(_FLAG.fullmatch(f) for f in others):
             raise bad(f"[catalog.help.{name}] others is not a list of flags")
         helps.append(Help(name, tuple(command), tuple(modes), frozenset(others)))
+    trust = _trust(meta.get("trust"), tuple(helps), tables, rows, composer, bad)
     return {"checked": checked, "helps": tuple(helps),
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
-            "launched_by": launched_by, "links": None if links is None else tuple(links),
-            "passthrough": passthrough, "env_remove": tuple(env_remove),
-            "reads": tuple(reads), "search": _search(meta.get("search"), bad),
+            "links": None if links is None else tuple(links),
+            "passthrough": passthrough, "reach": reach, "env_remove": tuple(env_remove),
+            "search": _search(meta.get("search"), bad),
             "signin": _signin(meta.get("signin"), bad),
-            "traits": _traits(meta.get("traits"), composer, bad)}
+            "traits": _traits(meta.get("traits"), composer, bad), "trust": trust}
 
 
 def _traits(raw, composer: str | None, bad) -> Traits:
@@ -1440,6 +1560,99 @@ def _traits(raw, composer: str | None, bad) -> Traits:
             raise bad(f"[catalog.traits] {key} is {value!r}; use one of "
                       f"{', '.join(toml_literal(v) for v in TRAITS[key])}")
     return Traits(**raw)
+
+
+def _trust(raw, helps: Sequence[Help], modes: Mapping[str, Mode], rows: Mapping[str, Row],
+           composer: str | None, bad) -> Trust | None:
+    """`[catalog.trust]`, checked against the flags its help tables expect."""
+    if raw is None:
+        return None
+    if composer != PLAIN:
+        raise bad("[catalog] trust is only for a plain harness")
+    if not isinstance(raw, dict):
+        raise bad("[catalog.trust] is not a table")
+    unknown = sorted(set(raw) - set(TRUST_FIELDS))
+    missing = sorted(set(TRUST_REQUIRED_FIELDS) - set(raw))
+    if unknown:
+        raise bad(f"[catalog.trust] has unknown field(s) {', '.join(unknown)}")
+    if missing:
+        raise bad(f"[catalog.trust] lacks field(s) {', '.join(missing)}")
+    if not all(isinstance(raw[name], str) and raw[name]
+               for name in TRUST_REQUIRED_FIELDS):
+        raise bad("[catalog.trust] flag, key and saved are not nonempty strings")
+    flag = raw["flag"]
+    if not _FLAG.fullmatch(flag):
+        raise bad(f"[catalog.trust] flag {flag!r} is not a flag")
+    saved = raw["saved"]
+    if not (Path(saved).is_absolute() or saved == "~"
+            or saved.startswith(("~/", "~\\"))):
+        raise bad(f"[catalog.trust] saved {saved!r} is not an absolute path or one "
+                  "starting with ~")
+    expected = {
+        spelling.flag
+        for help_ in helps
+        for mode in help_.modes
+        for row_ in rows.values()
+        for spelling in [row_.modes.get(mode)]
+        if spelling is not None
+    }
+    if flag not in expected:
+        raise bad(f"[catalog.trust] flag {flag!r} is not expected by its help tables")
+    for mode in modes.values():
+        if "slot" not in mode.targets:
+            continue
+        carries_flag = any(
+            (spelling := row_.modes.get(mode.name)) is not None
+            and spelling.flag == flag
+            for row_ in rows.values())
+        if not carries_flag:
+            raise bad(f"[catalog.trust] flag {flag!r} has no row in slot mode "
+                      f"{mode.name!r}")
+    git = _trust_git(raw.get("git"), bad)
+    quiet = _trust_quiet(raw.get("quiet"), bad)
+    return Trust(flag=flag, key=raw["key"], saved=saved, git=git, quiet=quiet)
+
+
+def _trust_git(raw, bad) -> TrustGit | None:
+    """`[catalog.trust.git]`, limited to reads of launcher-supplied folders."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise bad("[catalog.trust.git] is not a table")
+    unknown = sorted(set(raw) - set(TRUST_GIT_FIELDS))
+    missing = sorted(set(TRUST_GIT_FIELDS) - set(raw))
+    if unknown:
+        raise bad(f"[catalog.trust.git] has unknown field(s) {', '.join(unknown)}")
+    if missing:
+        raise bad(f"[catalog.trust.git] lacks field(s) {', '.join(missing)}")
+    key, allow = raw["key"], raw["allow"]
+    if not isinstance(key, str) or not key:
+        raise bad("[catalog.trust.git] key is not a nonempty string")
+    if not _str_list(allow) or not allow:
+        raise bad("[catalog.trust.git] allow is not a nonempty list of strings")
+    for template in allow:
+        if TRUST_GIT_ALLOW.fullmatch(template) is None:
+            raise bad(f"[catalog.trust.git] allow template {template!r} is not one "
+                      "read_file of dotgit or common")
+    return TrustGit(key=key, allow=tuple(allow))
+
+
+def _trust_quiet(raw, bad) -> Mapping[str, object]:
+    """`[catalog.trust.quiet]`, the unattended slot values the launcher supplies."""
+    if raw is None:
+        return MappingProxyType({})
+    if not isinstance(raw, dict):
+        raise bad("[catalog.trust.quiet] is not a table")
+    unknown = sorted(set(raw) - set(TRUST_QUIET_FIELDS))
+    missing = sorted(set(TRUST_QUIET_FIELDS) - set(raw))
+    if unknown:
+        raise bad(f"[catalog.trust.quiet] has unknown field(s) {', '.join(unknown)}")
+    if missing:
+        raise bad(f"[catalog.trust.quiet] lacks field(s) {', '.join(missing)}")
+    if not isinstance(raw["showFeedbackSurvey"], bool):
+        raise bad("[catalog.trust.quiet] showFeedbackSurvey is not a bool")
+    return MappingProxyType(dict(raw))
+
 
 
 def _search(raw, bad) -> Mapping[str, tuple[str, ...]]:
@@ -1832,6 +2045,7 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
     here too, so a preset and a typed launch reject the same negative or unsupported
     value."""
     refuse_scratch_recycle(values)
+    refuse_compact_recycle(values)
     refuse_stop_mark(values)
     from . import run_limit
 
@@ -1872,6 +2086,25 @@ def refuse_scratch_recycle(values: Mapping[str, object]) -> None:
     `off` on a scratch launch, so what reaches here was typed or set by the preset."""
     if bool(values.get("scratch")) and values.get("recycle_at_limit") == "relaunch":
         raise ScratchRecycle("recycle_at_limit", *SCRATCH_RECYCLE)
+
+
+class CompactionOff(Refused):
+    """A launch set to compact on cache expiry while automatic compaction is off."""
+
+    code = "compaction-off"
+
+
+def refuse_compact_recycle(values: Mapping[str, object]) -> None:
+    """Refuse cache-expiry compaction while `compaction.enabled` is off."""
+    if values.get("recycle_on_expiry") != "compact":
+        return
+    from . import settings
+
+    if settings.current()["compaction.enabled"] is False:
+        raise CompactionOff(
+            "recycle_on_expiry",
+            "recycle_on_expiry compact needs compaction.enabled",
+            "set compaction.enabled true, use recycle_on_expiry clear, or leave it off")
 
 
 class StopMark(Refused):
@@ -1942,31 +2175,8 @@ def native_windows() -> bool:
     return sys.platform in ("win32", "cygwin")
 
 
-def session_env_readable() -> bool:
-    """Whether cache can read a session's environment on this system, so that its timer
-    can check what a subscription's `requires_env` asks: cache's own `env_checkable()`
-    when its API offers it, else true everywhere but native Windows. Asked of cache once
-    per process; cache answers from the platform alone."""
-    return _session_env_readable()
-
-
-@cache
-def _session_env_readable() -> bool:
-    from moxi import modules
-
-    if modules.available("cache"):
-        found = modules.load("cache")
-        ask = getattr(found.api, "env_checkable", None) if found.ok else None
-        if callable(ask):
-            try:
-                return bool(ask())
-            except Exception:  # noqa: BLE001  (an answer cache can't give is a no)
-                return False
-    return not native_windows()
-
-
 def slots_here() -> bool:
-    """Whether tmux slots run here: slots is installed and its `supported()` says so."""
+    """Whether slots run here: slots is installed and its `supported()` says so."""
     from . import slots
 
     api = slots.api()
@@ -1980,18 +2190,17 @@ def slots_here() -> bool:
 
 def _cache_timer(harness: str | None) -> str | None:
     """Words for why cache's timer can't ask about a launch's session, or None when it
-    can: it times only `CACHE_TIMED` harnesses' sessions, and checks a subscription's
-    `requires_env` only where it can read a session's environment."""
+    can: it times only `CACHE_TIMED` harnesses' sessions. Its asks read no session's
+    environment (the job decides from the launch log), so the condition is the same on
+    every system."""
     if harness is not None and harness not in CACHE_TIMED:
         return (f"needs cache to time {harness} sessions, and cache times only "
                 f"{', '.join(CACHE_TIMED)} sessions")
-    if not session_env_readable():
-        return "needs cache to read session environments on this system"
     return None
 
 
 def _slots_here(harness: str | None) -> str | None:
-    return None if slots_here() else "needs tmux slots, which can't run here"
+    return None if slots_here() else "needs slots, which can't run here"
 
 
 #: usage's interface that publishes `STATE_HOME_ENV`, the usage state-home variable.
@@ -2151,6 +2360,8 @@ def parse(argv: Sequence[str], harness: str, *,
             continue
         found = row(harness, name)
         values[name] = found.check(value) if found is not None else value
+        if harness == "claude" and name == "settings":
+            refuse_posture_settings(harness, str(values[name]))
     extra = [*unknown, *tail]
     refuse_passthrough(harness, extra)
     return Parsed(harness, MappingProxyType(values), tuple(unknown), tuple(extra),
@@ -2341,7 +2552,11 @@ def _split_flag(token: str) -> tuple:
 
 def _split_passed_flag(harness: str, token: str) -> tuple[str | None, str | None]:
     """Split one passed-on flag from its attached `=value`. OpenCode's yargs reads a
-    short token as a group, so its full spelling stays intact for `_flag_keys`."""
+    short token as a group, so its full spelling stays intact for `_flag_keys`. Pi reads
+    each short token whole (`-ne` is its own flag, never `-n` with a value), so its
+    spelling stays intact too."""
+    if harness == "pi" and token.startswith("-") and len(token) >= 2 and token[1] != "-":
+        return token, None
     if harness != "opencode":
         return _split_flag(token)
     if _YARGS_NUMBER.fullmatch(token):

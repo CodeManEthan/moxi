@@ -138,6 +138,31 @@ def connect(path: str | os.PathLike, *, private: bool = True, create: bool = Tru
     return conn
 
 
+def connect_read_only(path: str | os.PathLike, *, timeout_s: float = 5.0,
+                      check_same_thread: bool = True) -> sqlite3.Connection:
+    """Open an existing SQLite store with filesystem and SQL writes disabled.
+
+    The URI's ``mode=ro`` prevents SQLite from creating the database or its sidecars;
+    ``query_only`` also refuses write statements. The caller closes the connection.
+    """
+    import sqlite3
+
+    path = Path(path)
+    if not path.exists():
+        raise StoreError(f"{path} does not exist")
+    uri = path.resolve().as_uri() + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=timeout_s, isolation_level=None,
+                           check_same_thread=check_same_thread)
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {int(timeout_s * 1000)}")
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA query_only = ON")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
 def _switch_to_wal(conn: sqlite3.Connection, timeout_s: float) -> None:
     """Switch the fresh store on `conn` to write-ahead logging, waiting up to `timeout_s`
     seconds while another connection writes it.
@@ -312,4 +337,5 @@ def update(path: str | os.PathLike, fn: Callable[[sqlite3.Connection], T],
         conn.close()
 
 
-__all__ = ["StoreError", "StoreTooNew", "connect", "transaction", "migrate", "update"]
+__all__ = ["StoreError", "StoreTooNew", "connect", "connect_read_only", "transaction",
+           "migrate", "update"]

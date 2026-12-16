@@ -122,8 +122,8 @@ def test_an_agent_goes_to_the_agents_dir_as_one_file(home, tmp_path):
     items = [Item(agent, "claude", "reviewer.md", kind="agent"),
              Item(agent, "codex", "reviewer.md", kind="agent")]
     place.apply(place.plan("loadout", items))
-    assert os.readlink(home / ".claude" / "agents" / "reviewer.md") == str(agent)
-    assert os.readlink(home / ".codex" / "agents" / "reviewer.md") == str(agent)
+    assert link_text(home / ".claude" / "agents" / "reviewer.md") == str(agent)
+    assert link_text(home / ".codex" / "agents" / "reviewer.md") == str(agent)
     entry = ledger()["loadout"]["placed"][str(home / ".claude" / "agents" / "reviewer.md")]
     assert entry["kind"] == "agent" and entry["harness"] == "claude"
 
@@ -146,7 +146,7 @@ def test_codex_home_moves_both_of_codexs_dirs(home, tmp_path, monkeypatch, skill
     items = [Item(agent, "codex", "reviewer.md", kind="agent"),
              Item(skill(), "codex", "comms-send")]
     place.apply(place.plan("loadout", items))
-    assert os.readlink(tmp_path / "cx" / "agents" / "reviewer.md") == str(agent)
+    assert link_text(tmp_path / "cx" / "agents" / "reviewer.md") == str(agent)
     assert is_link(tmp_path / "cx" / "skills" / "comms-send")
     assert not os.path.lexists(home / ".codex")
     assert not os.path.lexists(home / ".agents")
@@ -823,7 +823,8 @@ def test_git_s_must_be_a_number(skill):
 
 
 def _occupy(case, target, src, other):
-    """Put occupant `case` at `target`, `src` being the item's source."""
+    """Put occupant `case` at `target`, `src` being the item's source; a link points at
+    the folder `other`."""
     if case == "a link not the placer's":
         link_dir(target, other)
     elif case == "an unmarked folder":
@@ -869,7 +870,12 @@ def test_an_occupant_git_tracks_is_cause_tracked_with_the_same_reason(
     skills_dir.mkdir(parents=True)
     git("init", "-q", repo)
     target = skills_dir / "x"
-    _occupy(case, target, src, tmp_path)
+    # The link points at a folder outside the repo, not at one holding it: Git for Windows
+    # walks a junction as a folder, and through a loop it stops at the path length limit.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "SKILL.md").write_text("someone else's\n")
+    _occupy(case, target, src, elsewhere)
     item = Item(src, "claude", "x", kind=kind, dest=target)
 
     step = one(place.plan("loadout", [item], form="copy"), "refuse")
@@ -967,14 +973,14 @@ def test_a_missing_source_is_refused_and_its_placement_left(home, skill, form):
     items = [Item(gone, "claude", "gone"), Item(kept, "claude", "kept")]
     place.apply(place.plan("comms", items, form=form))
     target = home / ".claude" / "skills" / "gone"
-    before = os.readlink(target) if form == "link" else (target / "SKILL.md").read_text()
+    before = link_text(target) if form == "link" else (target / "SKILL.md").read_text()
     shutil.rmtree(gone)
     steps = place.plan("comms", items, form=form)
     assert [(s.action, s.cause) for s in steps] == [("refuse", "source"), ("keep", None)]
     assert steps[0].reason == f"source missing: {gone}"
     said, say = lines()
     place.apply(steps, say=say)
-    after = os.readlink(target) if form == "link" else (target / "SKILL.md").read_text()
+    after = link_text(target) if form == "link" else (target / "SKILL.md").read_text()
     assert os.path.lexists(target) and after == before
     assert str(target) in ledger()["comms"]["placed"]
     assert {p.name: p.state for p in place.status("comms")} == {"gone": "stale",
@@ -1040,7 +1046,7 @@ def test_a_held_items_links_are_relative_and_survive_the_project_moving(tmp_path
     item = Item(src, "claude", "tidy", dest=dest, held=True, root=root)
     one(place.plan("loadout", [item]), "add")
     place.apply(place.plan("loadout", [item]))
-    assert os.readlink(dest) == os.path.join("..", "..", "skills", "tidy")
+    assert link_text(dest) == os.path.join("..", "..", "skills", "tidy")
     one(place.plan("loadout", [item]), "keep")
     moved = tmp_path / "elsewhere" / "proj"
     shutil.copytree(root, moved, symlinks=True)
@@ -1083,7 +1089,7 @@ def test_a_held_item_with_copy_places_copies_marked_held(project):
     need_symlinks()
     set_core("skills.form", "link")
     place.apply(place.plan("loadout", [item]))
-    assert os.readlink(dest) == os.path.join("..", "..", "skills", "tidy")
+    assert link_text(dest) == os.path.join("..", "..", "skills", "tidy")
 
 
 def test_held_refusals(tmp_path, project, skill):

@@ -175,6 +175,6 @@ export function recordSeconds(at: string | null): number | null {
   const [, y, mo, d, h, mi, s] = found.map(Number);
   const ms = Date.UTC(y, mo - 1, d, h, mi, s);
   const back = new Date(ms);
-  if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d || h > 23 || mi > 59 || s > 59) return null;
+  if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d || h > 23 || mi > 59 || s > 59) return null; // noqa: MX7 -- a parse check
   return ms / 1000;
 }

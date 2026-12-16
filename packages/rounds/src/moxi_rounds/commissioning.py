@@ -3,7 +3,8 @@
 `commission(name, stage, builder=...)` builds a stage the plan holds.
 `commission(name, repo=..., branch=..., builder=...)`, in a flow that does not verify
 its design, declares the stage as it commissions it: under the lowest `B<n>` the round
-has not used, with no `after`, and with the slices given. Either runs the write path.
+has not used, with no `after`, and with the slices, the render pages and the target
+systems given. Either runs the write path.
 Under the round's lock it reads the round, its project's log and git, and refuses,
 having made nothing, while any of these does not hold:
 
@@ -32,6 +33,10 @@ having made nothing, while any of these does not hold:
 - each entry of the repo's `private_files` is a file at the project's root, is not held
   by the tree of the commit the worktree checks out (the base, else the branch's tip),
   and is read as ignored by git at the root (`private_files.unmet`).
+- a stage that names `systems` (a design's, or one declared with them here) has a
+  repo that can be read for them: it declares a `ci` table whose `systems` names each
+  target system, and `gh` is on PATH (`system_check.unreadable`); each refusal names
+  the table and keys to add, or gh to install and log in to.
 
 Then it makes, in this order: the **build id** (16 random hex digits); the branch, cut
 from the base, and its worktree, in one git call, at `<worktree_dir>/<repo>/<branch>`;
@@ -40,8 +45,11 @@ the worktree, once git there reads every one as ignored (`private_files.bring`);
 scratch folder, `<cache dir>/scratch/<repo>/<branch>/<build id>`, with a create that
 fails on a folder already there, and its marker first in it. Then it appends
 `build.commissioned` with both folders, each under the home folder written `~/<rest>`
-(`places.contract_home`), the build id, this machine's host name and each private file
-copied (`brought`), after the `stage.declared` of a stage declared here. A branch is
+(`places.contract_home`), the build id, this machine's host name, each private file
+copied (`brought`) and the repo's render settings as they stand (`render`: each of
+`RECORDED_RENDER` as `settings.render_settings` reads it, and `command_set`, whether the
+project's render table gives a command), after the `stage.declared` of a stage declared
+here. A config edit after the commission does not change what the build recorded. A branch is
 percent-encoded in both paths (`places.encode`). Where turns finds a session above the
 command (`acts.caller`), the event also records it as `started_in`, `{harness, session,
 act, sole}` as a claim records its own (`claiming`), the verb prints the act's line
@@ -80,7 +88,8 @@ from moxi import proc
 
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
                folders, freezing, gitreads, index, open_builds, paths, places, pointers,
-               private_files, sizing, skips, stages, stepping, steps, versions, write)
+               private_files, sizing, skips, stages, stepping, steps, tracing, versions,
+               write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, RoundsError, Unmet
@@ -88,6 +97,8 @@ from .gitreads import Git, GitError
 
 #: The step a flow has when it builds anything.
 BUILD = "build"
+#: The render settings `build.commissioned` records, beside `command_set`.
+RECORDED_RENDER = ("enabled", "paths", "widths", "dark_widths", "pages", "max_pages")
 
 
 @dataclass(frozen=True)
@@ -100,7 +111,10 @@ class Commissioned:
     is the commission block, read from the logs as they stood under the lock;
     `oversized` lists each slice this commission declared over the project's
     `slice_minutes`, as `{"stage", "slice", "minutes"}`, and `slice_minutes` is that
-    limit as read now; `failed` pairs each after-append callback that raised with what
+    limit as read now; `over_cap` names the stage when the frozen version it comes from
+    declares it over the project's `stage_files` or `stage_packages`, or with no count
+    while one is set, as `freezing.over_cap` gives it, and `caps` are those caps as read
+    now; `failed` pairs each after-append callback that raised with what
     it raised; `brought` is each private file copied into the worktree, as the event
     records it. `caller` is the session the commission ran in, as `acts.caller` found
     it, and `act` the act's id, None when it found none."""
@@ -122,6 +136,8 @@ class Commissioned:
     block: commission_block.Block | None = None
     oversized: tuple[dict, ...] = ()
     slice_minutes: int | None = None
+    over_cap: tuple[dict, ...] = ()
+    caps: dict | None = None
     failed: tuple[tuple[Callable, Exception], ...] = ()
     brought: tuple[dict, ...] = ()
     caller: acts.Caller = acts.NO_SESSION
@@ -161,25 +177,32 @@ class _Look:
 @dataclass(frozen=True)
 class Declaring:
     """What `commission` with no stage declares: the `repo` and `branch` of the build,
-    and its `slices`, each `{"id", "what", "minutes"}`."""
+    its `slices`, each `{"id", "what", "minutes"}`, its `render_pages` and its
+    `systems`."""
 
     repo: str
     branch: str
     slices: tuple[dict, ...] = ()
+    render_pages: tuple[str, ...] = ()
+    systems: tuple[str, ...] = ()
 
 
 def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                repo: str | None = None, branch: str | None = None,
-               slices: Sequence[tuple[str, str, int]] = (), record: str | None = None,
-               existing: bool = False, settings=None, wait_s: float = write.WAIT_S,
+               slices: Sequence[tuple[str, str, int]] = (),
+               render_pages: Sequence[str] = (), systems: Sequence[str] = (),
+               record: str | None = None, existing: bool = False, settings=None, wait_s: float = write.WAIT_S,
                at: str | None = None, env=None,
-               caller_: acts.Caller | None = None) -> Commissioned:
+               caller_: acts.Caller | None = None,
+               self_start: bool = False) -> Commissioned:
     """Commission the stage `stage_id` of the round `name`, `<project>/<slug>`; or, with
     no stage, declare one as it is commissioned.
 
     - `repo` and `branch`: with no stage, the project the build is in, by key, and its
       branch; `slices`: with no stage, each worker's piece of it as `(id, what,
-      minutes)`. All three are refused with a stage.
+      minutes)`; `render_pages`: with no stage, the pages its build's shots always take
+      in, each `<module>[:<route>]`; `systems`: with no stage, the systems its fix
+      targets, each of `settings.SYSTEMS`. All five are refused with a stage.
     - `builder`: who builds it; `by`: who commissions it, the event's actor.
     - `record`: the pointer to the operator's go, when there was one.
     - `existing`: build on a branch that is already there, in place of cutting one.
@@ -188,18 +211,25 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     - `caller_`: stands in for the session turns finds above this command
       (`acts.caller`). Where it finds one, the event records it as `started_in`, with a
       new act id.
+    - `self_start`: the self-start commissions it, which the event records, so that a
+      later pass can finish a start that was cut off.
 
     Raises `BadArgument` for a builder with no name, for a stage given with a repo,
-    branch or slices, for no stage without both a repo and a branch, and for a slice
-    that can't be one, `BadName`, `UnknownProject`,
+    branch, slices, render pages or systems, for no stage without both a repo and a
+    branch, for a slice that can't be one, for a render page that is not
+    `<module>[:<route>]` or is given twice, and for a system that is none of
+    `settings.SYSTEMS` or is given twice, `BadName`, `UnknownProject`,
     `NoFolder` or `NoRound` for a round that can't be found, `Refused` with every
     condition that does not hold, and `RoundsError` when git or the file system fails
     to make a folder. A refusal makes nothing and writes nothing. A slice declared
     here over the project's `slice_minutes` is recorded as given, and named in
-    `Commissioned.oversized`, as a freezing names one."""
+    `Commissioned.oversized`, as a freezing names one. A stage the design declared over
+    the project's stage caps is commissioned all the same, and named in
+    `Commissioned.over_cap`."""
     if not isinstance(builder, str) or not builder.strip():
         raise BadArgument("the build has no builder", "name who builds it: --builder NAME")
-    declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices)
+    declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices,
+                           render_pages=render_pages, systems=systems)
     project, slug = folders.split(name)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
@@ -213,7 +243,10 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             declaring.branch, "--builder", builder,
             *(word for one in declaring.slices
               for word in ("--slice", f"{one['id']}={one['what']}", "--minutes",
-                           str(one["minutes"])))])
+                           str(one["minutes"]))),
+            *(word for page in declaring.render_pages
+              for word in ("--render-page", page)),
+            *(word for system in declaring.systems for word in ("--system", system))])
     if existing:
         again += " --existing"
     caller_ = acts.caller() if caller_ is None else caller_
@@ -265,14 +298,20 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         entries = []
         if found.declared is not None:
             stage = found.declared
-            entries.append(write.Entry("stage.declared", {
+            declared = {
                 "id": stage.id, "repo": stage.repo, "branch": stage.branch, "after": [],
-                "slices": [dict(one) for one in stage.slices]}))
+                "slices": [dict(one) for one in stage.slices]}
+            if stage.render_pages:
+                declared["render_pages"] = list(stage.render_pages)
+            if stage.systems:
+                declared["systems"] = list(stage.systems)
+            entries.append(write.Entry("stage.declared", declared))
         fields = {"stage": found.stage, "repo": found.repo, "branch": found.branch,
                   "base": found.base, "target": found.target,
                   "worktree": places.contract_home(found.worktree),
                   "scratch": places.contract_home(scratch),
-                  "builder": builder, "host": places.host(), "build": build_id}
+                  "builder": builder, "host": places.host(), "build": build_id,
+                  "render": _recorded_render(settings, found.repo)}
         if record is not None:
             fields["record"] = record
         if brought:
@@ -280,6 +319,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         started = claiming.started_in(caller_, act) if act is not None else None
         if started is not None:
             fields["started_in"] = started
+        if self_start:
+            fields["self_start"] = True
         return [*entries, write.Entry("build.commissioned", fields)]
 
     written = write.record(
@@ -299,30 +340,61 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         after, written.view.project_state, name=name, stage=one["stage"],
         repo=one["repo"], branch=one["branch"], base=one["base"], target=one["target"],
         worktree=worktree, scratch=scratch, settings=settings,
-        brought=one.get("brought") or ())
+        brought=one.get("brought") or (),
+        others=tracing.rounds_of(home.project, home.rounds_dir))
     limit = own.round_setting(settings, home.project, sizing.LIMIT)
     declared = [event for event in written.events if event["type"] == "stage.declared"]
+    caps = freezing.stage_caps(settings, home.project)
     return Commissioned(
         name=name, stage=one["stage"], repo=one["repo"], branch=one["branch"],
         base=one["base"], target=one["target"], worktree=worktree,
         scratch=scratch, build=one["build"], host=one["host"],
         builder=builder, record=record, adopted=written.result[2], event=one,
         block=made, oversized=freezing.oversized({"stage": declared}, limit),
-        slice_minutes=limit, failed=written.failed,
+        slice_minutes=limit,
+        over_cap=freezing.over_cap({"stage": _as_frozen(after, one["stage"])}, caps),
+        caps=caps, failed=written.failed,
         brought=tuple(one.get("brought") or ()), caller=caller_, act=act)
+
+
+def _recorded_render(settings, repo: str) -> dict:
+    """The render settings a commission of a build in the project `repo` records: each
+    of `RECORDED_RENDER` as the project reads it now, and `command_set`, whether its
+    render table gives a command."""
+    found = own.render_settings(settings, repo)
+    return {**{key: found[key] for key in RECORDED_RENDER},
+            "command_set": own.has_render_command(settings, repo)}
+
+
+def _as_frozen(state: states.State, stage_id: str) -> list[dict]:
+    """The stage as the newest frozen version that declares it gave it, as a one-entry
+    list, or empty for a stage no version declares: one a commission declared has no
+    count."""
+    stage = stages.find(state, stage_id)
+    if stage is None or stage.version is None:
+        return []
+    for version in reversed(state.versions):
+        for entry in version.declared.get(states.STAGE) or ():
+            if isinstance(entry, dict) and entry.get("id") == stage_id:
+                return [entry]
+    return []
 
 
 # -- what is read under the lock ---------------------------------------------------------
 
 def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str | None,
-               slices: Sequence[tuple[str, str, int]]) -> Declaring | None:
+               slices: Sequence[tuple[str, str, int]],
+               render_pages: Sequence[str] = (),
+               systems: Sequence[str] = ()) -> Declaring | None:
     """What the form with no stage declares, or None for the form that names one.
-    Raises `BadArgument` for a mix of the two forms or a slice that can't be one."""
+    Raises `BadArgument` for a mix of the two forms, a slice that can't be one, a
+    render page that is no page's name or is given twice, and a system that is none a
+    stage may target or is given twice."""
     if stage_id is not None:
-        if repo is not None or branch is not None or slices:
+        if repo is not None or branch is not None or slices or render_pages or systems:
             raise BadArgument(
-                f"{stage_id} is a stage of the plan, and --repo, --branch and --slice "
-                "declare a stage of their own",
+                f"{stage_id} is a stage of the plan, and --repo, --branch, --slice, "
+                "--render-page and --system declare a stage of their own",
                 f"moxi rounds commission {name} {stage_id} --builder NAME, or leave "
                 "the stage out to declare one")
         return None
@@ -350,7 +422,30 @@ def _declaring(name: str, stage_id: str | None, *, repo: str | None, branch: str
                               "a slice is given a whole number of minutes, 1 or more",
                               f"--slice {slice_id}=TEXT --minutes N")
         found.append({"id": slice_id, "what": what.strip(), "minutes": minutes})
-    return Declaring(repo=repo, branch=branch, slices=tuple(found))
+    pages: list[str] = []
+    for page in render_pages:
+        problem = own.page_problem(page)
+        if problem is not None:
+            raise BadArgument(f"the render page {problem}",
+                              f"--render-page PAGE, each {own.PAGE_FORM}, as "
+                              "--render-page rounds")
+        if page in pages:
+            raise BadArgument(f"the render page {page} is given twice",
+                              "give each page once")
+        pages.append(page)
+    targets: list[str] = []
+    for system in systems:
+        problem = own.system_problem(system)
+        if problem is not None:
+            raise BadArgument(f"the system {problem}",
+                              f"--system SYSTEM, each {' or '.join(own.SYSTEMS)}, as "
+                              f"--system {own.SYSTEMS[0]}")
+        if system in targets:
+            raise BadArgument(f"the system {system} is given twice",
+                              "give each system once")
+        targets.append(system)
+    return Declaring(repo=repo, branch=branch, slices=tuple(found),
+                     render_pages=tuple(pages), systems=tuple(targets))
 
 
 def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
@@ -413,6 +508,11 @@ def _look(view, *, name: str, round_dir: Path, stage_id: str | None,
             found.unmet.append(moved)
     found.unmet += _git(found, view, name=name, stage=stage, existing=existing,
                         settings=settings, again=again, env=env)
+    if stage.systems and found.repo is not None:
+        from . import system_check
+
+        found.unmet += [Unmet(reason, fix) for reason, fix in system_check.unreadable(
+            settings, found.repo, stage.systems)]
     return found
 
 
@@ -442,7 +542,8 @@ def _to_declare(found: _Look, state: states.State, *, name: str,
         return None
     return states.Stage(id=stages.next_id(state), repo=repo, branch=declaring.branch,
                         round=None, after=(), slices=declaring.slices, why=None,
-                        version=None, actor=by, at="")
+                        version=None, actor=by, at="",
+                        render_pages=declaring.render_pages, systems=declaring.systems)
 
 
 def _git(found: _Look, view, *, name: str, stage, existing: bool, settings, again: str,
@@ -696,4 +797,4 @@ def _is_own_scratch(place: Path, build_id: str, names: dict) -> bool:
             and marker.build == build_id and marker.names(**names))
 
 
-__all__ = ["BUILD", "Commissioned", "commission"]
+__all__ = ["BUILD", "Commissioned", "RECORDED_RENDER", "commission"]

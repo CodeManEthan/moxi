@@ -10,6 +10,7 @@ import json
 import os
 import random
 import shlex
+import shutil
 import sys
 import textwrap
 import time
@@ -17,17 +18,24 @@ from pathlib import Path
 
 import pytest
 
-from moxi_statusline import detect, offers
+from moxi import proc
+from moxi_dev.testing import PROC_WAIT_S
+from moxi_statusline import detect, offers, shell
 
 SEGMENTS = ["cache", "usage"]
 DEFAULT = ["dir", "branch", "model", "effort", "context", "usage", "cache"]
 
-#: Prints every piece on two rows, with colours, labels and separators.
+#: Prints every piece on two rows, with colours, labels and separators, in UTF-8 (a pipe's
+#: own encoding on Windows can't write the separator).
 ALL = r"""
 import json, os, subprocess, sys
+sys.stdout.reconfigure(encoding="utf-8")
 d = json.load(sys.stdin)
-b = subprocess.run(["git", "branch", "--show-current"], capture_output=True,
-                   text=True).stdout.strip()
+try:  # no branch where git isn't on PATH
+    b = subprocess.run(["git", "branch", "--show-current"], capture_output=True,
+                       text=True).stdout.strip()
+except OSError:
+    b = ""
 r = d["rate_limits"]
 print(f"\033[34m{d['workspace']['current_dir']}\033[0m │ {b} │ "
       f"{d['model']['display_name']} {d['effort']['level']} │ "
@@ -47,6 +55,7 @@ class Scripted(detect.Draw):
         self.queue = list(letters)
         self.numbers = {k: list(v) for k, v in (numbers or {}).items()}
         self.letter_calls = 0
+        self.number_calls = []
 
     def letters(self, n):
         self.letter_calls += 1
@@ -59,8 +68,12 @@ class Scripted(detect.Draw):
     def number(self, low, high):
         queued = self.numbers.get((low, high))
         if queued:
-            return queued.pop(0)
-        return super().number(low, high)
+            value = queued.pop(0)
+            self.number_calls.append((low, high, value))
+            return value
+        value = super().number(low, high)
+        self.number_calls.append((low, high, value))
+        return value
 
 
 @pytest.fixture
@@ -80,7 +93,7 @@ def line(tmp_path):
 
     def make(body: str, name: str = "line.py") -> str:
         path = lines_dir / name
-        path.write_text(textwrap.dedent(body))
+        path.write_text(textwrap.dedent(body), encoding="utf-8")
         return f"{shlex.quote(sys.executable)} {shlex.quote(str(path))}"
 
     return make
@@ -122,6 +135,7 @@ def test_colours_and_an_osc8_link_are_stripped(line, throwaway):
 def test_extra_text_is_shown_as_it_is(line, throwaway):
     found = run(line("""
         import json, sys
+        sys.stdout.reconfigure(encoding="utf-8")
         d = json.load(sys.stdin)
         print(f"up 3d │ {d['model']['display_name']}")
     """), throwaway)
@@ -139,25 +153,63 @@ def test_a_line_that_shows_only_the_dir_finds_dir_alone(line, throwaway):
     assert offers.preset(found, SEGMENTS, DEFAULT)[0] == ["dir", "usage", "cache"]
 
 
+#: Prints every drawn number inside a longer token, slash-separated, so no part is a
+#: piece's whole marker: each two-digit number sits in a word, before digits, between
+#: underscores, after a digit and a dot, and before a dot; each lines number after a
+#: digit, before a zero, after a letter and before a dot; the cost after a digit and
+#: before a digit.
+TOKEN_DIGITS = """
+    import json, sys
+    d = json.load(sys.stdin)
+    r = d["rate_limits"]
+    c = d["cost"]
+    numbers = [d["context_window"]["used_percentage"],
+               r["five_hour"]["used_percentage"], r["seven_day"]["used_percentage"]]
+    parts = []
+    for n in numbers:
+        parts += [f"a{n}f", f"141{n}", f"_{n}_", f"1.{n}", f"{n}.5"]
+    for n in (c["total_lines_added"], c["total_lines_removed"]):
+        parts += [f"9{n}", f"{n}0", f"x{n}", f"{n}.0"]
+    parts += [f"1{c['total_cost_usd']}", f"{c['total_cost_usd']}5"]
+    print("/x/" + "/".join(parts))
+"""
+
+
 def test_digits_inside_a_longer_token_find_no_number(line, throwaway):
-    found = run(line("""
-        import json, sys
-        d = json.load(sys.stdin)
-        r = d["rate_limits"]
-        c = d["cost"]
-        numbers = [d["context_window"]["used_percentage"],
-                   r["five_hour"]["used_percentage"], r["seven_day"]["used_percentage"]]
-        parts = []
-        for n in numbers:
-            parts += [f"a{n}f", f"41{n}", f"_{n}_", f"8.{n}", f"{n}.5"]
-        for n in (c["total_lines_added"], c["total_lines_removed"]):
-            parts += [f"9{n}", f"{n}0", f"x{n}", f"{n}.0"]
-        parts += [f"1{c['total_cost_usd']}", f"{c['total_cost_usd']}5"]
-        print("/x/" + "/".join(parts))
-    """), throwaway)
+    found = run(line(TOKEN_DIGITS), throwaway)
     assert found.problem is None
     assert found.pieces() == []
     assert offers.preset(found, SEGMENTS, DEFAULT)[0] is None
+
+
+def test_digits_inside_a_longer_token_find_no_number_when_the_draws_collide(
+        line, throwaway):
+    # The held clock's own numbers are read from `clock_numbers`, so the forced values
+    # sit outside them in every zone: a two-digit value the clock never shows, whose
+    # cost text is no H.MM time and whose 41-prefixed form is no clock four-digit.
+    held = _held(2030, 3, 4, 9, 15, 0)
+    two, four, hm = detect.clock_numbers(held, held + 60)
+    forced = [value for value in range(11, 50)
+              if value not in two and value % 10
+              and f"8.{value:02d}" not in hm and 4100 + value not in four]
+    cost_two, lines_two, other_two = forced[0], forced[1], forced[2]
+    added = 4100 + lines_two
+    removed = next(value for value in range(1000, 10000)
+                   if value not in four and value != added)
+    draw = Scripted(numbers={(11, 49): [cost_two, lines_two, other_two],
+                             (1000, 9999): [added, removed],
+                             (2, 9): [8], (1, 99): [cost_two]})
+    found = run(line(TOKEN_DIGITS), throwaway, now=lambda: held, draw=draw)
+    assert found.problem is None
+    assert found.pieces() == []
+    # The forced draws were taken, not skipped as clock numbers: every queued value
+    # was drawn once, in plan order, so the cost is 8.<cost_two> and lines added is
+    # 41<lines_two>, and both collided parts stood in the line.
+    assert draw.number_calls == [(11, 49, cost_two), (11, 49, lines_two),
+                                 (11, 49, other_two), (1000, 9999, added),
+                                 (1000, 9999, removed), (2, 9, 8),
+                                 (1, 99, cost_two)]
+    assert all(not queued for queued in draw.numbers.values())
 
 
 def _held(year, month, day, hour, minute, second) -> float:
@@ -252,40 +304,48 @@ def test_clock_numbers_cover_the_span_and_the_resets_in_both_zones():
 
 # -- runs that detect nothing ------------------------------------------------------------
 
+def _gone(pid_file: Path) -> bool:
+    """Whether the process whose pid the line wrote to `pid_file` has ended."""
+    ident = proc.identity(int(pid_file.read_text()))
+    deadline = time.monotonic() + PROC_WAIT_S
+    while ident is not None and proc.alive(ident) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return ident is None or not proc.alive(ident)
+
+
 def test_a_line_that_sleeps_past_the_limit_is_killed(line, throwaway, tmp_path):
+    # The line starts a child that sleeps and waits for it; the child's pid is its own,
+    # the one the system knows, whatever shell ran the line.
     pid_file = tmp_path / "pid"
     start = time.monotonic()
-    found = run(f"sleep 30 & echo $! > {shlex.quote(str(pid_file))}; wait", throwaway,
-                limit=0.5)
-    assert time.monotonic() - start < 5
-    assert found.pieces() == [] and "didn't finish within 0.5 s" in found.problem
-    pid = int(pid_file.read_text())
-    for _ in range(100):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.02)
-    else:
-        pytest.fail("the line's process outlived the run")
+    found = run(line(f"""
+        import subprocess, sys
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        with open({str(pid_file)!r}, "w") as fh:
+            fh.write(str(child.pid))
+        child.wait()
+    """), throwaway, limit=3.0)
+    assert time.monotonic() - start < 10
+    assert found.pieces() == [] and "didn't finish within 3 s" in found.problem
+    assert _gone(pid_file), "the line's process outlived the run"
 
 
-def test_what_a_line_leaves_running_is_killed_when_it_exits(throwaway, tmp_path):
+def test_what_a_line_leaves_running_is_killed_when_it_exits(line, throwaway, tmp_path):
     # The line exits at once and leaves a child that would write a second later. The
     # child holds no pipe, so the run ends with the line.
     late, pid_file = tmp_path / "late", tmp_path / "pid"
-    found = run(f"(sleep 1; echo x > {shlex.quote(str(late))}) >/dev/null 2>&1 & "
-                f"echo $! > {shlex.quote(str(pid_file))}; echo hello", throwaway)
+    found = run(line(f"""
+        import subprocess, sys
+        child = subprocess.Popen(
+            [sys.executable, "-c",
+             "import time; time.sleep(1); open({str(late)!r}, 'w').write('x')"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open({str(pid_file)!r}, "w") as fh:
+            fh.write(str(child.pid))
+        print("hello")
+    """), throwaway)
     assert found.problem is None
-    pid = int(pid_file.read_text())
-    for _ in range(25):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.02)
-    else:
-        pytest.fail("what the line left running outlived the run")
+    assert _gone(pid_file), "what the line left running outlived the run"
     assert not late.exists()
 
 
@@ -322,17 +382,55 @@ def test_writes_under_home_land_in_the_throwaway_dir(line, throwaway, tmp_path):
     assert not (Path(os.environ["HOME"]) / ".cache" / "line").exists()
     names = record["env"]
     assert "CLAUDE_CONFIG_DIR" not in names
-    assert [n for n in names if n.startswith("MOXI_")] == []
+    # The core's start mark is the one Moxi variable the run carries.
+    assert [n for n in names if n.upper().startswith("MOXI_")] == ["MOXI_STARTED_BY"]
     assert [n for n in names if n.startswith("XDG_") and n.endswith("_HOME")] == []
 
 
 def test_a_command_naming_home_is_found(throwaway):
     script = Path(os.environ["HOME"]) / "my line.py"
-    script.write_text(ALL)
+    script.write_text(ALL, encoding="utf-8")
     found = run(f"{shlex.quote(sys.executable)} ~/'my line.py'", throwaway)
     assert found.problem is None and "model" in found.pieces()
     found = run(f'{shlex.quote(sys.executable)} "$HOME/my line.py"', throwaway)
     assert "model" in found.pieces()
+
+
+#: A home whose name a shell would split or read: a space, a quote and a dollar.
+ODD_HOME = "First O'Last $x"
+
+
+def _odd_home(tmp_path) -> tuple[Path, dict[str, str]]:
+    """A home named `ODD_HOME` holding the line script, and an environment that places it."""
+    home = tmp_path / ODD_HOME
+    home.mkdir()
+    (home / "my line.py").write_text(ALL, encoding="utf-8")
+    return home, dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+
+
+@pytest.mark.parametrize("command", ["{exe} ~/'my line.py'", '{exe} "$HOME/my line.py"',
+                                     "{exe} '${{HOME}}/my line.py'", "{exe} ~/my\\ line.py"])
+def test_a_home_with_a_space_is_found(throwaway, tmp_path, command):
+    _home, env = _odd_home(tmp_path)
+    if shell.find(env).kind == "powershell":
+        pytest.skip("Windows without Git Bash: PowerShell's forms are tested below")
+    found = run(command.format(exe=shlex.quote(sys.executable)), throwaway, env=env)
+    assert found.problem is None and "model" in found.pieces()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell runs a line only on Windows")
+@pytest.mark.parametrize("command", ["& {exe} ~/'my line.py'", '& {exe} "$HOME/my line.py"',
+                                     "& {exe} $HOME/'my line.py'"])
+def test_a_home_with_a_space_is_found_under_powershell(throwaway, tmp_path, command):
+    _home, env = _odd_home(tmp_path)
+    env.pop(shell.GIT_BASH_PATH_ENV, None)
+    env["PATH"] = os.pathsep.join(
+        part for part in env["PATH"].split(os.pathsep)
+        if part and shutil.which("git", path=part) is None)
+    assert shell.find(env).kind == "powershell"
+    exe = "'" + sys.executable.replace("'", "''") + "'"
+    found = run(command.format(exe=exe), throwaway, env=env)
+    assert found.problem is None and "model" in found.pieces()
 
 
 def test_a_command_that_cannot_run_detects_nothing(throwaway):
@@ -409,3 +507,26 @@ def test_the_sandbox_unsets_homes_and_moxi_variables():
 def test_home_in_the_command_is_the_real_one():
     assert detect.homed("~/a.sh --x=~/b $HOME/c ${HOME}/d a~b $HOMEY", "/h") == \
         "/h/a.sh --x=/h/b /h/c /h/d a~b $HOMEY"
+
+
+@pytest.mark.parametrize(("command", "sh", "powershell"), [
+    ("~/a", "'/a b'/a", "$HOME/a"),
+    ("$HOME/a ${HOME}/b", "'/a b'/a '/a b'/b", "$HOME/a ${HOME}/b"),
+    ("--x=~/b", "--x='/a b'/b", "--x=$HOME/b"),
+    ('"$HOME/a" "~/b"', '"/a b/a" "/a b/b"', '"$HOME/a" "$HOME/b"'),
+    ("'$HOME/a' '~/b'", "'/a b/a' '/a b/b'", "'/a b/a' '/a b/b'"),
+    ("\\$HOME/a", "\\$HOME/a", "\\$HOME/a"),
+    ("`$HOME/a", "`'/a b'/a", "`$HOME/a"),
+])
+def test_the_home_is_quoted_where_it_sits(command, sh, powershell):
+    assert detect.homed(command, "/a b", "sh") == sh
+    assert detect.homed(command, "/a b", "bash") == sh
+    assert detect.homed(command, "/a b", "powershell") == powershell
+
+
+def test_a_quote_and_a_dollar_in_the_home_are_quoted():
+    home = "/h O'L $x"
+    assert detect.homed("~/a", home) == "'/h O'\"'\"'L $x'/a"
+    assert detect.homed('"$HOME/a"', home) == '"/h O\'L \\$x/a"'
+    assert detect.homed("'$HOME/a'", home) == "'/h O'\\''L $x/a'"
+    assert detect.homed("'~/a'", home, "powershell") == "'/h O''L $x/a'"

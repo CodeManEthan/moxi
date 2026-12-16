@@ -257,6 +257,7 @@ class _Planner:
                     upgrade=entry.get("upgrade", "restart"),
                     memory_high=entry.get("memory_high"),
                     memory_swap_max=entry.get("memory_swap_max"),
+                    slice_name=entry.get("slice"),
                     schedule=_schedule(entry) if kind == "timer" else None, socket=socket,
                     env=self._env_for(kind, name))
         try:
@@ -445,7 +446,8 @@ class _Planner:
             what = (f"is marked for {mark}" if mark and "/" in mark
                     else mark if mark and mark.startswith("cannot")
                     else "was not written by moxi")
-            reason = (f"{path.name} exists and {what}; `moxi install {module} --replace` "
+            from . import write_fix
+            reason = (f"{path.name} exists and {what}; `{write_fix(module, replace=True)}` "
                       "moves it to DATA/moxi/displaced/")
             return UnitChange(module, name, group.kind, "refuse", "foreign",
                               reason=reason, foreign=path, **common)

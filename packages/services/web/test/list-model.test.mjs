@@ -9,7 +9,7 @@ import {
   problemLines, projectKeys, READING, READING_AFTER_MS, risen, rowFact, servicesLabel, STORE_UNREAD, systemWord,
   timingWords, whereOf, YOURS,
 } from "../src/list-model.ts";
-import { moduleRow, row, rows, timer } from "./fixtures.mjs";
+import { moduleRow, row, rows, timer, triggered } from "./fixtures.mjs";
 
 const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const WHEN = { now: Date.parse("2026-11-03T12:00:00Z") / 1000, times: UTC };
@@ -211,6 +211,7 @@ test("line one's dim words: his doc or command, Moxi's module, the timing, spend
   assert.equal(whereOf(row({ doc: null, argv: null }), plain, WHEN), null);
   assert.equal(whereOf(moduleRow({ id: "slots/server", module: "slots", name: "server" }), plain, WHEN), "slots");
   assert.equal(whereOf(timer({ doc: null, launches_session: true }), plain, WHEN), "python3 -m http.server · every 5 minutes · spends usage");
+  assert.equal(whereOf(triggered(), plain, WHEN), "notes a failed run · triggered");
   // A risen row's dim is its project key; a risen Moxi row keeps its module.
   const up = { projects: true, risen: true };
   assert.equal(whereOf(row({ project: "atlas-api" }), up, WHEN), "atlas-api");

@@ -58,6 +58,12 @@ Schema version 9 adds `queue_bases`, the run queue's fork-base registry
 repository's canonical Git common directory, with the generation it was built for, why
 it was built, its state (`building`, `ready`, `failed`) and the base job and session.
 
+Schema version 10 rebuilds `queue_bases` so a build may also end `expired` (no longer
+eligible: cold, unreadable or out of date) or `displaced` (ended for an ordinary job that
+needed its lane or place), and adds `queue_base_demand`, one row per fork-base key that a
+job sent fresh asked a base for: why (`first`, `expiry`, `generation`, `retry`), the job
+that asked and its notify name, and when.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -77,6 +83,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import secrets
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -97,7 +104,10 @@ FILE = "launcher.db"
 CAP = 64 * 1024
 
 #: Harnesses the launch command offers.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode")
+HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode", "pi")
+#: Harnesses whose launches the launcher mints the session id for, before the start: the
+#: session takes it (`--session-id`), and the launch is claimed and found by it.
+MINTED = ("claude", "pi")
 #: Harness-shaped run kinds the launch log can keep in addition to current agent
 #: harnesses. `command` is the run queue's headless command process, not a harness the
 #: launch command offers.
@@ -436,9 +446,53 @@ CREATE TABLE queue_bases (
 CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
 """
 
+SCHEMA_10 = """
+CREATE TABLE queue_bases_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed','expired','displaced')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+INSERT INTO queue_bases_new (id, entry, work, common_dir, generation, oid, inputs_digest,
+  rows_digest, cause, state, why, job_seq, job_id, request_id, session_id, started_at,
+  ended_at)
+  SELECT id, entry, work, common_dir, generation, oid, inputs_digest, rows_digest, cause,
+  state, why, job_seq, job_id, request_id, session_id, started_at, ended_at
+  FROM queue_bases ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'queue_bases_new';
+INSERT INTO sqlite_sequence (name, seq)
+  SELECT 'queue_bases_new', seq FROM sqlite_sequence WHERE name = 'queue_bases';
+DROP TABLE queue_bases;
+ALTER TABLE queue_bases_new RENAME TO queue_bases;
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
+CREATE TABLE queue_base_demand (
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  job_id TEXT,
+  notify TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (entry, work, common_dir)
+);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8, SCHEMA_9)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10)
 
 
 class TooLarge(store.StoreError):
@@ -651,21 +705,34 @@ def path(env: Mapping[str, str] | None = None) -> Path:
     return Layout(MODULE).state_dir(env) / FILE
 
 
+class NoLaunchLog(store.StoreError):
+    """`connect(create=False)` found no launch log: the file is missing, or holds no
+    launch log yet. Nothing was launched."""
+
+
 def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = None,
             create: bool = True, timeout: float = 5.0) -> sqlite3.Connection:
     """Open the launch log and bring its schema up to date.
 
     `db` defaults to `path(env)`. With `create=False` nothing is created: a missing store
-    raises `moxi.store.StoreError`, and so does a file that holds no schema yet (an empty
-    file, or one another process has only just created), which is left as it is. A store
-    at an older schema version is still moved forward. A store written by a newer
-    launcher raises `moxi.store.StoreTooNew`.
+    raises `NoLaunchLog`, and so does a file that holds no schema yet (an empty file, or
+    one another process has only just created), which is left as it is; both say nothing
+    was launched. A store at an older schema version is still moved forward. A store
+    written by a newer launcher raises `moxi.store.StoreTooNew`, and any other failure to
+    open one (a lock held past `timeout`, a corrupt file, a permission error) its own
+    error.
     """
     where = path(env) if db is None else db
-    conn = store.connect(where, create=create, timeout_s=timeout)
+    try:
+        conn = store.connect(where, create=create, timeout_s=timeout)
+    except store.StoreError as exc:
+        if not create and not isinstance(exc, store.StoreTooNew) \
+                and not os.path.exists(where):
+            raise NoLaunchLog(f"{where} does not exist") from exc
+        raise
     try:
         if not create and conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-            raise store.StoreError(f"{where} holds no launch log yet")
+            raise NoLaunchLog(f"{where} holds no launch log yet")
         store.migrate(conn, STEPS)
     except BaseException:
         conn.close()
@@ -775,7 +842,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     from them, with None for each credential that was set and never its value. Raises `TooLarge` for a value
     past `CAP`, `SessionTaken` when the session id is another launch's, `Busy` when the
     write lock is held past the timeout, and `ValueError` for a harness, target or preset
-    kind the store doesn't know, or a Claude launch with no session id.
+    kind the store doesn't know, or a launch of a `MINTED` harness with no session id.
     """
     if harness not in (*HARNESSES, *ROW_ONLY_HARNESSES):
         raise ValueError(f"unknown harness {harness!r}")
@@ -783,8 +850,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
         raise ValueError(f"unknown target {target!r}")
     if preset_kind is not None and preset_kind not in PRESET_KINDS:
         raise ValueError(f"unknown preset kind {preset_kind!r}")
-    if harness == "claude" and not session_id:
-        raise ValueError("a Claude launch needs the session id minted for it")
+    if harness in MINTED and not session_id:
+        raise ValueError(f"a {harness} launch needs the session id minted for it")
     values_json = _encode(dict(values))
     argv_json = _encode(list(argv))
     env_json = _encode(dict(env))
@@ -837,7 +904,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
                     "WHERE declaration_id = ? AND request_id IS NULL",
                     (request_id, at, declaration)).rowcount != 1:
                 raise DeclarationUsed(declaration)
-            if session_id and (harness == "claude" or resume_of is not None):
+            if session_id and (harness in MINTED or resume_of is not None):
                 conn.execute("INSERT INTO session_ids (session_id, request_id, source, "
                              "seen_at) VALUES (?, ?, ?, ?)",
                              (session_id, request_id,
@@ -997,8 +1064,8 @@ def claim(conn: sqlite3.Connection, request_id: str, *, harness: str,
     is that endpoint's, else None.
 
     A launch belongs to the one session process the launcher started for it. The first
-    endpoint whose event matches the row claims it: the same harness, and for Claude the
-    session id minted for the launch; for Codex a launch composed for turns' host whose id
+    endpoint whose event matches the row claims it: the same harness, and for Claude or Pi
+    the session id minted for the launch; for Codex a launch composed for turns' host whose id
     is not known yet, or is the id the sender learned. One conditional update writes the
     claim, so of two endpoints only the first wins. Any other endpoint carrying the
     launch's stamp (a session started from inside the launched one) gets None.
@@ -1186,7 +1253,7 @@ def resolve(conn: sqlite3.Connection, session_id: str) -> LaunchRow | None:
     """The launch a session id belongs to, with `newest_session_id` the id it was last
     known by; None when no launch holds the id.
 
-    A Claude launch resolves by the id minted for it. A Codex launch resolves only once a
+    A Claude or Pi launch resolves by the id minted for it. A Codex launch resolves only once a
     session id was learned for it, which needs turns' Codex host; a Codex launch made
     without turns, or in `exec` mode, never does.
 
@@ -1737,7 +1804,7 @@ RETIRED = "retired"
 
 def crossing_key(session_id: str, mark: Any, at: Any) -> str:
     """A crossing's key, `<session id>|<mark>|<at>`: one crossing writes once."""
-    return f"{session_id}|{mark}|{at}"
+    return f"{session_id}|{mark}|{at}"  # noqa: MX7 -- a store key
 
 
 def chain(conn: sqlite3.Connection, request_id: str) -> list[str]:
@@ -2396,7 +2463,7 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "launched", "new_declaration_id", "ENTRY_COLUMNS", "ENTRY_KINDS", "ENTRY_OUTCOMES",
            "ENTRY_STATES", "EXIT_COLUMNS", "EntryOpen", "HOLDER_PREFIX", "ParkEntry",
            "add_entry", "close_entry", "entries_log", "entries_of", "get_entry",
-           "new_park_id", "open_entries", "open_entry", "park_holder", "set_entry", "FACTS", "HARNESSES",
+           "new_park_id", "open_entries", "open_entry", "park_holder", "set_entry", "FACTS", "HARNESSES", "MINTED",
            "HOWS", "JOB_GONE", "KINDS", "LAUNCHER", "LIMIT_COMPACT_RETIRED", "RETIRED", "LAUNCH_REFUSED", "LEAVES", "PLACES_SCAN",
            "PRUNE_LIMIT", "RECLAIMED",
            "RUN_COLUMNS",
@@ -2405,7 +2472,7 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "Inserted", "Hold", "LaunchRow", "Place", "Run", "RunEvent", "RunOpen", "SessionLive",
            "SessionTaken", "TooLarge", "add_event", "add_exit", "add_pick", "add_run_event",
            "advance_run", "chain",
-           "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
+           "NoLaunchLog", "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
            "end_run", "endpoint_gone", "events", "exits_log", "get", "get_run", "held_by_sibling",
            "holds", "insert",
            "holds_log", "insert_run", "is_launch_parent", "kinds", "launch_of_process", "launched_by", "learn_session", "log", "log_lines",

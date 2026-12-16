@@ -87,7 +87,7 @@ def descriptions(expiry: str = "24h", *, taught: bool = False) -> dict[str, str]
             "want back: none (no reply), optional, once (one answer), or open (a "
             "back-and-forth). It waits in each recipient's inbox until they are idle. "
             "Set interrupt to reach a busy recipient between its tool calls (on OpenCode "
-            f"it still waits for idle). {expires} Set new when a recipient owes you a "
+                f"it still waits for idle). {expires} Set new when a recipient owes you a "  # noqa: MX7 -- expires is a sentence
             "reply and this is something else. Set new_name to message a name that "
             f"hasn't started yet.{teach}"),
         "reply": (

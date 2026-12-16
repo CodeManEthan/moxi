@@ -4,10 +4,11 @@ topic `running`).
 
 **A pass** takes the newest `JOIN_MAX` live launches (`api.running`) and reads each one's
 facts on a pool of `JOIN_THREADS` threads, with a deadline `JOIN_BUDGET_S` seconds after
-the pass starts. A launch's worker runs each read of `READS` in turn, and every call a
-read makes goes through `Pass.call`, which looks at the deadline first and raises `Late`
-past it: a worker makes no new call once the deadline has passed, so it ends within the
-deadline and the one call it was in. At the deadline the pass publishes what finished. A
+the pass has taken its launches and loaded the modules it reads through. A launch's
+worker runs each read of `READS` in turn, and every call a read makes goes through
+`Pass.call`, which looks at the deadline first and raises `Late` past it: a worker makes
+no new call once the deadline has passed, so it ends within the deadline and the one
+call it was in. At the deadline the pass publishes what finished. A
 launch whose worker had not finished keeps the facts last read for it, for `JOIN_KEEP_S`
 seconds from when they were read, and has none after that; so does a launch whose
 session id is still the one they were read for. A launch past the newest `JOIN_MAX` has
@@ -78,7 +79,8 @@ JOIN_EVERY = 15.0
 JOIN_MAX = 24
 #: The threads a pass reads on.
 JOIN_THREADS = 4
-#: Seconds from a pass's start after which its workers make no new call.
+#: Seconds after a pass has taken its launches and loaded the modules it reads
+#: through, after which its workers make no new call.
 JOIN_BUDGET_S = 8.0
 #: Seconds a launch keeps the facts last read for it when a pass did not finish its read.
 JOIN_KEEP_S = 45.0
@@ -485,8 +487,8 @@ class Joiner:
         """One pass. Awaits `publish` once the finished facts are kept, at the deadline
         at the latest, and returns when every worker thread has ended."""
         self.passes += 1
-        deadline = self.clock() + JOIN_BUDGET_S
         launches, cache, sessions, turns, comms = await aio.offload(_prepared)
+        deadline = self.clock() + JOIN_BUDGET_S
         each = Pass(self, deadline=deadline, cache=cache, sessions=sessions,
                     env=dict(os.environ), turns=turns, comms=comms)
         pool = ThreadPoolExecutor(max_workers=JOIN_THREADS,

@@ -8,7 +8,7 @@
 // of another module's. It reports only when what it would say changed, and always once
 // after its first read since it was connected.
 
-import { api, subscribe } from "/m/ui/client.js";
+import { api, subscribe, times } from "/m/ui/client.js";
 
 import { FACTS_EVENT, factsReport, parseGiven } from "./facts-model.ts";
 import { FactsReads } from "./facts-reads.ts";
@@ -67,7 +67,7 @@ export class LauncherProjectFacts extends HTMLElement {
     const reads = this.#reads;
     if (reads === null || !reads.read) return;
     const detail = factsReport(reads.reads(), parseGiven(this.getAttribute("projects")), reads.open,
-                               { now: new Date() });
+                               { times, now: Date.now() / 1000 });
     const text = JSON.stringify(detail);
     if (text === this.#last) return;
     this.#last = text;

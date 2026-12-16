@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -23,6 +24,10 @@ from moxi_rounds.errors import Refused
 
 ROUND = "proj-a/a-round"
 PY = sys.executable
+# A process that uses its working folder until its stdin closes, printing its own pid
+# first: on Windows a venv's python.exe runs the interpreter as its child, and the child
+# is the one using the folder.
+USES_ITS_DIR = "import os, sys; print(os.getpid(), flush=True); sys.stdin.read()"
 
 
 def set_home(monkeypatch, home: Path) -> Path:
@@ -158,12 +163,20 @@ def commissioned(path: Path) -> dict:
     return checking.commission_of(state, builds.current(state, "B1"))
 
 
+def away(monkeypatch, tmp_path) -> Path:
+    """Make the home folder one that holds none of rounds' folders. The fence's own home
+    holds them on Windows, where a user's data folders are inside the profile."""
+    return set_home(monkeypatch, tmp_path / "ann")
+
+
 @pytest.fixture(params=["tilde", "whole"])
 def built(request, repo, tmp_path, monkeypatch, rounds_home, script):
     """B1 commissioned with its folders recorded from `~` (rounds' folder is under the
     home folder) or as whole paths (it is not). Returns `(log, the commission, form)`."""
     if request.param == "tilde":
         set_home(monkeypatch, rounds_home)
+    else:
+        away(monkeypatch, tmp_path)
     path, made = commission(repo, tmp_path)
     return path, made, request.param
 
@@ -262,6 +275,7 @@ def rewritten(repo, tmp_path, monkeypatch, rounds_home, script):
     """B1 commissioned and checked with whole paths recorded, then the log rewritten
     with `~` for rounds' folder, now under the home folder. Returns `(log, the
     commission)`."""
+    away(monkeypatch, tmp_path)
     path, made = commission(repo, tmp_path)
     assert checking.check(ROUND, "B1", by="coder").passed
     set_home(monkeypatch, rounds_home)
@@ -331,8 +345,9 @@ def in_scratch(rewritten):
     """The rewritten record's B1, with a process whose working folder is its scratch
     folder. Returns `(log, the commission, the process)`."""
     path, made = rewritten
-    proc = subprocess.Popen([PY, "-c", "import sys; sys.stdin.read()"],
-                            cwd=made.scratch, stdin=subprocess.PIPE)
+    proc = subprocess.Popen([PY, "-c", USES_ITS_DIR], cwd=made.scratch,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    proc.own_pid = int(proc.stdout.readline())
     try:
         yield path, made, proc
     finally:
@@ -346,7 +361,7 @@ def test_a_process_in_a_rewritten_records_scratch_is_found(in_scratch):
 
     assert found is not None and found.unread is None
     assert found.place == made.scratch
-    assert any(one.startswith(f"pid {proc.pid} (") for one in found.users)
+    assert any(one.startswith(f"pid {proc.own_pid} (") for one in found.users)
 
 
 def test_the_finish_gate_refuses_for_a_rewritten_records_scratch_in_use(in_scratch):
@@ -357,8 +372,9 @@ def test_the_finish_gate_refuses_for_a_rewritten_records_scratch_in_use(in_scrat
                                           again="again")
 
     assert unread == () and unmet is not None
-    assert unmet.reason.startswith(
-        f"B1's scratch folder {made.scratch} is in use by pid {proc.pid} (")
+    assert re.match(
+        rf"B1's scratch folder {re.escape(str(made.scratch))} is in use by pid "
+        rf"({proc.pid}|{proc.own_pid}) \(", unmet.reason)
 
 
 def test_a_drop_leaves_a_rewritten_records_scratch_in_use(in_scratch):
@@ -370,7 +386,7 @@ def test_a_drop_leaves_a_rewritten_records_scratch_in_use(in_scratch):
     assert not made.worktree.exists() and made.scratch.is_dir()
     [kept] = done.kept
     assert kept.place == made.scratch and kept.check == "D"
-    assert any(one.startswith(f"pid {proc.pid} (") for one in kept.work)
+    assert any(one.startswith(f"pid {proc.own_pid} (") for one in kept.work)
 
 
 def test_a_tilde_word_of_a_command_step_runs_as_the_path_under_home(
@@ -397,10 +413,10 @@ def test_a_tilde_word_of_a_command_step_runs_as_the_path_under_home(
 
     done = checking.check(ROUND, "B1", by="coder", step="staging")
 
-    assert done.passed and done.argv == (PY, str(script))
+    assert done.passed and done.argv[0] == PY and Path(done.argv[1]) == script
     assert done.output.read_text().strip() == "staged"
     run = checking.newest(folded(path), "B1", "staging")
-    assert run["argv"] == [PY, "~" + os.sep + "staging.py"]
+    assert run["argv"] == [PY, "~/staging.py"]
 
 
 def staged(write_config, script: Path) -> None:

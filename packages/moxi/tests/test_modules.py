@@ -244,13 +244,13 @@ def test_load_never_raises(site, monkeypatch):
 def test_importing_the_core_loads_no_metadata_machinery():
     # The package sets the start mark and installs the light write hook. Every import of
     # the core runs it, so both halves use only the standard library modules already in
-    # the process.
-    code = ("import sys; before = set(sys.modules); import moxi; "
-            "print(*sorted(set(sys.modules) - before))")
+    # the process. The one standard module it may use is loaded first, so only the core's
+    # own modules are counted, on every system.
+    code = ("import sys, __future__; before = set(sys.modules); "
+            "import moxi; print(*sorted(set(sys.modules) - before))")
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
                          text=True, check=True)
-    assert {"moxi", "moxi._mark", "moxi._guard"} <= set(out.stdout.split()) <= {
-        "moxi", "moxi._mark", "moxi._guard", "__future__"}
+    assert set(out.stdout.split()) == {"moxi", "moxi._mark", "moxi._guard"}
     code = ("import sys; import moxi.modules, moxi.names, moxi.paths, moxi.config; "
             "print('importlib.metadata' in sys.modules, 'tomllib' in sys.modules)")
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,

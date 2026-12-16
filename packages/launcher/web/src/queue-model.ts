@@ -5,6 +5,8 @@
 // order `/api/queue` and the `queue` topic deliver from `queue list`, and never invents
 // any usage number that usage's last answer did not give.
 
+import type { Times } from "/m/ui/client.js";
+
 import type { Refusal } from "./feed.ts";
 
 /** usage's last room answer for one rotation entry. */
@@ -67,6 +69,17 @@ export interface QueueJob {
   created_at: string;
   updated_at: string;
   ended_at: string | null;
+  notices: QueueNotice[];
+}
+
+/** One terminal or hold notice of a queued job: its told state, owner and copy
+ * outcomes, and whether it is resolved. */
+export interface QueueNotice {
+  kind: string;
+  state: string;
+  resolved: boolean;
+  owner: { name?: string | null; state?: string | null };
+  copies: { name: string; state: string }[];
 }
 
 /** The value of `/api/queue` and the `queue` topic. */
@@ -245,6 +258,20 @@ function groupOf(rawGroup: unknown, state: string): "running" | "waiting" | "end
   return "waiting";
 }
 
+function parseNotice(value: unknown): QueueNotice | null {
+  if (!isTable(value) || typeof value.kind !== "string" || typeof value.state !== "string") return null;
+  const owner = isTable(value.owner) ? value.owner : {};
+  const copies = Array.isArray(value.copies) ? value.copies : [];
+  return {
+    kind: value.kind,
+    state: value.state,
+    resolved: value.resolved === true,
+    owner: { name: text(owner.name), state: text(owner.state) },
+    copies: copies.flatMap((copy) => isTable(copy) && typeof copy.name === "string"
+      && typeof copy.state === "string" ? [{ name: copy.name, state: copy.state }] : []),
+  };
+}
+
 function parseJob(value: unknown, index: number): QueueJob | null {
   if (!isTable(value) || typeof value.job_id !== "string"
       || typeof value.state !== "string" || typeof value.harness !== "string") {
@@ -276,6 +303,9 @@ function parseJob(value: unknown, index: number): QueueJob | null {
     created_at: text(value.created_at) ?? "",
     updated_at: text(value.updated_at) ?? "",
     ended_at: text(value.ended_at),
+    notices: Array.isArray(value.notices)
+      ? value.notices.map(parseNotice).filter((item): item is QueueNotice => item !== null)
+      : [],
   };
 }
 
@@ -424,11 +454,13 @@ export function wallClockText(seconds: number): string {
   return `${seconds} s`;
 }
 
-/** One running job's wall-clock bound, source and ends-by time, from `queue list`'s data. */
+/** One running job's wall-clock bound, source and ends-by time, from `queue list`'s data,
+ * the time in the shown zone and clock. */
 export function runBoundText(
   job: Pick<QueueJob, "ends_by" | "bound_s" | "bound_from">,
+  times: Times,
 ): string {
-  const endsBy = shortStamp(job.ends_by);
+  const endsBy = shortStamp(job.ends_by, times);
   const bound = job.bound_s !== null
     ? `${wallClockText(job.bound_s)}${job.bound_from ? ` from ${job.bound_from}` : ""}`
     : null;
@@ -474,13 +506,11 @@ export function positionText(job: Pick<QueueJob, "position">, walked: number): s
   return walked > 0 ? `position ${job.position} of ${walked}` : `position ${job.position}`;
 }
 
-/** Compact UTC timestamp display (`YYYY-MM-DD HH:MMZ`) for `since`, `ends_by` and `ended_at`. */
-export function shortStamp(iso: string | null): string {
+/** A stored time (`since`, `ends_by`, `ended_at`, `created_at`) as a moment to the minute in
+ * the shown zone and clock; none is empty, and text that is no time comes back as given. */
+export function shortStamp(iso: string | null, times: Times): string {
   if (!iso) return "";
-  const clean = iso.trim();
-  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(clean);
-  if (match) return `${match[1]} ${match[2]}Z`;
-  return clean;
+  return times.moment(iso.trim());
 }
 
 /** Where a running job's session link goes: sessions' transcript when sessions is

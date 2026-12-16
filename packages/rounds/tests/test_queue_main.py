@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    IN_LINUX, IN_SCOPED, OTHER, ROUND, configure, fake, queue, read_through_queue_ci, ready,
-    repo)
+    IN_LINUX, IN_SCOPED, OTHER, ROUND, STEP_S, beside_ids, configure, fake, halve_four,
+    join_round, queue, read_through_queue_ci, ready, repo, running_in)
 from test_queue_telling import (  # noqa: F401 -- fixtures
     comms, config_text, lander_pass, no_lander_process, told)
 
-from moxi_rounds import (batching, ci, lander, leads, queue_ci, queue_file, queue_view,
-                         telling)
+from moxi_rounds import (batching, ci, lander, leads, notice_timer, queue_ci,
+                         queue_file, queue_view, telling)
 from moxi_rounds.cli import main
 
 ONE_FAILS = {"job": "linux", "test": "tests/test_a.py::test_one"}
@@ -245,11 +245,10 @@ def test_a_requested_head_stays_wanted_after_the_target_moves(
     assert main_pushes(fake) == [first]
 
 
-@pytest.mark.parametrize("word", [ci.ABSENT, queue_ci.CANCELLED])
-def test_with_no_ref_a_requested_head_is_given_up_though_the_target_moved_first(
-        repo, ready, fake, lander_pass, write_config, word):
+def test_with_no_ref_an_absent_requested_head_is_given_up_though_the_target_moved_first(
+        repo, ready, fake, lander_pass, write_config):
     write_config(config_text(table='director = "dir-a"'))
-    head = a_red_batch_on(repo, ready, fake, lander_pass, word=word)
+    head = a_red_batch_on(repo, ready, fake, lander_pass, word=ci.ABSENT)
     assert gave_up() == []
     hand_commit(repo, "hand.txt")
     lander_pass(batching.ABSENT_S)
@@ -353,24 +352,20 @@ def test_a_given_up_m_is_still_read_and_a_run_pushed_by_hand_lets_its_batch_go_o
     assert queue().running().role == batching.CONFIRMATION
 
 
-@pytest.mark.parametrize("word, said", [
-    (ci.ABSENT, "never showed"),
-    (queue_ci.CANCELLED, "was cancelled"),
-], ids=["absent", "cancelled"])
-def test_with_no_ref_a_red_batchs_m_with_no_run_or_a_cancelled_one_is_given_up_and_still_read(
-        repo, ready, fake, lander_pass, write_config, comms, word, said):
+def test_with_no_ref_a_red_batchs_absent_m_is_given_up_and_still_read(
+        repo, ready, fake, lander_pass, write_config, comms):
     write_config(config_text(table='director = "dir-a"'))
-    head = a_red_batch_on(repo, ready, fake, lander_pass, word=word)
+    head = a_red_batch_on(repo, ready, fake, lander_pass, word=ci.ABSENT)
     assert main_pushes(fake) == [] and gave_up() == []
     lander_pass(batching.ABSENT_S)
     assert gave_up() == [(head, batching.NO_REF_WHY)]
     lander_pass(2 * batching.ABSENT_S)
     told_dir = comms.to("dir-a")
     assert len(told_dir) == 1 and "names no ref" in told_dir[0]
-    assert f"main's full run at {head[:12]} {said}" in told_dir[0]
+    assert f"main's full run at {head[:12]} never showed" in told_dir[0]
     assert "run the full workflows there by hand and the lander reads that run" in (
         told_dir[0])
-    assert (f"main's full run at {head[:12]} {said}, and the ci setting names no "
+    assert (f"main's full run at {head[:12]} never showed, and the ci setting names no "
             "ref to push it to") in queue_view.lines(queue(), lander_runs=False)
     assert queue().member(ROUND, "B1").state == queue_file.HELD
     fake.words[head] = ci.GREEN
@@ -575,7 +570,7 @@ def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_th
         "notice waits")
 
 
-def test_an_owner_read_offline_is_read_again_at_each_try_and_the_director_told_once(
+def test_a_shared_teller_retry_keeps_the_resolved_recipient_set(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -604,7 +599,7 @@ def test_an_owner_read_offline_is_read_again_at_each_try_and_the_director_told_o
         "notice waits")
 
 
-def test_a_directors_notice_whose_owner_is_back_is_no_longer_owed(
+def test_a_directors_pending_copy_ends_when_the_spell_owner_returns(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -618,12 +613,12 @@ def test_a_directors_notice_whose_owner_is_back_is_no_longer_owed(
     comms.outcome.clear()
     lander_pass(batching.ABSENT_S + 60)
     assert told("director")[-1]["delivery"] == telling.UNSENT
-    assert "lead-a has a running session now" in told("director")[-1]["why"]
+    assert told("director")[-1]["why"] == "lead-a has a running session now"
     assert told("red")[-1]["delivery"] == "live"
     assert not telling.trying(queue())
 
 
-def test_an_owner_held_at_the_read_and_gone_at_the_retry_gets_the_director_told(
+def test_a_retry_adds_the_director_when_the_spell_owner_loses_its_session(
         repo, ready, fake, lander_pass, with_ref, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -636,8 +631,50 @@ def test_an_owner_held_at_the_read_and_gone_at_the_retry_gets_the_director_told(
     comms.states["lead-a"] = "standing"
     comms.outcome.clear()
     lander_pass(batching.ABSENT_S + 60)
+    assert len(told("director")) == 1
     assert told("director")[-1]["owner_state"] == "standing"
-    assert told("director")[-1]["delivery"] == "live"
+    assert told("red")[-1]["delivery"] == "live"
+
+
+def test_a_timer_retry_ends_a_directors_pending_copy_when_the_owner_returns(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["lead-a"] = "offline"
+    comms.outcome.update({"lead-a": "offline", "dir-a": "offline"})
+    fake.main_of = lambda: repo.rev("main")
+    fake.landed_word, fake.failed = ci.RED, [ONE_FAILS]
+    landed(lander_pass)
+    lander_pass(batching.ABSENT_S)
+    comms.states["lead-a"] = "held"
+    comms.outcome.clear()
+    notice_timer._lander_retries(comms=comms)
+    assert told("director")[-1]["delivery"] == telling.UNSENT
+    assert told("director")[-1]["why"] == "lead-a has a running session now"
+    lander_pass(batching.ABSENT_S + 60)
+    assert told("director")[-1]["delivery"] == telling.UNSENT
+    assert told("red")[-1]["delivery"] == "live"
+    assert not telling.trying(queue())
+
+
+def test_a_timer_retry_adds_the_director_when_the_spell_owner_loses_its_session(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.outcome["lead-a"] = "offline"
+    fake.main_of = lambda: repo.rev("main")
+    fake.landed_word, fake.failed = ci.RED, [ONE_FAILS]
+    landed(lander_pass)
+    lander_pass(batching.ABSENT_S)
+    assert told("director") == []
+    comms.states["lead-a"] = "standing"
+    comms.outcome.clear()
+    notice_timer._lander_retries(comms=comms)
+    assert len(told("director")) == 1
+    assert told("director")[-1]["owner_state"] == "standing"
+    lander_pass(batching.ABSENT_S + 60)
+    assert len(told("director")) == 1
+    assert told("red")[-1]["delivery"] == "live"
 
 
 def test_an_identity_read_that_raises_reads_as_no_session(
@@ -788,3 +825,37 @@ def test_a_red_run_after_red_tells_the_owner_only_when_its_failures_differ(
     lander_pass(4 * batching.ABSENT_S)
     lander_pass(5 * batching.ABSENT_S)
     assert "differ from the run before" in comms.to("lead-a")[-1]
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside"])
+def test_a_hunts_red_path_keeps_its_passes_while_a_red_beside_batch_waits_on_its_comparison(
+        repo, ready, fake, lander_pass, beside):
+    parent, _names, (first, second), _said = halve_four(repo, ready, fake, lander_pass,
+                                                        [IN_SCOPED])
+    fake.words[str(first.candidate)] = ci.GREEN
+    fake.full_word = ci.PENDING
+    lander_pass(2 * STEP_S)
+    if beside:
+        join_round(ready, 5)
+    lander_pass(3 * STEP_S)
+    if beside:
+        (beside_id,) = beside_ids()
+        fake.words[str(queue().batch(beside_id).candidate)] = ci.RED
+    fake.words[str(second.candidate)] = ci.RED
+    seen: dict[str, int] = {}
+    for turn in range(1, 9):
+        lander_pass((3 + turn) * STEP_S)
+        if queue().batch(second.id).ended:
+            seen.setdefault("halved", turn)
+        for one in running_in(parent):
+            fake.words.setdefault(str(one.candidate), ci.GREEN)
+        if any(one.why == batching.LANDED_WHY and one.source
+               and one.source[0] == second.id for one in queue().batches):
+            seen.setdefault("landed", turn)
+    assert queue().batch(second.id).why == batching.HALVED_WHY
+    assert seen == {"halved": 2, "landed": 3}
+    if beside:
+        assert not queue().batch(beside_id).ended
+        assert queue().waiting_on["batch"] == beside_id
+        assert any(one.get("kind") == batching.RERUN
+                   for one in queue().batch(beside_id).runs)

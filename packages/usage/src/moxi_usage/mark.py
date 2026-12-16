@@ -39,10 +39,12 @@ context is its newest folded request's, and its thresholds are the live ones its
 gives (`thresholds.point`).
 
 turns hands the file the harness writes (`record_path`); the main session's source is
-built from it, or found by session id where a harness names no file. An agent's source is
-its own file: on Codex the event's `record_path` already is; elsewhere it is the
-session's `subagents()` entry for the agent. Each source is held per reader, with no
-size bound, so each later read sees the file as it has grown.
+built from it, or found by session id where a harness names no file. A harness usage
+has no reader for (`moxi_usage.harnesses.SESSIONS`) is one it knows nothing about: the
+listener answers None for it and its floor is `NEVER`. An agent's source is its own
+file: on Codex the event's `record_path` already is; elsewhere it is the session's
+`subagents()` entry for the agent. Each source is held per reader, with no size bound,
+so each later read sees the file as it has grown.
 
 **One step per reader.** A reader's read, fold and firing are one step under the
 reader's own lock, which a call takes without waiting: a call that finds it held skips
@@ -162,6 +164,8 @@ COMMIT_MARGIN_S = 0.05
 #: The most characters of waiting lines a session keeps (each line's own, and one for
 #: each line break between them); the oldest are dropped first.
 WAITING_CHARS = 4000
+#: The share of a session's context window no mark may pass.
+WINDOW_SHARE = 0.9
 #: The logger a problem goes to.
 LOGGER = "moxi.usage"
 
@@ -253,7 +257,7 @@ class _Reader:
     publishes for the floor, under the session's lock."""
 
     __slots__ = ("agent_id", "source", "purposes", "lock", "cursor", "fold", "open_ids",
-                 "at", "caught_up", "settled", "floors")
+                 "at", "context_window", "provider", "caught_up", "settled", "floors")
 
     def __init__(self, agent_id: str | None):
         from .thresholds import Fold
@@ -266,6 +270,8 @@ class _Reader:
         self.fold = Fold()
         self.open_ids: set[str] = set()
         self.at: float | None = None
+        self.context_window: int | None = None
+        self.provider: str | None = None
         self.caught_up = False
         self.settled = False
         self.floors: dict[str, int | None] = {}
@@ -521,6 +527,14 @@ def _text(value) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _reads(harness: str) -> bool:
+    """Whether usage reads `harness`'s session records. turns may name a harness usage
+    has no reader for; its sessions have no context to read and no mark to fire."""
+    from .harnesses import SESSIONS
+
+    return harness in SESSIONS
+
+
 def _main_source(session: _Session, event):
     """The main session's source: built from the event's `record_path`, else found by
     session id. Held once found."""
@@ -581,6 +595,7 @@ def _read(reader: _Reader, source, *, opencode: bool) -> bool:
     first = reader.cursor is None or batch.reset
     if batch.reset:
         reader.fold, reader.open_ids, reader.at = Fold(), set(), None
+        reader.context_window = reader.provider = None
     own_chain_only = reader.agent_id is None
     folded = 0
     for record in batch.records:
@@ -600,6 +615,13 @@ def _read(reader: _Reader, source, *, opencode: bool) -> bool:
         if call is None or (call.cache_read is None and not final):
             continue
         reader.fold.add(call)
+        context_window = getattr(record, "context_window", None)
+        if (_number(context_window) and not isinstance(context_window, bool)
+                and context_window > 0):
+            reader.context_window = int(context_window)
+        provider = getattr(record, "provider", None)
+        if isinstance(provider, str) and provider:
+            reader.provider = provider
         folded += 1
         if _number(record.time):
             reader.at = float(record.time)
@@ -612,16 +634,54 @@ def _read(reader: _Reader, source, *, opencode: bool) -> bool:
 
 
 def carried_request(record) -> bool:
-    """Whether sessions mapped `record` from copied parent history in a Claude fork."""
+    """Whether sessions mapped `record` from copied parent history in a Claude or Pi fork:
+    a Claude record's `forkedFrom` object, or the carried fact sessions' Pi reader sets on
+    every record a Pi fork copied (`moxi_sessions.api.pi.is_carried`), which a read that
+    starts past the copy carries too."""
     from collections.abc import Mapping
 
+    harness = getattr(record, "harness", None)
     extra = getattr(record, "extra", None)
-    return (getattr(record, "harness", None) == "claude" and isinstance(extra, Mapping)
-            and isinstance(extra.get("forkedFrom"), Mapping))
+    if harness == "claude":
+        return isinstance(extra, Mapping) and isinstance(extra.get("forkedFrom"), Mapping)
+    if harness == "pi":
+        from moxi_sessions.api import pi
+
+        return pi.is_carried(record)
+    return False
 
 
 def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def bound_thresholds(point, *, hard_mark: str | None, reported_window: int | None,
+                     provider: str | None = None, env=None) -> int | None:
+    """Cap `point`'s marks at 90% of its context window and return that bound.
+
+    The harness-reported window wins over the model table. If the point has no restart
+    point, only `hard_mark` takes the bound; the other marks stay unavailable.
+    """
+    from moxi_sessions.api import UNKNOWN
+
+    from .models import context_window
+
+    window = context_window(point.model, reported_window, provider=provider, env=env)
+    if (window is UNKNOWN or isinstance(window, bool)
+            or not isinstance(window, (int, float)) or window <= 0):
+        return None
+    bound = int(window * WINDOW_SHARE)
+    for mark_name, found in point.marks.items():
+        if found.tokens is None:
+            if mark_name == hard_mark:
+                found.tokens = bound
+                found.exact = float(bound)
+                found.reason = None
+            continue
+        if found.tokens > bound:
+            found.tokens = bound
+            found.exact = float(bound)
+    return bound
 
 
 # --- the listener -----------------------------------------------------------------------
@@ -667,7 +727,7 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
     the event's `deadline` is read on `time.monotonic()`."""
     harness = _text(getattr(event, "harness", None))
     session_id = _text(getattr(event, "session_id", None))
-    if harness is None or session_id is None:
+    if harness is None or session_id is None or not _reads(harness):
         return None
     if now is None:
         import time
@@ -750,6 +810,9 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
     state = reader.fold
     marks = sorted({*wanted.values(), *([stop] if stop else [])})
     found = thresholds.point(state, marks=marks) if state.calls else None
+    if found is not None:
+        bound_thresholds(found, hard_mark=stop, reported_window=reader.context_window,
+                         provider=reader.provider, env=_env(event))
     if found is not None and not catching:
         tokens = state.last_context
         shown = found.model or thresholds.base_model(state.model) or state.model
@@ -825,6 +888,8 @@ def floor(event) -> int:
         session_id = _text(getattr(event, "session_id", None))
         if harness is None or session_id is None:
             return 0
+        if not _reads(harness):
+            return NEVER                         # no records to read, nothing to fire
         if stop is not None:
             from . import stop as stopping
 

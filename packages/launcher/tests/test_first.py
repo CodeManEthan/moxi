@@ -54,14 +54,18 @@ def conn():
 
 
 def launch(conn, request_id="r-1", *, harness="claude", state="started", brief=BRIEF,
-           handoff=None, argv=None, pid=None, mode=None, by="ada", target="terminal"):
+           handoff=None, handoff_to=None, fork_of=None, argv=None, pid=None, mode=None,
+           by="ada", target="terminal"):
     """A launch row as the launcher leaves it before its first turn."""
     mode = mode or ("interactive" if harness == "claude" else "host")
+    values = {"mode": mode}
+    if handoff_to is not None:
+        values["handoff_to"] = handoff_to
     store.insert(conn, request_id=request_id, by=by, harness=harness,
-                 target=target, cwd="/work", values={"mode": mode},
+                 target=target, cwd="/work", values=values,
                  argv=argv or [harness, "--permission-mode", "default"], env={},
                  posture="go", session_id=CLAUDE_ID if harness == "claude" else None,
-                 brief=brief, handoff_path=handoff)
+                 brief=brief, handoff_path=handoff, fork_of=fork_of)
     if state != "spawning":
         for step in ("started", "ready", "sending", "first-sent"):
             store.set_state(conn, request_id, step)
@@ -207,6 +211,13 @@ def test_delivered(turns, conn):
                                "delivery": "d-1", "turn_id": "t-1"}]
 
 
+def test_an_empty_fork_handoff_target_adds_no_instruction(turns, conn):
+    launch(conn, handoff_to="", fork_of="0b1c2d3e-4f50-4617-8899-aabbccddeeff")
+    assert send(conn).outcome == "sent"
+    [given] = turns.calls("deliver")
+    assert given["text"] == "Brief from launcher, launched by ada\n\n" + BRIEF
+
+
 def test_a_relaunch_s_handoff_goes_under_the_relaunch_header(turns, conn, tmp_path):
     path = tmp_path / "handoff.md"
     path.write_text("Done: the store.\n")
@@ -294,6 +305,21 @@ def test_a_repair_of_a_directors_relaunch_names_the_old_session_too(turns, conn,
     [given] = turns.calls("deliver")
     assert given["text"].splitlines()[1] == (f"Your last session, {OLD_ID}, went cold and "
                                              "boss relaunched it.")
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_an_outside_relaunch_says_the_launcher_closed_the_old_session(
+        turns, conn, tmp_path, monkeypatch, installed):
+    sessions_installed(monkeypatch, installed=installed)
+    path = relaunched_by(conn, tmp_path, mode="outside")
+    assert send(conn).outcome == "sent"
+    [given] = turns.calls("deliver")
+    line = (f"Your last session, {OLD_ID}, stopped taking input, and the launcher closed "
+            "it and relaunched it.")
+    if installed:
+        line += f" `moxi sessions read {OLD_ID}` shows how it ended."
+    assert given["text"] == (f"Handoff from launcher, relaunched by ada: {path}\n"
+                             f"{line}\n\nDone: the store.")
 
 
 @pytest.mark.parametrize("mode, stamped", [("self", True), ("director", False)])
@@ -719,11 +745,14 @@ def test_the_detached_deliverer_sends_writes_the_row_and_logs(turns, conn, monke
     assert isinstance(child, int) and child != os.getpid()
     wait_for(lambda: row(conn).state == "first-sent", timeout=30)
     [given] = turns.calls("deliver")
-    assert given["pid"] == child
+    # The deliverer itself, or on Windows the interpreter a venv's python.exe starts as its
+    # child.
+    assert child in (given["pid"], given["ppid"]) and given["pid"] != os.getpid()
     assert given["ref"] == "launcher:r-1"
     log_path = first.run_log("r-1")
     wait_for(lambda: log_path.exists() and "delivered" in log_path.read_text(), timeout=30)
-    assert oct(log_path.stat().st_mode & 0o777) == oct(0o600)
+    if os.name == "posix":
+        assert oct(log_path.stat().st_mode & 0o777) == oct(0o600)
 
 
 def test_the_detached_deliverer_takes_the_launcher_s_own_pid(monkeypatch):

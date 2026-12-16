@@ -8,8 +8,9 @@ first ask. It imports only the standard library at import time.
 the session's project label when the session's folder gives one, and leaves the
 parenthesis about `--project` out when it doesn't.
 
-`prompt(event)` answers a main-loop prompt with the reminder, the same for every harness,
-or None when config `reminder.enabled` is off.
+`prompt(event)` answers a main-loop prompt with the weighed prompt note when its switches
+cover the session, otherwise with the reminder (or None when config `reminder.enabled`
+is off). The note path never raises and keeps a small record without prompt text.
 
 `fire(event)` only starts the ingest child for a `turn` or a `gone`, detached, and
 returns (`moxi_memory.start.fire`).
@@ -61,6 +62,12 @@ IDENTITY_WAIT = 0.5
 IDENTITY_WRITE_WAIT = 0.25
 #: The most each list query runs.
 QUERY_WAIT = 0.25
+#: The most a prompt waits to read its session's identity from the state store.
+PROMPT_IDENTITY_WAIT = 0.1
+#: The most a prompt waits to write its prompt-note record.
+PROMPT_RECORD_WAIT = 0.1
+#: The part of the bound left for the record, imports and return to turns.
+PROMPT_MARGIN_MS = 500
 #: How many sessions each list shows.
 SHOWN = 5
 #: The lists' headings.
@@ -108,18 +115,158 @@ def start(event) -> str:
     return start_line(_label(event))
 
 
-def prompt(event) -> str | None:
-    """The reminder, or None when config `reminder.enabled` is off. A config memory can't read
-    gives the default, which is on."""
-    from moxi.config import ConfigError
+_PROMPT_IDENTITIES: dict[tuple[str, str], str] = {}
 
+
+def _prompt_identity(event) -> str | None:
+    """The session's recorded identity, caching a found value for this process."""
+    harness = getattr(event, "harness", None)
+    session_id = getattr(event, "session_id", None)
+    if not (isinstance(harness, str) and harness and isinstance(session_id, str)
+            and session_id):
+        return None
+    key = (harness, session_id)
+    if key in _PROMPT_IDENTITIES:
+        return _PROMPT_IDENTITIES[key]
+
+    from . import state, table
+
+    deadline = time.monotonic() + PROMPT_IDENTITY_WAIT
+    conn = None
+    try:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        conn = state.connect(getattr(event, "env", None) or None,
+                             timeout=left,
+                             create=False)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        with state.bounded(conn, left):
+            found = table.row(conn, harness, session_id)
+        identity = None if found is None else found.identity
+        if identity:
+            _PROMPT_IDENTITIES[key] = identity
+        return identity
+    except Exception:  # noqa: BLE001 - an unavailable identity leaves the note off
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _record_prompt(event, *, at: float, identity: str | None, shown: str, why: str,
+                   elapsed_ms: int, parts_count: int = 0, new_count: int = 0,
+                   common: int = 0, uncounted: int = 0, closest: str = "") -> None:
+    """Write what this listener returned, bounded; a failed write is skipped."""
+    harness = getattr(event, "harness", None)
+    session_id = getattr(event, "session_id", None)
+    if not (isinstance(harness, str) and harness and isinstance(session_id, str)
+            and session_id):
+        return
+
+    from . import state
+
+    record = state.PromptNote(
+        harness=harness, session_id=session_id, at=at, identity=identity,
+        own=bool(getattr(event, "own", False)),
+        delivered=getattr(event, "delivery_by", None) is not None, shown=shown, why=why,
+        elapsed_ms=elapsed_ms, parts_count=parts_count, new_count=new_count,
+        common=common, uncounted=uncounted, closest=closest)
+    deadline = time.monotonic() + PROMPT_RECORD_WAIT
+    conn = None
+    try:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        conn = state.connect(getattr(event, "env", None) or None,
+                             timeout=left)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        with state.bounded(conn, left):
+            state.write_prompt_note(conn, record)
+    except Exception:  # noqa: BLE001 - a record never costs the prompt answer
+        pass
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def prompt(event) -> str | None:
+    """The prompt note when its switch covers this session, else today's reminder.
+
+    The deadline starts on entry, so the identity read comes out of the weighing budget.
+    A record's `shown` says what this function returned; turns may still drop an answer
+    that reaches it after the remaining margin.
+    """
     from . import settings
 
+    entered = time.monotonic()
+    at = time.time()
     try:
-        on = bool(settings.read()["reminder.enabled"])
-    except ConfigError:
-        on = bool(settings.schema().keys["reminder.enabled"].default)
-    return REMINDER if on else None
+        config = settings.read(getattr(event, "env", None) or None)
+    except Exception:  # noqa: BLE001 - unreadable config keeps today's reminder
+        return REMINDER
+
+    fallback = REMINDER if config["reminder.enabled"] else None
+    if not (config["prompt_note.enabled"] or config["prompt_note.identities"]):
+        return fallback
+    identity = _prompt_identity(event)
+    active = bool(config["prompt_note.enabled"]
+                  or identity in config["prompt_note.identities"])
+    if not active:
+        return fallback
+
+    from . import listeners
+
+    kept_ms = listeners.kept_prompt_wait_ms()
+    if kept_ms is None:
+        elapsed_ms = max(0, round((time.monotonic() - entered) * 1000))
+        _record_prompt(event, at=at, identity=identity,
+                       shown="reminder" if fallback else "none", why="unbound",
+                       elapsed_ms=elapsed_ms)
+        return fallback
+
+    timeout_s = min(config["prompt_note.wait_ms"] / 1000,
+                    entered + (kept_ms - PROMPT_MARGIN_MS) / 1000 - time.monotonic())
+    answer = fallback
+    shown = "reminder" if fallback else "none"
+    why = "late"
+    counts = {"parts_count": 0, "new_count": 0, "common": 0, "uncounted": 0,
+              "closest": ""}
+    if timeout_s > 0:
+        from . import index, weigh
+
+        try:
+            result = weigh.weigh(getattr(event, "text", None) or "",
+                                 session_id=getattr(event, "session_id", None),
+                                 timeout_s=timeout_s,
+                                 env=getattr(event, "env", None) or None)
+            note = weigh.note(result)
+            if result.partial and not result.parts:
+                why = "late"
+            elif note is None:
+                why = "nothing"
+            else:
+                answer, shown = note, "note"
+                why = "partial" if result.partial else "weighed"
+                counts = {"parts_count": len(result.parts),
+                          "new_count": len(result.new), "common": result.common,
+                          "uncounted": result.uncounted,
+                          "closest": " ".join(item.session_id
+                                                for item in result.closest)}
+        except index.IndexMissing:
+            why = "no-index"
+        except (index.IndexUnreadable, OSError):
+            why = "unreadable"
+        except Exception:  # noqa: BLE001 - the prompt note never breaks a prompt
+            why = "error"
+    elapsed_ms = max(0, round((time.monotonic() - entered) * 1000))
+    _record_prompt(event, at=at, identity=identity, shown=shown, why=why,
+                   elapsed_ms=elapsed_ms, **counts)
+    return answer
 
 
 def fire(event) -> None:
@@ -321,5 +468,7 @@ def lists(event) -> str | None:
 
 
 __all__ = ["START_LINE", "PROJECT", "REMINDER", "DEADLINE", "ROW_WAIT", "IDENTITY_WAIT",
-           "IDENTITY_WRITE_WAIT", "QUERY_WAIT", "SHOWN", "session_path", "start_line",
-           "start", "prompt", "fire", "lists", "format_lists", "write_late_identity"]
+           "IDENTITY_WRITE_WAIT", "QUERY_WAIT", "PROMPT_IDENTITY_WAIT",
+           "PROMPT_RECORD_WAIT", "PROMPT_MARGIN_MS", "SHOWN", "session_path",
+           "start_line", "start", "prompt", "fire", "lists", "format_lists",
+           "write_late_identity"]
