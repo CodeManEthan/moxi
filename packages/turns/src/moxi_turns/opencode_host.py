@@ -39,8 +39,8 @@ stderr), 2 for a bad flag. A stop that comes once the session is up ends it with
 before that point exits 1. With a window, the host's log goes to `opencode-host.log` in
 turns' state folder; without one, to stderr.
 
-The host needs a Unix socket for turns' endpoint, which some Windows Pythons lack, and
-the `opencode` binary; `opencode_host_available()` says whether both are there.
+The host needs the `opencode` binary; `opencode_host_available()` says whether it is
+there.
 """
 
 from __future__ import annotations
@@ -49,7 +49,6 @@ import contextlib
 import logging
 import os
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -71,12 +70,11 @@ log = logging.getLogger("moxi.turns.opencode.host")
 
 def opencode_host_available() -> bool:
     """Whether the OpenCode host can start: an `opencode` binary resolves
-    (`opencode.resolve_binary`) and this Python has Unix sockets for turns' endpoint.
-    The entry `moxi-turns-opencode-host` is installed either way, so a launcher asks
-    this, not the path, before it picks the host."""
+    (`opencode.resolve_binary`). The entry `moxi-turns-opencode-host` is installed
+    either way, so a launcher asks this, not the path, before it picks the host."""
     from .opencode import resolve_binary
 
-    return hasattr(socket, "AF_UNIX") and resolve_binary() is not None
+    return resolve_binary() is not None
 
 
 def _parser():

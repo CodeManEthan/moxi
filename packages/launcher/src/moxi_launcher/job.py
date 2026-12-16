@@ -213,8 +213,9 @@ BIND_WAIT_S, BIND_POLL_S = 60.0, 2.0
 FIRST_READS, FIRST_READ_S = 5, 0.2
 #: The outcomes after which a run's session is down and its record can launch it again.
 REPAIRABLE = ("relaunch-failed", "gone", "exit-pending", "error")
-#: The events that mark a run as having acted on its session (the exit, or later).
-ACTED = ("exit", "respawn")
+#: The events that mark a run as having acted on its session (the outside close, exit,
+#: or later).
+ACTED = ("close", "exit", "respawn")
 #: The most times a run follows its session to a new endpoint (`follow_move`).
 MOVES = 3
 #: How often a run looks a moved session up again, in seconds; a new endpoint takes the
@@ -986,11 +987,13 @@ class RelaunchJob:
 
     def dialog(self, number: int | None) -> None:
         """Step 4: the exit dialog, answered after its last checks, or a pane that
-        ended."""
+        ended. At the bound, a dialog the last read showed on the pane ends the run
+        `dialog-unmatched` with that read's why; no dialog ends it `no-dialog`."""
         api, slot, pane = self.slots_api, self.slot, self.pane_id
         screen = api.CLAUDE_EXIT_DIALOG
         deadline = self.clock() + float(self.setting("relaunch.dialog_s"))
         full_at: float | None = None
+        present, full, why = False, False, ""
         while True:
             self.check_stop()
             if pane:
@@ -1015,8 +1018,10 @@ class RelaunchJob:
             if seen is not None and seen.dead:
                 self.event("pane-ended", {"pane_id": pane})
                 return
-            matched = (seen is not None and seen.full
-                       and getattr(seen.screen, "name", None) == screen.name)
+            if seen is not None:
+                present = getattr(seen.screen, "name", None) == screen.name
+                full, why = present and seen.full, seen.why
+            matched = seen is not None and full
             now = self.clock()
             if not matched:
                 full_at = None
@@ -1025,8 +1030,13 @@ class RelaunchJob:
             elif now - full_at >= SETTLE_S:
                 self.answer(number)
                 return
+            if now >= deadline and present:
+                self.end("not-exited", stuck.DIALOG_UNMATCHED,
+                         f"the exit dialog is on the pane and matched, but did not hold "
+                         f"for {SETTLE_S} s before the bound" if full else
+                         f"the exit dialog is on the pane but does not match: {why}")
             if now >= deadline:
-                self.end("not-exited", "no-dialog",
+                self.end("not-exited", stuck.NO_DIALOG,
                          f"no exit dialog, and no end of the pane, within "
                          f"{self.setting('relaunch.dialog_s')} s")
             if pane is None:

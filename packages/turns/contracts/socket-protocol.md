@@ -96,7 +96,7 @@ The session's capabilities:
 | `deliver` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` |
 | `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
 | `steer` | yes | yes | no | yes | yes | no | no | no | yes | yes | `steer` |
-| `stop-handler` | yes | yes | no | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
+| `stop-handler` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
 | `clear` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
 | `exit` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `exit` |
 | `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
@@ -112,12 +112,12 @@ The session's capabilities:
 | `fork` | yes | no | no | no | no | no | no | no | no | no | `fork` |
 | `keep` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
 | `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
-| `interactions` | no | no | no | no | no | no | no | no | no | no | the reserved `interaction.*` methods and notifications |
+| `interactions` | no | no | no | profile | profile | profile | profile | profile | profile | profile | the `interaction.*` methods and notifications |
 | `chat` | no | no | no | no | no | no | no | no | no | no | the reserved `chat` and `chat.*` methods and notifications |
 | `options` | no | no | no | no | no | no | no | no | no | no | the reserved `options` and `options.*` methods |
 | `cancel` | no | no | no | no | no | no | no | no | no | no | the reserved `cancel` method |
 | `turn-end` | no | no | no | no | no | no | no | no | no | no | the reserved `turn.end` method |
-| `interaction-guards` | no | no | no | no | no | no | no | no | no | no | policy guards at ACP interaction points |
+| `interaction-guards` | no | no | no | profile | profile | profile | profile | profile | profile | profile | policy guards at ACP interaction points |
 
 `profile` means the ACP profile offers the capability only when its pinned agent and
 launch path provide it. The hello is authoritative for that live session.
@@ -169,15 +169,15 @@ turn, an agent, a shell) is a plain object with no `kind`.
 
 | kind | fields |
 |---|---|
-| `facts` | `session_id`, `turn_number`, `turn_open`, `turn`, `agents`, `draft`, `at`, `stale`, `ready`, `ended_at`, `box`, `live_error` |
+| `facts` | `session_id`, `turn_number`, `turn_open`, `turn`, `agents`, `draft`, `at`, `stale`, `ready`, `ended_at`, `box`, `live_error`, `interactions` |
 | `agents` | `entries`, `complete`, `at`, `judged` |
 | `started` | `delivery`, `ref`, `turn_id`, `agent_id` |
 | `refused` | `delivery`, `ref`, `reason` (a delivery's); `reason` alone (a command's) |
 | `lost` | `delivery`, `ref`, `reason` |
 | `ended` | `delivery`, `ref`, `turn_id`, `outcome`, `answer`, `error` |
-| `ran` | `new_session_id`, `shells` |
+| `ran` | `new_session_id`, `shells`, `warning` |
 | `failed` | `reason` |
-| `passed` | none: an `exit` the harness's gate let through (see `command`) |
+| `passed` | `warning` (an exit the harness's gate let through; see `command`) |
 | `stop` | `turn_id`, `session_id`, `stop_hook_active`, `task_types`, `crons` (each null when the harness did not give it) |
 
 Every value of a delivery (`started`, `refused`, `lost`, `ended`) names the `delivery` id
@@ -230,6 +230,8 @@ is null but for a `fork`'s. turns never acts on a
   answer within the bound, `failed` when its read failed (the line to the harness closed,
   or it answered with an error or with something that could not be read); null when it
   answered.
+- `interactions` is the count of open interactions; null where the session offers no
+  `interactions` capability.
 - An endpoint of an older turns sends none of `ended_at`, `box` and `live_error`, and
   `moxi_turns` reads each as null. They are added result fields a caller of this version
   can ignore, so the version stays 2 (see "Versions"). From such an endpoint a null
@@ -285,7 +287,8 @@ are the session's child sessions, `running` when busy or retrying, else `idle`, 
 know reads `unknown`, with `final` null.
 
 **Ran.** `new_session_id` is the new session's id after `clear`, and null after `compact`
-and `exit`. `shells` is null unless the command was given `stop_shells`, and then
+and `exit`. `warning` is the warning an `exit` carried (for a session whose harness does
+not report some work, that it may stop), and null otherwise. `shells` is null unless the command was given `stop_shells`, and then
 `{stopped, left, complete}`:
 
 - `stopped` lists the ids of the shells stopped.
@@ -412,7 +415,9 @@ adds `unanswered` for a command it wrote and got no answer to, and `not-exited` 
   bound reads `lost`.
 - **OpenCode host** (experimental). A delivery's turn is the one whose reply names the
   host's posted message as its parent. A turn that goes idle with no such reply is the
-  person's, and the delivery reads `lost` with a reason starting `untied`.
+  person's, and the delivery reads `lost` with a reason starting `untied`. At each
+  main-loop idle the host asks the stop handler before it ends the turn; a non-empty
+  answer is posted into the idle session as one prompt of the same turn.
 
 ## Methods
 
@@ -443,6 +448,8 @@ Params are an object; a missing optional param takes its default. In short:
 | `invocation` | `{invocation}` | `{state, end}` |
 | `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?}` | `{state, end}` |
 | `report` | `{text}` | `{held, reason, invocation}` |
+| `interactions` | `{}` | `{interactions}` |
+| `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
 
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
 or null.
@@ -886,6 +893,14 @@ at the session's next Stop. It answers `{held: true, reason, invocation}`, with 
 sent anywhere by this call. `text` is non-empty and at most 200000 characters. The
 `moxi turns report` command calls it.
 
+### `interactions` and `interaction.answer`
+
+`interactions {}` answers `{interactions}`, the open interactions. `interaction.answer
+{interaction, option?, action?, content?}` answers one: `{taken}`, false when it already
+closed. It carries no author: the endpoint records `socket` for this path and `policy`
+for its own answers. A permission takes one of its own `option` ids; a question takes
+`accept` with `content`, `decline` or `cancel`.
+
 ## Notifications
 
 On a `watch` connection, in the order the endpoint's ledger saw them:
@@ -897,6 +912,8 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 | `turn.steered` | `turn_id`, `session_id`, `delivery: {id, ref}` |
 | `turn.ended` | `turn_id`, `session_id`, `turn_number`, `outcome`, `deliveries`, `command`, `error`, `stop_reason` |
 | `session.gone` | `reason`; the connection closes after it |
+| `interaction.opened` | `interaction` |
+| `interaction.closed` | `interaction` |
 
 - `session.ready` comes at a start, resume, clear or compaction.
 - `turn.started` and `turn.ended` come for every main-loop turn, the person's and the

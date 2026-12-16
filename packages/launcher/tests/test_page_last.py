@@ -34,7 +34,7 @@ SCOUT_BRIEF = "Sweep the far corridor first."
 FIRST_TURN = ["brief", "brief_file", "handoff"]
 #: The rows of a stored launch's values that are not handed back, or are no row.
 NOT_HANDED = ("target", "slot", "name", "mode", "not_applied", "off_posture", "sources",
-              "filled")
+              "filled", "account", "account_env", "account_source", "inherited_profile_dir")
 
 
 class NotFound(Exception):
