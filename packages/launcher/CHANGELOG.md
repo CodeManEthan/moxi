@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- OpenCode launches now compose with OpenCode's own composer instead of the
+  general plain one. In a terminal or a slot a launch starts as
+  `opencode <folder>` with its first turn on `--prompt`; headless it runs
+  `opencode run` with the first turn as the message words and `--dir <folder>`.
+  New rows set one composed config object, handed over in
+  `OPENCODE_CONFIG_CONTENT` and never written to OpenCode's config files:
+  `small_model`, `steps` and `variant` (per agent, refused `needs-agent` with no
+  `agent` row; `variant` stays `--variant` headless), `permission` (a posture
+  row of `<tool>[.<pattern>]=allow|ask|deny` settings), `mcp_off`,
+  `instruction_files`, `subagent_depth`, and `config` (repeatable
+  `<dotted key>=<value>` settings under the rows; a key a row, the posture or an
+  owner sets is refused `config-key`, naming it). `--read-claude-code=false`
+  keeps a launch from reading Claude Code's folders. A launch takes no comms
+  name, standing instructions or skills keep-list in these modes
+  (`not-carried`); resume and fork now refuse it `harness-not-reached` in place
+  of `plain-harness`. `--dir` is no longer a held OpenCode flag: the launch's
+  folder is the `cwd` row's.
 - A wrap-up turns can't confirm (`unconfirmed`) or can't hand to the run
   (`unreachable`) is no longer silent: the job's notify name is told once, `queue list`'s
   running row and the waiter's line say the run may go on to its wall clock, with the

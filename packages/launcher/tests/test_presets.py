@@ -362,8 +362,10 @@ def test_a_defaults_skills_warns_of_each_plain_harness_it_refuses():
     assert {(p.where, p.key, p.code, p.level) for p in found} == {
         ("defaults", "skills", "not-carried", presets.WARNING)}
     plain_ones = [h for h in catalog.HARNESSES if catalog.plain(h)]
-    assert len(found) == len(plain_ones)
-    for harness in plain_ones:
+    # OpenCode refuses a skills keep-list at check too, though it is not plain.
+    refusing = [*plain_ones, "opencode"]
+    assert len(found) == len(refusing)
+    for harness in refusing:
         name = harness_table.display_name(harness)
         [line] = [p for p in found if f"every {name} launch " in p.problem]
         assert line.problem.startswith(

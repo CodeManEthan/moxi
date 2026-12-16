@@ -949,16 +949,25 @@ REFUSED_UNCARRIED = ("skills",)
 def _not_carried_problem(where: str, key: str, value: object,
                          harness: str) -> Problem | None:
     """The refusal every launch of a plain `harness` would meet at compose for a preset's
-    `value` of a `REFUSED_UNCARRIED` row it can't carry (`compose.plain.NOT_CARRIED`)."""
-    if (key not in REFUSED_UNCARRIED or not catalog.plain(harness)
-            or not catalog.is_set(value)):
+    `value` of a `REFUSED_UNCARRIED` row it can't carry (`compose.plain.NOT_CARRIED`).
+    An OpenCode launch can't carry one either (`compose.opencode`), so a preset of it
+    is refused here too."""
+    if key not in REFUSED_UNCARRIED or not catalog.is_set(value):
         return None
-    from .compose import plain
+    if catalog.plain(harness):
+        from .compose import plain
 
-    try:
-        plain.refuse_not_carried(harness, {key: value})
-    except plain.NotCarried as exc:
-        return Problem.of(where, key, exc)
+        try:
+            plain.refuse_not_carried(harness, {key: value})
+        except plain.NotCarried as exc:
+            return Problem.of(where, key, exc)
+        return None
+    if harness == "opencode":
+        from .compose import opencode
+
+        return Problem.of(where, key, opencode.NotCarried(
+            key, "opencode launches take no skills kept by name yet",
+            "leave skills out of an OpenCode launch"))
     return None
 
 
@@ -3111,15 +3120,22 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
-    for a harness comms' `HEADLESS` doesn't name (`comms_headless`). A plain harness
+    for a harness comms' `HEADLESS` doesn't name (`comms_headless`). OpenCode: its own
+    composer's `mode_of` (`compose.opencode`), `interactive` or `run`, never with turns
+    yet. A plain harness
     (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
-    `compose.plain.NoMode` when none does."""
+    `compose.plain.NoMode` when none does. A harness with no composer of its own and
+    not plain raises `ValueError`, as `compose.compose` does."""
     if catalog.plain(harness):
         from .compose import plain
 
         return plain.mode_of(harness, target).name, False, []
     avail = _avail(available)
     turns = avail("turns")
+    if harness == "opencode":
+        from .compose import opencode
+
+        return opencode.mode_of(target, identity=identity, turns=turns)
     headless = target == "headless"
     if identity and headless and harness not in comms_headless(comms_api()):
         raise NotYet("identity", "a headless launch with an identity is not taken yet",
@@ -3133,6 +3149,8 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
                          "(moxi comms pi), which this comms does not offer",
                          "launch without an identity")
         return ("print" if headless else "interactive"), turns, []
+    if harness != "codex":
+        raise ValueError(f"no composer for harness {harness!r}")
     if identity:
         if not comms_codex():
             raise NotYet("identity", "a Codex launch with an identity needs comms' Codex "

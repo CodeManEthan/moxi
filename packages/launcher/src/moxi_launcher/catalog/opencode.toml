@@ -1,9 +1,10 @@
 # The OpenCode flag catalog. One table per row, keyed by the launcher's name for it;
-# moxi_launcher.catalog documents the fields. OpenCode is a plain harness: the general
-# composer launches it from this file alone. Modes: interactive (opencode, its TUI, in a
-# terminal or a slot, with no first turn) and run (opencode run, headless, its first turn
-# as the message words). The launch's directory is the process's own. `moxi doctor`
-# checks the rows against the installed opencode --help and opencode run --help.
+# moxi_launcher.catalog documents the fields. OpenCode has a composer of its own
+# (compose/opencode.py): modes interactive (opencode, its TUI, in a terminal or a
+# slot, its first turn on --prompt) and run (opencode run, headless, its first turn
+# as the message words). One config object is composed from the config rows and
+# handed over in OPENCODE_CONFIG_CONTENT. `moxi doctor` checks the flag rows
+# against the installed opencode --help and opencode run --help.
 
 [model]
 type = "string"
@@ -24,7 +25,8 @@ fork = "copy"
 group = "model"
 label = "Effort / reasoning"
 flag = "--variant"
-modes = ["run"]
+config_path = "agent.<agent>.variant"
+modes = { run = "--variant", interactive = { flag = "" } }
 
 [agent]
 type = "string"
@@ -71,16 +73,111 @@ label = "Output format"
 flag = "--format"
 modes = ["run"]
 
+[cwd]
+type = "path"
+default = ""
+owned = true
+doc = "The directory OpenCode works in: the launch's own."
+fork = "copy"
+modes = { interactive = { flag = "" }, run = "--dir" }
+
+[small_model]
+type = "string"
+default = ""
+doc = "The model OpenCode uses for titles and summaries, as provider/model."
+fork = "copy"
+group = "model"
+label = "Small model"
+config_path = "small_model"
+modes = ["interactive", "run"]
+
+[steps]
+type = "int"
+default = 0
+unset = 0
+doc = "The most agentic steps the agent takes before OpenCode forces a text answer; 0 leaves OpenCode's own."
+fork = "copy"
+group = "seat"
+label = "Step cap"
+config_path = "agent.<agent>.steps"
+modes = ["interactive", "run"]
+
+[permission]
+type = "list"
+default = []
+items = "setting"
+posture = true
+doc = "A permission for one launch, <tool>[.<pattern>]=allow, ask or deny; may be given more than once."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Permissions"
+config_path = "permission"
+modes = ["interactive", "run"]
+
+[mcp_off]
+type = "list"
+default = []
+doc = "An MCP server this launch turns off, by the name its config gives it; may be given more than once."
+fork = "copy"
+group = "tools"
+label = "MCP servers off"
+config_path = "mcp.<item>.enabled"
+modes = ["interactive", "run"]
+
+[instruction_files]
+type = "list"
+default = []
+items = "path"
+doc = "An extra instruction file for this launch; may be given more than once."
+fork = "copy"
+group = "seat"
+label = "Instruction files"
+config_path = "instructions"
+modes = ["interactive", "run"]
+
+[read_claude_code]
+type = "bool"
+default = true
+doc = "Read Claude Code's prompt and skills folders, as OpenCode does by default; off keeps this launch from reading them."
+fork = "copy"
+group = "seat"
+label = "Read Claude Code files"
+modes = { interactive = { flag = "" }, run = { flag = "" } }
+
+[subagent_depth]
+type = "int"
+default = 0
+unset = 0
+doc = "How deep subagents may nest; 0 leaves OpenCode's own."
+fork = "copy"
+group = "seat"
+label = "Subagent depth"
+config_path = "subagent_depth"
+modes = ["interactive", "run"]
+
+[config]
+type = "list"
+default = []
+items = "setting"
+doc = "An OpenCode config setting for this launch, <dotted key>=<value>; may be given more than once. A key a row, the posture or an owner sets is refused."
+fork = "copy"
+group = "config"
+sub = "Layers"
+label = "Config overrides key=value"
+modes = { interactive = { flag = "" }, run = { flag = "" } }
+
 [catalog]
 harness = "opencode"
 checked = "1.19.5"
-composer = "plain"
-command = "opencode"
 # Each would set what a row, the permission posture or the plugin load owns, past the
 # checks: a whole config object, more config files (a plugin list or a permission table
 # among them), more permission keys, or no plugin at all, so turns' guards don't run.
+# The last three would contradict the read_claude_code row.
 env_remove = ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
-              "OPENCODE_PERMISSION", "OPENCODE_PURE"]
+              "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
+              "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS", "OPENCODE_PERMISSION",
+              "OPENCODE_PURE"]
 
 [catalog.search]
 linux = ["~/.opencode/bin"]
@@ -89,14 +186,9 @@ windows = ['%USERPROFILE%\.opencode\bin', '%APPDATA%\npm']
 
 [catalog.modes.interactive]
 words = "opencode"
-args = []
-targets = ["terminal", "slot"]
 
 [catalog.modes.run]
 words = "opencode run"
-args = ["run"]
-targets = ["headless"]
-prompt = "argv"
 
 [catalog.help.opencode]
 command = ["opencode", "--help"]

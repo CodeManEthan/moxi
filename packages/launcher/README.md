@@ -312,6 +312,27 @@ passes none, the launch's `reach` line says why, and the launch goes on as befor
 harness with no `reach` row is not asked, so a Claude or Codex run's folder is made by
 its own `moxi rounds claim`.
 
+**OpenCode.** OpenCode has a composer of its own. In a terminal or a slot it starts
+as `opencode <folder>` with its first turn on `--prompt`; headless it runs
+`opencode run` with the first turn as the message words and `--dir <folder>`.
+Each launch composes one config object from its rows and hands it to OpenCode in
+`OPENCODE_CONFIG_CONTENT`, never writing OpenCode's own config files: `model`
+(`-m`), `agent` (`--agent`), `variant` (its effort: `--variant` headless, else
+the agent's `variant` setting, which needs `--agent`), `small_model`, `steps`
+(the agent's step cap, which needs `--agent`), `permission` (repeatable
+`<tool>[.<pattern>]=allow|ask|deny`, a posture row), `mcp_off` (servers turned
+off for the launch), `instruction_files`, `subagent_depth`, and `config`
+(repeatable `<dotted key>=<value>`: a key a row, the posture or an owner sets is
+refused, naming it). `--read-claude-code=false` keeps the launch from reading
+Claude Code's prompt and skills folders. `auto_approve` (`--auto`) is a posture
+row; its hidden spellings `--yolo` and `--dangerously-skip-permissions` are
+refused as it. A launch takes no comms name, standing instructions or skills
+keep-list in these modes (each refused, `not-carried`); resume and fork refuse it
+(`harness-not-reached`) until a launch can run under turns' OpenCode host, and
+with turns installed a launch still runs as above and says so in a warning line.
+Sign in with `opencode providers login`; the launcher reads no OpenCode sign-in
+status.
+
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
 `--target headless` starts the harness's non-interactive mode (`claude -p`, `codex exec`)
