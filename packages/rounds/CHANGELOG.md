@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A round's own step gets a scratch folder at `<cache dir>/step-scratch/<project>/<slug>/<step>`,
+  with a `.rounds-step` marker naming the round, step, host and time. The read API gains
+  `make_step_scratch(name, step)` at interface 8, its one writing call, which makes the
+  folder at the first ask; a claim of the step makes it too and prints its line before
+  the act line. The sweep removes an ended round's step folders through the trash, each
+  with a fresh trash entry, and a marked temporary folder beside a step's place that is
+  older than an hour.
+
 - `show` and a round's note read a finished stage with an open install step as
   `landed, not installed yet: N3 (how: update this environment from /opt/app)`, with
   the step's id and how, until the step closes. A finished stage with any other open
