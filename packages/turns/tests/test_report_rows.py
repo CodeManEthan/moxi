@@ -168,14 +168,16 @@ def test_a_child_s_end_not_taken_writes_no_row_of_its_own(parent, tmp_path):
 
 def test_a_post_accepted_after_the_flight_bound_placed_the_copy_leaves_one_passed_row(
         parent, tmp_path):
-    """The child's post reaches the route after the flight bound placed the held copy:
-    the text goes nowhere, and the parent's `passed` row is the only one."""
+    """The child's post reaches the route after the flight bound placed the held copy
+    and its row was written: the text goes nowhere, and the parent's `passed` row is the
+    only one."""
     parent.invocations.flight_s = 0.1
     parent.register_child("v1", "sub")
 
     class LateRoute(Route):
         def deliver(self, claim, invocation, text):
-            until(lambda: parent.invocations.state(invocation)["state"] == ENDED)
+            # The parent writes its row just after it takes the end, outside its locks.
+            until(lambda: rows_for(invocation))
             return super().deliver(claim, invocation, text)
 
     route = LateRoute()
