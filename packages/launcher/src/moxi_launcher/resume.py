@@ -245,10 +245,12 @@ def static_refusal(row: store.LaunchRow, session_id: str | None, *,
                                    "nothing to resume it into",
                        "launch it again in a terminal or a slot")
     if not session_id:
+        command = ("opencode --session <id>" if row.harness == "opencode"
+                   else f"{row.harness} resume")
         return Refused("no-session-id", f"launch {row.request_id} has no session id to "
                                         "resume",
                        f"a {row.harness} launch made without turns' host never "
-                       f"learned its session id: use {row.harness} resume")
+                       f"learned its session id: use {command}")
     if (row.harness == "codex" and row.identity and slots.links("comms")
             and not (codex_resume or _codex_resume)()):
         return Refused("not-yet", f"launch {row.request_id} runs Codex as comms name "

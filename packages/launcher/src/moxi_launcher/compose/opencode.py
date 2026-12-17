@@ -27,7 +27,10 @@ refused (`NotCarried`), never dropped.
 underneath the config rows (`catalog.Row.config_path`): a row wins over the same
 path in `config`. Its bytes are written with sorted keys. In `interactive` and
 `run` they go in `OPENCODE_CONFIG_CONTENT`; in `host` they go in a private run
-file the host reads (`--options-file`), since turns' host owns that variable.
+file the host reads (`--options-file`), since turns' host owns that variable. The
+`instruction_files` row is carried separately as repeatable `--instruction-file`
+flags because the host owns the config object's `instructions` key; turns puts its
+own instructions file first, then these.
 A `config` item whose key a row, the posture or an
 owner sets is refused (`catalog.refuse_config_keys`). A row whose path names
 `<agent>` (`steps`, and `variant` outside `run`) composes only when the `agent`
@@ -165,6 +168,8 @@ def config_object(values: Mapping[str, object], mode: str) -> dict:
         value = values.get(row.name)
         if not row.sets(value):
             continue
+        if row.name == "instruction_files" and mode == "host":
+            continue
         if row.name == "variant" and mode == "run":
             continue
         parts = tuple(path.split("."))
@@ -268,6 +273,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         argv: list[str] = [str(ctx.host), *flags,
                            "--options-file", options_file.path,
                            "--instructions-file", instructions_file.path]
+        for path in values.get("instruction_files") or ():
+            argv += ["--instruction-file", str(path)]
         if ctx.resume:
             argv += ["--resume", str(ctx.session_id)]
         if ctx.fork_of:

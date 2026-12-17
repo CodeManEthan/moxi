@@ -1290,6 +1290,33 @@ def launched(usage, brief, tmp_path, *argv: str) -> queue_store.Job:
     return job
 
 
+def test_reap_learns_an_opencode_run_session_from_its_log(
+        usage, brief, tmp_path):
+    write_rotation(("o1", "opencode", 1))
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage, Launcher(argv=("opencode", "run", "hi")))
+    job = find("j")
+    assert job.state == "running"
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = ?",
+                     (json.dumps({"mode": "run", "output_format": "json"}),
+                      job.request_id))
+        conn.commit()
+    finally:
+        conn.close()
+    write_run_log(job.request_id,
+                  '{"type":"step_start","sessionID":"ses_from_reap"}\n')
+
+    run_tick(usage)
+
+    conn = store.connect()
+    try:
+        assert store.get(conn, job.request_id).session_id == "ses_from_reap"
+    finally:
+        conn.close()
+
+
 def test_a_run_ending_zero_is_done_and_its_chain_told(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 0)

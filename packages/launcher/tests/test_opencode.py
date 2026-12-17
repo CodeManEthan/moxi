@@ -115,13 +115,14 @@ HOST_BIN = "/bin/moxi-turns-opencode-host"
 def hosted(work: Path, brief: str | None = None, *, target: str = "terminal",
            extra=(), resume: bool = False, fork_of: str | None = None,
            session_id: str | None = None, instructions: str | None = None,
+           runs_dir: str = "/state/runs",
            **typed):
     found = presets.read(write(""))
     resolved = presets.resolve(
         Request(typed={"harness": HARNESS, "target": target, **typed},
                 cwd=str(work), off_posture=True, extra=tuple(extra)),
         presets=found, available=NONE)
-    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief=brief,
+    ctx = Context(request_id="r1", actor="ann", runs_dir=runs_dir, brief=brief,
                   mode="host", chosen=frozenset(resolved.chosen), resume=resume,
                   fork_of=fork_of, session_id=session_id, host=HOST_BIN,
                   modules=frozenset({"turns"}), instructions=instructions)
@@ -290,6 +291,9 @@ def test_every_config_row_is_present_in_the_object_in_each_mode(work, row, mode)
     parts, want = expected_at(row)
     if row.name == "variant" and mode == "run":
         assert "--variant" in got.argv and "agent" not in config_of(got)
+    elif row.name == "instruction_files" and mode == "host":
+        assert "instructions" not in config_of(got)
+        assert list(got.argv)[-2:] == ["--instruction-file", "/inst.md"]
     else:
         assert at_path(config_of(got), parts) == want
 
@@ -709,6 +713,9 @@ def test_a_callers_owned_opencode_names_never_reach_the_child(work, mode, window
 HOST_FLAG_ROWS = [row for row in catalog.load(HARNESS)
                   if "host" in row.modes and row.modes["host"].flag
                   and row.name != "cwd"]
+HOST_REFUSED_ROWS = [row for row in catalog.load(HARNESS)
+                     if any(spelling.flag for spelling in row.modes.values())
+                     and "host" not in row.modes]
 
 
 @pytest.mark.parametrize("row", HOST_FLAG_ROWS, ids=[row.name for row in HOST_FLAG_ROWS])
@@ -721,10 +728,20 @@ def test_every_host_flag_row_composes_its_host_spelling(work, row):
     assert argv[start:start + len(tokens)] == list(tokens)
 
 
-@pytest.mark.parametrize("mode", ["interactive", "run", "host"])
-def test_every_modes_host_spellings_parse_and_refused_rows_are_refused(work, mode):
-    del work
-    assert set(catalog.MODES[HARNESS]) == {"interactive", "run", "host"}
+@pytest.mark.parametrize("row", HOST_FLAG_ROWS, ids=[row.name for row in HOST_FLAG_ROWS])
+def test_every_host_spelling_parses(row):
+    value = sample(row)
+    tokens = row.tokens("host", value, cwd="/work")
+    parsed = catalog.parse(tokens, HARNESS, available=NONE)
+    assert parsed.values[row.name] == value
+
+
+@pytest.mark.parametrize("row", HOST_REFUSED_ROWS,
+                         ids=[row.name for row in HOST_REFUSED_ROWS])
+def test_every_row_the_host_refuses_is_refused(work, row):
+    with pytest.raises(catalog.NotTaken) as caught:
+        hosted(work, target="slot", **{row.name: sample(row)})
+    assert caught.value.row == row.name and caught.value.mode == "host"
 
 
 def test_a_host_launch_spells_its_cwd_as_the_host_cwd(work):
@@ -738,7 +755,7 @@ def test_a_host_launch_hands_its_config_object_in_a_sorted_private_file(work):
                  config=["tool_output.max_lines=2000"])
     assert got.prompt is None and got.options_file is not None
     assert opencode.CONFIG_ENV not in got.env
-    assert got.options_file.path == "/state/runs/r1.opencode.json"
+    assert got.options_file.path == str(Path("/state/runs") / "r1.opencode.json")
     obj = config_of(got)
     assert obj == {"agent": {"build": {"steps": 3}},
                    "tool_output": {"max_lines": 2000}}
@@ -749,11 +766,26 @@ def test_a_host_launch_hands_its_config_object_in_a_sorted_private_file(work):
 def test_a_host_launch_writes_identity_instructions_and_posture_to_its_file(work):
     got = hosted(work, target="slot", instructions="stand here")
     assert got.instructions_file is not None
-    assert got.instructions_file.path == "/state/runs/r1.opencode.md"
+    assert got.instructions_file.path == str(Path("/state/runs") / "r1.opencode.md")
     assert "stand here" in got.instructions_file.text
     assert str(work) in got.instructions_file.text
     argv = list(got.argv)
     assert argv[argv.index("--instructions-file") + 1] == got.instructions_file.path
+
+
+def test_host_instruction_files_follow_turns_own_file(work, tmp_path):
+    from moxi_turns.opencode_host import launch_args
+
+    extra = [str(tmp_path / "one.md"), str(tmp_path / "two.md")]
+    runs_dir = tmp_path / "runs"
+    got = hosted(work, target="slot", instruction_files=extra,
+                 runs_dir=str(runs_dir))
+    assert got.options_file is not None and got.instructions_file is not None
+    common.write_prompt(got.options_file)
+    common.write_prompt(got.instructions_file)
+    parsed = launch_args(got.argv[1:])
+    assert "instructions" not in parsed["options"]
+    assert parsed["instruction_files"] == extra
 
 
 def test_a_host_launch_takes_its_first_turn_through_turns(work):

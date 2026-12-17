@@ -1025,4 +1025,4 @@ def test_an_opencode_session_with_no_id_is_refused_naming_its_harness(conn):
     row = store.get(conn, "r1")
     refused = resume.static_refusal(row, None)
     assert refused is not None and refused.code == "no-session-id"
-    assert "opencode" in refused.hint
+    assert "opencode --session <id>" in refused.hint
