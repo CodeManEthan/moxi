@@ -52,6 +52,21 @@ DROP_ADMITTED = ("drop", True)
 DROP_UNADMITTED = ("drop", False)
 
 
+class _Server(ThreadingHTTPServer):
+    """The fake's HTTP server, bound without a hostname lookup.
+
+    `HTTPServer.server_bind` calls `socket.getfqdn` for its display name. A launch waits
+    on this server from another process, so its listening time must not depend on the
+    system resolver.
+    """
+
+    def server_bind(self):
+        import socketserver
+
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def mint(prefix: str) -> str:
     ms = int(time.time() * 1000)
     tail = "".join(random.choice(string.ascii_letters + string.digits) for _ in range(14))
@@ -122,7 +137,7 @@ class FakeOpenCode:
             def do_POST(self):
                 fake.handle(self, "POST")
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = _Server(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
