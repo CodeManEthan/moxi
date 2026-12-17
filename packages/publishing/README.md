@@ -429,6 +429,7 @@ full-jobs = [                      # the jobs on the other systems that must pas
     "other (macos-latest)",
     "secrets-windows",
 ]
+excusable-systems = ["macos", "windows"]   # where a tag may excuse a failed job
 ```
 
 A package on `not-ready` is still built and tested; it moves to `ready` by its own commit
@@ -440,6 +441,11 @@ and `moxi-dev check` refuses it. Without `ready`, only `not-ready` counts.
 released, and the gate names the missing key. `full-jobs` names each job by its exact
 name, a matrix leg as GitHub shows it (`other (windows-latest)`), so a leg missing from
 the run refuses rather than passing on its siblings.
+`excusable-systems` names the systems, from `linux`, `macos` and `windows`, on which a
+tag may excuse a `full-jobs` job that did not pass. It defaults to none: left out or
+empty, every `full-jobs` job must pass. Which systems to list is your project's choice;
+a value that is not a list of those names refuses check 3. `check-job` is never
+excusable, whatever the setting says.
 
 ### The tag gate
 

@@ -26,10 +26,16 @@ same values the local gate does:
     check-workflow = "ci.yml"            # the workflow file of the check job
     check-job = "linux"                  # the job that must pass on main at the commit
     full-jobs = ["other (windows-latest)", "secrets-windows"]   # and these, in that run
+    excusable-systems = ["windows"]      # the systems a tag may excuse a failed job on
 
 When the table holds `ready`, every member must be on exactly one of the two lists, so a
 member added later is never ready by default: one on neither or on both counts as not
 ready, and `moxi-dev check` refuses it. Without `ready`, only `not-ready` counts.
+
+`excusable-systems` names the systems, from `linux`, `macos` and `windows`, on which a tag
+may excuse a `full-jobs` job that did not pass. It defaults to none, so every `full-jobs`
+job must pass. Check 3 reads it, and a value that is not a list of those names refuses.
+`check-job` is never excusable, whatever the setting says.
 
 `gate` decides whether a tag may release. `moxi publishing tag`, the push piece and
 `moxi publishing ci gate` all call it; only where the main ref comes from differs. Its
@@ -42,8 +48,9 @@ seven checks, for a tag on commit C naming distribution D and version V:
 3. main and green: C is on the first-parent line of the main ref, and GitHub has a run
    of `check-workflow`, from a push to the main branch, at C, in which `check-job`
    concluded `success` and so did every job named exactly as a `full-jobs` name. A
-   `full-jobs` name with no such job, a job concluded any other way, or a missing or
-   empty `full-jobs` refuses; a job still running refuses with "wait for it". The jobs
+   `full-jobs` name with no such job, a job concluded any other way, a missing or empty
+   `full-jobs`, or an `excusable-systems` that is not a list of systems refuses; a job
+   still running refuses with "wait for it". The jobs
    read are the run's latest attempt (the jobs list's default), and each `full-jobs`
    job's conclusion goes in the verdict's notes;
 4. ready: D is not on the not-ready list at C, and, where the table keeps a ready list,
@@ -81,6 +88,9 @@ READY = "ready"
 CHECK_WORKFLOW = "check-workflow"
 CHECK_JOB = "check-job"
 FULL_JOBS = "full-jobs"
+EXCUSABLE_SYSTEMS = "excusable-systems"
+#: The systems `excusable-systems` may name, as a job's runner labels tell them.
+SYSTEMS = ("linux", "macos", "windows")
 #: Where GitHub's API and the package index are read; tests point these at a fake.
 GITHUB_API_ENV = "MOXI_PUBLISHING_GITHUB_API_URL"
 PYPI_ENV = "MOXI_PUBLISHING_PYPI_URL"
@@ -362,6 +372,16 @@ class Workspace:
                 isinstance(x, str) and x.strip() for x in listed):
             raise ReleaseError(f"[tool.{TABLE}] {FULL_JOBS} is not a list of job names")
         return listed
+
+    def excusable_systems(self) -> frozenset[str]:
+        """The systems `excusable-systems` names; empty when the key is missing or empty.
+        Raises `ReleaseError` when it is not a list of names from `SYSTEMS`."""
+        listed = self.table.get(EXCUSABLE_SYSTEMS, [])
+        if not isinstance(listed, list) or not all(
+                isinstance(x, str) and x in SYSTEMS for x in listed):
+            raise ReleaseError(f"[tool.{TABLE}] {EXCUSABLE_SYSTEMS} is not a list of "
+                               f"systems from {', '.join(SYSTEMS)}: {listed!r}")
+        return frozenset(listed)
 
     def setting(self, key: str) -> str | None:
         value = self.table.get(key)
@@ -834,6 +854,7 @@ def _main(*, git, ws, where, web, verdict, **_):
     if not full:
         return False, (f"[tool.{TABLE}] has no {FULL_JOBS}, so nothing says which jobs "
                        f"beside {job} to wait for")
+    ws.excusable_systems()  # a bad value refuses before GitHub is read
     if not where.github:
         return False, "no GitHub repo is set (moxi-publishing.github); enable with --github"
     from urllib.parse import quote
@@ -1057,6 +1078,7 @@ __all__ = [
     "CORE",
     "Changelog",
     "Check",
+    "EXCUSABLE_SYSTEMS",
     "Floor",
     "GITHUB_API_ENV",
     "Heading",
@@ -1067,6 +1089,7 @@ __all__ = [
     "READ_TIMEOUT_S",
     "ReleaseError",
     "SEPARATOR",
+    "SYSTEMS",
     "TABLE",
     "Verdict",
     "Web",

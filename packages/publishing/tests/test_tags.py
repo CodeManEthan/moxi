@@ -230,6 +230,33 @@ def test_a_bad_not_ready_list_is_an_error(repo):
         ws.not_ready()
 
 
+@pytest.mark.parametrize("line, want", [
+    (None, frozenset()),
+    ("excusable-systems = []\n", frozenset()),
+    ('excusable-systems = ["windows"]\n', frozenset({"windows"})),
+    ('excusable-systems = ["macos", "windows", "linux"]\n',
+     frozenset({"linux", "macos", "windows"})),
+])
+def test_the_excusable_systems_are_none_unless_set(repo, line, want):
+    release_files(repo)
+    if line:
+        with (repo / "pyproject.toml").open("a") as fh:
+            fh.write(line)
+    assert tags.work_tree_workspace(str(repo)).excusable_systems() == want
+
+
+@pytest.mark.parametrize("value", ['"windows"', '["Windows"]', '["ubuntu-latest"]',
+                                   '["windows", 1]', '[""]'])
+def test_excusable_systems_outside_linux_macos_and_windows_is_an_error(repo, value):
+    release_files(repo)
+    with (repo / "pyproject.toml").open("a") as fh:
+        fh.write(f"excusable-systems = {value}\n")
+    with pytest.raises(tags.ReleaseError,
+                       match="excusable-systems is not a list of systems from linux, macos, "
+                             "windows"):
+        tags.work_tree_workspace(str(repo)).excusable_systems()
+
+
 # -- the release reader ---------------------------------------------------------------------
 
 @pytest.fixture
@@ -586,6 +613,29 @@ def test_check_3_refuses_a_missing_or_bad_full_jobs(repo, remote, fake, line, sa
     git(repo, "push", "-q", "origin", "main")
     fake.green(head(repo))
     failed(run_gate(repo, fake, "proj-a-v0.1.0"), 3, says)
+
+
+def excusable_repo(repo, fake, value):
+    """`repo`'s release workspace with `excusable-systems = value`, pushed, its run green."""
+    release_files(repo)
+    with (repo / "pyproject.toml").open("a") as fh:
+        fh.write(f"excusable-systems = {value}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "Excusable systems")
+    git(repo, "push", "-q", "origin", "main")
+    fake.green(head(repo))
+    fake.publish("proj-a", "0.0.9")
+
+
+def test_check_3_refuses_a_bad_excusable_systems(repo, remote, fake):
+    excusable_repo(repo, fake, '["mac"]')
+    failed(run_gate(repo, fake, "proj-a-v0.1.0"), 3, "excusable-systems is not a list")
+
+
+def test_check_3_passes_a_green_run_with_excusable_systems_set(repo, remote, fake):
+    excusable_repo(repo, fake, '["macos", "windows"]')
+    verdict = run_gate(repo, fake, "proj-a-v0.1.0")
+    assert verdict.passed, verdict.lines()
 
 
 def test_check_4_refuses_a_package_on_the_not_ready_list(repo, remote, fake):

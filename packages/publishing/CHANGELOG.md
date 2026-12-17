@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `[tool.moxi-publishing]` takes `excusable-systems`, the systems (`linux`, `macos`,
+  `windows`) on which a tag may excuse a `full-jobs` job that did not pass. It defaults
+  to none, which leaves the gate as it was; `check-job` is never excusable. Check 3
+  refuses a value that is not a list of those names.
 - `bump` sets each released package's floors on the other packages it requires to the
   versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when
   that package is in the run or released. It refuses a run that leaves out a package its
