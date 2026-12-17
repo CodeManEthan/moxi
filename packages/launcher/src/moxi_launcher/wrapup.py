@@ -35,11 +35,11 @@ written stands as asked.
   that doesn't parse) leaves the switch as it was and asks nothing. It writes one line
   naming the error, once for each distinct error, and reads again at the next poll.
 - an unconfirmed wrap-up, whether the switch or the tick asked it: every `SWITCH_POLL_S`
-  it reads the same turns delivery again by its ref, until turns says it started, was
-  refused or was lost, or the run ends. For a switch-off ask, a clean read that the
-  switch is on makes one last delivery read and then stops. A late start writes a second
-  `wrap` event, outcome `started`, detail `late`, which clears the warning `queue list`
-  shows.
+  it finds a new one and holds one turns wait on its delivery until turns says it
+  started, was refused or was lost, or the run ends. A late start is kept until the
+  waiter's thread writes a second `wrap` event, outcome `started`, detail `late`, which
+  clears the warning `queue list` shows. At the run's end it spends at most
+  `FOLLOW_END_WAIT_S` collecting and recording the answer before the `ended` event.
 - a slot run's first turn: unless the job set `--keep-open`, once the first turn was sent
   and has ended (turns reads a turn started and none open), it exits the session with the
   launcher's `exit-session`, which reads the session quiet first; a held exit is tried
@@ -374,7 +374,7 @@ class Watch:
         self.plain_last: Any = None
         #: The plain turn-end whys already said, each said once.
         self.plain_whys: set[str] = set()
-        #: The wrap-up re-read errors already said, each said once.
+        #: The held wrap-wait errors already said, each said once.
         self.follow_errors: set[str] = set()
         self.follow_pending_errors: list[str] = []
         self.follow_answer: Any | None = None
