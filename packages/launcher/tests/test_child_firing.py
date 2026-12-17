@@ -5,6 +5,7 @@ limit."""
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import subprocess
@@ -28,6 +29,8 @@ if turns is None:
 PARENT_SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 CHILD_SID = "9a8b7c6d-1111-4222-8333-444455556666"
 REPORT_ENV = turns.REPORT_ENV
+#: turns' own invocation registry, the one its endpoint keeps, reached through its API.
+turns_invocations = importlib.import_module(f"{turns.__name__}.invocations")
 
 
 @dataclass
@@ -1544,14 +1547,12 @@ class AskSession:
 
     def register_invocation(self, invocation, child_name, *, launch_s=None, life_s=None,
                             lifetime="until-report", keep_open=False, **_facts):
-        from moxi_turns import invocations
-
         self.turns.registered.append(invocation)
         taken = self.turns.registry.register(invocation, child_name, launch_s=launch_s or 30,
                                              life_s=life_s, lifetime=lifetime,
                                              keep_open=keep_open)
         if isinstance(taken, str):
-            return {"state": invocations.OWED, "invocation": taken}
+            return {"state": turns_invocations.OWED, "invocation": taken}
         return self.turns.registry.state(invocation)
 
     def invocation(self, invocation):
@@ -1592,9 +1593,7 @@ class AskTurns:
 @pytest.fixture
 def ask_turns():
     """turns with its own invocation registry, closed at the test's end."""
-    from moxi_turns.invocations import Invocations
-
-    registry = Invocations(flight_s=10.0, on_end=lambda _inv: None)
+    registry = turns_invocations.Invocations(flight_s=10.0, on_end=lambda _inv: None)
     yield AskTurns(registry)
     registry.close("the test ended")
 
