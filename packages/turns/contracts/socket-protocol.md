@@ -775,10 +775,15 @@ the connection lives, the Stop sends the notification
 `stops.answer {ask, reason}`, where `reason` is a string or null: a string holds the turn
 open with that text, null lets it end. Result `{taken: bool}`. `taken` is false for a late
 answer, past `stop_handler.wait_ms` (turns config, default 2000), which let the turn end,
-or for an unknown `ask`. The report check, listeners and handler share that one bound.
-On a second Stop whose `stop_hook_active` is true, listeners are told but their answers
-are ignored, so a listener holds a Stop once; the report check and the handler act on
-it as on any Stop. Closing the connection gives the handler up.
+or for an unknown `ask`. The report check, listeners and handler share that one bound,
+but for one case: a reporting child that awaits the main agent's reply (its duty's
+`await_by`), on a harness that can steer, first waits in the check for that reply, up to
+`report.await_wait_ms` (default 60000), ended sooner by the run limit and held under the
+harness's own Stop hook limit; the listeners and handler then count
+`stop_handler.wait_ms` from that wait's end. On a second Stop whose `stop_hook_active` is
+true, listeners are told but their answers are ignored, so a listener holds a Stop once;
+the report check and the handler act on it as on any Stop. Closing the connection gives
+the handler up.
 
 ### `environ`
 

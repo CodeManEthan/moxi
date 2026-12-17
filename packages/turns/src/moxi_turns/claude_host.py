@@ -624,7 +624,7 @@ class ClaudeHostHarness(Harness):
         events = [
             ("SessionStart", endpoint.listen_wait_s + 1),
             ("UserPromptSubmit", endpoint.prompt_wait_s + 1),
-            ("Stop", endpoint.stop_wait_s + 1),
+            ("Stop", endpoint.stop_bound_s + 1),
         ]
         if endpoint.floors.rows:
             events.append(("PostToolUse", round(endpoint.after_tool_wait_s
