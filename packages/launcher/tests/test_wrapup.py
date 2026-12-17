@@ -6,6 +6,7 @@ switch-off, recorded on the run; a hand-off the queue asked for continues with n
 from __future__ import annotations
 
 import os
+import threading
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -405,6 +406,15 @@ def unconfirmed_watch(tmp_path, turns, *, found=None):
     return job, conn, watch, clock
 
 
+def wait_until(call, *, tries=200):
+    """Wait briefly for a test thread to publish a state change."""
+    for _ in range(tries):
+        if call():
+            return
+        threading.Event().wait(0.005)
+    pytest.fail("the held wrap thread did not publish its result")
+
+
 def test_the_switch_watch_records_a_late_started_wrap_and_clears_its_warning(tmp_path):
     turns = Turns()
     turns.follow_answers.append(SimpleNamespace(KIND="started", turn_id="t2"))
@@ -421,13 +431,14 @@ def test_the_switch_watch_records_a_late_started_wrap_and_clears_its_warning(tmp
         assert turns.waited_refs == []
         clock.now += wrapup.SWITCH_POLL_S
         watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
         clock.now += wrapup.SWITCH_POLL_S
         watch(store.get(conn, job.request_id))
     finally:
         conn.close()
 
     assert turns.waited_refs == [
-        (f"queue-wrap:{job.request_id}", "s1", "started", 0)]
+        (f"queue-wrap:{job.request_id}", "s1", "started", None)]
     assert watch.lines[-1] == "wrap-up started late"
     wraps = events(job, "wrap")
     assert [event.detail["outcome"] for event in wraps] == ["unconfirmed", "started"]
@@ -441,17 +452,20 @@ def test_the_switch_watch_records_a_late_started_wrap_and_clears_its_warning(tmp
     assert len(events(job, "notice")) == 1
 
 
-def test_an_unconfirmed_wrap_is_read_again_until_turns_answers(tmp_path):
+def test_an_unconfirmed_wrap_is_read_again_until_turns_answers(tmp_path, monkeypatch):
     turns = Turns()
     turns.follow_answers += [TimeoutError(), TimeoutError()]
+    monkeypatch.setattr(wrapup, "FOLLOW_RETRY_S", 0.005)
+    monkeypatch.setattr(wrapup, "FOLLOW_END_WAIT_S", 0.01)
     job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
     try:
-        for _ in range(3):
-            clock.now += wrapup.SWITCH_POLL_S
-            watch(store.get(conn, job.request_id))
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: len(turns.waited_refs) >= 3)
+        watch.at_end()
     finally:
         conn.close()
-    assert len(turns.waited_refs) == 3
+    assert len(turns.waited_refs) >= 3
     assert [e.detail["outcome"] for e in events(job, "wrap")] == ["unconfirmed"]
     assert "not confirmed" in running_line()
 
@@ -462,9 +476,10 @@ def test_a_refused_or_lost_wrap_is_read_no_more(tmp_path, kind):
     turns.follow_answers.append(SimpleNamespace(KIND=kind, reason="gone"))
     job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
     try:
-        for _ in range(3):
-            clock.now += wrapup.SWITCH_POLL_S
-            watch(store.get(conn, job.request_id))
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+        watch(store.get(conn, job.request_id))
     finally:
         conn.close()
     assert len(turns.waited_refs) == 1
@@ -481,29 +496,34 @@ def test_a_wrap_that_starts_as_the_switch_returns_on_is_recorded_then_read_no_mo
     job, conn, watch, clock = unconfirmed_watch(tmp_path, turns, found=found)
     found["queue.enabled"] = True
     try:
-        for _ in range(2):
-            clock.now += wrapup.SWITCH_POLL_S
-            watch(store.get(conn, job.request_id))
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+        watch(store.get(conn, job.request_id))
     finally:
         conn.close()
     assert turns.waited_refs == [
-        (f"queue-wrap:{job.request_id}", "s1", "started", 0)]
+        (f"queue-wrap:{job.request_id}", "s1", "started", None)]
     assert [e.detail["outcome"] for e in events(job, "wrap")] == [
         "unconfirmed", "started"]
-    assert watch.lines.count("switch on: the unconfirmed wrap-up is read no more") == 1
+    assert watch.lines[-1] == "wrap-up started late"
 
 
-def test_a_turns_error_on_a_re_read_is_said_once(tmp_path):
+def test_a_turns_error_on_a_re_read_is_said_once(tmp_path, monkeypatch):
     turns = Turns()
     turns.follow_answers += [RuntimeError("endpoint gone"), RuntimeError("endpoint gone")]
+    monkeypatch.setattr(wrapup, "FOLLOW_RETRY_S", 0.005)
+    monkeypatch.setattr(wrapup, "FOLLOW_END_WAIT_S", 0.01)
     job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
     try:
-        for _ in range(2):
-            clock.now += wrapup.SWITCH_POLL_S
-            watch(store.get(conn, job.request_id))
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: len(turns.waited_refs) >= 2)
+        watch(store.get(conn, job.request_id))
+        watch.at_end()
     finally:
         conn.close()
-    assert len(turns.waited_refs) == 2
+    assert len(turns.waited_refs) >= 2
     assert sum(line.startswith("wrap-up unread: ") for line in watch.lines) == 1
 
 
@@ -521,12 +541,56 @@ def test_a_wrap_mark_ask_is_read_again_by_the_waiter(tmp_path, monkeypatch):
     try:
         clock.now += wrapup.SWITCH_POLL_S
         watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+        watch(store.get(conn, job.request_id))
     finally:
         conn.close()
     wraps = events(job, "wrap")
     assert [(e.detail["outcome"], e.detail.get("detail")) for e in wraps] == [
         ("unconfirmed", "not started within 30 s"), ("started", "late")]
     assert "wrap-up" not in running_line()
+
+
+def test_a_wrap_that_starts_just_before_its_run_ends_is_recorded_started(
+        tmp_path, monkeypatch):
+    """A held delivery catches a start between the old 30-second reads."""
+    turns = Turns()
+    turns.answer = TimeoutError()
+    started = threading.Event()
+
+    def wait_ref(ref, *, session_id, until="ended", timeout_s=None):
+        turns.waited_refs.append((ref, session_id, until, timeout_s))
+        if timeout_s == 0 or not started.wait(1):
+            raise TimeoutError
+        return SimpleNamespace(KIND="started", turn_id="t2")
+
+    turns.wait_ref = wait_ref
+    job = running(tmp_path, rule="", notify="lead")
+    clock = Clock()
+    conn, watch, _ = a_watch(job, found={"queue.enabled": False}, turns=turns,
+                             clock=clock)
+
+    def status(_pid):
+        clock.now += 10
+        if clock.now >= 100:
+            started.set()
+        return 0 if clock.now >= 110 else None
+
+    monkeypatch.setattr(waiter.time, "sleep", lambda _seconds: started.wait(0.01))
+    try:
+        waiter.follow(conn, job.request_id, 4242, status=status, clock=clock,
+                      watch=watch)
+        ended = [event for event in store.events(conn, job.request_id)
+                 if event.kind == "ended"]
+    finally:
+        conn.close()
+
+    wraps = events(job, "wrap")
+    assert [(event.detail["outcome"], event.detail.get("detail"))
+            for event in wraps] == [("unconfirmed", "not started within 30 s"),
+                                    ("started", "late")]
+    assert [event.kind for event in ended] == ["ended"]
+    assert watch.lines[-1] == "wrap-up started late"
 
 
 def launcher_config(text: str) -> None:

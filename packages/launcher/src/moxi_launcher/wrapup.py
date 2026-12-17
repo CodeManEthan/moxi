@@ -64,6 +64,7 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -79,6 +80,12 @@ SWITCH_POLL_S = 30.0
 EXIT_POLL_S = 30.0
 #: How long the steer waits for turns to say it went in, in seconds.
 STEER_WAIT_S = 30.0
+#: How long a held wrap wait pauses before retrying turns, in seconds.
+FOLLOW_RETRY_S = 5.0
+#: The run-end budget for collecting and recording a held wrap answer, in seconds.
+FOLLOW_END_WAIT_S = 2.0
+#: How long a running waiter gives the queue lock when recording a held answer.
+FOLLOW_LOCK_WAIT_S = 0.5
 #: How long a waiter waits for the queue's lock to record its ask.
 LOCK_WAIT_S = 60.0
 #: How much of a plain launch's first-turn word its record is matched by.
@@ -369,6 +376,15 @@ class Watch:
         self.plain_whys: set[str] = set()
         #: The wrap-up re-read errors already said, each said once.
         self.follow_errors: set[str] = set()
+        self.follow_pending_errors: list[str] = []
+        self.follow_answer: Any | None = None
+        self.follow_record: dict[str, Any] | None = None
+        self.follow_late: dict[str, Any] | None = None
+        self.follow_thread: threading.Thread | None = None
+        self.follow_stop = threading.Event()
+        self.follow_ready = threading.Event()
+        self.follow_guard = threading.Lock()
+        self.follow_done = False
 
     def __call__(self, row: store.LaunchRow | None) -> None:
         try:
@@ -430,9 +446,12 @@ class Watch:
             self._say("switch off: the run finishes")
 
     def _follow_wrap(self) -> None:
-        """Read an `unconfirmed` wrap-up's delivery again by its ref, and record a late
-        start. Stops at the run's end; for a switch-off ask, reads once when the switch
-        is back on and then stops."""
+        """Hold one wait on an `unconfirmed` wrap and record its answer here."""
+        self._say_follow_errors()
+        if self._record_follow(FOLLOW_LOCK_WAIT_S) or self.follow_done:
+            return
+        if self.follow_thread is not None:
+            return
         if self.wrap_due is None or self.clock() < self.wrap_due:
             return
         self.wrap_due = self.clock() + SWITCH_POLL_S
@@ -446,49 +465,109 @@ class Watch:
         ref, session_id = record.get("ref"), record.get("session_id")
         if not isinstance(ref, str) or not isinstance(session_id, str):
             return
-        stop_after_read = record.get("why") == SWITCH_OFF and self._switch_reads_on()
-        if stop_after_read:
-            self.wrap_due = None
-            self._say("switch on: the unconfirmed wrap-up is read no more")
         turns = self.turns if self.turns is not None else _turns()
         if turns is None:
             return
-        try:
-            value = turns.wait_ref(ref, session_id=session_id, until="started",
-                                   timeout_s=0)
-        except TimeoutError:
+        self.follow_record = dict(record)
+        self.wrap_due = None
+        self.follow_thread = threading.Thread(
+            target=self._hold_wrap,
+            args=(turns, ref, session_id),
+            name=f"moxi-wrap-{self.request_id}",
+            daemon=True,
+        )
+        self.follow_thread.start()
+
+    def _hold_wrap(self, turns: Any, ref: str, session_id: str) -> None:
+        """Wait for turns on a daemon thread, keeping answers for the waiter thread."""
+        while not self.follow_stop.is_set():
+            try:
+                value = turns.wait_ref(ref, session_id=session_id, until="started")
+            except TimeoutError:
+                if self.follow_stop.wait(FOLLOW_RETRY_S):
+                    return
+                continue
+            except Exception as exc:  # noqa: BLE001 -- the waiter says turns' failure
+                with self.follow_guard:
+                    self.follow_pending_errors.append(_why(exc))
+                self.follow_ready.set()
+                if self.follow_stop.wait(FOLLOW_RETRY_S):
+                    return
+                continue
+            with self.follow_guard:
+                self.follow_answer = value
+            self.follow_ready.set()
             return
-        except Exception as exc:  # noqa: BLE001 -- turns' failure is said, never raised
-            words = _why(exc)
+
+    def _say_follow_errors(self) -> None:
+        with self.follow_guard:
+            errors, self.follow_pending_errors = self.follow_pending_errors, []
+        for words in errors:
             if words not in self.follow_errors:
                 self.follow_errors.add(words)
                 self._say(f"wrap-up unread: {words}")
-            return
+
+    def _record_follow(self, lock_wait_s: float) -> bool:
+        """Record a held terminal answer; keep a late start while its lock stays busy."""
+        with self.follow_guard:
+            value = self.follow_answer
+        if value is None or self.follow_record is None:
+            return False
         kind = getattr(value, "KIND", None)
         if kind in ("refused", "lost"):
-            self.wrap_due = None
             reason = getattr(value, "reason", "") or kind
             self._say(f"wrap-up not started: {kind}: {reason}")
-            return
+            self._finish_follow()
+            return True
         if kind != "started":
-            return
-        late = {"why": record["why"], "outcome": "started", "detail": "late",
-                "ref": ref, "at": store.now()}
+            return False
+        if self.follow_late is None:
+            self.follow_late = {
+                "why": self.follow_record["why"],
+                "outcome": "started",
+                "detail": "late",
+                "ref": self.follow_record["ref"],
+                "at": store.now(),
+            }
         try:
-            wrote = _locked(self.lock, LOCK_WAIT_S,
-                            lambda: _record(self.conn, self.request_id, late))
+            wrote = _locked(self.lock, lock_wait_s,
+                            lambda: _record(self.conn, self.request_id, self.follow_late))
         except files.LockTimeout:
-            return
-        self.wrap_due = None
+            return False
         if wrote:
             self._say("wrap-up started late")
+        self._finish_follow()
+        return True
 
-    def _switch_reads_on(self) -> bool:
-        """Whether a clean read of the settings has the queue's switch on."""
-        try:
-            return _switch_on(self.settings())
-        except Exception:  # noqa: BLE001 -- a failed read leaves the switch as it was
-            return False
+    def _finish_follow(self) -> None:
+        self.follow_done = True
+        self.wrap_due = None
+        self.follow_stop.set()
+
+    def at_end(self) -> None:
+        """Spend at most two seconds collecting and recording a held wrap answer."""
+        if self.follow_thread is None or self.follow_done:
+            return
+        deadline = time.monotonic() + FOLLOW_END_WAIT_S
+        while True:
+            self._say_follow_errors()
+            with self.follow_guard:
+                answered = self.follow_answer is not None
+            if answered:
+                break
+            left_s = deadline - time.monotonic()
+            if left_s <= 0:
+                self._finish_follow()
+                return
+            self.follow_ready.wait(left_s)
+            self.follow_ready.clear()
+        left_s = max(0.0, deadline - time.monotonic())
+        if not self._record_follow(left_s):
+            with self.follow_guard:
+                kind = getattr(self.follow_answer, "KIND", None)
+            if kind == "started":
+                self._say("wrap-up started late, unrecorded: the queue's lock was busy")
+            self._finish_follow()
 
     def _first_turn_exit(self, row: store.LaunchRow) -> None:
         if self.exit_due is None or self.clock() < self.exit_due:
@@ -723,7 +802,28 @@ def watch(conn: sqlite3.Connection, request_id: str, *, lock: Path,
                  keep_open=bool(job.settings.get("keep_open")))
 
 
-__all__ = ["ASKING", "END_COMMAND", "EVENT", "EXIT_POLL_S", "HELD_CLEARED_EVENT",
-           "HELD_EVENT", "LOCK_BUSY", "LOCK_WAIT_S", "OPENING_CHARS", "STEER",
-           "STEER_WAIT_S", "SWITCH_OFF", "SWITCH_POLL_S", "Watch", "ask", "first_turn_ended",
-           "plain_turn_ended", "session_of", "warning", "watch"]
+__all__ = [
+    "ASKING",
+    "END_COMMAND",
+    "EVENT",
+    "EXIT_POLL_S",
+    "FOLLOW_END_WAIT_S",
+    "FOLLOW_LOCK_WAIT_S",
+    "FOLLOW_RETRY_S",
+    "HELD_CLEARED_EVENT",
+    "HELD_EVENT",
+    "LOCK_BUSY",
+    "LOCK_WAIT_S",
+    "OPENING_CHARS",
+    "STEER",
+    "STEER_WAIT_S",
+    "SWITCH_OFF",
+    "SWITCH_POLL_S",
+    "Watch",
+    "ask",
+    "first_turn_ended",
+    "plain_turn_ended",
+    "session_of",
+    "warning",
+    "watch",
+]
