@@ -93,8 +93,8 @@ from . import readings as store
 from .readings import CLAUDE, CODEX, FIVE_HOUR, GROK, SEVEN_DAY, Reading
 # The row states, labels and main limits live in `windows`, which the status line segment
 # loads alone; they are imported back here so callers find them where they always have.
-from .windows import (FRESH, LABELS, MAIN_LIMIT, NO_PERCENT, RESET, ROW_STATES,
-                      UNAVAILABLE, label, row_state, windows)
+from .windows import (DISABLED, FRESH, LABELS, MAIN_LIMIT, NO_PERCENT, RESET,
+                      ROW_STATES, UNAVAILABLE, label, row_state, windows)
 
 if TYPE_CHECKING:
     import sqlite3
@@ -353,7 +353,8 @@ class Window:
 def limits(*, harness: str | None = None, now: float | None = None, pull: bool = True,
            env: Mapping[str, str] | None = None,
            usage_account: str | None = None) -> Limits:
-    """The limit rows of `harness` (`claude`, `codex`, `grok`, or None for all) at `now`.
+    """The limit rows of `harness` (every harness in `harnesses.LIMITS`, or None
+    for all) at `now`.
 
     ``usage_account`` selects one stable id before windows are picked. With a harness
     and no id, its sole or configured default account is the compatibility account;
@@ -375,6 +376,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     wanted = tuple(dict.fromkeys(account.harness for account in targets))
     notes: list[str] = []
     pulled: Pull | None = None
+    command_outcomes: dict[tuple[str, str], Any] = {}
     conn = store.open_store(env)
     try:
         done = store.last_prune(conn)
@@ -397,6 +399,10 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
                                         source_root=account.source_root,
                                         usage_account_id=account.id,
                                         include_legacy=not account.configured))
+        if pull:
+            command_outcomes, notes = _run_command_readers(
+                conn, targets, now=now, days=days, settings=settings, env=env,
+                notes=notes)
         found = _stored(conn, targets, store.cutoff(now, days))
     finally:
         conn.close()
@@ -422,6 +428,12 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     if pulled is not None and not pulled.ok:
         after = float(settings["limits.codex_pull_after_s"])
         rows = [_with_note(row, now, after, pulled.reason) for row in rows]
+    for (account_id, name), result in command_outcomes.items():
+        notes.extend(result.notes)
+        if result.ok:
+            continue
+        rows = [_with_command_note(row, result) if row.usage_account_id == account_id
+                and row.harness == name else row for row in rows]
     return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes))
 
 
@@ -659,6 +671,8 @@ def window_row(harness: str, found: list[Reading], *, now: float,
     """The row of one window from its readings (all of one window, at least one)."""
     winner = pick(harness, found, now)
     state, reason = row_state(winner.used_percent, winner.resets_at, now)
+    if _load_extra(winner.extra).get("disabled") is True:
+        state, reason = UNAVAILABLE, DISABLED
     reported = _last_report_at(found, winner)
     full_at = None
     projection = None
@@ -925,6 +939,91 @@ def _maybe_pull(conn: sqlite3.Connection, *, now: float, days: float,
     if pulled.tried:
         store.note_pull(conn, now=now, failed=not pulled.ok)
     return pulled
+
+
+def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: float,
+                         days: float, settings: Any, env: Mapping[str, str] | None,
+                         notes: list[str]) -> tuple[dict[tuple[str, str], Any], list[str]]:
+    """Claim and run the due harness usage commands for `targets`, side by side."""
+    from . import limit_commands
+
+    outcomes: dict[tuple[str, str], Any] = {}
+    jobs: list[Any] = []
+    job_keys: list[tuple[str, str]] = []
+    for account in targets:
+        reader = limit_commands.reader_for(account.harness)
+        if reader is None:
+            continue
+        key = (account.id, account.harness)
+        if not limit_commands.is_on(reader, settings):
+            outcomes[key] = limit_commands.CommandRead(
+                harness=reader.harness, outcome=limit_commands.TURNED_OFF,
+                reason=limit_commands.reason_for(reader, limit_commands.TURNED_OFF,
+                                                 env=env))
+            continue
+        if not _is_process_root(account, env):
+            outcomes[key] = limit_commands.CommandRead(
+                harness=reader.harness, outcome=limit_commands.OTHER_ACCOUNT,
+                reason=limit_commands.reason_for(reader, limit_commands.OTHER_ACCOUNT,
+                                                 env=env))
+            continue
+        after = limit_commands.pull_after_s(reader, settings)
+        ownership = ("(usage_account_id = ? OR usage_account_id IS NULL)"
+                     if not account.configured else "usage_account_id = ?")
+        newest = conn.execute(
+            f"SELECT max(observed_at) FROM readings WHERE {ownership} AND harness = ?",
+            (account.id, account.harness)).fetchone()[0]
+        if newest is not None and now - newest < after:
+            continue
+        last = store.command_read(conn, usage_account_id=account.id,
+                                  harness=account.harness)
+        last_attempt = None
+        if last is not None:
+            times = [value for value in (last["claimed_at"], last["tried_at"])
+                     if value is not None]
+            last_attempt = max(times) if times else None
+        if last_attempt is not None and now - last_attempt < after:
+            if last is not None and last["outcome"] and last["outcome"] != limit_commands.OK:
+                outcomes[key] = limit_commands.CommandRead(
+                    harness=reader.harness, outcome=last["outcome"],
+                    reason=limit_commands.reason_for(
+                        reader, last["outcome"], env=env, version=last["version"],
+                        exit_code=last["exit_code"]),
+                    exit_code=last["exit_code"], version=last["version"],
+                    version_ok=last["version_ok"])
+            continue
+        if not store.claim_command_read(conn, usage_account_id=account.id,
+                                       harness=account.harness, now=now, after_s=after):
+            continue
+
+        def job(on_start: Any, on_done: Any, *, _reader: Any = reader,
+                _account: Any = account) -> tuple[tuple[str, str], Any]:
+            result = limit_commands.read_one(
+                _reader, usage_account_id=_account.id,
+                source_root=_account.source_root, now=now, days=days, env=env,
+                on_start=on_start, on_done=on_done)
+            noted = store.open_store(env)
+            try:
+                store.note_command_read(
+                    noted, usage_account_id=_account.id, harness=_reader.harness,
+                    tried_at=now, outcome=result.outcome, exit_code=result.exit_code,
+                    version=result.version, version_ok=result.version_ok)
+            finally:
+                noted.close()
+            return (_account.id, _account.harness), result
+
+        jobs.append(job)
+        job_keys.append(key)
+    if jobs:
+        for key, result in limit_commands.run_due(jobs):
+            outcomes[key] = result
+    return outcomes, notes
+
+
+def _with_command_note(row: Row, result: Any) -> Row:
+    if row.observed_at is UNKNOWN:
+        return replace(row, state=UNAVAILABLE, reason=result.reason)
+    return replace(row, note=f"no newer reading: {result.reason}")
 
 
 def _ago(seconds: float) -> str:

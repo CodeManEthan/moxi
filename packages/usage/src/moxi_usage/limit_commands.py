@@ -1,0 +1,437 @@
+"""The shared runner for a harness's own usage command.
+
+One reader per harness runs that harness's usage command and decodes its reply
+into readings. Every reader shares this runner: the version check before every
+run, the run through `moxi.proc.run(..., leave_tree=True)`, the `commands/`
+folder the command starts in, the deadlines, and the outcome words below. A
+reader is one row of `READERS`: its harness, the command's arguments after the
+program, the first version known to have the command, the settings that say how
+often it runs and that turn it off, any extra environment variables and flags,
+the environment variables it drops, its decoder, and the refusals it knows by
+name in the command's stderr.
+
+An outcome is a short word; `reason` gives its fixed words. No text a harness
+prints goes into a reason, a log line or the store, beyond the version and exit
+code the table names. Only stdout is decoded, and stderr is matched against the
+reader's refusals and then dropped.
+
+`run_due` runs the claimed readers side by side on worker threads, each
+reader's version check and usage command in turn. On an interrupt the main
+thread stops waiting, ends each running command's own process (never what it
+started) and joins the pool, then raises the interrupt again.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+import signal
+import subprocess
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from moxi import proc
+
+from . import readings as store
+from .readings import Reading
+
+log = logging.getLogger("moxi.usage")
+
+#: Seconds a usage command may take.
+COMMAND_TIMEOUT_S = 10.0
+#: Seconds a `--version` check may take.
+VERSION_TIMEOUT_S = 5.0
+#: The first `X.Y.Z` in a version reply.
+_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+OK = "ok"
+TURNED_OFF = "turned-off"
+NOT_INSTALLED = "not-installed"
+VERSION_NOT_STARTED = "version-not-started"
+VERSION_TIMED_OUT = "version-timed-out"
+VERSION_UNREAD = "version-unread"
+TOO_OLD = "too-old"
+NOT_STARTED = "not-started"
+TIMED_OUT = "timed-out"
+FAILED = "failed"
+UNSUPPORTED = "unsupported"
+OTHER_ACCOUNT = "other-account"
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Refusal:
+    """One refusal a reader knows by name: `phrase` in the command's stderr
+    gives `outcome`, whose words the reader's own table gives."""
+
+    phrase: str
+    outcome: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Decoded:
+    """A decoder's answer: the readings it read, and the ids of the parts it
+    left out, by the harness's own window or bucket id."""
+
+    readings: tuple[Reading, ...] = ()
+    left_out: tuple[str, ...] = ()
+
+
+#: A decoder: stdout, when the reply was got, and the account it belongs to.
+Decoder = Callable[..., Decoded]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Reader:
+    """One harness's reader row (the module doc names each field). `program`
+    names the executable when it is not the first program of the harness's row
+    in the core harness table. `decode` reads the usage command's stdout."""
+
+    harness: str
+    args: tuple[str, ...]
+    min_version: tuple[int, int, int]
+    pull_after_key: str
+    switch_key: str
+    source: str
+    decode: Decoder
+    program: str = ""
+    extra_env: Mapping[str, str] = field(default_factory=dict)
+    extra_flags: tuple[str, ...] = ()
+    drop_env: tuple[str, ...] = ()
+    refusals: tuple[Refusal, ...] = ()
+    refusal_reasons: Mapping[str, str] = field(default_factory=dict)
+
+
+#: The readers, one per harness. A harness reader adds its row here.
+READERS: tuple[Reader, ...] = ()
+
+
+def reader_for(harness: str, readers: Sequence[Reader] | None = None) -> Reader | None:
+    table = READERS if readers is None else readers
+    return next((reader for reader in table if reader.harness == harness), None)
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class CommandRead:
+    """One reader's outcome for one account: the `outcome` word, its fixed
+    `reason` (None when `ok`), the usage command's `exit_code` when it ran, the
+    version the last check read and whether it passed, how many readings were
+    stored, and one note per part the decoder left out."""
+
+    harness: str
+    outcome: str
+    reason: str | None = None
+    exit_code: int | None = None
+    version: str | None = None
+    version_ok: bool | None = None
+    added: int = 0
+    notes: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return self.outcome == OK
+
+
+def display_name(harness: str, env: Mapping[str, str] | None) -> str:
+    from moxi.harnesses import display_name as core_name
+
+    return core_name(harness, env)
+
+
+def program_name(reader: Reader, env: Mapping[str, str] | None) -> str:
+    """The bare program a reader runs: its own, or the first program of its
+    harness's row in the core harness table."""
+    if reader.program:
+        return Path(reader.program).name
+    from moxi.harnesses import known
+
+    facts = known(env).get(reader.harness)
+    if facts is not None and facts.programs:
+        return facts.programs[0]
+    return reader.harness
+
+
+def reason_for(reader: Reader, outcome: str, *, env: Mapping[str, str] | None,
+               version: str | None = None, exit_code: int | None = None) -> str:
+    """The fixed words of `outcome` for `reader`. No harness text goes in."""
+    name = display_name(reader.harness, env)
+    program = program_name(reader, env)
+    if outcome in reader.refusal_reasons:
+        return reader.refusal_reasons[outcome]
+    if outcome == TURNED_OFF:
+        return f"reading {name}'s limits is turned off (limits.pull_{reader.harness})"
+    if outcome == NOT_INSTALLED:
+        return f"{name} is not installed, or {program} is not on PATH"
+    if outcome == VERSION_NOT_STARTED:
+        return f"{program} --version could not be started"
+    if outcome == VERSION_TIMED_OUT:
+        return f"{program} --version did not answer within 5 seconds"
+    if outcome == VERSION_UNREAD:
+        return f"{program} --version gave no version Moxi can read"
+    if outcome == TOO_OLD:
+        minimum = ".".join(str(part) for part in reader.min_version)
+        return (f"{program} {version} is older than {minimum}, the first with "
+                f"{program} usage --json; update {name}")
+    if outcome == NOT_STARTED:
+        return f"{program} usage could not be started"
+    if outcome == TIMED_OUT:
+        return f"{program} usage did not answer within 10 seconds"
+    if outcome == FAILED:
+        return f"{program} usage exited {exit_code}; is {name} signed in?"
+    if outcome == UNSUPPORTED:
+        return f"{program} usage gave a reply Moxi does not read (an older or newer shape)"
+    if outcome == OTHER_ACCOUNT:
+        return f"{program} usage reads only the account Moxi runs as"
+    return outcome
+
+
+def commands_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The empty folder usage commands start in: `commands/` beside the
+    readings store, made when missing."""
+    target_dir = store.path(env).parent / "commands"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    return target_dir
+
+
+def _setting(settings: Any, key: str, *, default: Any) -> Any:
+    if settings is None:
+        return default
+    try:
+        return settings[key]
+    except (KeyError, TypeError):
+        return default
+
+
+def pull_after_s(reader: Reader, settings: Any) -> float:
+    return float(_setting(settings, reader.pull_after_key, default=600))
+
+
+def is_on(reader: Reader, settings: Any) -> bool:
+    return bool(_setting(settings, reader.switch_key, default=True))
+
+
+def _child_env(reader: Reader, env: Mapping[str, str] | None) -> dict[str, str]:
+    child = dict(os.environ if env is None else env)
+    for name in reader.drop_env:
+        child.pop(name, None)
+    child.update(reader.extra_env)
+    return child
+
+
+def _resolve(reader: Reader, env: Mapping[str, str] | None) -> str | None:
+    name = program_name(reader, env)
+    wanted = reader.program or name
+    base = os.environ if env is None else env
+    return shutil.which(wanted, path=base.get("PATH"))
+
+
+def _text(data: Any) -> str:
+    if data is None:
+        return ""
+    if isinstance(data, str):
+        return data
+    return bytes(data).decode("utf-8", errors="replace")
+
+
+def _run(argv: list[str], *, timeout_s: float, env: Mapping[str, str],
+         cwd: Path, on_start: Callable[[Any], None] | None) -> subprocess.CompletedProcess:
+    return proc.run(argv, timeout_s=timeout_s, env=env, cwd=cwd,
+                    leave_tree=True, on_start=on_start)
+
+
+def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
+             now: float, days: float, env: Mapping[str, str] | None = None,
+             on_start: Callable[[Any], None] | None = None,
+             on_done: Callable[[], None] | None = None) -> CommandRead:
+    """Run one reader for one account and store what it reads. Never raises
+    for a reader: any problem becomes its outcome."""
+
+    def done(result: CommandRead) -> CommandRead:
+        if on_done is not None:
+            on_done()
+        return result
+
+    def failed(outcome: str, **kw: Any) -> CommandRead:
+        return done(CommandRead(
+            harness=reader.harness, outcome=outcome,
+            reason=reason_for(reader, outcome, env=env,
+                              version=kw.get("version"),
+                              exit_code=kw.get("exit_code")),
+            exit_code=kw.get("exit_code"), version=kw.get("version"),
+            version_ok=kw.get("version_ok")))
+
+    program = program_name(reader, env)
+    try:
+        found = _resolve(reader, env)
+        if found is None:
+            return failed(NOT_INSTALLED)
+        child_env = _child_env(reader, env)
+        cwd = commands_dir(env)
+        try:
+            version_run = _run([found, "--version"], timeout_s=VERSION_TIMEOUT_S,
+                               env=child_env, cwd=cwd, on_start=on_start)
+        except subprocess.TimeoutExpired:
+            return failed(VERSION_TIMED_OUT)
+        except OSError:
+            return failed(VERSION_NOT_STARTED)
+        match = _VERSION.search(_text(version_run.stdout))
+        if match is None:
+            return failed(VERSION_UNREAD)
+        version = ".".join(match.groups())
+        parsed = tuple(int(part) for part in match.groups())
+        if parsed < reader.min_version:
+            return failed(TOO_OLD, version=version, version_ok=False)
+        argv = [found, *reader.args, *reader.extra_flags]
+        try:
+            run = _run(argv, timeout_s=COMMAND_TIMEOUT_S, env=child_env, cwd=cwd,
+                       on_start=on_start)
+        except subprocess.TimeoutExpired:
+            return failed(TIMED_OUT, version=version, version_ok=True)
+        except OSError:
+            return failed(NOT_STARTED, version=version, version_ok=True)
+        stderr = _text(run.stderr)
+        refused = _refused(reader, stderr, env=env, version=version,
+                           exit_code=run.returncode)
+        if refused is not None:
+            return done(refused)
+        if run.returncode != 0:
+            return failed(FAILED, version=version, version_ok=True,
+                          exit_code=run.returncode)
+        try:
+            decoded = reader.decode(run.stdout, observed_at=now,
+                                    usage_account_id=usage_account_id,
+                                    source_root=source_root)
+        except Exception:  # noqa: BLE001 - a decoder's failure is its outcome
+            log.warning("usage command read failed: %s %s", reader.harness, UNSUPPORTED)
+            return failed(UNSUPPORTED, version=version, version_ok=True,
+                          exit_code=run.returncode)
+        if not decoded.readings:
+            return failed(UNSUPPORTED, version=version, version_ok=True,
+                          exit_code=run.returncode)
+        stamped = [reading._replace(source_root=source_root,
+                                    usage_account_id=usage_account_id)
+                   for reading in decoded.readings]
+        conn = store.open_store(env)
+        try:
+            added = store.store(conn, stamped, now=now, days=days, env=env)
+        finally:
+            conn.close()
+        notes = tuple(f"{program} usage left out {part}" for part in decoded.left_out)
+        return done(CommandRead(harness=reader.harness, outcome=OK,
+                                exit_code=run.returncode, version=version,
+                                version_ok=True, added=added, notes=notes))
+    except Exception:  # noqa: BLE001 - limits() never raises for a reader
+        log.warning("usage command read failed: %s %s", reader.harness, UNSUPPORTED)
+        return failed(UNSUPPORTED)
+
+
+def _refused(reader: Reader, stderr: str, *, env: Mapping[str, str] | None,
+             version: str, exit_code: int) -> CommandRead | None:
+    for refusal in reader.refusals:
+        if refusal.phrase in stderr:
+            return CommandRead(
+                harness=reader.harness, outcome=refusal.outcome,
+                reason=reason_for(reader, refusal.outcome, env=env),
+                exit_code=exit_code, version=version, version_ok=True)
+    return None
+
+
+def _end_one_process(started: Any) -> None:
+    """End the one process `started` names, and nothing it started."""
+    pid = getattr(started, "pid", None)
+    if not isinstance(pid, int) or pid <= 0:
+        return
+    current = proc.identity(pid)
+    if current is None or abs(current.started - float(started.started)) >= 1.0:
+        return
+    if not proc.alive(current):
+        return
+    try:
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    except OSError:
+        pass
+
+
+def run_due(jobs: Sequence[Callable[..., Any]]) -> list[Any]:
+    """Run `jobs` side by side, each given the callbacks that name its running
+    command's process. On an interrupt, ends each running command's own
+    process, joins the pool and raises the interrupt again."""
+    active: dict[int, Any] = {}
+    lock = threading.Lock()
+    counter = [0]
+
+    def callbacks() -> tuple[Callable[[Any], None], Callable[[], None]]:
+        with lock:
+            key = counter[0]
+            counter[0] += 1
+
+        def on_start(started: Any, *, _key: int = key) -> None:
+            with lock:
+                active[_key] = started
+
+        def on_done(*, _key: int = key) -> None:
+            with lock:
+                active.pop(_key, None)
+
+        return on_start, on_done
+
+    if not jobs:
+        return []
+    pool = ThreadPoolExecutor(max_workers=len(jobs))
+    try:
+        futures = [pool.submit(job, *callbacks()) for job in jobs]
+        results = [future.result() for future in as_completed(futures)]
+    except KeyboardInterrupt:
+        with lock:
+            running = list(active.values())
+        for started in running:
+            _end_one_process(started)
+        pool.shutdown(wait=True)
+        raise
+    pool.shutdown(wait=True)
+    return results
+
+
+def outcome_reason(reader: Reader, outcome: str, *, env: Mapping[str, str] | None,
+                   version: str | None = None, exit_code: int | None = None) -> str:
+    return reason_for(reader, outcome, env=env, version=version, exit_code=exit_code)
+
+
+__all__ = [
+    # keep-sorted start
+    "COMMAND_TIMEOUT_S",
+    "FAILED",
+    "NOT_INSTALLED",
+    "NOT_STARTED",
+    "OK",
+    "OTHER_ACCOUNT",
+    "READERS",
+    "TIMED_OUT",
+    "TOO_OLD",
+    "TURNED_OFF",
+    "UNSUPPORTED",
+    "VERSION_NOT_STARTED",
+    "VERSION_TIMED_OUT",
+    "VERSION_TIMEOUT_S",
+    "VERSION_UNREAD",
+    "CommandRead",
+    "Decoded",
+    "Reader",
+    "Refusal",
+    "commands_dir",
+    "display_name",
+    "is_on",
+    "outcome_reason",
+    "program_name",
+    "pull_after_s",
+    "read_one",
+    "reader_for",
+    "reason_for",
+    "run_due",
+    # keep-sorted end
+]

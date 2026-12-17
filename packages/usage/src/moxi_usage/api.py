@@ -51,8 +51,8 @@ Model facts (`moxi_usage.models`):
 
 Limits (`moxi_usage.limits`):
 
-* `limits(*, harness=None, usage_account=None, now=None, pull=True)`: one `Row` per plan window of Claude,
-  Codex and Grok, or of one `harness`, at `now` (epoch seconds; None is the clock): its
+* `limits(*, harness=None, usage_account=None, now=None, pull=True)`: one `Row` per plan window of
+  every harness in `harnesses.LIMITS`, or of one `harness`, at `now` (epoch seconds; None is the clock): its
   state (`fresh`, `reset` or `unavailable`, with a reason), percent used, reset time,
   the age of its reading, counted from the last report of those figures, when the window
   is filling, `full_at`, the time it

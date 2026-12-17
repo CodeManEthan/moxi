@@ -144,6 +144,13 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
 - **Claude** readings come from Claude Code's own session report, which turns hands
   usage after each turn. Without turns there are none, and Claude's rows say so. A
   headless `claude -p` run has no turns endpoint, so it gives no Claude reading.
+- A harness with a usage-command reader is read by running that harness's own
+  usage command (its reader says how often, and the switch that turns it off).
+  Before each run the runner checks the program's version, runs the command in
+  an empty folder with a 10-second deadline, and ends only the process it
+  started if the deadline passes or the wait is interrupted. A failed read
+  keeps the stored readings and says why; `--no-pull` runs no harness's usage
+  command.
 
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
