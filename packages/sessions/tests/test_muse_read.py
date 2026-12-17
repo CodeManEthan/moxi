@@ -146,6 +146,18 @@ def test_resume_line(tmp_path):
     assert resume(MUSE, "session-1") is None
 
 
+def test_retention_on_windows_applies_no_setting(tmp_path, monkeypatch):
+    settings = tmp_path / "cfg" / "muse" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"session_retention_days": 45}))
+    env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+    monkeypatch.setattr("moxi_sessions.retention.sys.platform", "win32")
+    muse_item = next(item for item in retention(env) if item.harness == MUSE)
+    assert muse_item.file is None and muse_item.key is None
+    assert muse_item.value is None and not muse_item.warn
+    assert "Unix only" in muse_item.lines[0] and "Windows" in muse_item.lines[0]
+
+
 def test_retention_reads_session_retention_days(tmp_path):
     settings = tmp_path / "cfg" / "muse" / "settings.json"
     settings.parent.mkdir(parents=True)

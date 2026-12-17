@@ -476,7 +476,9 @@ shell's kept output tail, nothing outlives a harness's own cleanup. `retention()
   archived thread's rollout moves under `archived_sessions/`, which sessions doesn't read.
 - OpenCode: sessions reads no retention setting for it.
 - Muse Code: `session_retention_days` in
-  `${XDG_CONFIG_HOME:-~/.config}/muse/settings.json`; unset keeps sessions.
+  `${XDG_CONFIG_HOME:-~/.config}/muse/settings.json` on Unix; unset keeps sessions.
+  On Windows Muse Code does not apply the setting, because its session retention
+  runs on Unix only, so sessions are kept there.
 - Grok Build: `storage.cleanup_ttl_days` in `${GROK_HOME:-~/.grok}/config.toml`;
   unset or zero keeps idle sessions, and a positive value deletes sessions idle for that
   many days.

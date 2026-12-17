@@ -12,8 +12,10 @@ shell's kept output tail, every reader of sessions loses what a harness deletes.
   lists those but reads none), and archiving a thread, which moves its rollout under
   `archived_sessions/` beside the sessions root, where sessions doesn't read.
 * OpenCode: sessions reads no retention setting for it.
-* Muse Code: `session_retention_days` in `${XDG_CONFIG_HOME:-~/.config}/muse/settings.json`;
-  unset keeps sessions, and a positive value keeps them that many days.
+* Muse Code: `session_retention_days` in `${XDG_CONFIG_HOME:-~/.config}/muse/settings.json`
+  on Unix; unset keeps sessions, and a positive value keeps them that many days. On
+  Windows Muse Code does not apply the setting (its session retention runs on Unix
+  only), so sessions are kept there whatever it says.
 * Grok Build: `storage.cleanup_ttl_days` in `${GROK_HOME:-~/.grok}/config.toml`; unset
   or zero keeps idle sessions, and a positive value deletes them after that many days.
 
@@ -32,6 +34,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -266,7 +269,13 @@ def muse_settings(env: Mapping[str, str]) -> Path:
     return base / "muse" / "settings.json"
 
 
-def _muse(env: Mapping[str, str]) -> Retention:
+def _muse(env: Mapping[str, str], *, system: str | None = None) -> Retention:
+    if (sys.platform if system is None else system) == "win32":
+        return Retention(MUSE, None, None, None, None, warn=False,
+                         lines=("Muse Code: session retention runs on Unix only, so "
+                                "on Windows Muse Code does not apply "
+                                f"{MUSE_KEY}; sessions are kept.",),
+                         brief="Muse Code: no retention on Windows")
     path = muse_settings(env)
     file = str(path)
     data, reason = _read(path, lambda b: json.loads(b.decode("utf-8")))
