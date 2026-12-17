@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- OpenCode wrapper tests write roster working folders as escaped TOML on every system,
+  and the roster documentation explains the supported Windows path forms.
 - OpenCode's hosted reply check posts its reminder once again and settles the debt after
   the identity replies.
 - comms' API advertises OpenCode's hosted wrapper in `WRAPPERS`, `HEADLESS` and

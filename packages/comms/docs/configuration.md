@@ -187,6 +187,9 @@ model = "opencode/big-pickle"
 cwd  = "/home/me/proj-a"
 ```
 
+On Windows, write a roster folder in single quotes (a TOML literal string) or with
+forward slashes. If its name contains an apostrophe, use forward slashes.
+
 A row's `takes_policy_directors = false` opts that agent out of `[policy] directors`; it
 keeps its own `directors`. A roster launch takes `[policy] directors` from the box's own
 config even when `--config PATH` names another file.

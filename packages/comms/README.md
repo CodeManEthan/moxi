@@ -424,6 +424,9 @@ the detail.
 cwd  = "/home/me/src/my-project"
 ```
 
+On Windows, write a roster folder in single quotes (a TOML literal string) or with
+forward slashes. If its name contains an apostrophe, use forward slashes.
+
 ### A headless session
 
 `moxi comms claude --name <name> --headless --brief "TEXT"` (or `--brief-file F`, and

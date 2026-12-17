@@ -15,6 +15,7 @@ from moxi import exit as moxi_exit
 from moxi_comms.adapters import hosted_wrapper, opencode_roster
 from moxi_comms.adapters import opencode_wrapper as ow
 from moxi_comms.config import ConfigError
+from moxi_dev.testing import toml_string
 
 IDENTITY = "coder@proj-a"
 
@@ -31,7 +32,7 @@ def roster_file(tmp_path, extra: str = "") -> str:
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     path = tmp_path / "roster.toml"
-    path.write_text(f'[opencode.agents."{IDENTITY}"]\ncwd = "{work}"\n{extra}')
+    path.write_text(f'[opencode.agents."{IDENTITY}"]\ncwd = {toml_string(work)}\n{extra}')
     return str(path)
 
 
