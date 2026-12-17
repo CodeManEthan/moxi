@@ -346,9 +346,9 @@ def test_parent_instructions_join_the_start_context(monkeypatch):
     monkeypatch.setattr(store, "get", lambda _conn, _request: row)
     start_event = SimpleNamespace(event="start", env={listeners.REQUEST_ENV: "launch-1"})
     monkeypatch.setattr(listeners, "claim", lambda _event, _conn: row)
-    got = listen_children.start(start_event)
-    assert got is not None and got.splitlines()[:2] == ["Answer now.", "Use recall."]
-    assert "moxi launcher child manual" in got
+    kept, lines = listen_children.start(start_event)
+    assert kept.text.splitlines() == ["Answer now.", "Use recall."]
+    assert "moxi launcher child manual" in lines
 
 
 def test_feed_and_wait_awaits_a_reply_only_for_a_prompt():

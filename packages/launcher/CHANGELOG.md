@@ -34,6 +34,16 @@
   firing. A rest that fails, overruns the brief bound or gives nothing sends one line
   saying so. A builder that returns text alone, and every other child, waits for the
   whole brief as before.
+- A child's `parent_instructions` reach the parent whole. The `start` row gives them to
+  turns as kept text, taken off the start total before the other start entries share
+  it, and cut only when they pass the whole total; the lines for children that start
+  only when asked stay plain text. `presets check` warns (`child-warning`) when one
+  child's instructions pass the smallest start total turns gives any harness, and when a
+  seat's children's instructions together pass its harness's start total or take more
+  than half of it. `preview` of such a launch prints the start context's shares with
+  the instructions kept, and the same seat warnings (`start_plan` in `--json`). With a
+  turns too old to keep text whole, the instructions go as plain start text as before,
+  and `presets check` and `preview` say so once in place of the shares.
 - OpenCode launches now compose with OpenCode's own composer instead of the
   general plain one. In a terminal or a slot a launch starts as
   `opencode <folder>` with its first turn on `--prompt`; headless it runs

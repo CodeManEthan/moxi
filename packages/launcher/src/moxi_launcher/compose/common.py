@@ -30,6 +30,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 from moxi import files, harnesses, modules, names, paths
 
@@ -411,7 +412,11 @@ class Composition:
     one line each. `compaction_controlled` is true when the composer applied its
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
-    (Claude's settings file, Codex's override), None without the row.
+    (Claude's settings file, Codex's override), None without the row. `start_plan` is
+    turns' start plan for the session (a `moxi_turns.StartPlan`), which only `preview`
+    fills, and only for a launch whose children set `parent_instructions`;
+    `start_kept` maps each of its entries given kept text to the length asked, which the
+    plan's `kept_chars` falls short of when turns cuts it.
     """
 
     harness: str
@@ -433,6 +438,8 @@ class Composition:
     warnings: tuple[str, ...] = ()
     compaction_controlled: bool = False
     skills_hash: str | None = None
+    start_plan: Any = None
+    start_kept: Mapping[str, int] = field(default_factory=dict)
 
 
 # -- values -----------------------------------------------------------------------------

@@ -481,7 +481,10 @@ default, there is no line.
 
 `moxi launcher preview` takes the same words as `run` and prints the command, the
 resolved comms identity (when the launch binds one) and the environment variables the
-launch would set, starting nothing.
+launch would set, starting nothing. For a launch whose children set
+`parent_instructions`, it also prints the session's start context as turns would share
+it: the total for the harness, then each start entry's room, the launcher's kept
+instructions first (`start_plan` in `--json`).
 
 ### The session's name
 
@@ -947,7 +950,17 @@ it stands once the child's seconds run limit is reached.
 `parent_instructions` is text added to the parent session's start context while the
 child is on, and added again after the parent clears its context. It can tell the parent
 when and how to use `moxi launcher child NAME "<what>"`; the launcher otherwise treats
-the text as written.
+the text as written. It reaches the parent whole: the launcher gives turns the
+instructions of every child on for the launch, one after another, as kept text, which
+turns takes off the start context's total before it shares the rest among the other
+start entries, so a long instruction leaves those entries less room rather than being
+cut. turns cuts kept text only when it passes the whole total. `presets check` and
+`preview` warn, as `child-warning`, when one child's instructions pass the smallest start
+total turns gives any harness, and when the instructions of the children one seat turns
+on together pass its harness's start total (`start.limit_chars` included) or take more
+than half of it; each warning names the characters over, or the room left. With a turns
+too old to keep text whole, the instructions go to the start context as plain text, as
+any other entry's, and `presets check` and `preview` say so in place of those figures.
 
 A session child runs in the first place of its `target` list that can run here: `slot`
 where slots run, `headless` on every system, so `["slot", "headless"]` is a slot you can
