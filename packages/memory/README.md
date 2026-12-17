@@ -409,6 +409,19 @@ text, removes its small outcome records after 90 days, and `moxi memory status` 
 the last seven days. To compare noted sessions with others, keep `reminder.enabled` on: the
 note opens with the reminder's sentence, so both groups then see it.
 
+None of these tells a session to run a command its launch refuses it, as a launcher
+child's `parent_refuse` does for its parent session (turns' `refused_command` reads the
+session's refusal stamp):
+
+- refused `moxi memory search`: the start line keeps only its sentence about `moxi
+  sessions read`, and the prompt sends neither the reminder nor the note;
+- refused `moxi sessions read`: the start line keeps only its sentences about `moxi memory
+  search`, the lists are left out (the session's row and identity are still written), and
+  the note leaves out its closest sessions' read commands;
+- refused both: no start line, no lists and nothing at a prompt.
+
+A session with no refusal stamp, such as the child itself, gets everything above.
+
 A launch through turns also lets the two commands the start line names run without an
 approval prompt: Claude Code gets `Bash(moxi memory search:*)` and `Bash(moxi sessions
 read:*)`, OpenCode the matching `bash` rules. The second also lets `moxi sessions read
