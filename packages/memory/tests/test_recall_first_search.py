@@ -8,6 +8,9 @@ directory, a dot file, a file past the size cap, a file that is not UTF-8, ties 
 by path, and a keyword with letters outside ASCII."""
 
 import os
+import subprocess
+import sys
+import threading
 import types
 from pathlib import Path
 
@@ -255,3 +258,49 @@ def test_a_letter_that_folds_to_ascii_no_longer_matches_an_ascii_keyword(tmp_pat
     (tmp_path / "kelvin.md").write_text("300 \u212a\n", encoding="utf-8")
     words = rb._Words(["k"])
     assert words.score(tmp_path / "kelvin.md") == 0
+
+
+def test_a_first_search_left_waiting_keeps_no_thread_that_holds_the_process(tree):
+    gate = threading.Event()
+
+    def stuck(query, *, project=None, limit=10):
+        gate.wait(30.0)
+        return types.SimpleNamespace(hits=())
+
+    caller = threading.Thread(target=rb.prefetch, args=("ingest lock",), kwargs=dict(
+        session_id="parent", cwd="/work/shop", notes_dir=None, scope=rb.PROJECT_FIRST,
+        hits=8, search=stuck,
+        places=lambda cwd, override: (str(tree.inside), str(tree.root))), daemon=True)
+    try:
+        caller.start()
+        caller.join(0.5)
+        assert caller.is_alive()
+        workers = [t for t in threading.enumerate()
+                   if t.name.startswith("recall-first-search-")]
+        assert workers and all(t.daemon for t in workers)
+    finally:
+        gate.set()
+        caller.join(30.0)
+
+
+SCRIPT = """
+import sys, threading, time, types
+from moxi_memory import recall_brief as rb
+
+def stuck(query, *, project=None, limit=10):
+    time.sleep(60)
+
+caller = threading.Thread(target=rb.prefetch, args=("ingest lock",), kwargs=dict(
+    session_id="parent", cwd=sys.argv[1], notes_dir=None, scope=rb.PROJECT_FIRST, hits=8,
+    search=stuck, places=lambda cwd, override: (None, None)), daemon=True)
+caller.start()
+caller.join(0.2)
+print("left", caller.is_alive(), flush=True)
+"""
+
+
+def test_a_process_that_stops_waiting_on_its_first_search_ends_on_time(tmp_path):
+    done = subprocess.run([sys.executable, "-c", SCRIPT, str(tmp_path)],
+                          capture_output=True, text=True, timeout=20)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "left True"

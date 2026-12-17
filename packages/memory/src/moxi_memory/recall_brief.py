@@ -58,7 +58,6 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -539,6 +538,36 @@ def _pending(found: Prefetch, hits: int) -> bool:
     return bool(found.keywords) and hits >= 1
 
 
+def _at_once(*calls):
+    """Each of `calls` run at once, each in its own daemon thread; their results in
+    order, once all have returned. A call that raised raises here. The threads are
+    daemons, so a caller that stops waiting (the launcher's bound on the rest of a
+    brief) leaves nothing that keeps its process alive."""
+    import threading
+
+    results: list = [None] * len(calls)
+
+    def call(index: int, fn) -> None:
+        try:
+            results[index] = (True, fn())
+        except BaseException as exc:  # noqa: BLE001 - raised again in the caller
+            results[index] = (False, exc)
+
+    threads = [threading.Thread(target=call, args=(i, fn), daemon=True,
+                                name=f"recall-first-search-{i}")
+               for i, fn in enumerate(calls)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    out = []
+    for ok, value in results:
+        if not ok:
+            raise value
+        out.append(value)
+    return out
+
+
 def _run(found: Prefetch, *, session_id: str, hits: int, search=None) -> Prefetch:
     """Runs planned first search `found` and sets its parts; returns it. The parts'
     session searches and the notes scan run at once, in threads, and the project
@@ -556,13 +585,11 @@ def _run(found: Prefetch, *, session_id: str, hits: int, search=None) -> Prefetc
         parts = [(Part(BEYOND_PART), None)]
     else:
         parts = [(Part(PROJECT_PART), found.project), (Part(BEYOND_PART), None)]
-    with ThreadPoolExecutor(max_workers=len(parts) + 1) as pool:
-        firsts = [pool.submit(_search_once, search, query, project, hits)
-                  for _part, project in parts]
-        notes_job = pool.submit(_notes_scan, note_words, found.scope, found.notes_dirs,
-                                found.project_dir, found.notes_root)
-        own_notes, other_notes = notes_job.result()
-        firsts = [job.result() for job in firsts]
+    *firsts, (own_notes, other_notes) = _at_once(
+        *[lambda project=project: _search_once(search, query, project, hits)
+          for _part, project in parts],
+        lambda: _notes_scan(note_words, found.scope, found.notes_dirs, found.project_dir,
+                            found.notes_root))
     if found.scope != PROJECT_FIRST:
         part, project = parts[0]
         _part_sessions(part, firsts[0], words, session_id, project, hits, search)
