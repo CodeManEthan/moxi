@@ -913,14 +913,21 @@ child, whatever `refire` says. With no child running and nothing queued it fires
 one, and the command prints `child NAME fired: ID`. Otherwise it queues the ask, prints
 `child NAME queued for its running fork`, and the ask is steered into the running
 child's turn under `The main agent asks:`; it starts a new child only once that one has
-ended. Under `replace` each prompt's firing becomes the one asks go to, and asks still
-queued when a prompt replaces the child go to the new one; an ask already steered into
-the replaced child goes with it. If a fired ask finds an earlier child still owing its
-report, it ends nothing and launches nothing: the ask goes to the front of the queue for
-that child, and its own firing ends `declined` with the reason `the ask went to the
-running fork`. A child under `replace` is told on its first turn that asks arrive this
-way. On a harness turns cannot steer, an ask waits for the running child to end and then
-starts a new one.
+ended. The ask and every firing the feed makes register with turns' `keep_open`, so the
+parent's endpoint decides it: while it holds an invocation of the child that is `open`
+or `in-flight`, it registers nothing and ends nothing, and the ask is queued for that
+child even when the feed had lost track of it. A turns without `keep_open` registers as
+it did before. Under `replace` each prompt's firing becomes the one asks go to, and asks
+still queued when a prompt replaces the child go to the new one; an ask already steered
+into the replaced child goes with it. A prompt under `replace` that can't write the
+feed's state is logged and fires all the same.
+
+A child under `replace` is told on its first turn that asks arrive this way, and one
+under `feed` that prompts, replies and asks do, only when it can take a steer: a
+`session`-route child on a harness turns can steer. A subagent-route child, or a child
+harness turns cannot steer, gets no such line, since there an ask waits for the running
+child to end and then starts a new one. A child that cannot take a steer and has no life
+bound (`run_limit_s = 0`) holds an ask until it reports or its session ends.
 
 `parent_replies` is `none` (the default), `feed`, or `feed-and-wait`. The latter two feed
 the not-yet-fed part of the parent's visible reply from the person's own turn into an
@@ -971,9 +978,10 @@ subagent child left at `with-parent`, the default, is refused `not-yet`. An agen
 a line apiece, with the command that starts it. `moxi launcher child --wait [--wait-s
 SECONDS]` waits until the newest firing of each child the session fired that way has
 reported or ended, at most SECONDS (300 by default), and prints one line per child with
-its state: `fired` (no launch yet), `running`, `reported` or `ended`, or `handed to its
-running fork` for an ask that went to a child already running, whose report then answers
-it. It exits 1 when the bound passed first.
+its state: `fired` (no launch yet), `running`, `reported` or `ended`. It waits only on
+firings: an ask by name that was queued for a child already running reads `queued for its
+running fork`, which the wait does not wait on and is no failure. It exits 1 when the
+bound passed first.
 
 A child preset with `status = "parent-tools"` puts a status line on its parent's tool
 results: while the child's newest firing is open, each tool result of the parent's main

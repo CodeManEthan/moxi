@@ -250,7 +250,7 @@ def prompt(event):
             if child.get("refire") == "feed":
                 queued = not feed.submit(job, feed.PROMPT, env=listeners.event_env(event))
             else:
-                feed.claim(job, env=listeners.event_env(event))
+                _claim_feed(job, event)
         if queued:
             log.info("child.queued session=%s child=%s kind=prompt", event.session_id,
                      name)
@@ -258,11 +258,13 @@ def prompt(event):
         try:
             firing.start(job, env=listeners.event_env(event))
         except OSError as exc:
-            if child.get("lifetime") == UNTIL_REPORT:
+            if child.get("lifetime") == UNTIL_REPORT and child.get("refire") == "feed":
                 from . import feed
 
                 feed.reset_current(job.parent, job.name, invocation,
                                    env=listeners.event_env(event))
+            elif child.get("lifetime") == UNTIL_REPORT:
+                _reset_feed(job, event)
             log.warning("child.not-fired session=%s child=%s: %s", event.session_id, name,
                         exc)
             continue
@@ -309,6 +311,31 @@ def start(event) -> str | None:
     lines = [*instructions,
              *(start_line(c) for c in _children(row) if c.get("trigger") == NO_TRIGGER)]
     return "\n".join(lines) or None
+
+
+def _claim_feed(job, event) -> None:
+    """Make a prompt's firing under `refire = "replace"` its feed's current firing
+    (`feed.claim`). A feed whose state can't be written is logged; the prompt fires."""
+    from . import feed
+
+    try:
+        feed.claim(job, env=listeners.event_env(event))
+    except Exception as exc:  # noqa: BLE001 -- the prompt's firing never waits on the feed
+        log.warning("child.feed-unwritten session=%s child=%s: %s", event.session_id,
+                    job.name, exc)
+
+
+def _reset_feed(job, event) -> None:
+    """Clear a replace prompt's claim after its firing failed to start
+    (`feed.reset_current`). A feed whose state can't be written is logged."""
+    from . import feed
+
+    try:
+        feed.reset_current(job.parent, job.name, job.invocation,
+                           env=listeners.event_env(event))
+    except Exception as exc:  # noqa: BLE001 -- the prompt's firing never waits on the feed
+        log.warning("child.feed-unwritten session=%s child=%s: %s", event.session_id,
+                    job.name, exc)
 
 
 def reply_text_wanted(env: Mapping[str, str]) -> bool:

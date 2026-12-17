@@ -8,8 +8,11 @@ only after the preceding invocation has ended. Reply entries never start a child
 Every ask of a child that lives until its report goes through the feed, whatever its
 `refire`. Under `refire = "replace"` the prompt listener sets the feed's current firing to
 the one each prompt starts (`claim`), so an ask finds the fork the last prompt started.
-An ask's firing that finds an earlier fork still owing its report hands the ask back
-(`hand_back`), pointing the feed at that fork, which the feeder then steers it into.
+An ask, and every firing the feeder makes, registers with turns' `keep_open`
+(`firing.register_firing`): while an invocation of the child is `open` or `in-flight`,
+turns registers nothing and ends nothing, and names that invocation, which becomes the
+feed's current firing (`hand_back` for an ask), so the ask is steered into that fork or
+waits out its report. No ask and no queued entry ever ends a running fork.
 """
 
 from __future__ import annotations
@@ -185,11 +188,13 @@ def hand_back(job: Any, owed: str, *, env: Mapping[str, str] | None = None,
               at: float | None = None,
               spawn: Callable[[str, str, Mapping[str, str]], None] = _spawn) -> bool:
     """Put the ask `job` at the front of the queue for the earlier invocation `owed`,
-    whose fork still owes its report, and start a feeder when none owns the feeder lock.
-    While the feed's current is still `job`'s own invocation, `owed` becomes current in
-    its place, with a fresh launch bound, so the feeder steers the ask into that fork or
-    waits out its report. A current some other firing set (a later prompt's) is kept.
-    True when `owed` became current."""
+    which turns kept because its fork still owes its report, and start a feeder when
+    none owns the feeder lock. While the feed's current is still `job`'s own invocation,
+    `owed` becomes current in its place, with a fresh launch bound and the ask's own
+    flight bound, so the feeder steers the ask into that fork or waits out its report. A
+    current some other firing set (a later prompt's) is kept, and with no current the
+    feeder's own registration finds the owed fork again. True when `owed` became
+    current."""
     whole = dict(os.environ if env is None else env)
     parent, child = str(job.parent), str(job.name)
     now = time.time() if at is None else at
@@ -379,6 +384,9 @@ def _parent_values(parent_request: str):
 
 
 def _fire_front(parent: str, child: str, entry: Mapping[str, Any], turns: Any, env) -> bool:
+    """Fire the front entry as a new child, registered with turns' `keep_open`. True when
+    it fired, or when turns named an invocation of the child still owing its report,
+    which becomes current with the entry left at the front."""
     from . import firing
 
     raw = entry.get("job")
@@ -395,14 +403,18 @@ def _fire_front(parent: str, child: str, entry: Mapping[str, Any], turns: Any, e
             state = _read(parent, child, env)
             if state.get("current") or not _same_front(state, entry):
                 return False
-            parent_obj.register_invocation(
-                job.invocation, job.name, hold="none",
-                lifetime=str(job.child.get("lifetime") or "until-report"),
-                delivery=str(job.child.get("delivery") or "while-running"),
-                late_report=str(job.child.get("late_report") or "at-once"),
-                launch_s=job.launch_s,
+            answer = firing.register_firing(
+                parent_obj, job, keep_open=True,
                 life_s=children.report_life_s(job.child,
                                               _parent_values(job.parent_request)))
+            owed = firing.owed_invocation(answer)
+            if owed is not None:
+                state.update(current=owed, current_at=time.time(),
+                             launch_s=job.launch_s, flight_s=job.flight_s)
+                _write(state, env)
+                log.info("child.feed-owed parent=%s child=%s invocation=%s kind=%s",
+                         parent, child, owed, entry.get("kind"))
+                return True
             registered = True
             state.update(current=job.invocation, current_at=time.time(),
                          launch_s=job.launch_s, flight_s=job.flight_s)

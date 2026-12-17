@@ -8,27 +8,16 @@
   goes through the child's feed whatever `refire` says: it fires only when no child runs
   and nothing waits, and otherwise is queued and steered into the running child's turn
   under `The main agent asks:`. `refire` now decides only what a prompt's firing does.
-  Under `replace` each prompt's firing is the one later asks go to, and a failed start
-  frees the feed under either value. A fired ask that finds an earlier child still owing
-  its report ends nothing and launches nothing: it hands the ask to that child's queue
-  and ends `declined`, `the ask went to the running fork`, which
-  `moxi launcher child --wait` prints as `handed to its running fork`. A child under
-  `replace` is told on its first turn that asks arrive in its turn. Reply feeds
-  (`parent_replies`) still need `refire = "feed"`.
-- `moxi launcher fork` forks a Pi session: the fork runs `pi --fork PARENT_FILE
-  --session-id NEW`, naming the parent by the session file its newest ready recorded
-  (kept as a `record-path` launch event), and waits up to 30 seconds for that file to
-  hold a whole message. It is refused `no-record-file` when the parent recorded no file
-  and `no-parent-file` when the file holds no conversation in time. With no model on its
-  row it runs the parent file's newest model as `provider/model`.
-- A Pi launch settles its folder's trust on the command line, as a Codex launch does:
-  the new `trust_cwd` row passes `--approve`; with it off, Pi's own `trust.json` decides
-  when it saves a decision for the folder or one above it, and with none the launch
-  passes `--approve` for this launch only. The launch records the case as its `trust`
-  value and never writes `trust.json`.
-- Pi has a sign-in check, `pi auth check --no-refresh --model <model>`. A
-  `[catalog.signin]` table may name a `model_flag`, which passes the launch's model to the
-  status command; a read with no model is `unknown`.
+  The ask and every firing the feed makes register with turns' `keep_open`: while the
+  parent's endpoint holds an invocation of the child `open` or `in-flight`, nothing is
+  registered or ended and the ask is queued for that child. Under `replace` each
+  prompt's firing is the one later asks go to, a failed start frees the feed under
+  either value, and a prompt that can't write the feed's state still fires. A child that
+  can take a steer (a `session`-route child on a harness turns steers) is told on its
+  first turn that asks arrive in its turn; under `feed` the existing line now has the
+  same condition. `moxi launcher child --wait` prints `queued for its running fork` for
+  a queued ask and does not wait on it. Reply feeds (`parent_replies`) still need
+  `refire = "feed"`.
 - OpenCode launches now compose with OpenCode's own composer instead of the
   general plain one. In a terminal or a slot a launch starts as
   `opencode <folder>` with its first turn on `--prompt`; headless it runs
