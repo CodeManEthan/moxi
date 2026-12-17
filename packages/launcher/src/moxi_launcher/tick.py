@@ -1429,8 +1429,8 @@ class _Tick:
         first = not runs or (again and len(runs) == 1)
         last_run = job.last_run or {}
         stored_marks = _run_mark_choice(last_run) if again else None
-        preliminary_marks = ((stored_marks or MarkChoice(False)) if again else
-                             MarkChoice(_marks_intended(job, item)))
+        preliminary_marks = ((stored_marks or MarkChoice(intended=False)) if again else
+                             mark_choice(job, item, points=False))
         selected_id = last_run.get("usage_account") if again else item.usage_account
         recorded_choice = (_run_account_choice(last_run, item.harness)
                            if again else None)
@@ -1470,7 +1470,7 @@ class _Tick:
 
             mark_env = common.launch_env(
                 resolved.values, dict(os.environ if self.env is None else self.env))
-            marks_choice = ((stored_marks or MarkChoice(False)) if again else
+            marks_choice = ((stored_marks or MarkChoice(intended=False)) if again else
                             mark_choice(job, item, env=mark_env))
             request = launch_request(
                 job, item, request_id, first=first,
@@ -1999,19 +1999,22 @@ def _run_mark_choice(run: Mapping[str, object] | None) -> MarkChoice | None:
     if not isinstance(run, Mapping):
         return None
     if isinstance(run.get("marks"), Mapping):
-        return MarkChoice(True)
+        return MarkChoice(intended=True)
     missing = run.get("marks_missing")
-    return MarkChoice(True, missing) if isinstance(missing, str) else None
+    return MarkChoice(intended=True, missing=missing) if isinstance(missing, str) else None
 
 
 def mark_choice(job: queue_store.Job, item: rotation.Entry, *,
-                env: Mapping[str, str] | None = None) -> MarkChoice:
+                env: Mapping[str, str] | None = None, points: bool = True) -> MarkChoice:
     """The marks a run of `job` on `item` is asked for, from queue facts alone: intended
     on a Claude entry or for `build` work, never from the brief's words. An intended run
     is marked only when `marks_missing` finds every part of the path; otherwise it runs
-    unmarked on the same entry, the gap recorded. Marks never make a run ineligible."""
+    unmarked on the same entry, the gap recorded. Marks never make a run ineligible.
+    With `points` false, OpenCode's tool points, which need the run's resolved
+    environment, are left unread."""
     intended = _marks_intended(job, item)
-    return MarkChoice(intended, marks_missing(item.harness, env=env) if intended else None)
+    return MarkChoice(intended, marks_missing(item.harness, env=env, points=points)
+                      if intended else None)
 
 
 def _marks_intended(job: queue_store.Job, item: rotation.Entry) -> bool:
@@ -2019,11 +2022,13 @@ def _marks_intended(job: queue_store.Job, item: rotation.Entry) -> bool:
     return not job.is_command and (item.harness == "claude" or job.work == "build")
 
 
-def marks_missing(harness: str, *, env: Mapping[str, str] | None = None) -> str | None:
+def marks_missing(harness: str, *, env: Mapping[str, str] | None = None,
+                  points: bool = True) -> str | None:
     """The first part of the mark path a `harness` run lacks here, in words, or None:
     usage at `MARK_USAGE_INTERFACE` and turns at `MARK_TURNS_INTERFACE` installed, the
     harness's catalog offering both `warn_at` and `stop_at`, and usage reading the
-    harness's sessions (`session_readers`)."""
+    harness's sessions (`session_readers`). An OpenCode run also needs turns' host and,
+    when `points`, turns reporting both tool points for the run's `env`."""
     for name, interface in (("usage", MARK_USAGE_INTERFACE),
                             ("turns", MARK_TURNS_INTERFACE)):
         if modules.load(name).state == modules.ABSENT:
@@ -2044,6 +2049,8 @@ def marks_missing(harness: str, *, env: Mapping[str, str] | None = None) -> str 
     if harness == "opencode":
         if presets.opencode_host() is None:
             return "turns' OpenCode host can't start here; run moxi install turns"
+        if not points:
+            return None
         turns = modules.load("turns", interface=MARK_TURNS_INTERFACE).api
         points_read = getattr(turns, "opencode_points", None)
         if not callable(points_read):

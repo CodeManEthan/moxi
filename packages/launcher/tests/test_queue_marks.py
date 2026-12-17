@@ -207,7 +207,7 @@ def test_a_grok_build_runs_unmarked_today():
     assert tick.marks_missing("grok") == "grok's catalog offers no warn_at"
 
 
-def test_an_opencode_build_is_marked_only_with_both_points_for_its_environment(
+def test_an_opencode_build_is_marked_only_with_both_points_for_its_env(
         brief, tmp_path, monkeypatch):
     seen = []
 
@@ -215,16 +215,16 @@ def test_an_opencode_build_is_marked_only_with_both_points_for_its_environment(
         seen.append(env)
         return {"pre": True, "after": True, "reason": ""}
 
-    own_env = {"HOME": "/account", "XDG_CONFIG_HOME": "/account/config"}
+    env = {"OPENCODE_CONFIG_DIR": "/account/config"}
     parts(monkeypatch, readers=("opencode",), points=points)
     monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
     write_rotation(("a1", "opencode", 1))
     job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
     request = tick.launch_request(
-        job, entry("opencode"), "r", first=True, mark_env=own_env)
+        job, entry("opencode"), "r", first=True, mark_env=env)
     assert {row: request.typed[row] for row in MARKS} == MARKS
-    assert tick.mark_choice(job, entry("opencode"), env=own_env).marked
-    assert seen == [own_env, own_env]
+    assert tick.mark_choice(job, entry("opencode"), env=env).marked
+    assert seen == [env, env]
 
 
 @pytest.mark.parametrize(("points", "words"), [
@@ -239,7 +239,8 @@ def test_an_opencode_build_without_either_point_is_unmarked(
     monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
     write_rotation(("a1", "opencode", 1))
     job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
-    choice = tick.mark_choice(job, entry("opencode"), env={"HOME": "/account"})
+    choice = tick.mark_choice(job, entry("opencode"),
+                              env={"OPENCODE_CONFIG_DIR": "/account/config"})
     assert choice.intended and not choice.marked
     assert choice.missing == f"{words}; run moxi install turns"
 

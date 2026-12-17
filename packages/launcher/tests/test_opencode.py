@@ -517,6 +517,23 @@ def test_skills_keep_list_maps_to_permission_and_hashes_the_whole_object(work, m
     assert got.values[skills.DIGEST] == got.skills_hash
 
 
+def test_a_bare_launch_hashes_its_empty_config_object(work):
+    got = composed(work, target="terminal")
+    assert got.skills_hash == skills.digest("{}")
+    assert got.values[skills.DIGEST] == got.skills_hash
+
+
+def test_two_hosted_sessions_of_one_role_share_one_hash_and_file(work):
+    first = hosted(work, "hi", target="slot", session_id="s1", instructions="one",
+                   skills=["review"])
+    second = hosted(work, "hi", target="slot", session_id="s2", instructions="two",
+                    skills=["review"])
+    assert first.skills_hash == second.skills_hash
+    assert first.options_file is not None and second.options_file is not None
+    assert first.options_file.path == second.options_file.path
+    assert first.options_file.text == second.options_file.text
+
+
 def test_permission_row_and_skills_keep_list_share_the_permission_table(work):
     got = composed(work, permission=["edit=deny"], skills=["review"])
     assert config_of(got)["permission"] == {
