@@ -918,7 +918,10 @@ export interface LaunchItem {
   reason: string | null;
   /** The session id, when the launch has one. */
   session: string | null;
-  /** Its process runs (the stream's live launches hold it); a state chip goes beside it. */
+  /** Its run as the row sends it (`LaunchRow.run`); null when the row says none. */
+  run: string | null;
+  /** Its run is `running` and the stream's live launches hold it: a state chip goes beside
+   * it. */
   live: boolean;
   /** Started from this panel in this visit. */
   mine: boolean;
@@ -951,7 +954,8 @@ export function dropsShown(shown: Launches | null, next: Launches | null): boole
 }
 
 /** The launch log's newest rows, then the `older` pages read after them, each launch once,
- * each live one marked so from the live launches' states. */
+ * each with its run as its row says; one whose run is `running` and which the live
+ * launches' states hold is marked live, for its state chip. */
 export function launchesView(launches: FeedState<Launches>, states: FeedState<States> | null,
                              times: Times,
                              mine: ReadonlySet<string> = new Set(),
@@ -970,7 +974,8 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     preset: row.preset_kind && row.preset_name ? `${row.preset_kind} ${row.preset_name}` : null,
     reason: row.reason,
     session: row.session_id,
-    live: live.has(row.request_id),
+    run: row.run ?? null,
+    live: row.run === "running" && live.has(row.request_id),
     mine: mine.has(row.request_id),
     name: row.name,
     harness: row.harness,

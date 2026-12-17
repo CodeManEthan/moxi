@@ -197,6 +197,7 @@ from . import first
 from . import identity
 from . import job
 from . import joiner
+from . import listing
 from . import names
 from . import parks
 from . import presets
@@ -942,12 +943,24 @@ def harness_name(harness: str, known: dict[str, str] | None = None) -> str:
     return shown
 
 
-def launch_row(row: store.LaunchRow, stale_after: float, now: datetime,
-               known: dict[str, str] | None = None) -> dict[str, Any]:
-    """One launch log row as the page shows it; `known` as `harness_name` takes it."""
+def run_of(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
+    """The run of launch `row` as `moxi launcher log` reads it (`listing.run_state`):
+    `running`, `ended`, `gone` or `-`; None when it can't be read. Never raises."""
+    try:
+        return listing.run_state(conn, row)[0]
+    except Exception as exc:
+        _log_once(exc, f"reading the run of launch {row.request_id} failed")
+        return None
+
+
+def launch_row(conn: sqlite3.Connection, row: store.LaunchRow, stale_after: float,
+               now: datetime, known: dict[str, str] | None = None) -> dict[str, Any]:
+    """One launch log row as the page shows it, with its run (`run_of`); `known` as
+    `harness_name` takes it."""
     data = {key: getattr(row, key, None) for key in LAUNCH.items}
     return {**data, "harness_name": harness_name(row.harness, known),
             "stale": row.stale(stale_after, now), "name": names.shown(row),
+            "run": run_of(conn, row),
             "model": api._spelled(row.values.get("model")),
             "effort": api._spelled(row.values.get("effort"))}
 
@@ -985,17 +998,19 @@ def launches(*, limit: int = LIMIT, before: str | None = None,
     was written, or the sentence recorded for why it failed, and whether slots made a new
     slot for it."""
     rows: list[store.LaunchRow] = []
+    shown: list[dict[str, Any]] = []
     refused = why = None
     made = False
+    after, now = store.stale_after_s(), datetime.now(timezone.utc)
+    known: dict[str, str] = {}
     with _store() as conn:
         if conn is not None and request is not None:
             rows, refused, why, made = _requested(conn, request)
         elif conn is not None:
             rows = store.log(conn, limit=limit, before=before)
-    after, now = store.stale_after_s(), datetime.now(timezone.utc)
-    known: dict[str, str] = {}
-    return _up(launches=[launch_row(row, after, now, known) for row in rows], refused=refused,
-               why=why, slot_made=made)
+        if conn is not None:
+            shown = [launch_row(conn, row, after, now, known) for row in rows]
+    return _up(launches=shown, refused=refused, why=why, slot_made=made)
 
 
 def read_launches(call: Any) -> dict[str, Any]:
@@ -3106,6 +3121,7 @@ __all__ = [
     "resume",
     "resumed",
     "run_entry",
+    "run_of",
     "running_entry",
     "save_child_attachment",
     "save_child_preset",
