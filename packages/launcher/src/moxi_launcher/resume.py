@@ -40,9 +40,11 @@ It is refused, with nothing written, when:
 - its harness's traits don't let the launcher resume its sessions (`catalog.traits`,
   `resume`): `plain-harness` for a plain one, whose sessions the launcher doesn't know,
   `harness-not-reached` for any other; the harness's own command resumes it;
-- it is a Codex launch with a comms name, and comms' Codex wrapper here can't resume a
-  thread (`not-yet`): an older comms starts a new thread at every launch; upgrading
-  moxi-comms lets it resume. Whether comms can is read once per list, not once per entry;
+- it is a launch with a comms name on a harness that binds its name through comms'
+  wrapper (its `identity` trait), and that wrapper here can't resume a session
+  (`not-yet`): an older comms' Codex wrapper starts a new thread at every launch;
+  upgrading moxi-comms lets it resume. OpenCode's wrapper takes `--resume` from the
+  start. Whether comms can is read once per list, not once per entry;
 - its session is live now (`live`): attach to it instead; liveness is read again at the
   call, whatever the list said;
 - its liveness can't be read (`liveness-unread`, exit 1);
@@ -233,7 +235,8 @@ def static_refusal(row: store.LaunchRow, session_id: str | None, *,
     """The refusal a resume of `row` meets whatever its session's state, or None.
 
     `codex_resume` answers whether comms' Codex wrapper resumes a thread, asked only for
-    a Codex launch with a comms name; the list passes one that reads comms once for all
+    a launch with a comms name on a harness that binds its name through comms' wrapper;
+    the list passes one that reads comms once for all
     its entries. None reads it now (`presets.comms_codex_resume`)."""
     if row.harness not in catalog.HARNESSES:
         return Refused("not-catalogued", f"the launcher no longer launches {row.harness}",
@@ -251,12 +254,21 @@ def static_refusal(row: store.LaunchRow, session_id: str | None, *,
                                         "resume",
                        f"a {row.harness} launch made without turns' host never "
                        f"learned its session id: use {command}")
-    if (row.harness == "codex" and row.identity and slots.links("comms")
-            and not (codex_resume or _codex_resume)()):
-        return Refused("not-yet", f"launch {row.request_id} runs Codex as comms name "
-                                  f"{row.identity}, and comms' Codex wrapper here can't "
+    if (catalog.traits(row.harness).identity == "wrapper" and row.identity
+            and slots.links("comms")
+            and not _wrapper_resumes(row.harness, codex_resume or _codex_resume)):
+        label = "Codex" if row.harness == "codex" else row.harness
+        return Refused("not-yet", f"launch {row.request_id} runs {label} as comms name "
+                                  f"{row.identity}, and comms' {label} wrapper here can't "
                                   "resume a thread", "upgrade moxi-comms")
     return None
+
+
+def _wrapper_resumes(harness: str, codex_resume: Callable[[], bool]) -> bool:
+    """Whether comms' wrapper for `harness` resumes a session it is told to: Codex's
+    says so in comms' API (`codex_resume`); OpenCode's takes `--resume` from the
+    start, so it always does."""
+    return codex_resume() if harness == "codex" else True
 
 
 def live_refusal(row: store.LaunchRow, session_id: str | None, *, live: bool | None,

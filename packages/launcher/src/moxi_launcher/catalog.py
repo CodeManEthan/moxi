@@ -638,18 +638,20 @@ class PostureKey(Owned):
 
 
 class WrapperFlags(Refused):
-    """Flags passed on to a Codex launch with a comms identity. The launch runs comms'
-    Codex wrapper, whose grammar is its own and takes nothing past it."""
+    """Flags passed on to a launch with a comms identity whose harness binds its name
+    through comms' wrapper. The launch runs that wrapper, whose grammar is its own
+    and takes nothing past it."""
 
     code = "not-taken"
 
-    def __init__(self, tokens: Sequence[str]):
+    def __init__(self, harness: str, tokens: Sequence[str]):
+        self.harness = harness
         self.tokens = tuple(tokens)
-        super().__init__(EXTRA, f"a Codex launch with an identity can't pass on "
+        super().__init__(EXTRA, f"a {harness} launch with an identity can't pass on "
                                 f"{' '.join(self.tokens)}",
-                         "leave the extra flags out: comms' Codex wrapper (moxi comms "
-                         "codex) takes no other flags. Set what they set with the rows "
-                         "(model, sandbox, add_dir, config), or launch without an identity")
+                         f"leave the extra flags out: comms' {harness} wrapper (moxi "
+                         f"comms {harness}) takes no other flags. Set what they set "
+                         "with the rows, or launch without an identity")
 
 
 class NoPassthrough(Refused):
@@ -698,10 +700,11 @@ def not_reached(harness: str, act: str) -> HarnessNotReached:
 
 
 def refuse_wrapper_flags(harness: str, identity: object, tokens: Sequence[str]) -> None:
-    """Raise `WrapperFlags` when a Codex launch with a comms identity passes flags on."""
+    """Raise `WrapperFlags` when a launch with a comms identity passes flags on and
+    its harness binds its name through comms' wrapper (its `identity` trait)."""
     tokens = [str(token) for token in tokens or ()]
-    if harness == "codex" and identity and tokens:
-        raise WrapperFlags(tokens)
+    if traits(harness).identity == "wrapper" and identity and tokens:
+        raise WrapperFlags(harness, tokens)
 
 
 def _option(row_name: str) -> str:

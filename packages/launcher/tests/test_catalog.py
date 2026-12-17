@@ -1205,3 +1205,21 @@ def test_a_usage_without_the_stop_refuses_any_stop_mark(monkeypatch):
         catalog.refuse_stop_mark({"warn_at": "2x", "stop_at": "2.5x"})
     assert caught.value.problem == "stop_at needs usage's stop, which the usage here lacks"
     assert caught.value.hint == "upgrade moxi-usage, or leave stop_at out"
+
+
+WRAPPER_HARNESSES = tuple(h for h in catalog.HARNESSES
+                          if catalog.traits(h).identity == "wrapper")
+
+
+@pytest.mark.parametrize("harness", WRAPPER_HARNESSES)
+def test_wrapper_flags_are_refused_by_the_identity_trait(harness):
+    with pytest.raises(catalog.WrapperFlags) as caught:
+        catalog.refuse_wrapper_flags(harness, "ann", ["--mini"])
+    assert caught.value.harness == harness
+    assert f"moxi comms {harness}" in caught.value.hint
+
+
+def test_wrapper_flags_pass_where_the_trait_binds_no_wrapper():
+    catalog.refuse_wrapper_flags("claude", "ann", ["--verbose"])
+    catalog.refuse_wrapper_flags("codex", None, ["--mini"])
+    catalog.refuse_wrapper_flags("opencode", "ann", [])

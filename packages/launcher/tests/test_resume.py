@@ -394,6 +394,21 @@ def test_a_codex_resume_with_a_comms_name_and_an_older_comms_is_refused(conn,
     assert launches(conn) == 1
 
 
+def test_an_opencode_launch_with_a_comms_name_is_not_refused_when_codex_cannot(
+        conn, monkeypatch):
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms")
+    launched(conn, harness="opencode", target_name="terminal", session_id=SID,
+             identity="builder")
+    store.learn_session(conn, "r1", SID, "sender")
+    row = store.get(conn, "r1")
+    assert resume.static_refusal(row, SID, codex_resume=lambda: False) is None
+    launched(conn, request_id="r2", harness="codex", target_name="terminal",
+             session_id=THREAD, identity="builder")
+    codex_row = store.get(conn, "r2")
+    refused = resume.static_refusal(codex_row, THREAD, codex_resume=lambda: False)
+    assert refused is not None and refused.code == "not-yet"
+
+
 HOST = "/env/bin/moxi-turns-codex-host"
 
 
