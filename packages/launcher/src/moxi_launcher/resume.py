@@ -16,7 +16,7 @@ marks only its own entry: its liveness is unread, and it is not offered for resu
 preset read), with the row's own environment rule and the posture the launch was
 configured with (a relaunch's row shows its own in its `posture` column, which the resumed
 launch does not take), `resume_of` naming the launch it resumes, and the harness told to resume the session: Claude's `--resume <id>`, turns'
-Codex host's `--resume <thread id>`. It sends no first turn of the row's: the row's brief
+hosts' `--resume <session id>`. It sends no first turn of the row's: the row's brief
 is not sent again. A brief given to the resume (`--brief` or `--brief-file`, one of them) is
 its first turn, sent as a launch sends its own (`first`). The start posture rules it as it
 rules a launch's (`presets.check_resume_brief`): a resume of a `go` launch needs one, since
@@ -34,8 +34,8 @@ It is refused, with nothing written, when:
 
 - no launch holds the id (`not-launched`);
 - the launch ran headless (`headless`): there is nothing to resume it into;
-- the launch has no session id (`no-session-id`): a Codex launch made without turns'
-  host never learned its thread id, so `codex resume` resumes it outside the launcher;
+- the launch has no session id (`no-session-id`): a host launch made without turns'
+  host never learned its session id, so the harness resumes it outside the launcher;
 - its harness is no longer one the launcher launches (`not-catalogued`);
 - its harness's traits don't let the launcher resume its sessions (`catalog.traits`,
   `resume`): `plain-harness` for a plain one, whose sessions the launcher doesn't know,
@@ -245,10 +245,12 @@ def static_refusal(row: store.LaunchRow, session_id: str | None, *,
                                    "nothing to resume it into",
                        "launch it again in a terminal or a slot")
     if not session_id:
+        command = ("opencode --session <id>" if row.harness == "opencode"
+                   else f"{row.harness} resume")
         return Refused("no-session-id", f"launch {row.request_id} has no session id to "
                                         "resume",
-                       "a Codex launch made without turns' host never learned its thread "
-                       "id: use codex resume")
+                       f"a {row.harness} launch made without turns' host never "
+                       f"learned its session id: use {command}")
     if (row.harness == "codex" and row.identity and slots.links("comms")
             and not (codex_resume or _codex_resume)()):
         return Refused("not-yet", f"launch {row.request_id} runs Codex as comms name "

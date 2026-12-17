@@ -1,12 +1,13 @@
 """The first turn: the brief or handoff a launch sends to its session once it is ready.
 
 A launch with a brief, a handoff or both owes its session one first turn. When turns can
-reach the session (Claude in `interactive` mode, Codex under turns' host), the sender waits
+reach the session (Claude in `interactive` mode, Codex and OpenCode under turns'
+hosts), the sender waits
 for turns to say the session is ready and hands turns the text as a plain delivery. In
 every other case the text went on the harness's command line as its opening prompt, and
 nothing is sent here.
 
-A headless launch under turns' Codex host with no window has no prompt on its argv and
+A headless launch under turns' host with no window has no prompt on its argv and
 does not end when its turn does: its detached deliverer sends the first turn, then waits
 for that turn to end, writes its outcome as the launch's turn result, and ends the host
 (`finish_turn`), so the run ends with its turn as `codex exec`'s does.
@@ -351,10 +352,10 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
     outcome to its row.
 
     The sender waits for turns to say the session is ready, up to `ready_wait_s`
-    (`ready.wait_s`): by the minted session id for Claude, by exact harness pid for Codex
-    under turns' host (`pid` defaults to the row's). A Windows terminal command has
+    (`ready.wait_s`): by the minted session id for Claude, by the host's pid for a
+    harness under turns' host (`pid` defaults to the row's). A Windows terminal command has
     launcher processes below that pid, so its wait accepts the nearest descendant host.
-    For Codex it records the session id turns names.
+    For a host harness it records the session id turns names.
     It then claims the send (`sending`), hands turns the text with the launch's `ref`, and
     waits for the delivery to start, up to `first_wait_s` (`first.wait_s`). `turns`
     defaults to `turns_api()`.
@@ -444,7 +445,7 @@ def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
 
 
 def host_where(pid: int) -> dict[str, int]:
-    """How turns finds the Codex host a launch started from `pid`, the process the
+    """How turns finds a host a launch started from `pid`, the process the
     launch log holds: that exact process (`harness_pid`), except on Windows, where it is
     the launcher's own process (a terminal launch) or the host's console-script `.exe` (a
     headless one), neither the Python process the host names itself by, so the host is
@@ -537,8 +538,8 @@ def start_deliverer(request_id: str, *, pid: int | None = None,
 
 def ends_with_its_turn(row: store.LaunchRow) -> bool:
     """Whether launch `row` is a headless session this sender ends once its first turn
-    ends: one whose harness had no prompt on its command line (a Codex launch under
-    turns' Codex host with no window), so nothing else ends it when that turn does."""
+    ends: one whose harness had no prompt on its command line (a launch under
+    turns' host with no window), so nothing else ends it when that turn does."""
     from . import brief
 
     return (row.target == "headless" and (row.values or {}).get("mode") == "host"

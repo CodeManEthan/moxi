@@ -16,6 +16,16 @@
 - Pi has a sign-in check, `pi auth check --no-refresh --model <model>`. A
   `[catalog.signin]` table may name a `model_flag`, which passes the launch's model to the
   status command; a read with no model is `unknown`.
+- An OpenCode launch with turns now runs under turns' OpenCode host
+  (`moxi-turns-opencode-host`): with a window in a terminal or a slot, and
+  without one headless, where the deliverer ends the host when the turn that
+  took its first turn ends. The launch's config object goes in the host's
+  private options file, its identity block, instructions and posture in the
+  host's instructions file, and its first turn through turns. Resume and fork
+  go through the host (`--resume`, `--fork`). Without the host a launch falls
+  back to `opencode` or `opencode run` with one warning line. Flags passed on
+  are refused under the host, which takes only its own flags. The tick learns
+  an `opencode run --format json` launch's session id from its run log.
 - OpenCode launches now compose with OpenCode's own composer instead of the
   general plain one. In a terminal or a slot a launch starts as
   `opencode <folder>` with its first turn on `--prompt`; headless it runs
