@@ -295,11 +295,47 @@ def test_ci_gate_writes_no_summary_outside_github_actions_or_without_excuses(
     assert not summary.exists()
 
 
-def test_ci_notes_lists_the_excused_jobs_after_the_section(released_repo, fake, monkeypatch,
-                                                          capsys):
-    excused_tag(released_repo, fake)
+def test_ci_notes_lists_the_excused_jobs_after_the_section(released_repo, served,
+                                                          monkeypatch, capsys):
+    excused_tag(released_repo, served)
     monkeypatch.chdir(released_repo)
-    assert cli.main(["ci", "notes", "proj-a-v0.1.0"]) == 0
+    assert cli.main(["ci", "notes", "proj-a-v0.1.0", "--github", "operator/proj-a"]) == 0
     assert capsys.readouterr().out == (
         "- First.\n\n### Fixed\n\n- A fix.\n\n### Excused jobs\n\n"
         "- `secrets-windows`: test_store times out\n")
+
+
+def rerun_green(fake, commit, job):
+    """`job` of the run at `commit` passed on a rerun: its latest attempt is a success."""
+    run = fake.runs[commit][0]
+    run["jobs"] = [(name, "success" if name == job else c) for name, c in run["jobs"]]
+
+
+def test_ci_notes_leaves_out_an_excuse_of_a_job_green_on_a_rerun(released_repo, fake):
+    red_and_excusable(released_repo, fake, "other (windows-latest)", "secrets-windows")
+    made = release.tag(str(released_repo), "proj-a", web=fake_web(fake), excuses=[
+        "other (windows-latest)=a flake", "secrets-windows=a timeout"])
+    assert made.code == 0, made.lines
+    rerun_green(fake, head(released_repo), "other (windows-latest)")
+    notes = release.ci_notes(str(released_repo), "proj-a-v0.1.0", web=fake_web(fake))
+    assert notes.lines[-3:] == ["### Excused jobs", "", "- `secrets-windows`: a timeout"]
+    assert not any("other (windows-latest)" in line for line in notes.lines)
+    rerun_green(fake, head(released_repo), "secrets-windows")
+    notes = release.ci_notes(str(released_repo), "proj-a-v0.1.0", web=fake_web(fake))
+    assert notes.lines == ["- First.", "", "### Fixed", "", "- A fix."]
+
+
+def test_ci_notes_reads_github_only_for_a_tag_that_excuses_a_job(released_repo, fake):
+    git(released_repo, "tag", "-a", "-m", "x", "proj-a-v0.1.0")
+    notes = release.ci_notes(str(released_repo), "proj-a-v0.1.0", web=fake_web(fake))
+    assert notes.code == 0 and fake.asked == []
+
+
+def test_ci_notes_refuses_when_the_gate_cant_read_the_run(released_repo, fake):
+    from moxi_publishing.flag import Failure
+
+    excused_tag(released_repo, fake)
+    fake.broken.add("/repos/operator/proj-a/actions")
+    with pytest.raises(Failure, match="excuses can't be checked") as caught:
+        release.ci_notes(str(released_repo), "proj-a-v0.1.0", web=fake_web(fake))
+    assert caught.value.code == 3

@@ -904,6 +904,19 @@ def gate(git, tag: str, *, where: Where, tag_object: str | None = None,
     return verdict
 
 
+def excuses_taken(git, ws: Workspace, *, where: Where, web: Web,
+                  message: str) -> dict[str, str]:
+    """{job: reason} of the excuses tag `message` ends with that check 3 takes at
+    `ws.commit` now: those of jobs whose latest attempt did not pass. An excuse of a job
+    that passed is left out. Raises `ReleaseError` with check 3's refusal."""
+    verdict = Verdict("")
+    passed, said = _main(git=git, ws=ws, where=where, web=web, verdict=verdict,
+                         message=message, excuses=None)
+    if not passed:
+        raise ReleaseError(said)
+    return verdict.excused
+
+
 def _changelog(*, git, ws, member, version, **_):
     path = member.file(CHANGELOG)
     data = read_file(git, ws.commit, path)
@@ -1239,6 +1252,7 @@ __all__ = [
     "changelog_section",
     "default_web",
     "excused_line",
+    "excuses_taken",
     "file_hashes",
     "first_version_heading",
     "gate",

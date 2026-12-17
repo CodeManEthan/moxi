@@ -23,7 +23,8 @@ package's annotated release tag only when every check passes; it pushes nothing.
 the CHANGELOG section, and `tag` makes no tag when its gate run would not take every
 excuse given. The `ci` steps are the release workflow's: `ci gate` runs the gate on a
 pushed tag, and in GitHub Actions lists each job it excused in the step's summary; `ci
-notes` prints the release's CHANGELOG section, then the jobs the tag's message excuses;
+notes` prints the release's CHANGELOG section, then the jobs the tag's message excuses
+that the gate takes;
 and `ci siblings` tests the built package against the sibling versions the package index
 has, from fresh venvs.
 `workflows write` writes the two workflow files the release and the public scan run on.
@@ -785,6 +786,29 @@ def _pushed_tag(root: str, name: str):
     return git, done.stdout.decode("ascii").strip()
 
 
+def _ci_github(root: str, given: str | None) -> str:
+    """The GitHub repo a release workflow step reads: `given`, else the repo's setting."""
+    github = _github(root, given)
+    if not github:
+        raise Failure("no GitHub repo: pass --github OWNER/REPO", 2)
+    return github
+
+
+def _ci_where(github: str, remote: str, web):
+    """Where a release workflow step reads main: `<remote>/<the repository's default
+    branch>` of GitHub repo `github`; or why it can't be read."""
+    from moxi_publishing import tags
+
+    try:
+        repo = web.github(f"/repos/{github}", f"{github}'s settings")
+    except tags.ReleaseError as exc:
+        return str(exc)
+    branch = repo.get("default_branch") if isinstance(repo, dict) else None
+    if not isinstance(branch, str):
+        return f"{github} has no default branch GitHub reports"
+    return tags.Where(f"refs/remotes/{remote}/{branch}", branch, github)
+
+
 def ci_gate(path: str, name: str, *, github: str | None = None,
             artifact: str | None = None, remote: str = REMOTE, web=None) -> Result:
     """`moxi publishing ci gate TAG`: the gate on a pushed tag, with main read from
@@ -795,19 +819,11 @@ def ci_gate(path: str, name: str, *, github: str | None = None,
 
     root = flag.work_tree(path)
     git, obj = _pushed_tag(root, name)
-    github = _github(root, github)
-    if not github:
-        raise Failure("no GitHub repo: pass --github OWNER/REPO", 2)
+    github = _ci_github(root, github)
     web = web if web is not None else tags.default_web()
-    try:
-        repo = web.github(f"/repos/{github}", f"{github}'s settings")
-    except tags.ReleaseError as exc:
-        return Result([f"check 3 (main and green): refused: {exc}"], 3)
-    branch = repo.get("default_branch") if isinstance(repo, dict) else None
-    if not isinstance(branch, str):
-        return Result([f"check 3 (main and green): refused: {github} has no default branch "
-                       "GitHub reports"], 3)
-    where = tags.Where(f"refs/remotes/{remote}/{branch}", branch, github)
+    where = _ci_where(github, remote, web)
+    if isinstance(where, str):
+        return Result([f"check 3 (main and green): refused: {where}"], 3)
     verdict = tags.gate(git, name, where=where, tag_object=obj, web=web, artifact=artifact,
                         files_checked_later=artifact is None)
     result = Result(verdict.lines(), 0 if verdict.passed else 3)
@@ -845,9 +861,12 @@ def _step_summary(name: str, excused: dict[str, str]) -> list[str]:
     return []
 
 
-def ci_notes(path: str, name: str) -> Result:
+def ci_notes(path: str, name: str, *, github: str | None = None, remote: str = REMOTE,
+             web=None) -> Result:
     """`moxi publishing ci notes TAG`: the CHANGELOG section of the tag's version, then
-    the jobs the tag's message excuses, each with its reason."""
+    each job the tag's message excuses that the gate takes, with its reason: one whose
+    latest attempt in main's run did not pass. GitHub is read only when the message
+    excuses a job."""
     from moxi_publishing import flag, tags
 
     root = flag.work_tree(path)
@@ -868,9 +887,20 @@ def ci_notes(path: str, name: str) -> Result:
     if section is None:
         raise Failure(f"{dist}'s CHANGELOG at {commit[:12]} has no section for {version}", 3)
     try:
-        excused = tags.read_excuses(tags.tag_object_message(git, obj), ws.full_jobs())[0]
+        message = tags.tag_object_message(git, obj)
+        excused = tags.read_excuses(message, ws.full_jobs())[0]
     except tags.ReleaseError as exc:
         raise Failure(f"{name}'s excuses can't be read: {exc}", 1) from None
+    if excused:
+        github = _ci_github(root, github)
+        web = web if web is not None else tags.default_web()
+        where = _ci_where(github, remote, web)
+        try:
+            if isinstance(where, str):
+                raise tags.ReleaseError(where)
+            excused = tags.excuses_taken(git, ws, where=where, web=web, message=message)
+        except tags.ReleaseError as exc:
+            raise Failure(f"{name}'s excuses can't be checked: {exc}", 3) from None
     return Result(section.split("\n") + (["", *_excused_markdown(excused)] if excused else []))
 
 

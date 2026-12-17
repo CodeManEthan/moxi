@@ -633,8 +633,8 @@ the run of `check-job` that the push of `main` starts.
   The file's opening
   comment says which re-run is for which failure.
 
-Each job holds `contents: read` only, but for `actions: read` where the gate runs,
-`id-token: write` for the upload and `contents: write` for the GitHub Release. The
+Each job holds `contents: read` only, but for `actions: read` where the gate runs and
+where the build writes the notes, `id-token: write` for the upload and `contents: write` for the GitHub Release. The
 upload uses no stored token: it needs a trusted publisher on the index for each package
 (this repo, `release.yml`, environment `pypi`), and a `pypi` environment on GitHub whose
 required reviewer approves each upload. The upload job runs none of the repo's code,
@@ -655,8 +655,11 @@ The steps the workflow runs:
   the build's files. When it passes with excused jobs and `GITHUB_STEP_SUMMARY` names a
   file, as in GitHub Actions, it adds each excused job and its reason to that step
   summary.
-- `moxi publishing ci notes TAG`: the tag's CHANGELOG section, then, under
-  `### Excused jobs`, each job the tag's message excuses with its reason.
+- `moxi publishing ci notes TAG [--github OWNER/REPO]`: the tag's CHANGELOG section,
+  then, under `### Excused jobs`, each job the tag's message excuses that the gate takes,
+  with its reason: one whose latest attempt in main's run did not pass. An excuse of a
+  job that went green on a rerun after tagging is left out. GitHub is read only when the
+  message excuses a job.
 - `moxi publishing ci siblings TAG --artifact DIR [--resolution highest|lowest-direct]`:
   the package's whole test suite from a fresh venv that holds only its wheel, its
   published siblings, the extras whose sibling requirements a published version admits,

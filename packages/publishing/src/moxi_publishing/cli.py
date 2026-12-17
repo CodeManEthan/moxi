@@ -208,8 +208,13 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     s = steps.add_parser("notes", help="print the CHANGELOG section of a tag's version",
                          description="Print the CHANGELOG section of TAG's version, read "
                                      "at the tagged commit, then each job the tag's "
-                                     "message excuses, with its reason.")
+                                     "message excuses that the gate takes, with its "
+                                     "reason: a job whose latest attempt in main's run "
+                                     "did not pass. GitHub is read only when the "
+                                     "message excuses a job.")
     s.add_argument("tag", metavar="TAG")
+    s.add_argument("--github", metavar="OWNER/REPO",
+                   help="the GitHub repo (default: moxi-publishing.github)")
     s = steps.add_parser(
         "siblings", help="test the built package against its published siblings",
         description="Run the package's whole test suite from a fresh venv holding only "
@@ -283,7 +288,7 @@ def _release(args, prog: str) -> int:
             result = release.ci_siblings(".", args.tag, artifact=args.artifact,
                                          resolution=args.resolution)
         else:
-            result = release.ci_notes(".", args.tag)
+            result = release.ci_notes(".", args.tag, github=args.github)
     except flag.Failure as exc:
         print(f"{prog}: {exc.text}", file=sys.stderr)
         return exc.code
