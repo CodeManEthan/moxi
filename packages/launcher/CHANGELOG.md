@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- An ask by name, `moxi launcher child NAME "<what>"`, no longer ends a running
+  `until-report` child. Under `refire = "replace"`, the default, it used to start a new
+  firing at once that ended the running one; now every ask of an `until-report` child
+  goes through the child's feed whatever `refire` says: it fires only when no child runs
+  and nothing waits, and otherwise is queued and steered into the running child's turn
+  under `The main agent asks:`. `refire` now decides only what a prompt's firing does.
+  Under `replace` each prompt's firing is the one later asks go to, and a failed start
+  frees the feed under either value. A fired ask that finds an earlier child still owing
+  its report ends nothing and launches nothing: it hands the ask to that child's queue
+  and ends `declined`, `the ask went to the running fork`, which
+  `moxi launcher child --wait` prints as `handed to its running fork`. A child under
+  `replace` is told on its first turn that asks arrive in its turn. Reply feeds
+  (`parent_replies`) still need `refire = "feed"`.
 - OpenCode launches now compose with OpenCode's own composer instead of the
   general plain one. In a terminal or a slot a launch starts as
   `opencode <folder>` with its first turn on `--prompt`; headless it runs
