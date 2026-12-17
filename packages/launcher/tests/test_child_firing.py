@@ -638,6 +638,35 @@ def test_a_feed_child_starts_on_the_first_text_and_gets_the_rest_through_its_fee
     assert two_part_brief["appended"] == [(PARENT_SID, "p1", "sub", "inv-9", "the hits")]
 
 
+def test_a_feed_childs_first_text_holds_its_brief_add_and_the_rest_does_not(
+        conn, monkeypatch):
+    from moxi_launcher import feed
+
+    appended = []
+
+    def build(facts):
+        return ("Recall it.", lambda: "the hits") if facts.later_ok else None
+
+    entry = SimpleNamespace(name="memory.recall", module="memory", target="x:y",
+                            load=lambda: build)
+    monkeypatch.setattr(children, "_brief_entries", lambda entries: [entry])
+    monkeypatch.setattr(feed, "append_brief",
+                        lambda *args, env=None: appended.append(args[-1]) or True)
+    parent(conn)
+    launched = []
+
+    def launch(the_job, brief):
+        launched.append(brief)
+        return firing.Launched("c9", CHILD_SID)
+
+    run(FakeTurns(), feed_job(brief="", brief_from="memory.recall",
+                              brief_add="Check every claim."),
+        launch=launch, ending=lambda row: "x")
+    assert launched == [f"Recall it.\n\nCheck every claim.\n\n{children.FIRE_HEADING}\n"
+                        f"fix the bug\n\n{feed.FEED_NOTICE}"]
+    assert appended == ["the hits"]
+
+
 @pytest.mark.parametrize("state, unknown", [("ended", 0), ("open", 10_000)])
 def test_a_feed_child_the_parent_did_not_take_gets_no_rest(conn, two_part_brief,
                                                            state, unknown):

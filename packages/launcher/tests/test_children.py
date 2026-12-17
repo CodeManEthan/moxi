@@ -1038,6 +1038,79 @@ def test_the_rest_of_a_brief_is_its_text_or_the_nothing_line():
         gate.put("late")
 
 
+
+ADDED = "Check each claim against the record."
+
+
+def test_brief_add_goes_below_each_brief_way_and_ahead_of_the_fire_text(tmp_path):
+    file = tmp_path / "b.md"
+    file.write_text("from a file\n", encoding="utf-8")
+    ways = [({"brief": "read it"}, ()), ({"brief_file": str(file)}, ()),
+            ({"brief_from": "memory.recall"},
+             (builder("memory.recall", lambda f: "go look"),))]
+    for values, entries in ways:
+        got = built({**values, "brief_add": ADDED}, *entries)
+        first = got.text.split("\n\n")[0]
+        assert got.text == f"{first}\n\n{ADDED}\n\n{HEADING}\nfix the build", values
+
+
+def test_brief_add_is_not_a_brief_way_of_its_own():
+    assert check({**RUNS, "brief": "read it", "brief_add": ADDED}).settings[
+        "brief_add"] == ADDED
+    got = refused({**RUNS, "brief": "a", "brief_from": "memory.recall", "brief_add": ADDED})
+    assert got.code == "child-key" and "(brief, brief_from)" in got.problem
+
+
+def test_brief_add_with_no_brief_is_refused():
+    got = refused({**RUNS, "brief_add": ADDED})
+    assert got.code == "child-key" and "brief_add has no brief" in got.problem
+    assert "brief_from" in got.hint
+
+
+def test_brief_add_with_a_brief_way_that_refused_is_not_refused_a_second_time():
+    problems = children.check_child_problems(
+        "probe", {**RUNS, "brief_from": 5, "brief_add": ADDED}, "claude",
+        available=every, conditions=every)
+    assert [p.code for p in problems] == ["child-key"]
+    assert "brief_from" in problems[0].problem
+
+
+@pytest.mark.parametrize("added", ["", "  \n "])
+def test_an_empty_brief_add_adds_nothing(added):
+    assert built({"brief": "read it", "brief_add": added}).text == \
+        f"read it\n\n{HEADING}\nfix the build"
+
+
+def test_brief_add_is_kept_where_the_fire_text_is_left_out():
+    quoted = "Recall:\n{}\nDone."
+    got = built({"brief_from": "memory.recall", "brief_add": ADDED},
+                builder("memory.recall", lambda f: quoted.format(f.prompt)))
+    assert got.text == f"{quoted.format('fix the build')}\n\n{ADDED}"
+    fresh = built({"start": "fresh", "context": "prompt", "brief": "read it",
+                   "brief_add": ADDED})
+    assert fresh.text == f"read it\n\n{ADDED}"
+    child = check({**RUNS, "brief": "read it", "brief_add": ADDED})
+    facts = children.BriefFacts(prompt="", session="s-1", harness="claude", cwd="/work",
+                                child="probe")
+    assert children.build_brief(child, facts).text == f"read it\n\n{ADDED}"
+
+
+def test_a_brief_add_that_quotes_the_fire_text_still_gets_it_below():
+    got = built({"brief_from": "memory.recall", "brief_add": "fix the build"},
+                builder("memory.recall", lambda f: "go look"))
+    assert got.text == f"go look\n\nfix the build\n\n{HEADING}\nfix the build"
+
+
+def test_brief_add_goes_in_the_first_text_of_a_brief_in_two_parts():
+    from dataclasses import replace
+
+    got = children.build_brief(
+        check({**RUNS, "brief_from": "memory.recall", "brief_add": ADDED}),
+        replace(FACTS, later_ok=True), entries=[two_parts([])])
+    assert got.text == f"Recall: fix the build\n\n{ADDED}\n\n{HEADING}\nfix the build"
+    assert got.later() == "the hits"
+
+
 # -- a child's own children and the slot list ----------------------------------------------
 
 PART = {"start": "fork", "target": ["slot"], "trigger": "none", "lifetime": "until-report",
