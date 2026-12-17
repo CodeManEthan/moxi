@@ -155,6 +155,9 @@ WAKE_FLOOR_ROW = "turns.wake"
 #: or prompt answer. Past that the answer is not shown, so wake items are not taken
 #: for it.
 RUNNER_ASK_MARGIN_S = 1.0
+#: The ends of an invocation that leave no report placed, each told to the session in
+#: one line unless a hold open on it attaches its own.
+LOST_ENDS = ("failed", "undeliverable", "child-gone", "capped", "no-word", "launch-failed")
 
 #: A delivery's states: held behind a turn or the load gate; handed to `submit` and not
 #: yet tied; a steer handed to `append` and not yet confirmed; a fork handed to `fork`
@@ -1162,18 +1165,23 @@ class Endpoint:
                        wait_s: float = 0.0, launch_s: float | None = None,
                        life_s: float | None = None,
                        lifetime: str = "until-report", delivery: str = "while-running",
-                       late_report: str = "at-once", keep_open: bool = False) -> dict:
+                       late_report: str = "at-once", keep_open: bool = False,
+                       lost_notice: str = "") -> dict:
         """Register one invocation a caller fired outside a prompt (an agent firing a
         child itself): the same registration a `Fired` answer gets, with no hold. With
         `keep_open`, a child that lives until its report and still owes one (an
         invocation `open` or `in-flight`) gets nothing registered and nothing ended:
-        the answer is `{state: "owed", invocation}` with that invocation's id."""
+        the answer is `{state: "owed", invocation}` with that invocation's id.
+        `lost_notice`, when set, is the line the session is told in place of turns' own
+        when the invocation ends with no report placed."""
         turns_invocations.check_id(invocation)
         if hold not in HOLDS:
             raise ValueError(f"hold {hold!r} is not one of {', '.join(HOLDS)}")
+        if not isinstance(lost_notice, str):
+            raise ValueError("lost_notice is a string")
         fired = Fired(invocation, child, hold=hold, wait_s=wait_s, launch_s=launch_s,
                       life_s=life_s, lifetime=lifetime, delivery=delivery,
-                      late_report=late_report)
+                      late_report=late_report, lost_notice=lost_notice)
         taken = self.invocations.register(
             invocation, child,
             launch_s=launch_s if launch_s is not None else max(wait_s, 30.0),
@@ -3345,12 +3353,15 @@ class Endpoint:
                              turn.resets_at))
         reply = turn.reply_text if turn.reply_text_askers else None
         reporter = self.reporter
+        # Read before the settling below starts, so a report held at the turn's end reads
+        # held whatever the settling does next.
+        held = reporter.report_held() if reporter is not None else None
         if (reporter is not None and not self._stopping.is_set()
                 and reporter.has_candidate_open()):
             threading.Thread(target=self._settle_report, args=(reporter.duty.invocation,),
                              daemon=True, name="turns-report-settle").start()
         self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome,
-                              own=turn.own, reply_text=reply),
+                              own=turn.own, reply_text=reply, report_held=held),
                   reply_text_listeners=turn.reply_text_askers)
         self._queue_wake()
 
@@ -3400,9 +3411,9 @@ class Endpoint:
     def _invocation_ended(self, inv: turns_invocations.Invocation) -> None:
         """An invocation ended: its outcome row is written when it is the parent's
         (`_writes_row`), its held copy is removed, the session's listeners are told, and
-        what waits wakes. A report that failed with no hold open on it is told to the
-        session: its line is steered into the running turn, or handed in as a turn of its
-        own when none runs."""
+        what waits wakes. An end that leaves no report placed (`LOST_ENDS`) with no hold
+        open on it is told to the session in one line (`_lost_line`): steered into the
+        running turn, or handed in as a turn of its own when none runs."""
         with self._lock:
             self._cond.notify_all()
             gone = self._gone is not None
@@ -3410,6 +3421,7 @@ class Endpoint:
             held = hold is not None and hold.open
             turn = self.ledger.open
             running = turn is not None and not turn.ending
+            meta = self._fired_meta.get(inv.id)
             fork_row = inv.id in self._fork_rows
             self._fork_rows.discard(inv.id)
         copy = turns_held_copy.read(inv.id, self.env) \
@@ -3419,13 +3431,13 @@ class Endpoint:
             self._record_end(inv, copy)
         if gone:
             return
-        if inv.end == "failed" and not held:
-            line = f"[child {inv.child} failed to report: {inv.reason}]"
+        if inv.end in LOST_ENDS and not held:
+            line = _lost_line(inv, meta.lost_notice if meta is not None else "")
             d = (self.steer(line, by="turns") if running
                  else self.deliver(line, by="turns"))
-            log.info("report.failed-told session=%s invocation=%s how=%s delivery=%s",
-                     self.ledger.session_id, inv.id, "steer" if running else "deliver",
-                     d.id)
+            log.info("report.lost-told session=%s invocation=%s end=%s how=%s "
+                     "delivery=%s", self.ledger.session_id, inv.id, inv.end,
+                     "steer" if running else "deliver", d.id)
         reported = ("passed", "nothing-found", "failed", "undeliverable", "unchecked")
         if inv.launch is not None and inv.end not in reported:
             self._cancel_fork(inv.launch)
@@ -3543,6 +3555,18 @@ def _unsettled_why(end: str, by: str | None, reason: str | None) -> str:
     return reason or turns_report.SESSION_ENDED
 
 
+def _lost_line(inv: turns_invocations.Invocation, notice: str) -> str:
+    """The one line an end that left no report placed is told in: `notice` and the end,
+    when the registration set one; otherwise turns' own."""
+    if notice:
+        return f"{notice} ({inv.end}: {inv.reason})" if inv.reason \
+            else f"{notice} ({inv.end})"
+    if inv.end == "failed":
+        return f"[child {inv.child} failed to report: {inv.reason}]"
+    why = f": {inv.reason}" if inv.reason else ""
+    return f"[child {inv.child}'s report did not arrive ({inv.end}){why}]"
+
+
 def _hold_line(f: Fired, inv, hold: _Hold) -> str | None:
     """What a hold attaches to its prompt as it ends."""
     if inv is None or inv.end is None:
@@ -3586,6 +3610,6 @@ def _moved(reading: Reading, version_seen: int | None) -> str | None:
 
 
 __all__ = ["COMMAND_RATE_S", "COMMAND_WAIT_S", "SETTLED_KEPT", "PENDING_TTL_S",
-           "SHELL_REPORT_MARGIN_S", "HOLD_STEP_S", "RUNNER_ASK_MARGIN_S",
+           "SHELL_REPORT_MARGIN_S", "HOLD_STEP_S", "LOST_ENDS", "RUNNER_ASK_MARGIN_S",
            "WAKE_FLOOR_ROW", "Endpoint",
            "Handed", "LaterHold", "fork_note", "package_version"]

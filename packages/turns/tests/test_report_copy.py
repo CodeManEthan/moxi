@@ -81,6 +81,13 @@ def texts(items):
     return [d.text for d in items]
 
 
+def recorded(ep):
+    """The text of every delivery and steer the endpoint has recorded, in order: those
+    handed to the harness and those still waiting behind them."""
+    with ep._lock:
+        return [d.spec.text for d in ep._deliveries.values()]
+
+
 # -- a killed endpoint ----------------------------------------------------------------------
 
 
@@ -248,8 +255,12 @@ def test_ends_with_no_copy_are_taken_as_today_and_a_child_s_unchecked_fails(pare
     answer = parent.invocations.ended("x2", "unchecked", "its session ended", by="child")
     assert answer["end"] == "failed"
     assert parent.invocations.get("x2").reason == rp.COPY_MISSING
-    (line,) = parent.harness.handed(1)
-    assert line.text == f"[child sub failed to report: {rp.COPY_MISSING}]"
+    gone = "[child sub's report did not arrive (child-gone): the child's endpoint went away]"
+    failed = f"[child sub failed to report: {rp.COPY_MISSING}]"
+    assert texts(parent.harness.handed(1)) == [gone]
+    # This harness opens no turn on its own, so the second line waits behind the first,
+    # in flight, as any delivery made while one is in flight does.
+    until(lambda: recorded(parent) == [gone, failed])
 
 
 def test_a_nothing_found_copy_the_duty_does_not_deliver_places_nothing(parent):

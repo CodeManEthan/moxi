@@ -762,6 +762,13 @@ class Reporter:
     def owes(self) -> bool:
         return self._s.state == "open"
 
+    def report_held(self) -> bool:
+        """Whether the report is still on its way to its target: a candidate held with
+        the invocation open, or accepted and still posting (`announced`)."""
+        with self._s.lock:
+            return (self._s.state == "open" and self._s.candidate is not None) \
+                or self._s.state == "announced"
+
     def end_in_one_word(self) -> None:
         """Answer each later candidate `HELD_ONE_WORD`: this launch is a Claude Code fork,
         whose closing reply should be as short as it can be."""

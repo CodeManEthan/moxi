@@ -104,7 +104,7 @@ def test_a_failed_report_with_no_hold_open_is_handed_in(parent, monkeypatch):
     assert told == [("deliver", "[child sub failed to report: no field]", "turns")]
     parent.invocations.register("i7", "sub", launch_s=30, lifetime="with-parent")
     parent.invocations.ended("i7", "capped", by="hold")
-    assert len(told) == 1
+    assert told[1:] == [("deliver", "[child sub's report did not arrive (capped)]", "turns")]
 
 
 def test_a_failed_report_under_an_open_hold_is_not_handed_in_again(parent, monkeypatch):

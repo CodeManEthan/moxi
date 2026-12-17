@@ -7,7 +7,9 @@ are swept on the way; a `warn` row for one whose `session` answer counts after-t
 calls that came without their input and result, `after_tool_dropped`) and any version 1
 endpoint directory left behind, the kept ends
 (`kept ends`, and a `warn` row for each one older than a day, with its ref and its
-asker, since turns removes none by age), when a live
+asker, since turns removes none by age), the held copies of reporting children's reports
+(`held copies`, and a `warn` row, named by its invocation, for each one held more than an
+hour ago whose parent session has no live endpoint), when a live
 Codex host last saw the account's rate limits (`codex limits`), the hook times,
 and each harness adapter's rows (`ADAPTER_ROWS`: the Claude plugins, the placed copy,
 `endpoint.json` and the Claude Code version; Codex, with the guards hook in the user's
@@ -48,7 +50,7 @@ from moxi import doctor as moxi_doctor
 from moxi import times
 from moxi.config import ConfigError
 
-from . import adapters, client, config, hooktimes, kept, listeners, protocol
+from . import adapters, client, config, held_copy, hooktimes, kept, listeners, protocol
 
 MODULE = "turns"
 
@@ -97,6 +99,7 @@ def check() -> Iterator[moxi_doctor.Row]:
     yield from _additions_rows()
     yield from _endpoint_rows(settings)
     yield from _kept_rows()
+    yield from _held_rows()
     yield _codex_limits_row()
     yield from _hook_rows()
     for target in ADAPTER_ROWS:
@@ -572,6 +575,33 @@ def _kept_rows(now: float | None = None) -> Iterator[moxi_doctor.Row]:
             f"asked by {by}, settled {age_h:.0f} h ago in session "
             f"{', '.join(record.get('session_ids') or ()) or '(not known)'}; not acked",
             f"{by} acks it once it holds the end (turns.ack); turns keeps it until then")
+
+
+def _held_rows(now: float | None = None,
+               live: set[str] | None = None) -> Iterator[moxi_doctor.Row]:
+    """`held copies`: how many reporting children's copies are held; and one `warn` row
+    for each held more than an hour ago whose parent session has no live endpoint
+    (`live`, the live endpoints' session ids, read only when a copy is that old)."""
+    now = time.time() if now is None else now
+    found = [r for _, r in held_copy.records()]
+    old = [(r, now - r["held_at"]) for r in found
+           if isinstance(r.get("held_at"), (int, float))
+           and now - r["held_at"] > held_copy.OLD_S]
+    if old and live is None:
+        live = {s.session_id for s in client.sessions() if s.session_id}
+    stranded = [(r, age_s) for r, age_s in old if r.get("parent") not in (live or set())]
+    yield Row("held copies", ok=True,
+              detail=f"{len(found)} held under {held_copy.held_dir()}, {len(stranded)} "
+                     "older than an hour with no live parent")
+    for record, age_s in stranded:
+        age_h = age_s / 3600
+        yield moxi_doctor.Row(
+            MODULE, f"held copy {record['invocation']}", "warn",
+            f"child {record.get('child') or '(not known)'} held its report {age_h:.0f} h "
+            f"ago for parent session {record.get('parent') or '(not known)'}, which has "
+            "no live endpoint, so no endpoint will place it",
+            "a turns endpoint that opens removes it a day after it was held; to read it "
+            f"first, open {held_copy.path(record['invocation'])}")
 
 
 def _codex_limits_row() -> moxi_doctor.Row:
