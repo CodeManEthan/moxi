@@ -201,7 +201,7 @@ def config_object(values: Mapping[str, object], mode: str, *,
         else:
             _set(obj, parts, value)
     if not compaction_enabled:
-        _set(obj, ("compaction", "auto"), False)
+        _set(obj, ("compaction", "auto"), value=False)
     return obj
 
 
