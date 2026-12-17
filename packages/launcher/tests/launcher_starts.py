@@ -23,8 +23,20 @@ from moxi_launcher import targets
 Record = Callable[[str, list, dict, str], object]
 
 
+def keep_cwd(monkeypatch) -> None:
+    """Save the worker's cwd on `monkeypatch`, so its undo puts the cwd back.
+
+    A terminal start chdirs into the launch's folder before it execs, and a
+    stand-in for the exec returns without changing back, so without this the
+    worker is left in that folder. `monkeypatch` saves the cwd only on its
+    first `chdir`, so calling this first keeps the pre-test cwd.
+    """
+    monkeypatch.chdir(os.getcwd())
+
+
 def stand_in(monkeypatch, record: Record) -> None:
     """Stand in for the terminal target's start on this system; `record` gets each one."""
+    keep_cwd(monkeypatch)
 
     def execve(command, argv, env):
         record(command, list(argv), env, os.getcwd())
