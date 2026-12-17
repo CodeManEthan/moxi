@@ -905,7 +905,19 @@ there is no running or queued firing; otherwise it queues the prompt or a named
 under its own heading. A prompt or ask that waits past the earlier child's end starts a
 new child; a reply never starts one. The child's first turn says that later prompts,
 replies and asks may arrive this way. A child harness turns cannot steer is refused
-`not-yet`. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
+`not-yet`.
+
+Such a child (`refire = "feed"` with `lifetime = "until-report"`) starting a new launch
+need not wait for a slow brief. Its builder is called with `later_ok` set in the facts
+and may return a pair: the brief's first text, which the child starts on at once, and a
+function of no arguments that builds the rest. Once the parent has the launch, the
+firing runs that function within the same bound as the builder and steers what it
+returns into the child's open turn under "The rest of your brief:", waiting for the
+child's first turn when it isn't up yet. A rest that fails, runs past the bound or gives
+no text sends one line saying it found nothing, so the child never waits on it. The rest
+goes only to the firing it was built for: once another firing or none is current, it is
+dropped. A builder called without `later_ok` returns the whole brief, as always; a pair
+there launches nothing. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
 already become later turns; `presets check` warns about that pairing.
 
 `parent_replies` is `none` (the default), `feed`, or `feed-and-wait`. The latter two feed

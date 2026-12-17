@@ -74,6 +74,12 @@ it: a fresh child whose context copies it, or a builder's brief that quotes it w
 word on lines of its own (`quotes_fire_text`). A `brief` or `brief_file` brief always
 gets it.
 
+**A brief in two parts.** A firing that can steer a later part into its child sets
+`BriefFacts.later_ok`; a `brief_from` builder called with it may return a pair, the
+brief's first text and a function of no arguments that builds the rest (`Brief.later`).
+The fire text goes with the first text, and the firing runs the rest after the launch
+(`later_text`). A pair given to a firing without `later_ok` fails its launch.
+
 `resolve_on` is what a launch calls: the children on, each `Child` with its settings
 resolved and checked. The launch row records them under `children`.
 """
@@ -1112,7 +1118,8 @@ class BriefFacts:
     """What a brief builder is called with: the trigger's facts. `prompt` is the prompt's
     text, `session` the parent's session id, `cwd` its starting folder, `child` the
     child's name; `recent_turns` when the child asks for them, and `caller_text` for a
-    launch with no parent."""
+    launch with no parent. `later_ok` says the firing can steer a later part of the
+    brief into the child, so a builder may return its first text and the rest apart."""
 
     prompt: str
     session: str | None
@@ -1122,16 +1129,19 @@ class BriefFacts:
     recent_turns: tuple = ()
     caller_text: str | None = None
     fire_heading: str = FIRE_HEADING
+    later_ok: bool = False
 
 
 @dataclass(frozen=True)
 class Brief:
     """A brief's build: `outcome` `built` (with `text`), `declined` (the builder returned
-    None: no child this time), or `launch-failed` (with `reason`)."""
+    None: no child this time), or `launch-failed` (with `reason`). `later`, for a
+    builder that gave its brief in two parts, builds the rest (`later_text`)."""
 
     outcome: str
     text: str | None = None
     reason: str | None = None
+    later: Callable[[], object] | None = None
 
 
 def _brief_entries(entries: Iterable | None) -> list:
@@ -1168,12 +1178,14 @@ def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = N
     `brief_from` builder called with `facts` and bounded by `bound_s`
     (`brief_bound_s`), with the fire text (`facts.prompt`) below it
     (`with_fire_text`). A builder that returns None declines; one that raises, overruns
-    or returns no text fails the launch, and is logged. Never raises."""
+    or returns no text fails the launch, and is logged. A builder called with
+    `facts.later_ok` that returns a pair gives the first text, which takes the fire
+    text, and `later`. Never raises."""
     got = _brief(child, facts, entries=entries, bound_s=bound_s)
     if got.outcome != BUILT:
         return got
     return Brief(BUILT, with_fire_text(got.text or "", facts.prompt, child.settings,
-                                       heading=facts.fire_heading))
+                                       heading=facts.fire_heading), later=got.later)
 
 
 def with_fire_text(brief: str, text: str, settings: Mapping[str, object], *,
@@ -1292,10 +1304,53 @@ def _call_bounded(child: str, name: str, entry, facts: BriefFacts, bound_s: floa
     text = done.get("text")
     if text is None:
         return Brief(DECLINED)
+    later = None
+    if isinstance(text, tuple) and len(text) == 2 and callable(text[1]):
+        if not facts.later_ok:
+            log.warning("child %s: brief builder %s gave a later part this firing can't "
+                        "steer in", child, name)
+            return Brief(LAUNCH_FAILED, reason=f"the brief builder {name} gave a later "
+                                               "part this firing can't steer in")
+        text, later = text
     if not isinstance(text, str) or not text.strip():
         log.warning("child %s: brief builder %s gave no text", child, name)
         return Brief(LAUNCH_FAILED, reason=f"the brief builder {name} gave no text")
-    return Brief(BUILT, text)
+    return Brief(BUILT, text, later=later)
+
+
+#: What a child is sent as the rest of its brief when the later part gave nothing.
+LATER_NOTHING = ("The search behind the rest of your brief found nothing. Go on "
+                 "without it.")
+
+
+def later_text(child: str, later: Callable[[], object], bound_s: float) -> str:
+    """The rest of a brief in two parts: what `later` returns, run bounded by `bound_s`;
+    `LATER_NOTHING` when it raises, overruns or returns no text. Never raises."""
+    import logging
+    import threading
+
+    log = logging.getLogger("moxi.launcher")
+    done: dict[str, object] = {}
+
+    def call() -> None:
+        try:
+            done["text"] = later()
+        except Exception as exc:  # noqa: BLE001 - a later part that fails sends nothing
+            done["error"] = exc
+
+    worker = threading.Thread(target=call, name=f"brief-later-{child}", daemon=True)
+    worker.start()
+    worker.join(bound_s)
+    if worker.is_alive():
+        log.warning("child %s: the rest of its brief ran past %.0f s", child, bound_s)
+        return LATER_NOTHING
+    if "error" in done:
+        log.warning("child %s: the rest of its brief failed: %s", child, done["error"])
+        return LATER_NOTHING
+    text = done.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return LATER_NOTHING
+    return text
 
 
 def session_name(child: str, parent: str) -> str:
@@ -1457,6 +1512,7 @@ __all__ = [
     "GROUP",
     "KEYS",
     "KeySpec",
+    "LATER_NOTHING",
     "LAUNCH_FAILED",
     "LEAVE_OUT_PREFIX",
     "NAME_FORM",
@@ -1479,6 +1535,7 @@ __all__ = [
     "check_child_problems",
     "codex_hook_bounds",
     "customization",
+    "later_text",
     "merge",
     "needs",
     "nested",
