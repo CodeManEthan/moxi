@@ -587,6 +587,23 @@ def test_an_unmeasured_pi_forks_warning_is_delivered_when_the_parent_is_idle(con
     ]
 
 
+def test_a_child_refused_at_launch_ends_the_firing_launch_failed(conn):
+    parent(conn)
+    turns = FakeTurns()
+    refused = children.ChildRefused(
+        "child-needs", "sub",
+        "a Pi fork on openai-responses is known or likely not to read its "
+        "parent's prompt cache",
+        "use a provider whose Pi forks read the parent's prompt cache")
+
+    def launch(the_job, brief):
+        raise refused
+
+    assert run(turns, job(harness="pi"), launch=launch,
+               ending=lambda row: "x") == 0
+    assert turns.calls == [("ended", "inv-9", "launch-failed", str(refused))]
+
+
 def test_a_grant_comms_refuses_ends_the_firing_launch_failed(conn, monkeypatch):
     parent(conn)
     comms = FakeComms(refuse="builder-sub@acme can't be granted: a binding holds it")
@@ -1248,6 +1265,17 @@ def test_an_unmeasured_pi_fork_carries_one_warning_line(conn, tmp_path):
         comms=FakeComms(), start=Started(), sessions=SimpleNamespace(pi=pi_reader))
     assert got.warning == (
         "[child sub: a Pi fork's cache read on google-generative-ai was never measured]")
+
+
+def test_a_pi_fork_whose_file_and_prompt_name_no_api_warns_on_this_api(conn, tmp_path):
+    pi_parent_file(conn, tmp_path / "parent.jsonl")
+    start = Started()
+    got = firing.launch_child(
+        job(harness="pi"), "the brief", turns=FakeTurns(),
+        comms=FakeComms(), start=start, sessions=SimpleNamespace(pi=pi_reader))
+    assert got.warning == (
+        "[child sub: a Pi fork's cache read on this API was never measured]")
+    assert len(start.calls) == 1
 
 
 def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(conn):
