@@ -157,7 +157,7 @@ def test_a_preset_cannot_shift_the_marks(brief, tmp_path):
 # -- a missing part leaves the same run unmarked --------------------------------------------
 
 
-def parts(monkeypatch, *, absent=(), lacking=(), readers=None) -> None:
+def parts(monkeypatch, *, absent=(), lacking=(), readers=None, points=None) -> None:
     """Stand in for the installed modules: `absent` not installed, `lacking` installed
     without the interface asked for, and usage reading only `readers`' sessions."""
     real = modules.load
@@ -171,6 +171,9 @@ def parts(monkeypatch, *, absent=(), lacking=(), readers=None) -> None:
         if name == "usage" and readers is not None:
             return SimpleNamespace(ok=found.ok, state=found.state,
                                    api=SimpleNamespace(session_readers=lambda: readers))
+        if name == "turns" and points is not None:
+            return SimpleNamespace(ok=found.ok, state=found.state,
+                                   api=SimpleNamespace(opencode_points=points))
         return found
 
     monkeypatch.setattr(modules, "load", load)
@@ -199,6 +202,52 @@ def test_a_grok_build_runs_unmarked_today():
     # Grok's catalog links no usage, so it offers no mark row, and usage reads no Grok
     # sessions.
     assert tick.marks_missing("grok") == "grok's catalog offers no warn_at"
+
+
+def test_an_opencode_build_is_marked_only_with_both_points_for_its_environment(
+        brief, tmp_path, monkeypatch):
+    seen = []
+
+    def points(env):
+        seen.append(env)
+        return {"pre": True, "after": True, "reason": ""}
+
+    own_env = {"HOME": "/account", "XDG_CONFIG_HOME": "/account/config"}
+    parts(monkeypatch, readers=("opencode",), points=points)
+    monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
+    job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
+    request = tick.launch_request(
+        job, entry("opencode"), "r", first=True, mark_env=own_env)
+    assert {row: request.typed[row] for row in MARKS} == MARKS
+    assert tick.mark_choice(job, entry("opencode"), env=own_env).marked
+    assert seen == [own_env, own_env]
+
+
+@pytest.mark.parametrize(("points", "words"), [
+    ({"pre": False, "after": True, "reason": "the pre point is old"},
+     "the pre point is old"),
+    ({"pre": True, "after": False, "reason": "the after point is missing"},
+     "the after point is missing"),
+])
+def test_an_opencode_build_without_either_point_is_unmarked(
+        brief, tmp_path, monkeypatch, points, words):
+    parts(monkeypatch, readers=("opencode",), points=lambda env: points)
+    monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
+    job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
+    choice = tick.mark_choice(job, entry("opencode"), env={"HOME": "/account"})
+    assert choice.intended and not choice.marked
+    assert choice.missing == f"{words}; run moxi install turns"
+
+
+def test_an_opencode_build_outside_the_host_is_unmarked(
+        brief, tmp_path, monkeypatch):
+    parts(monkeypatch, readers=("opencode",), points=lambda env: pytest.fail(
+        "points are not read outside host mode"))
+    monkeypatch.setattr(presets, "opencode_host", lambda: None)
+    job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
+    choice = tick.mark_choice(job, entry("opencode"))
+    assert choice.missing == (
+        "turns' OpenCode host can't start here; run moxi install turns")
 
 
 @pytest.mark.parametrize("harness", ["claude", "grok"])

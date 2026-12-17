@@ -977,9 +977,7 @@ REFUSED_UNCARRIED = ("skills",)
 def _not_carried_problem(where: str, key: str, value: object,
                          harness: str) -> Problem | None:
     """The refusal every launch of a plain `harness` would meet at compose for a preset's
-    `value` of a `REFUSED_UNCARRIED` row it can't carry (`compose.plain.NOT_CARRIED`).
-    An OpenCode launch can't carry one either (`compose.opencode`), so a preset of it
-    is refused here too."""
+    `value` of a `REFUSED_UNCARRIED` row it can't carry (`compose.plain.NOT_CARRIED`)."""
     if key not in REFUSED_UNCARRIED or not catalog.is_set(value):
         return None
     if catalog.plain(harness):
@@ -990,12 +988,6 @@ def _not_carried_problem(where: str, key: str, value: object,
         except plain.NotCarried as exc:
             return Problem.of(where, key, exc)
         return None
-    if harness == "opencode":
-        from .compose import opencode
-
-        return Problem.of(where, key, opencode.NotCarried(
-            key, "opencode launches take no skills kept by name yet",
-            "leave skills out of an OpenCode launch"))
     return None
 
 

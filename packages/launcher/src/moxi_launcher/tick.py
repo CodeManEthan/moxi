@@ -1443,9 +1443,11 @@ class _Tick:
             recorded_choice = (_run_account_choice(last_run, item.harness,
                                                    selected=selected_seed)
                                or recorded_choice)
+        selected_env = usage_client.launch_env(selected_seed, self.env)
         request = launch_request(job, item, request_id, first=first,
                                  run_n=len(runs) if again else len(runs) + 1,
-                                 selected=selected_seed, choice=recorded_choice)
+                                 selected=selected_seed, choice=recorded_choice,
+                                 mark_env=selected_env)
         planned = ({"session_id": fork.session_id, "request_id": fork.request_id,
                     "base": fork.id} if fork is not None and fork.session_id
                    and fork.request_id else None)
@@ -1453,7 +1455,6 @@ class _Tick:
             planned = dict(runs[-1]["fork_base"])
         fresh_why = [str(w) for w in fresh_because]
         try:
-            selected_env = usage_client.launch_env(selected_seed, self.env)
             base = presets.resolve(request, env=selected_env)
             choice = recorded_choice or accounts.choose(
                 base, selected_env,
@@ -1462,6 +1463,11 @@ class _Tick:
             resolved = accounts.apply(base, selected_env, choice=choice,
                                       caller_env=self.env)
             selected = self._usage_selection(choice, selected_seed)
+            mark_env = usage_client.launch_env(selected, self.env)
+            request = launch_request(
+                job, item, request_id, first=first,
+                run_n=len(runs) if again else len(runs) + 1,
+                selected=selected, choice=choice, mark_env=mark_env)
             request = _account_request(request, choice, selected_seed, selected,
                                        env=self.env)
             cwd = str(resolved.values.get("cwd") or job.cwd)
@@ -1508,7 +1514,7 @@ class _Tick:
                          "account_source": choice.source,
                          **({"usage_started_at": time.time()} if selected else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
-                         **mark_choice(job, item).as_run()})
+                         **mark_choice(job, item, env=mark_env).as_run()})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
@@ -1683,7 +1689,8 @@ class _Tick:
 def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, *,
                    first: bool, run_n: int | None = None,
                    selected: usage_client.Selected | None = None,
-                   choice: accounts.Choice | None = None):
+                   choice: accounts.Choice | None = None,
+                   mark_env: Mapping[str, str] | None = None):
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
     start posture (a plain harness carries none); off-posture only through the entry's
@@ -1706,7 +1713,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     preset = found.get("preset") or item.preset
     kind, _, name = (preset or "").partition(".")
     run = {"n": run_n or len(job.runs) + 1}
-    marked = mark_choice(job, item).marked
+    marked = mark_choice(job, item, env=mark_env).marked
     typed: dict[str, object] = {
         "harness": item.harness, "brief": job.brief,
         "handoff_to": str(handoff_path(job, run)),
@@ -1975,16 +1982,17 @@ class MarkChoice:
         return {"marks_missing": self.missing} if self.intended else {}
 
 
-def mark_choice(job: queue_store.Job, item: rotation.Entry) -> MarkChoice:
+def mark_choice(job: queue_store.Job, item: rotation.Entry, *,
+                env: Mapping[str, str] | None = None) -> MarkChoice:
     """The marks a run of `job` on `item` is asked for, from queue facts alone: intended
     on a Claude entry or for `build` work, never from the brief's words. An intended run
     is marked only when `marks_missing` finds every part of the path; otherwise it runs
     unmarked on the same entry, the gap recorded. Marks never make a run ineligible."""
     intended = not job.is_command and (item.harness == "claude" or job.work == "build")
-    return MarkChoice(intended, marks_missing(item.harness) if intended else None)
+    return MarkChoice(intended, marks_missing(item.harness, env=env) if intended else None)
 
 
-def marks_missing(harness: str) -> str | None:
+def marks_missing(harness: str, *, env: Mapping[str, str] | None = None) -> str | None:
     """The first part of the mark path a `harness` run lacks here, in words, or None:
     usage at `MARK_USAGE_INTERFACE` and turns at `MARK_TURNS_INTERFACE` installed, the
     harness's catalog offering both `warn_at` and `stop_at`, and usage reading the
@@ -2006,6 +2014,21 @@ def marks_missing(harness: str) -> str | None:
         return "usage can't say which sessions it reads"
     if harness not in readers:
         return f"usage reads no {harness} sessions"
+    if harness == "opencode":
+        if presets.opencode_host() is None:
+            return "turns' OpenCode host can't start here; run moxi install turns"
+        turns = modules.load("turns", interface=MARK_TURNS_INTERFACE).api
+        points_read = getattr(turns, "opencode_points", None)
+        if not callable(points_read):
+            return "turns can't report OpenCode's tool points; run moxi install turns"
+        try:
+            points = points_read(env)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable optional answer is a gap
+            return (f"turns can't report OpenCode's tool points: {_words(exc)}; "
+                    "run moxi install turns")
+        if not (points.get("pre") is True and points.get("after") is True):
+            reason = str(points.get("reason") or "turns reports no pre and after points")
+            return f"{reason}; run moxi install turns"
     return None
 
 
