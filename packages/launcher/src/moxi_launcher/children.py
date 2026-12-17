@@ -1193,13 +1193,80 @@ def with_fire_text(brief: str, text: str, settings: Mapping[str, object], *,
     return f"{brief.rstrip()}\n\n{heading}\n{text}"
 
 
+#: The start list entry the launcher's `start` row answers under: its module's name.
+START_ENTRY = "launcher"
+
+
+def parent_instructions(kids: Iterable[Mapping[str, object]]) -> str:
+    """The `parent_instructions` of `kids` (each a child's settings) that set any, one
+    after another on lines of their own: the kept text the launcher's `start` row gives
+    the parent. Empty when none does."""
+    return "\n".join(str(kid.get("parent_instructions")) for kid in kids
+                     if kid.get("parent_instructions"))
+
+
+def _turns_api():
+    found = modules.load("turns")
+    return found.api if found.ok and found.api is not None else None
+
+
+def smallest_start_chars() -> int | None:
+    """The smallest start total turns gives any harness, in characters; None without
+    turns, when no start context reaches a session at all."""
+    api = _turns_api()
+    return None if api is None else int(api.SMALLEST_START_CHARS)
+
+
+def start_plan(harness: str, kids: Iterable[Child], *,
+               env: Mapping[str, str] | None = None):
+    """turns' start plan for a session of `harness` whose launch turns `kids` on, their
+    `parent_instructions` taken off its total first as the launcher's kept text; None
+    without turns, or when no child sets `parent_instructions`. A harness turns does not
+    know reads as the smallest total turns gives any harness, with no entries."""
+    api = _turns_api()
+    kept = parent_instructions(kid.settings for kid in kids)
+    if api is None or not kept:
+        return None
+    try:
+        return api.start_plan(harness, env, kept_chars={START_ENTRY: len(kept)})
+    except ValueError:
+        least = int(api.SMALLEST_START_CHARS)
+        return api.StartPlan(harness, least, 0, least, (), ())
+
+
+def start_warnings(kids: Sequence[Child], total: int) -> tuple[str, ...]:
+    """Warnings for the children one launch turns on, against the start total `total` of
+    its harness: their `parent_instructions` together pass it, so turns cuts them and the
+    other start entries get no room; or they take more than half of it, which leaves each
+    other start entry less than half the room it has without them."""
+    kept = len(parent_instructions(kid.settings for kid in kids))
+    if not kept or total <= 0:
+        return ()
+    if kept > total:
+        return (f"the children's parent_instructions together are {kept} characters, "
+                f"{kept - total} over the {total}-character start context; turns cuts "
+                "them there, and the other start entries get no room",)
+    if kept * 2 > total:
+        return (f"the children's parent_instructions together take {kept} of the "
+                f"{total}-character start context, leaving {total - kept} for every "
+                "other start entry",)
+    return ()
+
+
 def warnings(child: Child) -> tuple[str, ...]:
     """Warnings for one resolved child. `refire` has no effect on a child that already
     takes each firing as its next turn (`lifetime = "with-parent"`). Parent replies use
     the feed queue and have no effect without `refire = "feed"`. turns reads
     `late_report` only for a `with-prompt` firing, and hands a `while-running` child's
-    findings to its parent in plain view."""
+    findings to its parent in plain view. `parent_instructions` longer than the smallest
+    start total turns gives any harness are cut on some harness."""
     found = []
+    instructions = len(parent_instructions([child.settings]))
+    least = smallest_start_chars() if instructions else None
+    if least is not None and instructions > least:
+        found.append(f"parent_instructions are {instructions} characters, "
+                     f"{instructions - least} over the smallest start context turns gives "
+                     f"a harness ({least} characters); turns cuts them there")
     if child.settings.get("lifetime") == "with-parent" \
             and child.settings.get("refire") != "replace":
         found.append("refire has no effect with lifetime = \"with-parent\"; each firing "
@@ -1221,7 +1288,12 @@ def warnings(child: Child) -> tuple[str, ...]:
 
 
 def warning_hint(problem: str) -> str:
-    """The setting change that resolves one of `warnings`' problems."""
+    """The setting change that resolves one of `warnings`' or `start_warnings`'
+    problems."""
+    if problem.startswith("parent_instructions"):
+        return "shorten parent_instructions"
+    if problem.startswith("the children's parent_instructions"):
+        return "shorten the children's parent_instructions, or turn one of them off here"
     if problem.startswith("late_report"):
         return "set delivery = \"with-prompt\", or leave late_report out"
     if problem.startswith("parent_replies"):

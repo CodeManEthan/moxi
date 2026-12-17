@@ -3,9 +3,10 @@
 Each runs in the session's turns endpoint, for a launch this endpoint holds
 (`listeners.claim`):
 
-- `start`, in a parent: one line for each child on for the launch with `trigger =
-  "none"`, which starts only when asked, telling the agent it may start it with `moxi
-  launcher child NAME "<text>"`.
+- `start`, in a parent: the `parent_instructions` of each child on for the launch, as
+  kept text turns gives whole before it shares the start; then one line for each child
+  on for the launch with `trigger = "none"`, which starts only when asked, telling the
+  agent it may start it with `moxi launcher child NAME "<text>"`.
 - `prompt`, in a parent: each child on for the launch (its row's `children`) with
   `trigger = "prompt-submit"` whose `trigger_prompts` admits the prompt fires. The row
   mints the firing's invocation id, starts the detached firing process
@@ -286,9 +287,11 @@ def start_line(child: Mapping[str, Any]) -> str:
             + ". It starts only when asked; each start spends tokens.")
 
 
-def start(event) -> str | None:
-    """The `start` row: a line for each child on for the launch that starts only when
-    asked (`trigger = "none"`), or None when it has none."""
+def start(event) -> str | list | None:
+    """The `start` row: the `parent_instructions` of the children on for the launch, as
+    one kept text (`KeptText`) turns never cuts to share the start, then, as plain text,
+    a line for each child that starts only when asked (`trigger = "none"`). None when
+    there is neither."""
     if event.event != "start":
         return None
     conn = listeners.open_store()
@@ -300,11 +303,13 @@ def start(event) -> str | None:
         conn.close()
     if row is None:
         return None
-    instructions = [str(c.get("parent_instructions") or "") for c in _children(row)
-                    if c.get("parent_instructions")]
-    lines = [*instructions,
-             *(start_line(c) for c in _children(row) if c.get("trigger") == NO_TRIGGER)]
-    return "\n".join(lines) or None
+    instructions = children.parent_instructions(_children(row))
+    lines = "\n".join(start_line(c) for c in _children(row)
+                      if c.get("trigger") == NO_TRIGGER) or None
+    if not instructions:
+        return lines
+    kept = modules.load("turns").api.KeptText(instructions)
+    return [kept] if lines is None else [kept, lines]
 
 
 def reply_text_wanted(env: Mapping[str, str]) -> bool:

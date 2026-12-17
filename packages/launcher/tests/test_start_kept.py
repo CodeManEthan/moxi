@@ -1,0 +1,184 @@
+"""A child's `parent_instructions` in the parent's start context: given to turns as kept
+text, never cut to share the start, and warned of by `presets check` and `preview` when
+they won't fit."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from moxi_dev.testing import toml_string
+
+from launcher_fake_harness import Harness
+from moxi_launcher import api, children, cli, first, listen_children, listeners, presets, store
+
+turns = first.turns_api(quiet=True)
+
+
+class Closed:
+    def close(self):
+        pass
+
+
+def start_with(monkeypatch, kids: list[dict]):
+    row = SimpleNamespace(values={"children": kids})
+    monkeypatch.setattr(listeners, "open_store", lambda: Closed())
+    monkeypatch.setattr(store, "get", lambda _conn, _request: row)
+    monkeypatch.setattr(listeners, "claim", lambda _event, _conn: row)
+    return listen_children.start(SimpleNamespace(event="start",
+                                                 env={listeners.REQUEST_ENV: "launch-1"}))
+
+
+def test_the_start_row_answers_parent_instructions_as_kept_text(monkeypatch):
+    got = start_with(monkeypatch, [
+        {"name": "sub", "trigger": "prompt-submit", "parent_instructions": "Answer now."},
+        {"name": "manual", "trigger": "none", "parent_instructions": "Use recall."}])
+    assert isinstance(got, list) and len(got) == 2
+    kept, lines = got
+    assert kept == turns.KeptText("Answer now.\nUse recall.")
+    assert isinstance(lines, str) and lines.startswith(
+        'child manual: `moxi launcher child manual "<text>"` starts it')
+    # Instructions alone are one kept text; with none set, the lines stay plain text.
+    assert start_with(monkeypatch, [{"name": "sub", "parent_instructions": "Ask me."}]) \
+        == [turns.KeptText("Ask me.")]
+    plain = start_with(monkeypatch, [{"name": "manual", "trigger": "none"}])
+    assert isinstance(plain, str) and plain.startswith("child manual:")
+    assert start_with(monkeypatch, [{"name": "sub", "parent_instructions": ""}]) is None
+
+
+def kid(name: str, instructions: str) -> children.Child:
+    return children.Child(name, {"name": name, "parent_instructions": instructions,
+                                 "parent_replies": "none"}, children.USER)
+
+
+def test_a_childs_instructions_past_the_smallest_start_are_warned_of():
+    least = turns.SMALLEST_START_CHARS
+    assert children.warnings(kid("a", "x" * least)) == ()
+    [warning] = children.warnings(kid("a", "x" * (least + 7)))
+    assert warning == (f"parent_instructions are {least + 7} characters, 7 over the "
+                       "smallest start context turns gives a harness "
+                       f"({least} characters); turns cuts them there")
+    assert children.warning_hint(warning) == "shorten parent_instructions"
+
+
+def test_a_launchs_instructions_together_are_warned_of_past_its_total_or_half():
+    two = [kid("a", "x" * 1500), kid("b", "y" * 1500), kid("c", "")]
+    # Joined one to a line: 3001 characters.
+    assert children.start_warnings(two, 7000) == ()
+    assert children.start_warnings(two, 6002) == ()
+    [half] = children.start_warnings(two, 6001)
+    assert half == ("the children's parent_instructions together take 3001 of the "
+                    "6001-character start context, leaving 3000 for every other start "
+                    "entry")
+    [over] = children.start_warnings(two, 3000)
+    assert over == ("the children's parent_instructions together are 3001 characters, 1 "
+                    "over the 3000-character start context; turns cuts them there, and "
+                    "the other start entries get no room")
+    assert children.warning_hint(over).startswith("shorten the children's")
+    assert children.start_warnings([kid("c", "")], 10) == ()
+
+
+@pytest.fixture
+def turns_config(monkeypatch, tmp_path):
+    """turns' config home, where a test sets `start.limit_chars`."""
+    root = tmp_path / "turns-config"
+    (root / "turns").mkdir(parents=True)
+    monkeypatch.setenv("MOXI_TURNS_CONFIG_HOME", str(root))
+
+    def limit(chars: int) -> None:
+        (root / "turns" / "config.toml").write_text(f"[start]\nlimit_chars = {chars}\n",
+                                                    encoding="utf-8")
+    return limit
+
+
+def write_presets(text: str) -> None:
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def seat_presets(*sizes: int) -> str:
+    out = '[seat.lead]\nharness = "claude"\n'
+    for i, size in enumerate(sizes):
+        out += (f'\n[child.c{i}]\nbrief = "Look."\n'
+                f'parent_instructions = "{"x" * size}"\n'
+                f'\n[seat.lead.child.c{i}]\n')
+    return out
+
+
+def warnings_found() -> list[presets.Problem]:
+    return [p for p in presets.check(available=lambda _name: True)
+            if p.code == "child-warning"]
+
+
+def test_presets_check_warns_of_a_seats_instructions_against_its_harness_total(
+        turns_config):
+    turns_config(4000)
+    write_presets(seat_presets(1500, 1500))
+    [seat] = warnings_found()
+    assert (seat.where, seat.level, seat.child) == ("seat.lead", presets.WARNING, None)
+    assert seat.problem.startswith("the children's parent_instructions together take "
+                                   "3001 of the 4000-character start context, leaving 999")
+    write_presets(seat_presets(4500))
+    [seat] = warnings_found()
+    assert "500 over the 4000-character start context" in seat.problem
+    # At the harness's own ceiling the same children fit.
+    turns_config(0)
+    write_presets(seat_presets(1500, 1500))
+    assert warnings_found() == []
+
+
+def test_presets_check_warns_of_one_childs_instructions_past_the_smallest_start(
+        turns_config):
+    turns_config(0)
+    least = turns.SMALLEST_START_CHARS
+    write_presets(seat_presets(least + 1))
+    found = warnings_found()
+    assert [p.problem.split(",")[0] for p in found if p.child == "c0"] == [
+        f"parent_instructions are {least + 1} characters"]
+    seat = [p for p in found if p.where == "seat.lead" and p.child is None]
+    assert len(seat) == 1 and "take" in seat[0].problem
+
+
+def test_preview_passes_the_kept_length_to_the_start_plan_and_warns(
+        tmp_path, monkeypatch, turns_config, capsys):
+    Harness.on_path(tmp_path, monkeypatch)
+    turns_config(4000)
+    work = tmp_path / "work"
+    work.mkdir()
+    write_presets(f'[seat.lead]\nharness = "claude"\ncwd = {toml_string(work)}\n'
+                  '\n[child.helper]\nbrief = "Look."\ntrigger = "none"\n'
+                  f'parent_instructions = "{"i" * 2500}"\n'
+                  '\n[seat.lead.child.helper]\n')
+    request = SimpleNamespace(**vars(presets.Request(seat="lead")), request_id="r1",
+                              session_id=None, actor="ann")
+    got = api.preview(request)
+    assert got.start_plan is not None and got.start_plan.total == 4000
+    [launcher] = [e for e in got.start_plan.entries if e.name == children.START_ENTRY]
+    assert launcher.kept_chars == 2500
+    others = [e for e in got.start_plan.entries if e.name != children.START_ENTRY]
+    assert all(e.kept_chars == 0 and e.share < 1500 for e in others)
+    line = ("start context: the children's parent_instructions together take 2500 of "
+            "the 4000-character start context, leaving 1500 for every other start entry")
+    assert line in got.warnings
+    shown = cli.preview_json(got)["start_plan"]
+    assert shown["total"] == 4000
+    assert {"name": "launcher", "kind": "listener", "share": launcher.share,
+            "kept_chars": 2500, "size": None} in shown["entries"]
+    monkeypatch.setattr(api, "preview", lambda request, **kw: got)
+    assert cli.main(["preview", "--seat", "lead"]) == 0
+    out = capsys.readouterr()
+    assert "start context, 4000 characters on claude:" in out.out.splitlines()
+    assert f"  launcher: 2500 kept whole, then {launcher.share} for the rest" \
+        in out.out.splitlines()
+
+
+def test_preview_of_a_launch_without_instructions_has_no_start_plan(tmp_path, monkeypatch):
+    Harness.on_path(tmp_path, monkeypatch)
+    work = tmp_path / "work"
+    work.mkdir()
+    write_presets(f'[seat.lead]\nharness = "claude"\ncwd = {toml_string(work)}\n')
+    request = SimpleNamespace(**vars(presets.Request(seat="lead")), request_id="r1",
+                              session_id=None, actor="ann")
+    got = api.preview(request)
+    assert got.start_plan is None and cli.preview_json(got)["start_plan"] is None

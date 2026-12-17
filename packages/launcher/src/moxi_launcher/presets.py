@@ -480,11 +480,13 @@ def _all_problems(found: Presets, env: Mapping[str, str] | None, avail, *,
     for preset in found.all():
         problems += _preset_problems(preset, defaults, base_harness, avail, env,
                                      left_out=left_out)
-    return problems + _child_problems(found, base_harness, avail, per_where=per_where)
+    return problems + _child_problems(found, base_harness, avail, per_where=per_where,
+                                      env=env)
 
 
 def _child_problems(found: Presets, base_harness: str, avail, *,
-                    per_where: bool = False) -> list[Problem]:
+                    per_where: bool = False,
+                    env: Mapping[str, str] | None = None) -> list[Problem]:
     """The file's child definitions and attachments checked in their launch contexts.
 
     A definition attached under defaults is checked for the defaults harness and every
@@ -496,9 +498,12 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     children (`[child.A.child.B]`) are checked with it, as the launch that turns it on
     checks them. A definition
     that reports to its caller, and its `[defaults]` attachment, are checked as
-    `launch_child` checks them; that attachment turns it on for no preset. In per-where
-    form a refusal is kept once per where, child, code and problem, however many
-    harness contexts reach the definition that holds it."""
+    `launch_child` checks them; that attachment turns it on for no preset. The children
+    each context turns on are warned of when their `parent_instructions` together pass
+    the start total of its harness in `env`, or take more than half of it
+    (`children.start_warnings`). In per-where form a refusal is kept once per where,
+    child, code and problem, however many harness contexts reach the definition that
+    holds it."""
     from . import children
 
     if not (found.children or found.default_children
@@ -532,6 +537,24 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             seen.add(mark)
             out.append(Problem(where, None, problem, children.warning_hint(problem),
                                code="child-warning", level=WARNING, child=child.preset))
+
+    totals: dict[str, int | None] = {}
+
+    def seat_warn(where: str, harness: str, kids: list) -> None:
+        if not children.parent_instructions(kid.settings for kid in kids):
+            return
+        if harness not in totals:
+            plan = children.start_plan(harness, kids, env=env)
+            totals[harness] = None if plan is None else plan.total
+        if totals[harness] is None:
+            return
+        for problem in children.start_warnings(kids, totals[harness]):
+            mark = (where, "child-warning", problem)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            out.append(Problem(where, None, problem, children.warning_hint(problem),
+                               code="child-warning", level=WARNING))
 
     def collect(where: str, name: str, values, harness: str, origin: str, *,
                 caller: bool = False):
@@ -664,6 +687,7 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                     f"{child.name!r}", "give one of them another name"))
             else:
                 run_as[child.name] = child.preset
+        seat_warn(where, harness, passed)
     return out
 
 
