@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The launcher page's Launches list reads each launch's run from its row: `/api/launches`
+  and the `launches` topic carry a `run` field, read as `moxi launcher log` reads it
+  (`running`, `ended`, `gone` or `-`, null when it can't be read). A started launch no
+  longer reads "ended" while the live launches' states are still loading or failed, a
+  running command launch reads "running", and `moxi launcher run --help` says a launch
+  into a slot that does not exist is refused, naming `moxi slots create N`.
 - `moxi launcher fork` forks a Pi session: the fork runs `pi --fork PARENT_FILE
   --session-id NEW`, naming the parent by the session file its newest ready recorded
   (kept as a `record-path` launch event), and waits up to 30 seconds for that file to

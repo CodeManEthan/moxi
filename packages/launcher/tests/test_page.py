@@ -29,7 +29,8 @@ from moxi_dev.testing import time_settings
 
 from moxi_dev.testing import toml_string
 
-from moxi_launcher import catalog, children, first, names, page, pagehandlers, presets, slots, store, targets
+from moxi_launcher import (catalog, children, first, listing, names, page, pagehandlers, presets,
+                           slots, store, targets)
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -785,6 +786,45 @@ def test_a_launch_carries_its_name_model_and_effort_as_the_running_launches_do(c
     assert (rows["r4"]["harness_name"], rows["r5"]["harness_name"]) == ("Codex", "Claude Code")
     assert said["launches"][0]["harness_name"] == "Codex"
     assert not hasattr(pagehandlers, "_recorded")
+
+
+def test_each_launch_carries_its_run_as_the_launch_log_reads_it(conn):
+    """A live agent launch and a live command launch read `running`; an ended one,
+    `ended`; one whose process is gone with no end written, `gone`; and a row whose run
+    can't be read, null."""
+    me = proc.identity(os.getpid())
+    store.set_state(conn, "r1", "started", pid=me.pid, pid_started=me.started)
+    store.set_state(conn, "r2", "started", pid=me.pid, pid_started=1.0)
+    store.set_state(conn, "r3", "started", pid=me.pid, pid_started=1.0)
+    store.add_event(conn, "ended", {"status": 0}, request_id="r3")
+    store.insert(conn, request_id="c1", by="ann", harness="command", target="headless",
+                 cwd="/work", values={}, argv=["make", "check"], env={}, posture="operator",
+                 at="2026-01-04T00:00:00.000000Z")
+    store.set_state(conn, "c1", "started", pid=me.pid, pid_started=me.started)
+    _, said, _ = get("/api/launches")
+    runs = {row["request_id"]: row["run"] for row in said["launches"]}
+    assert runs == {"r1": "running", "r2": "gone", "r3": "ended", "c1": "running"}
+    # As `moxi launcher log` reads it.
+    assert runs == {row.request_id: listing.run_state(conn, row)[0]
+                    for row in store.log(conn)}
+    # One launch asked by its id carries it too.
+    assert get("/api/launches", "request=c1")[1]["launches"][0]["run"] == "running"
+
+
+def test_a_launch_whose_run_cant_be_read_carries_null_and_the_others_stand(conn, monkeypatch):
+    real = listing.run_state
+
+    def broken(conn_, row):
+        if row.request_id == "r2":
+            raise RuntimeError("/home/someone/private")
+        return real(conn_, row)
+
+    monkeypatch.setattr(listing, "run_state", broken)
+    status, said, raw = get("/api/launches")
+    assert status == 200 and said["state"] == "up"
+    runs = {row["request_id"]: row["run"] for row in said["launches"]}
+    assert runs["r2"] is None and runs["r1"] is not None and runs["r3"] is not None
+    assert b"someone" not in raw
 
 
 def test_each_queue_job_names_its_harness_as_a_person_knows_it(conn, monkeypatch):
