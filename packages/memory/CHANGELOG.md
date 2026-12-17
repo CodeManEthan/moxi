@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- memory's start line, start lists and prompt answer leave out what tells a session to
+  run a command its launch refuses it (turns' `refused_command`): a session refused
+  `moxi memory search` gets the start line's `moxi sessions read` sentence alone and
+  nothing at a prompt; one refused `moxi sessions read` gets the search sentences, no
+  start lists (its row is still written) and a prompt note without read commands; one
+  refused both gets none of them. memory needs the turns release with
+  `refused_command`.
 - The prompt note can replace the reminder for every session with
   `prompt_note.enabled`, or for the sessions of selected comms identities with
   `prompt_note.identities`; both are off by default. It weighs each prompt inside a

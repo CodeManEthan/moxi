@@ -147,6 +147,9 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # why it is outside the parent-refusal form
     turns.refuse_stamp(children)  # the REFUSE_ENV value; children is an iterable of
                               # (child preset name, refusal entries) pairs
+    turns.refused_command(env, words)   # the child whose command:<words> refusal in
+                              # env's REFUSE_ENV stamp starts the command words, or None
+                              # (no stamp, or one that doesn't read)
     turns.run_limit_stamp(seconds, calls, handoff_to=None)  # the RUN_LIMIT_ENV value;
                               # zero means no limit of that kind; handoff_to, the launch's
                               # hand-off file, which the run limit's warning names
@@ -220,7 +223,8 @@ _WHERE = {
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
     **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV", "REFUSE_ENV",
-                     "refuse_entry_problem", "refuse_stamp"), "tool_list"),
+                     "refuse_entry_problem", "refuse_stamp", "refused_command"),
+                    "tool_list"),
     **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
                      "run_limit_covers"), "run_limit"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
@@ -253,7 +257,7 @@ __all__ = [
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV", "REFUSE_ENV", "refuse_entry_problem", "refuse_stamp",
+    "TOOLS_ENV", "REFUSE_ENV", "refuse_entry_problem", "refuse_stamp", "refused_command",
     "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
     "run_limit_covers", "report_flight_s",
     "CODEX_HOOK_LIMIT_S",

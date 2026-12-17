@@ -406,6 +406,33 @@ def read_refuse_stamp(value: object) -> RefuseStamp | None:
     return RefuseStamp(tuple(out)) if out else None
 
 
+def refused_command(env: Mapping[str, str] | None, words: str | Iterable[str]) -> str | None:
+    """The name of the child whose refusal in the session's refuse stamp covers the
+    command `words` (a string split at blanks, or its words), or None.
+
+    `env` is the session's environment, read for `REFUSE_ENV`. A `command:<words>` entry
+    covers the command exactly when the guard (`judge`) would refuse it run as a plain
+    shell command, read by the guard's own word rules: the entry's words start the
+    command (`command:moxi memory` covers `moxi memory search`), its first word and the
+    command's compared by executable name (a path's last part, without `.exe`), past
+    known launchers (`uv run`, `uvx`, `python -m`, `xargs`) and option words between.
+    A `tool:<name>` entry covers no command. No stamp, or a stamp that does not read,
+    answers None. This is what a module asks before its text tells a session to run a
+    command."""
+    the_stamp = read_refuse_stamp((env or {}).get(REFUSE_ENV))
+    if the_stamp is None:
+        return None
+    found = _unwrapped_command(list(words.split() if isinstance(words, str) else words))
+    if not found:
+        return None
+    for child in the_stamp.children:
+        for entry in child.entries:
+            entry_words = tuple(command_words(entry))
+            if entry_words and _command_prefix(found, entry_words):
+                return child.name
+    return None
+
+
 def stamped(env: Mapping[str, str]) -> bool:
     """Whether a session runs the tool-list guard: its launch stamped `TOOLS_ENV` or
     `REFUSE_ENV`. `env` is the session's environment, read once at its start."""
@@ -764,5 +791,6 @@ __all__ = ["TOOLS_ENV", "REFUSE_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_
            "NO_GUARD", "ENTRY", "UNMAPPED", "NOT_YET", "Column", "tool_map", "entry_kind",
            "command_words", "entry_problem", "refuse_entry_problem", "list_problems",
            "Stamp", "ChildRefusals", "RefuseStamp", "stamp", "read_stamp", "refuse_stamp",
-           "read_refuse_stamp", "stamped", "plain_pipeline", "report_admitted", "report_attempt",
-           "shell_admits", "admitted_forms", "admits", "judge"]
+           "read_refuse_stamp", "refused_command", "stamped", "plain_pipeline",
+           "report_admitted", "report_attempt", "shell_admits", "admitted_forms", "admits",
+           "judge"]
