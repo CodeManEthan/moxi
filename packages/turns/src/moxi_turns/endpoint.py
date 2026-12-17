@@ -1031,14 +1031,26 @@ class Endpoint:
                 log.warning("a Fired answer for %r is not read: %s", f.child, exc)
                 continue
             launch_s = f.launch_s if f.launch_s is not None else f.wait_s
+            early = None
+            if f.hold != "none":
+                # Open before the registration, so an end that comes at once finds the
+                # hold open and is told by the hold's line alone.
+                with self._lock:
+                    if f.invocation not in self._holds \
+                            and self.invocations.get(f.invocation) is None:
+                        early = self._holds[f.invocation] = _Hold(f.child)
             if not self.invocations.register(f.invocation, f.child, launch_s=launch_s,
                                              life_s=f.life_s, lifetime=f.lifetime):
+                if early is not None:
+                    with self._lock:
+                        if self._holds.get(f.invocation) is early:
+                            del self._holds[f.invocation]
                 continue
             with self._lock:
                 self._fired_meta[f.invocation] = f
-            if f.hold != "none":
-                with self._lock:
+                if f.hold != "none" and early is None:
                     self._holds[f.invocation] = _Hold(f.child)
+            if f.hold != "none":
                 holding.append(f)
         return holding, fired_at
 
@@ -1056,7 +1068,8 @@ class Endpoint:
                 self._wait_hold(f, fired_at, bound, released)
             # The hold closes, and decides its line, in one step under the lock
             # `_invocation_ended` reads it under, so a lost end is told once: by the
-            # hold's line, or by the lost line when the hold closed before the end.
+            # hold's line, or by the lost line when the hold closed before the end, or
+            # closed with no line after the end.
             with self._lock:
                 hold = self._holds.pop(f.invocation, None) or _Hold(f.child)
                 hold.open = False
@@ -1066,9 +1079,12 @@ class Endpoint:
                 line = None if quiet else _hold_line(f, inv if end else None, hold)
                 if line and end in LOST_ENDS and not hold.end_seen:
                     self._hold_told.add(f.invocation)
+                lost = self._lost_untold(f.invocation, hold) if quiet else None
             if quiet:
                 log.info("hold.released session=%s invocation=%s child=%s",
                          self.ledger.session_id, f.invocation, f.child)
+                if lost is not None:
+                    self._tell_lost(**lost)
                 continue
             log.info("hold.ended session=%s invocation=%s child=%s how=%s",
                      self.ledger.session_id, f.invocation, f.child, end or "waited")
@@ -1152,6 +1168,7 @@ class Endpoint:
         line and no end of its invocation, so a later report goes by its `late_report`.
         A `hold_wait` running on them returns at once. Returns False when no hold is open
         under the id."""
+        lost = []
         with self._lock:
             later = self._later.get(hold_id)
             if later is None or later.released.is_set():
@@ -1164,11 +1181,29 @@ class Endpoint:
                     hold = self._holds.pop(f.invocation, None)
                     if hold is not None:
                         hold.open = False
+                        told = self._lost_untold(f.invocation, hold)
+                        if told is not None:
+                            lost.append(told)
         if later.timer is not None:
             later.timer.cancel()
         log.info("hold.release session=%s hold=%s children=%s reason=%s",
                  self.ledger.session_id, hold_id, ",".join(later.children), reason)
+        for told in lost:
+            self._tell_lost(**told)
         return True
+
+    def _lost_untold(self, invocation: str, hold: _Hold) -> dict | None:
+        """Under the endpoint lock, as `hold` closes with no line: the lost line's
+        arguments for `_tell_lost` when `_invocation_ended` saw the hold open and left
+        its lost end to the hold's line, which now never comes; else None."""
+        if not hold.end_seen or self._gone is not None:
+            return None
+        inv = self.invocations.get(invocation)
+        if inv is None or inv.end not in LOST_ENDS:
+            return None
+        turn = self.ledger.open
+        return {"inv": inv, "meta": self._fired_meta.get(invocation),
+                "running": turn is not None and not turn.ending}
 
     def register_child(self, invocation: str, child: str, *, hold: str = "none",
                        wait_s: float = 0.0, launch_s: float | None = None,
@@ -3426,7 +3461,8 @@ class Endpoint:
         what waits wakes. An end that leaves no report placed (`LOST_ENDS`) with no hold
         open on it, and none that closed and told it already (`_hold_told`), is told to
         the session in one line (`_lost_line`): steered into the running turn, or handed
-        in as a turn of its own when none runs."""
+        in as a turn of its own when none runs. A hold open on it tells it instead: in its
+        own line, or in that one line when it is let go with none (`_lost_untold`)."""
         with self._lock:
             self._cond.notify_all()
             gone = self._gone is not None
@@ -3450,12 +3486,7 @@ class Endpoint:
         if gone:
             return
         if inv.end in LOST_ENDS and not held:
-            line = _lost_line(inv, meta.lost_notice if meta is not None else "")
-            d = (self.steer(line, by="turns") if running
-                 else self.deliver(line, by="turns"))
-            log.info("report.lost-told session=%s invocation=%s end=%s how=%s "
-                     "delivery=%s", self.ledger.session_id, inv.id, inv.end,
-                     "steer" if running else "deliver", d.id)
+            self._tell_lost(inv, meta, running=running)
         reported = ("passed", "nothing-found", "failed", "undeliverable", "unchecked")
         if inv.launch is not None and inv.end not in reported:
             self._cancel_fork(inv.launch)
@@ -3469,6 +3500,16 @@ class Endpoint:
                 self._cancel_fork(delivery_id)
         self._ask(self._event("invocation", invocation=inv.id, child=inv.child,
                               end=inv.end, reason=inv.reason))
+
+    def _tell_lost(self, inv: turns_invocations.Invocation, meta: Fired | None, *,
+                   running: bool) -> None:
+        """Outside every lock: tell the session `inv`'s lost end in its one line, steered
+        into the running turn or handed in as a turn of its own."""
+        line = _lost_line(inv, meta.lost_notice if meta is not None else "")
+        d = self.steer(line, by="turns") if running else self.deliver(line, by="turns")
+        log.info("report.lost-told session=%s invocation=%s end=%s how=%s delivery=%s",
+                 self.ledger.session_id, inv.id, inv.end,
+                 "steer" if running else "deliver", d.id)
 
     @staticmethod
     def _writes_row(inv: turns_invocations.Invocation) -> bool:
@@ -3536,7 +3577,8 @@ class _Hold:
     #: The accepted report placed into it.
     text: str | None = None
     open: bool = True
-    #: `_invocation_ended` saw it open, so the hold's line tells the end.
+    #: `_invocation_ended` saw it open, so the hold tells the end: in its line, or in
+    #: the lost line when it is let go with none.
     end_seen: bool = False
 
 

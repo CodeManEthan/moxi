@@ -729,7 +729,8 @@ hour ago whose parent session has no live endpoint, since nothing will place it.
 An end that leaves no report placed, `failed`, `undeliverable`, `child-gone`, `capped`,
 `no-word` or `launch-failed`, is told to the main agent in one line, steered into the
 running turn or handed in as a turn of its own when none runs, unless a prompt's hold
-open on the invocation names the end in its own line:
+open on the invocation names the end in its own line (a hold let go with no line tells
+the end in this one line instead):
 
     [child NAME failed to report: REASON]
     [child NAME's report did not arrive (END): REASON]

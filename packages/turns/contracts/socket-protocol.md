@@ -902,7 +902,8 @@ event. When the endpoint ends, every invocation still open or in flight is logge
 
 An end that leaves no report placed, `failed`, `undeliverable`, `child-gone`, `capped`,
 `no-word` or `launch-failed`, is told to the session in one line, unless a prompt's hold
-is open on the invocation (the hold's own line then names the end). The line is the
+is open on the invocation (the hold's own line then names the end; a hold let go with no
+line tells the end in this one line instead). The line is the
 registration's `lost_notice` followed by ` (END: REASON)` when one is set; otherwise
 `[child NAME failed to report: REASON]` for `failed` and `[child NAME's report did not
 arrive (END): REASON]` for the rest, `: REASON` left out when the end has no reason. It

@@ -152,6 +152,92 @@ def test_a_lost_end_a_hold_tells_before_the_end_is_handed_on_is_told_once(
     assert told == []
 
 
+LOST = [
+    ("child-gone", "its endpoint went away",
+     "[child sub's report did not arrive (child-gone): its endpoint went away]"),
+    ("failed", "no field", "[child sub failed to report: no field]"),
+]
+
+
+def _telling(parent, monkeypatch):
+    told = []
+
+    def tell(text, by=None):
+        told.append(text)
+        return type("D", (), {"id": "d1"})()
+
+    monkeypatch.setattr(parent, "deliver", tell)
+    monkeypatch.setattr(parent, "steer", tell)
+    return told
+
+
+@pytest.mark.parametrize("end, reason, line", LOST)
+@pytest.mark.parametrize("first", ["end", "release"])
+def test_a_lost_end_under_a_later_hold_let_go_unasked_is_told_once(
+        parent, monkeypatch, end, reason, line, first):
+    """A `hold_later` hold no `hold_wait` asked for is let go: its invocation's lost end
+    is told in one line, whether the end came while the hold was open or after."""
+    told = _telling(parent, monkeypatch)
+    FIRED.append(Fired("i11", "sub", "until-report", wait_s=10))
+    _, later = parent.prompt("hi", "composer", hold_later=True)
+    steps = [lambda: parent.invocations.ended("i11", end, reason, by="endpoint"),
+             lambda: parent.hold_release(later.id, "never-asked")]
+    for step in steps if first == "end" else steps[::-1]:
+        step()
+    assert parent.invocations.state("i11")["end"] == end
+    assert told == [line]
+    assert parent._hold_told == set()
+
+
+@pytest.mark.parametrize("end, reason, line", LOST)
+@pytest.mark.parametrize("first", ["end", "release"])
+def test_a_lost_end_under_a_waited_hold_let_go_mid_wait_is_told_once(
+        parent, monkeypatch, end, reason, line, first):
+    """A `hold_wait` is running when its hold is let go, so the hold closes with no line:
+    the lost end is told in one line, whether it came while the hold was open or after
+    the hold closed."""
+    told = _telling(parent, monkeypatch)
+    FIRED.append(Fired("i12", "sub", "until-report", wait_s=10))
+    _, later = parent.prompt("hi", "composer", hold_later=True)
+
+    def end_it():
+        parent.invocations.ended("i12", end, reason, by="endpoint")
+
+    def wait_hold(f, fired_at, bound, released):
+        # Inside the wait, before the hold closes: the end (when first) and the release.
+        if first == "end":
+            end_it()
+        assert parent.hold_release(later.id, "released")
+
+    monkeypatch.setattr(parent, "_wait_hold", wait_hold)
+    assert parent.hold_wait(later.id) == []
+    if first == "release":
+        end_it()
+    assert parent.invocations.state("i12")["end"] == end
+    assert told == [line]
+    assert parent._hold_told == set()
+
+
+def test_an_end_as_the_invocation_registers_under_a_hold_is_told_once(parent, monkeypatch):
+    """An end that comes as the prompt's invocation registers finds its hold already
+    open: the hold's line tells it, no other line does, and nothing is left kept."""
+    told = _telling(parent, monkeypatch)
+    register = parent.invocations.register
+
+    def register_and_end(invocation, child, **kw):
+        registered = register(invocation, child, **kw)
+        parent.invocations.ended(invocation, "child-gone", "its endpoint went away",
+                                 by="endpoint")
+        return registered
+
+    monkeypatch.setattr(parent.invocations, "register", register_and_end)
+    FIRED.append(Fired("i13", "sub", "until-report", wait_s=10))
+    context = parent.prompt("hi", "composer")
+    assert context.endswith("[child sub child-gone: its endpoint went away]")
+    assert told == []
+    assert parent._hold_told == set()
+
+
 @pytest.mark.parametrize("hold, wait_s, prompt_wait_s", [
     ("timed", 0.3, 30.0),            # the hold's own wait runs out
     ("until-report", 10, 0.5),       # the session's prompt bound runs out, in flight
