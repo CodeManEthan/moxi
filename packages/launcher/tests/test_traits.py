@@ -622,8 +622,9 @@ def test_cache_details_of_a_row_only_harness_keep_the_unshipped_answers():
     )
 
     recycle.cache_read(cache, row, SID, {})
-    assert reads == [((harness, SID), {"projects_root": "/cache/projects"})]
-    assert joiner.transcripts_root(cache, row, {}) == "/cache/projects"
+    expected_root = str(Path("/cache") / "projects")
+    assert reads == [((harness, SID), {"projects_root": expected_root})]
+    assert joiner.transcripts_root(cache, row, {}) == expected_root
     clock = SimpleNamespace(kind="warm", ttl_s=300.0, age_s=10.0,
                             ttl_source="config", basis="measured")
     assert joiner.cache_fact(harness, clock, 1_000.0)["estimated"] is True
