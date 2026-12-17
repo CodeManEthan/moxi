@@ -6,6 +6,7 @@ switch-off, recorded on the run; a hand-off the queue asked for continues with n
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 import uuid
 from pathlib import Path
@@ -582,6 +583,37 @@ def test_a_late_start_keeps_its_answer_after_one_lock_timeout(tmp_path, monkeypa
         watch(store.get(conn, job.request_id))
     finally:
         conn.close()
+    assert [event.detail["outcome"] for event in events(job, "wrap")] == [
+        "unconfirmed", "started"]
+    assert watch.lines[-1] == "wrap-up started late"
+
+
+def test_a_late_start_record_error_is_said_once_and_retried(tmp_path, monkeypatch):
+    turns = Turns()
+    turns.follow_answers.append(SimpleNamespace(KIND="started", turn_id="t2"))
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+
+        real_record = wrapup._record
+
+        def failing_record(*_args, **_kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(wrapup, "_record", failing_record)
+        for _ in range(3):
+            watch(store.get(conn, job.request_id))
+        assert not watch.follow_done and watch.follow_answer is not None
+        monkeypatch.setattr(wrapup, "_record", real_record)
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+    assert [line for line in watch.lines if line.startswith("watch: ")] == []
+    assert [line for line in watch.lines
+            if line.startswith("wrap-up unread: ")] == [
+                "wrap-up unread: OperationalError: database is locked"]
     assert [event.detail["outcome"] for event in events(job, "wrap")] == [
         "unconfirmed", "started"]
     assert watch.lines[-1] == "wrap-up started late"

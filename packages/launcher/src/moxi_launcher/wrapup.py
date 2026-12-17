@@ -376,6 +376,8 @@ class Watch:
         self.plain_whys: set[str] = set()
         #: The held wrap-wait errors already said, each said once.
         self.follow_errors: set[str] = set()
+        #: The last held record error that was not the queue lock staying busy.
+        self.follow_record_error: str | None = None
         self.follow_pending_errors: list[str] = []
         self.follow_answer: Any | None = None
         self.follow_record: dict[str, Any] | None = None
@@ -529,10 +531,18 @@ class Watch:
                 "ref": self.follow_record["ref"],
                 "at": store.now(),
             }
+        self.follow_record_error = None
         try:
             wrote = _locked(self.lock, lock_wait_s,
                             lambda: _record(self.conn, self.request_id, self.follow_late))
         except files.LockTimeout:
+            return False
+        except Exception as exc:  # noqa: BLE001 -- said once, and the record is retried
+            words = _why(exc)
+            self.follow_record_error = words
+            if words not in self.follow_errors:
+                self.follow_errors.add(words)
+                self._say(f"wrap-up unread: {words}")
             return False
         if wrote:
             self._say("wrap-up started late")
@@ -565,7 +575,7 @@ class Watch:
         if not self._record_follow(left_s):
             with self.follow_guard:
                 kind = getattr(self.follow_answer, "KIND", None)
-            if kind == "started":
+            if kind == "started" and self.follow_record_error is None:
                 self._say("wrap-up started late, unrecorded: the queue's lock was busy")
             self._finish_follow()
 
