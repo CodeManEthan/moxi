@@ -17,7 +17,7 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, children, cli, firing, first, fork, listen_children,
+from moxi_launcher import (api, children, cli, feed, firing, first, fork, listen_children,
                            listeners, live, presets, slots, store, targets)
 from moxi_launcher.api import LaunchRequest
 
@@ -128,7 +128,8 @@ def child_launch(conn, request_id="c1", *, invocation="inv-1", name="sub",
 def prompt(request_id="p1", **over):
     base = {"text": "fix the bug", "own": True}
     base.update(over)
-    return Event("prompt", "claude", PARENT_SID, {listeners.REQUEST_ENV: request_id}, **base)
+    return Event("prompt", "claude", PARENT_SID,
+                 {**os.environ, listeners.REQUEST_ENV: request_id}, **base)
 
 
 # -- wait_ms ------------------------------------------------------------------------------
@@ -202,7 +203,7 @@ def test_a_named_ask_registers_the_reporting_childs_life_bound(
     monkeypatch.setattr(firing, "_turns", lambda _given: fake_turns)
     monkeypatch.setattr(firing, "note_fired", lambda *_args, **_kwargs: None)
     invocation = firing.fire_one(
-        "sub", prompt="look deeper", env={listeners.REQUEST_ENV: "p1"})
+        "sub", prompt="look deeper", env={**os.environ, listeners.REQUEST_ENV: "p1"})
 
     assert invocation is not None and started["jobs"][0].source == "ask"
     assert registered == [(invocation, "sub", {
@@ -498,7 +499,7 @@ def run(turns, the_job, **kw):
     return code
 
 
-def test_the_firing_launches_and_tells_launched(conn):
+def test_the_firing_launches_and_tells_launched_and_its_fork_hears_of_asks(conn):
     parent(conn)
     turns = FakeTurns()
     seen = []
@@ -508,7 +509,7 @@ def test_the_firing_launches_and_tells_launched(conn):
         return firing.Launched("c9", CHILD_SID)
 
     assert run(turns, job(), launch=launch, ending=lambda row: "x") == 0
-    assert seen == [LOOK]
+    assert seen == [f"{LOOK}\n\n{feed.ASK_NOTICE}"]
     assert turns.calls == [("launched", "inv-9", "c9", CHILD_SID)]
 
 
@@ -1527,3 +1528,200 @@ def test_the_child_verb_waits_and_prints_each_childs_state(monkeypatch, capsys):
                                   ["child"], ["child", "--wait", "--wait-s", "-1"]])
 def test_the_child_verb_refuses_a_wait_it_cannot_run(argv, capsys):
     assert cli.main(argv) == 2
+
+
+# -- an ask never ends a running fork -----------------------------------------------------
+
+
+class AskSession:
+    """The parent's endpoint, and a fork's, as an ask and its feeder use them."""
+
+    session_id = PARENT_SID
+
+    def __init__(self, turns_):
+        self.turns = turns_
+
+    def register_invocation(self, invocation, child_name, **_facts):
+        self.turns.registered.append(invocation)
+        self.turns.states.setdefault(invocation, "open")
+        return {"state": "open", "end": None}
+
+    def invocation(self, invocation):
+        self.turns.read.append(invocation)
+        return {"state": self.turns.states.get(invocation, "unknown"), "end": None}
+
+    def report_ended(self, invocation, end, reason=None, *, by=None):
+        self.turns.ended.append((invocation, end, reason))
+        self.turns.states[invocation] = "ended"
+        return {"taken": True, "state": "ended", "end": end}
+
+    def launched(self, invocation, launch, *, session_id=None):
+        return {"taken": True, "state": "open", "end": None}
+
+    def steer(self, text, *, by):
+        self.turns.steered.append((text, by))
+        return SimpleNamespace(wait_started=lambda _wait_s: SimpleNamespace(KIND="started"))
+
+    def close(self):
+        pass
+
+
+class AskTurns:
+    """turns for an ask: each invocation's state by id, and what was asked of it."""
+
+    REPORT_ENV = REPORT_ENV
+
+    def __init__(self, states):
+        self.states = dict(states)
+        self.registered: list = []
+        self.read: list = []
+        self.ended: list = []
+        self.steered: list = []
+
+    def find(self, **_where):
+        return AskSession(self)
+
+    def report_flight_s(self, _env):
+        return 10
+
+
+@pytest.fixture
+def ask_env(monkeypatch):
+    """The parent session's environment, its launch `p1`, the feeders an ask starts,
+    recorded in place of detached processes, and the launches ended, alive until then."""
+    feeders = []
+    monkeypatch.setattr(feed.proc, "spawn", lambda argv, **_kw: feeders.append(argv))
+    monkeypatch.setattr(firing, "note_fired", lambda *_args, **_kw: None)
+    ended: list = []
+    monkeypatch.setattr(live, "alive", lambda row: row.request_id not in ended)
+    return SimpleNamespace(env={**os.environ, listeners.REQUEST_ENV: "p1"},
+                           feeders=feeders, ended=ended)
+
+
+def _ask(turns_, ask_env, started, monkeypatch, *, text="what did we decide"):
+    """Ask `sub` by name, then run what the ask started: each firing process it started,
+    and its feeder when it started one. The launches made and the launches ended."""
+    monkeypatch.setattr(firing, "_turns", lambda given: turns_ if given is None else given)
+    firing.fire_one("sub", prompt=text, env=ask_env.env)
+    launched, ended = [], ask_env.ended
+    for the_job in [j for j in started["jobs"] if j.source == "ask"]:
+        run(turns_, the_job, launch=lambda j, _b: launched.append(j.invocation)
+            or firing.Launched("c-ask", CHILD_SID),
+            ending=lambda row: ended.append(row.request_id))
+    if ask_env.feeders:
+        feed.run(PARENT_SID, "sub", turns=turns_, env=ask_env.env, sleep=lambda _s: None)
+    return launched, ended
+
+
+def test_an_ask_under_replace_is_steered_into_the_running_fork_and_ends_nothing(
+        conn, started, ask_env, monkeypatch):
+    parent(conn, kids=[child("sub")])
+    [fired] = listen_children.prompt(Event("prompt", "claude", PARENT_SID, ask_env.env,
+                                           text="fix the bug", own=True))
+    child_launch(conn, "c1", invocation=fired.invocation)
+    turns_ = AskTurns({fired.invocation: "open"})
+    launched, ended = _ask(turns_, ask_env, started, monkeypatch)
+    assert ended == [] and launched == []
+    [(text, by)] = turns_.steered
+    assert by == feed.BY[feed.ASK]
+    assert text.startswith(f"{feed.HEADINGS[feed.ASK]}\nwhat did we decide\n")
+
+
+def test_an_ask_firing_that_finds_an_owed_fork_hands_the_ask_to_it(
+        conn, ask_env, monkeypatch):
+    parent(conn, kids=[child("sub", refire="feed")])
+    child_launch(conn, "c1", invocation="inv-1")
+    the_job = job(child=child("sub", refire="feed"), source="ask", prompt="look again")
+    assert feed.submit(the_job, feed.ASK, env=ask_env.env)
+    turns_ = AskTurns({"inv-1": "open", "inv-9": "open"})
+    launched, ended = [], ask_env.ended
+    run(turns_, the_job, launch=lambda j, _b: launched.append(j) or firing.Launched("c9"),
+        ending=lambda row: ended.append(row.request_id))
+    assert ended == [] and launched == []
+    state = feed._read(PARENT_SID, "sub", ask_env.env)  # noqa: SLF001 -- the queue file
+    assert state["current"] == "inv-1"
+    assert state["current_at"] is not None and state["launch_s"] == the_job.launch_s
+    assert state["flight_s"] == the_job.flight_s
+    assert [(e["kind"], e["text"]) for e in state["queue"]] == [(feed.ASK, "look again")]
+    assert turns_.ended == [("inv-9", firing.DECLINED, firing.ASK_HANDED)]
+    assert len(ask_env.feeders) == 1
+
+
+def test_a_handed_ask_keeps_a_newer_prompts_current_and_is_steered_into_its_fork(
+        conn, ask_env, monkeypatch):
+    parent(conn, kids=[child("sub")])
+    child_launch(conn, "c1", invocation="inv-1")
+    the_job = job(source="ask", prompt="look again")
+    assert feed.submit(the_job, feed.ASK, env=ask_env.env)
+    feed.claim(job("inv-p", prompt="next prompt"), env=ask_env.env, at=5.0)
+    turns_ = AskTurns({"inv-1": "in-flight", "inv-9": "open", "inv-p": "open"})
+    run(turns_, the_job, launch=lambda *_a: pytest.fail("launched beside it"),
+        ending=lambda row: pytest.fail("ended an owed fork"))
+    state = feed._read(PARENT_SID, "sub", ask_env.env)  # noqa: SLF001 -- the queue file
+    assert (state["current"], state["current_at"]) == ("inv-p", 5.0)
+    assert [e["kind"] for e in state["queue"]] == [feed.ASK]
+    child_launch(conn, "c2", invocation="inv-p", session_id="c2-session")
+    assert feed.run(PARENT_SID, "sub", turns=turns_, env=ask_env.env,
+                    sleep=lambda _s: None) == 0
+    [(text, by)] = turns_.steered
+    assert by == feed.BY[feed.ASK] and "look again" in text
+    assert feed._read(PARENT_SID, "sub", ask_env.env)["queue"] == []  # noqa: SLF001
+
+
+def test_an_ask_with_the_last_fork_ended_starts_a_new_fork(
+        conn, started, ask_env, monkeypatch):
+    parent(conn, kids=[child("sub")])
+    child_launch(conn, "c1", invocation="inv-1")
+    turns_ = AskTurns({"inv-1": "ended"})
+    launched, ended = _ask(turns_, ask_env, started, monkeypatch)
+    assert len(launched) == 1 and ended == ["c1"] and turns_.steered == []
+
+
+def test_a_prompt_under_replace_still_ends_the_running_fork(
+        conn, started, ask_env):
+    parent(conn, kids=[child("sub")])
+    child_launch(conn, "c1", invocation="inv-1")
+    [fired] = listen_children.prompt(Event("prompt", "claude", PARENT_SID, ask_env.env,
+                                           text="fix the bug", own=True))
+    [the_job] = started["jobs"]
+    turns_ = AskTurns({"inv-1": "open"})
+    launched, ended = [], ask_env.ended
+    run(turns_, the_job, launch=lambda j, _b: launched.append(j.invocation)
+        or firing.Launched("c9"), ending=lambda row: ended.append(row.request_id))
+    assert ended == ["c1"] and launched == [fired.invocation]
+
+
+def test_a_replace_prompt_sets_the_feeds_current_and_a_failed_start_clears_it(
+        conn, ask_env, monkeypatch):
+    parent(conn, kids=[child("sub")])
+    monkeypatch.setattr(firing, "start", lambda job, env=None: None)
+    [fired] = listen_children.prompt(Event("prompt", "claude", PARENT_SID, ask_env.env,
+                                           text="fix the bug", own=True))
+    state = feed._read(PARENT_SID, "sub", ask_env.env)  # noqa: SLF001 -- the queue file
+    assert state["current"] == fired.invocation
+
+    def refuse(job, env=None):
+        raise OSError("no spawn")
+
+    monkeypatch.setattr(firing, "start", refuse)
+    assert listen_children.prompt(Event("prompt", "claude", PARENT_SID, ask_env.env,
+                                        text="again", own=True)) is None
+    assert feed._read(PARENT_SID, "sub", ask_env.env)["current"] is None  # noqa: SLF001
+
+
+def test_the_wait_says_an_ask_went_to_the_running_fork(conn, wait_env):
+    parent(conn)
+    firing.note_fired("p1", "inv-9", "sub", env=wait_env)
+    firing.note_handed("p1", "inv-9", "sub", env=wait_env)
+    turns_ = WaitTurns({"inv-9": [{"state": "ended", "end": firing.DECLINED}]})
+    clock = Clock()
+    states, done = firing.wait_children(wait_s=5, env=wait_env, turns=turns_,
+                                        clock=clock, sleep=clock.sleep)
+    assert done and states == [("sub", firing.HANDED)]
+
+
+def test_the_child_verb_prints_an_ask_handed_to_the_running_fork(monkeypatch, capsys):
+    monkeypatch.setattr(firing, "wait_children",
+                        lambda *, wait_s: ([("sub", firing.HANDED)], True))
+    assert cli.main(["child", "--wait"]) == 0
+    assert capsys.readouterr().out == "sub: handed to its running fork\n"

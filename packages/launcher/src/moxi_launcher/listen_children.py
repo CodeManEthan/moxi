@@ -11,8 +11,11 @@ Each runs in the session's turns endpoint, for a launch this endpoint holds
   mints the firing's invocation id, starts the detached firing process
   (`firing.start`), notes the firing when a status line reads it (`firing.note_fired`,
   `listen_status.noted`), and answers turns a `Fired` for it, which registers the
-  invocation with this endpoint and holds the prompt as the child's `hold` says. `own`
-  admits the
+  invocation with this endpoint and holds the prompt as the child's `hold` says. For a
+  child that lives until its report, the firing goes through the child's feed: under
+  `refire = "feed"` it waits in the queue while a fork still runs, and under `replace`
+  it becomes the feed's current firing (`feed.claim`), so the main agent's asks reach
+  the fork it starts. `own` admits the
   person's own prompts; `own-and-deliveries` those and turns deliveries, less one whose
   every sender is a granted sender of one of this launch's children, so a child's report
   never fires a child. What only the running session can tell (the session has no comms
@@ -241,11 +244,13 @@ def prompt(event):
                          recent_turns=tuple(getattr(event, "recent_turns", None) or ()),
                          source="prompt", note_prompted=name in noted)
         queued = False
-        if child.get("refire") == "feed" \
-                and child.get("lifetime") == UNTIL_REPORT:
+        if child.get("lifetime") == UNTIL_REPORT:
             from . import feed
 
-            queued = not feed.submit(job, feed.PROMPT, env=listeners.event_env(event))
+            if child.get("refire") == "feed":
+                queued = not feed.submit(job, feed.PROMPT, env=listeners.event_env(event))
+            else:
+                feed.claim(job, env=listeners.event_env(event))
         if queued:
             log.info("child.queued session=%s child=%s kind=prompt", event.session_id,
                      name)
@@ -253,8 +258,7 @@ def prompt(event):
         try:
             firing.start(job, env=listeners.event_env(event))
         except OSError as exc:
-            if child.get("refire") == "feed" \
-                    and child.get("lifetime") == UNTIL_REPORT:
+            if child.get("lifetime") == UNTIL_REPORT:
                 from . import feed
 
                 feed.reset_current(job.parent, job.name, invocation,
@@ -326,7 +330,8 @@ def reply_text_wanted(env: Mapping[str, str]) -> bool:
 
 
 def _reply(event, *, ending: bool) -> None:
-    """Feed the unfed suffix of an own turn's visible text to each child that asks."""
+    """Feed the unfed suffix of an own turn's visible text to each child that asks and
+    takes a feed (`refire = "feed"`)."""
     if getattr(event, "own", None) is not True:
         return
     text = getattr(event, "reply_text", None)
@@ -342,7 +347,7 @@ def _reply(event, *, ending: bool) -> None:
     from . import feed
 
     for child in _children(row):
-        if child.get("parent_replies") == "none":
+        if child.get("parent_replies") == "none" or child.get("refire") != "feed":
             continue
         name = _name(child)
         key = (row.request_id, name)

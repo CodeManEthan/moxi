@@ -1111,7 +1111,8 @@ def _child_wait(args: argparse.Namespace, prog: str) -> int:
     if not states:
         print("no child fired by name in this session")
     for name, state in states:
-        print(f"{name}: {state}")
+        print(f"{name}: handed to its running fork" if state == firing.HANDED
+              else f"{name}: {state}")
     if not done:
         print(f"the wait ended after {wait_s:g} s with children still running")
         return codes.ERROR
