@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The recall brief says how a point about a claim or an assumption is written: the
+  statement quoted in its speaker's own words, then the verdict and what is true with
+  its source, never the statement restated with the verdict in front of it, which can
+  turn its sense around.
 - memory's start line, start lists and prompt answer leave out what tells a session to
   run a command its launch refuses it (turns' `refused_command`): a session refused
   `moxi memory search` gets the start line's `moxi sessions read` sentence alone and
