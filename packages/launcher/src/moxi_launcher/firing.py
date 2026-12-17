@@ -77,6 +77,7 @@ detached end per child, so the grace holds up no caller.
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -1072,23 +1073,31 @@ def register_firing(session_obj: Any, job: Job, *, life_s: float | None,
     made outside a prompt, and give turns' answer (empty when there was none). With
     `keep_open`, while the child still owes a report turns registers nothing and answers
     `owed` with that invocation (`owed_invocation`); a turns whose `register_invocation`
-    takes no `keep_open` registers as it always has."""
+    takes no `keep_open` (by its signature) registers as it always has."""
     facts: dict[str, Any] = {
         "hold": "none", "lifetime": str(job.child.get("lifetime") or UNTIL_REPORT),
         "delivery": str(job.child.get("delivery") or "while-running"),
         "late_report": str(job.child.get("late_report") or "at-once"),
         "launch_s": job.launch_s, "life_s": life_s}
-    answer = None
+    if keep_open and not takes_keyword(session_obj.register_invocation, "keep_open"):
+        log.info("firing.keep-open-unknown invocation=%s", job.invocation)
+        keep_open = False
     if keep_open:
-        try:
-            answer = session_obj.register_invocation(job.invocation, job.name,
-                                                     keep_open=True, **facts)
-        except TypeError as exc:
-            log.info("firing.keep-open-unknown invocation=%s: %s", job.invocation, exc)
-            keep_open = False
-    if not keep_open:
-        answer = session_obj.register_invocation(job.invocation, job.name, **facts)
+        facts["keep_open"] = True
+    answer = session_obj.register_invocation(job.invocation, job.name, **facts)
     return dict(answer) if isinstance(answer, Mapping) else {}
+
+
+def takes_keyword(call: Callable[..., Any], name: str) -> bool:
+    """Whether `call` takes the keyword argument `name`, by name or through `**`. A
+    call whose signature can't be read is taken to take it."""
+    try:
+        params = inspect.signature(call).parameters.values()
+    except (TypeError, ValueError):
+        return True
+    return any(p.kind is p.VAR_KEYWORD
+               or (p.name == name and p.kind in (p.KEYWORD_ONLY, p.POSITIONAL_OR_KEYWORD))
+               for p in params)
 
 
 def owed_invocation(answer: Mapping[str, Any]) -> str | None:

@@ -1768,6 +1768,21 @@ def test_a_turns_without_keep_open_registers_as_before():
     assert registered == [("inv-9", "sub", 30.0, 60.0, "until-report")]
 
 
+def test_a_type_error_inside_a_keep_open_registration_is_not_retried_without_it():
+    calls = []
+
+    class BrokenSession:
+        def register_invocation(self, invocation, child_name, *, keep_open=False,
+                                **_facts):
+            calls.append(keep_open)
+            raise TypeError("a fault inside the registration")
+
+    with pytest.raises(TypeError, match="inside the registration"):
+        firing.register_firing(BrokenSession(), job(source="ask"), life_s=60.0,
+                               keep_open=True)
+    assert calls == [True]
+
+
 def test_a_replace_prompt_sets_the_feeds_current_and_a_failed_start_clears_it(
         conn, ask_env, monkeypatch):
     parent(conn, kids=[child("sub")])
