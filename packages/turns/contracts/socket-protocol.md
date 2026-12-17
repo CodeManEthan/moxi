@@ -780,9 +780,10 @@ but for one case: a reporting child that awaits the main agent's reply (its duty
 `await_by`), on a harness that can steer, first waits in the check for that reply, up to
 `report.await_wait_ms` (default 60000), ended sooner by the run limit and held under the
 harness's own Stop hook limit; the listeners and handler then count
-`stop_handler.wait_ms` from that wait's end. On a second Stop whose `stop_hook_active` is true, listeners are told but their answers
-are ignored, so a listener holds a Stop once; the report check and the handler act on
-it as on any Stop. Closing the connection gives the handler up.
+`stop_handler.wait_ms` from that wait's end. On a second Stop whose `stop_hook_active` is
+true, listeners are told but their answers are ignored, so a listener holds a Stop once;
+the report check and the handler act on it as on any Stop. Closing the connection gives
+the handler up.
 
 ### `environ`
 

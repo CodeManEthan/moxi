@@ -619,8 +619,8 @@ refusal first, counted against `tries` as any of the check's refusals is; neithe
 `at_limit = "as-is"`: refusals before the run limit's seconds don't count; once the turn
 passes them, turns steers in one line asking for the final report now, and the next stop
 accepts the report as it is, headed by a line naming what it left unmarked; a stop with
-no report is refused once and the next ends it `failed`. With no seconds limit stamped, those refusals count as any other. The await
-ends at the run limit under either value.
+no report is refused once and the next ends it `failed`. With no seconds limit stamped,
+those refusals count as any other. The await ends at the run limit under either value.
 
 While a child owes its report, the endpoint decides its stop and admits steers from other
 sessions under one lock. A steer the child has not seen (taken after its report was
