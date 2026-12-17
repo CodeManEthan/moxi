@@ -307,7 +307,8 @@ Each tag pushed has every tag object of its chain read the same way: tagger and 
 through the message piece's sets and rules. A tag message gets neither the
 `repo/commit-rules` rules nor the leftover-key check, so a `Round:` trailer or a refused
 tag pattern in an annotated tag you write by hand goes public; `moxi publishing tag`
-writes a release tag's message from the CHANGELOG itself.
+writes a release tag's message from the CHANGELOG itself and its `--excuse` reasons,
+which the push piece reads like any tag message.
 
 The push piece asks for no word: the word is [push approval](#push-approval)'s. A repo
 whose push piece still holds the retired `word-required = true` has every push refused,
@@ -580,11 +581,21 @@ each sibling it requires is published. Extras don't order the run.
 
 ### Making a release tag
 
-`moxi publishing tag PACKAGE [--rev REV] [--remote NAME]` runs the gate at REV (default:
-the tip of main as `refs/remotes/origin/<main>` has it, so fetch first) and, when every
-check passes, makes the annotated tag, whose message is the package's CHANGELOG section.
-It pushes nothing: `git push origin <tag>` does, and the push piece runs the gate again.
-It prints each check, and exits 3 when the gate refuses.
+`moxi publishing tag PACKAGE [--rev REV] [--remote NAME] [--excuse JOB=REASON]...` runs
+the gate at REV (default: the tip of main as `refs/remotes/origin/<main>` has it, so fetch
+first) and, when every check passes, makes the annotated tag, whose message is the
+package's CHANGELOG section. It pushes nothing: `git push origin <tag>` does, and the
+push piece runs the gate again. It prints each check, and exits 3 when the gate refuses.
+
+Each `--excuse` excuses one `full-jobs` job that did not pass
+([The jobs on other systems](#the-jobs-on-other-systems)): JOB is its exact name, and
+REASON one line of public text, such as the failing test or an issue link, since the tag
+message goes public. The tag's message gets one `Excused: JOB (REASON)` line per excuse,
+in the order given, after the CHANGELOG section. The gate runs with those excuses, and
+`tag` makes no tag when it would not take each one: a job the setting or its runner
+labels leave unexcusable, one missing from the run or still running, `check-job`, a name
+`full-jobs` doesn't hold, a job named twice, an empty reason, and a job that passed,
+which needs no excuse.
 
 ### The first release of a workspace
 

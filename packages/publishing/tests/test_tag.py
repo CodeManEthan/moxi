@@ -4,10 +4,12 @@ verdict from `tag`, the push piece and `ci gate`."""
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from conftest import fake_web, git, public_repo, release_files
 
-from moxi_publishing import cli, release
+from moxi_publishing import cli, release, tags
 
 
 def head(repo, rev="HEAD"):
@@ -60,6 +62,104 @@ def test_tag_wants_mains_tracking_ref(repo, fake):
 
     with pytest.raises(Failure, match="fetch first"):
         release.tag(str(repo), "proj-a", web=fake_web(fake))
+
+
+def red_and_excusable(repo, fake, *red, systems='["macos", "windows"]'):
+    """`repo` with `excusable-systems = systems` on main, pushed, whose run at the tip has
+    each job of `red` failed and the rest green."""
+    with (repo / "pyproject.toml").open("a") as fh:
+        fh.write(f"excusable-systems = {systems}\n")
+    git(repo, "commit", "-q", "-am", "Excusable systems")
+    git(repo, "push", "-q", "origin", "main")
+    fake.full_jobs = [n for n in fake.full_jobs if n not in red]
+    fake.green(head(repo))
+    for job in red:
+        fake.green(head(repo), job, "failure")
+
+
+def tag_text(repo, name="proj-a-v0.1.0"):
+    """The tag's message, as `git cat-file` gives it."""
+    return git(repo, "cat-file", "tag", name).stdout.partition("\n\n")[2]
+
+
+def test_tag_writes_each_excuse_after_the_changelog_section(released_repo, fake):
+    red_and_excusable(released_repo, fake, "other (windows-latest)", "secrets-windows")
+    result = release.tag(str(released_repo), "proj-a", web=fake_web(fake), excuses=[
+        "secrets-windows=test_secret_store times out (https://example.test/issues/7)",
+        "other (windows-latest)=test_launch is flaky"])
+    assert result.code == 0, result.lines
+    assert tag_text(released_repo).endswith(
+        "- A fix.\n\nExcused: secrets-windows (test_secret_store times out "
+        "(https://example.test/issues/7))\nExcused: other (windows-latest) (test_launch is "
+        "flaky)\n")
+    obj = head(released_repo, "refs/tags/proj-a-v0.1.0")
+    again = tags.gate(tags.repo_git(str(released_repo)), "proj-a-v0.1.0",
+                      where=tags.Where("refs/remotes/origin/main", "main", "operator/proj-a"),
+                      tag_object=obj, web=fake_web(fake))
+    assert again.passed, again.lines()
+    assert again.excused == {
+        "secrets-windows": "test_secret_store times out (https://example.test/issues/7)",
+        "other (windows-latest)": "test_launch is flaky"}
+
+
+def test_tag_makes_nothing_when_the_gate_would_refuse_an_excuse(released_repo, fake):
+    red_and_excusable(released_repo, fake, "secrets-windows", systems='["macos"]')
+    result = release.tag(str(released_repo), "proj-a", web=fake_web(fake),
+                         excuses=["secrets-windows=flaky"])
+    assert result.code == 3
+    assert any("its excuse is refused: it ran on windows, and excusable-systems names macos"
+               in line for line in result.lines), result.lines
+    assert "proj-a-v0.1.0 was not made" in result.lines
+    assert tags_here(released_repo) == []
+
+
+def test_tag_makes_nothing_for_an_excuse_of_a_job_that_passed(released_repo, fake):
+    red_and_excusable(released_repo, fake, "secrets-windows")
+    result = release.tag(str(released_repo), "proj-a", web=fake_web(fake),
+                         excuses=["secrets-windows=flaky", "other (windows-latest)=flaky"])
+    assert result.code == 3
+    assert "--excuse 'other (windows-latest)': it passed, so it needs no excuse" in \
+        result.lines
+    assert tags_here(released_repo) == []
+
+
+@pytest.mark.parametrize("excuse, says, code", [
+    ("secrets-windows", "is not JOB=REASON", 2),
+    ("secrets-windows=", "the reason must be one line of text", 2),
+    ("secrets-windows=  ", "the reason must be one line of text", 2),
+    ("secrets-windows=a\nb", "the reason must be one line of text", 2),
+    ("linux=flaky", "check-job is never excusable", 3),
+    ("linux (rest)=flaky", "check-job is never excusable", 3),
+    ("secrets=flaky", "no job of that exact name is in [tool.moxi-publishing] full-jobs", 3),
+])
+def test_tag_refuses_an_excuse_the_gate_could_never_take(released_repo, fake, excuse, says,
+                                                         code):
+    from moxi_publishing.flag import Failure
+
+    red_and_excusable(released_repo, fake, "secrets-windows")
+    with pytest.raises(Failure, match=re.escape(says)) as caught:
+        release.tag(str(released_repo), "proj-a", web=fake_web(fake), excuses=[excuse])
+    assert caught.value.code == code
+    assert tags_here(released_repo) == []
+
+
+def test_tag_refuses_a_job_excused_twice(released_repo, fake):
+    from moxi_publishing.flag import Failure
+
+    red_and_excusable(released_repo, fake, "secrets-windows")
+    with pytest.raises(Failure, match="names 'secrets-windows' twice"):
+        release.tag(str(released_repo), "proj-a", web=fake_web(fake),
+                    excuses=["secrets-windows=a", "secrets-windows=b"])
+
+
+def test_the_cli_takes_each_excuse(released_repo, served, capsys):
+    red_and_excusable(released_repo, served, "other (windows-latest)", "secrets-windows")
+    assert cli.main(["tag", "proj-a", "--path", str(released_repo),
+                     "--excuse", "other (windows-latest)=a flake",
+                     "--excuse", "secrets-windows=a timeout"]) == 0, capsys.readouterr()
+    assert tag_text(released_repo).endswith(
+        "\n\nExcused: other (windows-latest) (a flake)\n"
+        "Excused: secrets-windows (a timeout)\n")
 
 
 def test_the_cli_runs_the_gate_against_the_served_fakes(released_repo, served, capsys):

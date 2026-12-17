@@ -18,7 +18,10 @@ the new version would break; and a cycle in the `dependencies` of the packages n
 prints the order to tag them in.
 
 `tag` runs the tag gate (`moxi_publishing.tags.gate`) at a commit of main and makes the
-package's annotated release tag only when every check passes; it pushes nothing. The
+package's annotated release tag only when every check passes; it pushes nothing. Each
+`--excuse JOB=REASON` goes in the tag's message as an `Excused: JOB (REASON)` line after
+the CHANGELOG section, and `tag` makes no tag when its gate run would not take every
+excuse given. The
 `ci` steps are the release workflow's: `ci gate` runs the gate on a pushed tag, `ci
 notes` prints the release's CHANGELOG section, and `ci siblings` tests the built package
 against the sibling versions the package index has, from fresh venvs.
@@ -658,10 +661,43 @@ def _read(root: str, rel: str) -> str | None:
 
 # -- tag ------------------------------------------------------------------------------------
 
+def _excuses(given, ws) -> dict[str, str]:
+    """{job: reason} of each `--excuse JOB=REASON` in `given`, in their order. Raises
+    `Failure` for one with no `=`, an empty or many-line reason, a job named twice, a job
+    `full-jobs` doesn't name, or `check-job`."""
+    from moxi_publishing import tags
+
+    if not given:
+        return {}
+    try:
+        full = ws.full_jobs()
+    except tags.ReleaseError as exc:
+        raise Failure(f"--excuse needs [tool.{tags.TABLE}] {tags.FULL_JOBS}: {exc}", 1) \
+            from None
+    check_job = ws.setting(tags.CHECK_JOB)
+    found: dict[str, str] = {}
+    for text in given:
+        job, eq, reason = text.partition("=")
+        if not eq:
+            raise Failure(f"--excuse {text!r} is not JOB=REASON", 2)
+        if not reason.strip() or "\n" in reason or "\r" in reason:
+            raise Failure(f"--excuse {text!r}: the reason must be one line of text", 2)
+        if job in found:
+            raise Failure(f"--excuse names {job!r} twice", 2)
+        if check_job is not None and (job == check_job or job.startswith(check_job + " (")):
+            raise Failure(f"--excuse {job!r}: {tags.CHECK_JOB} is never excusable", 3)
+        if job not in full:
+            raise Failure(f"--excuse {job!r}: no job of that exact name is in "
+                          f"[tool.{tags.TABLE}] {tags.FULL_JOBS}", 3)
+        found[job] = reason
+    return found
+
+
 def tag(path: str, package: str, *, rev: str | None = None, remote: str = REMOTE,
-        web=None) -> Result:
-    """`moxi publishing tag PACKAGE [--rev REV] [--remote NAME]` in the repo at `path`.
-    Raises `Failure` for a usage or read problem."""
+        excuses=(), web=None) -> Result:
+    """`moxi publishing tag PACKAGE [--rev REV] [--remote NAME] [--excuse JOB=REASON]...`
+    in the repo at `path`. `excuses` holds each `--excuse`'s text. Raises `Failure` for a
+    usage or read problem."""
     from packaging.utils import canonicalize_name
     from packaging.version import InvalidVersion, Version
 
@@ -691,14 +727,22 @@ def tag(path: str, package: str, *, rev: str | None = None, remote: str = REMOTE
     name = tags.tag_name(dist, version)
     if tags.resolve(git, f"refs/tags/{name}") is not None:
         raise Failure(f"the tag {name} exists already; a release tag never moves", 3)
+    excused = _excuses(excuses, ws)
     where = tags.Where(main_ref, branch, _github(root, None))
-    verdict = tags.gate(git, name, where=where, commit=commit, web=web)
+    verdict = tags.gate(git, name, where=where, commit=commit, web=web, excuses=excused)
     result = Result(verdict.lines())
-    if not verdict.passed:
+    unneeded = [job for job in excused if job not in verdict.excused]
+    if verdict.passed and unneeded:
+        result.lines += [f"--excuse {job!r}: it passed, so it needs no excuse"
+                         for job in unneeded]
+    if not verdict.passed or unneeded:
         result.lines.append(f"{name} was not made")
         result.code = 3
         return result
-    message = tag_message(git, ws, dist, version)
+    message = tag_message(git, ws, dist, version, excused=excused)
+    if tags.read_excuses(message, ws.full_jobs())[0] != excused:
+        raise Failure(f"the excuses can't be read back from {name}'s message as given; "
+                      "reword their reasons", 3)
     done = git("tag", "-a", "--cleanup=verbatim", "-F", "-", name, commit,
                stdin_data=message.encode("utf-8"))
     if done.returncode != 0:
@@ -708,14 +752,20 @@ def tag(path: str, package: str, *, rev: str | None = None, remote: str = REMOTE
     return result
 
 
-def tag_message(git, ws, dist: str, version: str) -> str:
-    """The release tag's message: a title line, then the CHANGELOG section."""
+def tag_message(git, ws, dist: str, version: str, *,
+                excused: dict[str, str] | None = None) -> str:
+    """The release tag's message: a title line, then the CHANGELOG section, then an
+    `Excused: JOB (REASON)` line for each of `excused` ({job: reason}), each part after a
+    blank line."""
     from moxi_publishing import tags
 
     member = ws.members[dist]
     data = tags.read_file(git, ws.commit, member.file(tags.CHANGELOG)) or b""
     section = tags.changelog_section(data.decode("utf-8", "replace"), version) or ""
-    return f"{dist} {version}\n\n{section}\n" if section else f"{dist} {version}\n"
+    parts = [f"{dist} {version}"] + ([section] if section else []) + (
+        ["\n".join(tags.excused_line(job, why) for job, why in excused.items())]
+        if excused else [])
+    return "\n\n".join(parts) + "\n"
 
 
 # -- the ci steps ---------------------------------------------------------------------------

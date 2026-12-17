@@ -11,6 +11,10 @@
   exactly one system, one `excusable-systems` names. It never excuses `check-job`, a job
   still running, a job missing from the run, or a job whose labels name no system or
   more than one.
+- `moxi publishing tag` takes `--excuse JOB=REASON`, repeatable, and writes an
+  `Excused: JOB (REASON)` line for each after the CHANGELOG section of the tag's message.
+  It makes no tag when its gate run would not take every excuse given, including one for
+  a job that passed.
 - `bump` sets each released package's floors on the other packages it requires to the
   versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when
   that package is in the run or released. It refuses a run that leaves out a package its

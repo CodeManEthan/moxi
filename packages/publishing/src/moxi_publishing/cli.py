@@ -9,7 +9,8 @@
     moxi publishing list [--json]
     moxi publishing scan [PATH] [--rev REV] [--from REV] [--ci]
     moxi publishing bump PACKAGE... [--part patch|minor|major] [--path PATH]
-    moxi publishing tag PACKAGE [--rev REV] [--remote NAME] [--path PATH]
+    moxi publishing tag PACKAGE [--rev REV] [--remote NAME] [--excuse JOB=REASON]...
+                            [--path PATH]
     moxi publishing ci gate TAG [--github OWNER/REPO] [--artifact DIR]
     moxi publishing ci notes TAG
     moxi publishing ci siblings TAG --artifact DIR [--resolution highest|lowest-direct]
@@ -176,12 +177,17 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         description="Run the tag gate for PACKAGE at REV (default: the tip of main as "
                     "the remote's tracking ref has it) and, when every check passes, make "
                     "its annotated release tag, <distribution>-v<version>, whose message "
-                    "is the CHANGELOG section. Pushes nothing. Exits 3 when the gate "
-                    "refuses.")
+                    "is the CHANGELOG section, then an Excused: JOB (REASON) line for each "
+                    "--excuse. Pushes nothing. Exits 3 when the gate refuses, or would "
+                    "not take an excuse given.")
     p.add_argument("package", metavar="PACKAGE")
     p.add_argument("--rev", metavar="REV", help="the commit to tag (default: main's tip)")
     p.add_argument("--remote", default="origin", metavar="NAME",
                    help="the remote whose tracking ref holds main (default: origin)")
+    p.add_argument("--excuse", action="append", default=[], metavar="JOB=REASON",
+                   help="excuse the full-jobs job JOB, which did not pass on a system "
+                        "excusable-systems names, for REASON, one line of public text; "
+                        "repeatable")
     p.add_argument("--path", default=".", metavar="PATH",
                    help="a path inside the repo, or a project key (default: here)")
     p = verbs.add_parser("ci", help="the release workflow's steps",
@@ -259,7 +265,8 @@ def _release(args, prog: str) -> int:
         if args.verb == "bump":
             result = release.bump(args.path, args.packages, part=args.part)
         elif args.verb == "tag":
-            result = release.tag(args.path, args.package, rev=args.rev, remote=args.remote)
+            result = release.tag(args.path, args.package, rev=args.rev, remote=args.remote,
+                                 excuses=args.excuse)
         elif args.verb == "workflows":
             result = release.workflows_write(args.path)
         elif args.verb == "github":
