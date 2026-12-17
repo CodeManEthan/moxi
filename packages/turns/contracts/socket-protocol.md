@@ -767,17 +767,18 @@ caller hangs up to stop watching.
 `stops.handle {}` makes this connection the session's one stop handler. Result `{}`, or the
 `stop-handler-taken` error when another connection handles stops. Needs `stop-handler`.
 
-At each Stop the endpoint first checks a reporting child's report, then asks every
-registered `stop` listener. A listener gets a `SessionEvent` whose `turn_id` is the
-Stop's turn and may answer with text to hold the Stop for that reason. Only then, while
-the connection lives, the Stop sends the notification
-`stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
+At each Stop the endpoint first takes a reporting child's report's verdict (its check
+ran when the report was handed in), then asks every registered `stop` listener. A
+listener gets a `SessionEvent` whose `turn_id` is the Stop's turn and may answer with
+text to hold the Stop for that reason. Only then, while the connection lives, the Stop
+sends the notification `stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
 `stops.answer {ask, reason}`, where `reason` is a string or null: a string holds the turn
 open with that text, null lets it end. Result `{taken: bool}`. `taken` is false for a late
 answer, past `stop_handler.wait_ms` (turns config, default 2000), which let the turn end,
 or for an unknown `ask`. The report check, listeners and handler share that one bound,
-but for one case: a reporting child that awaits the main agent's reply (its duty's
-`await_by`), on a harness that can steer, first waits in the check for that reply, up to
+the check waiting there for a verdict still being checked, but for one case: a reporting
+child that awaits the main agent's reply (its duty's `await_by`), on a harness that can
+steer, first waits in the check for its verdict and that reply, up to
 `report.await_wait_ms` (default 60000), ended sooner by the run limit and held under the
 harness's own Stop hook limit; the listeners and handler then count
 `stop_handler.wait_ms` from that wait's end. On a second Stop whose `stop_hook_active` is
@@ -851,11 +852,17 @@ null.
 
 An invocation is `open` from its firing, `in-flight` from the answer to its
 `report.accepted` until its report is placed or its flight fails, then ended with one end:
-`passed`, `nothing-found`, `failed`, `undeliverable`, `declined`, `launch-failed`,
-`child-gone`, `capped`, `superseded` or `no-word`. The first end that reaches an `open`
-invocation is its end. One in flight ends only `passed` or `undeliverable`. Every other
-end, an end for an invocation already ended, and one for an unknown id is logged and
-changes nothing.
+`passed`, `nothing-found`, `failed`, `undeliverable`, `unchecked`, `declined`,
+`launch-failed`, `child-gone`, `capped`, `superseded` or `no-word`. The first end that
+reaches an `open` invocation is its end. One in flight ends only `passed` or
+`undeliverable`. Every other end, an end for an invocation already ended, and one for an
+unknown id is logged and changes nothing. A child sends `unchecked` when it handed in a
+report that no Stop settled: its turn or its session ended first, with the report's
+check refusing it or not finished, or its check had not finished when its Stop could
+refuse no longer. Its `reason` names what its check found and why it was not settled;
+the report's text is in the invocation's held copy in turns' state folder
+(`STATE/turns/held/`), which the parent's endpoint removes when the invocation ends,
+and at its own end for every invocation it still holds.
 
 - `report.accepted {invocation}`: the child's report passed its check. An `open`
   invocation goes in flight and answers `in-flight`, and the child may post its report;
@@ -893,8 +900,12 @@ a turn of its own when none runs.
 ### `report`
 
 `report {text}` hands a child session's report to its own endpoint, which keeps it as the
-candidate of the invocation it owes a report for, replacing an earlier one, for the check
-at the session's next Stop. It answers `{held: true, reason, invocation}`, with `reason`
+candidate of the invocation it owes a report for, replacing an earlier one. Its check
+starts at once, on the endpoint's one check thread, and the session's next Stop takes
+the verdict; a Stop that comes while the check runs waits for it within its own bound,
+then refuses with `"your report is still being checked; stop again"`. For a child
+reporting to its parent the endpoint first writes the text as the invocation's held
+copy, so the report outlives the child's process. It answers `{held: true, reason, invocation}`, with `reason`
 `"report held: the check runs when you stop. Stop now."`, or, in a Claude Code fork,
 `"report held: the check runs when you stop. End with one word."`. It answers
 `{held: false, reason: "no-report-owed", invocation}` when the session owes no report now

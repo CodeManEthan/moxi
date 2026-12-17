@@ -92,6 +92,7 @@ from typing import Any
 from moxi.paths import Layout
 
 from . import config as turns_config
+from . import held_copy as turns_held_copy
 from . import invocations as turns_invocations
 from . import kept as turns_kept
 from . import listeners as turns_listeners
@@ -509,7 +510,8 @@ class Endpoint:
             self.reporter = turns_report.Reporter(
                 duty, cwd=getattr(harness, "cwd", None) or os.getcwd(),
                 session=lambda: self.ledger.session_id, env=self.env,
-                keep=self._keep_report, limit_s=limit.seconds if limit else 0)
+                keep=self._keep_report, limit_s=limit.seconds if limit else 0,
+                wake=self._wake_waiters)
         #: How long a reporting child's Stop may wait for its awaited steer, past
         #: `stop_handler.wait_ms`: `report.await_wait_ms` for a duty that names
         #: `await_by` on a harness that can steer, within the run limit's seconds and the
@@ -576,6 +578,10 @@ class Endpoint:
         self._write_hello()
         threading.Thread(target=self._expiry_loop, daemon=True,
                          name="turns-endpoint-expiry").start()
+        try:
+            turns_held_copy.remove_old(self.env)
+        except Exception:  # noqa: BLE001 - a sweep that fails never stops an open
+            log.exception("removing old held copies failed")
         log.info("endpoint %s for %s pid %s at %s", self.nonce, self.harness.name,
                  self.harness.pid, self.address)
         return self
@@ -690,7 +696,8 @@ class Endpoint:
             self._cond.notify_all()
         if self.reporter is not None:
             self.reporter.gone(reason)
-        self.invocations.close(reason)
+        for invocation in self.invocations.close(reason):
+            turns_held_copy.remove(invocation, self.env)
         self._ask(self._event("gone", reason=reason), wait=True)
         self._after_tool.close()
         closed = self._close_server()
@@ -1930,31 +1937,32 @@ class Endpoint:
         """A reporting child's check at a Stop: a refusal's reason or None, and the time
         the rest of the Stop counts `stop_handler.wait_ms` from.
 
-        The candidate is judged first. A Stop whose only refusal would be `AWAITING`
-        (`Reporter.waits_for_reply`) waits for the awaited steer: up to `await_s`, or
-        when that is 0 within the Stop's own wait, and never past the run limit's seconds.
-        Any steer the fork has not seen ends the wait at once. Nothing is held while it
-        waits: the condition's wait releases the lock `steer` admits under. A wait that
-        ran judges the candidate again, so a report sent during it is the one decided;
-        after a wait of its own (`await_s` above 0) the rest of the Stop counts from the
-        wait's end. The decision is taken under the lock `steer` admits under, and one
-        that lets the Stop through marks the open turn ending there, so no steer is
-        admitted after it; the parent is told outside the lock."""
+        The Stop takes the candidate's verdict (`Reporter.judge`): the check ran when the
+        report was handed in, and while it still runs the Stop waits for it. A Stop whose
+        only refusal would be `AWAITING` (`Reporter.waits_for_reply`) waits for the
+        awaited steer, never past the run limit's seconds. Both waits end at one deadline:
+        `await_s` from the Stop's start, or when that is 0 within the Stop's own wait. Any
+        steer the fork has not seen ends the reply's wait at once. Nothing is held while
+        it waits: the condition's wait releases the lock `steer` admits under, and a
+        landing verdict or a newer report wakes it, so the candidate decided is the
+        current one. After a wait of its own (`await_s` above 0) the rest of the Stop
+        counts from the wait's end. The decision is taken under the lock `steer` admits
+        under, and one that lets the Stop through marks the open turn ending there, so no
+        steer is admitted after it; the parent is told outside the lock."""
         reporter = self.reporter
-        judged = reporter.judge()
         deadline = started + (self.await_s if self.await_s > 0 else
                               max(0.0, self.stop_wait_s - AWAIT_MARGIN_S))
-        waited = False
         with self._lock:
-            while (reporter.waits_for_reply(judged) and self._gone is None
-                   and not self._past_limit() and time.monotonic() < deadline):
-                waited = True
+            judged = reporter.judge()
+            while (self._gone is None and time.monotonic() < deadline
+                   and (reporter.checking(judged)
+                        or (not self._past_limit() and reporter.waits_for_reply(judged)))):
                 self._cond.wait(min(AWAIT_STEP_S, max(0.0, deadline - time.monotonic())))
+                judged = reporter.judge()
         if self.await_s > 0:
             started = time.monotonic()
-        if waited:
-            judged = reporter.judge()
         with self._lock:
+            judged = reporter.judge()
             reason, act = reporter.decide(judged, past_limit=self._past_limit())
             if act is not None:
                 self.ledger.ending()
@@ -1977,6 +1985,29 @@ class Endpoint:
         if ceiling_s is not None:
             await_s = min(await_s, ceiling_s - STOP_MARGIN_S - self.stop_wait_s)
         return max(0.0, await_s)
+
+    def _wake_waiters(self) -> None:
+        """Wake what waits on the endpoint's condition: a Stop waiting on its report's
+        verdict reads the current one."""
+        with self._lock:
+            self._cond.notify_all()
+
+    def _settle_report(self, invocation: str) -> None:
+        """On a thread of its own, after a turn ended with a candidate its Stop never
+        decided: wait for its verdict, with no bound of its own (the launcher ends the
+        child, and `gone` then settles it), and decide it once (`Reporter.settle_held`)."""
+        reporter = self.reporter
+        if reporter is None:
+            return
+        reporter.wait_verdict()
+        with self._lock:
+            if self._gone is not None:
+                return
+            act = reporter.settle_held(turns_report.TURN_ENDED_FIRST, invocation=invocation)
+        if act is not None:
+            log.info("report.settled session=%s invocation=%s: its turn ended before its "
+                     "Stop answered", self.ledger.session_id, invocation)
+            act()
 
     def _past_limit(self) -> bool:
         """Under the lock: whether the open turn of a reporting child with a seconds run
@@ -3169,6 +3200,11 @@ class Endpoint:
                              turn.stop_reason, turn.synthetic, turn.error_kind,
                              turn.resets_at))
         reply = turn.reply_text if turn.reply_text_askers else None
+        reporter = self.reporter
+        if (reporter is not None and not self._stopping.is_set()
+                and reporter.has_candidate_open()):
+            threading.Thread(target=self._settle_report, args=(reporter.duty.invocation,),
+                             daemon=True, name="turns-report-settle").start()
         self._ask(self._event("turn", turn_id=turn.turn_id, outcome=outcome,
                               own=turn.own, reply_text=reply),
                   reply_text_listeners=turn.reply_text_askers)
@@ -3218,9 +3254,10 @@ class Endpoint:
                             cwd=getattr(self.harness, "cwd", None) or None, **extra)
 
     def _invocation_ended(self, inv: turns_invocations.Invocation) -> None:
-        """An invocation ended: tell the session's listeners, and wake what waits. A
-        report that failed with no hold open on it is told to the session: its line is
-        steered into the running turn, or handed in as a turn of its own when none runs."""
+        """An invocation ended: its held copy is removed, the session's listeners are
+        told, and what waits wakes. A report that failed with no hold open on it is told
+        to the session: its line is steered into the running turn, or handed in as a turn
+        of its own when none runs."""
         with self._lock:
             self._cond.notify_all()
             gone = self._gone is not None
@@ -3228,6 +3265,7 @@ class Endpoint:
             held = hold is not None and hold.open
             turn = self.ledger.open
             running = turn is not None and not turn.ending
+        turns_held_copy.remove(inv.id, self.env)
         if gone:
             return
         if inv.end == "failed" and not held:
@@ -3237,10 +3275,10 @@ class Endpoint:
             log.info("report.failed-told session=%s invocation=%s how=%s delivery=%s",
                      self.ledger.session_id, inv.id, "steer" if running else "deliver",
                      d.id)
-        if inv.launch is not None and inv.end not in (
-                "passed", "nothing-found", "failed", "undeliverable"):
+        reported = ("passed", "nothing-found", "failed", "undeliverable", "unchecked")
+        if inv.launch is not None and inv.end not in reported:
             self._cancel_fork(inv.launch)
-        elif inv.end not in ("passed", "nothing-found", "failed", "undeliverable"):
+        elif inv.end not in reported:
             with self._lock:
                 by_inv = [d.id for d in self._deliveries.values()
                           if d.spec.kind == "fork" and d.state != _DONE

@@ -27,6 +27,10 @@ The endpoint's own ends:
 - `child-gone`, once `launched` names the child's session: the endpoint finds the child's
   endpoint and watches it, and its `gone` ends the invocation.
 
+A child sends `unchecked` when its report was handed in but no Stop settled it (its turn
+or its session ended first, or its check never finished by the time its Stop could refuse
+no longer): the report is in the invocation's held copy (`held_copy`).
+
 Each end is logged for the session (`invocation.ended`, with the id, the end, the reason,
 who sent it and whether it went in flight) and handed to the endpoint's `on_end`, which
 tells the session's listeners an `invocation` event. When the endpoint itself ends, every
@@ -48,8 +52,8 @@ from .results import Gone
 log = logging.getLogger("moxi.turns.invocations")
 
 #: Every end an invocation may have.
-ENDS = ("passed", "nothing-found", "failed", "undeliverable", "declined", "launch-failed",
-        "child-gone", "capped", "superseded", "no-word")
+ENDS = ("passed", "nothing-found", "failed", "undeliverable", "unchecked", "declined",
+        "launch-failed", "child-gone", "capped", "superseded", "no-word")
 #: The ends that may end an invocation in flight.
 FLIGHT_ENDS = ("passed", "undeliverable")
 #: The states.
@@ -289,15 +293,18 @@ class Invocations:
                              name="turns-invocation-watch").start()
         return {"taken": True, **inv.answer()}
 
-    def close(self, reason: str | None = None) -> None:
+    def close(self, reason: str | None = None) -> list[str]:
         """The endpoint ends: every invocation open or in flight is logged
-        `parent-gone`, the watches close and the timer stops. No `on_end` is called."""
+        `parent-gone`, the watches close and the timer stops. No `on_end` is called.
+        Answers the ids it logged `parent-gone`; none once closed."""
+        gone: list[str] = []
         with self._lock:
             if self._closed:
-                return
+                return gone
             self._closed = True
             for inv in self._held.values():
                 if inv.state != ENDED:
+                    gone.append(inv.id)
                     inv.state, inv.end, inv.by = ENDED, PARENT_GONE, "endpoint"
                     inv.reason = reason
                     inv.ended_at = self._clock()
@@ -306,6 +313,7 @@ class Invocations:
             self._cond.notify_all()
         for watch in watches:
             _close(watch)
+        return gone
 
     def wait(self, invocation: str, timeout: float | None) -> dict[str, Any]:
         """Wait until the invocation is ended or `timeout` passes; its state then."""

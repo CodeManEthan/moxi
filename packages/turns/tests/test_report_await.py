@@ -129,13 +129,14 @@ def test_no_report_answers_at_once_and_a_held_one_then_waits(make_endpoint, turn
     assert took_s >= 1.5
 
 
-def test_a_report_sent_during_the_wait_is_the_one_decided(make_endpoint, turns_env):
-    ep, _ = fork(make_endpoint, turns_env, await_ms=1000, limit_s=180, checklist=LIST)
+def test_a_report_sent_during_the_wait_ends_it_and_is_the_one_decided(make_endpoint,
+                                                                      turns_env):
+    ep, _ = fork(make_endpoint, turns_env, await_ms=3000, limit_s=180, checklist=LIST)
     ep.reporter.hold("Found: it\nAssumptions:\n- none\nClaims:\n- none\n")
     timer = later(0.3, lambda: ep.reporter.hold("Found: it, redone"))
     reason, took_s = timed_stop(ep)
     timer.join()
-    assert took_s >= 1.0
+    assert 0.25 <= took_s < 2.0          # woken by the newer report, not the 3 s bound
     assert reason.startswith("missing checklist heading")
 
 
