@@ -179,11 +179,19 @@ checked = "1.19.5"
 # all, so turns' guards don't run; the three Claude Code names would contradict
 # the read_claude_code row; and the server names would change the host's server
 # sign-in.
-env_remove = ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
-              "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
-              "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS", "OPENCODE_PERMISSION",
-              "OPENCODE_PURE", "OPENCODE_SERVER_PASSWORD",
-              "OPENCODE_SERVER_USERNAME"]
+env_remove = [
+  "OPENCODE_CONFIG",
+  "OPENCODE_CONFIG_CONTENT",
+  "OPENCODE_CONFIG_DIR",
+  "OPENCODE_DISABLE_AUTOCOMPACT",
+  "OPENCODE_DISABLE_CLAUDE_CODE",
+  "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
+  "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
+  "OPENCODE_PERMISSION",
+  "OPENCODE_PURE",
+  "OPENCODE_SERVER_PASSWORD",
+  "OPENCODE_SERVER_USERNAME",
+]
 
 [catalog.search]
 linux = ["~/.opencode/bin"]
@@ -201,12 +209,15 @@ turns = "host"
 
 [catalog.modes.interactive]
 words = "opencode"
+compaction_off = { env = { OPENCODE_DISABLE_AUTOCOMPACT = "1" } }
 
 [catalog.modes.run]
 words = "opencode run"
+compaction_off = { env = { OPENCODE_DISABLE_AUTOCOMPACT = "1" } }
 
 [catalog.modes.host]
 words = "turns' OpenCode host"
+compaction_off = { env = { OPENCODE_DISABLE_AUTOCOMPACT = "1" } }
 
 [catalog.help.opencode]
 command = ["opencode", "--help"]
