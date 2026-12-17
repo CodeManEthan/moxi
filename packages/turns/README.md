@@ -579,6 +579,10 @@ and sends the report itself:
 
 The command hands the text to the session's own endpoint, which holds it for the check
 and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
+The check starts at once, on the endpoint's one check thread, and a newer report replaces
+the one it checks next. For a child reporting to its parent the endpoint first writes the
+text as the invocation's held copy, a file in turns' state folder (`held/`, private to
+its owner), so the report outlives the child's process.
 A Claude Code fork is told `End with one word.` in place of `Stop now.`, so its closing
 reply is as short as it can be.
 With `stream_findings` in the stamp, `--finding` posts one unchecked finding at once
@@ -592,9 +596,15 @@ topic or one not named, or on a done topic is refused, as are a second done line
 topic, a second naming and any count but two or three; each refusal names the step it
 misses. Topic names match with case ignored. Without `stream_findings`,
 `group_by_topic` is not read.
-At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
-and the references that must point to something real (`path`: a backticked path, relative
-to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).
+The check reads the fields the report must hold (lines starting `<field>:`) and the
+references that must point to something real (`path`: a backticked path, relative to the
+child's folder; a module can register more kinds in `moxi.turns.reference_kinds`). Each
+Stop takes its verdict, waiting for a check still running within the Stop's own bound;
+while it still runs the stop is refused `your report is still being checked; stop
+again`, not counting against `tries` with a seconds run limit. A check that never
+finishes still lets the report through: past the run limit under `at_limit = "checked"`,
+or with its tries spent and no seconds limit, the invocation ends `unchecked` and the
+parent places the held copy, marked (below).
 A failing report refuses the stop with the reason, up to `tries` times; after that the
 stop goes through and the report fails, loudly. A passing one is announced to the
 parent's endpoint and, once it answers, posted through the report route a module
@@ -639,15 +649,17 @@ A child may report to its caller instead (the stamp's target `caller`, with no p
 needed): a module that launched it with no session of its own. Then nothing travels: the
 child's endpoint keeps the invocation itself and, before the stop goes through, writes its
 end to turns' state folder under the invocation's id: `passed` with the report's text,
-`nothing-found` or `failed` with none, and `child-gone` when the endpoint ends owing it.
+`nothing-found` or `failed` with none, `unchecked` with the report's text headed by the
+unchecked line (below), and `child-gone` when the endpoint ends owing it with no report
+held.
 The caller reads it with `turns.kept_report(invocation, session_id=...)`, after the
 session has ended too, and removes it with `turns.ack(invocation, session_id=...)`.
 
     moxi turns reports [SESSION] [--json]
 
 lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
-`undeliverable`, `late`, `parent-gone`, and `child-gone` for a caller's), with the stops
-each took.
+`undeliverable`, `unchecked`, `late`, `parent-gone`, and `child-gone` for a caller's),
+with the stops each took.
 
 A prompt may hold for a child it fired in three ways (`Fired`'s `hold`): `none`, the
 prompt goes on at once; `timed`, it waits up to its seconds and a later report is
@@ -668,6 +680,40 @@ running turn as it arrives. `Fired.life_s`, and `Session.register_invocation(lif
 bound only the invocation's open state from its `launched` word; an accepted report
 keeps its existing flight bound. A nothing-found answer a child delivers
 (`deliver_nothing_found`) travels like any report; with it off, it is only logged.
+
+A report handed in always reaches the main agent, whatever ends the child, except under
+`late_report = "log"`. A report its Stop never settled is settled when the child's turn
+ends with no Stop decision (the harness let the Stop pass) and when the child's endpoint
+ends: accepted when it would pass (its check passed or found nothing, it saw every steer
+taken into its turn, and the reply it awaits came), otherwise told to the parent as the
+end `unchecked`, naming what held it. A child killed outright runs none of this; its
+parent's watch sees its endpoint go and ends the invocation `child-gone`. Then the
+parent places the held copy: `child-gone`, `unchecked` or `capped` reaching an `open`
+invocation that has one ends it `unchecked`, the copy placed as its report headed by
+
+    [turns: unchecked: NAME's report was placed without its check settled: REASON]
+
+REASON saying what its check found (`its check passed`, `its check refused it: ...`,
+`its check had not finished`) and why no Stop settled it. An `undeliverable` reaching an
+invocation in flight (its post failed, or never came within `report.flight_s`) places
+the copy its Stop accepted and ends `passed`: as it is when its check passed it, headed
+by the cut line the Stop wrote into the copy when it accepted it as it is at the time
+limit, and otherwise headed by the unchecked line. With no copy, those ends are taken as before, and a child's `unchecked` ends `failed`. The end
+and the placement are one step under the lock a report's placement takes, so nothing is
+placed twice: a report posted after its copy was placed goes nowhere. The copy goes
+where the registration sends a report with no prompt waiting for it, under `Report from
+NAME:`: into a prompt's hold open on the invocation; for `with-prompt`, by its
+`late_report`, kept for the next prompt, kept for a wake, or, under `log`, logged only,
+with nothing reaching the main agent, as that setting keeps every late report from it;
+and for `while-running`, `with-prompt` with `at-once`, or no registration kept, handed
+in by the parent's endpoint as a delivery of its own, steered into the running turn or
+a turn of its own when none runs. If that step fails before the end is taken, the invocation still
+ends, `failed`, with the error as its reason; once the end is taken it is told whatever
+fails after it. The parent's endpoint removes a copy when the
+invocation ends and, at its own end, the copies of every invocation it still holds;
+every endpoint, when it opens, removes copies older than a day. A child writes over its
+copy only while it is there, under a lock its parent's removal takes too, so a copy the
+parent removed never comes back.
 
 A newer firing of a child that lives until its report ends an earlier `open` invocation
 of the same child `superseded`. `Session.register_invocation(keep_open=True)` asks the

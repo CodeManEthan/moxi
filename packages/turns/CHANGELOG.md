@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- A report a child hands in with `moxi turns report` now reaches the main agent whatever
+  ends the child. Its check starts at hand-in, on the endpoint's one check thread, so a
+  slow reference lookup no longer runs inside the Stop: a Stop takes the verdict, waiting
+  within its own bound, and while the check still runs it is refused `your report is
+  still being checked; stop again`, not counted with a seconds run limit. A child
+  reporting to its parent writes its report as the invocation's held copy in turns'
+  state folder (`held/`) before the command answers; a copy that can't be written is
+  logged (`report.copy-failed`) and the report still goes the Stop's way. A report no
+  Stop settled, because the turn ended first, the endpoint ended, the check had not
+  finished at the run limit under `at_limit = "checked"`, or the tries ran out on a check
+  that never finished, is accepted when it would pass and is otherwise told to the parent
+  as the new end `unchecked` (in `ENDS`, the report outcomes and the wire's list of ends).
+  The parent then places the held copy as the invocation's report, headed by `[turns:
+  unchecked: NAME's report was placed without its check settled: REASON]`, for
+  `unchecked`, for `child-gone` (a child killed outright) and for `capped`; for an
+  in-flight `undeliverable` it places the copy and ends `passed`, the copy headed by the
+  cut line of a Stop that accepted it as it is, or by the unchecked line when its check
+  had not passed it. A child's
+  `unchecked` with no copy ends `failed`. The end and the placement are one step under
+  the endpoint's lock, so nothing is placed twice. The copy goes where the registration
+  sends a report with no prompt waiting: into an open hold, by `late_report` for
+  `with-prompt` (`next-prompt`, `wake`, and `log`, which logs it and keeps it from the
+  main agent as it keeps every late report), and otherwise handed in by the parent as a
+  delivery of its own under `while-running`, `with-prompt` with `at-once`, or with no
+  registration kept for the invocation. A failure in that step still ends the
+  invocation, `failed`, and an end it has taken is told whatever fails after it. The parent removes a copy when its invocation ends and at its own
+  end; every endpoint removes copies older than a day when it opens. A child writes over
+  its copy only while it is there, under the held folder's lock, so a removed copy never
+  comes back. A child's endpoint
+  now settles its report before its parent hears that it has gone.
+  `Invocations` takes `on_copy_end`, and `Invocations.ended` takes `settling`.
+
 - A reporting child whose duty awaits the main agent's reply (`await_by`) now waits for it
   inside its Stop, up to the new setting `report.await_wait_ms` (default 60000), instead
   of within `stop_handler.wait_ms` alone. A child that is ready before the reply no longer
