@@ -174,6 +174,41 @@ def test_a_child_living_with_its_parent_is_not_superseded(made):
     assert told == []
 
 
+@pytest.mark.parametrize("accepted", [False, True], ids=["open", "in-flight"])
+def test_keep_open_registers_nothing_while_the_child_owes_its_report(made, accepted):
+    invs, told = made()
+    invs.register("i1", "sub", launch_s=30)
+    if accepted:
+        invs.accepted("i1")
+    assert invs.register("i2", "sub", launch_s=30, keep_open=True) == "i1"
+    assert told == [] and invs.get("i2") is None
+    assert invs.state("i1")["state"] == (IN_FLIGHT if accepted else OPEN)
+    assert invs.state("i2") == {"state": UNKNOWN, "end": None}
+
+
+def test_keep_open_answers_the_newest_owed_invocation_and_registers_once_none_is(made):
+    invs, told = made()
+    invs.register("i1", "sub", launch_s=30)
+    invs.accepted("i1")
+    invs.register("i2", "sub", launch_s=30)
+    invs.register("other", "checker", launch_s=30)
+    assert invs.register("i3", "sub", launch_s=30, keep_open=True) == "i2"
+    invs.ended("i1", "passed")
+    invs.ended("i2", "declined")
+    told.clear()
+    assert invs.register("i3", "sub", launch_s=30, keep_open=True) is True
+    assert told == [] and invs.state("i3")["state"] == OPEN
+    assert invs.state("other")["state"] == OPEN
+
+
+def test_keep_open_is_ignored_for_a_child_living_with_its_parent(made):
+    invs, told = made()
+    invs.register("i1", "sub", launch_s=30, lifetime="with-parent")
+    assert invs.register("i2", "sub", launch_s=30, lifetime="with-parent",
+                         keep_open=True) is True
+    assert told == []
+
+
 def test_an_id_registered_twice_changes_nothing(made):
     invs, told = made()
     assert invs.register("i1", "sub", launch_s=30)
@@ -347,6 +382,27 @@ def test_the_calls_on_the_wire_and_the_invocation_event(parent):
     assert session.invocation("unknown-id") == {"state": UNKNOWN, "end": None}
     assert _until(lambda: listener_targets.INVOCATIONS)
     assert listener_targets.INVOCATIONS == [("i1", "sub", "passed", "placed")]
+
+
+@_POSIX
+def test_a_registration_on_the_wire_keeps_an_owed_invocation_open(parent):
+    ep, session = parent
+    assert session.register_invocation("i1", "sub", launch_s=30)["state"] == OPEN
+    answer = session.register_invocation("i2", "sub", launch_s=30, keep_open=True)
+    assert answer == {"state": inv_mod.OWED, "invocation": "i1"}
+    assert session.invocation("i1") == {"state": OPEN, "end": None}
+    assert session.invocation("i2") == {"state": UNKNOWN, "end": None}
+    assert session.register_invocation("i3", "sub", launch_s=30)["state"] == OPEN
+    assert session.invocation("i1") == {"state": ENDED, "end": "superseded"}
+
+
+@_POSIX
+def test_the_wire_refuses_a_keep_open_that_is_not_true_or_false(parent):
+    _ep, session = parent
+    with pytest.raises(TurnsError) as caught:
+        session._invocation_call("invocation.register",
+                                 {"invocation": "i1", "child": "sub", "keep_open": "yes"})
+    assert caught.value.code == -32602
 
 
 @_POSIX

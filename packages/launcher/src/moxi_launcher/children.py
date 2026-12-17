@@ -292,6 +292,11 @@ def _adapter_capabilities(harness: str) -> frozenset[str]:
     return frozenset(found.api.adapter_capabilities(harness))
 
 
+def can_steer(harness: str) -> bool:
+    """Whether turns can steer a running turn of `harness`."""
+    return "steer" in _adapter_capabilities(harness)
+
+
 def _checklist_problems(name: str, entries: Sequence[str]) -> list[ChildRefused]:
     """Refusals for a report `checklist`, checked with turns' own `checklist_item`:
     a `child-needs` naming turns when turns cannot be loaded, and a `child-key` for
@@ -853,7 +858,7 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
     if not reads_refused("refire", "lifetime", "harness") \
             and settings["refire"] == "feed" \
             and settings["lifetime"] == "until-report" \
-            and "steer" not in _adapter_capabilities(child_harness):
+            and not can_steer(child_harness):
         refuse("not-yet", f"refire = 'feed' is not built yet on {child_harness}, where "
                "turns cannot steer a running turn", _hint_leave_out(name))
     if not reads_refused("parent_replies") \
@@ -1694,6 +1699,7 @@ __all__ = [
     "brief_bound_s",
     "build_brief",
     "builders",
+    "can_steer",
     "check_child",
     "check_child_keys",
     "check_child_problems",

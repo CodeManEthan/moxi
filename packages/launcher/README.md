@@ -902,14 +902,15 @@ comms name for a report, or slots don't run here) launches nothing and adds one 
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
 
-`refire` says what another firing does to an `until-report` child. `replace` (the
-default) ends the earlier firing and launches the next one. `feed` fires immediately when
-there is no running or queued firing; otherwise it queues the prompt or a named
-`moxi launcher child NAME "<what>"` ask, then steers it into the running child's turn
-under its own heading. A prompt or ask that waits past the earlier child's end starts a
-new child; a reply never starts one. The child's first turn says that later prompts,
-replies and asks may arrive this way. A child harness turns cannot steer is refused
-`not-yet`.
+`refire` says what a prompt's firing does to an `until-report` child that still runs.
+`replace` (the default) ends the earlier firing and launches the next one. `feed` fires
+immediately when there is no running or queued firing; otherwise it queues the prompt,
+then steers it into the running child's turn under its own heading. A prompt that waits
+past the earlier child's end starts a new child; a reply never starts one. The child's
+first turn says that later prompts, replies and asks may arrive this way. A child harness
+turns cannot steer is refused `not-yet`. `refire` has no effect with
+`lifetime = "with-parent"`, whose later firings already become later turns;
+`presets check` warns about that pairing.
 
 Such a child (`refire = "feed"` with `lifetime = "until-report"`) starting a new launch
 need not wait for a slow brief. Its builder is called with `later_ok` set in the facts
@@ -921,8 +922,28 @@ child's first turn when it isn't up yet. A rest that fails, runs past the bound 
 no text sends one line saying it found nothing, so the child never waits on it. The rest
 goes only to the firing it was built for: once another firing or none is current, it is
 dropped. A builder called without `later_ok` returns the whole brief, as always; a pair
-there launches nothing. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
-already become later turns; `presets check` warns about that pairing.
+there launches nothing.
+
+An ask by name, `moxi launcher child NAME "<what>"`, never ends a running `until-report`
+child, whatever `refire` says. With no child running and nothing queued it fires a new
+one, and the command prints `child NAME fired: ID`. Otherwise it queues the ask, prints
+`child NAME queued for its running fork`, and the ask is steered into the running
+child's turn under `The main agent asks:`; it starts a new child only once that one has
+ended. The ask and every firing the feed makes register with turns' `keep_open`, so the
+parent's endpoint decides it: while it holds an invocation of the child that is `open`
+or `in-flight`, it registers nothing and ends nothing, and the ask is queued for that
+child even when the feed had lost track of it. A turns without `keep_open` registers as
+it did before. Under `replace` each prompt's firing becomes the one asks go to, and asks
+still queued when a prompt replaces the child go to the new one; an ask already steered
+into the replaced child goes with it. A prompt under `replace` that can't write the
+feed's state is logged and fires all the same.
+
+A child under `replace` is told on its first turn that asks arrive this way, and one
+under `feed` that prompts, replies and asks do, only when it can take a steer: a
+`session`-route child on a harness turns can steer. A subagent-route child, or a child
+harness turns cannot steer, gets no such line, since there an ask waits for the running
+child to end and then starts a new one. A child that cannot take a steer and has no life
+bound (`run_limit_s = 0`) holds an ask until it reports or its session ends.
 
 `parent_replies` is `none` (the default), `feed`, or `feed-and-wait`. The latter two feed
 the not-yet-fed part of the parent's visible reply from the person's own turn into an
@@ -1006,7 +1027,9 @@ subagent child left at `with-parent`, the default, is refused `not-yet`. An agen
 a line apiece, with the command that starts it. `moxi launcher child --wait [--wait-s
 SECONDS]` waits until the newest firing of each child the session fired that way has
 reported or ended, at most SECONDS (300 by default), and prints one line per child with
-its state: `fired` (no launch yet), `running`, `reported` or `ended`. It exits 1 when the
+its state: `fired` (no launch yet), `running`, `reported` or `ended`. It waits only on
+firings: an ask by name that was queued for a child already running reads `queued for its
+running fork`, which the wait does not wait on and is no failure. It exits 1 when the
 bound passed first.
 
 A child preset with `status = "parent-tools"` puts a status line on its parent's tool

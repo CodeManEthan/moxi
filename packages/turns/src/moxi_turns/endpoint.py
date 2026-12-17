@@ -1131,9 +1131,12 @@ class Endpoint:
                        wait_s: float = 0.0, launch_s: float | None = None,
                        life_s: float | None = None,
                        lifetime: str = "until-report", delivery: str = "while-running",
-                       late_report: str = "at-once") -> dict:
+                       late_report: str = "at-once", keep_open: bool = False) -> dict:
         """Register one invocation a caller fired outside a prompt (an agent firing a
-        child itself): the same registration a `Fired` answer gets, with no hold."""
+        child itself): the same registration a `Fired` answer gets, with no hold. With
+        `keep_open`, a child that lives until its report and still owes one (an
+        invocation `open` or `in-flight`) gets nothing registered and nothing ended:
+        the answer is `{state: "owed", invocation}` with that invocation's id."""
         turns_invocations.check_id(invocation)
         if hold not in HOLDS:
             raise ValueError(f"hold {hold!r} is not one of {', '.join(HOLDS)}")
@@ -1143,7 +1146,9 @@ class Endpoint:
         taken = self.invocations.register(
             invocation, child,
             launch_s=launch_s if launch_s is not None else max(wait_s, 30.0),
-            life_s=life_s, lifetime=lifetime)
+            life_s=life_s, lifetime=lifetime, keep_open=keep_open)
+        if isinstance(taken, str):
+            return {"state": turns_invocations.OWED, "invocation": taken}
         if taken:
             with self._lock:
                 self._fired_meta[invocation] = fired

@@ -53,10 +53,15 @@ starts, so the earlier invocation runs to its own end first. The parent is told
 
 **A child fired by name** (`fire_one`, `moxi launcher child NAME`) is one of the
 children on the caller's own launch row, so a child whose own preset turns children on
-fires them from inside itself, and they report to it. Each such firing is noted in
+fires them from inside itself, and they report to it. An ask of a child that lives until
+its report never ends a running one: it goes through the child's feed, and registers
+with turns' `keep_open` (`register_firing`), so while an earlier invocation of the child
+is `open` or `in-flight` turns registers nothing, and the ask waits at the front of the
+feed's queue for that fork (`feed.hand_back`). Each such firing is noted in
 `STATE/fired/<request id>.jsonl`, and `wait_children` (`moxi launcher child --wait`) reads
 those notes back: it waits until the newest firing of each child has reported or ended,
-or its bound passes, and gives each child's state (`WAIT_STATES`). A firing at a prompt
+or its bound passes, and gives each child's state (`WAIT_STATES`); an ask queued for the
+running fork, noted `queued`, reads `queued` and is not waited on. A firing at a prompt
 that a status line reads (`listen_status.noted`) is noted there too, marked `prompted`;
 the wait leaves those out.
 
@@ -85,6 +90,7 @@ detached end per child, so the grace holds up no caller.
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -109,14 +115,21 @@ JOBS = "fires"
 FIRED = "fired"
 #: How long `moxi launcher child --wait` waits at most, by default, in seconds.
 WAIT_S = 300.0
-#: A child's state as the wait gives it: fired (no launch yet), running, reported, ended.
-WAIT_STATES = ("fired", "running", "reported", "ended")
+#: A child's state as the wait gives it: fired (no launch yet), running, reported, ended,
+#: or queued (its ask waits for the fork already running).
+WAIT_STATES = ("fired", "running", "reported", "ended", "queued")
+#: The wait's state for an ask queued for the running fork.
+QUEUED = "queued"
+#: turns' answer to a registration with `keep_open` while the child still owes a report.
+OWED = "owed"
 #: The invocation ends that mean the child's report came.
 _REPORTED_ENDS = ("passed", "nothing-found")
 #: How often a word answered `unknown`, or a report in flight, is asked again, in seconds.
 STEP_S = 0.1
 #: The ends this process tells.
 DECLINED, LAUNCH_FAILED = "declined", "launch-failed"
+#: The lifetime whose child ends with its report.
+UNTIL_REPORT = "until-report"
 #: Who this process says it is in the parent's log.
 BY = "launcher"
 #: comms' interface that grants senders.
@@ -841,6 +854,17 @@ def _end_earlier(turns: Any, job: Job, *, clock, sleep,
     return left
 
 
+def _takes_steer(job: Job) -> bool:
+    """Whether the job's child can take a steer into its running turn: a session child on
+    a harness turns can steer. Asks, and under `refire = "feed"` prompts and replies,
+    reach any other child only once it has ended."""
+    if str(job.child.get("route") or "session") != "session":
+        return False
+    rows = job.child.get("rows")
+    harness = (rows.get("harness") if isinstance(rows, Mapping) else None) or job.harness
+    return children.can_steer(str(harness))
+
+
 def _lives_on(job: Job) -> bool:
     """Whether the job's child is a session child that lives with its parent."""
     return str(job.child.get("lifetime") or "") == WITH_PARENT \
@@ -957,13 +981,14 @@ def fire(invocation: str, *, turns: Any = None,
                   sleep=sleep)
         return 0
     brief_text = brief.text or ""
-    if feeds:
-        from .feed import FEED_NOTICE
+    if job.child.get("lifetime") == UNTIL_REPORT and _takes_steer(job):
+        from .feed import ASK_NOTICE, FEED_NOTICE
 
-        brief_text = f"{brief_text.rstrip()}\n\n{FEED_NOTICE}"
-    notice = self_notice(job.child, job.name) if later is None else None
-    if notice is not None:
+        notice = FEED_NOTICE if feeds else ASK_NOTICE
         brief_text = f"{brief_text.rstrip()}\n\n{notice}"
+    own = self_notice(job.child, job.name) if later is None else None
+    if own is not None:
+        brief_text = f"{brief_text.rstrip()}\n\n{own}"
     if later is not None:
         try:
             launched = hand_later(turns, job, later[0], later[1], brief_text)
@@ -1024,8 +1049,11 @@ def fire_one(name: str, *, prompt: str = "",
              env: Mapping[str, str] | None = None) -> str | None:
     """Fire one of this session's children by name (`moxi launcher child NAME`): mint
     its invocation, register it with this session's endpoint, and start its firing.
-    Returns the invocation id, or None when a feed queues the ask. Raises `ValueError`
-    with the reason when this process
+    An ask of a child that lives until its report goes through its feed whatever its
+    `refire`: it fires only when the feed is empty and turns holds no invocation of the
+    child still owing its report, and otherwise waits in the queue for the running fork.
+    Returns the invocation id, or None when the ask was queued. Raises `ValueError` with
+    the reason when this process
     runs in no launched session, the child is not on for it, or turns can't register
     it."""
     from . import listeners
@@ -1061,26 +1089,31 @@ def fire_one(name: str, *, prompt: str = "",
               parent_request=row.request_id, harness=row.harness,
               cwd=str(row.cwd), prompt=prompt, child=dict(child),
               launch_s=launch_s, flight_s=flight_s, source="ask")
-    queued = False
-    if child.get("refire") == "feed" \
-            and child.get("lifetime") == "until-report":
+    until_report = child.get("lifetime") == UNTIL_REPORT
+    if until_report:
         from . import feed
 
-        queued = not feed.submit(job, feed.ASK, env=whole)
-    if queued:
-        getattr(session_obj, "close", lambda: None)()
-        return None
+        if not feed.submit(job, feed.ASK, env=whole):
+            getattr(session_obj, "close", lambda: None)()
+            note_fired(row.request_id, invocation, child_name, queued=True, env=whole)
+            return None
     try:
-        session_obj.register_invocation(
-            invocation, child_name, hold="none",
-            lifetime=str(child.get("lifetime") or "until-report"),
-            delivery=str(child.get("delivery") or "while-running"),
-            late_report=str(child.get("late_report") or "at-once"),
-            launch_s=launch_s, life_s=children.report_life_s(child, row.values))
+        answer = register_firing(session_obj, job,
+                                 life_s=children.report_life_s(child, row.values),
+                                 keep_open=until_report)
+        owed = owed_invocation(answer)
+        if owed is not None:
+            from . import feed
+
+            pointed = feed.hand_back(job, owed, env=whole)
+            log.info("firing.ask-queued invocation=%s child=%s owed=%s pointed=%s",
+                     invocation, child_name, owed, pointed)
+            note_fired(row.request_id, invocation, child_name, queued=True, env=whole)
+            return None
         start(job, env=whole)
         note_fired(row.request_id, invocation, child_name, env=whole)
     except Exception:
-        if child.get("refire") == "feed" and child.get("lifetime") == "until-report":
+        if until_report:
             from . import feed
 
             feed.reset_current(job.parent, job.name, invocation, env=whole)
@@ -1090,21 +1123,66 @@ def fire_one(name: str, *, prompt: str = "",
     return invocation
 
 
+def register_firing(session_obj: Any, job: Job, *, life_s: float | None,
+                    keep_open: bool = False) -> dict[str, Any]:
+    """Register `job`'s invocation with its parent's endpoint (`session_obj`), as a firing
+    made outside a prompt, and give turns' answer (empty when there was none). With
+    `keep_open`, while the child still owes a report turns registers nothing and answers
+    `owed` with that invocation (`owed_invocation`); a turns whose `register_invocation`
+    takes no `keep_open` (by its signature) registers as it always has."""
+    facts: dict[str, Any] = {
+        "hold": "none", "lifetime": str(job.child.get("lifetime") or UNTIL_REPORT),
+        "delivery": str(job.child.get("delivery") or "while-running"),
+        "late_report": str(job.child.get("late_report") or "at-once"),
+        "launch_s": job.launch_s, "life_s": life_s}
+    if keep_open and not takes_keyword(session_obj.register_invocation, "keep_open"):
+        log.info("firing.keep-open-unknown invocation=%s", job.invocation)
+        keep_open = False
+    if keep_open:
+        facts["keep_open"] = True
+    answer = session_obj.register_invocation(job.invocation, job.name, **facts)
+    return dict(answer) if isinstance(answer, Mapping) else {}
+
+
+def takes_keyword(call: Callable[..., Any], name: str) -> bool:
+    """Whether `call` takes the keyword argument `name`, by name or through `**`. A
+    call whose signature can't be read is taken to take it."""
+    try:
+        params = inspect.signature(call).parameters.values()
+    except (TypeError, ValueError):
+        return True
+    return any(p.kind is p.VAR_KEYWORD
+               or (p.name == name and p.kind in (p.KEYWORD_ONLY, p.POSITIONAL_OR_KEYWORD))
+               for p in params)
+
+
+def owed_invocation(answer: Mapping[str, Any]) -> str | None:
+    """The invocation still owing its report that turns names in a registration's
+    `answer` (`register_firing` with `keep_open`), or None when the firing registered."""
+    owed = answer.get("invocation")
+    if answer.get("state") == OWED and isinstance(owed, str) and owed:
+        return owed
+    return None
+
+
 def fired_path(request_id: str, env: Mapping[str, str] | None = None) -> Path:
     """Where a launch's firings by name are noted, `STATE/fired/<request id>.jsonl`."""
     return Layout(MODULE).state_dir(env) / FIRED / f"{request_id}.jsonl"
 
 
 def note_fired(request_id: str, invocation: str, child: str, *, prompted: bool = False,
-               env: Mapping[str, str] | None = None) -> None:
+               queued: bool = False, env: Mapping[str, str] | None = None) -> None:
     """Note one firing of the launch `request_id`'s child `child`, with the time it was
-    noted (`at`, Unix seconds): one by name, or with `prompted` one at a prompt
-    (`listen_children`). Logged, never raises, since the firing has started."""
+    noted (`at`, Unix seconds): one by name, with `prompted` one at a prompt
+    (`listen_children`), or with `queued` an ask by name queued for the running fork.
+    Logged, never raises, since the firing has started or the ask is queued."""
     from moxi import files
 
     note: dict[str, Any] = {"invocation": invocation, "child": child, "at": time.time()}
     if prompted:
         note["prompted"] = True
+    if queued:
+        note["queued"] = True
     try:
         files.append_record(fired_path(request_id, env), note)
     except (OSError, ValueError) as exc:
@@ -1113,7 +1191,8 @@ def note_fired(request_id: str, invocation: str, child: str, *, prompted: bool =
 
 def firings(request_id: str, env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
     """Every noted firing of the launch `request_id`'s children, oldest first, each with
-    `child`, `invocation`, `at` (0 when it was noted without one) and `prompted`."""
+    `child`, `invocation`, `at` (0 when it was noted without one), `prompted` and
+    `queued`."""
     out: list[dict[str, Any]] = []
     try:
         lines = fired_path(request_id, env).read_text(encoding="utf-8").splitlines()
@@ -1128,19 +1207,27 @@ def firings(request_id: str, env: Mapping[str, str] | None = None) -> list[dict[
             at = note.get("at")
             out.append({"child": str(note["child"]), "invocation": str(note["invocation"]),
                         "at": float(at) if isinstance(at, (int, float)) else 0.0,
-                        "prompted": note.get("prompted") is True})
+                        "prompted": note.get("prompted") is True,
+                        "queued": note.get("queued") is True})
     return out
 
 
 def fired_by(request_id: str, env: Mapping[str, str] | None = None) -> dict[str, str]:
     """The newest firing by name of each child of the launch `request_id`: child name to
     invocation, in the order the children were first fired. Firings at a prompt are not
-    among them."""
+    among them; an ask queued for the running fork is."""
     out: dict[str, str] = {}
     for note in firings(request_id, env):
         if not note["prompted"]:
             out[note["child"]] = note["invocation"]
     return out
+
+
+def queued_by(request_id: str, env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """The invocations of the launch `request_id`'s asks by name that were queued for
+    the running fork (`note_fired` with `queued`), which never fired."""
+    return frozenset(note["invocation"] for note in firings(request_id, env)
+                     if note["queued"])
 
 
 def wait_state(answer: Mapping[str, Any] | None, *, launched: bool) -> str:
@@ -1163,7 +1250,8 @@ def wait_children(*, wait_s: float = WAIT_S, env: Mapping[str, str] | None = Non
     """`moxi launcher child --wait`: wait until the newest firing by name of each child of
     this session's launch (`fired_by`) has reported or ended, or `wait_s` passes. Returns
     each child's name and state (`WAIT_STATES`), in firing order, and whether every one
-    had reported or ended. Its endpoint answers each invocation's state; a child is
+    had reported or ended; an ask queued for the running fork is `queued` at once and not
+    waited on. Its endpoint answers each invocation's state; a child is
     `running` once a launch of it carries that invocation. Raises `ValueError` with the
     reason when this process runs in no launched session turns can reach."""
     from . import listeners
@@ -1178,15 +1266,15 @@ def wait_children(*, wait_s: float = WAIT_S, env: Mapping[str, str] | None = Non
     fired = fired_by(request_id, whole)
     deadline = clock() + max(0.0, float(wait_s))
     while True:
-        states = _states_now(turns, request_id, fired)
-        done = all(state in ("reported", "ended") for _, state in states)
+        states = _states_now(turns, request_id, fired, queued_by(request_id, whole))
+        done = all(state in ("reported", "ended", QUEUED) for _, state in states)
         if done or clock() >= deadline:
             return states, done
         sleep(min(STEP_S * 10, max(0.0, deadline - clock())))
 
 
-def _states_now(turns: Any, request_id: str,
-                fired: Mapping[str, str]) -> list[tuple[str, str]]:
+def _states_now(turns: Any, request_id: str, fired: Mapping[str, str],
+                queued: frozenset[str] = frozenset()) -> list[tuple[str, str]]:
     if not fired:
         return []
     with contextlib.closing(store.connect(create=False)) as conn:
@@ -1202,6 +1290,9 @@ def _states_now(turns: Any, request_id: str,
     try:
         out = []
         for child, invocation in fired.items():
+            if invocation in queued:
+                out.append((child, QUEUED))
+                continue
             try:
                 answer = session_obj.invocation(invocation)
             except Exception as exc:  # noqa: BLE001 -- an unread state is asked again
@@ -1227,10 +1318,9 @@ def end(request_id: str) -> int:
 
 
 __all__ = ["BY", "DECLINED", "FIRED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
-           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "SELF_NOTICE", "STEP_S", "WAIT_S", "WAIT_STATES", "WITH_PARENT", "duty_of", "end",
+           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "OWED", "QUEUED", "RUN_OPEN", "SELF_NOTICE", "STEP_S", "UNTIL_REPORT", "WAIT_S", "WAIT_STATES", "WITH_PARENT", "duty_of", "end",
            "end_child", "end_grace_s", "end_orphaned_children", "fire", "fired_by", "fired_path", "firings", "free_slot", "hand_later",
            "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
-           "note_fired", "orphaned_children", "place",
-           "process_env", "read_job", "revoke_grant", "run_log", "self_notice", "start",
-           "start_end",
+           "note_fired", "orphaned_children", "owed_invocation", "place",
+           "process_env", "queued_by", "read_job", "register_firing", "revoke_grant", "run_log", "self_notice", "start", "start_end",
            "tell", "wait_children", "wait_state", "with_free_slot", "write_job"]
