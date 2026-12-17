@@ -121,6 +121,25 @@ def test_a_resumed_batch_keeps_the_sessions_provider(tmp_path):
     assert [r.provider for r in whole if r.kind == "request"] == ["meta", "meta"]
 
 
+def test_a_bounded_backward_read_keeps_the_sessions_provider(tmp_path):
+    session = MuseSession(tmp_path)
+    session.head()
+    session.user("first")
+    session.started("run-1")
+    session.model_completed(run_id="run-1")
+    session.user("padding " * 200)
+    session.started("run-2")
+    session.model_completed(run_id="run-2")
+    session.write()
+    source = Source(MUSE, str(session.path), session.session_id)
+    with records(source) as read:
+        whole = list(read)
+    assert [r.provider for r in whole if r.kind == "request"] == ["meta", "meta"]
+    with records_back(source, limit=700, block=64) as read:
+        back = list(read)
+    assert [r.provider for r in back if r.kind == "request"] == ["meta"]
+
+
 def test_window_counts_turns_from_prompts(tmp_path):
     _, source = made(tmp_path)
     shown = window(source, turns=1)

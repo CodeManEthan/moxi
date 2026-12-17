@@ -856,7 +856,13 @@ def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
         def simple_stream() -> Iterator[Record]:
             try:
                 lines = list(reader)
-                mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
+                provider = None
+                if src.harness == MUSE and reader.ended != START:
+                    # The limit stopped before line 1, so the mapper never meets the
+                    # lines that name the provider; the header reads them from the head.
+                    provider = header.get().extra.get("provider_id")
+                mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted,
+                                 provider=provider)
                 mapped: list[Record] = []
                 for raw, unterminated, offset in reversed(lines):
                     mapped.extend(mapper.feed(raw, line=numbers.number(offset),
@@ -970,7 +976,9 @@ def records_back(source: Any, *, kinds: Iterable[str] | None = None, block: int 
     line.
 
     A Claude request's `final` is true when a newer line belongs to another request or ends
-    the turn. With `read_head`, line 1 is read first and its records are `Back.first`. An
+    the turn. A Muse request carries the session's provider even when `limit` stops the
+    read before line 1: the provider comes from the session's head, as the header reads it.
+    With `read_head`, line 1 is read first and its records are `Back.first`. An
     unterminated last line that does not decode is a `malformed` record with
     `unterminated` true. An OpenCode session is read whole, in one read transaction, and
     its records come in the exact reverse of a forward read's order. Raises Unreadable
