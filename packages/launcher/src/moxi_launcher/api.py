@@ -1760,6 +1760,10 @@ def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
         common.write_settings(composition.settings_file)
     if composition.brief_file is not None:
         common.write_prompt(composition.brief_file)
+    if composition.options_file is not None:
+        common.write_prompt(composition.options_file)
+    if composition.instructions_file is not None:
+        common.write_prompt(composition.instructions_file)
 
 
 def open_hold(request_id: str, name: str, *,

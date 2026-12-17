@@ -15,7 +15,7 @@ launch's folder trust (`codex_trust`, which reads Codex's config, or `folder_tru
 which reads a plain harness's saved JSON) and full model window
 from its models cache, the skills a launch with a `skills` row would see
 (`skills.installed`), the handoff
-folder, turns' Codex host, for a Claude launch without comms and for a Pi launch,
+folder, turns' Codex host and OpenCode host, for a Claude launch without comms and for a Pi launch,
 turns' launch additions, which write nothing, and for a headless Pi launch with turns,
 whether turns can serve its endpoint here (`pi_leg`).
 
@@ -54,6 +54,8 @@ LINKS = ("turns", "comms", "slots", "projects", "notes", "usage")
 TURNS_INTERFACE = 2
 #: turns' Codex host, its own process.
 HOST = presets.CODEX_HOST
+#: turns' OpenCode host, its own process.
+OPENCODE_HOST = presets.OPENCODE_HOST
 #: The harnesses a launch asks turns' launch additions for, without comms.
 ADDITIONS = ("claude", "pi")
 COMPOSERS = {"claude": claude, "codex": codex, "opencode": opencode, "pi": pi}
@@ -97,6 +99,12 @@ def moxi_command() -> str:
 def host_script() -> str | None:
     """turns' Codex host, or None when it can't start here (`presets.codex_host`)."""
     return presets.codex_host()
+
+
+def opencode_host_script() -> str | None:
+    """turns' OpenCode host, or None when it can't start here
+    (`presets.opencode_host`)."""
+    return presets.opencode_host()
 
 
 def context(values: Mapping[str, object], *, request_id: str,
@@ -197,7 +205,8 @@ def context(values: Mapping[str, object], *, request_id: str,
     if values.get("agent"):
         role_found = str(values["agent"]) in presets.roles(
             harness, cwd=values.get("cwd") or None, env=launch_env)
-    host = host_script() if harness == "codex" else None
+    host = (host_script() if harness == "codex"
+            else opencode_host_script() if harness == "opencode" else None)
     additions = None
     if harness in ADDITIONS and "turns" in links and not comms:
         granted = common.commands(values)
@@ -403,10 +412,10 @@ def _read(row: str, name: object) -> str | None:
                          f"fix the path, or leave {row} out") from exc
 
 
-__all__ = ["ADDITIONS", "COMPOSERS", "HOST", "LINKS", "TURNS_INTERFACE", "Additions", "Composition",
+__all__ = ["ADDITIONS", "COMPOSERS", "HOST", "LINKS", "OPENCODE_HOST", "TURNS_INTERFACE", "Additions", "Composition",
            "Context", "NoBrief", "NotYet", "PromptFile", "SettingsFile", "TooLong",
            "TurnsAdditions", "Unreadable",
            "build", "compose", "context", "child_env", "first_turn", "host_script",
-           "identity_block", "installed", "launch_additions", "moxi_command",
+           "identity_block", "installed", "launch_additions", "moxi_command", "opencode_host_script",
            "pi_leg_available", "scrub", "stamps",
            "write_prompt"]

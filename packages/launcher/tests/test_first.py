@@ -909,3 +909,24 @@ def test_a_first_turn_not_sent_ends_the_session_with_nothing_recorded(conn):
     assert child.wait(timeout=30) is not None
     assert turns.asked == [] and "not sent" in said
     assert brief.read(rid) is None
+
+
+def test_opencode_is_found_by_the_host_s_pid_and_its_session_id_learned(
+        turns, conn, monkeypatch):
+    monkeypatch.setattr(first, "WINDOWS", False)
+    turns.script(session_id=THREAD_ID)
+    launch(conn, harness="opencode", pid=777)
+    outcome = send(conn)
+    assert outcome.outcome == "sent" and outcome.session_id == THREAD_ID
+    [ready] = turns.calls("wait_ready")
+    assert (ready["harness_pid"], ready["pid"], ready["session_id"]) == (777, None, None)
+    assert row(conn).session_id == THREAD_ID
+    assert store.session_ids(conn, "r-1") == [(THREAD_ID, "sender")]
+
+
+def test_a_windowless_opencode_host_launch_ends_with_its_first_turn(conn):
+    store.insert(conn, request_id="r-oc", by="ada", harness="opencode",
+                 target="headless", cwd="/work", values={"mode": "host"},
+                 argv=["moxi-turns-opencode-host", "--cwd", "/work"], env={},
+                 posture="go", brief=BRIEF)
+    assert first.ends_with_its_turn(row(conn, "r-oc"))

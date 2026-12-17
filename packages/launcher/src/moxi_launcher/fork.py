@@ -6,7 +6,7 @@ conversation.
 **A fork is a replay of the launch row of the session it forks** (`api.ReplayRequest`
 with `fork_of`), which may be live: that is the point, and the session forked goes on as
 it was. Claude Code gets `--resume <id> --fork-session` beside the session id the launcher
-mints for the fork; turns' Codex host gets `--fork <thread id>`, which forks the thread
+mints for the fork; turns' hosts get `--fork <session id>`, which forks the session
 where `--resume` resumes it. What the fork copies is each catalog row's `fork` class
 (`catalog.forked`): the rows that shape the request the harness sends are copied as the
 parent ran them, since a fork that sends another prefix misses the parent's prompt cache;
@@ -43,8 +43,8 @@ harness.
 It is refused, with nothing written, when:
 
 - no launch holds the id (`not-launched`);
-- the launch has no session id (`no-session-id`): a Codex launch made without turns'
-  host never learned its thread id;
+- the launch has no session id (`no-session-id`): a host launch made without turns'
+  host never learned its session id;
 - its harness is no longer one the launcher launches (`not-catalogued`);
 - its harness's traits don't let the launcher fork its sessions (`catalog.traits`,
   `fork`): `plain-harness` for a plain one, whose sessions the launcher doesn't know,
@@ -55,7 +55,7 @@ It is refused, with nothing written, when:
   (`bad-value`).
 
 The new session's id is printed once the launch knows it: at once for Claude Code, whose
-id is minted, and for a Codex fork into a slot once its host is ready.
+id is minted, and for a host fork into a slot once its host is ready.
 
 **A child session** is a fork a child preset fired (`firing.launch_child`): `start`
 with `child`, an `api.ChildMark`, gives it the child preset's rows, its session name,
@@ -195,8 +195,8 @@ def refusal(row: store.LaunchRow, session_id: str | None) -> catalog.Refused | N
     if not session_id:
         return Refused("no-session-id", f"launch {row.request_id} has no session id to "
                                         "fork",
-                       "a Codex launch made without turns' host never learned its thread "
-                       "id")
+                       f"a {row.harness} launch made without turns' host never "
+                       f"learned its session id")
     return None
 
 
@@ -263,8 +263,8 @@ def _lists(session_env: Mapping[str, str], name: str) -> bool:
 
 
 def _learned(result: Any, conn: sqlite3.Connection | None) -> Any:
-    """`result` with the session id its launch has learned since it started (a Codex
-    thread's, once its host is ready), when the launch log holds one."""
+    """`result` with the session id its launch has learned since it started (a host
+    session's, once its host is ready), when the launch log holds one."""
     import dataclasses
 
     try:
