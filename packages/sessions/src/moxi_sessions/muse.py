@@ -66,22 +66,30 @@ def _intent_text(payload: dict[str, Any]) -> str:
 
 
 class Mapper:
-    """Map Muse records, holding a prompt until its run's `started` line names it."""
+    """Map Muse records, holding a prompt until its run's `started` line names it and
+    the session's provider, from its metadata or model-configured line, for its
+    requests. A read resumed from a cursor hands the provider back in (`provider`), so
+    its requests carry the provider a whole read gives."""
 
     def __init__(self, *, session_id: str | None, agent_id: str | None = None,
-                 keep_raw: bool = False, **_: Any):
+                 keep_raw: bool = False, provider: Any = UNKNOWN, **_: Any):
         self.session_id = session_id
         self.agent_id = agent_id
         self.keep_raw = keep_raw
         self._held: list[Any] = []
         self.held_line: int | None = None
         self.held_offset: int | None = None
-        self._provider: Any = UNKNOWN
+        self._provider: Any = provider if isinstance(provider, str) else UNKNOWN
         self.closed: tuple[str, ...] = ()
 
     @property
     def held(self) -> bool:
         return bool(self._held)
+
+    @property
+    def provider(self) -> Any:
+        """The session's provider as read so far, `UNKNOWN` before either line names it."""
+        return self._provider
 
     def feed(self, data: bytes, *, line: int, offset: int,
              unterminated: bool = False) -> list[Any]:
@@ -163,7 +171,7 @@ class Mapper:
                 else {}
             model = record.get("model_id", UNKNOWN)
             provider = record.get("provider_id", UNKNOWN)
-            if provider is not UNKNOWN:
+            if isinstance(provider, str):
                 self._provider = provider
             return [Marker(harness="muse", session_id=self.session_id,
                            agent_id=self.agent_id, at=at, time=time, turn_id=UNKNOWN,

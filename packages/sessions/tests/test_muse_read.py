@@ -100,6 +100,27 @@ def test_each_cut_between_prompt_and_turn_replays_the_hold(tmp_path):
     assert [r.turn_id for r in final.records if r.kind == "message"] == ["run-1"]
 
 
+def test_a_resumed_batch_keeps_the_sessions_provider(tmp_path):
+    session = MuseSession(tmp_path)
+    session.head()
+    session.user("first")
+    session.started("run-1")
+    session.model_completed(run_id="run-1")
+    session.write()
+    source = Source(MUSE, str(session.path), session.session_id)
+    first = records_since(source)
+    assert [r.provider for r in first.records if r.kind == "request"] == ["meta"]
+    session.user("second")
+    session.started("run-2")
+    session.model_completed(run_id="run-2")
+    session.flush()
+    second = records_since(source, first.cursor)
+    assert [r.provider for r in second.records if r.kind == "request"] == ["meta"]
+    with records(source) as read:
+        whole = list(read)
+    assert [r.provider for r in whole if r.kind == "request"] == ["meta", "meta"]
+
+
 def test_window_counts_turns_from_prompts(tmp_path):
     _, source = made(tmp_path)
     shown = window(source, turns=1)

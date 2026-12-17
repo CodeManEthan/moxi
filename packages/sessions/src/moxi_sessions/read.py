@@ -348,7 +348,7 @@ FEEDS = {CLAUDE: "file", CODEX: "file", OPENCODE: "database", MUSE: "file",
 
 def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, prompt_id: str | None = None, open_key: str | None = None,
             state: codex.State | None = None, loads: claude.SkillLoads | None = None,
-            linked: bool = False):
+            linked: bool = False, provider: Any = None):
     """The mapper for one read of `source`. `linked` marks a whole forward read: only it
     hands Antigravity's mapper the transcript's path, so only it reads the subagent
     tracking files beside it."""
@@ -368,9 +368,12 @@ def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, pr
     if mapper is antigravity.Mapper:
         return antigravity.Mapper(session_id=source.session_id, agent_id=source.agent_id,
                                   keep_raw=keep_raw, path=source.path if linked else None)
-    if mapper in (muse.Mapper, grok.Mapper):
-        return mapper(session_id=source.session_id, agent_id=source.agent_id,
-                      keep_raw=keep_raw)
+    if mapper is muse.Mapper:
+        return muse.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                           keep_raw=keep_raw, provider=provider)
+    if mapper is grok.Mapper:
+        return grok.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                           keep_raw=keep_raw)
     if mapper is pi.Mapper:
         # The path lets a read that starts past line 1 read the head a fork is read by.
         return pi.Mapper(session_id=source.session_id, agent_id=source.agent_id,
@@ -1107,7 +1110,11 @@ def _file_cursor(obj: dict, harness: str) -> dict | None:
         out = dict(obj)
         out["loads"] = claude.SkillLoads.from_json(obj.get("loads"))
         return out
-    if harness in (MUSE, GROK, ANTIGRAVITY, PI):
+    if harness == MUSE:
+        if not _optional_str(obj.get("provider", 0)):
+            return None
+        return dict(obj)
+    if harness in (GROK, ANTIGRAVITY, PI):
         return dict(obj)
     try:
         state = codex.State.from_json(obj.get("state"))
@@ -1148,6 +1155,10 @@ def records_since(source: Any, cursor: str | None = None, *,
     cursor written by a read that did not ask for loads holds none of that, so a read
     asking for them from it starts over, with `reset` true. A Cowork `audit.jsonl` log
     gives no loads, so its cursor is kept.
+
+    A Muse cursor carries the session's provider, so a resumed batch's requests carry
+    the provider a whole read gives; a Muse cursor that holds none starts over, with
+    `reset` true.
 
     OpenCode: the source is the database, and the session when `session_id` is set (None
     reads the whole database). A batch returns, whole, every message new or changed since
@@ -1214,6 +1225,10 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
     elif src.harness == CODEX:
         number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, state=fields["state"])
+    elif src.harness == MUSE:
+        number = fields["line"]
+        mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted,
+                         provider=fields.get("provider"))
     else:
         number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
@@ -1255,6 +1270,8 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
         prompt_ids = tuple(mapper.started)
     elif src.harness == CODEX:
         new["state"] = mapper.state.to_json()
+    elif src.harness == MUSE:
+        new["provider"] = mapper.provider if isinstance(mapper.provider, str) else None
     return Batch(records=tuple(out), cursor=_encode(new), reset=reset, complete=complete,
                  closed=closed, gone=None,
                  header=_Once(_lazy_header(src, st.st_dev, st.st_ino, end)),
