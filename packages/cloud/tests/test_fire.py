@@ -7,8 +7,7 @@ import http.server
 import json
 import socket
 import threading
-import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import pytest
 from moxi.config import ConfigError
@@ -196,6 +195,8 @@ def test_a_token_that_is_not_one_header_safe_line_is_refused_before_any_request(
 class _Handler(http.server.BaseHTTPRequestHandler):
     routes = {}
     hits = []
+    #: Set when the server stops, so a held answer is let go with its row.
+    leave = threading.Event()
 
     def log_message(self, format, *args):  # noqa: A002 -- the name http.server calls
         pass
@@ -209,29 +210,39 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         status, body, extra, delay_s = type(self).routes.get(
             self.path, (404, "no such path", {}, 0.0))
         if delay_s:
-            time.sleep(delay_s)
+            type(self).leave.wait(delay_s)
         data = body.encode()
-        self.send_response(status)
-        for key, value in extra.items():
-            self.send_header(key, value)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        # A client that gave up (the time-out row's, by design) has gone: its answer
+        # ends quietly rather than printing into the next row's stderr.
+        with suppress(ConnectionError):
+            self.send_response(status)
+            for key, value in extra.items():
+                self.send_header(key, value)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
     do_GET = _handle  # noqa: N815 -- the name http.server calls
     do_POST = _handle  # noqa: N815 -- the name http.server calls
+
+
+class _Server(http.server.ThreadingHTTPServer):
+    # server_close() joins each request's thread, so none outlives its row.
+    daemon_threads = False
 
 
 @contextmanager
 def serve(routes):
     _Handler.routes = routes
     _Handler.hits = []
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    _Handler.leave = threading.Event()
+    server = _Server(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}"
     finally:
+        _Handler.leave.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
