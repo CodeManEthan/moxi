@@ -62,9 +62,10 @@ from .errors import Unreadable
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
                     UNKNOWN)
 from .source import (ARCHIVE, COWORK, LIVE, WORKFLOW_DIR, HarnessRoot, Header, Source,
-                     claude_header, codex_head, codex_header, grok_header, opencode_header,
-                     pi_header, root as default_root, root_kind, roots as harness_roots,
-                     sessions_root_of, sidecar_labels, simple_header, unpack)
+                     claude_header, codex_head, codex_header, grok_header, muse_header,
+                     opencode_header, pi_header, root as default_root, root_kind,
+                     roots as harness_roots, sessions_root_of, sidecar_labels,
+                     simple_header, unpack)
 
 HIT = claude.HIT
 MISS = claude.MISS
@@ -716,7 +717,7 @@ def _muse_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
                         continue
                     walk.held.add(session_dir.name)
                     source = Source(MUSE, str(path), session_dir.name)
-                    header = walk.header(source, st.st_size, simple_header) if heads else None
+                    header = walk.header(source, st.st_size, muse_header) if heads else None
                     out.append(_listed(source, "main", walk, st, header=header))
     return out
 

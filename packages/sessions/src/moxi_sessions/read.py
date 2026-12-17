@@ -1231,7 +1231,7 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
         if got:
             out.extend(got if wanted is None else [r for r in got if r.kind in wanted])
     offset, complete = onward.position, onward.complete
-    if src.harness == GROK and mapper.held:
+    if src.harness in (GROK, MUSE) and mapper.held:
         offset = mapper.held_offset
         number = mapper.held_line - 1
         complete = False

@@ -1,0 +1,136 @@
+"""Finding, listing, and reading Muse Code sessions end to end."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from moxi_sessions.find import find, sources
+from moxi_sessions.read import records, records_back, records_since, window
+from moxi_sessions.resume import resume
+from moxi_sessions.retention import retention
+from moxi_sessions.shape import MUSE, UNKNOWN
+from moxi_sessions.source import Source, root
+from moxi_sessions.testing import MuseSession
+
+
+def made(tmp_path):
+    session = MuseSession(tmp_path)
+    session.head()
+    session.user("first")
+    session.started("run-1")
+    session.assistant("answer", run_id="run-1")
+    session.terminal(run_id="run-1")
+    session.user("second")
+    session.started("run-2")
+    session.assistant("again", run_id="run-2")
+    session.terminal(run_id="run-2")
+    return session, Source(MUSE, str(session.write()), session.session_id)
+
+
+def test_find_hit_miss_and_refused_id(tmp_path):
+    session, _ = made(tmp_path)
+    found = find(MUSE, session.session_id, root=tmp_path)
+    assert found.found and found.hits[0].source.path == str(session.path)
+    assert not find(MUSE, "0190e000-0000-7000-8000-00000000ffff", root=tmp_path).found
+    refused = find(MUSE, "../escape", root=tmp_path)
+    assert not refused.found
+    assert refused.probes[0].outcome.startswith("refused")
+
+
+def test_sources_and_header(tmp_path):
+    session, _ = made(tmp_path)
+    listing = sources(MUSE, root=tmp_path)
+    [entry] = list(listing)
+    assert entry.source.session_id == session.session_id
+    header = entry.header
+    assert header is not None
+    assert header.cwd == "/work/project" and header.version == "1.4.25"
+    assert header.extra["model_id"] == "muse-model-x"
+    assert header.extra["provider_id"] == "meta"
+    assert header.started is not UNKNOWN
+
+
+def test_automatic_name_is_the_header_title(tmp_path):
+    session = MuseSession(tmp_path)
+    session.head()
+    session.name_changed("named by muse")
+    session.write()
+    listing = sources(MUSE, root=tmp_path)
+    [entry] = list(listing)
+    assert entry.header is not None and entry.header.title == "named by muse"
+
+
+def test_forward_and_backward_reads_agree(tmp_path):
+    _, source = made(tmp_path)
+    with records(source) as read:
+        forward = list(read)
+    with records_back(source) as read:
+        backward = list(read)
+    assert backward == list(reversed(forward))
+
+
+def test_a_cursor_does_not_pass_a_held_prompt(tmp_path):
+    session = MuseSession(tmp_path)
+    session.head()
+    session.user("waiting")
+    session.write()
+    source = Source(MUSE, str(session.path), session.session_id)
+    first = records_since(source)
+    assert first.complete is False
+    assert all(r.kind != "message" for r in first.records)
+    session.started("run-1")
+    session.assistant("now named", run_id="run-1")
+    session.flush()
+    second = records_since(source, first.cursor)
+    assert [r.turn_id for r in second.records][-2:] == ["run-1", "run-1"]
+
+
+def test_each_cut_between_prompt_and_turn_replays_the_hold(tmp_path):
+    session = MuseSession(tmp_path)
+    session.head()
+    session.user("waiting")
+    session.other()
+    session.started("run-1")
+    source = Source(MUSE, str(session.write()), session.session_id)
+    total = sum(len(line.encode()) + 1 for line in session.lines)
+    first = records_since(source, max_bytes=total - len(session.lines[-1].encode()) - 1)
+    assert all(r.kind != "message" or r.role != "user" for r in first.records)
+    final = records_since(source, first.cursor)
+    assert [r.turn_id for r in final.records if r.kind == "message"] == ["run-1"]
+
+
+def test_window_counts_turns_from_prompts(tmp_path):
+    _, source = made(tmp_path)
+    shown = window(source, turns=1)
+    assert shown.records and all(
+        r.turn_id in ("run-2", UNKNOWN) for r in shown.records)
+    assert shown.has_earlier is True
+
+
+def test_root_follows_muse_sessions_dir_and_xdg(tmp_path):
+    named = tmp_path / "elsewhere"
+    env = {"HOME": str(tmp_path), "MUSE_SESSIONS_DIR": str(named)}
+    assert root(MUSE, env) == named
+    env = {"HOME": str(tmp_path), "XDG_DATA_HOME": str(tmp_path / "data")}
+    assert root(MUSE, env) == tmp_path / "data" / "muse" / "sessions"
+    env = {"HOME": str(tmp_path)}
+    assert root(MUSE, env) == tmp_path / ".local" / "share" / "muse" / "sessions"
+
+
+def test_resume_line(tmp_path):
+    assert resume(MUSE, "session-1", "/work/project") == {
+        "command": "muse resume session-1", "folder": "/work/project"}
+    assert resume(MUSE, "session-1") is None
+
+
+def test_retention_reads_session_retention_days(tmp_path):
+    settings = tmp_path / "cfg" / "muse" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"session_retention_days": 45}))
+    env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+    muse_item = next(item for item in retention(env) if item.harness == MUSE)
+    assert muse_item.value == 45 and muse_item.key == "session_retention_days"
+    env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "none")}
+    muse_item = next(item for item in retention(env) if item.harness == MUSE)
+    assert muse_item.value is None and not muse_item.warn
