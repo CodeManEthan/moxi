@@ -47,6 +47,7 @@ class Event:
     env: dict[str, str] = field(default_factory=dict)
     source: str | None = None
     reason: str | None = None
+    record_path: str | None = None
 
 
 @pytest.fixture(autouse=True)
@@ -281,6 +282,22 @@ def test_a_clear_and_a_compaction_add_their_ids_to_the_launch(conn, endpoint):
     found = store.resolve(conn, CLEARED_ID)
     assert found.request_id == "r1" and found.newest_session_id == "c0mpact-id"
     assert store.get(conn, "r1").session_id == CLAUDE_ID
+
+
+def test_a_ready_keeps_its_record_path_with_its_session_id(conn, endpoint):
+    launch_claude(conn)
+    first = Event("ready", "claude", CLAUDE_ID, stamp("r1"), source="startup",
+                  record_path="/sessions/one.jsonl")
+    listen_ready.observe(first)
+    listen_ready.observe(first)
+    listen_ready.observe(Event("ready", "claude", CLEARED_ID, stamp("r1"), source="clear",
+                               record_path="/sessions/two.jsonl"))
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+    assert listen_ready.recorded_path(conn, "r1", CLAUDE_ID) == "/sessions/one.jsonl"
+    assert listen_ready.recorded_path(conn, "r1", CLEARED_ID) == "/sessions/two.jsonl"
+    assert listen_ready.recorded_path(conn, "r1", "never-seen") is None
+    kept = [e for e in store.events(conn, "r1") if e.kind == listen_ready.RECORD_EVENT]
+    assert len(kept) == 2
 
 
 def test_a_nested_claude_session_gets_no_claim_no_ids_and_no_state(conn, endpoint):

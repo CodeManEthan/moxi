@@ -483,7 +483,7 @@ def test_opencode_with_its_own_composer_and_no_traits_gets_the_plain_answer(
 
 
 def test_pi_declares_the_traits_its_launch_has():
-    assert traits_of("pi") == Traits(cache=True, resume=True, turns="session-id")
+    assert traits_of("pi") == Traits(cache=True, fork=True, resume=True, turns="session-id")
 
 
 #: The sites that judge, enforce or watch a reached harness's sessions, each of which

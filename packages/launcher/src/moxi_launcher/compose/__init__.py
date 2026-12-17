@@ -11,8 +11,9 @@ holds everything else a composer reads.
 `context(...)` gathers that `ctx` for one launch: the installed modules, the texts the
 launch names (its brief, handoff and instructions files are read here, and the settings
 its own `--settings` gives when the launcher merges per-run settings), a Codex
-launch's folder trust (`codex_trust`, which reads Codex's config, or `folder_trust`,
-which reads a plain harness's saved JSON) and full model window
+or Pi launch's folder trust (`codex_trust`, which reads Codex's config or Pi's
+`trust.json`, or `folder_trust`, which reads a plain harness's saved JSON), a Pi fork's
+parent session file (`fork.recorded_file`) and full model window
 from its models cache, the skills a launch with a `skills` row would see
 (`skills.installed`), the handoff
 folder, turns' Codex host, for a Claude launch without comms and for a Pi launch,
@@ -175,6 +176,17 @@ def context(values: Mapping[str, object], *, request_id: str,
         trust = codex_trust.settle(
             str(values["cwd"]), launch_env,
             trust_cwd=bool(defaults.get("trust_cwd")))
+    pi_trust = None
+    pi_fork_file = None
+    if harness == "pi":
+        if values.get("cwd"):
+            pi_trust = codex_trust.settle_pi(str(values["cwd"]), launch_env,
+                                             trust_cwd=bool(defaults.get("trust_cwd")))
+        fork_of = (replay or {}).get("fork_of")
+        if fork_of and not (replay or {}).get("resume"):
+            from ..fork import recorded_file
+
+            pi_fork_file = recorded_file(str(fork_of))
     codex_context_window = None
     if harness == "codex" and not compaction_enabled:
         codex_context_window = codex.context_window(values.get("model"), launch_env)
@@ -219,6 +231,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    user_settings=user_settings, compaction_enabled=compaction_enabled,
                    codex_context_window=codex_context_window, codex_trust=trust,
+                   pi_trust=pi_trust, pi_fork_file=pi_fork_file,
                    plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,
                    saved_settings=saved_settings, git_dirs=git_dirs,
                    git_line=git_line,

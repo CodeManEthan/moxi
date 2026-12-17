@@ -35,7 +35,7 @@ CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "c
               "cwd", "model_auto_compact_token_limit", "model_context_window",
               "update_check", "skip_git_check", "trust_cwd"}
 PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
-           "prompt_templates", "mcp", "session_dir", "session_id"}
+           "prompt_templates", "mcp", "session_dir", "session_id", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
                  "usage_state_home", "identity", "scope",
                  "director", "takes_policy_directors",
