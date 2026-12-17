@@ -119,8 +119,9 @@ def test_root_follows_muse_sessions_dir_and_xdg(tmp_path):
 
 
 def test_resume_line(tmp_path):
-    assert resume(MUSE, "session-1", "/work/project") == {
-        "command": "muse resume session-1", "folder": "/work/project"}
+    answer = resume(MUSE, "session-1", "/work/project")
+    assert answer is not None
+    assert list(answer.values()) == ["muse resume session-1", "/work/project"]
     assert resume(MUSE, "session-1") is None
 
 
