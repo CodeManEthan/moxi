@@ -330,6 +330,16 @@ def _warning_word(turns: Any, job: Job, line: str, *, deadline: float,
             delivery = session_obj.steer(line, by=BY)
         except Exception:  # noqa: BLE001 -- an idle parent takes the line as its next input
             delivery = session_obj.deliver(line, by=BY)
+        else:
+            wait_started = getattr(delivery, "wait_started", None)
+            if wait_started is not None:
+                try:
+                    result = wait_started(0.0)
+                except TimeoutError:
+                    pass  # the steer was admitted and waits for the harness to take it
+                else:
+                    if getattr(result, "KIND", None) == "refused":
+                        delivery = session_obj.deliver(line, by=BY)
         return {"state": "warned", "delivery": getattr(delivery, "id", None)}
 
     answer = tell(turns, job.parent, hand, deadline=deadline, clock=clock, sleep=sleep)

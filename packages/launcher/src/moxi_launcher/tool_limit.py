@@ -3,8 +3,9 @@ at launch.
 
 A launch sets `tool_limit` to `none` (no limit), `read-only` or `listed`; `listed` takes
 its list from `tool_limit_list`, each entry in turns' one form (`read`, `search`, `edit`,
-`command:<words>`). `read-only` is the list turns names for it (`Column.read_only`). The
-list means the same calls on every harness, read from turns' map (`turns.tool_map`).
+`codemode`, `command:<words>`). `read-only` is the list turns names for it
+(`Column.read_only`). The list means the same calls on every harness, read from turns'
+map (`turns.tool_map`).
 
 **At resolve** (`refuse`): a `tool_limit_list` without `listed`, a `listed` with no list,
 an entry outside the form (`tool-list-entry`), one the map can't express on the launch's
@@ -16,8 +17,9 @@ what is wrong.
 `allowed_tools` the tool names the list admits, by tool name alone, so the flags never
 refuse a call the list admits and turns' tool-list guard draws the line inside a tool.
 They are permission flags, not the tool set, so a fork keeps its parent's tool
-definitions and its prompt cache. The stamp, turns' `TOOLS_ENV`, carries the list and the
-session's starting folder, and turns' guard reads it.
+definitions and its prompt cache. On Pi the limit composes its built-in `tools` row from
+the mapped names. The stamp, turns' `TOOLS_ENV`, carries the list and the session's
+starting folder, and turns' guard reads it.
 
 **A reporting child** is always allowed its report command: `with_report` adds
 `REPORT_COMMAND` to its list, a `read-only` one included, before it composes. A fork

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Pi sessions now run child presets. A Pi fork child waits for its parent's recorded
+  session file to hold the prompt it copies, including at the first prompt; it is refused
+  before launch on the OpenAI Responses and Codex APIs, and a provider whose fork cache
+  read has not been measured adds one warning line to the parent. Tool limits compose
+  Pi's `--tools` set through turns' map, keep `bash` for a reporting command, and admit
+  `codemode` only when the list names it.
 - Child keys `parent_reminder` (text, default empty) and `parent_reminder_calls` (a
   count, default 0). While the child is on, the text is added to each prompt you type
   in the parent, whether or not the child fires, and with a count N above 0 after every
