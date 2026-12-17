@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Every end of a child's invocation now has one outcome row in turns' reports store,
+  written by the side that knows the end: the parent's endpoint writes `child-gone`,
+  `unchecked`, `capped`, `no-word`, `launch-failed`, `superseded`, `declined`, the flight
+  bound's `undeliverable` and a `passed` placed from the held copy; the child writes its
+  `passed` after its post, `late`, `parent-gone`, and an end it sent only when the parent
+  answers it taken as sent, so it no longer writes `unchecked` itself. Rows carry `by`
+  and `check_ms`; `moxi turns reports` shows `by` and leaves out `tries` a row does not
+  count. A store keeps at most one `passed` row per invocation (`report.passed-twice`
+  logs a second). An end that leaves no report placed (`failed`, `undeliverable`,
+  `child-gone`, `capped`, `no-word`, `launch-failed`) is told to the main agent in one
+  line, where before only `failed` was: `[child NAME's report did not arrive (END):
+  REASON]`, or the registration's new `lost_notice` text followed by ` (END: REASON)`.
+  `Fired`, `Endpoint.register_child`, `Session.register_invocation` and the wire's
+  `invocation.register` take `lost_notice`. The `turn` event carries `report_held`, true
+  while a reporting child's report is held or still posting. `moxi doctor turns` lists
+  the held copies, warning for each one held over an hour whose parent session has no
+  live endpoint.
+
 - A report a child hands in with `moxi turns report` now reaches the main agent whatever
   ends the child. Its check starts at hand-in, on the endpoint's one check thread, so a
   slow reference lookup no longer runs inside the Stop: a Stop takes the verdict, waiting

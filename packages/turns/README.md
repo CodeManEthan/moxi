@@ -659,7 +659,15 @@ session has ended too, and removes it with `turns.ack(invocation, session_id=...
 
 lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
 `undeliverable`, `unchecked`, `late`, `parent-gone`, and `child-gone` for a caller's),
-with the stops each took.
+with the stops each took. Every end of an invocation with a parent has one row, written
+by the side that knows it, which the row names (`by`): the parent's endpoint writes the
+ends it takes itself or is told (`child-gone`, `unchecked`, `capped`, `no-word`,
+`launch-failed`, `superseded`, `declined`, the flight bound's `undeliverable`, and a
+`passed` placed from the held copy), and the child writes its `passed` after its post,
+its `late` and `parent-gone`, and an end it sent (`failed`, `nothing-found`,
+`undeliverable`) once the parent answers that end taken as sent. A row carries how long
+the report's check took (`check_ms`) when one finished. No invocation has two `passed`
+rows: a second is logged (`report.passed-twice`) and not written.
 
 A prompt may hold for a child it fired in three ways (`Fired`'s `hold`): `none`, the
 prompt goes on at once; `timed`, it waits up to its seconds and a later report is
@@ -713,7 +721,29 @@ fails after it. The parent's endpoint removes a copy when the
 invocation ends and, at its own end, the copies of every invocation it still holds;
 every endpoint, when it opens, removes copies older than a day. A child writes over its
 copy only while it is there, under a lock its parent's removal takes too, so a copy the
-parent removed never comes back.
+parent removed never comes back. `moxi doctor turns` counts the held copies (`held
+copies`) and shows a `warn` row, named by its invocation, for each one held more than an
+hour ago whose parent session has no live endpoint, since nothing will place it.
+
+An end that leaves no report placed, `failed`, `undeliverable`, `child-gone`, `capped`,
+`no-word` or `launch-failed`, is told to the main agent in one line, steered into the
+running turn or handed in as a turn of its own when none runs, unless a prompt's hold
+open on the invocation names the end in its own line:
+
+    [child NAME failed to report: REASON]
+    [child NAME's report did not arrive (END): REASON]
+
+the first for `failed`, the second for the rest. A registration's `lost_notice`
+(`Fired.lost_notice`, `register_child(lost_notice=)`,
+`Session.register_invocation(lost_notice=)`) replaces that line with its own text,
+followed by ` (END: REASON)`. `passed`, `unchecked`, `nothing-found`, `declined` and
+`superseded` are told in no line: the report itself arrives, is logged as its
+registration chose, or a newer firing took over.
+
+A reporting child's `turn` event carries `report_held`: true while its report is still on
+its way to its parent, held with its invocation open or accepted and still posting; false
+once the duty has ended; None on every other event and for a session that owes no
+report. A process that ends the child at its turn's end can wait while it reads true.
 
 A newer firing of a child that lives until its report ends an earlier `open` invocation
 of the same child `superseded`. `Session.register_invocation(keep_open=True)` asks the
