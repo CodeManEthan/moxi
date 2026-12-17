@@ -122,11 +122,16 @@ exists, relative to the child's directory); a module registers more in
 object with `pattern` (a regular expression whose first group, or whole match, is the
 reference) and `resolve(reference: str, cwd: str) -> bool`.
 
-Every report's outcome is logged for the child session and appended to turns' `reports`
-store (`STATE/turns/reports.jsonl`): `passed`, `nothing-found`, `failed`,
-`undeliverable`, `unchecked`, `late`, `parent-gone` or, for a caller, `child-gone`, with
-the tries it took. `moxi turns reports`
-lists a session's children's outcomes.
+Every report's outcome is logged for the child session, and every end of an invocation
+is appended to turns' `reports` store (`STATE/turns/reports.jsonl`) once, as one row with
+the end (`outcome`), its reason, who sent it (`by`) and how long the check took
+(`check_ms`, once one finished). The child writes `passed` after its post, `late`,
+`parent-gone`, and an end it sent (`CHILD_ROW_ENDS`) once the parent's answer says it was
+taken as sent, with the tries it took; for a caller it writes every end, `child-gone` and
+`unchecked` included. The parent's endpoint writes every other end its invocations take
+(`child-gone`, `unchecked`, `capped`, `no-word`, `superseded`, the flight bound's
+`undeliverable`, a held copy's `passed` and the rest). `record` writes no second `passed`
+row for an invocation. `moxi turns reports` lists a session's children's outcomes.
 """
 
 from __future__ import annotations
@@ -148,6 +153,10 @@ from moxi.paths import Layout
 from . import held_copy, invocations
 
 log = logging.getLogger("moxi.turns.report")
+
+#: This process's threads queue here for the store's `passed` lock, which a process takes
+#: once.
+_passed_gate = threading.Lock()
 
 MODULE = "turns"
 #: The variable a launcher stamps a reporting child with.
@@ -179,6 +188,18 @@ OUTCOMES = ("passed", "nothing-found", "failed", "undeliverable", "unchecked", "
             "parent-gone", "child-gone")
 #: The store.
 REPORTS_FILE = "reports.jsonl"
+#: The lock file beside the store that a `passed` row's write takes, how long that write
+#: waits for it in seconds, and how many of the store's last rows it reads for a `passed`
+#: row of the same invocation.
+PASSED_LOCK = "reports.passed.lock"
+PASSED_LOCK_WAIT_S = 1.0
+PASSED_TAIL = 500
+#: Who an outcome row the child writes says ended the invocation.
+BY_CHILD = "child"
+#: The ends a child sends to its parent whose outcome row the child writes, once the
+#: parent's answer says it took the end as sent; the parent writes the row of every
+#: other end its table takes.
+CHILD_ROW_ENDS = ("failed", "nothing-found", "undeliverable")
 #: The most a candidate may hold, in characters.
 TEXT_MAX = 200_000
 #: The default refusals a stop may make before the report fails.
@@ -585,13 +606,54 @@ def store_path(env: Mapping[str, str] | None = None) -> Path:
 
 
 def record(outcome: dict[str, Any], env: Mapping[str, str] | None = None) -> None:
-    """Append one outcome to the store; a write that fails is logged."""
+    """Append one outcome to the store; a write that fails is logged.
+
+    A `passed` row is written under the store's lock (`PASSED_LOCK`, shared by every
+    process that writes the store), and not at all when one of the store's last
+    `PASSED_TAIL` rows is a `passed` row for the same invocation: that is logged
+    `report.passed-twice`, and the first row stays. A wait for the lock past
+    `PASSED_LOCK_WAIT_S` writes the row as any other, logged. Every other row is appended
+    with no lock and no read."""
     try:
         path = store_path(env)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if outcome.get("outcome") == "passed" and _record_passed(path, outcome):
+            return
         files.append_record(path, outcome)
     except OSError as exc:
         log.warning("recording a report outcome failed: %s", exc)
+
+
+def _record_passed(path: Path, outcome: dict[str, Any]) -> bool:
+    """Write a `passed` row under the store's lock unless the invocation has one; whether
+    it was settled here. False when the lock could not be taken in time (logged), so the
+    caller writes it as any other row."""
+    started = time.monotonic()
+    if not _passed_gate.acquire(timeout=PASSED_LOCK_WAIT_S):
+        log.warning("report.passed-unlocked invocation=%s: the store's lock was not free "
+                    "in %g s; the row is written as it is", outcome.get("invocation"),
+                    PASSED_LOCK_WAIT_S)
+        return False
+    try:
+        left_s = max(0.0, PASSED_LOCK_WAIT_S - (time.monotonic() - started))
+        try:
+            with files.lock(path.with_name(PASSED_LOCK), timeout_s=left_s):
+                invocation = outcome.get("invocation")
+                if any(isinstance(row, dict) and row.get("outcome") == "passed"
+                       and row.get("invocation") == invocation
+                       for row in files.read_records(path, tail=PASSED_TAIL)):
+                    log.info("report.passed-twice invocation=%s by=%s: a passed row is "
+                             "recorded already; this one is not written", invocation,
+                             outcome.get("by"))
+                    return True
+                files.append_record(path, outcome)
+                return True
+        except files.LockTimeout as exc:
+            log.warning("report.passed-unlocked invocation=%s: %s; the row is written as "
+                        "it is", outcome.get("invocation"), exc)
+            return False
+    finally:
+        _passed_gate.release()
 
 
 def outcomes(parent: str | None = None, *, env: Mapping[str, str] | None = None) \
@@ -1149,8 +1211,23 @@ class Reporter:
                 f"{unchecked_line(self.duty.child, reason)}\n{text}"
             self._kept(end, reason, kept_text)
             return
+        self._send_end(end, reason)
+
+    def _send_end(self, end: str, reason: str | None) -> None:
+        """Tell the parent the end `end`. The child writes its row only when the parent's
+        answer says it took `end` as sent and `end` is one of `CHILD_ROW_ENDS`, and
+        `parent-gone` when no answer came; any other end is the parent's row."""
         answer = self._tell("report.ended", end, reason)
-        self._record(end if answer is not None else "parent-gone", reason)
+        if answer is None:
+            self._record("parent-gone", reason)
+        elif answer.get("taken") and answer.get("end") == end and end in CHILD_ROW_ENDS:
+            self._record(end, reason)
+        else:
+            with self._s.lock:
+                self._s.state = "ended"
+            log.info("report.%s session=%s invocation=%s reason=%s: the parent answered "
+                     "%s; its row is the parent's", end, self._session(),
+                     self.duty.invocation, reason, answer)
 
     def _kept(self, end: str, reason: str | None, text: str | None) -> None:
         """A caller's invocation ends here: its end, and an accepted report's text, are
@@ -1198,8 +1275,7 @@ class Reporter:
         if reason is None:
             self._record("passed", None)
             return
-        self._tell("report.ended", "undeliverable", reason)
-        self._record("undeliverable", reason)
+        self._send_end("undeliverable", reason)
 
     def _start_check(self, held: _State, count: int, text: str, duty: Duty) -> None:
         """Hand the candidate to the check thread, starting it when none runs; a
@@ -1320,7 +1396,7 @@ class Reporter:
         try:
             if method == "report.accepted":
                 return parent.report_accepted(self.duty.invocation)
-            return parent.report_ended(self.duty.invocation, end, reason, by="child")
+            return parent.report_ended(self.duty.invocation, end, reason, by=BY_CHILD)
         except Exception as exc:
             log.info("report: %s to the parent failed: %s", method, exc)
             return None
@@ -1337,13 +1413,13 @@ class Reporter:
     def _record(self, outcome: str, reason: str | None) -> None:
         with self._s.lock:
             self._s.state = "ended"
-            tries = self._s.stops
+            tries, check_ms = self._s.stops, self._s.check_ms
         log.info("report.%s session=%s invocation=%s tries=%d reason=%s", outcome,
                  self._session(), self.duty.invocation, tries, reason)
         record({"at": time.time(), "parent": self.duty.parent, "child": self.duty.child,
                 "target": self.duty.target, "session": self._session(),
                 "invocation": self.duty.invocation, "outcome": outcome, "tries": tries,
-                "reason": reason}, self._env)
+                "reason": reason, "by": BY_CHILD, "check_ms": check_ms}, self._env)
 
 
 __all__ = [
@@ -1351,9 +1427,11 @@ __all__ = [
     "AT_LIMIT",
     "AWAITING",
     "BUILT_IN_ITEMS",
+    "BY_CHILD",
     "CHECKING",
     "CHECK_UNFINISHED",
     "CHECK_UNFINISHED_BY_LIMIT",
+    "CHILD_ROW_ENDS",
     "COPY_MISSING",
     "Duty",
     "DutyError",
@@ -1371,6 +1449,9 @@ __all__ = [
     "NO_REPORT_OWED",
     "NoReportOwed",
     "OUTCOMES",
+    "PASSED_LOCK",
+    "PASSED_LOCK_WAIT_S",
+    "PASSED_TAIL",
     "PATH",
     "REPORT_ENV",
     "ROUTES_GROUP",

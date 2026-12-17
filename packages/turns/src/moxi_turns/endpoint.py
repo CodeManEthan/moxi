@@ -490,6 +490,9 @@ class Endpoint:
         self._fork_retries: dict[str, str] = {}
         #: Fork deliveries whose invocations ended before or after their agent id arrived.
         self._cancelled_forks: set[str] = set()
+        #: The invocations a child fork's checked answer ended, whose outcome row that
+        #: check writes with its tries (`_check_fork_answer`), until the end is told.
+        self._fork_rows: set[str] = set()
         self.invocations = turns_invocations.Invocations(
             flight_s=self.flight_s, on_end=self._invocation_ended,
             on_copy_end=self._place_held_copy, session=lambda: self.ledger.session_id)
@@ -1699,7 +1702,9 @@ class Endpoint:
                 self._inflight = None
             with contextlib.suppress(ValueError):
                 self._queue.remove(d.id)
-            self._end_lost_fork_invocation(d, reason)
+            ended_id = self._end_lost_fork_invocation(d, reason)
+        if ended_id is not None:
+            self.invocations.tell_end(ended_id)
         self._pump()
 
     def is_waiting(self, delivery_id: str) -> bool:
@@ -1773,7 +1778,9 @@ class Endpoint:
                 self._settle(handed,
                              started=refused if handed.started is None else None,
                              ended=refused)
-            self._end_lost_fork_invocation(d, reason)
+            ended_id = self._end_lost_fork_invocation(d, reason)
+        if ended_id is not None:
+            self.invocations.tell_end(ended_id)
         self._pump()
 
     def on_steered(self, delivery_id: str) -> None:
@@ -2464,6 +2471,17 @@ class Endpoint:
         `fork_released(delivery_id)`."""
         if outcome not in OUTCOMES:
             outcome = "error"
+        rows: list[dict[str, Any]] = []
+        try:
+            return self._fork_ended(delivery_id, answer, outcome, rows,
+                                    defer_retry=defer_retry)
+        finally:
+            for row in rows:                    # outside the lock, whatever was decided
+                turns_report.record(row, env=self.env)
+
+    def _fork_ended(self, delivery_id: str, answer: str | None, outcome: str,
+                    rows: list[dict[str, Any]], *, defer_retry: bool) -> str:
+        """`fork_ended`'s decision, the outcome rows it owes added to `rows`."""
         settled: list[Handed] = []
         final_answer = answer
         with self._publishing_wake_floor():
@@ -2476,7 +2494,7 @@ class Endpoint:
                     self._settle(d, started=Started(None) if d.started is None else None,
                                  ended=Ended(None, outcome, answer=answer))
                     return "accepted"
-                verdict = self._check_fork_answer(d, answer)
+                verdict = self._check_fork_answer(d, answer, rows)
                 if verdict == "retry":
                     agent = d.agent
                     retry = self._new("fork", self._fork_retry_text(d), d.ref, keep=d.keep,
@@ -2524,9 +2542,12 @@ class Endpoint:
 
     # -- a child fork's report check ---------------------------------------------------
 
-    def _check_fork_answer(self, d: Handed, answer: str | None) -> str:
+    def _check_fork_answer(self, d: Handed, answer: str | None,
+                           rows: list[dict[str, Any]]) -> str:
         """Under the lock: check a child fork round's answer. Return the adapter's
-        decision and place an accepted report by its invocation before returning."""
+        decision and place an accepted report by its invocation before returning. The
+        outcome row of an end it took is added to `rows`, which the caller writes once
+        the lock is released."""
         spec = dict(d.spec.report)  # type: ignore[arg-type]
         invocation = str(spec.get("invocation") or "")
         child = str(spec.get("child") or d.spec.name or "child")
@@ -2550,28 +2571,34 @@ class Endpoint:
                 return "retry"
             log.warning("report.failed session=%s invocation=%s: %s",
                         self.ledger.session_id, invocation, verdict.reason)
-            self.invocations.ended(invocation, "failed", verdict.reason, by="endpoint")
-            turns_report.record({"parent": self.ledger.session_id, "child": child,
-                                 "invocation": invocation, "outcome": "failed",
-                                 "tries": self._fork_tries[key], "reason": verdict.reason},
-                                env=self.env)
+            self._fork_rows.add(invocation)
+            if not self.invocations.ended(invocation, "failed", verdict.reason,
+                                          by="endpoint")["taken"]:
+                self._fork_rows.discard(invocation)
+            rows.append({"parent": self.ledger.session_id, "child": child,
+                         "invocation": invocation, "outcome": "failed",
+                         "tries": self._fork_tries[key], "reason": verdict.reason,
+                         "by": "endpoint"})
             return "failed"
         if verdict.verdict == "nothing-found" and not duty.deliver_nothing_found:
-            self.invocations.ended(invocation, "nothing-found", None, by="endpoint")
-            turns_report.record({"parent": self.ledger.session_id, "child": child,
-                                 "invocation": invocation, "outcome": "nothing-found",
-                                 "tries": self._fork_tries.get(key, 0) + 1}, env=self.env)
+            self._fork_rows.add(invocation)
+            if not self.invocations.ended(invocation, "nothing-found", None,
+                                          by="endpoint")["taken"]:
+                self._fork_rows.discard(invocation)
+            rows.append({"parent": self.ledger.session_id, "child": child,
+                         "invocation": invocation, "outcome": "nothing-found",
+                         "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
             return "nothing-found"
         if not self._place_child_report(invocation, answer or "", child):
-            turns_report.record({"parent": self.ledger.session_id, "child": child,
-                                 "invocation": invocation, "outcome": "late",
-                                 "tries": self._fork_tries.get(key, 0) + 1}, env=self.env)
+            rows.append({"parent": self.ledger.session_id, "child": child,
+                         "invocation": invocation, "outcome": "late",
+                         "tries": self._fork_tries.get(key, 0) + 1})
             return "retired"
-        turns_report.record({"parent": self.ledger.session_id, "child": child,
-                             "invocation": invocation,
-                             "outcome": "nothing-found" if verdict.verdict == "nothing-found"
-                             else "passed",
-                             "tries": self._fork_tries.get(key, 0) + 1}, env=self.env)
+        rows.append({"parent": self.ledger.session_id, "child": child,
+                     "invocation": invocation,
+                     "outcome": "nothing-found" if verdict.verdict == "nothing-found"
+                     else "passed",
+                     "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
         return "nothing-found" if verdict.verdict == "nothing-found" else "accepted"
 
     def _fork_retry_text(self, d: Handed) -> str:
@@ -2666,7 +2693,7 @@ class Endpoint:
                             and self._placement(invocation) == "log":
                         why = f"{why}; logged only (late_report log)"
                     answer = self.invocations.ended(invocation, decided, why, by=by,
-                                                    tell=False, settling=True)
+                                                    tell=False, settling=True, sent=end)
                     if answer["taken"] and text is not None and inv is not None:
                         handed = self._place_where_registered(invocation, inv.child, text)
                         log.info("report.copy-placed session=%s invocation=%s child=%s "
@@ -2735,13 +2762,17 @@ class Endpoint:
                 chain.append(earlier)
         return chain
 
-    def _end_lost_fork_invocation(self, d: Handed, reason: str) -> None:
-        """Under the endpoint lock, end the invocation whose checked round was lost."""
+    def _end_lost_fork_invocation(self, d: Handed, reason: str) -> str | None:
+        """Under the endpoint lock, end the invocation whose checked round was lost. The
+        id of an end taken, which the caller tells once the lock is released
+        (`Invocations.tell_end`), or None."""
         if d.spec.kind != "fork" or not isinstance(d.spec.report, Mapping):
-            return
+            return None
         invocation = str(d.spec.report.get("invocation") or "")
-        if invocation:
-            self.invocations.ended(invocation, "failed", reason, by="endpoint")
+        if invocation and self.invocations.ended(invocation, "failed", reason,
+                                                 by="endpoint", tell=False)["taken"]:
+            return invocation
+        return None
 
     def _cancel_fork(self, delivery_id: str) -> None:
         """End a checked fork whose invocation has ended, now or when its id arrives."""
@@ -3367,10 +3398,11 @@ class Endpoint:
                             cwd=getattr(self.harness, "cwd", None) or None, **extra)
 
     def _invocation_ended(self, inv: turns_invocations.Invocation) -> None:
-        """An invocation ended: its held copy is removed, the session's listeners are
-        told, and what waits wakes. A report that failed with no hold open on it is told
-        to the session: its line is steered into the running turn, or handed in as a turn
-        of its own when none runs."""
+        """An invocation ended: its outcome row is written when it is the parent's
+        (`_writes_row`), its held copy is removed, the session's listeners are told, and
+        what waits wakes. A report that failed with no hold open on it is told to the
+        session: its line is steered into the running turn, or handed in as a turn of its
+        own when none runs."""
         with self._lock:
             self._cond.notify_all()
             gone = self._gone is not None
@@ -3378,7 +3410,13 @@ class Endpoint:
             held = hold is not None and hold.open
             turn = self.ledger.open
             running = turn is not None and not turn.ending
+            fork_row = inv.id in self._fork_rows
+            self._fork_rows.discard(inv.id)
+        copy = turns_held_copy.read(inv.id, self.env) \
+            if not fork_row and self._writes_row(inv) else None
         turns_held_copy.remove(inv.id, self.env)
+        if not fork_row and self._writes_row(inv):
+            self._record_end(inv, copy)
         if gone:
             return
         if inv.end == "failed" and not held:
@@ -3401,6 +3439,30 @@ class Endpoint:
                 self._cancel_fork(delivery_id)
         self._ask(self._event("invocation", invocation=inv.id, child=inv.child,
                               end=inv.end, reason=inv.reason))
+
+    @staticmethod
+    def _writes_row(inv: turns_invocations.Invocation) -> bool:
+        """Whether the parent writes `inv`'s outcome row: for every end its table took
+        but a `passed` taken at a hand-in, which the child writes after its post, and an
+        end the child sent and the table took as sent (`report.CHILD_ROW_ENDS`), which
+        the child writes. A `passed` decided from another end is a held copy's, the
+        parent's."""
+        if inv.end == "passed":
+            return inv.sent != "passed"
+        return not (inv.by == turns_report.BY_CHILD and inv.sent == inv.end
+                    and inv.end in turns_report.CHILD_ROW_ENDS)
+
+    def _record_end(self, inv: turns_invocations.Invocation,
+                    copy: Mapping[str, Any] | None) -> None:
+        """Write the parent's outcome row for `inv`, outside every lock: who sent the
+        end (`by`), the child's session when `launched` named it, and the `check_ms` of
+        its held copy `copy` when its check finished."""
+        check_ms = copy.get("check_ms") if copy is not None else None
+        turns_report.record({"at": time.time(), "parent": self.ledger.session_id,
+                             "child": inv.child, "target": "parent",
+                             "session": inv.child_session, "invocation": inv.id,
+                             "outcome": inv.end, "tries": None, "reason": inv.reason,
+                             "by": inv.by, "check_ms": check_ms}, env=self.env)
 
     def _rewrite_hello(self) -> None:
         if self._server is None or self._gone is not None:

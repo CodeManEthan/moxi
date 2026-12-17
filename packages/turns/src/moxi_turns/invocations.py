@@ -105,6 +105,9 @@ class Invocation:
     end: str | None = None
     reason: str | None = None
     by: str | None = None
+    #: The end as its sender sent it: `end`, unless the endpoint's copy-end step took
+    #: another in its place (`ended(..., settling=True, sent=...)`).
+    sent: str | None = None
     #: True once it went in flight, whatever it ended with.
     flew: bool = False
     #: The `time.monotonic()` time its flight fails at, while in flight.
@@ -246,14 +249,14 @@ class Invocations:
 
     def ended(self, invocation: str, end: str, reason: str | None = None, *,
               by: str | None = None, tell: bool = True,
-              settling: bool = False) -> dict[str, Any]:
+              settling: bool = False, sent: str | None = None) -> dict[str, Any]:
         """An end reaching the endpoint. Answers `{taken, state, end}`: `taken` true when
         this end is the invocation's end. With `tell` false an end taken is not handed to
         `on_end` here: the caller decides it inside a step of its own (under its own
         lock) and calls `tell_end` once that step is done. An end that may place the held
         copy goes to `on_copy_end`, which tells it itself, unless `settling` is true: the
-        end `on_copy_end` decided, taken here. Raises `ValueError` for an end not in
-        `ENDS`."""
+        end `on_copy_end` decided, taken here, `sent` naming the end it was decided from.
+        Raises `ValueError` for an end not in `ENDS`."""
         if end not in ENDS:
             raise ValueError(f"{end!r} is not an end; use {', '.join(ENDS)}")
         if not settling and self._on_copy_end is not None \
@@ -272,7 +275,7 @@ class Invocations:
                          invocation, end, by, reason, inv.state,
                          f" ({inv.end})" if inv.end else "")
                 return {"taken": False, **inv.answer()}
-            self._end(inv, end, reason, by)
+            self._end(inv, end, reason, by, sent=sent)
         if tell:
             self._tell([inv])
         return {"taken": True, **inv.answer()}
@@ -385,9 +388,12 @@ class Invocations:
 
     # -- inside --------------------------------------------------------------------------
 
-    def _end(self, inv: Invocation, end: str, reason: str | None, by: str | None) -> None:
-        """Under the lock: give `inv` its one end."""
+    def _end(self, inv: Invocation, end: str, reason: str | None, by: str | None, *,
+             sent: str | None = None) -> None:
+        """Under the lock: give `inv` its one end, decided from `sent` when another end
+        was sent."""
         inv.state, inv.end, inv.reason, inv.by = ENDED, end, reason, by
+        inv.sent = sent or end
         inv.flight_by = None
         inv.ending = False
         inv.ended_at = self._clock()

@@ -113,7 +113,7 @@ def test_a_killed_endpoint_with_a_held_report_has_its_copy_placed_unchecked(
     assert inv.reason == "its check had not finished; its session ended"
     (handed,) = harness.handed(1)
     assert handed.text == f"Report from sub:\n{gone_line()}\nFound: it [ref one]"
-    assert held_copy.read("i1") is None
+    until(lambda: held_copy.read("i1") is None)
 
 
 # -- where the copy goes, by registration ---------------------------------------------------
@@ -152,7 +152,7 @@ def test_an_until_report_hold_s_cap_places_the_copy_into_its_prompt(parent):
     inv = parent.invocations.get("h2")
     assert (inv.end, inv.by, inv.reason) == ("unchecked", "hold", reason)
     assert parent.harness.submitted == [] and parent.harness.appended == []
-    assert held_copy.read("h2") is None
+    until(lambda: held_copy.read("h2") is None)
 
 
 def test_with_prompt_next_prompt_carries_the_copy_on_the_next_prompt(parent):
@@ -205,7 +205,7 @@ def test_a_report_s_own_delivery_is_steered_into_a_running_turn(parent, kind):
     assert texts(parent.harness.appended) == [PLACED]
     assert parent.harness.submitted == []
     assert parent.invocations.get("o1").end == "unchecked"
-    assert held_copy.read("o1") is None
+    until(lambda: held_copy.read("o1") is None)
 
 
 @pytest.mark.parametrize("kind", ["while-running", "at-once", "no-registration"])
@@ -215,7 +215,7 @@ def test_a_report_s_own_delivery_is_a_turn_of_its_own_when_none_runs(parent, kin
     child_gone(parent, "o2")
     assert texts(parent.harness.handed(1)) == [PLACED]
     assert parent.harness.appended == []
-    assert held_copy.read("o2") is None
+    until(lambda: held_copy.read("o2") is None)
 
 
 def test_capped_by_the_life_bound_places_the_copy_naming_the_bound(parent):
