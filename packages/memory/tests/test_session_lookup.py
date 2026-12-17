@@ -2,6 +2,7 @@
 index's indexes, and the schema step that adds the two it needs reaches an older
 generation when memory next writes to it."""
 
+import json
 import sqlite3
 import sys
 import time
@@ -52,7 +53,10 @@ def _plan(sql, params):
 
 
 def _scans(plan):
-    return [step for step in plan if step.startswith("SCAN ")]
+    """The plan's scans of the index's tables or their indexes. The lookup's own short
+    lists of harness names may be scanned; they are not the index."""
+    return [step for step in plan if step.split()[:2] in (
+        ["SCAN", "rows"], ["SCAN", "tails"], ["SCAN", "sources"])]
 
 
 def _indexes(conn):
@@ -183,3 +187,30 @@ def test_the_schema_steps_make_the_lookup_indexes_on_a_fresh_connection():
     for step in index.SCHEMA:
         conn.executescript(step)
     assert set(LOOKUP_INDEXES) <= _indexes(conn)
+
+
+def test_a_session_imported_under_a_harness_memory_does_not_know_is_found(tmp_path, monkeypatch):
+    from moxi_memory import export, importer, rows
+
+    version = rows.redact_version()
+    (tmp_path / export.SESSIONS_DIR).mkdir()
+    (tmp_path / export.MANIFEST).write_text(json.dumps(
+        {"format": export.FORMAT, "redact_version": version,
+         "export_redact_version": version}))
+    lines = [
+        {"tier": 1, "key": "elsewhere|far-main|0", "harness": "elsewhere",
+         "session_id": "far-main", "kind": "user", "text": "a row", "time": 1.0},
+        {"tier": 2, "key": "elsewhere|far-tail|0", "harness": "elsewhere",
+         "session_id": "far-tail", "text": "a tail", "time": 1.0},
+        {"tier": 1, "key": "zz-later|far-other|0", "harness": "zz-later",
+         "session_id": "far-other", "kind": "user", "text": "a row", "time": 1.0},
+    ]
+    (tmp_path / export.SESSIONS_DIR / "far.jsonl").write_text(
+        "".join(json.dumps(line) + "\n" for line in lines))
+    assert importer.import_export(tmp_path).ok
+
+    for session_id in ("far-main", "far-tail", "far-other"):
+        found, seen = _lookup(monkeypatch, session_id)
+        assert found is True, session_id
+    assert _lookup(monkeypatch, "far-missing")[0] is False
+    assert _scans(_plan(*seen[0])) == []
