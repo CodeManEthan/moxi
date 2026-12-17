@@ -781,7 +781,7 @@ WITHOUT_UI = textwrap.dedent("""
     sys.modules["moxi_ui"] = None
 
     import moxi_comms.adapters.claude_shim
-    import moxi_comms.adapters.opencode
+    import moxi_comms.adapters.opencode_hosted
     import moxi_comms.adapters.session
     import moxi_comms.api
     import moxi_comms.cli

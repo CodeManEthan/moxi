@@ -337,7 +337,35 @@ def preview_json(composition) -> dict:
             "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values),
-            "skills_hash": composition.skills_hash}
+            "skills_hash": composition.skills_hash,
+            "start_plan": _start_json(getattr(composition, "start_plan", None))}
+
+
+def _start_json(plan) -> dict | None:
+    """A preview's start plan as `preview --json` gives it, or None without one."""
+    if plan is None:
+        return None
+    return {"harness": plan.harness, "total": plan.total,
+            "entries": [{"name": e.name, "kind": e.kind, "share": e.share,
+                         "kept_chars": e.kept_chars, "size": e.size}
+                        for e in plan.entries]}
+
+
+def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
+    """A preview's start plan as `preview` prints it: the total, then each start entry's
+    kept characters and the room its other text holds when every entry fills its own.
+    Kept text is whole only when the plan holds every character `asked` gives it."""
+    lines = [f"start context, {plan.total} characters on {plan.harness}:"]
+    for e in plan.entries:
+        kept, want = e.kept_chars, asked.get(e.name, 0)
+        if want > kept:
+            held = f"{want} to keep, cut to at most {kept}, then {e.share} for the rest"
+        elif kept:
+            held = f"{kept} kept whole, then {e.share} for the rest"
+        else:
+            held = f"{e.share}"
+        lines.append(f"  {e.name}: {held}")
+    return lines
 
 
 def _preview(args: argparse.Namespace, prog: str) -> int:
@@ -375,6 +403,10 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
+    if getattr(composition, "start_plan", None) is not None:
+        for line in _start_lines(composition.start_plan,
+                                 getattr(composition, "start_kept", {})):
+            print(line)
     if composition.first:
         print("first turn, sent once the session is ready:")
         for line in composition.first.splitlines():
@@ -1583,7 +1615,8 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "rows. set rotation NAME writes a run queue rotation "
                                       "entry: harness, in_rotation, preset, off_posture, "
                                       "max_running, accepts, target, and the limit rule as "
-                                      "limit.marks='[...]', limit.wrap_marks='[...]' and "
+                                      "limit.plan=HARNESS, limit.marks='[...]', "
+                                      "limit.wrap_marks='[...]' and "
                                       "limit.when_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
                          help="list (the default), list child, show NAME, check, set "

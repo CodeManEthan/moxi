@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+- `moxi_turns.refused_command(env, words)` names the child whose parent refusal in a
+  session's `MOXI_TURNS_REFUSE` stamp covers a command (a `command:<words>` entry whose
+  words start the command, read by the guard's own word rules, so it answers refused
+  exactly when the guard would refuse that plain command), or None with no stamp or one
+  that does not read,
+  so a module can leave out text that tells a session to run a command it is refused.
+- A module's `start` row may answer kept text, `moxi_turns.KeptText`, alone or in a list
+  beside plain text. Kept text is accounted first, whole, in list order with the
+  separator before it, and the rest of the start total is shared over the plain answers
+  as before; it is cut only when the kept texts together pass the total. In the output
+  an entry's kept text goes ahead of its plain text. `start_plan` takes `kept_chars`, a
+  map of entry to kept length from its caller, and its `StartEntry` gains `kept_chars`;
+  `share` is then the plain text's room. `SMALLEST_START_CHARS` names the smallest start
+  total turns gives any harness.
+- The OpenCode host tells every stop handler that it has no background tasks or crons,
+  so reply reminders can hold an owing turn.
+- On Windows, turns' OpenCode window now restores the console's input and output modes
+  after the window exits, its server is replaced, or the host stops.
+- turns' OpenCode host judges and tells its own session's tool calls. It serves a hook
+  server, named in its server's environment (`MOXI_TURNS_OPENCODE_HOST`), and turns'
+  OpenCode plugin then sends each call there through `moxi-turns-ping --harness opencode`
+  before it runs (a refusal is thrown) and after it runs (the `after-tool` rows' text is
+  appended to the tool's output). The host answers only for its own session and its
+  child sessions; any other session's call is judged as the guards-only ping judges it.
+  The host no longer asks the `after-tool` rows from its event stream, and the
+  listeners' start context, dropped before, goes before the first delivery it posts.
+  `moxi_turns.opencode_points(env)` reads whether the plugin placed for an environment
+  can do this (both points only for this turns' own copy naming that environment's ping),
+  and `OpenCodeHarness.tool_points()` gives that read where it was always neither.
+  A plugin placed by an older turns keeps judging calls guards-only until `moxi install
+  turns` places it again.
+- A Claude turn that ends on a reply Claude Code made up, with no model request, says so (`synthetic`), with the API error's kind and the limit's stated reset.
+- A reporting child's stamp takes `group_by_topic`, read only with `stream_findings`.
+  The child then names two or three topics first with `moxi turns report --topics
+  "A, B"`, sends each finding with `--topic A`, and closes a finished topic with one
+  `--topic A --done` line. Each is posted as a finding: `Topics: A, B`, the finding
+  under `Topic A:`, and `Topic A is done`. A finding before the topics are named, with
+  no topic or an unnamed one, or on a done topic, a second done line and any count of
+  topics but two or three are refused, each naming the step it misses.
+- A listed `moxi turns report` command now admits its finding words in a tool-listed
+  session: `--finding`, `--done`, and `--topic` or `--topics` with a quoted argument or
+  a plain name. `moxi turns report --finding "..."` was refused there before. One
+  quoted text argument stays the limit, and a quoted argument may not start with a
+  dash, so `--file` is refused quoted as well as plain.
+- The OpenCode host offers `stop-handler`: at each main-loop idle it asks the stop
+  handler and posts a non-empty answer into the idle session as one prompt of the
+  same turn. It asks the `prompt` listeners before each delivery and puts their
+  context before the delivery's text in the same post, and with a window it follows
+  the window's new session, rooted there from then on. `opencode_host_available()`
+  now decides by the `opencode` binary alone, so the host starts on Windows, and
+  `turns.opencode.launch_config` is public. A registered `stop` listener now holds
+  an OpenCode turn once through that same post, before the stop handler.
+
 - A Claude launch now uses turns' placed plugin copy when this environment owns it. If
   the copy is behind, the owner's launch tries the core lock once, places it again and
   refreshes `endpoint.json` before loading it. A held lock, failed refresh or copy owned

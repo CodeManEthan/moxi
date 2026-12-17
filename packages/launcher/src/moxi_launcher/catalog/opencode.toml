@@ -1,9 +1,13 @@
 # The OpenCode flag catalog. One table per row, keyed by the launcher's name for it;
-# moxi_launcher.catalog documents the fields. OpenCode is a plain harness: the general
-# composer launches it from this file alone. Modes: interactive (opencode, its TUI, in a
-# terminal or a slot, with no first turn) and run (opencode run, headless, its first turn
-# as the message words). The launch's directory is the process's own. `moxi doctor`
-# checks the rows against the installed opencode --help and opencode run --help.
+# moxi_launcher.catalog documents the fields. OpenCode has a composer of its own
+# (compose/opencode.py): modes interactive (opencode, its TUI, in a terminal or a
+# slot, its first turn on --prompt), run (opencode run, headless, its first turn
+# as the message words) and host (turns' OpenCode host, with a window in a
+# terminal or a slot and without one headless). One config object is composed
+# from the config rows and handed over in OPENCODE_CONFIG_CONTENT, or in the
+# host's options file in host mode. `moxi doctor` checks the flag rows
+# against the installed opencode --help and opencode run --help; the host
+# spellings are turns' host grammar, which is not diffed.
 
 [model]
 type = "string"
@@ -14,7 +18,7 @@ group = "model"
 label = "Model"
 flag = "-m"
 aliases = ["--model"]
-modes = ["interactive", "run"]
+modes = { interactive = "-m", run = "-m", host = "--model" }
 
 [variant]
 type = "string"
@@ -24,7 +28,8 @@ fork = "copy"
 group = "model"
 label = "Effort / reasoning"
 flag = "--variant"
-modes = ["run"]
+config_path = "agent.<agent>.variant"
+modes = { run = "--variant", interactive = { flag = "" }, host = { flag = "" } }
 
 [agent]
 type = "string"
@@ -35,7 +40,7 @@ group = "seat"
 sub = "Role"
 label = "Agent role"
 flag = "--agent"
-modes = ["interactive", "run"]
+modes = { interactive = "--agent", run = "--agent", host = "--agent" }
 
 [auto_approve]
 type = "bool"
@@ -47,7 +52,7 @@ group = "access"
 sub = "Mode"
 label = "Auto-approve"
 flag = "--auto"
-modes = ["interactive", "run"]
+modes = { interactive = "--auto", run = "--auto", host = "--auto-approve" }
 
 [title]
 type = "string"
@@ -71,32 +76,137 @@ label = "Output format"
 flag = "--format"
 modes = ["run"]
 
+[cwd]
+type = "path"
+default = ""
+owned = true
+doc = "The directory OpenCode works in: the launch's own."
+fork = "copy"
+modes = { interactive = { flag = "" }, run = "--dir", host = "--cwd" }
+
+[small_model]
+type = "string"
+default = ""
+doc = "The model OpenCode uses for titles and summaries, as provider/model."
+fork = "copy"
+group = "model"
+label = "Small model"
+config_path = "small_model"
+modes = ["interactive", "run", "host"]
+
+[steps]
+type = "int"
+default = 0
+unset = 0
+doc = "The most agentic steps the agent takes before OpenCode forces a text answer; 0 leaves OpenCode's own."
+fork = "copy"
+group = "seat"
+label = "Step cap"
+config_path = "agent.<agent>.steps"
+modes = ["interactive", "run", "host"]
+
+[permission]
+type = "list"
+default = []
+items = "setting"
+posture = true
+doc = "A permission for one launch, <tool>[.<pattern>]=allow, ask or deny; may be given more than once."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Permissions"
+config_path = "permission"
+modes = ["interactive", "run", "host"]
+
+[mcp_off]
+type = "list"
+default = []
+doc = "An MCP server this launch turns off, by the name its config gives it; may be given more than once."
+fork = "copy"
+group = "tools"
+label = "MCP servers off"
+config_path = "mcp.<item>.enabled"
+modes = ["interactive", "run", "host"]
+
+[instruction_files]
+type = "list"
+default = []
+items = "path"
+doc = "An extra instruction file for this launch; may be given more than once."
+fork = "copy"
+group = "seat"
+label = "Instruction files"
+config_path = "instructions"
+modes = ["interactive", "run", "host"]
+
+[read_claude_code]
+type = "bool"
+default = true
+doc = "Read Claude Code's prompt and skills folders, as OpenCode does by default; off keeps this launch from reading them."
+fork = "copy"
+group = "seat"
+label = "Read Claude Code files"
+modes = { interactive = { flag = "" }, run = { flag = "" }, host = { flag = "" } }
+
+[subagent_depth]
+type = "int"
+default = 0
+unset = 0
+doc = "How deep subagents may nest; 0 leaves OpenCode's own."
+fork = "copy"
+group = "seat"
+label = "Subagent depth"
+config_path = "subagent_depth"
+modes = ["interactive", "run", "host"]
+
+[config]
+type = "list"
+default = []
+items = "setting"
+doc = "An OpenCode config setting for this launch, <dotted key>=<value>; may be given more than once. A key a row, the posture or an owner sets is refused."
+fork = "copy"
+group = "config"
+sub = "Layers"
+label = "Config overrides key=value"
+modes = { interactive = { flag = "" }, run = { flag = "" }, host = { flag = "" } }
+
 [catalog]
 harness = "opencode"
 checked = "1.19.5"
-composer = "plain"
-command = "opencode"
-# Each would set what a row, the permission posture or the plugin load owns, past the
-# checks: a whole config object, more config files (a plugin list or a permission table
-# among them), more permission keys, or no plugin at all, so turns' guards don't run.
+# Each would set what a row, the permission posture, the plugin load or turns'
+# host owns, past the checks: a whole config object, more config files (a plugin
+# list or a permission table among them), more permission keys, or no plugin at
+# all, so turns' guards don't run; the three Claude Code names would contradict
+# the read_claude_code row; and the server names would change the host's server
+# sign-in.
 env_remove = ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
-              "OPENCODE_PERMISSION", "OPENCODE_PURE"]
+              "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
+              "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS", "OPENCODE_PERMISSION",
+              "OPENCODE_PURE", "OPENCODE_SERVER_PASSWORD",
+              "OPENCODE_SERVER_USERNAME"]
 
 [catalog.search]
 linux = ["~/.opencode/bin"]
 macos = ["~/.opencode/bin", "/opt/homebrew/bin", "/usr/local/bin"]
 windows = ['%USERPROFILE%\.opencode\bin', '%APPDATA%\npm']
 
+# What the launcher does with an OpenCode launch's session: turns finds it by the
+# pid of turns' OpenCode host, and reads its open turn alone; the launcher
+# resumes and forks it there. It reads no prompt cache or transcript, and
+# binds no comms name.
+[catalog.traits]
+fork = true
+resume = true
+turns = "host"
+
 [catalog.modes.interactive]
 words = "opencode"
-args = []
-targets = ["terminal", "slot"]
 
 [catalog.modes.run]
 words = "opencode run"
-args = ["run"]
-targets = ["headless"]
-prompt = "argv"
+
+[catalog.modes.host]
+words = "turns' OpenCode host"
 
 [catalog.help.opencode]
 command = ["opencode", "--help"]

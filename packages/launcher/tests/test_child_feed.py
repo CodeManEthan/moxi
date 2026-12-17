@@ -346,9 +346,9 @@ def test_parent_instructions_join_the_start_context(monkeypatch):
     monkeypatch.setattr(store, "get", lambda _conn, _request: row)
     start_event = SimpleNamespace(event="start", env={listeners.REQUEST_ENV: "launch-1"})
     monkeypatch.setattr(listeners, "claim", lambda _event, _conn: row)
-    got = listen_children.start(start_event)
-    assert got is not None and got.splitlines()[:2] == ["Answer now.", "Use recall."]
-    assert "moxi launcher child manual" in got
+    kept, lines = listen_children.start(start_event)
+    assert kept.text.splitlines() == ["Answer now.", "Use recall."]
+    assert "moxi launcher child manual" in lines
 
 
 def test_feed_and_wait_awaits_a_reply_only_for_a_prompt():
@@ -480,6 +480,31 @@ def test_preset_check_warns_when_parent_replies_have_no_feed_queue():
     assert warnings[0].hint == 'set refire = "feed", or parent_replies = "none"'
 
 
+def child_warnings(text: str) -> list:
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    found = presets.check(available=lambda _name: True)
+    return [problem for problem in found if problem.code == "child-warning"]
+
+
+def test_preset_check_warns_that_late_report_needs_a_with_prompt_child():
+    [warning] = child_warnings('[child.probe]\nlate_report = "wake"\n')
+    assert warning.problem.startswith("late_report has no effect with delivery = "
+                                      '"while-running"')
+    assert warning.hint == 'set delivery = "with-prompt", or leave late_report out'
+    assert child_warnings('[child.probe]\ndelivery = "with-prompt"\n'
+                          'late_report = "wake"\n') == []
+
+
+def test_preset_check_warns_that_a_while_running_childs_findings_show():
+    report = '\n[child.probe.report]\nto = "parent"\nstream_findings = true\n'
+    [warning] = child_warnings('[child.probe]\n' + report)
+    assert warning.problem.startswith('stream_findings with delivery = "while-running"')
+    assert warning.hint == 'set delivery = "with-prompt", or stream_findings = false'
+    assert child_warnings('[child.probe]\ndelivery = "with-prompt"\n' + report) == []
+
+
 def test_child_command_says_when_an_ask_was_queued(monkeypatch, capsys):
     monkeypatch.setattr(firing, "fire_one", lambda *_args, **_kwargs: None)
     assert cli.main(["child", CHILD, "find it"]) == 0
@@ -490,3 +515,53 @@ def test_feed_paths_hash_both_session_and_child(feed_env):
     path = feed.state_path("../../parent", "../child", feed_env)
     assert path.parent.name == feed.FEEDS and path.name.endswith(".json")
     assert "parent" not in path.name and "child" not in path.name
+
+
+def test_the_rest_of_a_brief_queues_only_for_its_current_invocation(feed_env):
+    spawned = []
+    assert not feed.append_brief(PARENT, "launch-1", CHILD, "inv-1", "hits",
+                                 env=feed_env)
+    feed.submit(job(), feed.PROMPT, env=feed_env, spawn=lambda *_: None)
+    assert not feed.append_brief(PARENT, "launch-1", CHILD, "inv-0", "hits",
+                                 env=feed_env, spawn=lambda *args: spawned.append(args))
+    assert not feed.append_brief(PARENT, "launch-1", CHILD, "inv-1", "", env=feed_env)
+    assert feed.append_brief(PARENT, "launch-1", CHILD, "inv-1", "hits", env=feed_env,
+                             at=30.0, spawn=lambda *args: spawned.append(args))
+    [queued] = read_state(feed_env)["queue"]
+    assert queued["kind"] == feed.BRIEF and queued["invocation"] == "inv-1"
+    assert queued["text"] == "hits" and queued["job"] is None
+    assert len(spawned) == 1
+
+
+def test_the_rest_of_a_brief_reads_under_its_heading(monkeypatch):
+    monkeypatch.setattr(feed.times, "moment", lambda at, **_kw: f"moment-{at:g}")
+    assert feed.format_entry({"kind": feed.BRIEF, "text": "the hits", "at": 3.0}) == \
+        "The rest of your brief:\nthe hits\n\nSent: moment-3"
+
+
+def brief_entry(invocation):
+    return feed._entry(feed.BRIEF, "hits", None, 22.0,  # noqa: SLF001 -- queue fixture
+                       invocation=invocation)
+
+
+def test_the_rest_of_a_brief_is_steered_into_its_own_invocation(feed_env, monkeypatch):
+    queued_state(feed_env, brief_entry("inv-old"))
+    monkeypatch.setattr(feed, "_invocation", lambda *_args: ("open", {}))
+    monkeypatch.setattr(feed, "_child_row", lambda *args: SimpleNamespace(invocation=args[3]))
+    steered = []
+    monkeypatch.setattr(feed, "_steer", lambda entry, row, _turns: steered.append(
+        (entry["kind"], row.invocation)) or "started")
+    assert feed.run(PARENT, CHILD, turns=object(), env=feed_env, sleep=lambda _s: None) == 0
+    assert steered == [(feed.BRIEF, "inv-old")]
+    assert read_state(feed_env)["queue"] == []
+
+
+@pytest.mark.parametrize("current", [None, "inv-new"])
+def test_the_rest_of_a_brief_for_an_invocation_no_longer_current_is_dropped(
+        feed_env, monkeypatch, current):
+    queued_state(feed_env, brief_entry("inv-old"), current=current)
+    monkeypatch.setattr(feed, "_invocation", lambda *_args: ("open", {}))
+    monkeypatch.setattr(feed, "_steer", lambda *_args: pytest.fail("steered"))
+    monkeypatch.setattr(feed, "_fire_front", lambda *_args: pytest.fail("fired"))
+    assert feed.run(PARENT, CHILD, turns=object(), env=feed_env, sleep=lambda _s: None) == 0
+    assert read_state(feed_env)["queue"] == []

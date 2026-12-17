@@ -372,9 +372,21 @@ def test_a_hold_folds_its_record_once_however_many_lines_it_writes(clock, monkey
 
 
 def _same_fold(rec, module):
-    """The hold's fold equals a fresh fold of its records and of the file."""
-    assert rec.gens == teller._generations(rec.records)
-    assert rec.gens == teller._generations(teller._read(module))
+    """The hold's index equals a fresh index of the file: its summaries in order and its
+    byte counts."""
+    with teller._viewed(rec.path):
+        pass
+    held = teller._index_for(rec.path)
+    fresh = teller._Index()
+    if rec.path.exists():
+        with files.open_onward(rec.path) as onward:
+            fresh.refresh(onward)
+    now = teller._clock()
+    held.expire(now)
+    fresh.expire(now)
+    assert list(held.sums.items()) == list(fresh.sums.items())
+    assert (held.total, held.kept, held.dead) == (fresh.total, fresh.kept, fresh.dead)
+    return {key: [each["kind"] for each in rec.generation(key, now)] for key in held.sums}
 
 
 def test_a_holds_fold_is_what_a_fresh_read_folds(clock, monkeypatch):
@@ -388,9 +400,9 @@ def test_a_holds_fold_is_what_a_fresh_read_folds(clock, monkeypatch):
         rec.append(teller._new_line("resolved", KEY, sends=[["lead"]]))
         rec.append(key_line(text="again"))                        # starts KEY again
         rec.append(teller._new_line("try", KEY, send=None, n=1, pid=1))
-        _same_fold(rec, MODULE)
-        assert [each["kind"] for each in rec.gens[KEY]] == ["key", "try"]
-        assert old not in rec.gens
+        folded = _same_fold(rec, MODULE)
+        assert folded[KEY] == ["key", "try"]
+        assert old not in folded
 
     real_atomic = teller.files.atomic_write
     real_append = teller.files.append_record
@@ -406,8 +418,8 @@ def test_a_holds_fold_is_what_a_fresh_read_folds(clock, monkeypatch):
     monkeypatch.setattr(teller.files, "atomic_write", refuse)
     with teller._held("notes") as rec:
         rec.append(key_line(("added",)))
-        _same_fold(rec, "notes")
-        assert gone in rec.gens and ("added",) in rec.gens
+        folded = _same_fold(rec, "notes")
+        assert gone in folded and ("added",) in folded
     monkeypatch.setattr(teller.files, "atomic_write", real_atomic)
 
     kept, dropped = ("kept",), ("dropped",)
@@ -423,8 +435,8 @@ def test_a_holds_fold_is_what_a_fresh_read_folds(clock, monkeypatch):
     monkeypatch.setattr(teller.files, "atomic_write", replace_then_fail)
     with teller._held("memory") as rec:
         rec.append(key_line(("landed",)))
-        _same_fold(rec, "memory")
-        assert dropped not in rec.gens and ("landed",) in rec.gens
+        folded = _same_fold(rec, "memory")
+        assert dropped not in folded and ("landed",) in folded
     path = teller.record_path("memory")
     file_keys = [json.loads(raw)["key"] for raw in path.read_text(encoding="utf-8").splitlines()]
     assert file_keys == [["kept"], ["landed"]]
@@ -437,11 +449,11 @@ def test_a_holds_fold_is_what_a_fresh_read_folds(clock, monkeypatch):
 
     monkeypatch.setattr(teller.files, "append_record", fail_append)
     with teller._held("launcher") as rec:
-        before = {key: list(lines) for key, lines in rec.gens.items()}
+        before = _same_fold(rec, "launcher")
         with pytest.raises(OSError):
             rec.append(key_line(("nope",)))
-        _same_fold(rec, "launcher")
-        assert rec.gens == before and ("nope",) not in rec.gens
+        folded = _same_fold(rec, "launcher")
+        assert folded == before and ("nope",) not in folded
     monkeypatch.setattr(teller.files, "append_record", real_append)
 
     torn = teller.record_path("sessions")
@@ -453,6 +465,6 @@ def test_a_holds_fold_is_what_a_fresh_read_folds(clock, monkeypatch):
     with teller._held("sessions") as rec:
         with pytest.raises(OSError):
             rec.append(key_line(("after",)))
-        _same_fold(rec, "sessions")
-        assert ("after",) not in rec.gens and ("whole",) in rec.gens
+        folded = _same_fold(rec, "sessions")
+        assert ("after",) not in folded and ("whole",) in folded
     assert torn.read_bytes() == body

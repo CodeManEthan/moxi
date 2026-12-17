@@ -217,6 +217,7 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 
 # keep-sorted start
+from . import accounts
 from . import caller
 from . import catalog
 from . import compose
@@ -232,6 +233,7 @@ from . import signin as signin_mod
 from . import slots
 from . import store
 from . import targets
+from . import usage_client
 from . import waiter
 from .compose import Composition
 from .compose import common
@@ -494,6 +496,17 @@ class LaunchRequest:
     #: A launch for a round's step: `{round, stage, step, role}`, recorded on its row as
     #: `round_step`; None for every other launch.
     round_step: Mapping[str, object] | None = None
+    #: A queue rotation entry's legacy account pin. Preset resolution remains below the
+    #: command and above this pin; it is not a public request row.
+    rotation_account: str | None = None
+    #: The legacy usage selection already read for ``rotation_account``.
+    selected_account: usage_client.Selected | None = None
+    #: The queue's resolved account. Once present, launch composition uses this exact
+    #: choice instead of reading a changed preset, list default or rotation pin again.
+    account_choice: accounts.Choice | None = None
+    #: The queue process environment before its account choice was applied, used only to
+    #: name an inherited harness folder that lost.
+    account_caller_env: Mapping[str, str] | None = None
     #: A queued round job's scratch folders, set only by the queue: a plain composer
     #: adds them to its catalog's `reach` row after the hand-off folder. Empty for
     #: every other launch.
@@ -700,7 +713,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         reading = _remote_signin(composition, launch_env)
     values = composition.values
     resume = bool(getattr(request, "resume_of", None))
-    session_id = ids.session_id if composition.harness == "claude" or resume else None
+    session_id = (ids.session_id if composition.harness in store.MINTED or resume
+                  else None)
 
     handoff_key = handoffs.key_of_row(SimpleNamespace(
         identity=resolved.identity, preset_kind=resolved.preset_kind,
@@ -801,7 +815,13 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     """The composition `request` would launch: argv, the stamped environment, target and
     mode. Starts nothing and writes nothing of the launcher's. Its `warnings` are the
-    ones `launch` gives: the resolver's, then the composer's."""
+    ones `launch` gives, the resolver's then the composer's, and then, when the children
+    it turns on set `parent_instructions`, the start context's: those that pass the
+    harness's start total or take more than half of it, or the line that turns is too old
+    to keep them whole. Its `start_plan` is then turns' start plan for the session, the
+    instructions taken off first as kept text, and `start_kept` the length asked."""
+    from . import children
+
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
               or _stamps_refusal(request))
     if bad_id is not None:
@@ -817,8 +837,14 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     else:
         composition = compose.build(request, resolved, env=env,
                                     fork_of_name=_parent_name(reuse_parent))
-    return dataclasses.replace(composition,
-                               warnings=_warnings(resolved, composition))
+    kids = tuple(getattr(resolved, "children", ()) or ())
+    start, lines = children.seat_start(composition.harness, kids, env=env)
+    seat = tuple(f"start context: {line}" for line in lines)
+    kept = len(children.parent_instructions(kid.settings for kid in kids))
+    return dataclasses.replace(
+        composition, start_plan=start,
+        start_kept={children.START_ENTRY: kept} if start is not None else {},
+        warnings=_warnings(resolved, composition) + seat)
 
 
 def prepare(request, composition: Composition,
@@ -936,7 +962,9 @@ def _remote_signin(composition: Composition, launch_env: Mapping[str, str]):
     """The harness's sign-in for a launch from another machine, read in its launch
     environment; raises the refusal its state calls for (see `signin`)."""
     where = here_name()
-    reading = signin_mod.read(composition.harness, launch_env, remote=True, where=where)
+    model = composition.values.get("model")
+    reading = signin_mod.read(composition.harness, launch_env, remote=True, where=where,
+                              model=str(model) if model else None)
     if reading.state == signin_mod.NOT_INSTALLED:
         raise NotInstalledThere(composition.harness, where, reading.found.tried
                                 if reading.found else ())
@@ -969,10 +997,16 @@ def _with_remote(values: Mapping[str, object], remote: Remote | None
 # -- the parts ----------------------------------------------------------------------------
 
 
-def _resolve(request, env: Mapping[str, str] | None = None):
+def _resolve(request, env: Mapping[str, str] | None = None, *,
+             draw_name: bool = True):
     if getattr(request, "replay", False):
         return _replayed(request)
-    resolved = presets.resolve(request, env=env)
+    resolved = accounts.apply(
+        presets.resolve(request, env=env, draw_name=draw_name), env,
+        choice=getattr(request, "account_choice", None),
+        caller_env=getattr(request, "account_caller_env", None),
+        rotation_account=getattr(request, "rotation_account", None),
+        selected=getattr(request, "selected_account", None))
     appended = tuple(getattr(request, "append_flags", ()) or ())
     if not appended:
         return resolved
@@ -1059,13 +1093,16 @@ def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
 
 
 def compared_rows(request: LaunchRequest, *,
-                  env: Mapping[str, str] | None = None) -> dict[str, object]:
+                  env: Mapping[str, str] | None = None,
+                  draw_name: bool = True) -> dict[str, object]:
     """The rows `reuse_mismatch` compares, as `request` resolves fresh: every row of the
     launcher's and its harness's catalogs but the job-owned and per-launch ones, an absent
     row as its unset value, each as `compared_value` gives it (a drawn identity as its
     sequence), and `target` and `stable_prefix` beside them. Two requests with equal
-    answers pass the comparison against each other's launch."""
-    resolved = _resolve(request, env)
+    answers pass the comparison against each other's launch. With `draw_name` False the
+    resolution draws no name: a probe's rows still compare a sequence identity as its
+    sequence."""
+    resolved = _resolve(request, env, draw_name=draw_name)
     rows = {**catalog.launcher().rows, **catalog.load(resolved.harness).rows}
     out: dict[str, object] = {
         "harness": resolved.harness, "target": resolved.target,
@@ -1662,9 +1699,10 @@ def _comms_api():
 
 
 def _with_ids(request, harness: str):
-    """`request` with its request id, and a Claude launch's session id, minted when it
-    gives none. A resume's session id is the one it resumes, never minted; a replay that
-    has none to resume is refused."""
+    """`request` with its request id, and the session id of a launch whose harness the
+    launcher mints it for (`store.MINTED`), minted when it gives none. A resume's session
+    id is the one it resumes, never minted; a replay that has none to resume is
+    refused."""
     if getattr(request, "replay", False):
         session_id = request.session_id
         if request.resume_of:
@@ -1673,7 +1711,7 @@ def _with_ids(request, harness: str):
                 raise Refusal("resume", f"launch {request.row.request_id} has no session id "
                                         "to resume", "a Codex launch made without turns' "
                                                      "host has none: use codex resume")
-        elif harness == "claude" and not session_id:
+        elif harness in store.MINTED and not session_id:
             session_id = str(uuid.uuid4())
         return dataclasses.replace(request,
                                    request_id=request.request_id or str(uuid.uuid4()),
@@ -1688,7 +1726,7 @@ def _with_ids(request, harness: str):
     reuse = getattr(request, "reuse", None)
     if reuse is not None and reuse.kind == "resume":
         session_id = reuse.session_id
-    if harness == "claude" and not session_id:
+    if harness in store.MINTED and not session_id:
         session_id = str(uuid.uuid4())
     return SimpleNamespace(**given, request_id=request_id, session_id=session_id)
 
@@ -1712,7 +1750,7 @@ def _actor(request, caller: Mapping[str, str]) -> str:
 def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
                 handoff_key: str | None = None) -> None:
     """What a launch makes before its start: Claude's system prompt file and settings run
-    file, a plain launch's first-turn run file, a scratch
+    file, a plain or Pi launch's first-turn run file, a scratch
     launch's directory (0700, never removed by the launcher), a new inbox one-off's
     folder (made by notes, `make_inbox`), and the handoff folder its
     identity block names when it has a handoff key. The scratch folder's parent is made
@@ -1736,6 +1774,10 @@ def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
         common.write_settings(composition.settings_file)
     if composition.brief_file is not None:
         common.write_prompt(composition.brief_file)
+    if composition.options_file is not None:
+        common.write_prompt(composition.options_file)
+    if composition.instructions_file is not None:
+        common.write_prompt(composition.instructions_file)
 
 
 def open_hold(request_id: str, name: str, *,
@@ -1984,7 +2026,8 @@ def _result(composition: Composition, request_id: str, session_id: str | None,
         state=started.state, exit_code=started.exit_code, session_id=session_id,
         mode=composition.mode, reason=started.reason, pid=started.pid,
         argv=composition.argv, warnings=warnings,
-        line=started.line or f"launch {request_id} {started.state}",
+        line=(started.line or f"launch {request_id} {started.state}")
+             + _account_note(composition.values, composition.harness),
         outcome=started.outcome, slot=started.slot, base=base, finding=started.finding,
         slot_made=started.slot_made)
 
@@ -1997,7 +2040,21 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
         mode=row.values.get("mode"), reason=row.reason, pid=row.pid, duplicate=True,
         argv=tuple(row.argv), slot=row.slot,
         line=f"launch {row.request_id} was already made; it is {row.state}{reason}, and "
-             "nothing was started again")
+             "nothing was started again" + _account_note(row.values, row.harness))
+
+
+def _account_note(values: Mapping[str, object], harness: str) -> str:
+    """The printed note when an inherited harness folder lost to account resolution."""
+    inherited = values.get(accounts.INHERITED_PROFILE_DIR)
+    if not inherited:
+        return ""
+    account = values.get(accounts.ACCOUNT) or accounts.UNLISTED
+    source = values.get(accounts.ACCOUNT_SOURCE) or "account resolution"
+    facts = harness_table.built_in().get(harness) or harness_table.known().get(harness)
+    variable = facts.own_dir_env if facts is not None and facts.own_dir_env \
+        else "CLAUDE_CONFIG_DIR"
+    return (f"; inherited {variable} {inherited} not used; account {account} "
+            f"from {source}")
 
 
 __all__ = [

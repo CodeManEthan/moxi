@@ -172,13 +172,13 @@ common = true
 
 [relaunch.stuck]
 type = "enum"
-values = ["off", "tell"]
+values = ["off", "tell", "restart"]
 default = "off"
-doc = "What the launcher does when two inputs to one session go unanswered with no model request since the first: off records that it is stuck, keeps redacted pane evidence and sends it no more expiry clears; tell also tells the launch's directors and the operator."
+doc = "What the launcher does when two inputs to one session go unanswered with no model request since the first: off records that it is stuck, keeps redacted pane evidence and sends it no more expiry clears; tell also tells the launch's directors and the operator; restart also closes it from outside and relaunches it from its handoff."
 read = "use"
 label = "A session stops taking input"
 line = "Off still records the stuck mark, keeps redacted pane evidence and sends the session no more expiry clears."
-choices = { off = "record it and stop expiry clears", tell = "also tell its directors and the operator" }
+choices = { off = "record it and stop expiry clears", tell = "also tell its directors and the operator", restart = "also close and relaunch it from outside" }
 group = "Relaunch"
 
 [relaunch.pass_env]

@@ -34,7 +34,9 @@ CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "model_auto_compact_token_limit", "model_context_window",
               "update_check", "skip_git_check", "trust_cwd"}
-LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
+PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
+           "prompt_templates", "mcp", "session_dir", "session_id", "trust_cwd"}
+LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
                  "usage_state_home", "identity", "scope",
                  "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
@@ -49,6 +51,7 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
 def test_each_shipped_catalog_holds_exactly_its_rows():
     assert set(catalog.load("claude").rows) == CLAUDE_ROWS
     assert set(catalog.load("codex").rows) == CODEX_ROWS
+    assert set(catalog.load("pi").rows) == PI_ROWS
     assert set(catalog.launcher().rows) == LAUNCHER_ROWS
 
 
@@ -63,7 +66,7 @@ FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "post
                 "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title"}
 FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
             ("claude", "resume"), ("claude", "plugin_dir"),
-            ("claude", "append_system_prompt_file")}
+            ("claude", "append_system_prompt_file"), ("pi", "session_id")}
 
 
 @pytest.mark.parametrize("harness", [catalog.LAUNCHER, *catalog.HARNESSES])
@@ -110,6 +113,7 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("antigravity", "terminal_sandbox", False),
     ("antigravity", "skip_permissions", False),
     ("opencode", "auto_approve", False),
+    ("opencode", "permission", []),
 ])
 def test_the_posture_rows_and_their_shipped_defaults(harness, name, default):
     row = catalog.load(harness)[name]
@@ -128,7 +132,7 @@ def test_only_the_posture_rows_are_posture():
                        ("antigravity", "mode"), ("antigravity", "settings"),
                        ("antigravity", "terminal_sandbox"),
                        ("antigravity", "skip_permissions"),
-                       ("opencode", "auto_approve")}
+                       ("opencode", "auto_approve"), ("opencode", "permission")}
 
 
 def test_the_owned_rows():
@@ -139,7 +143,7 @@ def test_the_owned_rows():
                      ("codex", "model_auto_compact_token_limit"),
                      ("codex", "model_context_window"),
                      ("codex", "update_check"), ("codex", "skip_git_check"),
-                     ("grok", "cwd")}
+                     ("grok", "cwd"), ("opencode", "cwd"), ("pi", "session_id")}
 
 
 def test_remote_control_is_interactive_only_and_every_other_claude_row_prints_too():
@@ -196,12 +200,15 @@ def test_usage_state_home_is_not_offered_without_usage_interface_7(monkeypatch):
     assert "usage_state_home" not in catalog.offered("claude", everything)
 
 
-def test_the_two_root_flags_are_optional_absolute_paths(tmp_path):
+def test_the_account_and_two_root_flags_are_optional(tmp_path):
     usage_dir = tmp_path / "usage"
-    parsed = catalog.parse(["--profile-dir", "~/private", "--usage-state-home", str(usage_dir)],
+    parsed = catalog.parse(["--account", "work", "--profile-dir", "~/private",
+                            "--usage-state-home", str(usage_dir)],
                            "claude", available=everything)
-    assert parsed.values == {"profile_dir": str(Path("~/private").expanduser()),
+    assert parsed.values == {"account": "work",
+                             "profile_dir": str(Path("~/private").expanduser()),
                              "usage_state_home": str(usage_dir)}
+    assert catalog.launcher()["account"].default == ""
     for name in ("profile_dir", "usage_state_home"):
         row = catalog.launcher()[name]
         assert row.default == "" and row.fork == "copy"
@@ -663,6 +670,26 @@ def test_claude_settings_without_a_posture_entry_pass(settings):
     assert parsed.extra == ("--settings", settings)
 
 
+PI_HELD = {"--agent-dir", "--approve", "--continue", "--export", "--fork", "--mode",
+           "--no-approve", "--no-extensions", "--no-session", "--resume", "--session", "-a",
+           "-c", "-na", "-ne", "-r"}
+
+
+def test_pis_held_flags_are_the_ones_its_help_lists_and_none_passes_on():
+    held = catalog.HELD_FLAGS["pi"]
+    assert set(held) == PI_HELD
+    others = {flag for help_ in catalog.load("pi").helps for flag in help_.others}
+    assert PI_HELD <= others
+    for flag in ("--continue", "--resume", "--session", "-c", "-r"):
+        assert "moxi launcher resume" in held[flag]
+    assert "moxi launcher fork" in held["--fork"]
+    for flag in sorted(PI_HELD):
+        with pytest.raises(catalog.HeldFlag) as caught:
+            catalog.parse(["--", flag], "pi", available=nothing)
+        assert caught.value.token == flag and caught.value.hint == held[flag]
+        assert "a flag of Pi" in caught.value.problem
+
+
 def test_an_unknown_flag_before_the_tail_is_held_to_the_same_refusal():
     with pytest.raises(Owned):
         catalog.parse(["--session-id", "x"], "claude", available=everything)
@@ -797,6 +824,33 @@ def test_a_retired_row_is_refused_when_typed_and_when_checked():
     with pytest.raises(catalog.Retired, match="retired") as caught:
         old.check("x")
     assert caught.value.code == "retired" and caught.value.hint == "use --model"
+
+
+def test_a_config_path_row_parses_and_a_setting_list_checks_its_items():
+    parsed = parse_codex(
+        '[small]\ntype = "string"\ndefault = ""\ndoc = "d"\nfork = "copy"\n'
+        'config_path = "small_model"\nmodes = ["interactive", "exec"]\n'
+        '[cfg]\ntype = "list"\ndefault = []\ndoc = "d"\nfork = "copy"\n'
+        'items = "setting"\nmodes = { interactive = { flag = "" }, exec = { flag = "" } }\n')
+    assert parsed["small"].config_path == "small_model"
+    assert parsed["cfg"].check(["a.b=1", 'x."y.z"=true']) == ["a.b=1", 'x."y.z"=true']
+    with pytest.raises(BadValue):
+        parsed["cfg"].check(["no-equals"])
+
+
+def test_a_config_path_on_a_plain_harness_and_setting_items_off_a_list_are_refused():
+    plain_meta = ('\n[catalog]\nharness = "codex"\ncomposer = "plain"\ncommand = "x"\n'
+                  '[catalog.modes.interactive]\nwords = "x"\ntargets = ["terminal"]\n')
+    with pytest.raises(CatalogError, match="no composer of its own"):
+        catalog.parse_text('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\n'
+                           'fork = "copy"\nconfig_path = "a.b"\nmodes = ["interactive"]\n'
+                           + plain_meta, harness="codex", source="test.toml")
+    with pytest.raises(CatalogError, match='only a list row takes'):
+        parse_codex('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nfork = "copy"\n'
+                    'items = "setting"\nflag = "-x"\nmodes = ["exec"]\n')
+    with pytest.raises(CatalogError, match="dotted path"):
+        parse_codex('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nfork = "copy"\n'
+                    'config_path = "a..b"\nmodes = ["exec"]\n')
 
 
 def test_a_retired_row_takes_no_other_field():

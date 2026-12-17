@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import config
 from moxi import exit as codes
 from moxi import harnesses as harness_table
 from moxi import modules
@@ -361,8 +362,10 @@ def test_a_defaults_skills_warns_of_each_plain_harness_it_refuses():
     assert {(p.where, p.key, p.code, p.level) for p in found} == {
         ("defaults", "skills", "not-carried", presets.WARNING)}
     plain_ones = [h for h in catalog.HARNESSES if catalog.plain(h)]
-    assert len(found) == len(plain_ones)
-    for harness in plain_ones:
+    # OpenCode refuses a skills keep-list at check too, though it is not plain.
+    refusing = [*plain_ones, "opencode"]
+    assert len(found) == len(refusing)
+    for harness in refusing:
         name = harness_table.display_name(harness)
         [line] = [p for p in found if f"every {name} launch " in p.problem]
         assert line.problem.startswith(
@@ -1429,6 +1432,43 @@ def test_check_and_save_validate_agent_roles_against_defaults_profile_dir(
     assert caught.value.code == "no-role"
 
 
+def test_account_pins_are_checked_once_the_core_lists_the_harness(tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    text = (
+        f'[seat.same]\naccount = "main"\nprofile_dir = {toml_string(main)}\n'
+        f'[seat.different]\naccount = "main"\nprofile_dir = {toml_string(backup)}\n'
+        '[seat.unknown]\naccount = "missing"\n')
+    found = errors(text)
+    assert [(problem.where, problem.code) for problem in found] == [
+        ("seat.different", "account-conflict"),
+        ("seat.unknown", "account-conflict"),
+    ]
+    assert "backup" in found[0].problem and "main" in found[0].problem
+    assert "missing" in found[1].problem
+
+
+def test_a_defaults_account_is_checked_even_without_a_preset(tmp_path):
+    home = tmp_path / "accounts" / "main"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(home)},
+    ], by="test")
+    found = errors('[defaults]\naccount = "missing"\n')
+    assert [(problem.where, problem.key, problem.code) for problem in found] == [
+        ("defaults", "account", "account-conflict")]
+
+
+def test_pre_list_account_and_profile_pins_keep_loading(tmp_path):
+    profile = tmp_path / "outside" / "profile"
+    assert errors(
+        f'[seat.old]\naccount = "legacy"\nprofile_dir = {toml_string(profile)}\n') == []
+
+
 def test_roles_reads_the_core_harness_tables_dir(tmp_path):
     from moxi import config
 
@@ -2314,7 +2354,8 @@ def test_check_warns_of_an_unplaced_item_a_bare_launch_fails(monkeypatch):
                       f"recycle_at_limit relaunch does nothing on {who} launch with no "
                       f"preset: it is a {harness} launch, and only a Claude session can be "
                       "exited and relaunched", "launch the seat on Claude")
-                     for who, harness in (("a Codex", "codex"), ("an OpenCode", "opencode"))]
+                     for who, harness in (("a Codex", "codex"), ("an OpenCode", "opencode"),
+                                          ("a Pi", "pi"))]
 
 
 def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):

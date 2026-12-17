@@ -33,6 +33,16 @@
 // rolls at 128 KiB keeping one older generation, and at most once a day the plugin
 // removes the least recently written sessions until the harness folder is under 64 MiB.
 //
+// Host mode. When its environment names turns' OpenCode host (MOXI_TURNS_OPENCODE_HOST,
+// which the host sets in its server's environment), the plugin runs the ping without
+// `--guards-only`, with `--point pre` before the call and `--point after` after it, on
+// OpenCode 1's `tool.execute.after` hook. The ping asks the host, which answers for its
+// own session tree and leaves any other session to the guards-only judging. Before a
+// call the answer is read as above. After it, the answer is `{"context": text}` or `{}`,
+// and a text is appended to the tool's output after a blank line, so the model reads it.
+// An after ping that doesn't answer adds nothing. OpenCode 2's `setup` registers only
+// the before hook, so the host's after-tool text reaches OpenCode 1 runs alone.
+//
 // It uses only the runtime's own modules, so it runs wherever OpenCode does. The default
 // export is its only export.
 
@@ -43,6 +53,8 @@ import { open, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+/** The variable naming turns' OpenCode host, set in the environment of the server it runs. */
+const HOST_ENV = 'MOXI_TURNS_OPENCODE_HOST'
 /** The file beside this one that names the ping's command and the record's path. */
 const SETTINGS_FILE = 'moxi-turns-guards.json'
 /** How long the plugin waits for the ping's answer, in milliseconds. */
@@ -224,14 +236,27 @@ function byRecord(call, facts) {
   return null
 }
 
-/** One output line as the ping's answer, `{answered: true, deny}`, or null when it
- *  doesn't read as one. */
+/** One output line as the ping's answer, `{answered: true, deny, context}`, or null
+ *  when it doesn't read as one. */
 function answerOf(line) {
   let answer = null
   try { answer = line ? JSON.parse(line) : null } catch {}
   if (!answer || typeof answer !== 'object' || Array.isArray(answer)) return null
   return { answered: true,
-           deny: typeof answer.deny === 'string' && answer.deny ? answer.deny : null }
+           deny: typeof answer.deny === 'string' && answer.deny ? answer.deny : null,
+           context: typeof answer.context === 'string' && answer.context
+             ? answer.context : null }
+}
+
+/** The ping's argv for `point` (`pre` or `after`): the settings' command as it is when
+ *  no host is named, and without `--guards-only`, at that point, when one is; null when
+ *  the settings name no command, or for `after` with no host. */
+function pingFor(settings, point) {
+  const ping = Array.isArray(settings.ping) && settings.ping.length
+    && settings.ping.every((w) => typeof w === 'string') ? settings.ping : null
+  if (!ping) return null
+  if (!process.env[HOST_ENV]) return point === 'pre' ? ping : null
+  return [...ping.filter((w) => w !== '--guards-only'), '--point', point]
 }
 
 /** Run the ping on `call`: `{answered: true, deny}` from the first full line that reads
@@ -312,8 +337,7 @@ async function callOf(tool, args, sessionID, callID, cwd, read) {
  *  throws it, so the call doesn't run. */
 async function judge(call) {
   const settings = readJson(join(HERE, SETTINGS_FILE)) ?? {}
-  const ping = Array.isArray(settings.ping) && settings.ping.length
-    && settings.ping.every((w) => typeof w === 'string') ? settings.ping : null
+  const ping = pingFor(settings, 'pre')
   const answer = ping ? await askPing(ping, call, WALL_MS) : { answered: false }
   const reason = answer.answered
     ? answer.deny
@@ -322,6 +346,17 @@ async function judge(call) {
   try { recordRefusal(settings.hook_results, call, call.agent_id, reason) } catch {}
   void sweep(settings.hook_results)
   throw new Error(reason)
+}
+
+/** Under turns' host, ask it about a call that ran, and append its text to the tool's
+ *  output after a blank line. Adds nothing without a host or an answer. */
+async function after(call, output) {
+  const ping = pingFor(readJson(join(HERE, SETTINGS_FILE)) ?? {}, 'after')
+  if (!ping || !output || typeof output !== 'object') return
+  const answer = await askPing(ping, call, WALL_MS)
+  if (!answer.answered || !answer.context) return
+  const before = typeof output.output === 'string' ? output.output : ''
+  output.output = before ? `${before}\n\n${answer.context}` : answer.context
 }
 
 export default {
@@ -338,6 +373,15 @@ export default {
         }
         await judge(await callOf(input.tool, output?.args, input.sessionID, input.callID,
                                  directory, read))
+      },
+      'tool.execute.after': async (input, output) => {
+        if (!process.env[HOST_ENV]) return
+        const read = async () => {
+          const r = await client.session.get({ path: { id: input.sessionID } })
+          return !r || r.error ? null : (r.data ?? r)
+        }
+        await after(await callOf(input.tool, input.args, input.sessionID, input.callID,
+                                 directory, read), output)
       },
     }
   },

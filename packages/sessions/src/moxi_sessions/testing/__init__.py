@@ -19,7 +19,7 @@ files' figures in lines of its own.
 * `CoworkAudit`: a Cowork `audit.jsonl` stream-json log written under a `local_*` session
   folder.
 * `today_at`: a time for a record a test means to be today that stays on today's local
-  date in the first minutes after midnight.
+  date, or a given zone's, in the first minutes after midnight.
 * `archive_tests` and `forget_archive_answers`: how sessions tests archive folders, held
   by a test for a block (never answering, a keep time, a callback as each test starts, a
   stand-in answer), and forgetting the answers this process kept.

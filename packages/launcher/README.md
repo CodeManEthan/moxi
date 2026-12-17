@@ -1,19 +1,19 @@
 # moxi-launcher
 
-Moxi's launcher starts Claude Code, Codex, Grok, Muse and Antigravity sessions. A launch is one call: it
-takes at most one preset, lays the flags you type over it, checks the result against a
-catalog of each harness's flags, composes the command, writes a row to the launch log, and
-starts the session in this terminal, headless, or (with slots) in a tmux slot. The CLI
-calls the same library a script can import, in its own process; there is no service and
-no socket.
+Moxi's launcher starts Claude Code, Codex, OpenCode, Pi, Grok, Muse and Antigravity
+sessions. A launch is one call: it takes at most one preset, lays the flags you type
+over it, checks the result against a catalog of each harness's flags, composes the
+command, writes a row to the launch log, and starts the session in this terminal,
+headless, or (with slots) in a tmux slot. The CLI calls the same library a script can
+import, in its own process; there is no service and no socket.
 
     uv tool install moxi
     moxi install launcher
 
 The launcher needs only `moxi`, Moxi's core, which the first line installs with the
-`moxi` command. Everything else is an optional link (see below). You need Claude Code or
-Codex installed and signed in, with their own accounts; the launcher has no account and
-no cloud service of its own. Install has the details.
+`moxi` command. Everything else is an optional link (see below). You need the harness you
+launch installed and signed in with its own account; the launcher has no account and no
+cloud service of its own. Install has the details.
 
 ## A launch
 
@@ -124,17 +124,37 @@ A plain harness's catalog names its control per mode, as `compaction_off` in the
 table: `args`, the words added after the rows, and `env`, the names set in the child's
 environment. A mode without one launches with the warning.
 
+**Pi.** `moxi launcher run --harness pi` starts Pi's TUI in this terminal. A slot launch
+starts the same TUI there. A headless launch runs `pi -p` and needs a brief or handoff.
+The launcher mints Pi's session id before the start, records it, adds the seat text with
+`--append-system-prompt`, and puts the first turn in a run file it passes as `@<file>`
+after `--`, so the whole turn reaches Pi on every system. One plain line before the file
+tells the model the file is its request. `moxi launcher resume
+SESSION_ID` opens it again with `pi --session SESSION_ID`; an optional resume brief is
+the resumed session's first turn, in the same file form.
+
+Pi's form rows set its model, thinking level, built-in tool set, tool denylist, session
+folder, and whether it loads context files, discovers skills and prompt templates, and
+connects MCP servers. With turns installed, the launch loads turns' Pi extension. The
+extension reads the launcher's compaction control and cancels Pi's automatic compaction.
+On Windows, where turns cannot serve Pi's endpoint, a headless launch is refused before
+it starts because it would run unguarded. Terminal and slot launches still start and Pi's
+extension reports that turns is unavailable. `moxi launcher fork` forks a Pi session
+(see Fork, below). Comms identities on Pi are not built yet; the launcher refuses them
+instead of starting a different kind of session.
+
 Set `moxi config set launcher compaction.enabled true` to keep every harness's own
 compaction default. While compaction is off, a launch cannot set
 `recycle_on_expiry = "compact"`; use `clear`, leave expiry recycling off, or turn
 compaction on.
 
 **Sessions that stop taking input.** The launcher counts an expiry clear that came back
-unconfirmed, a relaunch exit that found no dialog and did not exit, and a self-relaunch
-note that was lost or unconfirmed. Two such inputs after the session's or any subagent's
-newest model request mark the session stuck. From then on expiry asks end quietly as
-`stuck` and send no more clears. The mark keeps the slot pane's last 60 visible rows only
-when secrets can redact them; otherwise it records why the pane was not kept.
+unconfirmed, a relaunch exit that found no dialog, or a dialog it could not answer, and
+did not exit (`no-dialog` or `dialog-unmatched`), and a self-relaunch note that was lost
+or unconfirmed. Two such inputs after the session's or any subagent's newest model
+request mark the session stuck. From then on expiry asks end quietly as `stuck` and send
+no more clears. The mark keeps the slot pane's last 60 visible rows only when secrets
+can redact them; otherwise it records why the pane was not kept.
 
 `relaunch.stuck = "off"`, the shipped default, records the mark and stops the clears.
 `"tell"` also tells the launch's awake directors and the operator. Notices are not sent
@@ -142,6 +162,15 @@ back to the old live session they describe; `relaunch.fallback` supplies another
 when excluding it leaves nobody. `moxi doctor` warns when a live launch would reach only
 the operator's mail. `moxi launcher show` lists direct operator tells and marks that line
 red when its chat ring did not ring, without making the session's overall state red.
+
+`"restart"` sends those notices and starts an outside relaunch. A safety hold before the
+close is told once for that reason and retried at most every 5 minutes while the session
+stays stuck; a newer or open turn ends that retry path. If the job closes the old session
+but the replacement does not come up, or the job disappears or stays open past 15
+minutes, the launcher tells once and starts no more outside relaunches in that launch
+chain until one of its sessions makes a later model request. This keeps a failed
+replacement from becoming a relaunch loop. An error after the close remains repairable
+with `moxi launcher relaunch --from-record RUN`.
 
 An outside relaunch is the close path for a stuck Claude slot launch. Before it acts, it
 confirms that the recorded process still belongs to the launch. It checks for a newer or
@@ -275,8 +304,35 @@ card. No other harness catalog names a `reach` row, so their launches are unchan
 
 For a queued round job on such a harness, the launcher also adds the round stage's
 scratch folder, after the hand-off folder and once only, when rounds names an open
-build whose worktree the job runs in and the folder exists. When it passes none, the
-launch's `reach` line says why, and the launch goes on as before.
+build whose worktree the job runs in and the folder exists. A round's own step, queued
+with `--round` and `--step` and no `--stage` (a design re-check or a retro), gets its
+step's scratch folder the same way: the launcher asks rounds (interface 8,
+`make_step_scratch`) to make it where it is missing, and adds it when rounds reads it
+open, the job runs in the round's folder rounds names, and the folder exists. When it
+passes none, the launch's `reach` line says why, and the launch goes on as before. A
+harness with no `reach` row is not asked, so a Claude or Codex run's folder is made by
+its own `moxi rounds claim`.
+
+**OpenCode.** OpenCode has a composer of its own. In a terminal or a slot it starts
+as `opencode <folder>` with its first turn on `--prompt`; headless it runs
+`opencode run` with the first turn as the message words and `--dir <folder>`.
+Each launch composes one config object from its rows and hands it to OpenCode in
+`OPENCODE_CONFIG_CONTENT`, never writing OpenCode's own config files: `model`
+(`-m`), `agent` (`--agent`), `variant` (its effort: `--variant` headless, else
+the agent's `variant` setting, which needs `--agent`), `small_model`, `steps`
+(the agent's step cap, which needs `--agent`), `permission` (repeatable
+`<tool>[.<pattern>]=allow|ask|deny`, a posture row), `mcp_off` (servers turned
+off for the launch), `instruction_files`, `subagent_depth`, and `config`
+(repeatable `<dotted key>=<value>`: a key a row, the posture or an owner sets is
+refused, naming it). `--no-read-claude-code` keeps the launch from reading
+Claude Code's prompt and skills folders. `auto_approve` (`--auto`) is a posture
+row; its hidden spellings `--yolo` and `--dangerously-skip-permissions` are
+refused as it. A launch takes no comms name, standing instructions or skills
+keep-list in these modes (each refused, `not-carried`); resume and fork refuse it
+(`harness-not-reached`) until a launch can run under turns' OpenCode host, and
+with turns installed a launch still runs as above and says so in a warning line.
+Sign in with `opencode providers login`; the launcher reads no OpenCode sign-in
+status.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
@@ -359,6 +415,16 @@ folder runs `trusted` for this launch only, written nowhere. A folder you want u
 needs one `trust_level = "untrusted"` entry there. `preview` prints which case applied,
 and the launch records it as its `trust` value. The launcher never writes Codex's config.
 
+**Pi folder trust.** A Pi launch settles its folder's trust on the command line, so a
+launch in a fresh folder never waits at Pi's trust question. With the `trust_cwd` row on
+it passes `--approve`, which trusts the folder for this launch only. With it off, your Pi
+trust file (`trust.json` in Pi's agent folder) decides when it saves `true` or `false` for
+the folder or the nearest folder above it, matched as Pi matches paths (without case on
+Windows), and the launcher passes nothing; with no decision there, or a file that can't
+be read, the launch passes `--approve` for this launch only. `preview` prints which case
+applied, and the launch records it as its `trust` value. The launcher never writes Pi's
+trust file.
+
 **Antigravity folder trust.** Every Antigravity slot launch trusts its own folder for
 that launch through one inline settings object, so agy's folder-trust question no longer
 appears there. The object keeps the person's `settings` row object and trusted workspaces,
@@ -415,7 +481,10 @@ default, there is no line.
 
 `moxi launcher preview` takes the same words as `run` and prints the command, the
 resolved comms identity (when the launch binds one) and the environment variables the
-launch would set, starting nothing.
+launch would set, starting nothing. For a launch whose children set
+`parent_instructions`, it also prints the session's start context as turns would share
+it: the total for the harness, then each start entry's room, the launcher's kept
+instructions first (`start_plan` in `--json`).
 
 ### The session's name
 
@@ -567,6 +636,42 @@ and keeps every other byte of the file, comments included: a new key goes straig
 the table's last own key, above any `[defaults.<x>]` sub-table. A change reaches launches
 made after it; a relaunch or resume keeps what its session launched with. `moxi launcher presets check` warns, at `defaults`, of
 what a launch with no preset and nothing typed meets from `[defaults]`.
+
+**Which account a launch runs under.** Every launch resolves to one account of its
+harness, or to `unlisted`, and records it on its launch row. The first of these that
+names one decides: `--account ID` on the command; a preset's `account` key or its
+`profile_dir` (the account whose home holds that folder, or `unlisted` when none does),
+or a rotation entry's `usage_account`; then the core accounts list's default for the
+harness. Accounts are the core list (`moxi config moxi` names its file): an id that
+names no listed account is refused, and a preset whose `profile_dir` and `account`
+name different accounts is refused once the list is configured. Before the list is
+configured, ids keep resolving through usage as they did, a pair that disagrees keeps
+its old resolution, and `moxi doctor` names each such pair and pin as a warning, so it
+is seen before the list makes it a refusal. When no list is configured at all, the one
+implicit account is the folder the launching process itself uses.
+
+When a launch names no account, the list's default wins over a `CLAUDE_CONFIG_DIR`
+the launch inherits from whoever started it. A person's own terminal running the
+harness directly is not a launch and keeps its folder. When an inherited folder
+names a different account than the one resolved, the launch's printed line names
+both (`inherited <the harness's home variable> <folder> not used; account <id> from <source>`),
+and the launch row records the inherited folder beside the account. `moxi doctor`
+also warns when a launcher or queue service's own environment carries
+`CLAUDE_CONFIG_DIR` (a systemd service's effective environment, or a launchd
+plist's `EnvironmentVariables`; a Task Scheduler task carries no service
+environment, so there is nothing to warn about there), since every launch it
+starts would print that line.
+
+A relaunch, repair or resume keeps its row's recorded account and its recorded
+environment, whatever the list or the relaunching shell says now. Its recorded
+account's environment is applied after `relaunch.pass_env` and
+`relaunch.director_pass_env`, so a `CLAUDE_CONFIG_DIR` entry there does not
+change the account; `moxi doctor` names such an entry as removable. The queue's
+room check asks about the account the job will launch on, by the same order,
+asking usage by a configured account's id and, with no configured row of the
+harness, accountless or with the entry's own `usage_account` as before; an
+`unlisted` launch is checked under the entry's limit rule over no readings, as
+an account with no readings is.
 
 **Writing a seat or project preset.** `moxi launcher presets set seat|project NAME
 ROW=VALUE ... [--unset ROW ...]` writes the rows it is given to one preset, making it
@@ -803,7 +908,19 @@ there is no running or queued firing; otherwise it queues the prompt or a named
 under its own heading. A prompt or ask that waits past the earlier child's end starts a
 new child; a reply never starts one. The child's first turn says that later prompts,
 replies and asks may arrive this way. A child harness turns cannot steer is refused
-`not-yet`. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
+`not-yet`.
+
+Such a child (`refire = "feed"` with `lifetime = "until-report"`) starting a new launch
+need not wait for a slow brief. Its builder is called with `later_ok` set in the facts
+and may return a pair: the brief's first text, which the child starts on at once, and a
+function of no arguments that builds the rest. Once the parent has the launch, the
+firing runs that function within the same bound as the builder and steers what it
+returns into the child's open turn under "The rest of your brief:", waiting for the
+child's first turn when it isn't up yet. A rest that fails, runs past the bound or gives
+no text sends one line saying it found nothing, so the child never waits on it. The rest
+goes only to the firing it was built for: once another firing or none is current, it is
+dropped. A builder called without `later_ok` returns the whole brief, as always; a pair
+there launches nothing. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
 already become later turns; `presets check` warns about that pairing.
 
 `parent_replies` is `none` (the default), `feed`, or `feed-and-wait`. The latter two feed
@@ -823,13 +940,27 @@ and a preset that sets a checklist needs turns installed. A child with
 to `[]`. Writing `checklist = []`
 explicitly turns the check off, including when a preset inherits a reply feed.
 `stream_findings = true` lets the child send unchecked findings before its final report.
+With it, `group_by_topic = true` has the child name two or three topics first, tag each
+finding with one of them and send one done line when a topic is finished; turns refuses
+every step out of that order, and the parent reads each finding under its topic and
+`Topic NAME is done` for a finished one. Without `stream_findings` it has no effect.
 `at_limit` is `checked` by default; `as-is` makes turns ask for and accept the report as
 it stands once the child's seconds run limit is reached.
 
 `parent_instructions` is text added to the parent session's start context while the
 child is on, and added again after the parent clears its context. It can tell the parent
 when and how to use `moxi launcher child NAME "<what>"`; the launcher otherwise treats
-the text as written.
+the text as written. It reaches the parent whole: the launcher gives turns the
+instructions of every child on for the launch, one after another, as kept text, which
+turns takes off the start context's total before it shares the rest among the other
+start entries, so a long instruction leaves those entries less room rather than being
+cut. turns cuts kept text only when it passes the whole total. `presets check` and
+`preview` warn, as `child-warning`, when one child's instructions pass the smallest start
+total turns gives any harness, and when the instructions of the children one seat turns
+on together pass its harness's start total (`start.limit_chars` included) or take more
+than half of it; each warning names the characters over, or the room left. With a turns
+too old to keep text whole, the instructions go to the start context as plain text, as
+any other entry's, and `presets check` and `preview` say so in place of those figures.
 
 A session child runs in the first place of its `target` list that can run here: `slot`
 where slots run, `headless` on every system, so `["slot", "headless"]` is a slot you can
@@ -922,6 +1053,62 @@ or streamed finding hidden during the parent's turn and asks the parent to look 
 that turn has ended.
 The preset is refused `not-yet` when the parent harness cannot add hidden context to a
 tool result. The other late-report values remain `at-once`, `next-prompt`, and `log`.
+`late_report` applies only to a child with `delivery = "with-prompt"`. A
+`while-running` child's report and findings reach the parent in plain view as
+deliveries of their own, whatever `late_report` says, and `presets check` warns when
+such a child sets `late_report`, or `stream_findings` with its report to the parent.
+
+These keys compose. A helper fork that reads and searches while the parent answers
+fast, and does the parent's recall for it, is one preset:
+
+```toml
+[child.helper]
+start = "fork"
+target = ["slot", "headless"]
+trigger = "prompt-submit"
+trigger_prompts = "own"          # your own prompts fire it
+hold = "none"                    # the parent answers at once
+delivery = "with-prompt"         # its findings and report go where late_report says
+lifetime = "until-report"        # it ends on its report
+refire = "feed"                  # later prompts and asks reach the running fork
+parent_replies = "feed-and-wait" # the parent's reply reaches it; its report waits for one
+late_report = "wake"             # findings hidden mid-turn, one wake line after
+parent_refuse = ["command:moxi memory search", "command:moxi sessions read"]
+parent_instructions = """Answer at once from what you know. To recall anything from \
+memory or past sessions, ask: moxi launcher child helper "<what>". Tell the person \
+what its findings add. You may act on a topic once it is done."""
+brief = "Recall and connect what this session needs. Read and search only."
+tool_limit = "listed"
+tool_limit_list = ["read", "search", "command:moxi memory search",
+                   "command:moxi sessions read"]
+run_limit_s = 180
+report_grace_s = 60
+
+[child.helper.report]
+to = "parent"
+stream_findings = true           # findings reach the parent before the report
+group_by_topic = true            # under two or three topics, each closed by a done line
+at_limit = "as-is"               # at 180 s it is asked for its report and that stands
+checklist = ["assumptions", "claims"]
+
+[seat.planner.child.helper]      # on for every launch of the planner seat
+```
+
+Each prompt you type fires the fork at once, unheld, while the parent answers. A prompt
+or a `moxi launcher child helper "<what>"` ask that comes while it runs is steered into
+its turn; one that comes once it is ending, or after it has ended, starts the next fork.
+The parent's visible reply is fed in as it appears, and the fork's final report waits
+for the first one. The parent's own memory search and sessions read are refused while
+the child is on, so it asks the fork. Code and file search stay its own, and the fork
+runs both recall commands itself. The fork names its two or three topics first, sends
+each finding under one with `moxi turns report --finding "<text>" --topic "<name>"` and
+closes a topic with `--topic "<name>" --done`. Each finding reaches the parent hidden
+during its turn, or wakes it with one line after the turn, headed by its topic; once a
+topic is done the parent may act on it. The fork's report is refused until it marks every assumption in the parent's
+reply and every claim in your prompt, unless its 180 seconds pass: then it is asked for
+its report, which is taken as it stands, and a fork that sends nothing within the 60
+seconds of grace is ended. A `brief_from` builder can stand in for `brief`. Change a key
+to change one part; `moxi launcher presets check` checks the whole.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. A caller's child with
@@ -1405,7 +1592,14 @@ session's conversation, live or not, and prints the new session's id; the sessio
 goes on as it was. Claude Code gets `--resume PARENT --fork-session` beside the session id
 the launcher mints. Codex needs turns' Codex host, which forks the thread with `--fork
 THREAD_ID` from moxi-turns 0.2.6 on; with an older turns the fork is refused `not-yet`,
-naming the version it needs. The fork runs in this terminal (`--target terminal`, the
+naming the version it needs. Pi gets `--fork PARENT_FILE --session-id NEW`: it names
+the parent by the absolute session file its newest ready recorded (turns' Pi adapter
+reports it, and the launch keeps it as a `record-path` event), never by id. A Pi parent
+with no file recorded is refused `no-record-file`. Before it starts, the fork waits up to
+30 seconds for that file to hold a whole user or assistant message, read through
+sessions' Pi reader; a file that holds none by then is refused `no-parent-file`, so fire
+the fork once the parent's first prompt is under way. A Pi fork with no model on its row
+runs the model of the parent file's newest request, as `provider/model`. The fork runs in this terminal (`--target terminal`, the
 default), a slot (`--target slot`, `--slot N` for one, else the lowest free one), or
 headless (`--target headless`). A headless Claude fork may take `--brief` or
 `--brief-file`, `--handoff-to`, `--warn-at`, and `--wall-clock-s`. It uses the prompt
@@ -1731,7 +1925,11 @@ preset or `[defaults]` naming a machine, and a machine choice in Home's box are 
 
 `moxi launcher signins [--harness H]... [--machine NAME] [--json]` reads, for each harness,
 where its command is and whether it is signed in, with the harness's own status command
-(`claude auth status`, `codex login status`), which spends no model request. A token the
+(`claude auth status`, `codex login status`, `pi auth check --no-refresh`), which spends
+no model request. Pi's check needs a model: a launch's sign-in read passes the launch's
+model with `--model`, and a read with no model, such as `signins` itself, can't tell and
+says to pick a model or run `pi auth login <provider>`. A harness's catalog names that
+flag as `model_flag` in its `[catalog.signin]` table. A token the
 provider revoked shows when the launch fails. Each launch on another machine reads its
 harness's sign-in there before anything is written:
 
@@ -1931,14 +2129,25 @@ brief plus the launch settings passed beside it, never as headers inside it:
 
 The brief's text is copied in at add, so a later edit of the file changes nothing.
 
-Each `[rotation.NAME]` table in `presets.toml` may set `usage_account = "ID"`. The id
-must be a usage account of that entry's harness. The queue applies only that harness's
-own-directory variable for the selected account, removes the variable for its default
-home, and stamps `MOXI_USAGE_ACCOUNT` on the launch. With two configured accounts for a
+Each `[rotation.NAME]` table in `presets.toml` may set `usage_account = "ID"`. Once
+the core accounts list is configured for the harness, the id must name one of its
+accounts, and it must agree with the account its preset pins, or the launch is
+refused; before that, it resolves through usage as it did, and `moxi doctor` warns
+about a pair that disagrees. The queue applies only that harness's own-directory
+variable for the selected account, removes the variable for its default home, and
+stamps `MOXI_USAGE_ACCOUNT` on the launch. With two configured accounts for a
 harness, every entry of that harness must name one. An account-bearing entry is refused
 when usage or the account is unavailable; an accountless entry keeps working without
 usage. Every selected run is bracketed in usage's passive job log from before launch
-until settlement, and its room checks use the same account.
+until settlement, and its room checks use the account the run will launch on (above).
+
+A rotation entry's `[rotation.NAME.limit]` table may set `plan = "HARNESS"`. The key
+names the harness whose plan readings the rule reads and defaults to the entry harness.
+A cross-plan OpenCode rule with `plan = "codex"` is correct only when the lane spends
+the same ChatGPT account's plan. Another account, an API key or another provider spends
+a different limit, and Moxi cannot inspect OpenCode's sign-in. `presets check` warns
+instead of refusing the entry. The room check selects the plan harness's compatible
+account; the launch still uses the entry's `usage_account`.
 
 The settings, each a flag of `queue add`:
 
@@ -2124,8 +2333,9 @@ an entry in rotation it may run on is refused at add, naming the entry
 there.
 
 A queued slot run is exited by its waiter, with `moxi launcher exit-session`, once its
-first turn has ended and the session reads quiet; a held exit is tried again every 30
-seconds. A plain harness's run is read from the harness's own record through sessions
+first turn has ended, turns counts no agent it started still running (a subagent, or on
+Codex a background terminal; an unread count holds it too), and the session reads quiet;
+a held exit is tried again every 30 seconds. A plain harness's run is read from the harness's own record through sessions
 instead: the waiter exits it only when two reads 30 seconds apart both show its last
 turn ended, with no background command still to come back and the same last record. A
 plain run whose record can't be read that way, and a row with no start time, are read
@@ -2496,11 +2706,22 @@ after it picks), and when the switch is turned off with `queue.on_switch_off = "
 (the default; each run's waiter reads the switch every 30 seconds). The ask is one steer
 through turns into the turn now running: stop at a consistent point, commit what is done,
 write the hand-off to the run's file, and end the turn. Nothing is interrupted or ended.
-A run turns can't reach
-(a plain harness, a headless Codex run where turns' Codex host can't start) gets no steer
-and runs to its end or its wall-clock bound. Each ask is a `wrap` event on the job, with
-why and what came of it. A run asked that writes `state: left` continues with its
-hand-off and never counts toward `hand-off-loop`. With `finish` the switch-off asks
+A run turns can't reach (a plain harness, a headless Codex run where turns' Codex host
+can't start) gets no steer and runs to its end or its wall-clock bound. Each ask is a
+`wrap` event on the job, with why and what came of it. When turns can't say within 30
+seconds that the steer went in (`unconfirmed`), or the steer can't reach the run
+(`unreachable`), the queue says so: the job's notify name is told once, `queue list`'s
+running row adds `wrap-up asked <time>, not confirmed: it may run to its end (wall clock
+<time>)` or `wrap-up can't reach it: it runs to its end (wall clock <time>)`, and the
+waiter's line says the same, each with `moxi launcher queue remove --end <job>` to end
+it now. For an `unconfirmed` ask the waiter reads the same delivery again every 30
+seconds, until turns says it started, was refused or was lost, or the run ends (or, for
+a switch-off ask, the switch is on again); a late start writes a second `wrap` event,
+outcome `started`, detail `late`, and the warning goes from `queue list`. A headless
+Claude run (`claude -p`) takes the steer at its next turn, not mid-turn: turns delivers
+and starts it, but Claude Code finishes the turn it is in first, so a long turn can still
+run to its end or its wall clock. A run asked that writes `state: left` continues with its hand-off and never counts toward
+`hand-off-loop`. With `finish` the switch-off asks
 nothing and running jobs run to their end. Either way the switch-off launches nothing
 more, and a wrapped-up job continues once the switch is on again.
 
@@ -2508,9 +2729,14 @@ A queued run's waiter settles its own job when the run ends (a slot run gets a w
 its own too), under the lock. The outcomes, first match wins: off its branch, or its
 history rewritten, `failed` `off-branch`; ended by `queue remove --end`, `removed`; ended
 with no end written, `continuing` the first time and `failed` `lost` the second; ended at
-its wall-clock bound, by its hand-off as above; status 0, `done`; non-zero while usage
-reads a window of its harness at its limit, `continuing` as a cut-off; any other non-zero,
-`failed` `exit <n>`. A run's end is known only from the one `ended` event a live process
+its wall-clock bound, by its hand-off as above; non-zero while usage reads a window of
+its harness at its limit, `continuing` as a cut-off; a run whose launch set a run limit
+(`run_limit_s` or `run_limit_calls`) and whose session turns reports a run-limit refusal
+for, or can't tell (turns' `run_limit_reached`), never `done` on its status alone: with
+`state: done`, `done`, told that the run limit stopped it after it said it was done; with
+no hand-off, `failed` `run-limit`, told (a `state: left` from such a run is a hand-off
+nobody asked for, toward `hand-off-loop`); status 0, `done`; any other non-zero, `failed`
+`exit <n>`. A run's end is known only from the one `ended` event a live process
 wrote when it saw it end: the headless waiter, the slot waiter seeing the session gone
 while the slot's tmux server still answers (no status, so `done`), or the ender at the
 bound. A run gone with no such event and no live waiter, headless or slot (a machine
@@ -2589,20 +2815,23 @@ queue's events, newest first.
 
 The launcher's second timer, `watch`, runs `moxi-launcher-watch` every 5 minutes. It tells
 the queue owner (comms' `policy.queue_owner`) when the queue stops, and a round's lead
-when its launched session goes cold with work out. It acts only while `watch.enabled` is
-on (`moxi config set launcher watch.enabled true`); `moxi launcher watch` runs one pass by
-hand, `--dry-run` reads and prints what it would tell and writes and sends nothing, and
-`--json` prints `{queue: {reading, at, told}, cold: [{lead, session, since, told}],
-cold_failed}` on stdout, where `cold_failed` is null or why the cold-lead half failed, and
-sends the lines the pass says to stderr.
+when its launched session goes cold with work out. Those two checks act only while
+`watch.enabled` is on (`moxi config set launcher watch.enabled true`). With
+`relaunch.stuck = "restart"`, every pass also ends and tells stale or overdue outside
+relaunch jobs and retries eligible holds, even while `watch.enabled` is off. `moxi
+launcher watch` runs one pass by hand, `--dry-run` reads and prints what it would tell and
+writes and sends nothing, and `--json` prints `{queue: {reading, at, told}, cold: [{lead,
+session, since, told}], cold_failed}` on stdout, where `cold_failed` is null or why the
+cold-lead half failed, and sends the lines the pass says to stderr.
 
 **It has no switch of the core's.** A gated timer reads its switch from the launcher's
 config file through the core's gate, and a file that won't parse stops every timer gated
 on it. So `watch` is declared at run time with no switch, and each pass reads its settings
 itself and copies them into its record, `watch.json` beside the launch log. While the
 config can't be read (it won't parse, or holds a value of the wrong type), the watch acts
-on the settings it copied last, and does nothing if it never read them or they had the
-watch off. So a broken config is told too, once the watch was on before it broke.
+on the settings it copied last, and does nothing if it never read them or both the watch
+and stuck-session restart were off. So a broken config is told too, once the watch was on
+before it broke, and copied restart settings can still tend outside jobs.
 
 **A queue stop.** The watch never takes the queue's lock. It reads the queue timer's run
 lines (`STATE/launcher/runs.jsonl`, which the core's gate writes when a run ends) and
@@ -3230,6 +3459,9 @@ Set with `moxi config set launcher <key> <value>`:
 - `relaunch.name_wait_s` (15): how long a relaunch waits for the old session's comms name
   to be let go.
 - `relaunch.follow_s` (300): how long a director's relaunch, or a repair, follows its run.
+- `relaunch.stuck` (`off`): what to do after two unanswered inputs mark a session stuck:
+  `off` only stops later clears, `tell` also tells awake directors and the operator, and
+  `restart` also starts and tends an outside relaunch.
 - `relaunch.fallback` (empty): a comms identity told of a failed relaunch when the launch
   has no director, or when the notice to its directors is refused or fails.
 - `relaunch.pass_env` (empty): variable names a self relaunch, a repair or a resume
@@ -3241,9 +3473,11 @@ Set with `moxi config set launcher <key> <value>`:
   provider's keys), list it here: the launcher never records a credential, so without
   this a relaunched or resumed session starts signed out. `MOXI_USAGE_STATE_HOME` is
   refused here: all usage readers and writers on a machine share one canonical store.
+  `CLAUDE_CONFIG_DIR` is refused here too: it would override the launch row's recorded
+  account.
 - `relaunch.director_pass_env` (empty): the same for a director's relaunch, read from
   the director's environment. Empty, nothing of the director's reaches the session;
-  `MOXI_USAGE_STATE_HOME` is refused here too.
+  `MOXI_USAGE_STATE_HOME` and `CLAUDE_CONFIG_DIR` are refused here too.
 - `relaunch.notice_retry_s` (30): how long a refused notice is tried again.
 - `wake_guard.enabled` (on): whether the wake guard runs where cache is installed (see
   "The wake guard").

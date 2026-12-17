@@ -18,7 +18,7 @@
 
 import { html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api } from "/m/ui/client.js";
+import { api, times } from "/m/ui/client.js";
 
 import { Feed, failureWhy, parseListing, parseWindow, refusedText } from "./feed.ts";
 import type { Listing, Row, WindowAnswer } from "./feed.ts";
@@ -207,7 +207,7 @@ export abstract class SessionView extends LitElement {
 
   /** The header's facts as `fields` (none when null), the link to the parent session,
    * "Earlier" and the records. */
-  protected renderTurns(target: Target, answer: WindowAnswer, fields: Field[] | null = headerFields(answer)) {
+  protected renderTurns(target: Target, answer: WindowAnswer, fields: Field[] | null = headerFields(answer, times)) {
     const parent = parentOf(answer, target);
     const shown = pages(answer, this.#earlier);
     const start = shown.startLine !== null ? this.startLine(target) ?? shown.startLine : null;

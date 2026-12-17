@@ -58,9 +58,10 @@ Contract anchors:
   * the unanswered record: a shim that drops a debt
     whose reminder was ignored says so with an `unanswered` notify from its binding's
     own connection. The daemon keeps these in memory until the owing name's next
-    payment to that author lands in the sent index, the message passes `OWED_TTL`, or
-    the owing binding ends; `moxi comms agents` lists them and the author's next prompt delta
-    shows the ones naming it. No timer runs for this index.
+    payment to that author lands in the sent index, including `operator` for a configured
+    operator name, the message passes `OWED_TTL`, or the owing binding ends; `moxi comms
+    agents` lists them and the author's next prompt delta shows the ones naming it. No
+    timer runs for this index.
 
 Routing stays memory-only. What the daemon also does is record custody in the binding
 history (`bindings.py`): the two moments it alone witnesses -- the bind, and the
@@ -108,7 +109,7 @@ from .record import Forbidden
 from .replies import SentEntry
 from .provision import NAMES
 from .scoping import (GLOBAL, NAME_RE, OPERATOR_NAME, identity_of, is_auto_name, qualify,
-                      split_tag, tag_matches)
+                      split_tag, tag_matches, tag_matches_address)
 
 log = logging.getLogger("comms.daemon")
 
@@ -589,8 +590,9 @@ class Daemon:
         self.sent_by_id: dict[str, SentEntry] = {}
         self.sent_floor: float | None = None
         self._sent_feeds = 0
-        #: (owing qualified name, message id) -> {"owing", "author", "message_id", "at"}:
-        #: debts a shim dropped with their reminder ignored.
+        #: (owing qualified name, message id) -> {"owing", "author", "message_id", "at",
+        #: "operator"}: debts a shim dropped with their reminder ignored. `operator`
+        #: says the author is one of the operator's addresses.
         #: It names no standing: it says which message went unanswered, by whom.
         self.unanswered: dict[tuple, dict] = {}
         self.injected_through: dict[str, str] = {}
@@ -2858,17 +2860,20 @@ class Daemon:
                 self._trim_sent()
             # The unanswered record's first drop: the owing name's payment landed.
             for key, row in list(self.unanswered.items()):
-                if self._pays(entry, row["owing"], row["author"], row["message_id"]):
+                if self._pays(entry, row["owing"], row["author"], row["message_id"],
+                              operator=bool(row.get("operator"))):
                     del self.unanswered[key]
 
-    def _pays(self, entry: SentEntry, owing: str, author: str, message_id: str) -> bool:
+    def _pays(self, entry: SentEntry, owing: str, author: str, message_id: str, *,
+              operator: bool = False) -> bool:
         """Is `entry` `owing`'s payment of `author`'s message `message_id`? Its
-        own message to the author, after the message, not asking back with `once`."""
+        own message to the author, after the message, not asking back with `once`.
+        `operator` lets the shared operator address pay a configured-name debt."""
         if entry.author != owing or entry.posture == POSTURE_ONCE:
             return False
         if _as_id(entry.id) <= _as_id(message_id):
             return False
-        return any(tag_matches(t, author) for t in entry.tags)
+        return any(tag_matches_address(t, author, operator=operator) for t in entry.tags)
 
     def _note_unanswered(self, conn, frame: dict) -> None:
         identity = str(frame.get("identity") or "")
@@ -2880,17 +2885,25 @@ class Daemon:
             at = float(frame.get("at"))
         except (TypeError, ValueError):
             at = self.clock()
+        operator = False
+        try:
+            with self._db() as db:
+                operator = author in directory.operator_names(db)
+        except Exception:                                          # noqa: BLE001
+            log.info("reading operator names for an unanswered notify failed; only the "
+                     "exact author address can clear it", exc_info=True)
         with self._lock:
             b = self.bindings.get(identity)
             if b is None or b.conn is not conn:
                 log.info("dropped an unanswered notify for %s from a connection that does "
                          "not hold it", identity)
                 return self._not_bound(None)
-            if any(self._pays(e, identity, author, message_id)
+            if any(self._pays(e, identity, author, message_id, operator=operator)
                    for e in self.sent.get(identity, ())):
                 return          # paid already, between the shim's query and this notify
             self.unanswered[(identity, message_id)] = {
-                "owing": identity, "author": author, "message_id": message_id, "at": at}
+                "owing": identity, "author": author, "message_id": message_id, "at": at,
+                "operator": operator}
         log.info("unanswered: %s ended a turn without answering %s's msg %s", identity,
                  author, message_id)
 
@@ -2902,7 +2915,8 @@ class Daemon:
             del self.unanswered[key]
         rows = sorted(self.unanswered.values(), key=lambda r: _as_id(r["message_id"]))
         return [{"owing": r["owing"], "author": r["author"],
-                 "message_id": r["message_id"], "for": now - r["at"]} for r in rows]
+                 "message_id": r["message_id"], "for": now - r["at"],
+                 "operator": bool(r.get("operator"))} for r in rows]
 
     def _trim_sent(self) -> None:
         """Drop entries older than `OWED_TTL`. Under the lock."""
@@ -2961,7 +2975,9 @@ class Daemon:
                 "referents": {"4611…580": {"own": true, "posture": "open"} | null},
                 "awaiting": ["worker@proj-a"], "undelivered": false, "floor": 1759…}
 
-        `sent`: for each author, `identity`'s entries addressed to it after that id, tags matched literally in `identity`'s scope.
+        `sent`: for each author, `identity`'s entries addressed to it after that id. A
+        configured operator name also matches `operator`; other tags match literally in
+        `identity`'s scope.
         `referents`: for each id, whether it is `identity`'s own message and its posture,
         or null when the index does not hold it. `awaiting`: the bound names `identity`
         has a verified part-1 `[reply-once]` ask to, within `ASK_TTL`, that have not yet
@@ -2978,6 +2994,8 @@ class Daemon:
         authors = {str(a): str(i) for a, i in raw.items()}
         referents = [str(r) for r in (frame.get("referents") or ())]
         now = self.clock()
+        with self._db() as db:
+            operator_names = directory.operator_names(db)
         with self._lock:
             mine = list(self.sent.get(identity, ()))
             sent = {}
@@ -2985,7 +3003,9 @@ class Daemon:
                 sent[author] = [
                     {"id": e.id, "posture": e.posture}
                     for e in mine if _as_id(e.id) > _as_id(after)
-                    and any(tag_matches(t, author) for t in e.tags)]
+                    and any(tag_matches_address(t, author,
+                                                operator=author in operator_names)
+                            for t in e.tags)]
             refs = {}
             for rid in referents:
                 e = self.sent_by_id.get(rid)

@@ -46,9 +46,13 @@ def test_the_flags_give_launchs_keywords(tmp_path):
                                    "permission": {"bash": "ask"}}))
     words = tmp_path / "instructions.md"
     words.write_text("Answer in one line.")
+    extra = [str(tmp_path / "one.md"), str(tmp_path / "two.md")]
     got = _args(tmp_path, "--options-file", str(options), "--model", "p/flag",
-                "--instructions-file", str(words), "--resume", "ses_1")
+                "--instructions-file", str(words),
+                "--instruction-file", extra[0], "--instruction-file", extra[1],
+                "--resume", "ses_1")
     assert got == {"cwd": str(tmp_path), "instructions": "Answer in one line.",
+                   "instruction_files": extra,
                    "options": {"model": "p/flag", "default_agent": "plan",
                                "permission": {"bash": "ask"}},
                    "resume": "ses_1", "fork": None, "window": True, "asks": None}
@@ -130,9 +134,10 @@ def test_the_entry_is_declared_and_needs_no_extra():
 @pytest.mark.parametrize("binary,unix,available", [
     ("/x/opencode", True, True),
     (None, True, False),
-    ("/x/opencode", False, False),
+    ("/x/opencode", False, True),
+    (None, False, False),
 ])
-def test_the_host_is_available_with_a_binary_and_unix_sockets(monkeypatch, binary, unix,
+def test_the_host_is_available_by_the_binary_alone(monkeypatch, binary, unix,
                                                                available):
     import moxi_turns
 
@@ -140,11 +145,36 @@ def test_the_host_is_available_with_a_binary_and_unix_sockets(monkeypatch, binar
     if unix:
         monkeypatch.setattr(socket, "AF_UNIX", object(), raising=False)
     else:
-        # A Windows Python without Unix sockets.
+        # A Windows Python without Unix sockets gives the same answer.
         monkeypatch.delattr(socket, "AF_UNIX", raising=False)
     assert moxi_turns.opencode_host_available is opencode_host.opencode_host_available
     assert moxi_turns.opencode_host_available() is available
     assert "opencode_host_available" in moxi_turns.__all__
+
+
+def test_no_opencode_host_module_names_a_raw_socket():
+    import moxi_turns.guards_ping as guards_ping
+    import moxi_turns.opencode as _opencode
+    import moxi_turns.opencode_host as _opencode_host
+    import moxi_turns.opencode_plugin as _opencode_plugin
+    import moxi_turns.opencode_server as _opencode_server
+
+    for module in (_opencode, _opencode_host, _opencode_server, _opencode_plugin,
+                   guards_ping):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        for name in ("AF_UNIX", "protocol.connect", "protocol.probe", "LineConn"):
+            assert name not in source, (module.__name__, name)
+
+
+def test_opencode_launch_config_is_public():
+    from pathlib import Path as _Path
+
+    assert "launch_config" in opencode.__all__
+    assert opencode.launch_config({"model": "p/m"}, None) == {"model": "p/m"}
+    given = _Path("/x/instructions.md")
+    assert opencode.launch_config({}, given) == {"instructions": [str(given)]}
+    assert opencode.launch_config({}, given, ["/x/one.md", "/x/two.md"]) == {
+        "instructions": [str(given), "/x/one.md", "/x/two.md"]}
 
 
 # -- the window, in process ------------------------------------------------------------------

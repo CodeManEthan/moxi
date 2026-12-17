@@ -409,6 +409,19 @@ text, removes its small outcome records after 90 days, and `moxi memory status` 
 the last seven days. To compare noted sessions with others, keep `reminder.enabled` on: the
 note opens with the reminder's sentence, so both groups then see it.
 
+None of these tells a session to run a command its launch refuses it, as a launcher
+child's `parent_refuse` does for its parent session (turns' `refused_command` reads the
+session's refusal stamp):
+
+- refused `moxi memory search`: the start line keeps only its sentence about `moxi
+  sessions read`, and the prompt sends neither the reminder nor the note;
+- refused `moxi sessions read`: the start line keeps only its sentences about `moxi memory
+  search`, the lists are left out (the session's row and identity are still written), and
+  the note leaves out its closest sessions' read commands;
+- refused both: no start line, no lists and nothing at a prompt.
+
+A session with no refusal stamp, such as the child itself, gets everything above.
+
 A launch through turns also lets the two commands the start line names run without an
 approval prompt: Claude Code gets `Bash(moxi memory search:*)` and `Bash(moxi sessions
 read:*)`, OpenCode the matching `bash` rules. The second also lets `moxi sessions read
@@ -685,11 +698,20 @@ there is no prompt, it:
    the project's best hits and its notes directory's best files, then the whole index's
    best hits and the notes root's best files that the project's part didn't already
    show, each part under its own heading in the brief. The notes are read whole,
-   however many files there are, and a notes directory that doesn't exist counts as
-   none. A text with no keyword gets no first search;
+   however many files there are, each file once per first search, and a notes directory
+   that doesn't exist counts as none. A keyword matches with case ignored, except that a
+   letter outside ASCII that folds to ASCII letters (a long s, a sharp s, the Kelvin
+   sign, a ligature) doesn't match an ASCII keyword. The parts' session searches and the
+   notes scan run at once. A text with no keyword gets no first search;
 2. writes the brief with those hits, where the recall may look further, and how it
    answers: as soon as it has one useful point (from the first search alone when that
    holds one), at most `recall.max_points` points, or the single word `NOTHING`.
+
+When the launcher can steer a later part into the child's open turn (a child with
+`refire = "feed"` and `lifetime = "until-report"` starting a new fork), the brief does
+not wait for the first search: the child starts with the brief, which says the first
+search's hits are on their way and not to wait for them, and the hits follow within
+seconds under "The rest of your brief:".
 
 With neither a prompt nor a caller's text there is no brief, and the child doesn't
 start. The brief reads memory's config at each firing; a config in error refuses the

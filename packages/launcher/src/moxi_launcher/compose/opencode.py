@@ -1,0 +1,319 @@
+"""The OpenCode composer: a launch's values in, its argv and stamped environment out.
+
+The mode follows from the target and turns:
+
+| | in this terminal or a slot | headless |
+|---|---|---|
+| turns absent, or its OpenCode host can't start | `interactive` (`opencode`) | `run` (`opencode run`) |
+| turns present, host can start | `host`, with a window | `host`, no window |
+
+    interactive  opencode <cwd> [--prompt <first turn>] [-m M] [--agent A] [--auto]
+                 env: OPENCODE_CONFIG_CONTENT=<config>
+    run          opencode run <first turn> --dir <cwd> [-m M] [--agent A]
+                 [--variant V] [--format F] [--title T] [--auto]
+                 env: as interactive
+    host         moxi-turns-opencode-host --cwd <cwd> [--model M] [--agent A]
+                 --options-file <file> [--instructions-file F]
+                 [--auto-approve] [--resume SESSION | --fork SESSION] [--no-window]
+
+Until turns' host can start (its entry installed and an `opencode` binary
+resolving), a launch with turns runs as one without it (`interactive`, or
+`run` headless) and says so in one warning line. Flags passed on
+(`extra_flags`) go to the OpenCode command in `interactive` and `run`; the
+host takes only its own flags, so a launch under it with flags passed on is
+refused (`NotCarried`), never dropped.
+
+**The config object.** One JSON object is built from the `config` row's items,
+underneath the config rows (`catalog.Row.config_path`): a row wins over the same
+path in `config`. Its bytes are written with sorted keys. In `interactive` and
+`run` they go in `OPENCODE_CONFIG_CONTENT`; in `host` they go in a private run
+file the host reads (`--options-file`), since turns' host owns that variable. The
+`instruction_files` row is carried separately as repeatable `--instruction-file`
+flags because the host owns the config object's `instructions` key; turns puts its
+own instructions file first, then these.
+A `config` item whose key a row, the posture or an
+owner sets is refused (`catalog.refuse_config_keys`). A row whose path names
+`<agent>` (`steps`, and `variant` outside `run`) composes only when the `agent`
+row is set (`NeedsAgent`): the agent OpenCode would run is the user's
+`default_agent`, else `build`, read from files the launcher does not merge, and
+a guessed name could set the wrong agent. `variant` in `run` goes on `--variant`
+and needs no agent. `mcp_off` sets `enabled = false` under each named server.
+
+**The first turn.** `interactive` takes it on `--prompt`; `run` as the message
+words; `host` delivers it through turns once the session is ready
+(`Composition.first`), as the launcher does for Codex's host. In `interactive`
+and `run` the posture line goes on its second line, as Codex's non-host modes
+do; in `host` it goes in the instructions file. A headless launch with no first
+turn is refused (`NoBrief`). A headless host launch has no prompt on its argv,
+so the deliverer that sends its first turn ends the host once that turn ends.
+
+**Instructions and the identity block.** In `host` mode they go in the host's
+`--instructions-file` (the identity block, the seat's instructions and the
+posture line), which turns names in OpenCode's `instructions`. `interactive`
+and `run` can't carry them: a seat with instructions there is refused
+(`NotCarried`), naming the host as the way.
+
+**What no mode carries yet.** A comms name (`identity`, `scope`, `director`)
+is refused (`NotCarried`), naming `moxi comms opencode`: comms' OpenCode
+wrapper does not run on turns' host yet. A `skills` keep-list is refused until
+it maps to `permission.skill`. A resume (`Context.resume`) or a fork
+(`Context.fork_of`) goes through the host's `--resume` or `--fork`; in another
+mode it is refused (`NotYet`), naming turns' OpenCode host.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+
+from .. import catalog
+from . import common
+from .common import Composition, Context, NoBrief, NotYet, PromptFile
+
+HARNESS = "opencode"
+#: The environment name the composed config object goes in, outside host mode.
+CONFIG_ENV = "OPENCODE_CONFIG_CONTENT"
+#: The environment name that keeps OpenCode from reading Claude Code's files.
+DISABLE_CLAUDE_CODE_ENV = "OPENCODE_DISABLE_CLAUDE_CODE"
+#: The warning a launch with turns gets when its OpenCode host can't start.
+HOST_WARNING = ("turns' OpenCode host can't start here, so this OpenCode launch "
+                "runs without turns")
+#: The flag rows in the order they are composed, after the mode's own words.
+ORDER = ("model", "variant", "agent", "auto_approve", "title", "output_format")
+#: The rows the host spells as its own flags, in argv order.
+HOST_ORDER = ("cwd", "model", "agent", "auto_approve")
+
+
+class NotCarried(catalog.Refused):
+    """A row set for an OpenCode launch that its mode can't carry."""
+
+    code = "not-carried"
+
+
+class NeedsAgent(catalog.Refused):
+    """A config row whose path names the launch's agent, set with no `agent` row."""
+
+    code = "needs-agent"
+
+    def __init__(self, row: str):
+        super().__init__(row, f"{row} sets a setting of the launch's agent, and no "
+                              "agent row names one",
+                         "set agent too, or leave " + row + " out")
+
+
+def mode_of(target: str, *, identity: str | None = None, turns: bool = False,
+            host_available: bool = False
+            ) -> tuple[str, bool, list[str]]:
+    """The command an OpenCode launch composes, whether it goes with turns, and any
+    warning line: `host` with turns when turns' OpenCode host can start, else
+    `run` headless or `interactive`, with one warning line when turns is
+    installed but the host can't start. A launch with a comms name is refused
+    (`NotCarried`), naming `moxi comms opencode`."""
+    if identity:
+        raise NotCarried("identity", "an OpenCode launch takes no comms name yet",
+                         "give an OpenCode session a name with moxi comms opencode, "
+                         "or launch without an identity")
+    if turns and host_available:
+        return "host", True, []
+    mode = "run" if target == "headless" else "interactive"
+    return mode, False, [HOST_WARNING] if turns else []
+
+
+def _mode(values: Mapping[str, object], ctx: Context) -> str:
+    """The launch's mode: the resolver's when the context carries it, else
+    `host` with turns and its host, `run` headless, else `interactive`."""
+    target = str(values.get("target") or "terminal")
+    if ctx.mode is not None:
+        if ctx.mode not in catalog.MODES[HARNESS]:
+            raise ValueError(f"opencode has no mode {ctx.mode!r}")
+        if ctx.mode == "host" and not ctx.host:
+            raise ValueError("an OpenCode launch in host mode needs turns' "
+                             "OpenCode host")
+        return ctx.mode
+    if "turns" in ctx.modules and ctx.host:
+        return "host"
+    return "run" if target == "headless" else "interactive"
+
+
+def _set(obj: dict, parts: tuple[str, ...], value: object) -> None:
+    """Set `value` at the dotted `parts` in `obj`, making tables on the way; a
+    later set at the same path wins."""
+    cur = obj
+    for part in parts[:-1]:
+        nxt = cur.get(part)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cur[part] = nxt
+        cur = nxt
+    cur[parts[-1]] = value
+
+
+def config_object(values: Mapping[str, object], mode: str) -> dict:
+    """The one config object a launch composes: the `config` row's items
+    underneath the config rows, which win at the same path. Raises `ConfigKey`
+    for a refused `config` key and `NeedsAgent` for an `<agent>` row set with no
+    `agent` row (`variant` in `run` is a flag and takes part in neither)."""
+    cat = catalog.load(HARNESS)
+    items = [str(item) for item in values.get("config") or ()]
+    catalog.refuse_config_keys(HARNESS, items)
+    obj: dict = {}
+    for item in items:
+        parts, value = catalog.parse_setting(item, "config")
+        _set(obj, parts, value)
+    agent = str(values.get("agent") or "")
+    for row in cat:
+        path = row.config_path
+        if path is None or row.name == "config":
+            continue
+        value = values.get(row.name)
+        if not row.sets(value):
+            continue
+        if row.name == "instruction_files" and mode == "host":
+            continue
+        if row.name == "variant" and mode == "run":
+            continue
+        parts = tuple(path.split("."))
+        if "<item>" in parts:
+            for item in value:  # type: ignore[union-attr]
+                _set(obj, tuple(str(item) if part == "<item>" else part
+                                for part in parts), value=False)
+            continue
+        if "<agent>" in parts:
+            if not agent:
+                raise NeedsAgent(row.name)
+            parts = tuple(agent if part == "<agent>" else part for part in parts)
+        if row.name == "permission":
+            table: dict = {}
+            for item in value:  # type: ignore[union-attr]
+                item_parts, item_value = catalog.parse_setting(item, row.name)
+                _set(table, item_parts, item_value)
+            _set(obj, parts, table)
+        elif row.type == "list":
+            _set(obj, parts, [str(item) for item in value])  # type: ignore[union-attr]
+        else:
+            _set(obj, parts, value)
+    return obj
+
+
+def compose(values: Mapping[str, object], ctx: Context) -> Composition:
+    """Compose one OpenCode launch. Pure: reads only `values` and `ctx`."""
+    cat = catalog.load(HARNESS)
+    values = common.with_defaults(HARNESS, values)
+    asked = values
+    for name, words in (("identity", "a comms name"), ("scope", "a comms scope"),
+                        ("director", "comms directors")):
+        if catalog.is_set(values.get(name)):
+            raise NotCarried(name, f"an OpenCode launch takes no {words} yet",
+                             "give an OpenCode session a name with moxi comms "
+                             "opencode, or launch without one")
+    if catalog.is_set(values.get("skills")):
+        raise NotCarried("skills", "an OpenCode launch keeps no skills by name yet",
+                         "leave skills out of an OpenCode launch")
+    target = str(values.get("target") or "terminal")
+    mode = _mode(values, ctx)
+    host = mode == "host"
+    if ctx.resume and ctx.fork_of:
+        raise ValueError("a launch is a resume or a fork, not both")
+    if (ctx.resume or ctx.fork_of) and not host:
+        act = "resume" if ctx.resume else "fork"
+        raise NotYet(act, f"only turns' OpenCode host {act}s an OpenCode session, "
+                     f"and this launch runs in {mode} mode",
+                     "install moxi-turns with its OpenCode host, or launch without turns")
+    if ctx.resume and not ctx.session_id:
+        raise ValueError("an OpenCode resume needs the session id it resumes")
+    has_instructions = bool(ctx.instructions and ctx.instructions.strip()) \
+        or catalog.is_set(values.get("instructions")) \
+        or catalog.is_set(values.get("instructions_file"))
+    if has_instructions and not host:
+        raise NotCarried("instructions", "an OpenCode launch in this mode takes no "
+                         "standing instructions", "launch under turns' OpenCode "
+                         "host, which carries them in its instructions file")
+    cwd = common.cwd_of(values)
+    posture = ctx.posture_of(values)
+    text = common.first_turn(ctx.actor, brief=ctx.brief,
+                             handoff=values.get("handoff") or None,
+                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
+                             handoff_to=values.get("handoff_to") or None,
+                             context_handoff=ctx.context_handoff,
+                             posture=None if host else (posture or None))
+    if target == "headless" and text is None:
+        raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",
+                      "give it --brief, --brief-file or --handoff")
+    fit = catalog.fit(HARNESS, mode, {**values, "cwd": cwd}, ctx.chosen)
+    extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
+    catalog.refuse_passthrough(HARNESS, extra, mode)
+    if host and extra:
+        raise NotCarried(catalog.EXTRA,
+                         "an OpenCode launch under turns' host takes no flags "
+                         "passed on: the host takes only its own flags",
+                         "leave the extra flags out, or launch without turns so "
+                         "they go to OpenCode itself")
+    obj = config_object(values, mode)
+    rows = cat.rows
+    options_file: PromptFile | None = None
+    instructions_file: PromptFile | None = None
+    if host:
+        flags: list[str] = []
+        for name in HOST_ORDER:
+            if name in fit.applied:
+                flags += rows[name].tokens(mode, fit.applied[name], cwd=cwd)
+        options_file = PromptFile(common.options_path(ctx.runs_dir, ctx.request_id),
+                                  json.dumps(obj, sort_keys=True))
+        block = common.identity_block(
+            cwd=cwd, project_key=ctx.project_key, handoff_dir=ctx.handoff_dir,
+            agent_role=common.agent_role(str(values.get("agent") or ""),
+                                         found=ctx.role_found),
+            keep_warm=values.get("keep_warm") == "on")
+        seat = common.seat_text(block, ctx.instructions)
+        if posture:
+            seat = f"{seat}\n\nstart posture: {posture}" if seat \
+                else f"start posture: {posture}"
+        instructions_file = PromptFile(
+            common.instructions_path(ctx.runs_dir, ctx.request_id), seat)
+        argv: list[str] = [str(ctx.host), *flags,
+                           "--options-file", options_file.path,
+                           "--instructions-file", instructions_file.path]
+        for path in values.get("instruction_files") or ():
+            argv += ["--instruction-file", str(path)]
+        if ctx.resume:
+            argv += ["--resume", str(ctx.session_id)]
+        if ctx.fork_of:
+            argv += ["--fork", str(ctx.fork_of)]
+        if target == "headless":
+            argv += ["--no-window"]
+        prompt, first = None, text
+    else:
+        flags = []
+        for name in ORDER:
+            if name == "variant" and mode != "run":
+                continue
+            if name in fit.applied:
+                flags += rows[name].tokens(mode, fit.applied[name], cwd=cwd)
+        if mode == "run":
+            argv = ["opencode", "run", *([text] if text is not None else []),
+                    "--dir", cwd, *flags, *extra]
+        else:
+            argv = ["opencode", cwd, *(["--prompt", text] if text is not None else []),
+                    *flags, *extra]
+        prompt, first = text, None
+    warnings = [] if host else ([HOST_WARNING] if "turns" in ctx.modules else [])
+    env = common.stamps(ctx.request_id, turns=host, options=ctx.options(values))
+    if not host:
+        env[CONFIG_ENV] = json.dumps(obj, sort_keys=True)
+    if values.get("read_claude_code") is False:
+        env[DISABLE_CLAUDE_CODE_ENV] = "1"
+    recorded = common.recorded(HARNESS, asked, mode, fit.not_applied)
+    common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env,
+                       prompt=prompt, is_windows=ctx.windows)
+    unset = tuple(name for name in cat.env_remove if name not in env)
+    return Composition(harness=HARNESS, mode=mode, target=target, argv=tuple(argv),
+                       env=env, values=recorded, prompt=prompt, first=first,
+                       brief=ctx.brief, options_file=options_file,
+                       instructions_file=instructions_file,
+                       not_applied=fit.not_applied, unset_env=unset,
+                       warnings=tuple(warnings))
+
+
+__all__ = ["CONFIG_ENV", "DISABLE_CLAUDE_CODE_ENV", "HARNESS", "HOST_ORDER",
+           "HOST_WARNING", "ORDER", "NeedsAgent", "NotCarried", "compose",
+           "config_object", "mode_of"]

@@ -4,6 +4,11 @@ The prompt listener, the by-name child command and the parent's reply listeners 
 short entries under one feed lock. A detached feeder owns a second lock for its life,
 steers entries into an open child, waits out an in-flight report, and starts a new firing
 only after the preceding invocation has ended. Reply entries never start a child.
+
+A firing whose brief comes in two parts appends the later part as a `brief` entry
+(`append_brief`), bound to its invocation: it is appended only while that invocation is
+the feed's current one, steered only into it, and dropped, never fired, once another
+invocation or none is current.
 """
 
 from __future__ import annotations
@@ -29,17 +34,19 @@ from .first import MODULE
 log = logging.getLogger("moxi.launcher.feed")
 
 FEEDS = "feeds"
-PROMPT, ASK, REPLY = "prompt", "ask", "reply"
-KINDS = (PROMPT, ASK, REPLY)
+PROMPT, ASK, REPLY, BRIEF = "prompt", "ask", "reply", "brief"
+KINDS = (PROMPT, ASK, REPLY, BRIEF)
 BY = {
     PROMPT: "launcher-prompt",
     ASK: "launcher-ask",
     REPLY: "launcher-reply",
+    BRIEF: "launcher-brief",
 }
 HEADINGS = {
     PROMPT: "The person's next prompt:",
     ASK: "The main agent asks:",
     REPLY: "The main agent's reply:",
+    BRIEF: "The rest of your brief:",
 }
 FEED_NOTICE = ("Later prompts from the person, replies from the main agent, and asks from "
                "the main agent will be steered into this turn under their headings.")
@@ -95,11 +102,15 @@ def _write(state: Mapping[str, Any], env: Mapping[str, str] | None = None) -> No
                        json.dumps(dict(state), separators=(",", ":")))
 
 
-def _entry(kind: str, text: str, job: Any | None, at: float) -> dict[str, Any]:
+def _entry(kind: str, text: str, job: Any | None, at: float, *,
+           invocation: str | None = None) -> dict[str, Any]:
     if kind not in KINDS:
         raise ValueError(f"unknown feed entry kind {kind!r}")
-    return {"id": uuid.uuid4().hex, "kind": kind, "text": text, "at": at,
+    made = {"id": uuid.uuid4().hex, "kind": kind, "text": text, "at": at,
             "job": asdict(job) if job is not None else None}
+    if kind == BRIEF:
+        made["invocation"] = invocation
+    return made
 
 
 def _feeder_running(parent: str, child: str,
@@ -173,6 +184,33 @@ def append_reply(parent: str, parent_request: str, child: str, text: str, *,
         state["parent_request"] = state.get("parent_request") or parent_request
         state["queue"].append(_entry(REPLY, text, None,
                                      time.time() if at is None else at))
+        needs_feeder = not _feeder_running(parent, child, whole)
+        _write(state, whole)
+    if needs_feeder:
+        spawn(parent, child, whole)
+    return True
+
+
+def append_brief(parent: str, parent_request: str, child: str, invocation: str,
+                 text: str, *, env: Mapping[str, str] | None = None,
+                 at: float | None = None,
+                 spawn: Callable[[str, str, Mapping[str, str]], None] = _spawn) -> bool:
+    """Append the later part of `invocation`'s brief, only while `invocation` is the
+    feed's current firing, and start a feeder when none runs. True when appended; false
+    when another invocation or none is current."""
+    if not text:
+        return False
+    whole = dict(os.environ if env is None else env)
+    if not state_path(parent, child, whole).exists():
+        return False
+    needs_feeder = False
+    with files.lock(lock_path(parent, child, whole)):
+        state = _read(parent, child, whole)
+        if state.get("current") != invocation:
+            return False
+        state["parent_request"] = state.get("parent_request") or parent_request
+        state["queue"].append(_entry(BRIEF, text, None, time.time() if at is None else at,
+                                     invocation=invocation))
         needs_feeder = not _feeder_running(parent, child, whole)
         _write(state, whole)
     if needs_feeder:
@@ -418,6 +456,11 @@ def run(parent: str, child: str, *, turns: Any = None,
                 entry = dict(state["queue"][0])
                 current = state.get("current")
                 parent_request = str(state.get("parent_request") or "")
+            if entry.get("kind") == BRIEF and entry.get("invocation") != current:
+                _remove_front(parent, child, entry, whole)
+                log.info("child.feed-brief-dropped parent=%s child=%s invocation=%s "
+                         "current=%s", parent, child, entry.get("invocation"), current)
+                continue
             if not current:
                 if entry.get("kind") == REPLY:
                     _remove_front(parent, child, entry, whole)
@@ -457,12 +500,14 @@ def run(parent: str, child: str, *, turns: Any = None,
 __all__ = [
     # keep-sorted start
     "ASK",
+    "BRIEF",
     "BY",
     "FEED_NOTICE",
     "HEADINGS",
     "KINDS",
     "PROMPT",
     "REPLY",
+    "append_brief",
     "append_reply",
     "ended",
     "feeder_lock_path",

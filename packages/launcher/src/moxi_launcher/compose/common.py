@@ -30,6 +30,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 from moxi import files, harnesses, modules, names, paths
 
@@ -278,17 +279,22 @@ class Context:
     is the launch model's full window read from Codex's models cache, or None when it
     could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
-    gives. `runs_dir` holds the system prompt file and the
+    gives; `pi_trust` is a Pi launch's (`codex_trust.settle_pi`), None to pass nothing.
+    `pi_fork_file` is the absolute session file of the session a Pi fork forks, as the
+    parent's ready recorded it (`fork.recorded_file`), None when none is recorded.
+    `runs_dir` holds the system prompt file and the
     settings run file. `skills` lists every skill the session would see, read when the
     launch has a `skills` row (`skills.installed`), else None; `skills_dir` is the folder
     the hash-named settings file of such a Claude launch goes in. `moxi` is the command
-    comms' wrappers run under; `host` turns' Codex host, None
-    when it is not installed. `comms_codex` and `comms_headless` say whether comms takes
+    comms' wrappers run under; `host` turns' host for the launch's harness (Codex's
+    or OpenCode's), None when it can't start here. `comms_codex` and `comms_headless` say whether comms takes
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
     for a resume). `comms_has_policy` says whether comms has policy directors, so its
-    wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `is_windows` picks
-    the command line limit.
+    wrappers take `--no-policy-directors` (`presets.comms_has_policy`). `pi_leg` is
+    turns' answer to whether it can serve a Pi run's endpoint here
+    (`pi_leg_available()`), asked for a headless Pi launch with turns, else None.
+    `is_windows` picks the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
     launch lines show in place of the values' own (a relaunch's), which the values,
@@ -329,6 +335,8 @@ class Context:
     compaction_enabled: bool = True
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
+    pi_trust: Trust | None = None
+    pi_fork_file: str | None = None
     runs_dir: str = ""
     skills: tuple[Skill, ...] | None = None
     skills_dir: str = ""
@@ -338,6 +346,7 @@ class Context:
     comms_codex_resume: bool = False
     comms_headless: bool = False
     comms_has_policy: bool = False
+    pi_leg: bool | None = None
     windows: bool = os.name == "nt"
     posture: str | None = None
     resume: bool = False
@@ -367,8 +376,8 @@ class Context:
 
 @dataclass(frozen=True)
 class PromptFile:
-    """A run file a launch's harness reads: Claude's system prompt file, or a plain
-    launch's first turn. Where it goes and what it holds."""
+    """A run file a launch's harness reads: Claude's system prompt file, or a plain or
+    Pi launch's first turn. Where it goes and what it holds."""
 
     path: str
     text: str
@@ -395,13 +404,19 @@ class Composition:
     records them (`values_json`): the resolved values with the `mode` and the rows
     `not_applied`. `prompt_file` is Claude's system prompt file, and `settings_file` the
     per-run settings file a launch passes, each written before the start;
-    `brief_file` the run file a plain launch's first turn goes in, when its mode takes it
-    in a file, also written before the start. `unset_env` names the variables taken out of
+    `brief_file` the run file a plain or Pi launch's first turn goes in, when it takes
+    it in a file, also written before the start. `options_file` is an OpenCode host
+    launch's config object file and `instructions_file` its seat text file, each
+    written before the start and named on the host's argv. `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
-    (Claude's settings file, Codex's override), None without the row.
+    (Claude's settings file, Codex's override), None without the row. `start_plan` is
+    turns' start plan for the session (a `moxi_turns.StartPlan`), which only `preview`
+    fills, and only for a launch whose children set `parent_instructions`;
+    `start_kept` maps each of its entries given kept text to the length asked, which the
+    plan's `kept_chars` falls short of when turns cuts it.
     """
 
     harness: str
@@ -416,11 +431,15 @@ class Composition:
     prompt_file: PromptFile | None = None
     settings_file: SettingsFile | None = None
     brief_file: PromptFile | None = None
+    options_file: PromptFile | None = None
+    instructions_file: PromptFile | None = None
     not_applied: tuple[str, ...] = ()
     unset_env: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     compaction_controlled: bool = False
     skills_hash: str | None = None
+    start_plan: Any = None
+    start_kept: Mapping[str, int] = field(default_factory=dict)
 
 
 # -- values -----------------------------------------------------------------------------
@@ -530,9 +549,21 @@ def prompt_path(runs_dir: str | os.PathLike, request_id: str) -> str:
     return str(Path(runs_dir) / f"{request_id}.prompt.md")
 
 
+def options_path(runs_dir: str | os.PathLike, request_id: str) -> str:
+    """Where an OpenCode host launch's config object file goes:
+    `<runs>/<request id>.opencode.json`."""
+    return str(Path(runs_dir) / f"{request_id}.opencode.json")
+
+
+def instructions_path(runs_dir: str | os.PathLike, request_id: str) -> str:
+    """Where an OpenCode host launch's instructions file goes:
+    `<runs>/<request id>.opencode.md`."""
+    return str(Path(runs_dir) / f"{request_id}.opencode.md")
+
+
 def write_prompt(prompt_file: PromptFile) -> None:
-    """Write a launch's prompt run file (Claude's system prompt, or a plain launch's first
-    turn), readable by its owner only, its folder 0700."""
+    """Write a launch's prompt run file (Claude's system prompt, or a plain or Pi
+    launch's first turn), readable by its owner only, its folder 0700."""
     files.private_dir(Path(prompt_file.path).parent)
     files.atomic_write(prompt_file.path, prompt_file.text, mode=0o600)
 
@@ -789,13 +820,16 @@ def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
     """
     out = dict(env)
 
-    def replace(name: str, value: object) -> None:
+    def replace(name: str, value: object | None) -> None:
         if is_windows:
             folded = name.upper()
             for old in tuple(out):
                 if old.upper() == folded:
                     out.pop(old)
-        out[name] = str(value)
+        elif value is None:
+            out.pop(name, None)
+        if value is not None:
+            out[name] = str(value)
 
     profile_dir = values.get("profile_dir")
     if profile_dir:
@@ -817,6 +851,13 @@ def launch_env(values: Mapping[str, object], env: Mapping[str, str], *,
                          f"upgrade {names.distribution('usage')}, or leave "
                          "usage_state_home out")
         replace(name, usage_state_home)
+    # Account resolution is last: a command account beats a preset profile_dir, and the
+    # list's default beats a profile variable inherited from the launcher's process.
+    account_env = values.get("account_env")
+    if isinstance(account_env, Mapping):
+        for name, value in account_env.items():
+            if isinstance(name, str) and (value is None or isinstance(value, str)):
+                replace(name, value)
     return out
 
 
@@ -1124,9 +1165,10 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
                 brief: str | None = None, env: Mapping[str, str] | None = None,
                 prompt: str | None = None, is_windows: bool = os.name == "nt") -> None:
     """Refuse a launch past a limit: `store.TooLarge` for a brief, `values_json` or
-    `argv_json` past the launch log's cap, `TooLong` for a command line past the
-    system's. A `values_json` refusal names its largest value too, which is the one to
-    shorten (an inline brief or instructions, most often)."""
+    `argv_json` past the launch log's cap, `TooLong` for a command line or, on
+    Windows, an environment variable past the system's. A `values_json` refusal
+    names its largest value too, which is the one to shorten (an inline brief or
+    instructions, most often)."""
     for name, text in (("brief", brief), ("values_json", encode(dict(values))),
                        ("argv_json", encode(list(argv)))):
         if text is not None and (size := len(text.encode("utf-8"))) > store.CAP:
@@ -1139,6 +1181,11 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
         line = subprocess.list2cmdline(list(argv))
         if len(line) + 1 > WINDOWS_LINE:
             raise TooLong("the command line", len(line) + 1, WINDOWS_LINE, "characters")
+        for name, value in (env or {}).items():
+            word = f"{name}={value}"
+            if len(word) + 1 > WINDOWS_LINE:
+                raise TooLong(f"variable {name}", len(word) + 1, WINDOWS_LINE,
+                              "characters")
         return
     words = [(word, "the opening prompt" if prompt is not None and word == prompt
               else f"argument {i}") for i, word in enumerate(argv)]
@@ -1163,8 +1210,8 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "given_settings",
            "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
-           "limit_mark", "locator", "no_credentials", "option_stamps",
-           "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
+           "instructions_path", "limit_mark", "locator", "no_credentials", "option_stamps",
+           "options_path", "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
            "scratch_root_problem", "scrub", "seat_text",
            "settings_arg",

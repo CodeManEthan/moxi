@@ -325,9 +325,9 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
     row = resolved(conn, session_id, turns)
     if isinstance(row, Verdict):
         return row
-    if catalog.plain(row.harness):
-        plain = catalog.PlainHarness(row.harness, "recycle")
-        return Verdict(None, plain.code, plain.problem)
+    if not catalog.traits(row.harness).cache:
+        unreached = catalog.not_reached(row.harness, "recycle")
+        return Verdict(None, unreached.code, unreached.problem)
     command = row.values.get("recycle_on_expiry")
     if command not in EXPIRY:
         return Verdict(None, "off", f"launch {row.request_id} does not recycle on expiry")
@@ -355,6 +355,14 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         current_settings = settings if settings is not None else _settings()
         counted = stuck.read(conn, row, sid, cache=stuck_cache)
         if counted.stuck:
+            if not dry_run:
+                from . import outside
+
+                outside.restart(
+                    conn, row, sid, reading=counted,
+                    cache=job.LOOK if stuck_cache is stuck.LOOK else stuck_cache,
+                    slots_api=api, comms=job.LOOK if comms is LOOK else comms,
+                    current=current_settings, env=env)
             return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
                            "inputs and no newer model request")
         reading = _quiet_read(found.session, row, api, current_settings)
@@ -405,11 +413,11 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
         if not found.live or found.session is None:
             return Verdict(None, "not-live", f"session {session_id} is not live")
         sid = found.session_id or session_id
+        current_settings = settings if settings is not None else _settings()
         counted = stuck.read(conn, row, sid, cache=stuck_cache)
         if counted.stuck:
             return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
                            "inputs and no newer model request")
-        current_settings = settings if settings is not None else _settings()
         reading = _quiet_read(found.session, row, api, current_settings)
         verdict = _held(conn, row, "compact", reading)
         if verdict is None:
@@ -669,18 +677,27 @@ class CacheUnloadable(Exception):
     """An ask needs cache's read and cache's API is not there to give it."""
 
 
+#: How cache's read names each cached harness's transcript root. None tells cache to use
+#: its own configured and known roots.
+CACHE_ROOTS: dict[str, str | None] = {
+    "claude": "projects_root",
+    "codex": "cache_source",
+    "pi": None,
+}
+
+
 def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
                env: Mapping[str, str], *, now: float | None = None,
                strict: bool = False) -> Any | None:
     """Cache's read of the session, through cache's public API; None without cache. `now`
     (epoch seconds) is the time cache reads the clock at, passed on as cache's own `now`;
-    None leaves it to cache. None for a plain harness's launch (`catalog.plain`), whose
-    session cache does not read.
+    None leaves it to cache. None for a launch whose `catalog.traits` say its session
+    cache is not read.
 
     With `strict` (an ask, which reaches this read only for a launch that wants an act
     that needs cache), a cache that is not installed, or whose API does not load, raises
     `CacheUnloadable` instead of giving None."""
-    if catalog.plain(row.harness):
+    if not catalog.traits(row.harness).cache:
         return None
     why = "cache is not installed"
     if cache is LOOK:
@@ -694,13 +711,17 @@ def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
         if strict:
             raise CacheUnloadable(f"cache's API could not be loaded: {why}")
         return None
-    at = {} if now is None else {"now": now}
-    if row.harness == "codex":
-        return cache.read(row.harness, session_id, cache_source=codex_sessions(row, env),
-                          **at)
-    if (root := claude_projects(cache, row)) is not None:
-        return cache.read(row.harness, session_id, projects_root=root, **at)
-    return cache.read(row.harness, session_id, **at)
+    options = {} if now is None else {"now": now}
+    root_name = (CACHE_ROOTS[row.harness] if row.harness in catalog.HARNESSES
+                 else "projects_root")
+    if root_name == "cache_source":
+        options[root_name] = codex_sessions(row, env)
+    elif root_name == "projects_root":
+        if (root := claude_projects(cache, row)) is not None:
+            options[root_name] = root
+    else:
+        assert root_name is None
+    return cache.read(row.harness, session_id, **options)
 
 
 def claude_projects(cache: Any, row: store.LaunchRow) -> str | None:
