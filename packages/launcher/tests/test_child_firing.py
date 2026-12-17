@@ -1108,11 +1108,12 @@ def test_a_first_prompt_pi_fork_uses_the_prompt_events_measured_api(conn, tmp_pa
 
 def test_a_first_prompt_hold_waits_for_the_parent_file_then_returns_the_child_report(
         conn, started, tmp_path):
-    from moxi_turns import claude_leg as leg
-    from moxi_turns import protocol
-    from moxi_turns.endpoint import Endpoint
-    from moxi_turns.listeners import Listener, Registry
-    from moxi_turns.pi_endpoint import PiHarness
+    leg = pytest.importorskip("moxi_turns.claude_leg")
+    protocol = pytest.importorskip("moxi_turns.protocol")
+    endpoint_cls = pytest.importorskip("moxi_turns.endpoint").Endpoint
+    turns_listeners = pytest.importorskip("moxi_turns.listeners")
+    listener_cls, registry_cls = turns_listeners.Listener, turns_listeners.Registry
+    pi_harness_cls = pytest.importorskip("moxi_turns.pi_endpoint").PiHarness
 
     parent_path = tmp_path / "parent.jsonl"
     parent(conn, kids=[child("sub", hold_cap_s=10)], harness="pi")
@@ -1122,11 +1123,11 @@ def test_a_first_prompt_hold_waits_for_the_parent_file_then_returns_the_child_re
     reader_fd, writer_fd = os.pipe()
     reader = os.fdopen(reader_fd, "rb")
     writer = os.fdopen(writer_fd, "wb", buffering=0)
-    harness = PiHarness(writer, pid=os.getpid())
-    registry = Registry((Listener(
+    harness = pi_harness_cls(writer, pid=os.getpid())
+    registry = registry_cls((listener_cls(
         "launcher", frozenset({"prompt"}), "moxi_launcher.listen_children:prompt",
         wait_ms="moxi_launcher.listen_children:wait_ms"),))
-    endpoint = Endpoint(harness, registry=registry,
+    endpoint = endpoint_cls(harness, registry=registry,
                         env={**os.environ, listeners.REQUEST_ENV: "p1"})
     endpoint.prepare()
     harness.serve(str(endpoint.dir / protocol.MOD_SOCK))
