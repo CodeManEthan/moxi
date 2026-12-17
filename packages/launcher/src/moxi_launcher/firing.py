@@ -20,7 +20,10 @@ turns at once. The process, its output appended to `STATE/runs/<invocation>.log`
    beside it. A session child with `lifetime = "with-parent"` that still runs is not
    ended: it takes this firing as its next turn (step 4);
 3. builds the brief (`children.build_brief`): a builder's None tells the parent
-   `declined`, a builder that raises or overruns `launch-failed`;
+   `declined`, a builder that raises or overruns `launch-failed`. A fork whose preset
+   sets `parent_instructions` or `parent_reminder` carries, in its copy of the
+   conversation, text addressed to the main agent about this child, so its first turn
+   ends with `SELF_NOTICE`: that text is about the fork itself;
 4. launches the child (`launch_child`): a child reporting to its parent is granted its
    sender by comms for the new launch, and the fork of the parent goes into the first
    place of its `target` list that runs here (a slot, else headless) with the brief as
@@ -120,6 +123,21 @@ RUN_OPEN, FORCED = "run-open", "forced"
 ASK_AGAIN = ("held", RUN_OPEN)
 #: The lifetime whose child takes each later firing as a turn of its own.
 WITH_PARENT = "with-parent"
+#: The line a fork's first turn ends with when its parent was told about it: the
+#: fork reads, in its copy of the conversation, what the main agent was told to ask it.
+SELF_NOTICE = ("The instructions and reminders above in this conversation that tell the "
+               "main agent about its child {name} are about you: you are {name}, so do "
+               "yourself what they say to ask {name} for.")
+
+
+def self_notice(child: Mapping[str, Any], name: str) -> str | None:
+    """`SELF_NOTICE` for a fork child (`start = "fork"`) whose preset tells its parent
+    about it (`parent_instructions` or `parent_reminder`), or None."""
+    if str(child.get("start") or "fork") != "fork":
+        return None
+    if not child.get("parent_instructions") and not child.get("parent_reminder"):
+        return None
+    return SELF_NOTICE.format(name=name)
 
 
 @dataclass(frozen=True)
@@ -929,6 +947,9 @@ def fire(invocation: str, *, turns: Any = None,
         from .feed import FEED_NOTICE
 
         brief_text = f"{brief_text.rstrip()}\n\n{FEED_NOTICE}"
+    notice = self_notice(job.child, job.name) if later is None else None
+    if notice is not None:
+        brief_text = f"{brief_text.rstrip()}\n\n{notice}"
     if later is not None:
         try:
             launched = hand_later(turns, job, later[0], later[1], brief_text)
@@ -1172,9 +1193,10 @@ def end(request_id: str) -> int:
 
 
 __all__ = ["BY", "DECLINED", "FIRED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
-           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "STEP_S", "WAIT_S", "WAIT_STATES", "WITH_PARENT", "duty_of", "end",
+           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "SELF_NOTICE", "STEP_S", "WAIT_S", "WAIT_STATES", "WITH_PARENT", "duty_of", "end",
            "end_child", "end_grace_s", "end_orphaned_children", "fire", "fired_by", "fired_path", "firings", "free_slot", "hand_later",
            "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
            "note_fired", "orphaned_children", "place",
-           "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
+           "process_env", "read_job", "revoke_grant", "run_log", "self_notice", "start",
+           "start_end",
            "tell", "wait_children", "wait_state", "with_free_slot", "write_job"]

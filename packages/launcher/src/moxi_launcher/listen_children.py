@@ -19,11 +19,24 @@ Each runs in the session's turns endpoint, for a launch this endpoint holds
   name for a child that reports to it through comms, slots don't run here) prevents the
   firing. One line, `[child NAME not started: REASON]`, goes into the prompt's context
   the first time and again when the reason changes.
+- the `prompt` row also adds, to each of the person's own prompts (turns' `own`), the
+  `parent_reminder` text of each child on for the launch that sets one, in the order the
+  launch lists them, whatever the child's trigger and whether or not it fires.
+- `remind_after_tool`, in a parent: on the main loop, the `parent_reminder` text of each
+  child whose `parent_reminder_calls` N is above 0, once every N tool calls of a turn,
+  any turn; a subagent's calls are neither counted nor reminded. The count is the
+  session's, kept under a lock since after-tool rows run on parallel lanes, and starts
+  again when a turn starts: at the `turn` row of the turn before, and at the `prompt` row
+  for a prompt that opens a turn (turns' `opens`); a prompt that joins an open turn
+  leaves it. Its floor (`remind_floor`) is 0 for a launch with such a child and
+  `listen_status.NEVER` otherwise, so turns asks it on the main loop only where it can
+  answer.
 - `wait_ms`, the `prompt` row's own bound, read once at the session's start: the longest
   hold among its children that fire at prompts, in milliseconds (a `timed` child's
   `hold_s`; an `until-report` child's `hold_cap_s` plus turns' flight bound).
 - `turn`, in a child with `lifetime = "until-report"`, a parent's or a caller's with no
-  parent: its turn ended, so the child ends (`firing.start_end`).
+  parent: its turn ended, so the child ends (`firing.start_end`). In every session it
+  starts the reminder count again.
 - `invocation`, in a parent: an invocation ended; under `until-report` its child ends.
 - `gone`, in a parent: each of its children still running ends.
 
@@ -62,6 +75,10 @@ _told_lock = threading.Lock()
 #: Visible reply text already fed in the current own turn, by launch and child.
 _replied: dict[tuple[str, str], str] = {}
 _replied_lock = threading.Lock()
+#: Main-loop tool calls counted in each session's current turn, by session id, for the
+#: reminder row.
+_calls: dict[str, int] = {}
+_calls_lock = threading.Lock()
 
 
 def _children(row) -> list[dict]:
@@ -197,23 +214,41 @@ def _launch_s(child: Mapping[str, Any], flight_s: float) -> float:
     return children.brief_bound_s(child) + ready_s + flight_s + firing.end_grace_s()
 
 
+def reminders(on: list[dict]) -> list[str]:
+    """The `parent_reminder` texts of the children `on` that set one, in their order."""
+    return [str(c["parent_reminder"]) for c in on if c.get("parent_reminder")]
+
+
+def _restart_count(session_id: str | None) -> None:
+    if session_id:
+        with _calls_lock:
+            _calls.pop(session_id, None)
+
+
 def prompt(event):
-    """The `prompt` row: fire the launch's children this prompt admits. Answers a list of
-    `Fired` and lines, or None when nothing fired."""
+    """The `prompt` row: fire the launch's children this prompt admits, and on the
+    person's own prompt add each child's reminder. Answers a list of `Fired` and lines,
+    or None when nothing fired and nothing is added."""
     from . import firing, listen_status
 
-    fired_type = modules.load("turns").api.Fired
     conn = listeners.open_store()
     if conn is None:
         return None
     try:
         row = listeners.claim(event, conn)
-        fired = [] if row is None else [c for c in _children(row) if _fires(c)]
+        on = [] if row is None else _children(row)
+        fired = [c for c in on if _fires(c)]
         noted = {_name(c) for c in fired if listen_status.noted(row, conn, c)}
     finally:
         conn.close()
-    if row is None or not event.session_id or not fired:
+    if row is None or not event.session_id:
         return None
+    if getattr(event, "opens", None) is True:
+        _restart_count(event.session_id)
+    added = reminders(on) if getattr(event, "own", None) is True else []
+    if not fired:
+        return added or None
+    fired_type = modules.load("turns").api.Fired
     own_children = granted_names(row, [_name(c) for c in _children(row)])
     flight_s = _flight_s(listeners.event_env(event))
     out: list = []
@@ -274,6 +309,7 @@ def prompt(event):
                               delivery=str(child.get("delivery") or "while-running"),
                               late_report=str(child.get("late_report") or "at-once"),
                               life_s=children.report_life_s(child, row.values)))
+    out.extend(added)
     return out or None
 
 
@@ -365,6 +401,68 @@ def after_tool(event) -> None:
     return None
 
 
+def _reminds_on_calls(row) -> list[dict]:
+    """The children of the launch `row` that add their reminder on tool calls."""
+    if row is None:
+        return []
+    return [c for c in _children(row) if children.reminder_calls(c) > 0]
+
+
+def remind_floor(event) -> int:
+    """turns' floor for the reminder row: `listen_status.NEVER` for a session with no
+    launcher stamp, an unknown launch, or a launch none of whose children adds its
+    reminder on tool calls; else 0, "always call". It reads the launch row and writes
+    nothing. Never raises: a fault reads 0."""
+    from . import listen_status, store
+
+    try:
+        request_id = listeners.event_env(event).get(listeners.REQUEST_ENV)
+        if not request_id:
+            return listen_status.NEVER
+        conn = listeners.open_store()
+        if conn is None:
+            return listen_status.NEVER
+        try:
+            row = store.get(conn, request_id)
+        finally:
+            conn.close()
+        return 0 if _reminds_on_calls(row) else listen_status.NEVER
+    except Exception as exc:  # noqa: BLE001 -- a floor's fault is "always call"
+        log.warning("reminder.floor-unread: %s", exc)
+        return 0
+
+
+def remind_after_tool(event) -> str | None:
+    """The reminder row (`after-tool`): count a main-loop tool call of the session's turn
+    and answer the reminder of each child it is due for, or None. A launch with no such
+    child is left unclaimed."""
+    from . import store
+
+    if getattr(event, "agent_id", None) is not None or not event.session_id:
+        return None
+    request_id = listeners.event_env(event).get(listeners.REQUEST_ENV)
+    if not request_id:
+        return None
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        if not _reminds_on_calls(store.get(conn, request_id)):
+            return None
+        row = listeners.claim(event, conn)
+    finally:
+        conn.close()
+    due = _reminds_on_calls(row)
+    if not due:
+        return None
+    with _calls_lock:
+        count = _calls.get(event.session_id, 0) + 1
+        _calls[event.session_id] = count
+    texts = [str(c["parent_reminder"]) for c in due
+             if count % children.reminder_calls(c) == 0]
+    return "\n".join(texts) or None
+
+
 def _end(row, event) -> None:
     from . import firing
 
@@ -379,7 +477,8 @@ def _end(row, event) -> None:
 
 def turn(event) -> None:
     """The `turn` row: a child that lives until its report ends with its turn, a caller's
-    child with no parent among them."""
+    child with no parent among them. Every session's reminder count starts again."""
+    _restart_count(getattr(event, "session_id", None))
     _reply(event, ending=True)
     conn = listeners.open_store()
     if conn is None:
@@ -443,5 +542,5 @@ def gone(event) -> None:
 
 __all__ = ["NO_TRIGGER", "PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "after_tool", "gone",
            "granted_names", "invocation", "prompt", "recent_turns_wanted",
-           "reply_text_wanted", "start", "start_line", "trigger_problem", "turn",
-           "wait_ms"]
+           "remind_after_tool", "remind_floor", "reminders", "reply_text_wanted", "start",
+           "start_line", "trigger_problem", "turn", "wait_ms"]

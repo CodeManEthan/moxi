@@ -176,6 +176,14 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "parent_instructions": KeySpec(_STR, "", doc="Start context given to the parent while "
                                                    "this child is on.",
                                   label="Parent instructions"),
+    "parent_reminder": KeySpec(_STR, "", doc="Text added to each of the parent's own "
+                               "prompts while this child is on, and to its tool calls as "
+                               "parent_reminder_calls says.",
+                               label="Parent reminder"),
+    "parent_reminder_calls": KeySpec(_INT, 0, low=0,
+                                     doc="Main-loop tool calls in a turn between parent "
+                                     "reminders on tool calls; 0 adds none there.",
+                                     label="Parent reminder calls"),
     "hold": KeySpec(_ENUM, "none", ("none", "timed", "until-report"),
                     doc="How long the parent waits after starting the child."),
     "hold_s": KeySpec(_INT, 10, low=1, high=600,
@@ -1193,13 +1201,31 @@ def with_fire_text(brief: str, text: str, settings: Mapping[str, object], *,
     return f"{brief.rstrip()}\n\n{heading}\n{text}"
 
 
+def _calls(value: object) -> int:
+    """A `parent_reminder_calls` value as a count: 0 for anything but a whole number."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def reminder_calls(settings: Mapping[str, object]) -> int:
+    """How many main-loop tool calls of a turn come between the child's parent reminders
+    on tool calls: 0 when it adds none there (no `parent_reminder` text, or no count)."""
+    if not settings.get("parent_reminder"):
+        return 0
+    return max(_calls(settings.get("parent_reminder_calls")), 0)
+
+
 def warnings(child: Child) -> tuple[str, ...]:
-    """Warnings for one resolved child. `refire` has no effect on a child that already
+    """Warnings for one resolved child. A `parent_reminder_calls` count with no
+    `parent_reminder` text has nothing to add. `refire` has no effect on a child that already
     takes each firing as its next turn (`lifetime = "with-parent"`). Parent replies use
     the feed queue and have no effect without `refire = "feed"`. turns reads
     `late_report` only for a `with-prompt` firing, and hands a `while-running` child's
     findings to its parent in plain view."""
     found = []
+    if not child.settings.get("parent_reminder") \
+            and _calls(child.settings.get("parent_reminder_calls")) > 0:
+        found.append("parent_reminder_calls has no effect without parent_reminder; there "
+                     "is no text to add to the parent's tool calls")
     if child.settings.get("lifetime") == "with-parent" \
             and child.settings.get("refire") != "replace":
         found.append("refire has no effect with lifetime = \"with-parent\"; each firing "
@@ -1222,6 +1248,8 @@ def warnings(child: Child) -> tuple[str, ...]:
 
 def warning_hint(problem: str) -> str:
     """The setting change that resolves one of `warnings`' problems."""
+    if problem.startswith("parent_reminder_calls"):
+        return "set parent_reminder, or leave parent_reminder_calls out"
     if problem.startswith("late_report"):
         return "set delivery = \"with-prompt\", or leave late_report out"
     if problem.startswith("parent_replies"):
@@ -1484,6 +1512,7 @@ __all__ = [
     "nested",
     "quotes_fire_text",
     "registered",
+    "reminder_calls",
     "report_life_s",
     "reports_to_caller",
     "resolve_on",

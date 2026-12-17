@@ -124,8 +124,8 @@ from moxi import times
 from moxi import store as core_store
 from moxi.paths import Layout
 
-from . import (catalog, first, handoffs, job, notices, pin, quiet, recycle, selfrecycle, slots,
-               store, target)
+from . import (catalog, first, handoffs, job, notices, parent_refuse, pin, quiet, recycle,
+               selfrecycle, slots, store, target)
 from .compose import common
 
 #: The job script every relaunch run runs as.
@@ -317,7 +317,8 @@ def director_handoff(handoff: str | None, conn: sqlite3.Connection, row: store.L
     a relative path read from this process's working directory; else the seat's newest
     waiting handoff (`handoffs.waiting`), when it was written after the session began.
     With neither, refused `handoff`, naming `moxi sessions read` when sessions is
-    installed. Returns its absolute path."""
+    installed and the caller's session (`env`, else this process's) is not refused it.
+    Returns its absolute path."""
     if handoff is not None:
         return check_handoff(handoff, conn, row, session_id, sessions=sessions, env=env,
                              by_director=True)
@@ -333,7 +334,8 @@ def director_handoff(handoff: str | None, conn: sqlite3.Connection, row: store.L
             return check_handoff(str(found.path), conn, row, session_id, sessions=sessions,
                                  env=env, by_director=True)
     hint = "write one and pass --handoff FILE"
-    if modules.available("sessions"):
+    if modules.available("sessions") and parent_refuse.refused(
+            os.environ if env is None else env, first.SESSIONS_READ_COMMAND) is None:
         hint += f"; moxi sessions read {session_id} shows how it ended"
     raise Refused("handoff", f"session {session_id} has no handoff written since it began",
                   hint)
@@ -385,6 +387,7 @@ def prepare_outside_handoff(conn: sqlite3.Connection, row: store.LaunchRow,
         began_at=began_at,
         stopped_at=stopped_at or store.now(),
         sessions_installed=modules.available("sessions"),
+        refuse_env=parent_refuse.launch_stamp(row.values),
     )
     return check_handoff(str(path), conn, row, session_id, sessions=sessions, env=env,
                          by_director=True)

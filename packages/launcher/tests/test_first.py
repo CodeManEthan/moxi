@@ -239,10 +239,11 @@ OLD_ID = "0b1c2d3e-4f50-4617-8899-aabbccddeeff"
 
 
 def relaunched_by(conn, tmp_path, *, mode="director", kind="cold", repair=False,
-                  stamped=True):
+                  stamped=True, values=None):
     """A launch `r-1` a relaunch run of launch `r-0` made, its handoff written, stamped
     with that run's id (a repair's, when `repair`), and the run's cache event `kind`
-    (None: no event). Returns the handoff's path."""
+    (None: no event), its values `values` (an interactive launch's by default). Returns
+    the handoff's path."""
     path = tmp_path / "handoff.md"
     path.write_text("Done: the store.\n")
     store.insert(conn, request_id="r-0", by="ada", harness="claude", target="terminal",
@@ -262,7 +263,8 @@ def relaunched_by(conn, tmp_path, *, mode="director", kind="cold", repair=False,
         stamp = fixing.run_id
     env = {"MOXI_LAUNCHER_RELAUNCH": stamp} if stamped else {}
     store.insert(conn, request_id="r-1", by=run.actor, harness="claude", target="terminal",
-                 cwd="/work", values={"mode": "interactive"}, argv=["claude"], env=env,
+                 cwd="/work", values=values or {"mode": "interactive"}, argv=["claude"],
+                 env=env,
                  posture=f"relaunched (handoff: {path})", session_id=CLAUDE_ID,
                  handoff_path=str(path), relaunch_of="r-0")
     store.set_state(conn, "r-1", "started")
@@ -320,6 +322,29 @@ def test_an_outside_relaunch_says_the_launcher_closed_the_old_session(
         line += f" `moxi sessions read {OLD_ID}` shows how it ended."
     assert given["text"] == (f"Handoff from launcher, relaunched by ada: {path}\n"
                              f"{line}\n\nDone: the store.")
+
+
+@pytest.mark.parametrize("mode", ["director", "outside"])
+@pytest.mark.parametrize("entries, named", [
+    (["command:moxi sessions read"], False),
+    (["command:moxi sessions"], False),
+    (["command:moxi memory search"], True),
+])
+def test_the_sessions_read_line_is_left_out_for_a_session_refused_it(
+        turns, conn, tmp_path, monkeypatch, mode, entries, named):
+    real = pytest.importorskip("moxi_turns")
+    if not hasattr(real, "refused_command"):
+        pytest.skip("this turns has no refused_command")
+    from moxi_launcher import parent_refuse
+
+    monkeypatch.setattr(parent_refuse, "_api", lambda: real)
+    sessions_installed(monkeypatch, installed=True)
+    values = {"mode": "interactive",
+              "children": [{"preset": "helper", "parent_refuse": entries}]}
+    relaunched_by(conn, tmp_path, mode=mode, values=values)
+    assert send(conn).outcome == "sent"
+    [given] = turns.calls("deliver")
+    assert (f"`moxi sessions read {OLD_ID}`" in given["text"]) is named
 
 
 @pytest.mark.parametrize("mode, stamped", [("self", True), ("director", False)])

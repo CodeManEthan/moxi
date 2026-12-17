@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Child keys `parent_reminder` (text, default empty) and `parent_reminder_calls` (a
+  count, default 0). While the child is on, the text is added to each prompt you type
+  in the parent, whether or not the child fires, and with a count N above 0 after every
+  Nth main-loop tool call of a turn; subagent calls are not counted. The new after-tool
+  row's floor keeps turns from asking it on a launch with no such child. `presets
+  check` refuses a negative count (`child-key`) and warns about a count with no text. A
+  fork child whose preset sets `parent_instructions` or `parent_reminder` ends its first
+  turn with a line saying that what its parent was told about it is about the fork
+  itself.
+- The relaunch handoff's line, the pointer handoff and the director's `handoff` refusal
+  leave out `moxi sessions read` for a session its children refuse that command, as
+  turns' `refused_command` answers; a turns without that helper refuses nothing.
 - OpenCode launches now compose with OpenCode's own composer instead of the
   general plain one. In a terminal or a slot a launch starts as
   `opencode <folder>` with its first turn on `--prompt`; headless it runs
