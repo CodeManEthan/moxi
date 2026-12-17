@@ -21,8 +21,10 @@ classifiers = [
     "Topic :: Software Development",
     "Topic :: Text Processing :: Indexing",
 ]
-# turns calls the start line, the lists, the reminder and the ingest trigger (the floor
-# rises when turns releases a default start order that names memory); sessions is
+# turns calls the start line, the lists, the reminder and the ingest trigger, and its
+# `refused_command`, which no released version carries yet, says which commands those
+# texts may name (the floor rises when turns releases a default start order that names
+# memory); sessions is
 # the only way memory reads a transcript (it needs the release that says which messages
 # the harness injected, the one with `retention()`, the one with archive folders and
 # `corpus`, and interface 7, with `writer` and `opening`, which no released version
