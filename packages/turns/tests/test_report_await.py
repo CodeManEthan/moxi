@@ -73,8 +73,9 @@ def test_with_no_reply_the_stop_refuses_once_at_the_await_bound_uncounted(
 
 def test_the_run_limit_ends_the_wait_and_as_is_accepts_with_a_handler_still_asked(
         make_endpoint, turns_env):
-    ep, _ = fork(make_endpoint, turns_env, await_ms=10000, limit_s=180, at_limit="as-is")
-    ep.ledger.open.started_at = time.time() - 179     # the limit comes in about 1 s
+    ep, _ = fork(make_endpoint, turns_env, config="[report]\nawait_wait_ms = 10000\n",
+                 limit_s=180, at_limit="as-is")
+    ep.ledger.open.started_at = time.time() - 178     # the limit comes in about 2 s
     ep.reporter.hold("Found: it")
     session = turns.find(session_id="c-wait")
     handler = session.handle_stops(lambda facts: "the handler holds it")
@@ -82,7 +83,7 @@ def test_the_run_limit_ends_the_wait_and_as_is_accepts_with_a_handler_still_aske
         reason, took_s = timed_stop(ep)
     finally:
         handler.close()
-    assert 0.9 <= took_s < 1.6
+    assert 1.9 <= took_s < 3.0
     assert reason == "the handler holds it"
     assert not ep.reporter.owes
 
