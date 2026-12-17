@@ -40,6 +40,10 @@
   (`child-key`).
 - A Pi launch with a comms identity now runs through comms' Pi wrapper (`moxi comms pi --name ... --session-id ... -- <pi flags>`); a named headless launch gives the wrapper its headless flags and brief.
 
+- OpenCode launches take the launcher's one compaction setting in every mode. With
+  compaction off, the default, each launch sets `OPENCODE_DISABLE_AUTOCOMPACT=1` and
+  `compaction.auto = false` in its composed config object; with it on, OpenCode keeps
+  its own config. A caller's copy of the environment switch is always removed.
 - `moxi launcher fork` forks a Pi session: the fork runs `pi --fork PARENT_FILE
   --session-id NEW`, naming the parent by the session file its newest ready recorded
   (kept as a `record-path` launch event), and waits up to 30 seconds for that file to

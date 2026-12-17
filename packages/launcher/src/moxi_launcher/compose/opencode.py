@@ -38,6 +38,10 @@ row is set (`NeedsAgent`): the agent OpenCode would run is the user's
 `default_agent`, else `build`, read from files the launcher does not merge, and
 a guessed name could set the wrong agent. `variant` in `run` goes on `--variant`
 and needs no agent. `mcp_off` sets `enabled = false` under each named server.
+While `compaction.enabled` is off, the object also sets
+`compaction.auto = false` and the mode's catalog control stamps
+`OPENCODE_DISABLE_AUTOCOMPACT=1`; the environment switch wins over every config
+source. With the setting on, neither is set.
 
 **The first turn.** `interactive` takes it on `--prompt`; `run` as the message
 words; `host` delivers it through turns once the session is ready
@@ -73,6 +77,8 @@ from .common import Composition, Context, NoBrief, NotYet, PromptFile
 HARNESS = "opencode"
 #: The environment name the composed config object goes in, outside host mode.
 CONFIG_ENV = "OPENCODE_CONFIG_CONTENT"
+#: The environment name that switches off OpenCode's automatic compaction.
+DISABLE_AUTOCOMPACT_ENV = "OPENCODE_DISABLE_AUTOCOMPACT"
 #: The environment name that keeps OpenCode from reading Claude Code's files.
 DISABLE_CLAUDE_CODE_ENV = "OPENCODE_DISABLE_CLAUDE_CODE"
 #: The warning a launch with turns gets when its OpenCode host can't start.
@@ -148,11 +154,13 @@ def _set(obj: dict, parts: tuple[str, ...], value: object) -> None:
     cur[parts[-1]] = value
 
 
-def config_object(values: Mapping[str, object], mode: str) -> dict:
+def config_object(values: Mapping[str, object], mode: str, *,
+                  compaction_enabled: bool = True) -> dict:
     """The one config object a launch composes: the `config` row's items
     underneath the config rows, which win at the same path. Raises `ConfigKey`
     for a refused `config` key and `NeedsAgent` for an `<agent>` row set with no
-    `agent` row (`variant` in `run` is a flag and takes part in neither)."""
+    `agent` row (`variant` in `run` is a flag and takes part in neither). With
+    automatic compaction off, the launcher's setting owns `compaction.auto`."""
     cat = catalog.load(HARNESS)
     items = [str(item) for item in values.get("config") or ()]
     catalog.refuse_config_keys(HARNESS, items)
@@ -192,6 +200,8 @@ def config_object(values: Mapping[str, object], mode: str) -> dict:
             _set(obj, parts, [str(item) for item in value])  # type: ignore[union-attr]
         else:
             _set(obj, parts, value)
+    if not compaction_enabled:
+        _set(obj, ("compaction", "auto"), value=False)
     return obj
 
 
@@ -248,7 +258,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                          "passed on: the host takes only its own flags",
                          "leave the extra flags out, or launch without turns so "
                          "they go to OpenCode itself")
-    obj = config_object(values, mode)
+    control = None if ctx.compaction_enabled else cat.modes[mode].compaction_off
+    obj = config_object(values, mode, compaction_enabled=ctx.compaction_enabled)
     rows = cat.rows
     options_file: PromptFile | None = None
     instructions_file: PromptFile | None = None
@@ -298,6 +309,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         prompt, first = text, None
     warnings = [] if host else ([HOST_WARNING] if "turns" in ctx.modules else [])
     env = common.stamps(ctx.request_id, turns=host, options=ctx.options(values))
+    if control is not None:
+        env.update(control.env)
     if not host:
         env[CONFIG_ENV] = json.dumps(obj, sort_keys=True)
     if values.get("read_claude_code") is False:
@@ -311,9 +324,21 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        brief=ctx.brief, options_file=options_file,
                        instructions_file=instructions_file,
                        not_applied=fit.not_applied, unset_env=unset,
-                       warnings=tuple(warnings))
+                       warnings=tuple(warnings),
+                       compaction_controlled=control is not None)
 
 
-__all__ = ["CONFIG_ENV", "DISABLE_CLAUDE_CODE_ENV", "HARNESS", "HOST_ORDER",
-           "HOST_WARNING", "ORDER", "NeedsAgent", "NotCarried", "compose",
-           "config_object", "mode_of"]
+__all__ = [
+    "CONFIG_ENV",
+    "DISABLE_AUTOCOMPACT_ENV",
+    "DISABLE_CLAUDE_CODE_ENV",
+    "HARNESS",
+    "HOST_ORDER",
+    "HOST_WARNING",
+    "ORDER",
+    "NeedsAgent",
+    "NotCarried",
+    "compose",
+    "config_object",
+    "mode_of",
+]

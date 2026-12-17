@@ -25,11 +25,19 @@ TARGET = {"interactive": "terminal", "run": "headless"}
 #: posture or the plugin load owns: a whole config object, more config files, more
 #: permission keys, or no plugin at all, and the names that would contradict the
 #: read_claude_code row.
-OWNED_ENV = ("OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
-             "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
-             "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS", "OPENCODE_PERMISSION",
-             "OPENCODE_PURE", "OPENCODE_SERVER_PASSWORD",
-             "OPENCODE_SERVER_USERNAME")
+OWNED_ENV = (
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_DISABLE_AUTOCOMPACT",
+    "OPENCODE_DISABLE_CLAUDE_CODE",
+    "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
+    "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
+    "OPENCODE_PERMISSION",
+    "OPENCODE_PURE",
+    "OPENCODE_SERVER_PASSWORD",
+    "OPENCODE_SERVER_USERNAME",
+)
 #: The option lists of OpenCode 1.19.5's two `--help` commands the catalog is checked
 #: against, as it prints them.
 HELP = """\
@@ -99,14 +107,14 @@ def work(tmp_path) -> Path:
 
 
 def composed(work: Path, brief: str | None = None, *, extra=(), resume: bool = False,
-             fork_of: str | None = None, **typed):
+             fork_of: str | None = None, compaction_enabled: bool = True, **typed):
     found = presets.read(write(""))
     resolved = presets.resolve(
         Request(typed={"harness": HARNESS, **typed}, cwd=str(work), off_posture=True,
                 extra=tuple(extra)), presets=found, available=NONE)
     ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief=brief,
                   mode=resolved.mode, chosen=frozenset(resolved.chosen), resume=resume,
-                  fork_of=fork_of)
+                  fork_of=fork_of, compaction_enabled=compaction_enabled)
     return compose.compose(resolved.values, ctx)
 
 
@@ -116,7 +124,7 @@ HOST_BIN = "/bin/moxi-turns-opencode-host"
 def hosted(work: Path, brief: str | None = None, *, target: str = "terminal",
            extra=(), resume: bool = False, fork_of: str | None = None,
            session_id: str | None = None, instructions: str | None = None,
-           runs_dir: str = "/state/runs",
+           runs_dir: str = "/state/runs", compaction_enabled: bool = True,
            **typed):
     found = presets.read(write(""))
     resolved = presets.resolve(
@@ -126,7 +134,8 @@ def hosted(work: Path, brief: str | None = None, *, target: str = "terminal",
     ctx = Context(request_id="r1", actor="ann", runs_dir=runs_dir, brief=brief,
                   mode="host", chosen=frozenset(resolved.chosen), resume=resume,
                   fork_of=fork_of, session_id=session_id, host=HOST_BIN,
-                  modules=frozenset({"turns"}), instructions=instructions)
+                  modules=frozenset({"turns"}), instructions=instructions,
+                  compaction_enabled=compaction_enabled)
     return compose.compose(resolved.values, ctx)
 
 
@@ -426,6 +435,7 @@ def test_setting_items_are_checked_where_a_launch_reads_them(work):
 
 
 def test_every_env_names_owner_is_in_env_remove(work):
+    assert opencode.DISABLE_AUTOCOMPACT_ENV in catalog.load(HARNESS).env_remove
     assert opencode.DISABLE_CLAUDE_CODE_ENV in catalog.load(HARNESS).env_remove
     assert opencode.CONFIG_ENV in catalog.load(HARNESS).env_remove
     got = in_mode(work, "interactive", read_claude_code=False)
@@ -433,6 +443,27 @@ def test_every_env_names_owner_is_in_env_remove(work):
     got = in_mode(work, "interactive")
     assert opencode.DISABLE_CLAUDE_CODE_ENV not in got.env
     assert opencode.DISABLE_CLAUDE_CODE_ENV in got.unset_env
+
+
+@pytest.mark.parametrize("mode", [*TARGET, "host"])
+@pytest.mark.parametrize("compaction_enabled", [False, True], ids=["off", "on"])
+def test_every_mode_takes_the_one_compaction_setting(work, mode, compaction_enabled):
+    got = in_mode(work, mode, compaction_enabled=compaction_enabled)
+    control = catalog.load(HARNESS).modes[mode].compaction_off
+    assert control is not None
+    assert dict(control.env) == {opencode.DISABLE_AUTOCOMPACT_ENV: "1"}
+    assert "model_context_window" not in config_of(got)
+    assert "model_auto_compact_token_limit" not in config_of(got)
+    if compaction_enabled:
+        assert opencode.DISABLE_AUTOCOMPACT_ENV not in got.env
+        assert "compaction" not in config_of(got)
+        assert opencode.DISABLE_AUTOCOMPACT_ENV in got.unset_env
+        assert not got.compaction_controlled
+    else:
+        assert got.env[opencode.DISABLE_AUTOCOMPACT_ENV] == "1"
+        assert config_of(got)["compaction"] == {"auto": False}
+        assert opencode.DISABLE_AUTOCOMPACT_ENV not in got.unset_env
+        assert got.compaction_controlled
 
 
 def test_mode_of_is_opencodes_own():

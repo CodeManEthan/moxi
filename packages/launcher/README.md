@@ -117,7 +117,10 @@ window and warns. Muse has no true off switch either: each launch passes
 `-c context_compaction.soft_threshold=0.99 -c context_compaction.hard_threshold=1.0`,
 which moves both of its thresholds to the window's edge, and refuses a `config` item, a
 passed-on `-c` or a passed-on `--context-compaction-soft-threshold` or
-`--context-compaction-hard-threshold` flag that sets either key. A harness with no per-run control Moxi knows (Grok
+`--context-compaction-hard-threshold` flag that sets either key. OpenCode has a true off
+switch: in every mode each launch sets `OPENCODE_DISABLE_AUTOCOMPACT=1` in its
+environment and `compaction.auto = false` in its composed config object, and removes a
+caller's own copy of that environment switch. A harness with no per-run control Moxi knows (Grok
 and Antigravity today) still launches and warns.
 
 A plain harness's catalog names its control per mode, as `compaction_off` in the mode's
