@@ -717,6 +717,43 @@ def test_shells_are_stopped_at_the_turns_end_and_a_monitor_holds_the_run(host):
 
 
 @needs_endpoint
+@pytest.mark.parametrize("stop_notice", ["turn", "join"])
+def test_a_stopped_shells_notice_turns_or_joins_the_later_mail(host, stop_notice):
+    hosted = host(env={"FAKE_STREAM_STOP_NOTICE": stop_notice})
+    hosted.ended(hosted.deliver("[[bg shell b1 0]] [[bg monitor m1 0]]"))
+    stops = _until(lambda: [m for m in hosted.written()
+                            if m.get("type") == "control_request"])
+    assert stops[0]["request"] == {"subtype": "stop_task", "task_id": "b1"}
+    if stop_notice == "turn":
+        # Linux: Claude Code answers the stopped shell with a turn of its own.
+        assert _until(lambda: len(hosted.named("turn")) >= 2)
+    else:
+        # macOS: no turn for the stop, and nothing waits for a stop-answer turn.
+        time.sleep(0.5)
+        assert len(hosted.named("turn")) == 1
+        assert hosted.harness._report_by is None
+    mail = hosted.deliver("later")
+    assert hosted.ended(mail).outcome == "answer"
+    prompts = hosted.hooks("UserPromptSubmit")
+    texts = [p["input"]["prompt"] for p in prompts]
+    if stop_notice == "turn":
+        assert len(hosted.named("turn")) == 3
+        assert texts[1].startswith("<task-notification>")
+    else:
+        # The notice rides into the mail's turn, ahead of the mail, on the same
+        # prompt id; the mail's result ties to the mail alone, so it ends as an
+        # answer and no turn event is raised for the notice.
+        assert len(hosted.named("turn")) == 2
+        assert texts[1].startswith("<task-notification>")
+        assert "b1" in texts[1] and texts[2] == "later"
+        assert prompts[1]["input"]["prompt_id"] == prompts[2]["input"]["prompt_id"]
+    # The monitor, not a stop-answer turn, is what still holds the run.
+    assert hosted.harness._run is not None and hosted.harness._run.is_live
+    assert [a.id for a in hosted.harness.agents().entries] == ["m1"]
+    assert len(hosted.runs()) == 1
+
+
+@needs_endpoint
 def test_the_run_ends_an_hour_after_its_last_turn_whatever_it_holds(host):
     hosted = host(hold_s=1.0)
     hosted.ended(hosted.deliver("[[bg subagent a1 0]]"))
