@@ -6,6 +6,11 @@
   `windows`) on which a tag may excuse a `full-jobs` job that did not pass. It defaults
   to none, which leaves the gate as it was; `check-job` is never excusable. Check 3
   refuses a value that is not a list of those names.
+- Check 3 passes a `full-jobs` job that did not pass when the tag's message ends with an
+  `Excused: JOB (REASON)` line naming it and its runner labels in GitHub's jobs list name
+  exactly one system, one `excusable-systems` names. It never excuses `check-job`, a job
+  still running, a job missing from the run, or a job whose labels name no system or
+  more than one.
 - `bump` sets each released package's floors on the other packages it requires to the
   versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when
   that package is in the run or released. It refuses a run that leaves out a package its

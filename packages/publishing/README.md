@@ -460,7 +460,8 @@ version V:
    notes carry only the first);
 3. **main and green**: C is on the first-parent line of main, and GitHub has a run of
    `check-workflow` from a push to main at C in which `check-job` and every `full-jobs`
-   job concluded `success` (see [The jobs on other systems](#the-jobs-on-other-systems));
+   job concluded `success`, or was excused (see
+   [The jobs on other systems](#the-jobs-on-other-systems));
 4. **ready**: D is not on `not-ready` at C, and is on `ready` where the table keeps it;
 5. **siblings**: each requirement D places on another member admits at least one
    published version of it (an extra's are reported, not checked);
@@ -488,6 +489,19 @@ which is what GitHub's list of a run's jobs gives by default: a job re-run to gr
 counts as passed, and one that passed and then failed on a re-run counts as failed. When
 the check passes, each `full-jobs` job's conclusion goes in the gate's notes, which
 `moxi publishing tag` and `ci gate` print; when it refuses, the notes name each one too.
+
+A `full-jobs` job that did not pass may be excused, on a system `excusable-systems`
+names. The tag's message ends with one line per excused job, `Excused: JOB (REASON)`,
+JOB being the job's exact name and REASON public text such as a test name or an issue
+link. Check 3 takes the excuse only when the job's system is one `excusable-systems`
+names, and reads that system from the job's runner labels in GitHub's jobs list, never
+from its name: a label starting `ubuntu-`, `windows-` or `macos-`, or a self-hosted
+runner's `Linux`, `Windows` or `macOS` label, matched without regard to case. Labels that
+name no system, or more than one, refuse the excuse; two labels naming one system
+(`ubuntu-latest`, `ubuntu-24.04`) are one. A job missing from the run is never excused,
+since nothing tells its system: a rerun that runs it is the way through. Nor is
+`check-job`, or a job still running. An `Excused` line that names no `full-jobs` job
+excuses nothing, and the notes say so.
 
 Only the names in `full-jobs` are read. Moxi's own list names every job of a whole run of
 `ci.yml` except its `pick` job and `check-job`, on Linux, Windows and macOS alike: the
