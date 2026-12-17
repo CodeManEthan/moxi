@@ -138,6 +138,11 @@ further:
   why. Write it so the reader never needs to open the source.
 - After a point you may add where it came from: a session as [session <id>], or a file
   path in backticks. A citation never stands in for the fact.
+- Whenever you write about a claim or an assumption, quote the statement as it was made,
+  in its speaker's own words, then give the verdict and what is true, with its source:
+  Claim "the release hasn't shipped yet": false: version 2.3 shipped on March 4
+  [session <id>]. Never restate the statement in other words with the verdict in front
+  of it: that can turn its sense around.
 - No preamble, no advice on how to answer, nothing already known.
 - Send the whole report as one double-quoted argument to moxi turns report. An apostrophe
   needs no escape. Backslash-escape each backslash, dollar sign, backtick or double quote

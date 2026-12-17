@@ -7,6 +7,9 @@
   invocation of the same child is `open` or `in-flight`, registers nothing and ends
   nothing, and answers `{"state": "owed", "invocation": ID}` with that invocation's id.
   Without it, a registration supersedes an earlier `open` invocation as before.
+- A Claude host run's end is told only after its state is cleared, so a reader that
+  sees the run ended no longer reads its agents.
+
 - `moxi_turns.refused_command(env, words)` names the child whose parent refusal in a
   session's `MOXI_TURNS_REFUSE` stamp covers a command (a `command:<words>` entry whose
   words start the command, read by the guard's own word rules, so it answers refused

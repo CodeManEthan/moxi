@@ -705,7 +705,11 @@ there is no prompt, it:
    notes scan run at once. A text with no keyword gets no first search;
 2. writes the brief with those hits, where the recall may look further, and how it
    answers: as soon as it has one useful point (from the first search alone when that
-   holds one), at most `recall.max_points` points, or the single word `NOTHING`.
+   holds one), at most `recall.max_points` points, or the single word `NOTHING`. A point
+   about a claim or an assumption quotes the statement in its speaker's own words, then
+   gives the verdict and what is true, with its source (`Claim "the release hasn't
+   shipped yet": false: version 2.3 shipped on March 4 [session <id>]`), and never
+   restates it with the verdict in front, which can turn its sense around.
 
 When the launcher can steer a later part into the child's open turn (a child with
 `refire = "feed"` and `lifetime = "until-report"` starting a new fork), the brief does
@@ -882,6 +886,7 @@ copy the values you want into a child preset of your own.
 Set `brief_from = "memory.recall"` on that preset for the first search, where to look
 further, and an answer of at most `recall.max_points` points or the single word
 `NOTHING`. Its tools, limits, triggers, delivery and lifetime are the preset's to set.
+The launcher's `brief_add` adds the preset's own text below the brief.
 
 A report's session reference is written `[session <id>]`, with any further note after
 a comma or a space. It is real when memory's index holds that id: a main session, a

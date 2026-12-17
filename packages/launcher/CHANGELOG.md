@@ -18,6 +18,11 @@
   same condition. `moxi launcher child --wait` prints `queued for its running fork` for
   a queued ask and does not wait on it. Reply feeds (`parent_replies`) still need
   `refire = "feed"`.
+- A child preset's new `brief_add` key adds its own text to the brief its one brief way
+  gives (`brief`, `brief_file` or `brief_from`): below that brief after a blank line,
+  ahead of the text that fired the child, and in the first text of a brief in two parts.
+  It is not a brief way of its own; `presets check` refuses a `brief_add` with no brief
+  (`child-key`).
 - `moxi launcher fork` forks a Pi session: the fork runs `pi --fork PARENT_FILE
   --session-id NEW`, naming the parent by the session file its newest ready recorded
   (kept as a `record-path` launch event), and waits up to 30 seconds for that file to
