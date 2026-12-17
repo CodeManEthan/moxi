@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A report's `[session <id>]` reference is checked through the index's indexes, so the
+  check no longer reads the whole `rows` table and stays quick on a large index. The
+  index gains two indexes for it (schema 4): sources by session id, and subagent rows by
+  `agent_id`. A generation at schema 3 gains them when memory next writes to it, which
+  reads the `rows` table once while it holds the writer lock; searches go on meanwhile.
+  Until then an id that names no main session is looked for by reading the whole table.
+  An older moxi-memory refuses to read a schema-4 generation (`written by a newer
+  version`).
 - memory's start line, start lists and prompt answer leave out what tells a session to
   run a command its launch refuses it (turns' `refused_command`): a session refused
   `moxi memory search` gets the start line's `moxi sessions read` sentence alone and

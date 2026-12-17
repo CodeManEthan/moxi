@@ -29,16 +29,26 @@ SESSION = _Session()
 
 
 def _held(session_id: str) -> bool:
+    """Whether the index holds `session_id`, asked through its indexes in this order:
+    a main session's rows and tails by harness and id, a source by its session id, then
+    a subagent's rows by `agent_id`. The first hit ends the lookup. On a generation from
+    before schema step 4 the last two have no index to use and scan their tables, so
+    only an id the first two miss is slow there."""
     from . import index
+    from .settings import HARNESSES
 
+    harnesses = ", ".join("?" * len(HARNESSES))
     try:
         with index.open_read() as reader:
             row = reader.conn.execute(
-                "SELECT 1 FROM rows WHERE session_id = ? OR agent_id = ? "
-                "UNION ALL SELECT 1 FROM tails WHERE session_id = ? "
+                f"SELECT 1 FROM rows WHERE harness IN ({harnesses}) AND session_id = ? "
+                f"UNION ALL SELECT 1 FROM tails WHERE harness IN ({harnesses}) "
+                "AND session_id = ? "
                 "UNION ALL SELECT 1 FROM sources WHERE session_id = ? "
+                "UNION ALL SELECT 1 FROM rows WHERE agent_id = ? "
                 "LIMIT 1",
-                (session_id, session_id, session_id, session_id)).fetchone()
+                (*HARNESSES, session_id, *HARNESSES, session_id, session_id,
+                 session_id)).fetchone()
     except (index.IndexMissing, index.IndexUnreadable, OSError, sqlite3.Error):
         return False
     return row is not None
