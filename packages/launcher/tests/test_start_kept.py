@@ -182,3 +182,63 @@ def test_preview_of_a_launch_without_instructions_has_no_start_plan(tmp_path, mo
                               session_id=None, actor="ann")
     got = api.preview(request)
     assert got.start_plan is None and cli.preview_json(got)["start_plan"] is None
+
+
+@pytest.fixture
+def older_turns(monkeypatch):
+    """turns as a release before kept start text: no `KeptText`, no
+    `SMALLEST_START_CHARS`, and a `start_plan` that takes no kept lengths."""
+    for name in children.KEPT_NAMES:
+        monkeypatch.delitem(turns._WHERE, name)
+        monkeypatch.delattr(turns, name, raising=False)
+    plain_plan = turns.start_plan
+
+    def start_plan(harness, env=None):
+        return plain_plan(harness, env)
+    monkeypatch.setattr(turns, "start_plan", start_plan)
+
+
+def test_with_an_older_turns_the_start_row_answers_plain_text(monkeypatch, older_turns):
+    got = start_with(monkeypatch, [
+        {"name": "sub", "trigger": "prompt-submit", "parent_instructions": "Answer now."},
+        {"name": "manual", "trigger": "none", "parent_instructions": "Use recall."}])
+    assert isinstance(got, str) and got.startswith(
+        "Answer now.\nUse recall.\nchild manual: `moxi launcher child manual")
+    assert start_with(monkeypatch, [{"name": "sub", "parent_instructions": "Ask me."}]) \
+        == "Ask me."
+
+
+def test_with_an_older_turns_a_long_childs_instructions_raise_nothing(older_turns):
+    assert children.smallest_start_chars() is None
+    assert children.warnings(kid("a", "x" * 20000)) == ()
+
+
+def test_with_an_older_turns_check_says_so_once_and_gives_no_figures(
+        turns_config, older_turns):
+    turns_config(4000)
+    write_presets(seat_presets(1500, 1500)
+                  + '\n[seat.other]\nharness = "claude"\n[seat.other.child.c0]\n')
+    found = warnings_found()
+    assert [(p.where, p.problem) for p in found] == [("seat.lead", children.TURNS_TOO_OLD)]
+    assert children.warning_hint(found[0].problem) == "update moxi-turns"
+
+
+def test_with_an_older_turns_preview_says_so_and_shows_no_plan(
+        tmp_path, monkeypatch, turns_config, older_turns, capsys):
+    Harness.on_path(tmp_path, monkeypatch)
+    turns_config(4000)
+    work = tmp_path / "work"
+    work.mkdir()
+    write_presets(f'[seat.lead]\nharness = "claude"\ncwd = {toml_string(work)}\n'
+                  '\n[child.helper]\nbrief = "Look."\ntrigger = "none"\n'
+                  f'parent_instructions = "{"i" * 2500}"\n'
+                  '\n[seat.lead.child.helper]\n')
+    request = SimpleNamespace(**vars(presets.Request(seat="lead")), request_id="r1",
+                              session_id=None, actor="ann")
+    got = api.preview(request)
+    assert got.start_plan is None and cli.preview_json(got)["start_plan"] is None
+    assert [w for w in got.warnings if w.startswith("start context:")] == [
+        f"start context: {children.TURNS_TOO_OLD}"]
+    monkeypatch.setattr(api, "preview", lambda request, **kw: got)
+    assert cli.main(["preview", "--seat", "lead"]) == 0
+    assert "start context, " not in capsys.readouterr().out

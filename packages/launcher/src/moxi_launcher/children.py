@@ -1210,10 +1210,37 @@ def _turns_api():
     return found.api if found.ok and found.api is not None else None
 
 
+#: The names a turns that keeps start text whole has: an older turns, which shares every
+#: start answer, has neither.
+KEPT_NAMES = (
+    "KeptText",
+    "SMALLEST_START_CHARS",
+)
+
+#: What `presets check` and `preview` say in place of the start figures when turns is too
+#: old to keep `parent_instructions` whole.
+TURNS_TOO_OLD = ("turns here is too old to keep parent_instructions whole: it shares them "
+                 "with the other start entries and may cut them; no start figures are "
+                 "shown")
+
+
+def kept_api():
+    """turns' API when it keeps start text whole (`KEPT_NAMES`); None without turns, or
+    with an older turns, which takes `parent_instructions` as plain start text."""
+    api = _turns_api()
+    return api if api is not None and all(hasattr(api, n) for n in KEPT_NAMES) else None
+
+
+def turns_too_old() -> bool:
+    """Whether the turns here is too old to keep start text whole (`TURNS_TOO_OLD`)."""
+    return _turns_api() is not None and kept_api() is None
+
+
 def smallest_start_chars() -> int | None:
     """The smallest start total turns gives any harness, in characters; None without
-    turns, when no start context reaches a session at all."""
-    api = _turns_api()
+    turns, when no start context reaches a session at all, or with a turns too old to
+    say."""
+    api = kept_api()
     return None if api is None else int(api.SMALLEST_START_CHARS)
 
 
@@ -1221,9 +1248,10 @@ def start_plan(harness: str, kids: Iterable[Child], *,
                env: Mapping[str, str] | None = None):
     """turns' start plan for a session of `harness` whose launch turns `kids` on, their
     `parent_instructions` taken off its total first as the launcher's kept text; None
-    without turns, or when no child sets `parent_instructions`. A harness turns does not
-    know reads as the smallest total turns gives any harness, with no entries."""
-    api = _turns_api()
+    without turns, with a turns too old to keep text whole, or when no child sets
+    `parent_instructions`. A harness turns does not know reads as the smallest total
+    turns gives any harness, with no entries."""
+    api = kept_api()
     kept = parent_instructions(kid.settings for kid in kids)
     if api is None or not kept:
         return None
@@ -1251,6 +1279,19 @@ def start_warnings(kids: Sequence[Child], total: int) -> tuple[str, ...]:
                 f"{total}-character start context, leaving {total - kept} for every "
                 "other start entry",)
     return ()
+
+
+def seat_start(harness: str, kids: Sequence[Child], *,
+               env: Mapping[str, str] | None = None):
+    """The start plan of a launch of `harness` that turns `kids` on (`start_plan`) and
+    the warnings `presets check` and `preview` give for it: `start_warnings`, or
+    `TURNS_TOO_OLD` alone, with no plan, when turns is too old to keep text whole."""
+    if not parent_instructions(kid.settings for kid in kids):
+        return None, ()
+    plan = start_plan(harness, kids, env=env)
+    if plan is None:
+        return None, ((TURNS_TOO_OLD,) if turns_too_old() else ())
+    return plan, start_warnings(kids, plan.total)
 
 
 def warnings(child: Child) -> tuple[str, ...]:
@@ -1294,6 +1335,8 @@ def warning_hint(problem: str) -> str:
         return "shorten parent_instructions"
     if problem.startswith("the children's parent_instructions"):
         return "shorten the children's parent_instructions, or turn one of them off here"
+    if problem == TURNS_TOO_OLD:
+        return "update moxi-turns"
     if problem.startswith("late_report"):
         return "set delivery = \"with-prompt\", or leave late_report out"
     if problem.startswith("parent_replies"):

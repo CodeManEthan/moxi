@@ -501,9 +501,9 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     `launch_child` checks them; that attachment turns it on for no preset. The children
     each context turns on are warned of when their `parent_instructions` together pass
     the start total of its harness in `env`, or take more than half of it
-    (`children.start_warnings`). In per-where form a refusal is kept once per where,
-    child, code and problem, however many harness contexts reach the definition that
-    holds it."""
+    (`children.start_warnings`), or, once, when turns is too old to keep them whole. In
+    per-where form a refusal is kept once per where, child, code and problem, however
+    many harness contexts reach the definition that holds it."""
     from . import children
 
     if not (found.children or found.default_children
@@ -538,18 +538,18 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             out.append(Problem(where, None, problem, children.warning_hint(problem),
                                code="child-warning", level=WARNING, child=child.preset))
 
-    totals: dict[str, int | None] = {}
+    plans: dict[tuple[str, int], tuple[str, ...]] = {}
 
     def seat_warn(where: str, harness: str, kids: list) -> None:
-        if not children.parent_instructions(kid.settings for kid in kids):
+        kept = len(children.parent_instructions(kid.settings for kid in kids))
+        if not kept:
             return
-        if harness not in totals:
-            plan = children.start_plan(harness, kids, env=env)
-            totals[harness] = None if plan is None else plan.total
-        if totals[harness] is None:
-            return
-        for problem in children.start_warnings(kids, totals[harness]):
+        if (harness, kept) not in plans:
+            plans[harness, kept] = children.seat_start(harness, kids, env=env)[1]
+        for problem in plans[harness, kept]:
             mark = (where, "child-warning", problem)
+            if problem == children.TURNS_TOO_OLD:
+                mark = ("child-warning", problem)
             if mark in seen:
                 continue
             seen.add(mark)

@@ -935,7 +935,9 @@ cut. turns cuts kept text only when it passes the whole total. `presets check` a
 `preview` warn, as `child-warning`, when one child's instructions pass the smallest start
 total turns gives any harness, and when the instructions of the children one seat turns
 on together pass its harness's start total (`start.limit_chars` included) or take more
-than half of it; each warning names the characters over, or the room left.
+than half of it; each warning names the characters over, or the room left. With a turns
+too old to keep text whole, the instructions go to the start context as plain text, as
+any other entry's, and `presets check` and `preview` say so in place of those figures.
 
 A session child runs in the first place of its `target` list that can run here: `slot`
 where slots run, `headless` on every system, so `["slot", "headless"]` is a slot you can

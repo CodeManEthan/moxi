@@ -291,7 +291,8 @@ def start(event) -> str | list | None:
     """The `start` row: the `parent_instructions` of the children on for the launch, as
     one kept text (`KeptText`) turns never cuts to share the start, then, as plain text,
     a line for each child that starts only when asked (`trigger = "none"`). None when
-    there is neither."""
+    there is neither. With a turns too old to keep text whole, it is all one plain text,
+    the instructions first."""
     if event.event != "start":
         return None
     conn = listeners.open_store()
@@ -306,9 +307,10 @@ def start(event) -> str | list | None:
     instructions = children.parent_instructions(_children(row))
     lines = "\n".join(start_line(c) for c in _children(row)
                       if c.get("trigger") == NO_TRIGGER) or None
-    if not instructions:
-        return lines
-    kept = modules.load("turns").api.KeptText(instructions)
+    api = children.kept_api() if instructions else None
+    if api is None:
+        return "\n".join(t for t in (instructions, lines) if t) or None
+    kept = api.KeptText(instructions)
     return [kept] if lines is None else [kept, lines]
 
 

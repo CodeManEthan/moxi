@@ -817,8 +817,9 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     mode. Starts nothing and writes nothing of the launcher's. Its `warnings` are the
     ones `launch` gives, the resolver's then the composer's, and then, when the children
     it turns on set `parent_instructions`, the start context's: those that pass the
-    harness's start total or take more than half of it. Its `start_plan` is then turns'
-    start plan for the session, the instructions taken off first as kept text."""
+    harness's start total or take more than half of it, or the line that turns is too old
+    to keep them whole. Its `start_plan` is then turns' start plan for the session, the
+    instructions taken off first as kept text."""
     from . import children
 
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
@@ -837,9 +838,8 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
         composition = compose.build(request, resolved, env=env,
                                     fork_of_name=_parent_name(reuse_parent))
     kids = tuple(getattr(resolved, "children", ()) or ())
-    start = children.start_plan(composition.harness, kids, env=env)
-    seat = () if start is None else tuple(
-        f"start context: {line}" for line in children.start_warnings(kids, start.total))
+    start, lines = children.seat_start(composition.harness, kids, env=env)
+    seat = tuple(f"start context: {line}" for line in lines)
     return dataclasses.replace(composition, start_plan=start,
                                warnings=_warnings(resolved, composition) + seat)
 
