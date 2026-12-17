@@ -841,6 +841,47 @@ def _merged(loads: list[Record], others: Iterator[Record]) -> Iterator[Record]:
     yield from loads[at:]
 
 
+def _muse_provider_before(src: Source, *, window_start: int, block: int,
+                          fallback: Any) -> Any:
+    """The Muse provider in force at `window_start`: the newest provider line before
+    it, or `fallback` (the header's provider) when there is none.
+
+    The scan reads backward in `block`-byte blocks and stops at the first
+    `run.model.configured` or `runtime.session.metadata` line whose record names a
+    provider, so in a session whose runs configure their model it stops just before
+    the window; only a session with no such line before the window is scanned back
+    to its start, where the fallback applies anyway.
+    """
+    if window_start <= 0:
+        return fallback
+    try:
+        scan = read_back(src.path, block=block, limit=window_start,
+                         end=window_start, offsets=True)
+    except OSError as exc:
+        raise _cannot(src, exc) from exc
+    try:
+        for raw, _unterminated, _offset in scan:
+            if b"run.model.configured" not in raw \
+                    and b"runtime.session.metadata" not in raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(entry, dict) \
+                    or entry.get("payload_type") not in (
+                        "run.model.configured", "runtime.session.metadata"):
+                continue
+            payload = entry.get("payload")
+            record = payload.get("record") if isinstance(payload, dict) else None
+            provider = record.get("provider_id") if isinstance(record, dict) else None
+            if isinstance(provider, str):
+                return provider
+    finally:
+        scan.close()
+    return fallback
+
+
 def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
                block: int, limit: int, read_head: bool, keep_raw: bool) -> Back:
     if src.harness in (MUSE, GROK, ANTIGRAVITY, PI):
@@ -858,9 +899,15 @@ def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
                 lines = list(reader)
                 provider = None
                 if src.harness == MUSE and reader.ended != START:
-                    # The limit stopped before line 1, so the mapper never meets the
-                    # lines that name the provider; the header reads them from the head.
-                    provider = header.get().extra.get("provider_id")
+                    # The limit stopped before line 1, so the mapper never meets
+                    # the lines that name the provider; seed it with the provider
+                    # in force at the window's first line.
+                    fallback = header.get().extra.get("provider_id")
+                    provider = _muse_provider_before(
+                        src, window_start=min(
+                            (offset for _raw, _unterminated, offset in lines),
+                            default=0),
+                        block=block, fallback=fallback) if lines else fallback
                 mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted,
                                  provider=provider)
                 mapped: list[Record] = []
@@ -976,8 +1023,10 @@ def records_back(source: Any, *, kinds: Iterable[str] | None = None, block: int 
     line.
 
     A Claude request's `final` is true when a newer line belongs to another request or ends
-    the turn. A Muse request carries the session's provider even when `limit` stops the
-    read before line 1: the provider comes from the session's head, as the header reads it.
+    the turn. A Muse request carries the provider a whole read gives it even when `limit`
+    stops the read before line 1: the seed is the newest provider line before the window
+    (the head's metadata line, or a later model-configured line), with the header's
+    provider when there is none.
     With `read_head`, line 1 is read first and its records are `Back.first`. An
     unterminated last line that does not decode is a `malformed` record with
     `unterminated` true. An OpenCode session is read whole, in one read transaction, and
