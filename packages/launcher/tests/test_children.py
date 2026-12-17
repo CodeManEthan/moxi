@@ -1038,7 +1038,6 @@ def test_the_rest_of_a_brief_is_its_text_or_the_nothing_line():
         gate.put("late")
 
 
-
 ADDED = "Check each claim against the record."
 
 

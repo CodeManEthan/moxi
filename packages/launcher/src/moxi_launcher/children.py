@@ -1187,8 +1187,9 @@ def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = N
     """The child's brief for one firing: its `brief`, its `brief_file` read, or its
     `brief_from` builder called with `facts` and bounded by `bound_s`
     (`brief_bound_s`), with the child's `brief_add` and then the fire text
-    (`facts.prompt`) below it (`with_fire_text`). A builder that returns None declines; one that raises, overruns
-    or returns no text fails the launch, and is logged. A builder called with
+    (`facts.prompt`) below it (`with_fire_text`). A builder that returns None
+    declines; one that raises, overruns or returns no text fails the launch, and
+    is logged. A builder called with
     `facts.later_ok` that returns a pair gives the first text, which takes the
     `brief_add` and the fire text, and `later`. Never raises."""
     got = _brief(child, facts, entries=entries, bound_s=bound_s)
