@@ -338,7 +338,12 @@ Claude Code's prompt and skills folders. A `skills` keep-list sets
 records the hash of the full sorted config object as `skills_hash`; turns' host reads
 that object from the matching hash-named private JSON file. `auto_approve` (`--auto`) is a posture
 row; its hidden spellings `--yolo` and `--dangerously-skip-permissions` are
-refused as it. A launch takes no comms name in any mode. Standing instructions are
+refused as it. A launch with a comms name runs comms' OpenCode wrapper
+(`moxi comms opencode --name N`), which binds the name and execs turns' OpenCode
+host with the host's flags; the options file and instructions file go to the
+wrapper, and a headless launch gives it `--headless`, one `--exit` per exit-rule
+value and the first turn on `--brief`. Extra flags on such a launch are refused,
+as for Codex. Standing instructions are
 carried by the host and refused in the other modes (`not-carried`); resume and fork refuse it
 (`harness-not-reached`) until a launch can run under turns' OpenCode host, and
 with turns installed a launch still runs as above and says so in a warning line.

@@ -3143,7 +3143,9 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     for a harness comms' `HEADLESS` doesn't name (`comms_headless`). OpenCode: its own
     composer's `mode_of` (`compose.opencode`): `host` with turns when turns'
     OpenCode host can start (with a window in a terminal or a slot, without one
-    headless), else `interactive` or `run` with one warning line. A plain harness
+    headless), else `interactive` or `run` with one warning line. An OpenCode launch
+    with an identity runs comms' OpenCode wrapper, which execs turns' host, so it is
+    `host` and refused where comms offers no such wrapper or the host can't start. A plain harness
     (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
     `compose.plain.NoMode` when none does. A harness with no composer of its own and
     not plain raises `ValueError`, as `compose.compose` does."""
@@ -3156,6 +3158,22 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     if harness == "opencode":
         from .compose import opencode
 
+        if identity:
+            if target == "headless" and harness not in comms_headless(comms_api()):
+                raise NotYet("identity", "a headless OpenCode launch with an identity "
+                             "needs comms' headless wrapper flags, which this comms "
+                             "does not take yet", "leave the identity out, or launch "
+                             "in a terminal or slot")
+            if not comms_wrapper(harness):
+                raise NotYet("identity", "an OpenCode launch with an identity needs "
+                             "comms' OpenCode wrapper (moxi comms opencode), which "
+                             "this comms does not offer",
+                             f"install {needed('comms')}, or launch without an identity")
+            if not turns or not _opencode_host_installed():
+                raise NotYet("identity", "an OpenCode launch with an identity runs "
+                             "under turns' OpenCode host, which can't start here",
+                             "install moxi-turns with its OpenCode host, or launch "
+                             "without an identity")
         return opencode.mode_of(target, identity=identity, turns=turns,
                                 host_available=_opencode_host_installed())
     headless = target == "headless"
@@ -3203,6 +3221,24 @@ def comms_api() -> object | None:
         return None
     found = modules.load("comms", interface=COMMS_INTERFACE)
     return found.api if found.ok else None
+
+
+def comms_wrapper(harness: str, api: object | None = None) -> bool:
+    """Whether comms offers its wrapper for `harness`, `moxi comms <harness>`: its API
+    names the harnesses in `WRAPPERS`. A comms older than that name offers only its
+    Codex wrapper, which every comms that speaks the launcher's interface has. False
+    with no comms. `api` is comms' API when the caller has read it, else it is read."""
+    if api is None:
+        api = comms_api()
+    if api is None:
+        return False
+    value = getattr(api, "WRAPPERS", None)
+    if value is None or isinstance(value, str):
+        return harness == "codex"
+    try:
+        return harness in frozenset(str(name) for name in value)
+    except TypeError:
+        return harness == "codex"
 
 
 def comms_codex() -> bool:
@@ -3539,6 +3575,7 @@ __all__ = [
     "comms_ends_on_bind_timeout",
     "comms_has_policy",
     "comms_headless",
+    "comms_wrapper",
     "defaults_problems",
     "harness_of",
     "inbox_dir",
