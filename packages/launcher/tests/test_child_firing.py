@@ -19,7 +19,7 @@ from moxi_dev.testing import PROC_WAIT_S
 
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, children, cli, feed, firing, first, fork, listen_children,
-                           listeners, live, presets, slots, store, targets)
+                           listen_ready, listeners, live, presets, slots, store, targets)
 from moxi_launcher.api import LaunchRequest
 
 turns = first.turns_api(quiet=True)
@@ -31,6 +31,7 @@ CHILD_SID = "9a8b7c6d-1111-4222-8333-444455556666"
 REPORT_ENV = turns.REPORT_ENV
 #: turns' own invocation registry, the one its endpoint keeps, reached through its API.
 turns_invocations = importlib.import_module(f"{turns.__name__}.invocations")
+pi_reader = pytest.importorskip("moxi_sessions.pi")
 
 
 @dataclass
@@ -50,6 +51,7 @@ class Event:
     child: str | None = None
     end: str | None = None
     reason: str | None = None
+    api: str | None = None
 
 
 def child(name="sub", **over):
@@ -112,8 +114,9 @@ def parent(conn, request_id="p1", kids=(), identity="builder@acme", harness="cla
                         target="slot", cwd="/work",
                         values={"mode": "interactive", "children": list(kids)},
                         argv=["claude"], env={listeners.REQUEST_ENV: request_id},
-                        posture="operator", session_id=PARENT_SID if harness == "claude"
-                        else None, identity=identity).row
+                        posture="operator",
+                        session_id=PARENT_SID if harness in ("claude", "pi") else None,
+                        identity=identity).row
 
 
 def child_launch(conn, request_id="c1", *, invocation="inv-1", name="sub",
@@ -157,7 +160,7 @@ def test_wait_ms_is_none_for_no_launch_or_no_child(conn):
 def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
     parent(conn, kids=[child("sub", report_grace_s=60, rows={"run_limit_s": 180}),
                        child("quiet", trigger="none")])
-    out = listen_children.prompt(prompt())
+    out = listen_children.prompt(prompt(api="anthropic-messages"))
     assert len(out) == 1 and isinstance(out[0], turns.Fired)
     fired = out[0]
     assert (fired.child, fired.hold, fired.wait_s, fired.lifetime) \
@@ -166,8 +169,8 @@ def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
     assert fired.life_s == 240
     [job] = started["jobs"]
     assert job.invocation == fired.invocation and job.parent == PARENT_SID
-    assert (job.parent_request, job.prompt, job.name, job.failed) \
-        == ("p1", "fix the bug", "sub", None)
+    assert (job.parent_request, job.prompt, job.name, job.api, job.failed) \
+        == ("p1", "fix the bug", "sub", "anthropic-messages", None)
     second = listen_children.prompt(prompt())
     assert second[0].invocation != fired.invocation
 
@@ -436,6 +439,10 @@ class FakeSession:
                              "session owes no report")
         return SimpleNamespace(id="d-1")
 
+    def steer(self, text, *, by=None):
+        self.turns.calls.append(("steer", text, by))
+        return SimpleNamespace(id="s-1")
+
     def invocation(self, invocation):
         self.turns.calls.append(("state", invocation))
         return self.turns.states.pop(0) if self.turns.states else {"state": "ended",
@@ -514,6 +521,22 @@ def test_the_firing_launches_and_tells_launched_and_its_fork_hears_of_asks(conn)
     assert run(turns, job(), launch=launch, ending=lambda row: "x") == 0
     assert seen == [f"{LOOK}\n\n{feed.ASK_NOTICE}"]
     assert turns.calls == [("launched", "inv-9", "c9", CHILD_SID)]
+
+
+def test_an_unmeasured_pi_fork_warns_in_its_log_and_parent_turn(conn, caplog):
+    parent(conn, harness="pi")
+    turns = FakeTurns()
+    warning = "[child sub: a Pi fork's cache read on google-generative-ai was never measured]"
+
+    def launch(_job, _brief):
+        return firing.Launched("c9", CHILD_SID, warning)
+
+    assert run(turns, job(harness="pi"), launch=launch, ending=lambda row: "x") == 0
+    assert turns.calls == [
+        ("launched", "inv-9", "c9", CHILD_SID),
+        ("steer", warning, firing.BY),
+    ]
+    assert warning in caplog.text
 
 
 def test_a_grant_comms_refuses_ends_the_firing_launch_failed(conn, monkeypatch):
@@ -997,6 +1020,60 @@ def named_parent(conn):
                         argv=["claude"], env={listeners.REQUEST_ENV: "p1"},
                         posture="operator", session_id=PARENT_SID,
                         identity="builder@acme").row
+
+
+def pi_parent_file(conn, path, *, api: str | None = None):
+    """A Pi parent launch whose ready names `path`, with a first user message and,
+    when `api` is given, one completed assistant request through it."""
+    parent(conn, harness="pi")
+    header = {"type": "session", "version": 3, "id": PARENT_SID,
+              "timestamp": "2026-12-17T00:00:00.000Z", "cwd": "/work"}
+    user = {"type": "message", "id": "u1", "parentId": None,
+            "timestamp": "2026-12-17T00:00:01.000Z",
+            "message": {"role": "user", "content": "fix it"}}
+    entries = [header, user]
+    if api is not None:
+        entries.append({
+            "type": "message", "id": "a1", "parentId": "u1",
+            "timestamp": "2026-12-17T00:00:02.000Z",
+            "message": {"role": "assistant", "provider": "provider", "model": "model",
+                        "api": api, "content": [{"type": "text", "text": "working"}],
+                        "usage": {"input": 2, "output": 1}},
+        })
+    path.write_text("".join(json.dumps(entry) + "\n" for entry in entries),
+                    encoding="utf-8")
+    store.add_event(conn, listen_ready.RECORD_EVENT, {"path": str(path)}, request_id="p1",
+                    session_id=PARENT_SID)
+
+
+def test_a_first_prompt_pi_fork_uses_the_prompt_events_measured_api(conn, tmp_path):
+    pi_parent_file(conn, tmp_path / "parent.jsonl")
+    start = Started()
+    got = firing.launch_child(
+        job(harness="pi", api="anthropic-messages"), "the brief", turns=FakeTurns(),
+        comms=FakeComms(), start=start, sessions=SimpleNamespace(pi=pi_reader))
+    assert got.warning is None and len(start.calls) == 1
+
+
+def test_a_pi_fork_reads_the_last_assistant_api_before_the_prompt_event(conn, tmp_path):
+    pi_parent_file(conn, tmp_path / "parent.jsonl", api="openai-responses")
+    comms, start = FakeComms(), Started()
+    with pytest.raises(children.ChildRefused) as caught:
+        firing.launch_child(
+            job(harness="pi", api="anthropic-messages"), "the brief", turns=FakeTurns(),
+            comms=comms, start=start, sessions=SimpleNamespace(pi=pi_reader))
+    assert caught.value.code == "child-needs"
+    assert "openai-responses" in caught.value.problem
+    assert comms.calls == [] and start.calls == []
+
+
+def test_an_unmeasured_pi_fork_carries_one_warning_line(conn, tmp_path):
+    pi_parent_file(conn, tmp_path / "parent.jsonl", api="google-generative-ai")
+    got = firing.launch_child(
+        job(harness="pi", api="anthropic-messages"), "the brief", turns=FakeTurns(),
+        comms=FakeComms(), start=Started(), sessions=SimpleNamespace(pi=pi_reader))
+    assert got.warning == (
+        "[child sub: a Pi fork's cache read on google-generative-ai was never measured]")
 
 
 def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(conn):

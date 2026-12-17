@@ -33,8 +33,11 @@ from . import catalog
 
 LIMIT, LIST = "tool_limit", "tool_limit_list"
 #: The rows the limit composes, by harness: a launch typing one beside a limit is refused.
-COMPOSED: Mapping[str, tuple[str, ...]] = {"claude": ("permission_mode", "allowed_tools"),
-                                           "codex": ("sandbox", "approval")}
+COMPOSED: Mapping[str, tuple[str, ...]] = {
+    "claude": ("permission_mode", "allowed_tools"),
+    "codex": ("sandbox", "approval"),
+    "pi": ("tools",),
+}
 #: The permission mode a limited Claude Code launch runs in: only the allowed tools run.
 CLAUDE_MODE = "dontAsk"
 #: The entry every reporting child's list holds.
@@ -124,9 +127,9 @@ def refuse(harness: str, values: Mapping[str, object],
 def composed(harness: str, values: Mapping[str, object],
              env: Mapping[str, str] | None = None) -> dict[str, object]:
     """`values` with the rows the tool limit composes on `harness`: on Claude Code the
-    permission mode and the allowed tools. A launch with no limit is left as it is.
-    Raises `ToolListRefused` for a limited launch turns' map can't compose here, so a
-    limit never runs wider than asked."""
+    permission mode and allowed tools; on Pi its built-in tool set. A launch with no
+    limit is left as it is. Raises `ToolListRefused` for a limited launch turns' map
+    can't compose here, so a limit never runs wider than asked."""
     out = dict(values)
     if not is_limited(values):
         return out
@@ -134,6 +137,9 @@ def composed(harness: str, values: Mapping[str, object],
     if harness == "claude":
         out["permission_mode"] = CLAUDE_MODE
         out["allowed_tools"] = list(col.allowed_tools(entries(values, col) or []))
+        return out
+    if harness == "pi":
+        out["tools"] = list(col.allowed_tools(entries(values, col) or []))
         return out
     raise ToolListRefused(NOT_YET, LIMIT, f"tool limits on {harness} are not built yet",
                           f"drop the tool limit on {harness}")

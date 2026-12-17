@@ -258,6 +258,11 @@ FORK_ROWS = frozenset({"tool_limit", "tool_limit_list", "run_limit_s",
 #: the context a fresh child copies means nothing to it. A fork setting one is refused
 #: (`child-key`); `show` and the page mark them unused for a fork.
 FORK_UNUSED = frozenset({"context", "context_turns"})
+#: The Pi request APIs whose forks were measured to read their parent's prompt cache.
+FORK_CACHE_MEASURED = frozenset({"anthropic-messages"})
+#: The Pi request APIs whose forks are known or likely to miss their parent's prompt
+#: cache, so a child fork is refused there.
+FORK_REFUSED_APIS = frozenset({"openai-codex-responses", "openai-responses"})
 #: The catalog rows a subagent route can enforce on its fork request.
 _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
@@ -1691,6 +1696,8 @@ __all__ = [
     "ChildRefused",
     "DECLINED",
     "FIRE_HEADING",
+    "FORK_CACHE_MEASURED",
+    "FORK_REFUSED_APIS",
     "FORK_ROWS",
     "FORK_UNUSED",
     "GROUP",

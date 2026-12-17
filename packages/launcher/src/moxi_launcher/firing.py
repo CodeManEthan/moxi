@@ -182,6 +182,9 @@ class Job:
     child: Mapping[str, Any]
     launch_s: float
     flight_s: float
+    #: The request API the parent's prompt event named, used when its Pi session file
+    #: holds no completed request yet.
+    api: str | None = None
     failed: str | None = None
     #: The parent's recent turns for a fresh child that asks for them, oldest first,
     #: each a `(prompt, answer)` pair or a mapping with `prompt` and `answer`.
@@ -202,6 +205,7 @@ class Launched:
 
     request_id: str
     session_id: str | None = None
+    warning: str | None = None
 
 
 class LaunchFailed(Exception):
@@ -315,6 +319,22 @@ def _end_word(turns: Any, job: Job, end: str, reason: str | None, *, deadline: f
                   deadline=deadline, clock=clock, sleep=sleep)
     log.info("firing.%s invocation=%s child=%s reason=%s answer=%s", end, job.invocation,
              job.name, reason, answer)
+
+
+def _warning_word(turns: Any, job: Job, line: str, *, deadline: float,
+                  clock, sleep) -> None:
+    """Put one warning line into the parent's running turn, or its next input when the
+    turn is not open, and record the same line in the firing log."""
+    def hand(session_obj) -> dict:
+        try:
+            delivery = session_obj.steer(line, by=BY)
+        except Exception:  # noqa: BLE001 -- an idle parent takes the line as its next input
+            delivery = session_obj.deliver(line, by=BY)
+        return {"state": "warned", "delivery": getattr(delivery, "id", None)}
+
+    answer = tell(turns, job.parent, hand, deadline=deadline, clock=clock, sleep=sleep)
+    log.warning("firing.warning invocation=%s child=%s line=%s answer=%s",
+                job.invocation, job.name, line, answer)
 
 
 # -- the child ----------------------------------------------------------------------------
@@ -745,10 +765,57 @@ def with_free_slot(rows: Mapping[str, object], target: str, *,
     return out
 
 
+def _pi_fork_api(job: Job, *, sessions: Any = None) -> str | None:
+    """The API of a Pi parent's newest assistant request at the fork point, falling
+    back to the prompt event's API for a first-prompt firing. The existing fork wait
+    supplies the same complete parent file the launch will copy."""
+    from moxi import modules
+
+    from . import fork
+
+    path = fork.recorded_file(job.parent)
+    if path is None:
+        return job.api
+    if sessions is None:
+        found = modules.load("sessions", interface=fork.SESSIONS_PI_INTERFACE)
+        sessions = found.api if found.ok else None
+    reader = getattr(sessions, "pi", None) if sessions is not None else None
+    if reader is None:
+        return job.api
+    fork.wait_parent(path, reader)
+    try:
+        _head, records = reader.conversation(path)
+    except (OSError, ValueError):
+        return job.api
+    for record in reversed(records):
+        if getattr(record, "raw_kind", None) != "message/assistant":
+            continue
+        api = reader.request_api(record)
+        if isinstance(api, str) and api:
+            return api
+    return job.api
+
+
+def _pi_fork_warning(job: Job, *, sessions: Any = None) -> str | None:
+    """Refuse a Pi child fork on an API whose fork likely misses its parent's cache;
+    otherwise return the one warning line for an API never measured."""
+    api = _pi_fork_api(job, sessions=sessions)
+    if api in children.FORK_REFUSED_APIS:
+        raise children.ChildRefused(
+            "child-needs", job.name,
+            f"a Pi fork on {api} is known or likely not to read its parent's prompt "
+            "cache",
+            "use a provider whose Pi forks read the parent's prompt cache")
+    if api not in children.FORK_CACHE_MEASURED:
+        where = api if api else "this API"
+        return f"[child {job.name}: a Pi fork's cache read on {where} was never measured]"
+    return None
+
+
 def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
                  start: Callable[..., Any] | None = None,
                  fresh_launch: Callable[..., Any] | None = None,
-                 slots_api: Any = None) -> Launched:
+                 slots_api: Any = None, sessions: Any = None) -> Launched:
     """Launch the fired child into the first place of its `target` list that runs here
     (`place`: a slot, else headless), its first turn `brief` (a fresh child's context
     ahead of it). A fork copies its parent; a fresh child is a launch of its
@@ -780,6 +847,11 @@ def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
     if parent_row is None:
         raise LaunchFailed(f"the parent's launch {job.parent_request} is not in the "
                            "launch log")
+    warning = (_pi_fork_warning(job, sessions=sessions)
+               if job.harness == "pi" and start_kind == "fork" else None)
+    if warning is not None:
+        log.warning("firing.fork-cache-unmeasured invocation=%s child=%s: %s",
+                    job.invocation, job.name, warning)
     rows = with_free_slot(dict(settings.get("rows") or {}), target, slots_api=slots_api)
     own_children = tuple(c for c in settings.get("children") or () if isinstance(c, Mapping))
     turns = _turns(turns)
@@ -817,7 +889,7 @@ def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
         _end_failed_launch(result, grant, turns, comms)
         raise LaunchFailed(str(getattr(result, "reason", None)
                                or getattr(result, "line", None) or "the launch failed"))
-    return Launched(str(result.request_id), getattr(result, "session_id", None))
+    return Launched(str(result.request_id), getattr(result, "session_id", None), warning)
 
 
 def _earlier(job: Job) -> list[store.LaunchRow]:
@@ -1016,6 +1088,10 @@ def fire(invocation: str, *, turns: Any = None,
                   deadline=deadline, clock=clock, sleep=sleep)
     log.info("firing.launched invocation=%s child=%s launch=%s answer=%s", invocation,
              job.name, launched.request_id, answer)
+    if launched.warning is not None and answer is not None \
+            and answer.get("state") not in ("ended", "unknown"):
+        _warning_word(turns, job, launched.warning, deadline=deadline, clock=clock,
+                      sleep=sleep)
     if answer is None or answer.get("state") == "ended" or answer.get("state") == "unknown":
         with contextlib.closing(store.connect(create=False)) as conn:
             row = store.get(conn, launched.request_id)
