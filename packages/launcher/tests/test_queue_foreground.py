@@ -121,7 +121,7 @@ def _job(tmp_path, target):
 @pytest.mark.parametrize("marked", [True, False])
 def test_every_headless_queue_request_carries_its_job_id(tmp_path, monkeypatch, marked):
     monkeypatch.setattr(tick, "mark_choice",
-                        lambda job, item: tick.MarkChoice(intended=marked))
+                        lambda job, item, **_kw: tick.MarkChoice(intended=marked))
     monkeypatch.setattr(tick, "handoff_path", lambda job, run: tmp_path / "h.md")
     item = rotation.entry("a1", {"harness": "claude"})
     request = tick.launch_request(_job(tmp_path, "headless"), item, "r1", first=True)

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- OpenCode now takes the `skills` keep-list through `permission.skill`, denying every
+  name and allowing the kept names. Every OpenCode launch hashes its full sorted config
+  object and records that hash as `skills_hash`; turns' host reads the object from the
+  matching hash-named private JSON file.
+- A queued OpenCode build gets the queue's `1x` notice and `1.5x` stop only when turns'
+  OpenCode host can start and turns reports both tool points for the run's resolved
+  profile environment. An unmarked run records the reason and points to `moxi install
+  turns`. A lost launch retried with its request id keeps the mark choice stored when the
+  run was picked, even if the placed plugin changed meanwhile.
 - Child keys `parent_reminder` (text, default empty) and `parent_reminder_calls` (a
   count, default 0). While the child is on, the text is added to each prompt you type
   in the parent, whether or not the child fires, and with a count N above 0 after every

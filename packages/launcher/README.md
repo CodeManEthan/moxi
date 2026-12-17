@@ -73,7 +73,8 @@ Codex presets can switch off an account MCP server with a `config` item such as
 host modes. Codex profiles remain available only in interactive and exec modes: turns'
 host has no profile flag, so a chosen profile there is refused rather than ignored.
 
-A Claude or Codex preset can keep a set of skills: `skills = ["commit", "handoff"]`
+A Claude, Codex or OpenCode preset can keep a set of skills:
+`skills = ["commit", "handoff"]`
 switches off, for that launch only, every other skill the session would see, a skill
 installed later too. The launcher lists them at launch from the harness's folders: for
 Claude, the account's skills folder, the `.claude/skills` folder of the launch's folder
@@ -91,7 +92,10 @@ Codex skill is kept by the `name` in its file or by its folder. Every session of
 with the same installed skills gets the same file, so `preview` shows the hash (`skills
 kept: <sha>`) and the launch records it as `skills_hash`. The files are kept in the
 launcher's state for `runs.keep_days` after the last launch that passed one, as run files
-are. Every other harness refuses the row, and `presets check` refuses it in that harness's
+are. OpenCode sets `permission.skill` to deny every name and allow each kept name. It
+hashes the whole sorted config object, with or without a keep-list, records that hash as
+`skills_hash`, and gives a hosted launch the hash-named JSON file under the same launcher
+state folder. Every other harness refuses the row, and `presets check` refuses it in that harness's
 presets and warns of a `[defaults]` `skills`, which every launch of it is refused for, at
 `[defaults]` and at each of its seat or project presets that doesn't set `skills = []`.
 The page can't set an empty list: write it with `moxi launcher presets set seat NAME
@@ -329,10 +333,13 @@ the agent's `variant` setting, which needs `--agent`), `small_model`, `steps`
 off for the launch), `instruction_files`, `subagent_depth`, and `config`
 (repeatable `<dotted key>=<value>`: a key a row, the posture or an owner sets is
 refused, naming it). `--no-read-claude-code` keeps the launch from reading
-Claude Code's prompt and skills folders. `auto_approve` (`--auto`) is a posture
+Claude Code's prompt and skills folders. A `skills` keep-list sets
+`permission.skill` to deny every skill name except the names it keeps. The launch
+records the hash of the full sorted config object as `skills_hash`; turns' host reads
+that object from the matching hash-named private JSON file. `auto_approve` (`--auto`) is a posture
 row; its hidden spellings `--yolo` and `--dangerously-skip-permissions` are
-refused as it. A launch takes no comms name, standing instructions or skills
-keep-list in these modes (each refused, `not-carried`); resume and fork refuse it
+refused as it. A launch takes no comms name in any mode. Standing instructions are
+carried by the host and refused in the other modes (`not-carried`); resume and fork refuse it
 (`harness-not-reached`) until a launch can run under turns' OpenCode host, and
 with turns installed a launch still runs as above and says so in a warning line.
 Sign in with `opencode providers login`; the launcher reads no OpenCode sign-in
@@ -2456,6 +2463,13 @@ the same entry with neither mark, and records what was missing as `marks_missing
 it never holds, refuses or moves the job. Today a Grok build runs unmarked this way, as
 does any Claude run on an install without usage or turns. A Codex run whose work is not
 `build` is not meant to get marks.
+
+An OpenCode build also needs turns' OpenCode host and the placed turns plugin to report
+both the pre-tool and after-tool points for the run's resolved profile environment. If
+either point is missing, the run is unmarked and its `marks_missing` line names the gap
+and says to run `moxi install turns`. The tick makes this choice when it picks the run. If
+a launch is lost before it starts and the tick tries the same request again, it reuses
+the stored choice instead of inspecting a newer plugin copy.
 
 A marked run's first turn says: when the 1x notice arrives, finish the current unit and
 commit it; for a build slice the unit is the whole slice, so if it can't be finished
