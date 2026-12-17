@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- The OpenCode host tells every stop handler that it has no background tasks or crons,
+  so reply reminders can hold an owing turn.
+- On Windows, turns' OpenCode window now restores the console's input and output modes
+  after the window exits, its server is replaced, or the host stops.
+- turns' OpenCode host judges and tells its own session's tool calls. It serves a hook
+  server, named in its server's environment (`MOXI_TURNS_OPENCODE_HOST`), and turns'
+  OpenCode plugin then sends each call there through `moxi-turns-ping --harness opencode`
+  before it runs (a refusal is thrown) and after it runs (the `after-tool` rows' text is
+  appended to the tool's output). The host answers only for its own session and its
+  child sessions; any other session's call is judged as the guards-only ping judges it.
+  The host no longer asks the `after-tool` rows from its event stream, and the
+  listeners' start context, dropped before, goes before the first delivery it posts.
+  `moxi_turns.opencode_points(env)` reads whether the plugin placed for an environment
+  can do this (both points only for this turns' own copy naming that environment's ping),
+  and `OpenCodeHarness.tool_points()` gives that read where it was always neither.
+  A plugin placed by an older turns keeps judging calls guards-only until `moxi install
+  turns` places it again.
 - A Claude turn that ends on a reply Claude Code made up, with no model request, says so (`synthetic`), with the API error's kind and the limit's stated reset.
 - A reporting child's stamp takes `group_by_topic`, read only with `stream_findings`.
   The child then names two or three topics first with `moxi turns report --topics
@@ -21,7 +38,8 @@
   context before the delivery's text in the same post, and with a window it follows
   the window's new session, rooted there from then on. `opencode_host_available()`
   now decides by the `opencode` binary alone, so the host starts on Windows, and
-  `turns.opencode.launch_config` is public.
+  `turns.opencode.launch_config` is public. A registered `stop` listener now holds
+  an OpenCode turn once through that same post, before the stop handler.
 
 - A Claude launch now uses turns' placed plugin copy when this environment owns it. If
   the copy is behind, the owner's launch tries the core lock once, places it again and

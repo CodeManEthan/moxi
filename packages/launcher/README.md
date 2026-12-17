@@ -313,6 +313,27 @@ passes none, the launch's `reach` line says why, and the launch goes on as befor
 harness with no `reach` row is not asked, so a Claude or Codex run's folder is made by
 its own `moxi rounds claim`.
 
+**OpenCode.** OpenCode has a composer of its own. In a terminal or a slot it starts
+as `opencode <folder>` with its first turn on `--prompt`; headless it runs
+`opencode run` with the first turn as the message words and `--dir <folder>`.
+Each launch composes one config object from its rows and hands it to OpenCode in
+`OPENCODE_CONFIG_CONTENT`, never writing OpenCode's own config files: `model`
+(`-m`), `agent` (`--agent`), `variant` (its effort: `--variant` headless, else
+the agent's `variant` setting, which needs `--agent`), `small_model`, `steps`
+(the agent's step cap, which needs `--agent`), `permission` (repeatable
+`<tool>[.<pattern>]=allow|ask|deny`, a posture row), `mcp_off` (servers turned
+off for the launch), `instruction_files`, `subagent_depth`, and `config`
+(repeatable `<dotted key>=<value>`: a key a row, the posture or an owner sets is
+refused, naming it). `--no-read-claude-code` keeps the launch from reading
+Claude Code's prompt and skills folders. `auto_approve` (`--auto`) is a posture
+row; its hidden spellings `--yolo` and `--dangerously-skip-permissions` are
+refused as it. A launch takes no comms name, standing instructions or skills
+keep-list in these modes (each refused, `not-carried`); resume and fork refuse it
+(`harness-not-reached`) until a launch can run under turns' OpenCode host, and
+with turns installed a launch still runs as above and says so in a warning line.
+Sign in with `opencode providers login`; the launcher reads no OpenCode sign-in
+status.
+
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
 `--target headless` starts the harness's non-interactive mode (`claude -p`, `codex exec`)
@@ -2095,6 +2116,14 @@ when usage or the account is unavailable; an accountless entry keeps working wit
 usage. Every selected run is bracketed in usage's passive job log from before launch
 until settlement, and its room checks use the account the run will launch on (above).
 
+A rotation entry's `[rotation.NAME.limit]` table may set `plan = "HARNESS"`. The key
+names the harness whose plan readings the rule reads and defaults to the entry harness.
+A cross-plan OpenCode rule with `plan = "codex"` is correct only when the lane spends
+the same ChatGPT account's plan. Another account, an API key or another provider spends
+a different limit, and Moxi cannot inspect OpenCode's sign-in. `presets check` warns
+instead of refusing the entry. The room check selects the plan harness's compatible
+account; the launch still uses the entry's `usage_account`.
+
 The settings, each a flag of `queue add`:
 
 | flag | default | what |
@@ -2652,11 +2681,22 @@ after it picks), and when the switch is turned off with `queue.on_switch_off = "
 (the default; each run's waiter reads the switch every 30 seconds). The ask is one steer
 through turns into the turn now running: stop at a consistent point, commit what is done,
 write the hand-off to the run's file, and end the turn. Nothing is interrupted or ended.
-A run turns can't reach
-(a plain harness, a headless Codex run where turns' Codex host can't start) gets no steer
-and runs to its end or its wall-clock bound. Each ask is a `wrap` event on the job, with
-why and what came of it. A run asked that writes `state: left` continues with its
-hand-off and never counts toward `hand-off-loop`. With `finish` the switch-off asks
+A run turns can't reach (a plain harness, a headless Codex run where turns' Codex host
+can't start) gets no steer and runs to its end or its wall-clock bound. Each ask is a
+`wrap` event on the job, with why and what came of it. When turns can't say within 30
+seconds that the steer went in (`unconfirmed`), or the steer can't reach the run
+(`unreachable`), the queue says so: the job's notify name is told once, `queue list`'s
+running row adds `wrap-up asked <time>, not confirmed: it may run to its end (wall clock
+<time>)` or `wrap-up can't reach it: it runs to its end (wall clock <time>)`, and the
+waiter's line says the same, each with `moxi launcher queue remove --end <job>` to end
+it now. For an `unconfirmed` ask the waiter reads the same delivery again every 30
+seconds, until turns says it started, was refused or was lost, or the run ends (or, for
+a switch-off ask, the switch is on again); a late start writes a second `wrap` event,
+outcome `started`, detail `late`, and the warning goes from `queue list`. A headless
+Claude run (`claude -p`) takes the steer at its next turn, not mid-turn: turns delivers
+and starts it, but Claude Code finishes the turn it is in first, so a long turn can still
+run to its end or its wall clock. A run asked that writes `state: left` continues with its hand-off and never counts toward
+`hand-off-loop`. With `finish` the switch-off asks
 nothing and running jobs run to their end. Either way the switch-off launches nothing
 more, and a wrapped-up job continues once the switch is on again.
 

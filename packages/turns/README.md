@@ -81,7 +81,9 @@ waits on one; with a window the person answers them. `moxi_turns.opencode_host_a
 says whether it can start: an `opencode` binary resolves. At each main-loop idle it
 asks the stop handler and posts a non-empty answer into the idle session as one
 prompt of the same turn, it puts the `prompt` listeners' context before each
-delivery it posts, and with a window it follows the window's new session.
+delivery it posts, and the listeners' start context before the first one, and with a
+window it follows the window's new session. It judges and tells its own session's tool
+calls and its subagents' through turns' plugin (below, "Under turns' OpenCode host").
 `moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
 object the host lays into its server.
 
@@ -506,6 +508,27 @@ The plugin uses only the runtime's own modules. It is one default export with th
 `moxi.turns.guards`, which OpenCode 1 loads through its `server` and OpenCode 2 through
 its `setup`, so an OpenCode 2 run is guarded as an OpenCode 1 run is; turns' OpenCode
 host itself starts OpenCode 1 only.
+
+Under turns' OpenCode host. The host serves a hook server and names it in its server's
+environment (`MOXI_TURNS_OPENCODE_HOST`). With that variable set, the plugin runs the
+ping without `--guards-only`, with `--point pre` before each call and `--point after`
+after it (OpenCode 1's `tool.execute.after`). The ping asks the host, which judges the
+call by its own guard table before it runs and asks the `after-tool` rows after; the
+plugin appends their text to the tool's output after a blank line, so the model reads
+it. The host answers only for its own session and that session's child sessions: an
+`opencode` run started inside a hosted session's shell inherits the variable, and its
+calls are judged as the guards-only ping judges them. When the host doesn't answer, the
+ping judges the call itself and an after call adds nothing. Without the variable the
+plugin is the guards-only plugin above. OpenCode 2's `setup` registers the before hook
+only.
+
+The host's tool points are read from the placed plugin: `moxi_turns.opencode_points(env)`
+gives `{"pre", "after", "reason"}`, both true only when the plugin in that environment's
+plugin folder is byte for byte this turns' own and its settings name this environment's
+ping. A missing copy, one from an older turns, or one another environment placed reads
+false, with the reason; `moxi install turns` places it again. The host logs the read at
+each server start, and `OpenCodeHarness.tool_points()` gives it for the process's own
+environment.
 
 `moxi install turns` places that plugin and its settings file in your OpenCode plugin
 folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`

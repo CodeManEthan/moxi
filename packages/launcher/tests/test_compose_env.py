@@ -366,6 +366,15 @@ def test_one_word_past_the_system_limit_is_refused():
                            is_windows=False)
 
 
+def test_on_windows_an_env_value_past_the_limit_is_refused():
+    name = "OPENCODE_CONFIG_CONTENT"
+    common.check_sizes(["claude"], values={},
+                       env={name: "a" * (common.WINDOWS_LINE - 30)}, is_windows=True)
+    with pytest.raises(common.TooLong, match=f"variable {name}"):
+        common.check_sizes(["claude"], values={},
+                           env={name: "a" * common.WINDOWS_LINE}, is_windows=True)
+
+
 def test_on_windows_the_whole_line_is_limited():
     brief = "w" * (common.WINDOWS_LINE - 200)
     values = {"harness": "codex", "cwd": "/work"}

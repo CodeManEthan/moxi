@@ -16,6 +16,51 @@
 - Pi has a sign-in check, `pi auth check --no-refresh --model <model>`. A
   `[catalog.signin]` table may name a `model_flag`, which passes the launch's model to the
   status command; a read with no model is `unknown`.
+- OpenCode launches now compose with OpenCode's own composer instead of the
+  general plain one. In a terminal or a slot a launch starts as
+  `opencode <folder>` with its first turn on `--prompt`; headless it runs
+  `opencode run` with the first turn as the message words and `--dir <folder>`.
+  New rows set one composed config object, handed over in
+  `OPENCODE_CONFIG_CONTENT` and never written to OpenCode's config files:
+  `small_model`, `steps` and `variant` (per agent, refused `needs-agent` with no
+  `agent` row; `variant` stays `--variant` headless), `permission` (a posture
+  row of `<tool>[.<pattern>]=allow|ask|deny` settings), `mcp_off`,
+  `instruction_files`, `subagent_depth`, and `config` (repeatable
+  `<dotted key>=<value>` settings under the rows; a key a row, the posture or an
+  owner sets is refused `config-key`, naming it). `--no-read-claude-code`
+  keeps a launch from reading Claude Code's folders. A launch takes no comms
+  name, standing instructions or skills keep-list in these modes
+  (`not-carried`); resume and fork now refuse it `harness-not-reached` in place
+  of `plain-harness`. `--dir` is no longer a held OpenCode flag: the launch's
+  folder is the `cwd` row's.
+- A wrap-up turns can't confirm (`unconfirmed`) or can't hand to the run
+  (`unreachable`) is no longer silent: the job's notify name is told once, `queue list`'s
+  running row and the waiter's line say the run may go on to its wall clock, with the
+  time, and each names `moxi launcher queue remove --end <job>`. The waiter reads an
+  unconfirmed steer again by its ref every 30 seconds while the run lives, and a late
+  start writes a second `wrap` event (`started`, detail `late`) that clears the warning.
+  `queue list --json` gives each running job's `wrap` record.
+- A rotation limit rule may set `plan` to the harness whose plan readings it reads;
+  without it, the entry harness is used as before. A cross-plan entry warns that Moxi
+  cannot inspect the lane's sign-in. The queue checks room against the plan harness's
+  compatible account while launching on the entry's own account.
+- A harness's catalog says in `[catalog.traits]` what the launcher does with its launched
+  session: whether turns reads it and how it is found (`turns`), whether a directed wait
+  reads its agents list (`agents`), whether the launcher resumes, parks and relaunches
+  it (`resume`) and forks it (`fork`), whether it reads its prompt cache (`cache`),
+  whether its launches carry a comms name (`identity`), and whether its first turn may
+  ride a Windows batch file's command line (`batch_prompt`). Exit, the directed waits,
+  the first turn's sender, the screens loop, the batch-file check, resume, fork, park,
+  relaunch, keep-warm, recycle, cache and transcript reads, identity defaults and
+  sequences, and a queued run's wrap-up (its steer, its first-turn check and its entry's
+  `wrap_marks` notes) read these traits (`catalog.traits`) in place of the harness's name
+  or its being plain; Claude's and Codex's files declare the answers they had, so neither
+  changes, and a plain harness's file takes no table. An act a harness's traits don't
+  allow is refused `harness-not-reached`, or `plain-harness` as before for a plain
+  harness.
+  `catalog.refuse_plain` is removed: `catalog.not_reached` gives the refusal.
+- Home marks Pi's five-minute default cache lifetime as estimated, since no launch
+  request chose that lifetime.
 - A queued round job for a round's own step (`--round` and `--step` with no `--stage`,
   such as a design re-check or a retro) on Antigravity now adds its step's scratch
   folder to agy's reach, after the hand-off folder, as a staged job adds its stage's.

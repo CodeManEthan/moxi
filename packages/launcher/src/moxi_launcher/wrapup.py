@@ -10,15 +10,18 @@ its short run without a steer, so a `state: left` response cannot fail the build
 the failure streak. The steer goes into the turn now running through turns
 (`Session.steer`): stop at a consistent point, commit what is done, write the hand-off to
 the run's own file, and end the turn. It lands at the next tool boundary; nothing is
-interrupted or ended. A run turns can't reach (a plain harness, a headless Codex run
-where turns' Codex host can't start, a session turns doesn't find) gets no steer and runs
-until it ends or reaches its wall-clock bound. Each ask writes a `wrap` event on the job,
-with why it was asked and what came of it, and the run records it (`wrap`): a run whose
-steer went in (`wrap_asked`) and that then writes `state: left` continues with its
-hand-off and is not counted as a hand-off nobody asked for. The ask is claimed on the run
-before the steer, under the queue's lock, so a run is never steered twice: an ask that
-can't take the lock steers nothing and can be made again, and a claim whose outcome can't
-be written stands as asked.
+interrupted or ended. A run turns can't reach (a harness whose traits say turns reaches
+none of its sessions, a headless Codex run where turns' Codex host can't start, a session
+turns doesn't find) gets no steer and runs until it ends or reaches its wall-clock bound.
+Each ask writes a `wrap` event on the job, with why it was asked and what came of it, and
+the run records it (`wrap`). An ask that reads `unconfirmed` or `unreachable` also tells
+the job's notify name once that the run may go on to its wall clock and how to end it
+now, and `queue list` and the waiter's line say the same (`warning`). A run whose steer
+went in (`wrap_asked`) and that then writes `state: left` continues with its hand-off and
+is not counted as a hand-off nobody asked for. The ask is claimed on the run before the
+steer, under the queue's lock, so a run is never steered twice: an ask that can't take
+the lock steers nothing and can be made again, and a claim whose outcome can't be
+written stands as asked.
 
 **The waiter's watch** (`watch`), for a launch a queued job made:
 
@@ -31,6 +34,12 @@ be written stands as asked.
   the waiter's code doesn't know, as after an update the waiter began before, or a file
   that doesn't parse) leaves the switch as it was and asks nothing. It writes one line
   naming the error, once for each distinct error, and reads again at the next poll.
+- an unconfirmed wrap-up, whether the switch or the tick asked it: every `SWITCH_POLL_S`
+  it reads the same turns delivery again by its ref, until turns says it started, was
+  refused or was lost, or the run ends. For a switch-off ask, a clean read that the
+  switch is on makes one last delivery read and then stops. A late start writes a second
+  `wrap` event, outcome `started`, detail `late`, which clears the warning `queue list`
+  shows.
 - a slot run's first turn: unless the job set `--keep-open`, once the first turn was sent
   and has ended (turns reads a turn started and none open), it exits the session with the
   launcher's `exit-session`, which reads the session quiet first; a held exit is tried
@@ -88,6 +97,8 @@ SWITCH_OFF = "the queue was switched off"
 ASKING = "asking"
 #: What `ask` says when it could not claim the ask, so nothing was steered.
 LOCK_BUSY = "not-asked: the queue's lock stayed busy"
+#: The command a person runs to end a run its wrap-up didn't reach.
+END_COMMAND = "moxi launcher queue remove --end {job}"
 
 _CARD_OPTION = re.compile(r"1\.\s+")
 
@@ -97,10 +108,10 @@ def _turns() -> Any | None:
 
 
 def session_of(row: store.LaunchRow, turns: Any) -> Any | None:
-    """turns' live session for launch `row`, or None: by session id, or for a Codex
-    launch under turns' host by the row's pid, as the first turn's sender finds it
-    (`first.host_where`)."""
-    if row.harness == "codex":
+    """turns' live session for launch `row`, or None: by session id, or for a launch of a
+    harness turns reaches through its host (`catalog.traits`, `turns` of `host`) by the
+    row's pid, as the first turn's sender finds it (`first.host_where`)."""
+    if catalog.traits(row.harness).turns == "host":
         return turns.find(**first.host_where(int(row.pid))) if row.pid else None
     name = row.newest_session_id or row.session_id
     return turns.find(session_id=name) if name else None
@@ -158,9 +169,9 @@ def ask(conn: sqlite3.Connection, request_id: str, why: str, *, lock: Path | Non
     if not claimed:
         return "asked-before"
     row = store.get(conn, request_id)
-    outcome, detail = _steer(row, why, turns=turns)
+    outcome, detail, follow = _steer(row, why, turns=turns)
     record = {"why": why, "outcome": outcome, **({"detail": detail} if detail else {}),
-              "at": at}
+              **follow, "at": at}
     try:
         _locked(lock, wait_s, lambda: _record(conn, request_id, record))
     except files.LockTimeout:
@@ -184,39 +195,84 @@ def _running_job(conn: sqlite3.Connection, request_id: str) -> queue_store.Job |
 
 
 def _steer(row: store.LaunchRow | None, why: str, *, turns: Any | None
-           ) -> tuple[str, str | None]:
+           ) -> tuple[str, str | None, dict[str, str]]:
     """Hand the steer to `row`'s session: (`started`, None), (`refused`, reason),
     (`unconfirmed`, why) when turns can't say whether it went in, or (`unreachable`, why)
     when turns can't reach the session."""
     if row is None:
-        return "unreachable", "the launch is gone"
-    if catalog.plain(row.harness):
-        return "unreachable", f"turns reaches no {row.harness} session"
+        return "unreachable", "the launch is gone", {}
+    if catalog.traits(row.harness).turns == "none":
+        return "unreachable", f"turns reaches no {row.harness} session", {}
     turns = _turns() if turns is None else turns
     if turns is None:
-        return "unreachable", "turns can't be loaded"
+        return "unreachable", "turns can't be loaded", {}
     path = row.values.get("handoff_to")
     text = STEER.format(why=why) + (first.HANDOFF_TO.format(path=os.fspath(path))
                                     if path else "")
     session = None
+    ref = f"queue-wrap:{row.request_id}"
     try:
         session = session_of(row, turns)
         if session is None:
-            return "unreachable", "turns finds no live session for the run"
-        delivery = session.steer(text, by="launcher", ref=f"queue-wrap:{row.request_id}")
+            return "unreachable", "turns finds no live session for the run", {}
+        delivery = session.steer(text, by="launcher", ref=ref)
         value = delivery.wait_started(STEER_WAIT_S)
     except TimeoutError:
-        return "unconfirmed", f"not started within {STEER_WAIT_S:g} s"
+        session_id = getattr(session, "session_id", None)
+        follow = ({"ref": ref, "session_id": session_id}
+                  if isinstance(session_id, str) and session_id else {})
+        return "unconfirmed", f"not started within {STEER_WAIT_S:g} s", follow
     except Exception as exc:  # noqa: BLE001 -- turns' failure is said, never raised
-        return "unreachable", _why(exc)
+        return "unreachable", _why(exc), {}
     finally:
         _close(session)
     kind = getattr(value, "KIND", None)
     if kind == "started":
-        return "started", None
+        return "started", None, {}
     if kind == "refused":
-        return "refused", str(getattr(value, "reason", "") or "refused")
-    return "unconfirmed", str(getattr(value, "reason", "") or kind or "no answer")
+        return "refused", str(getattr(value, "reason", "") or "refused"), {}
+    return ("unconfirmed", str(getattr(value, "reason", "") or kind or "no answer"),
+            {})
+
+
+def warning(job: queue_store.Job) -> str | None:
+    """What `queue list`'s running row and the waiter's line add for `job`'s run when
+    its wrap-up is `unconfirmed` or `unreachable`: that the run may go on to its wall
+    clock, and the command that ends it now. None for any other wrap-up, or none."""
+    run = job.last_run or {}
+    record = run.get(EVENT)
+    if not isinstance(record, Mapping):
+        return None
+    outcome = record.get("outcome")
+    clock = (f" (wall clock {times.moment(run['ends_by'], show_seconds=True)})"
+             if run.get("ends_by") else "")
+    end = f"; end it now with {END_COMMAND.format(job=job.job_id)}"
+    if outcome == "unconfirmed":
+        asked = times.moment(record.get("at"), show_seconds=True)
+        return f"wrap-up asked {asked}, not confirmed: it may run to its end{clock}{end}"
+    if outcome == "unreachable":
+        return f"wrap-up can't reach it: it runs to its end{clock}{end}"
+    return None
+
+
+def _notice(job: queue_store.Job, record: Mapping[str, Any]) -> queue_store.NewEvent:
+    """The notice to `job`'s notify name for an `unconfirmed` or `unreachable` outcome,
+    kept once for the run and outcome."""
+    from . import tick
+
+    ends_by = (job.last_run or {}).get("ends_by")
+    clock = (f", wall clock {times.moment(ends_by, show_seconds=True)}"
+             if ends_by else "")
+    asked = f"{job.job_id} was asked to wrap up ({record['why']})"
+    if record["outcome"] == "unconfirmed":
+        text = (f"{asked} and turns could not confirm the ask went in; it may run to its "
+                f"end{clock}. ")
+    else:
+        text = f"{asked}, but the ask could not reach the run; it runs to its end{clock}. "
+    text += f"End it now with {END_COMMAND.format(job=job.job_id)}."
+    [event] = tick.notices(None, job, text,
+                           f"{EVENT}:{job.request_id}:{record['outcome']}")
+    return event
 
 
 def _record(conn: sqlite3.Connection, request_id: str, record: Mapping[str, Any]) -> bool:
@@ -234,8 +290,14 @@ def _record(conn: sqlite3.Connection, request_id: str, record: Mapping[str, Any]
     if claim:
         if had:
             return False
-    elif not had or had.get("outcome") != ASKING or had.get("at") != record["at"]:
-        return False
+    else:
+        late = (record["outcome"] == "started" and record.get("detail") == "late"
+                and had and had.get("outcome") == "unconfirmed"
+                and had.get("ref") == record.get("ref"))
+        initial = (had and had.get("outcome") == ASKING
+                   and had.get("at") == record["at"])
+        if not initial and not late:
+            return False
     runs[-1][EVENT] = dict(record)
     if claim or record["outcome"] in ("started", "unconfirmed"):
         runs[-1]["wrap_asked"] = True
@@ -243,6 +305,8 @@ def _record(conn: sqlite3.Connection, request_id: str, record: Mapping[str, Any]
         runs[-1].pop("wrap_asked", None)
     events = [] if claim else [queue_store.NewEvent(EVENT, {**record,
                                                              "request_id": request_id})]
+    if not claim and record["outcome"] in ("unconfirmed", "unreachable"):
+        events.append(_notice(job, record))
     queue_store.update(conn, job.seq, expect=("running",), runs=runs, events=events)
     return True
 
@@ -290,6 +354,7 @@ class Watch:
         self.slots_api = slots_api
         self.slot_run = slot
         self.switch_due = clock()
+        self.wrap_due = clock() + SWITCH_POLL_S
         self.exit_due = clock() if slot and not keep_open else None
         self.held_due = clock() if slot else None
         self.out = out
@@ -302,10 +367,16 @@ class Watch:
         self.plain_last: Any = None
         #: The plain turn-end whys already said, each said once.
         self.plain_whys: set[str] = set()
+        #: The wrap-up re-read errors already said, each said once.
+        self.follow_errors: set[str] = set()
 
     def __call__(self, row: store.LaunchRow | None) -> None:
         try:
             self._switch()
+        except Exception as exc:  # noqa: BLE001 -- a watch never ends its waiter
+            self._say(f"watch: {_why(exc)}")
+        try:
+            self._follow_wrap()
         except Exception as exc:  # noqa: BLE001 -- a watch never ends its waiter
             self._say(f"watch: {_why(exc)}")
         if row is not None:
@@ -351,10 +422,73 @@ class Watch:
                        turns=self.turns)
             if said != LOCK_BUSY:
                 self.switch_due = None
-            self._say(f"switch off: wrap-up {said}")
+            job = _running_job(self.conn, self.request_id)
+            words = warning(job) if job is not None else None
+            self._say(f"switch off: {words}" if words else f"switch off: wrap-up {said}")
         else:
             self.switch_due = None
             self._say("switch off: the run finishes")
+
+    def _follow_wrap(self) -> None:
+        """Read an `unconfirmed` wrap-up's delivery again by its ref, and record a late
+        start. Stops at the run's end; for a switch-off ask, reads once when the switch
+        is back on and then stops."""
+        if self.wrap_due is None or self.clock() < self.wrap_due:
+            return
+        self.wrap_due = self.clock() + SWITCH_POLL_S
+        job = _running_job(self.conn, self.request_id)
+        if job is None:
+            self.wrap_due = None
+            return
+        record = (job.last_run or {}).get(EVENT)
+        if not isinstance(record, Mapping) or record.get("outcome") != "unconfirmed":
+            return
+        ref, session_id = record.get("ref"), record.get("session_id")
+        if not isinstance(ref, str) or not isinstance(session_id, str):
+            return
+        stop_after_read = record.get("why") == SWITCH_OFF and self._switch_reads_on()
+        if stop_after_read:
+            self.wrap_due = None
+            self._say("switch on: the unconfirmed wrap-up is read no more")
+        turns = self.turns if self.turns is not None else _turns()
+        if turns is None:
+            return
+        try:
+            value = turns.wait_ref(ref, session_id=session_id, until="started",
+                                   timeout_s=0)
+        except TimeoutError:
+            return
+        except Exception as exc:  # noqa: BLE001 -- turns' failure is said, never raised
+            words = _why(exc)
+            if words not in self.follow_errors:
+                self.follow_errors.add(words)
+                self._say(f"wrap-up unread: {words}")
+            return
+        kind = getattr(value, "KIND", None)
+        if kind in ("refused", "lost"):
+            self.wrap_due = None
+            reason = getattr(value, "reason", "") or kind
+            self._say(f"wrap-up not started: {kind}: {reason}")
+            return
+        if kind != "started":
+            return
+        late = {"why": record["why"], "outcome": "started", "detail": "late",
+                "ref": ref, "at": store.now()}
+        try:
+            wrote = _locked(self.lock, LOCK_WAIT_S,
+                            lambda: _record(self.conn, self.request_id, late))
+        except files.LockTimeout:
+            return
+        self.wrap_due = None
+        if wrote:
+            self._say("wrap-up started late")
+
+    def _switch_reads_on(self) -> bool:
+        """Whether a clean read of the settings has the queue's switch on."""
+        try:
+            return _switch_on(self.settings())
+        except Exception:  # noqa: BLE001 -- a failed read leaves the switch as it was
+            return False
 
     def _first_turn_exit(self, row: store.LaunchRow) -> None:
         if self.exit_due is None or self.clock() < self.exit_due:
@@ -548,7 +682,7 @@ def first_turn_ended(row: store.LaunchRow, *, turns: Any | None = None) -> bool:
     it started still running (turns' `agents` at 0), read through turns; False when turns
     can't read it, and while the agent count is unread (None) or above 0."""
     turns = _turns() if turns is None else turns
-    if turns is None or catalog.plain(row.harness):
+    if turns is None or catalog.traits(row.harness).turns == "none":
         return False
     session = session_of(row, turns)
     if session is None:
@@ -589,7 +723,7 @@ def watch(conn: sqlite3.Connection, request_id: str, *, lock: Path,
                  keep_open=bool(job.settings.get("keep_open")))
 
 
-__all__ = ["ASKING", "EVENT", "EXIT_POLL_S", "HELD_CLEARED_EVENT", "HELD_EVENT", "LOCK_BUSY",
-           "LOCK_WAIT_S", "OPENING_CHARS", "STEER", "STEER_WAIT_S", "SWITCH_OFF",
-           "SWITCH_POLL_S", "Watch", "ask", "first_turn_ended", "plain_turn_ended",
-           "session_of", "watch"]
+__all__ = ["ASKING", "END_COMMAND", "EVENT", "EXIT_POLL_S", "HELD_CLEARED_EVENT",
+           "HELD_EVENT", "LOCK_BUSY", "LOCK_WAIT_S", "OPENING_CHARS", "STEER",
+           "STEER_WAIT_S", "SWITCH_OFF", "SWITCH_POLL_S", "Watch", "ask", "first_turn_ended",
+           "plain_turn_ended", "session_of", "warning", "watch"]

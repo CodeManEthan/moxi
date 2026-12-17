@@ -92,6 +92,19 @@ ACTIVITY_TEXT_CHARS = 200
 UNTIL_SAME_S = 1.0
 #: The cache kinds a launch's `cache` fact is given for.
 CACHE_KINDS = ("warm", "cold")
+#: The cache clock field and value that mean each cached harness's lifetime is estimated.
+CACHE_ESTIMATES: dict[str, tuple[str, str]] = {
+    "claude": ("ttl_source", "config"),
+    "codex": ("basis", "measured"),
+    "pi": ("ttl_source", "default"),
+}
+#: How sessions finds each cached harness's transcript root. None tells sessions to
+#: search its configured and known roots.
+TRANSCRIPT_ROOTS: dict[str, str | None] = {
+    "claude": "projects_root",
+    "codex": "sessions",
+    "pi": None,
+}
 
 log = logging.getLogger("moxi.launcher.page")
 
@@ -221,29 +234,27 @@ def _epoch(iso: str) -> float:
 def cache_fact(harness: str, clock: Any, now: float,
                kept: float | None = None) -> dict[str, Any] | None:
     """The `cache` fact of a cache read made at `now` (epoch seconds), or None for a kind
-    but `warm` or `cold`, or a plain harness's session (`catalog.plain`). `until` is
+    but `warm` or `cold`, or a harness whose `catalog.traits` disable cache reads. `until` is
     `now − age + lifetime` to the nearest second, or `kept` (the `until` last published,
     epoch seconds) when within `UNTIL_SAME_S` of it; None for a cold cache with no
-    lifetime. `estimated`: a Claude lifetime from the
-    setting, no request having named a tier, or a Codex lifetime measured, not
-    documented."""
-    if clock is None or clock.kind not in CACHE_KINDS or catalog.plain(harness):
+    lifetime. `estimated` is decided from the harness's cache clock source."""
+    if (clock is None or clock.kind not in CACHE_KINDS
+            or not catalog.traits(harness).cache):
         return None
     until = None
     if clock.ttl_s is not None and clock.age_s is not None:
         raw = now - clock.age_s + clock.ttl_s
         until = kept if kept is not None and abs(raw - kept) <= UNTIL_SAME_S else round(raw)
-    if harness == "codex":
-        estimated = clock.basis == "measured"
-    else:
-        estimated = clock.ttl_source == "config"
+    field, value = (CACHE_ESTIMATES[harness] if harness in catalog.HARNESSES
+                    else ("ttl_source", "config"))
+    estimated = getattr(clock, field) == value
     return {"state": clock.kind, "until": None if until is None else _iso(until, whole=True),
             "estimated": estimated}
 
 
 def read_cache(each: Pass, launch: Launch) -> dict[str, Any]:
     """`cache`, from cache's read of the session's clock."""
-    if each.cache is None:
+    if not catalog.traits(launch.row.harness).cache or each.cache is None:
         return {}
     now = time.time()
     clock = each.call(recycle.cache_read, each.cache, launch.row, launch.session_id,
@@ -283,18 +294,24 @@ def transcripts_root(sessions: Any, row: store.LaunchRow,
                      env: Mapping[str, str]) -> Any | None:
     """The root a launch's transcripts are under, as cache reads it for the same row:
     for Claude, sessions' projects root over the row's recorded `CLAUDE_CONFIG_DIR` (None,
-    sessions' own root, when it recorded none); for Codex, its sessions directory; for a
-    plain harness (`catalog.plain`), None, whose transcripts the launcher doesn't read."""
-    if catalog.plain(row.harness):
+    sessions' own root, when it recorded none); for Codex, its sessions directory; for
+    Pi, None so sessions searches its configured and known roots. A harness whose
+    `catalog.traits` disable cache reads has no transcript root."""
+    if not catalog.traits(row.harness).cache:
         return None
-    if row.harness == "codex":
+    root_kind = (TRANSCRIPT_ROOTS[row.harness] if row.harness in catalog.HARNESSES
+                 else "projects_root")
+    if root_kind == "sessions":
         return recycle.codex_sessions(row, env)
-    return recycle.claude_projects(sessions, row)
+    if root_kind == "projects_root":
+        return recycle.claude_projects(sessions, row)
+    assert root_kind is None
+    return None
 
 
 def read_activity(each: Pass, launch: Launch) -> dict[str, Any]:
     """`activity`, from the newest turn of the session's transcript."""
-    if each.sessions is None:
+    if not catalog.traits(launch.row.harness).cache or each.sessions is None:
         return {}
     root = transcripts_root(each.sessions, launch.row, each.env)
     found = each.call(each.sessions.find, launch.row.harness, launch.session_id, root=root)
@@ -441,9 +458,11 @@ def next_keep_alive(facts: Mapping[str, Any]) -> str | None:
 def work(each: Pass, launch: Launch) -> dict[str, Any]:
     """One launch's facts: every read of `READS`, in order, then `next_keep_alive_at` from
     what they read. Raises `Late` when a read asks for a call past the deadline. A launch
-    with no session id, or a plain harness's (`catalog.plain`), has no fact."""
+    with no session id, or whose `catalog.traits` allow neither cache nor turns reads,
+    has no fact."""
     facts: dict[str, Any] = {}
-    if launch.session_id is None or catalog.plain(launch.row.harness):
+    traits = catalog.traits(launch.row.harness)
+    if launch.session_id is None or (not traits.cache and traits.turns == "none"):
         return facts
     for read in READS:
         try:

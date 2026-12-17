@@ -92,7 +92,9 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    entries out of rotation that would take its work, or that none would;
 9. asks each running job except a fork-base build to wrap up, once per run, when its
    entry's rule answers `wrap` (a wrap mark over): one steer through turns
-   (`wrapup.ask`), which a run turns can't reach doesn't get.
+   (`wrapup.ask`), which a run turns can't reach doesn't get. An ask that reads
+   `unconfirmed` or `unreachable` tells the job's notify name once, and `listing`'s
+   running row says the run may go on to its wall clock (`wrapup.warning`).
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
@@ -128,14 +130,15 @@ whose 1x notice alone fired goes on below and spends nothing); no hand-off from 
 with a run-limit refusal (asked of turns' `run_limit_reached` only when the launch set
 `run_limit_s` or `run_limit_calls`, and an answer turns can't give counts as a refusal),
 whatever its status, `failed` `run-limit`, told, unless it ended non-zero while usage
-reads a window of its harness at its limit, a cut-off as below; status 0, or a slot run's
+reads a window of its plan harness (its entry's `limit.plan`, else its own harness) at
+its limit, a cut-off as below; status 0, or a slot run's
 end (which has no status), `done` only when the brief turn completed;
 `brief-failed`, a host stopped before that completion, or a later harness turn ending in
 error before the session ends, `failed` with the turn's error; a turn error reported as
 HTTP 429 or 529, `server_overloaded`, at capacity, overloaded, or the harness's own
 rate-limit error, `waiting` for another launch under the same job id and a fresh brief,
 through five retries after the first attempt; non-zero
-while usage reads a window of its harness at its limit, `continuing` as a cut-off; other
+while usage reads a window of its plan harness at its limit, `continuing` as a cut-off; other
 non-zero, `failed` `exit <n>` (or `signal <n>`). A base job never continues: an
 outcome that would continue it fails it `base-not-done`. A fix job, one whose brief
 carries rounds' fixed line with role fix, spends `queue.context_handoffs` only when
@@ -573,6 +576,9 @@ class _Tick:
     def _reap(self, job: queue_store.Job, *, enabled: bool = True) -> None:
         run = job.last_run or {}
         request_id = run.get("request_id") or job.request_id
+        run_entry = next((e for e in self.entries
+                          if e.name == (run.get("entry") or job.entry)), None)
+        entry_limit = run_entry.limit if run_entry is not None else None
         row = store.get(self.conn, request_id) if request_id else None
         if row is None:
             if job.state == "launching" and request_id:
@@ -614,7 +620,7 @@ class _Tick:
                 self._admitted(admission, self._start(job, item, request_id=request_id))
                 return
             new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
-                         env=self.env, at=self.at)
+                         env=self.env, at=self.at, limit=entry_limit)
             self._settled(new)
             return
         if row.state == "failed":
@@ -643,7 +649,7 @@ class _Tick:
             end = {**end, "cause": jobcap.WAITER_GONE}
         if end is not None:
             self._settled(settle(self.conn, job, row, end, room_api=self.room_api,
-                                 env=self.env, at=self.at))
+                                 env=self.env, at=self.at, limit=entry_limit))
 
     def _checks(self) -> None:
         """Read, for each build job that ended `done` and owes it, whether its stage's
@@ -960,7 +966,9 @@ class _Tick:
                 continue
             why = f"{item.name}'s wrap mark is over: {answer.why or answer.reason}"
             said = wrapup.ask(self.conn, job.request_id, why, lock=None)
-            self.lines.append(f"{job.job_id}: asked to wrap up ({said})")
+            asked = queue_store.find(self.conn, job.job_id)
+            words = wrapup.warning(asked) if asked is not None else None
+            self.lines.append(f"{job.job_id}: " + (words or f"asked to wrap up ({said})"))
             self.data.setdefault("wrapped", []).append({"job": job.job_id,
                                                         "outcome": said})
 
@@ -1159,7 +1167,8 @@ class _Tick:
     def _room(self, item: rotation.Entry, job: queue_store.Job) -> room.Answer:
         """Room for the account this job would launch on: a configured core account
         by its id, and otherwise as before the list, accountless or with the entry's
-        own `usage_account`."""
+        own `usage_account`. A cross-harness plan reads that plan harness's compatible
+        account because the launch account id belongs to the entry harness."""
         selected = None
         recorded = (_run_account_choice(job.last_run, item.harness)
                     if job.state in ("launching", "running") else None)
@@ -1193,13 +1202,16 @@ class _Tick:
             return answer
         key = f"{item.name}:{account_id}"
         if key not in self.answers:
-            if account_id == accounts.UNLISTED:
+            plan = item.limit.get("plan") if item.limit is not None else None
+            cross_plan = isinstance(plan, str) and plan != item.harness
+            if account_id == accounts.UNLISTED and not cross_plan:
                 self.answers[key] = room.no_readings(item.harness, item.limit,
                                                      account=accounts.UNLISTED)
             else:
                 configured_ids = {row.id for row in
                                   accounts.configured(item.harness, self.env)}
-                ask_account = (account_id if account_id in configured_ids
+                ask_account = (None if cross_plan else
+                               account_id if account_id in configured_ids
                                else item.usage_account)
                 self.answers[key] = room.ask(
                     item.harness, item.limit, usage_account=ask_account,
@@ -2369,9 +2381,12 @@ def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick") -> dict[str, A
 def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
            end: Mapping[str, Any], *, room_api: Any = ...,
            env: Mapping[str, str] | None = None,
-           at: datetime | None = None) -> queue_store.Job | None:
+           at: datetime | None = None,
+           limit: Mapping[str, object] | None = None) -> queue_store.Job | None:
     """Settle `job`'s ended run by the outcomes, once: None when the job is no longer
-    `launching` or `running` (another settled it)."""
+    `launching` or `running` (another settled it). `limit` is the run's entry's limit
+    rule: a `plan` naming another harness makes the cut-off test read that harness's
+    limit, accountless as the room check does, instead of the run's own harness."""
     runs = [dict(r) for r in job.runs]
     run = runs[-1] if runs else {}
     request_id = run.get("request_id") or job.request_id
@@ -2406,6 +2421,10 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     limit_refused = (not job.is_command and _run_limited(job, row)
                      and limit_answer is not False)
     completed = turn_result is not None and turn_result.completed
+    plan = limit.get("plan") if isinstance(limit, Mapping) else None
+    cross_plan = isinstance(plan, str) and bool(plan) and bool(harness) \
+        and plan != harness
+    plan_harness = plan if cross_plan else harness
     retry_attempt = 0
     backoff_delay = 0
     backoff_until: datetime | None = None
@@ -2511,13 +2530,14 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     elif completed and not (limit_refused and handoff.state is None):
         state, reason, outcome = "done", None, "done"
     elif not job.is_command and harness and not completed and (
-            limit := room.limit_reached(harness,
-                                        usage_account=run.get("usage_account"),
-                                        api=room_api)) is not None:
+            reached := room.limit_reached(
+                plan_harness,
+                usage_account=None if cross_plan else run.get("usage_account"),
+                api=room_api)) is not None:
         state, reason, outcome = "continuing", "cut-off", "cut-off"
-        cut = {"reason": "limit", "harness": harness}
-        when = (f" (expected {room.expected(limit.room_at)})" if limit.room_at else "")
-        tell = f"was cut off by {harness}'s limit; it continues when room returns{when}."
+        cut = {"reason": "limit", "harness": plan_harness}
+        when = (f" (expected {room.expected(reached.room_at)})" if reached.room_at else "")
+        tell = f"was cut off by {plan_harness}'s limit; it continues when room returns{when}."
     elif limit_refused and handoff.state is None:
         state, reason, outcome = "failed", RUN_LIMIT, RUN_LIMIT
         known = ("turns refused a call at its run limit" if limit_answer else
@@ -3253,6 +3273,20 @@ def _words(exc: BaseException) -> str:
 # -- a queued run's waiter --------------------------------------------------------------
 
 
+def _entry_limit(job: queue_store.Job) -> Mapping[str, object] | None:
+    """The limit rule of `job`'s run's rotation entry, as presets.toml reads now;
+    None when the entry or its rule can't be read."""
+    name = (job.last_run or {}).get("entry") or job.entry
+    if not name:
+        return None
+    try:
+        item = next((e for e in rotation.entries(presets.read()) if e.name == name),
+                    None)
+    except (ConfigError, OSError):
+        return None
+    return item.limit if item is not None else None
+
+
 def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
                room_api: Any = ..., teller: Any = ...,
                wait_s: float = SETTLE_WAIT_S) -> queue_store.Job | None:
@@ -3269,7 +3303,7 @@ def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
                     or job.request_id != request_id:
                 return None
             new = settle(conn, job, store.get(conn, request_id), detail,
-                         room_api=room_api)
+                         room_api=room_api, limit=_entry_limit(job))
             tell_notices(conn, _teller(teller), retry=False, seq=job.seq)
             return new
     except files.LockTimeout:
@@ -3466,7 +3500,7 @@ def wrap_marks_note(item: rotation.Entry, found: presets.Presets | None = None, 
         return None
     if item.harness not in catalog.HARNESSES:
         return None
-    if catalog.plain(item.harness):
+    if catalog.traits(item.harness).turns == "none":
         return f"wrap_marks can't reach its runs: {item.harness} runs without turns"
     own_links = catalog.linked(item.harness)
     if own_links is not None and "turns" not in own_links:
@@ -3519,6 +3553,8 @@ def _running_facts(conn: Any, job: queue_store.Job) -> dict[str, Any]:
         and not isinstance(last_run.get("bound_s"), bool) else None,
         "bound_from": str(last_run["bound_from"]) if last_run.get("bound_from") else None,
         "ended_by_hand": bool(last_run.get("ended_by_hand")),
+        "wrap": (dict(last_run["wrap"])
+                 if isinstance(last_run.get("wrap"), Mapping) else None),
     }
 
 
@@ -3537,8 +3573,11 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
         presets_error = str(exc)
         lines.append(f"  presets.toml can't be read: {exc}")
     answers = read_room(env)
+    from . import wrapup
+
     checker = room.rule_checker(room_api)
     held_by_seq: dict[int, tuple[str, str]] = {}
+    wrap_by_seq: dict[int, str] = {}
     conn = None
     try:
         try:
@@ -3600,6 +3639,9 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
                 detail = relevant[-1].detail
                 held_by_seq[j.seq] = (str(detail.get("screen", "")),
                                       str(detail.get("at", "")))
+            words = wrapup.warning(j)
+            if words:
+                wrap_by_seq[j.seq] = words
     finally:
         if conn is not None:
             conn.close()
@@ -3621,6 +3663,7 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
               + (f", held at {held_by_seq[j.seq][0]} since "
                  f"{times.moment(held_by_seq[j.seq][1], show_seconds=True)}"
                  if j.seq in held_by_seq else "")
+              + (f", {wrap_by_seq[j.seq]}" if j.seq in wrap_by_seq else "")
               for j in running] or ["  none"]
     lines.append("waiting:")
     lines += [f"  {j.job_id}  {j.state}"

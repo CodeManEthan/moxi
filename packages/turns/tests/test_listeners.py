@@ -736,6 +736,7 @@ def test_each_adapter_states_its_tool_points():
     assert Harness().after_tool_point() is None
     for cls in (ClaudeHarness, CodexHarness):
         assert cls.tool_points() == {"pre": True, "after": True}
+    # OpenCode's are read from the plugin placed for this environment: none in a test.
     assert OpenCodeHarness.tool_points() == {"pre": False, "after": False}
 
 

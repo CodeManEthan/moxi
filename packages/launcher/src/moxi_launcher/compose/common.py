@@ -1142,9 +1142,10 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
                 brief: str | None = None, env: Mapping[str, str] | None = None,
                 prompt: str | None = None, is_windows: bool = os.name == "nt") -> None:
     """Refuse a launch past a limit: `store.TooLarge` for a brief, `values_json` or
-    `argv_json` past the launch log's cap, `TooLong` for a command line past the
-    system's. A `values_json` refusal names its largest value too, which is the one to
-    shorten (an inline brief or instructions, most often)."""
+    `argv_json` past the launch log's cap, `TooLong` for a command line or, on
+    Windows, an environment variable past the system's. A `values_json` refusal
+    names its largest value too, which is the one to shorten (an inline brief or
+    instructions, most often)."""
     for name, text in (("brief", brief), ("values_json", encode(dict(values))),
                        ("argv_json", encode(list(argv)))):
         if text is not None and (size := len(text.encode("utf-8"))) > store.CAP:
@@ -1157,6 +1158,11 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
         line = subprocess.list2cmdline(list(argv))
         if len(line) + 1 > WINDOWS_LINE:
             raise TooLong("the command line", len(line) + 1, WINDOWS_LINE, "characters")
+        for name, value in (env or {}).items():
+            word = f"{name}={value}"
+            if len(word) + 1 > WINDOWS_LINE:
+                raise TooLong(f"variable {name}", len(word) + 1, WINDOWS_LINE,
+                              "characters")
         return
     words = [(word, "the opening prompt" if prompt is not None and word == prompt
               else f"argument {i}") for i, word in enumerate(argv)]
