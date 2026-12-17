@@ -565,9 +565,9 @@ passes, a scoped check whose changed paths hold a web input, and a `--full` chec
 every web workspace's Node tests with `npm test --workspaces --if-present`, the line the
 merge queue's web job runs, so a change to one page also runs the tests of every page that
 reads its sources; a failing test reads `web fail` and stops the check before the sync. A
-check whose changes hold no web input, and a `--package` check, run no Node tests. The
-pre-check's stamps part hands the step its changed paths, so it runs the Node tests exactly
-when the check would. As a pre-commit hook it reads the index and
+check whose changes hold no web input, and a `--package` check without `--full`, run no
+Node tests. The pre-check's stamps part hands the step its changed paths, so it runs the
+Node tests exactly when the check would. As a pre-commit hook it reads the index and
 checks only the pages the commit touches, so a commit that touches no page is never
 stopped by one. To install it, put this in `.git/hooks/pre-commit` and make it executable:
 

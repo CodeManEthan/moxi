@@ -156,8 +156,8 @@ package name stops it there, before any step runs. Then, in order:
    web input, and a `--full` check, run every web workspace's Node tests with
    `npm test --workspaces --if-present` (`NODE_TESTS`), the merge queue's web job's line,
    so a change to one page runs the tests of every page that reads it; a failure reads
-   `web fail`. A check whose changes hold no web input, and a `--package` check, run no
-   Node tests. A failure here stops the check.
+   `web fail`. A check whose changes hold no web input, and a `--package` check without
+   `--full`, run no Node tests. A failure here stops the check.
 5. Sync the check's own environment, `.moxi-dev/env-3.12` under the root, with every
    package, extra and group at the lowest Python the packages support. The root's own
    `.venv` is never touched. A failed sync stops the check here.
