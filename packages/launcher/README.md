@@ -147,8 +147,8 @@ extension reads the launcher's compaction control and cancels Pi's automatic com
 On Windows, where turns cannot serve Pi's endpoint, a headless launch is refused before
 it starts because it would run unguarded. Terminal and slot launches still start and Pi's
 extension reports that turns is unavailable. `moxi launcher fork` forks a Pi session
-(see Fork, below). Comms identities on Pi are not built yet; the launcher refuses them
-instead of starting a different kind of session.
+(see Fork, below). A Pi launch with a comms identity runs through `moxi comms pi`, so
+mail and child reports reach the session through turns.
 
 Set `moxi config set launcher compaction.enabled true` to keep every harness's own
 compaction default. While compaction is off, a launch cannot set
@@ -754,16 +754,19 @@ the tools the list allows, over whatever the launch's rows set, and stamps the l
 turns' tool-list guard, which refuses every call the list does not allow and fails
 closed. They are permission flags, not the tool set, so a fork keeps its parent's tool
 definitions and prompt cache. The launch records the rows as asked, so a fork or a replay
-composes the limit again. A limit needs turns. On Codex both forms are refused
-`not-yet` for now.
+composes the limit again. On Pi a limit composes `--tools` from the names turns maps:
+`read-only` gets `tool_search`, `read`, `grep`, `find` and `ls`; a command entry adds
+`bash`; and only a list that names `codemode` admits it. `codemode` scripts can make
+model and image calls that no guard sees, so naming it grants those calls too. A limit
+needs turns. On Codex both forms are refused `not-yet` for now.
 
 A launch is refused at check with nothing written for an entry outside the form
 (`tool-list-entry`), an entry the map can't express on the launch's harness
 (`tool-list-unmapped`, such as a command on a Claude Code with no Bash), a
 `tool_limit_list` without `listed`, a `listed` with no list, and a limit typed beside a
-row it composes (`--permission-mode` or `--allowed-tools` on Claude Code). A child that
-owes a report always has `command:moxi turns report` added to its list, so a limit never
-stops it reporting.
+row it composes (`--permission-mode` or `--allowed-tools` on Claude Code, `--tools` on
+Pi). A child that owes a report always has `command:moxi turns report` added to its list,
+so a Pi child's composed set keeps `bash` and a limit never stops it reporting.
 
 ### Run limits
 
@@ -1102,6 +1105,16 @@ fires, whether the session or a caller fires it, and the firing fails `launch-fa
 naming them when none is; a list is given
 in the presets file, since the presets page takes `slot` as one value.
 
+On Pi, a fork child names the absolute parent session file its ready event recorded and
+waits for that file to hold a complete conversation before it starts `pi --fork`. This
+also covers a fresh parent's first prompt: turns answers with a later hold, Pi writes the
+prompt to its file, and the child starts inside that hold before the first model request.
+The prompt event's request API stands in until the file has an assistant request. A fork
+on `openai-responses` or `openai-codex-responses` is refused before its comms grant or
+launch because it is known or likely to miss the parent's prompt cache. Anthropic's
+`anthropic-messages` runs without a warning; another API runs with one line in the
+parent saying its fork cache read has not been measured.
+
 On the session route, a fork child runs from its parent's session and a fresh child runs
 as a separate child launch. Neither takes the parent's children. A child that reports to its parent is first granted
 its sender by comms (`<parent's local name>-<name>@<domain>`) for the new launch,
@@ -1109,8 +1122,9 @@ unclaimed at most the firing's launch bound, and turns' report duty
 (`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
 grant comms refuses, or a launch that fails, ends the firing `launch-failed` with the
 reason, and a grant already made is revoked. A fork made by hand (`moxi launcher fork`)
-keeps the children its session's launch turned on; a child's fork takes none, so a child
-never fires children. Child presets
+keeps the children its session's launch turned on; a child's fork takes the children its
+own preset turns on, so it can fire one more level and receive that child's report.
+Child presets
 are refused on Codex. A subagent child's tool limit is enforced on the subagent by turns'
 tool-list guard, keyed by the fork's agent id; a fresh subagent may set `model`, which its spawn runs on, and a subagent child is
 refused when it sets another catalog row, which a subagent has no launch of its own
