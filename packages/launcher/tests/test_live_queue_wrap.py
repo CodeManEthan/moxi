@@ -326,7 +326,7 @@ def _preset(harness: str) -> str:
 def _needs_hosted(harness: str, env: dict[str, str]) -> None:
     needs(harness)
     if harness == "opencode":
-        assert not catalog.traits(harness).turns
+        assert catalog.traits(harness).turns == "none"
         pytest.skip("the launcher does not yet reach turns' OpenCode host")
     turns = first.turns_api(quiet=True)
     if turns is None:
