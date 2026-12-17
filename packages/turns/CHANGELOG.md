@@ -18,7 +18,9 @@
   `invocation.register` take `lost_notice`. The `turn` event carries `report_held`, true
   while a reporting child's report is held or still posting. `moxi doctor turns` lists
   the held copies, warning for each one held over an hour whose parent session has no
-  live endpoint.
+  live endpoint. A report placed into a prompt's hold that is let go before anyone asked
+  for it (`/report/hold-release`, or the prompt bound) is handed to the main agent on its
+  own, where before it went nowhere.
 
 - A report a child hands in with `moxi turns report` now reaches the main agent whatever
   ends the child. Its check starts at hand-in, on the endpoint's one check thread, so a

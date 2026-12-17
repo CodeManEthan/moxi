@@ -162,6 +162,23 @@ def test_an_until_report_hold_s_cap_places_the_copy_into_its_prompt(parent):
     until(lambda: held_copy.read("h2") is None)
 
 
+def test_a_copy_placed_into_a_later_hold_let_go_unasked_is_handed_in_marked(parent):
+    """A copy placed unchecked into a `hold_later` hold no `hold_wait` asked for reaches
+    the main agent, with its unchecked line, once the hold is let go: a turn of its own,
+    since none runs."""
+    FIRED.append(Fired("h7", "sub", "until-report", wait_s=20, launch_s=30,
+                       delivery="with-prompt"))
+    _, later = parent.prompt("hi", "composer", hold_later=True)
+    write_copy("h7")
+    child_gone(parent, "h7")
+    assert parent.invocations.get("h7").end == "unchecked"
+    assert recorded(parent) == []
+    assert parent.hold_release(later.id, "never-asked")
+    assert recorded(parent) == [PLACED]
+    assert parent.hold_wait(later.id) == []
+    assert recorded(parent) == [PLACED]
+
+
 def test_with_prompt_next_prompt_carries_the_copy_on_the_next_prompt(parent):
     parent.register_child("n1", "sub", delivery="with-prompt", late_report="next-prompt")
     write_copy("n1")

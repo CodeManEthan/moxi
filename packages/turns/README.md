@@ -111,7 +111,9 @@ first model request until the child reports, and that report goes in as a steer 
 request carries. The endpoint keeps such a hold open by an id, which the extension asks
 for (`/ask/hold`) once Pi has written the session's file, or lets go
 (`/report/hold-release`) when the run is aborted or has no file; a hold nobody asks for is
-let go at the session's prompt bound. Its `mod.sock` is a Unix socket, as Claude's is, so
+let go at the session's prompt bound. A report already placed into a hold let go before
+it was asked for is handed in on its own, steered into the running turn or as a turn of
+its own when none runs. Its `mod.sock` is a Unix socket, as Claude's is, so
 where Python has no Unix socket server (Windows) Pi's endpoint refuses at its start: its
 first line says it could not listen on `mod.sock` and why, the extension says so once, in
 Pi and on Pi's stderr, and Pi runs on without turns, its removal guard kept by the

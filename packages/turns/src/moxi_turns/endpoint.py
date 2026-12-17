@@ -1166,9 +1166,14 @@ class Endpoint:
     def hold_release(self, hold_id: str, reason: str) -> bool:
         """Let go of the holds open under `hold_id` without waiting: each closes with no
         line and no end of its invocation, so a later report goes by its `late_report`.
-        A `hold_wait` running on them returns at once. Returns False when no hold is open
-        under the id."""
+        A `hold_wait` running on them returns at once. Released before any `hold_wait`
+        asked, a hold that holds a placed report hands it in as a delivery of its own
+        (`Report from NAME:` and its text), steered into the running turn or a turn of
+        its own when none runs, since no prompt will carry it. Returns False when no hold
+        is open under the id."""
         lost = []
+        placed: list[tuple[str, str]] = []
+        running = False
         with self._lock:
             later = self._later.get(hold_id)
             if later is None or later.released.is_set():
@@ -1177,17 +1182,31 @@ class Endpoint:
             asked = later.asked
             if not asked:
                 self._later.pop(hold_id, None)
+                turn = self.ledger.open
+                running = turn is not None and not turn.ending
                 for f in later.holding:
                     hold = self._holds.pop(f.invocation, None)
-                    if hold is not None:
-                        hold.open = False
-                        told = self._lost_untold(f.invocation, hold)
-                        if told is not None:
-                            lost.append(told)
+                    if hold is None:
+                        continue
+                    hold.open = False
+                    inv = self.invocations.get(f.invocation)
+                    if hold.text is not None and inv is not None \
+                            and inv.end in ("passed", "unchecked"):
+                        if self._gone is None:
+                            placed.append((f.invocation, f"Report from {f.child}:\n{hold.text}"))
+                        continue
+                    told = self._lost_untold(f.invocation, hold)
+                    if told is not None:
+                        lost.append(told)
         if later.timer is not None:
             later.timer.cancel()
         log.info("hold.release session=%s hold=%s children=%s reason=%s",
                  self.ledger.session_id, hold_id, ",".join(later.children), reason)
+        for invocation, line in placed:
+            d = self.steer(line, by="turns") if running else self.deliver(line, by="turns")
+            log.info("report.release-placed session=%s invocation=%s how=%s delivery=%s",
+                     self.ledger.session_id, invocation,
+                     "steer" if running else "deliver", d.id)
         for told in lost:
             self._tell_lost(**told)
         return True

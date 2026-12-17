@@ -218,6 +218,38 @@ def test_a_lost_end_under_a_waited_hold_let_go_mid_wait_is_told_once(
     assert parent._hold_told == set()
 
 
+@pytest.mark.parametrize("running", [False, True])
+def test_a_report_placed_into_a_later_hold_let_go_unasked_is_handed_in_once(
+        parent, monkeypatch, running):
+    """A report placed into a `hold_later` hold that no `hold_wait` asked for, when the
+    hold is let go, is handed in on its own once: steered into the running turn, or a
+    turn of its own when none runs."""
+    told = []
+
+    def by(how):
+        def hand(text, by=None):
+            told.append((how, text))
+            return type("D", (), {"id": "d1"})()
+        return hand
+
+    monkeypatch.setattr(parent, "deliver", by("deliver"))
+    monkeypatch.setattr(parent, "steer", by("steer"))
+    FIRED.append(Fired("i14", "sub", "until-report", wait_s=10))
+    _, later = parent.prompt("hi", "composer", hold_later=True)
+    parent.invocations.accepted("i14")
+    parent.place_report("i14", "Found: it", kind="steer")
+    assert parent._holds["i14"].text == "Found: it"
+    assert parent.invocations.state("i14") == {"state": ENDED, "end": "passed"}
+    if running:
+        monkeypatch.setattr(parent.ledger, "open", type("T", (), {"ending": False})())
+    assert parent.hold_release(later.id, "never-asked")
+    assert told == [("steer" if running else "deliver", "Report from sub:\nFound: it")]
+    assert parent.hold_wait(later.id) == []
+    assert not parent.hold_release(later.id, "never-asked")
+    assert len(told) == 1
+    assert parent._late_reports == [] and "i14" not in parent._holds
+
+
 def test_an_end_as_the_invocation_registers_under_a_hold_is_told_once(parent, monkeypatch):
     """An end that comes as the prompt's invocation registers finds its hold already
     open: the hold's line tells it, no other line does, and nothing is left kept."""
