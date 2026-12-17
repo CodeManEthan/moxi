@@ -42,6 +42,9 @@ While `compaction.enabled` is off, the object also sets
 `compaction.auto = false` and the mode's catalog control stamps
 `OPENCODE_DISABLE_AUTOCOMPACT=1`; the environment switch wins over every config
 source. With the setting on, neither is set.
+A `skills` keep-list and a `permission` item at `skill` or below it are refused
+together: both set `permission.skill`, so silently choosing either would lose the
+other row's policy.
 
 **The first turn.** `interactive` takes it on `--prompt`; `run` as the message
 words; `host` delivers it through turns once the session is ready
@@ -161,11 +164,14 @@ def config_object(values: Mapping[str, object], mode: str, *,
     underneath the config rows, which win at the same path. Raises `ConfigKey`
     for a refused `config` key and `NeedsAgent` for an `<agent>` row set with no
     `agent` row (`variant` in `run` is a flag and takes part in neither). With
-    automatic compaction off, the launcher's setting owns `compaction.auto`."""
+    automatic compaction off, the launcher's setting owns `compaction.auto`. A
+    `skills` keep-list together with a `permission` item at `skill` or below it is
+    refused at the `skills` row because both set `permission.skill`."""
     cat = catalog.load(HARNESS)
     items = [str(item) for item in values.get("config") or ()]
     catalog.refuse_config_keys(HARNESS, items)
     obj: dict = {}
+    keep = skills.kept_names(values)
     for item in items:
         parts, value = catalog.parse_setting(item, "config")
         _set(obj, parts, value)
@@ -195,6 +201,13 @@ def config_object(values: Mapping[str, object], mode: str, *,
             table: dict = {}
             for item in value:  # type: ignore[union-attr]
                 item_parts, item_value = catalog.parse_setting(item, row.name)
+                if keep and item_parts[0] == "skill":
+                    raise catalog.Refused(
+                        "skills",
+                        "the skills row and the permission row both set "
+                        "permission.skill",
+                        "set skill permissions with the skills row, or leave skills "
+                        "out and set them with the permission row")
                 _set(table, item_parts, item_value)
             _set(obj, parts, table)
         elif row.type == "list":
@@ -203,7 +216,6 @@ def config_object(values: Mapping[str, object], mode: str, *,
             _set(obj, parts, value)
     if not compaction_enabled:
         _set(obj, ("compaction", "auto"), value=False)
-    keep = skills.kept_names(values)
     if keep:
         _set(obj, ("permission", "skill"),
              {"*": "deny", **dict.fromkeys(keep, "allow")})

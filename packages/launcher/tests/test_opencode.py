@@ -534,10 +534,17 @@ def test_two_hosted_sessions_of_one_role_share_one_hash_and_file(work):
     assert first.options_file.text == second.options_file.text
 
 
-def test_permission_row_and_skills_keep_list_share_the_permission_table(work):
-    got = composed(work, permission=["edit=deny"], skills=["review"])
-    assert config_of(got)["permission"] == {
-        "edit": "deny", "skill": {"*": "deny", "review": "allow"}}
+@pytest.mark.parametrize("permission", [
+    "skill.review=deny",
+    "skill.foo=allow",
+    "skill=ask",
+])
+def test_permission_skill_and_skills_keep_list_are_refused_together(work, permission):
+    with pytest.raises(catalog.Refused) as caught:
+        composed(work, permission=[permission], skills=["review"])
+    assert caught.value.row == "skills"
+    assert caught.value.problem == (
+        "the skills row and the permission row both set permission.skill")
 
 
 def test_a_headless_launch_takes_its_first_turn_as_the_message(work):
