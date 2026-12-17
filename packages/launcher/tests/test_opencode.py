@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from moxi import modules
-from moxi_launcher import catalog, compose, presets, store
+from moxi_launcher import catalog, compose, presets, skills, store
 from moxi_launcher.compose import Context, common, opencode
 from moxi_launcher.presets import Request
 
@@ -112,7 +112,8 @@ def composed(work: Path, brief: str | None = None, *, extra=(), resume: bool = F
     resolved = presets.resolve(
         Request(typed={"harness": HARNESS, **typed}, cwd=str(work), off_posture=True,
                 extra=tuple(extra)), presets=found, available=NONE)
-    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief=brief,
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs",
+                  skills_dir="/state/skills", brief=brief,
                   mode=resolved.mode, chosen=frozenset(resolved.chosen), resume=resume,
                   fork_of=fork_of, compaction_enabled=compaction_enabled)
     return compose.compose(resolved.values, ctx)
@@ -131,7 +132,8 @@ def hosted(work: Path, brief: str | None = None, *, target: str = "terminal",
         Request(typed={"harness": HARNESS, "target": target, **typed},
                 cwd=str(work), off_posture=True, extra=tuple(extra)),
         presets=found, available=NONE)
-    ctx = Context(request_id="r1", actor="ann", runs_dir=runs_dir, brief=brief,
+    ctx = Context(request_id="r1", actor="ann", runs_dir=runs_dir,
+                  skills_dir=str(Path(runs_dir).parent / "skills"), brief=brief,
                   mode="host", chosen=frozenset(resolved.chosen), resume=resume,
                   fork_of=fork_of, session_id=session_id, host=HOST_BIN,
                   modules=frozenset({"turns"}), instructions=instructions,
@@ -224,6 +226,7 @@ def at_path(obj: dict, parts) -> object:
 def test_opencode_has_a_composer_of_its_own_in_the_three_lists():
     assert HARNESS in catalog.HARNESSES and HARNESS in store.HARNESSES
     assert HARNESS in catalog.launcher()["harness"].values
+    assert HARNESS in skills.HARNESSES
     cat = catalog.load(HARNESS)
     assert not catalog.plain(HARNESS) and cat.composer is None and cat.command is None
     assert "opencode" in compose.COMPOSERS
@@ -480,13 +483,11 @@ def test_mode_of_is_opencodes_own():
     assert presets.mode_of(HARNESS, "headless", available=NONE) == ("run", False, [])
 
 
-def test_a_launch_with_a_name_instructions_or_skills_is_refused(work):
+def test_a_launch_with_a_name_or_unhosted_instructions_is_refused(work):
     base = {"harness": HARNESS, "cwd": str(work), "target": "terminal"}
     ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs")
     with pytest.raises(opencode.NotCarried):
         opencode.compose({**base, "identity": "name"}, ctx)
-    with pytest.raises(opencode.NotCarried):
-        opencode.compose({**base, "skills": ["keep"]}, ctx)
     found = presets.read(write(""))
     resolved = presets.resolve(
         Request(typed={"harness": HARNESS}, cwd=str(work), off_posture=True),
@@ -502,6 +503,48 @@ def test_a_bare_launch_starts_opencode_at_its_cwd(work):
     assert list(composed(work, target="terminal").argv) == ["opencode", str(work)]
     assert list(composed(work, target="slot").argv) == ["opencode", str(work)]
     assert config_of(composed(work, target="terminal")) == {}
+
+
+@pytest.mark.parametrize("mode", ["interactive", "run", "host"])
+def test_skills_keep_list_maps_to_permission_and_hashes_the_whole_object(work, mode):
+    got = in_mode(work, mode, skills=["review", "commit"],
+                  config=["tool_output.max_lines=2000"])
+    obj = config_of(got)
+    assert obj["permission"]["skill"] == {
+        "*": "deny", "commit": "allow", "review": "allow"}
+    text = json.dumps(obj, sort_keys=True)
+    assert got.skills_hash == skills.digest(text)
+    assert got.values[skills.DIGEST] == got.skills_hash
+
+
+def test_a_bare_launch_hashes_its_empty_config_object(work):
+    got = composed(work, target="terminal")
+    assert got.skills_hash == skills.digest("{}")
+    assert got.values[skills.DIGEST] == got.skills_hash
+
+
+def test_two_hosted_sessions_of_one_role_share_one_hash_and_file(work):
+    first = hosted(work, "hi", target="slot", session_id="s1", instructions="one",
+                   skills=["review"])
+    second = hosted(work, "hi", target="slot", session_id="s2", instructions="two",
+                    skills=["review"])
+    assert first.skills_hash == second.skills_hash
+    assert first.options_file is not None and second.options_file is not None
+    assert first.options_file.path == second.options_file.path
+    assert first.options_file.text == second.options_file.text
+
+
+@pytest.mark.parametrize("permission", [
+    "skill.review=deny",
+    "skill.foo=allow",
+    "skill=ask",
+])
+def test_permission_skill_and_skills_keep_list_are_refused_together(work, permission):
+    with pytest.raises(catalog.Refused) as caught:
+        composed(work, permission=[permission], skills=["review"])
+    assert caught.value.row == "skills"
+    assert caught.value.problem == (
+        "the skills row and the permission row both set permission.skill")
 
 
 def test_a_headless_launch_takes_its_first_turn_as_the_message(work):
@@ -787,11 +830,12 @@ def test_a_host_launch_hands_its_config_object_in_a_sorted_private_file(work):
                  config=["tool_output.max_lines=2000"])
     assert got.prompt is None and got.options_file is not None
     assert opencode.CONFIG_ENV not in got.env
-    assert got.options_file.path == str(Path("/state/runs") / "r1.opencode.json")
     obj = config_of(got)
     assert obj == {"agent": {"build": {"steps": 3}},
                    "tool_output": {"max_lines": 2000}}
     assert got.options_file.text == json.dumps(obj, sort_keys=True)
+    assert got.options_file.path == str(
+        Path("/state/skills") / f"{got.skills_hash}.json")
     assert "--options-file" in got.argv
 
 

@@ -881,6 +881,13 @@ def test_no_child_route_accepts_codex(values):
     assert got.code == "child-needs" and "Codex" in got.problem
 
 
+def test_pi_runs_children_with_the_measured_and_refused_fork_apis_pinned():
+    assert children.runs_children("pi")
+    assert children.FORK_CACHE_MEASURED == frozenset({"anthropic-messages"})
+    assert children.FORK_REFUSED_APIS == frozenset({
+        "openai-codex-responses", "openai-responses"})
+
+
 @pytest.mark.parametrize("values", [
     {**RUNS, "route": "subagent", "start": "fresh", "effort": "low"},
     {**RUNS, "route": "subagent", "run_limit_s": 60},

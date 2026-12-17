@@ -276,6 +276,7 @@ def prompt(event):
                          parent_request=row.request_id, harness=row.harness,
                          cwd=str(event.cwd or row.cwd), prompt=str(event.text or ""),
                          child=child, launch_s=launch_s, flight_s=flight_s,
+                         api=getattr(event, "api", None),
                          failed=problem,
                          recent_turns=tuple(getattr(event, "recent_turns", None) or ()),
                          source="prompt", note_prompted=name in noted)

@@ -5,11 +5,14 @@ limit."""
 
 from __future__ import annotations
 
+import http.client
 import importlib
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -19,7 +22,7 @@ from moxi_dev.testing import PROC_WAIT_S
 
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, children, cli, feed, firing, first, fork, listen_children,
-                           listeners, live, presets, slots, store, targets)
+                           listen_ready, listeners, live, presets, slots, store, targets)
 from moxi_launcher.api import LaunchRequest
 
 turns = first.turns_api(quiet=True)
@@ -31,6 +34,34 @@ CHILD_SID = "9a8b7c6d-1111-4222-8333-444455556666"
 REPORT_ENV = turns.REPORT_ENV
 #: turns' own invocation registry, the one its endpoint keeps, reached through its API.
 turns_invocations = importlib.import_module(f"{turns.__name__}.invocations")
+pi_reader = pytest.importorskip("moxi_sessions.pi")
+
+
+class _UnixHTTP(http.client.HTTPConnection):
+    """One HTTP connection to turns' Pi leg over its Unix socket."""
+
+    def __init__(self, path: str, timeout_s: float = 5.0):
+        super().__init__("localhost", timeout=timeout_s)
+        self.path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self.path)
+        self.sock = sock
+
+
+def leg_post(sock_path: str, path: str, body: dict, *, timeout_s: float = 5.0) -> dict:
+    """Post one request to turns' Pi leg and return its successful JSON answer."""
+    conn = _UnixHTTP(sock_path, timeout_s)
+    try:
+        conn.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        answer = json.loads(response.read() or b"{}")
+        assert response.status == 200, (response.status, answer)
+        return answer
+    finally:
+        conn.close()
 
 
 @dataclass
@@ -50,6 +81,7 @@ class Event:
     child: str | None = None
     end: str | None = None
     reason: str | None = None
+    api: str | None = None
 
 
 def child(name="sub", **over):
@@ -112,8 +144,9 @@ def parent(conn, request_id="p1", kids=(), identity="builder@acme", harness="cla
                         target="slot", cwd="/work",
                         values={"mode": "interactive", "children": list(kids)},
                         argv=["claude"], env={listeners.REQUEST_ENV: request_id},
-                        posture="operator", session_id=PARENT_SID if harness == "claude"
-                        else None, identity=identity).row
+                        posture="operator",
+                        session_id=PARENT_SID if harness in ("claude", "pi") else None,
+                        identity=identity).row
 
 
 def child_launch(conn, request_id="c1", *, invocation="inv-1", name="sub",
@@ -157,7 +190,7 @@ def test_wait_ms_is_none_for_no_launch_or_no_child(conn):
 def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
     parent(conn, kids=[child("sub", report_grace_s=60, rows={"run_limit_s": 180}),
                        child("quiet", trigger="none")])
-    out = listen_children.prompt(prompt())
+    out = listen_children.prompt(prompt(api="anthropic-messages"))
     assert len(out) == 1 and isinstance(out[0], turns.Fired)
     fired = out[0]
     assert (fired.child, fired.hold, fired.wait_s, fired.lifetime) \
@@ -166,8 +199,8 @@ def test_an_own_prompt_fires_each_child_with_an_invocation(conn, started):
     assert fired.life_s == 240
     [job] = started["jobs"]
     assert job.invocation == fired.invocation and job.parent == PARENT_SID
-    assert (job.parent_request, job.prompt, job.name, job.failed) \
-        == ("p1", "fix the bug", "sub", None)
+    assert (job.parent_request, job.prompt, job.name, job.api, job.failed) \
+        == ("p1", "fix the bug", "sub", "anthropic-messages", None)
     second = listen_children.prompt(prompt())
     assert second[0].invocation != fired.invocation
 
@@ -436,6 +469,10 @@ class FakeSession:
                              "session owes no report")
         return SimpleNamespace(id="d-1")
 
+    def steer(self, text, *, by=None):
+        self.turns.calls.append(("steer", text, by))
+        return self.turns.steer_result or SimpleNamespace(id="s-1")
+
     def invocation(self, invocation):
         self.turns.calls.append(("state", invocation))
         return self.turns.states.pop(0) if self.turns.states else {"state": "ended",
@@ -457,6 +494,7 @@ class FakeTurns:
         self.states: list = []
         self.unreachable: set = set()
         self.refuse_deliver: str | None = None
+        self.steer_result = None
         #: Whether the child's endpoint owes a report: turns refuses an invocation on a
         #: delivery to a session that owes none.
         self.owes_report = True
@@ -514,6 +552,56 @@ def test_the_firing_launches_and_tells_launched_and_its_fork_hears_of_asks(conn)
     assert run(turns, job(), launch=launch, ending=lambda row: "x") == 0
     assert seen == [f"{LOOK}\n\n{feed.ASK_NOTICE}"]
     assert turns.calls == [("launched", "inv-9", "c9", CHILD_SID)]
+
+
+def test_an_unmeasured_pi_fork_warns_in_its_log_and_parent_turn(conn, caplog):
+    parent(conn, harness="pi")
+    turns = FakeTurns()
+    warning = "[child sub: a Pi fork's cache read on google-generative-ai was never measured]"
+
+    def launch(_job, _brief):
+        return firing.Launched("c9", CHILD_SID, warning)
+
+    assert run(turns, job(harness="pi"), launch=launch, ending=lambda row: "x") == 0
+    assert turns.calls == [
+        ("launched", "inv-9", "c9", CHILD_SID),
+        ("steer", warning, firing.BY),
+    ]
+    assert warning in caplog.text
+
+
+def test_an_unmeasured_pi_forks_warning_is_delivered_when_the_parent_is_idle(conn):
+    parent(conn, harness="pi")
+    turns = FakeTurns()
+    turns.steer_result = SimpleNamespace(
+        id="s-1", wait_started=lambda _timeout_s: SimpleNamespace(
+            KIND="refused", reason="idle"))
+    warning = "[child sub: a Pi fork's cache read on google-generative-ai was never measured]"
+
+    assert run(turns, job(harness="pi"), launch=lambda _job, _brief: firing.Launched(
+        "c9", CHILD_SID, warning), ending=lambda row: "x") == 0
+    assert turns.calls == [
+        ("launched", "inv-9", "c9", CHILD_SID),
+        ("steer", warning, firing.BY),
+        ("deliver", warning, None, firing.BY),
+    ]
+
+
+def test_a_child_refused_at_launch_ends_the_firing_launch_failed(conn):
+    parent(conn)
+    turns = FakeTurns()
+    refused = children.ChildRefused(
+        "child-needs", "sub",
+        "a Pi fork on openai-responses is known or likely not to read its "
+        "parent's prompt cache",
+        "use a provider whose Pi forks read the parent's prompt cache")
+
+    def launch(the_job, brief):
+        raise refused
+
+    assert run(turns, job(harness="pi"), launch=launch,
+               ending=lambda row: "x") == 0
+    assert turns.calls == [("ended", "inv-9", "launch-failed", str(refused))]
 
 
 def test_a_grant_comms_refuses_ends_the_firing_launch_failed(conn, monkeypatch):
@@ -997,6 +1085,197 @@ def named_parent(conn):
                         argv=["claude"], env={listeners.REQUEST_ENV: "p1"},
                         posture="operator", session_id=PARENT_SID,
                         identity="builder@acme").row
+
+
+def pi_parent_text(*, api: str | None = None) -> str:
+    """A complete Pi parent file with one prompt and, when named, one request."""
+    header = {"type": "session", "version": 3, "id": PARENT_SID,
+              "timestamp": "2026-12-17T00:00:00.000Z", "cwd": "/work"}
+    user = {"type": "message", "id": "u1", "parentId": None,
+            "timestamp": "2026-12-17T00:00:01.000Z",
+            "message": {"role": "user", "content": "fix it"}}
+    entries = [header, user]
+    if api is not None:
+        entries.append({
+            "type": "message", "id": "a1", "parentId": "u1",
+            "timestamp": "2026-12-17T00:00:02.000Z",
+            "message": {"role": "assistant", "provider": "provider", "model": "model",
+                        "api": api, "content": [{"type": "text", "text": "working"}],
+                        "usage": {"input": 2, "output": 1}},
+        })
+    return "".join(json.dumps(entry) + "\n" for entry in entries)
+
+
+def pi_parent_file(conn, path, *, api: str | None = None):
+    """A Pi parent launch whose ready names `path`, with a complete conversation."""
+    parent(conn, harness="pi")
+    path.write_text(pi_parent_text(api=api), encoding="utf-8")
+    store.add_event(conn, listen_ready.RECORD_EVENT, {"path": str(path)}, request_id="p1",
+                    session_id=PARENT_SID)
+
+
+def test_a_first_prompt_pi_fork_uses_the_prompt_events_measured_api(conn, tmp_path):
+    pi_parent_file(conn, tmp_path / "parent.jsonl")
+    start = Started()
+    got = firing.launch_child(
+        job(harness="pi", api="anthropic-messages"), "the brief", turns=FakeTurns(),
+        comms=FakeComms(), start=start, sessions=SimpleNamespace(pi=pi_reader))
+    assert got.warning is None and len(start.calls) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: Python has no AF_UNIX there, and turns' Pi leg "
+                           "serves on a Unix socket")
+def test_a_first_prompt_hold_waits_for_the_parent_file_then_returns_the_child_report(
+        conn, started, tmp_path):
+    leg = pytest.importorskip("moxi_turns.claude_leg")
+    protocol = pytest.importorskip("moxi_turns.protocol")
+    endpoint_cls = pytest.importorskip("moxi_turns.endpoint").Endpoint
+    turns_listeners = pytest.importorskip("moxi_turns.listeners")
+    listener_cls, registry_cls = turns_listeners.Listener, turns_listeners.Registry
+    pi_harness_cls = pytest.importorskip("moxi_turns.pi_endpoint").PiHarness
+
+    parent_path = tmp_path / "parent.jsonl"
+    parent(conn, kids=[child("sub", hold_cap_s=10)], harness="pi")
+    store.add_event(conn, listen_ready.RECORD_EVENT, {"path": str(parent_path)},
+                    request_id="p1", session_id=PARENT_SID)
+
+    reader_fd, writer_fd = os.pipe()
+    reader = os.fdopen(reader_fd, "rb")
+    writer = os.fdopen(writer_fd, "wb", buffering=0)
+    harness = pi_harness_cls(writer, pid=os.getpid())
+    registry = registry_cls((listener_cls(
+        "launcher", frozenset({"prompt"}), "moxi_launcher.listen_children:prompt",
+        wait_ms="moxi_launcher.listen_children:wait_ms"),))
+    endpoint = endpoint_cls(harness, registry=registry,
+                        env={**os.environ, listeners.REQUEST_ENV: "p1"})
+    endpoint.prepare()
+    harness.serve(str(endpoint.dir / protocol.MOD_SOCK))
+    assert harness.first_line()
+    hello = json.loads(reader.readline())
+    leg_post(hello["mod_sock"], leg.PATH_REPORT, {
+        "seq": 1, "kind": leg.R_SESSION, "session_id": PARENT_SID,
+        "session_file": str(parent_path), "mod_version": "0.1.0",
+    })
+    endpoint.open()
+
+    hold_result: dict = {}
+    fire_result: dict = {}
+    errors: list[BaseException] = []
+    hold_asking = threading.Event()
+    parent_read = threading.Event()
+    forked = threading.Event()
+
+    class WaitingReader:
+        @staticmethod
+        def conversation(path):
+            parent_read.set()
+            return pi_reader.conversation(path)
+
+        request_api = staticmethod(pi_reader.request_api)
+
+    try:
+        prompt_answer = leg_post(hello["mod_sock"], leg.PATH_CONTEXT, {
+            "event": "prompt", "session_id": PARENT_SID, "text": "fix the bug",
+            "origin": "interactive", "opens": True, "api": "anthropic-messages",
+        }, timeout_s=10)
+        hold = prompt_answer["hold"]
+        assert hold["children"] == ["sub"] and not parent_path.exists()
+        [the_job] = started["jobs"]
+
+        def ask_hold():
+            try:
+                hold_asking.set()
+                hold_result["answer"] = leg_post(
+                    hello["mod_sock"], leg.PATH_HOLD, {"hold": hold["id"]}, timeout_s=10)
+            except BaseException as exc:  # noqa: BLE001 -- asserted after both threads join
+                errors.append(exc)
+
+        hold_thread = threading.Thread(target=ask_hold, name="test-pi-hold")
+        hold_thread.start()
+        assert hold_asking.wait(2)
+
+        start = Started()
+
+        def start_fork(session_id, **kw):
+            assert hold_thread.is_alive()
+            answer = start(session_id, **kw)
+            forked.set()
+            return answer
+
+        def run_firing():
+            try:
+                firing.write_job(the_job)
+                fire_result["code"] = firing.fire(
+                    the_job.invocation, turns=turns,
+                    launch=lambda current, brief: firing.launch_child(
+                        current, brief, turns=turns, comms=FakeComms(), start=start_fork,
+                        sessions=SimpleNamespace(pi=WaitingReader())))
+            except BaseException as exc:  # noqa: BLE001 -- asserted after both threads join
+                errors.append(exc)
+
+        fire_thread = threading.Thread(target=run_firing, name="test-pi-fire")
+        fire_thread.start()
+        assert parent_read.wait(2) and not forked.is_set()
+
+        parent_path.write_text(pi_parent_text(), encoding="utf-8")
+        assert forked.wait(3)
+        fire_thread.join(3)
+        assert not fire_thread.is_alive() and fire_result == {"code": 0}
+
+        session_obj = turns.find(session_id=PARENT_SID)
+        assert session_obj is not None
+        try:
+            assert session_obj.report_accepted(the_job.invocation)["state"] == "in-flight"
+            delivery = session_obj.steer(
+                "Found: the first prompt fork ran", by="child", report=the_job.invocation)
+            assert delivery.id is not None
+        finally:
+            session_obj.close()
+
+        hold_thread.join(3)
+        assert not hold_thread.is_alive()
+        assert errors == []
+        assert hold_result["answer"]["lines"] == [
+            "Report from sub:\nFound: the first prompt fork ran"]
+        assert start.calls and start.calls[0][0] == PARENT_SID
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(30)
+        reader.close()
+        writer.close()
+
+
+def test_a_pi_fork_reads_the_last_assistant_api_before_the_prompt_event(conn, tmp_path):
+    pi_parent_file(conn, tmp_path / "parent.jsonl", api="openai-responses")
+    comms, start = FakeComms(), Started()
+    with pytest.raises(children.ChildRefused) as caught:
+        firing.launch_child(
+            job(harness="pi", api="anthropic-messages"), "the brief", turns=FakeTurns(),
+            comms=comms, start=start, sessions=SimpleNamespace(pi=pi_reader))
+    assert caught.value.code == "child-needs"
+    assert "openai-responses" in caught.value.problem
+    assert comms.calls == [] and start.calls == []
+
+
+def test_an_unmeasured_pi_fork_carries_one_warning_line(conn, tmp_path):
+    pi_parent_file(conn, tmp_path / "parent.jsonl", api="google-generative-ai")
+    got = firing.launch_child(
+        job(harness="pi", api="anthropic-messages"), "the brief", turns=FakeTurns(),
+        comms=FakeComms(), start=Started(), sessions=SimpleNamespace(pi=pi_reader))
+    assert got.warning == (
+        "[child sub: a Pi fork's cache read on google-generative-ai was never measured]")
+
+
+def test_a_pi_fork_whose_file_and_prompt_name_no_api_warns_on_this_api(conn, tmp_path):
+    pi_parent_file(conn, tmp_path / "parent.jsonl")
+    start = Started()
+    got = firing.launch_child(
+        job(harness="pi"), "the brief", turns=FakeTurns(),
+        comms=FakeComms(), start=start, sessions=SimpleNamespace(pi=pi_reader))
+    assert got.warning == (
+        "[child sub: a Pi fork's cache read on this API was never measured]")
+    assert len(start.calls) == 1
 
 
 def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(conn):
