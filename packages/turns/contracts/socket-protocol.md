@@ -767,24 +767,23 @@ caller hangs up to stop watching.
 `stops.handle {}` makes this connection the session's one stop handler. Result `{}`, or the
 `stop-handler-taken` error when another connection handles stops. Needs `stop-handler`.
 
-At each Stop the endpoint first takes a reporting child's report's verdict (its check
-ran when the report was handed in), then asks every registered `stop` listener. A
-listener gets a `SessionEvent` whose `turn_id` is the Stop's turn and may answer with
-text to hold the Stop for that reason. Only then, while the connection lives, the Stop
-sends the notification `stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
+At each Stop the endpoint first takes a reporting child's report's verdict (its check ran
+when the report was handed in), then asks every registered `stop` listener. A listener gets
+a `SessionEvent` whose `turn_id` is the Stop's turn and may answer with text to hold the
+Stop for that reason. Only then, while the connection lives, the Stop sends the
+notification `stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
 `stops.answer {ask, reason}`, where `reason` is a string or null: a string holds the turn
 open with that text, null lets it end. Result `{taken: bool}`. `taken` is false for a late
 answer, past `stop_handler.wait_ms` (turns config, default 2000), which let the turn end,
-or for an unknown `ask`. The report check, listeners and handler share that one bound,
-the check waiting there for a verdict still being checked, but for one case: a reporting
-child that awaits the main agent's reply (its duty's `await_by`), on a harness that can
-steer, first waits in the check for its verdict and that reply, up to
-`report.await_wait_ms` (default 60000), ended sooner by the run limit and held under the
-harness's own Stop hook limit; the listeners and handler then count
-`stop_handler.wait_ms` from that wait's end. On a second Stop whose `stop_hook_active` is
-true, listeners are told but their answers are ignored, so a listener holds a Stop once;
-the report check and the handler act on it as on any Stop. Closing the connection gives
-the handler up.
+or for an unknown `ask`. The report check, listeners and handler share that one bound, the
+check waiting there for a verdict still being checked, but for one case: a reporting child
+that awaits the main agent's reply (its duty's `await_by`), on a harness that can steer,
+first waits in the check for its verdict and that reply, up to `report.await_wait_ms`
+(default 60000), ended sooner by the run limit and held under the harness's own Stop hook
+limit; the listeners and handler then count `stop_handler.wait_ms` from that wait's end. On
+a second Stop whose `stop_hook_active` is true, listeners are told but their answers are
+ignored, so a listener holds a Stop once; the report check and the handler act on it as on
+any Stop. Closing the connection gives the handler up.
 
 ### `environ`
 
@@ -893,25 +892,56 @@ bound its firing named. `superseded` comes when a newer firing of the same child
 lives until its report is registered, without `keep_open`, while the earlier one is
 `open`. Each end is logged for the session and told to its listeners as an `invocation`
 event. When the endpoint ends, every invocation still open or in flight is logged
-`parent-gone`. An invocation that ends `failed` with no hold of a prompt open on it is told to the session: the line
-`[child NAME failed to report: REASON]` is steered into the running turn, or handed in as
-a turn of its own when none runs.
+`parent-gone`. An invocation that ends `failed` with no hold of a prompt open on it is
+told to the session: the line `[child NAME failed to report: REASON]` is steered into the
+running turn, or handed in as a turn of its own when none runs.
+
+An end that may place the invocation's held copy is decided by the parent in one step,
+whoever sends it (`report.ended`, the watch, the life bound, a prompt hold's cap or the
+flight bound): `child-gone`, `unchecked` or `capped` reaching an `open` invocation, and
+`undeliverable` reaching one in flight. The endpoint reads the held copy, then, under the
+same lock a report's placement takes, takes the end and places the copy, so a report and
+its copy are never both placed and `report.ended` answers the end taken:
+
+- `child-gone`, `unchecked` or `capped`, with a held copy: the invocation ends
+  `unchecked` and the copy is placed as its report, headed by the line
+  `[turns: unchecked: NAME's report was placed without its check settled: REASON]`.
+  REASON is the `reason` of a child's `unchecked`; otherwise what the copy's check found
+  (`its check passed`, `its check refused it: ...`, `its check had not finished`) and why
+  no Stop settled it (`its session ended`, `its life bound passed`, `its hold's cap
+  passed`). A copy whose check found nothing, for a duty that does not deliver a
+  nothing-found answer, places nothing and ends `nothing-found`.
+- the same ends with no held copy: taken as they came, except a child's `unchecked`,
+  which ends `failed`, reason `its report was not settled and its held copy is missing`.
+- `undeliverable` in flight, with a held copy: the copy is placed as it is, since its
+  check and its Stop passed it, and the invocation ends `passed`, reason `placed from the
+  held copy: ` and why the post failed. With none, `undeliverable` as before.
+
+The copy goes where the registration sends a report handed in with no hold waiting for
+it, under `Report from NAME:`: into a prompt's hold open on the invocation; for a
+`with-prompt` registration, with its `late_report`, kept for the next prompt
+(`next-prompt`), kept hidden for a tool result or its wake (`wake`), or logged only
+(`log`), the end's reason then ending `logged only (late_report log)`, and nothing
+reaches the session; and for every other registration (`while-running`, `with-prompt`
+with `at-once`, or none kept for the id) handed in by the endpoint as a delivery of its
+own, `by` `turns`, steered into the running turn or a turn of its own when none runs. A
+step that fails still ends the invocation, `failed`, with the error as its reason.
 
 ### `report`
 
 `report {text}` hands a child session's report to its own endpoint, which keeps it as the
 candidate of the invocation it owes a report for, replacing an earlier one. Its check
-starts at once, on the endpoint's one check thread, and the session's next Stop takes
-the verdict; a Stop that comes while the check runs waits for it within its own bound,
-then refuses with `"your report is still being checked; stop again"`. For a child
-reporting to its parent the endpoint first writes the text as the invocation's held
-copy, so the report outlives the child's process. It answers `{held: true, reason, invocation}`, with `reason`
+starts at once, on the endpoint's one check thread, and the session's next Stop takes the
+verdict; a Stop that comes while the check runs waits for it within its own bound, then
+refuses with `"your report is still being checked; stop again"`. For a child reporting to
+its parent the endpoint first writes the text as the invocation's held copy, so the report
+outlives the child's process. It answers `{held: true, reason, invocation}`, with `reason`
 `"report held: the check runs when you stop. Stop now."`, or, in a Claude Code fork,
-`"report held: the check runs when you stop. End with one word."`. It answers
-`{held: false, reason: "no-report-owed", invocation}` when the session owes no report now
-(no `MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is
-sent anywhere by this call. `text` is non-empty and at most 200000 characters. The
-`moxi turns report` command calls it.
+`"report held: the check runs when you stop. End with one word."`. It answers `{held:
+false, reason: "no-report-owed", invocation}` when the session owes no report now (no
+`MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is sent
+anywhere by this call. `text` is non-empty and at most 200000 characters. The `moxi turns
+report` command calls it.
 
 ### `interactions` and `interaction.answer`
 

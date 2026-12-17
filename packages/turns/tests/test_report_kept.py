@@ -181,6 +181,10 @@ def test_a_stuck_check_past_a_checked_limit_ends_the_invocation_unchecked(kept_p
     inv = parent.invocations.get("i1")
     assert (inv.state, inv.end) == (ENDED, "unchecked")
     assert inv.reason == "its check had not finished by the time limit"
+    (placed,) = parent.harness.handed(1)
+    assert placed.text == (
+        "Report from sub:\n[turns: unchecked: sub's report was placed without its check "
+        "settled: its check had not finished by the time limit]\nFound: it [ref one]")
 
 
 @_POSIX

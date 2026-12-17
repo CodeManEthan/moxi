@@ -201,6 +201,12 @@ CHECK_UNFINISHED = "its check had not finished"
 #: Why a settled candidate had no Stop decision.
 TURN_ENDED_FIRST = "its turn ended before its Stop answered"
 SESSION_ENDED = "its session ended"
+#: Why a held copy the parent placed had no Stop decision, past the child's own ends: its
+#: invocation's life bound, or its prompt hold's cap, passed first.
+LIFE_BOUND_PASSED = "its life bound passed"
+HOLD_CAP_PASSED = "its hold's cap passed"
+#: The reason an `unchecked` end the child sent ends `failed` when its held copy is gone.
+COPY_MISSING = "its report was not settled and its held copy is missing"
 #: The refusal of a stop while no steer from `await_by` has come.
 AWAITING = ("the main agent's reply has not reached you yet; keep checking the record and "
             "stop again")
@@ -717,7 +723,8 @@ class Reporter:
                 self._write_copy(held_copy.entry(
                     invocation=duty.invocation, child=duty.child, parent=duty.parent,
                     session=self._session(), count=count, text=text,
-                    held_at=held.held_at))
+                    held_at=held.held_at,
+                    deliver_nothing_found=duty.deliver_nothing_found))
         log.info("report.candidate session=%s invocation=%s chars=%d count=%d",
                  self._session(), duty.invocation, len(text), count)
         self._start_check(held, count, text, duty)
@@ -1225,8 +1232,8 @@ class Reporter:
                 self._write_copy(held_copy.entry(
                     invocation=duty.invocation, child=duty.child, parent=duty.parent,
                     session=self._session(), count=count, text=text,
-                    held_at=held_at, verdict=verdict.verdict, reason=verdict.reason,
-                    check_ms=check_ms))
+                    held_at=held_at, deliver_nothing_found=duty.deliver_nothing_found,
+                    verdict=verdict.verdict, reason=verdict.reason, check_ms=check_ms))
             with self._s.lock:
                 if held is not self._s:         # the duty moved on meanwhile
                     return
@@ -1319,13 +1326,16 @@ __all__ = [
     "CHECKING",
     "CHECK_UNFINISHED",
     "CHECK_UNFINISHED_BY_LIMIT",
+    "COPY_MISSING",
     "Duty",
     "DutyError",
     "FINDING_SENT",
     "HELD",
     "HELD_ONE_WORD",
+    "HOLD_CAP_PASSED",
     "KINDS_GROUP",
     "Kind",
+    "LIFE_BOUND_PASSED",
     "LIMIT_LINE",
     "MARKS",
     "NOT_SENT",

@@ -7,7 +7,8 @@ it in (`report.Reporter.hold`), one file per invocation:
 where the OS has file modes and on Windows private as the rest of turns' state folder is,
 by its owner's access. A record holds the invocation, the child's name, the parent's
 session id, the child's session id, the hold's count, the text and when it was held
-(`held_at`), and, once the check of that text is done, its verdict, the verdict's reason
+(`held_at`), whether the duty delivers a nothing-found answer (`deliver_nothing_found`),
+and, once the check of that text is done, its verdict, the verdict's reason
 and how long the check took (`check_ms`); null before. A newer hold replaces it.
 
 Only the parent's endpoint removes a copy: when the invocation ends, whatever the end, and
@@ -53,12 +54,14 @@ def path(invocation: str, env: Mapping[str, str] | None = None) -> Path:
 
 
 def entry(*, invocation: str, child: str, parent: str | None, session: str | None,
-           count: int, text: str, held_at: float, verdict: str | None = None,
-           reason: str | None = None, check_ms: int | None = None) -> dict[str, Any]:
+           count: int, text: str, held_at: float, deliver_nothing_found: bool = False,
+           verdict: str | None = None, reason: str | None = None,
+           check_ms: int | None = None) -> dict[str, Any]:
     """A held copy's record, as `write` takes it."""
     return {"invocation": invocation, "child": child, "parent": parent,
             "session": session, "count": count, "text": text, "held_at": held_at,
-            "verdict": verdict, "reason": reason, "check_ms": check_ms}
+            "deliver_nothing_found": deliver_nothing_found, "verdict": verdict,
+            "reason": reason, "check_ms": check_ms}
 
 
 def write(copy: dict[str, Any], env: Mapping[str, str] | None = None) -> Path:
