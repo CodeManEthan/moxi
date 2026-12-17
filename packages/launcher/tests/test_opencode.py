@@ -236,7 +236,8 @@ def test_opencode_has_a_composer_of_its_own_in_the_three_lists():
     assert cat.modes["interactive"].words == "opencode"
     assert cat.modes["run"].words == "opencode run"
     assert cat.modes["host"].words == "turns' OpenCode host"
-    assert cat.traits == catalog.Traits(fork=True, resume=True, turns="host")
+    assert cat.traits == catalog.Traits(fork=True, identity="wrapper", resume=True,
+                                        turns="host")
     assert [help_.name for help_ in cat.helps] == ["opencode", "run"]
 
 
@@ -478,16 +479,106 @@ def test_mode_of_is_opencodes_own():
         "host", True, [])
     assert opencode.mode_of("headless", turns=True, host_available=True) == (
         "host", True, [])
-    with pytest.raises(opencode.NotCarried):
-        opencode.mode_of("terminal", identity="name")
+    assert opencode.mode_of("terminal", identity="name") == ("host", True, [])
+    assert opencode.mode_of("headless", identity="name") == ("host", True, [])
     assert presets.mode_of(HARNESS, "headless", available=NONE) == ("run", False, [])
 
 
-def test_a_launch_with_a_name_or_unhosted_instructions_is_refused(work):
-    base = {"harness": HARNESS, "cwd": str(work), "target": "terminal"}
-    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs")
-    with pytest.raises(opencode.NotCarried):
-        opencode.compose({**base, "identity": "name"}, ctx)
+def named(work: Path, brief: str | None = None, *, target: str = "terminal",
+          comms_wrapper: bool = True, comms_headless: bool = True,
+          host: str | None = HOST_BIN, resume: bool = False,
+          fork_of: str | None = None, session_id: str | None = None, **typed):
+    """A launch with a comms name, composed straight at the composer: comms and
+    turns linked, comms offering its OpenCode wrapper."""
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs",
+                  skills_dir="/state/skills", brief=brief, host=host,
+                  modules=frozenset({"turns", "comms"}),
+                  comms_wrapper=comms_wrapper, comms_headless=comms_headless,
+                  resume=resume, fork_of=fork_of, session_id=session_id)
+    values = {"harness": HARNESS, "cwd": str(work), "target": target,
+              "identity": "ann", **typed}
+    return opencode.compose(values, ctx)
+
+
+def test_a_launch_with_a_name_runs_comms_opencode_wrapper(work):
+    got = named(work, brief="hi", scope="proj", director=["lead"], model="prov/m")
+    assert got.mode == "host"
+    argv = list(got.argv)
+    assert argv[:4] == ["moxi", "comms", "opencode", "--name"]
+    assert argv[4] == "ann"
+    assert argv[5:9] == ["--scope", "proj", "--director", "lead"]
+    assert "--model" in argv and argv[argv.index("--model") + 1] == "prov/m"
+    assert "--cwd" not in argv
+    assert "--options-file" in argv and "--instructions-file" in argv
+    assert got.options_file is not None and got.instructions_file is not None
+    assert got.first is not None and got.prompt is None
+
+
+def test_a_headless_launch_with_a_name_gives_the_wrapper_its_flags(work):
+    got = named(work, brief="do it", target="headless", headless_exit=["done"])
+    argv = list(got.argv)
+    assert argv[:4] == ["moxi", "comms", "opencode", "--name"]
+    assert "--no-window" not in argv
+    assert argv[argv.index("--headless") + 1:argv.index("--headless") + 4] == \
+        ["--exit", "done", "--brief"]
+    assert argv[argv.index("--brief") + 1] == got.prompt
+    assert got.first is None and got.prompt is not None
+
+
+def test_a_named_launch_resume_and_fork_go_through_the_wrapper(work):
+    resumed = named(work, brief="hi", resume=True, session_id="ses_1")
+    assert list(resumed.argv)[-2:] == ["--resume", "ses_1"]
+    forked = named(work, brief="hi", fork_of="ses_1")
+    assert list(forked.argv)[-2:] == ["--fork", "ses_1"]
+
+
+def test_a_named_launch_is_refused_where_comms_or_the_host_cant_take_it(work):
+    with pytest.raises(common.NotYet) as caught:
+        named(work, brief="hi", comms_wrapper=False)
+    assert "moxi-comms" in caught.value.hint
+    with pytest.raises(common.NotYet, match="OpenCode host"):
+        named(work, brief="hi", host=None)
+    with pytest.raises(common.NotYet, match="headless"):
+        named(work, brief="hi", target="headless", comms_headless=False)
+
+
+def test_a_named_launch_passes_no_extra_flags_on(work):
+    with pytest.raises(catalog.WrapperFlags) as caught:
+        named(work, brief="hi", **{catalog.EXTRA: ["--mini"]})
+    assert caught.value.harness == "opencode"
+    assert "moxi comms opencode" in caught.value.hint
+
+
+def test_a_name_without_comms_is_ignored_with_one_warning(work):
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs",
+                  skills_dir="/state/skills", modules=frozenset({"turns"}),
+                  host=HOST_BIN)
+    got = opencode.compose({"harness": HARNESS, "cwd": str(work),
+                            "target": "terminal", "identity": "ann"}, ctx)
+    assert got.argv[0] == HOST_BIN
+    assert any("identity ann is ignored" in line for line in got.warnings)
+
+
+def test_mode_of_a_named_launch_refuses_what_it_needs(monkeypatch):
+    monkeypatch.setattr(presets, "_opencode_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "comms_wrapper", lambda harness, api=None: True)
+    monkeypatch.setattr(presets, "comms_headless",
+                        lambda api: frozenset({"opencode"}))
+    assert presets.mode_of(HARNESS, "terminal", identity="ann",
+                           available=lambda name: True) == ("host", True, [])
+    monkeypatch.setattr(presets, "comms_wrapper", lambda harness, api=None: False)
+    with pytest.raises(presets.NotYet, match="OpenCode wrapper"):
+        presets.mode_of(HARNESS, "terminal", identity="ann",
+                        available=lambda name: True)
+
+
+def test_every_wrapper_harness_is_named_in_the_catalog():
+    wrapper = [h for h in catalog.HARNESSES
+               if catalog.traits(h).identity == "wrapper"]
+    assert set(wrapper) == {"codex", "opencode"}
+
+
+def test_a_launch_with_unhosted_instructions_is_refused(work):
     found = presets.read(write(""))
     resolved = presets.resolve(
         Request(typed={"harness": HARNESS}, cwd=str(work), off_posture=True),

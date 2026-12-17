@@ -287,7 +287,9 @@ class Context:
     launch has a `skills` row (`skills.installed`), else None; `skills_dir` is the folder
     the hash-named settings file of such a Claude launch goes in. `moxi` is the command
     comms' wrappers run under; `host` turns' host for the launch's harness (Codex's
-    or OpenCode's), None when it can't start here. `comms_codex` and `comms_headless` say whether comms takes
+    or OpenCode's), None when it can't start here. `comms_wrapper` says whether comms
+    offers its wrapper for the launch's harness (`presets.comms_wrapper`), `comms_codex`
+    and `comms_headless` say whether comms takes
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
     for a resume). `comms_has_policy` says whether comms has policy directors, so its
@@ -342,6 +344,7 @@ class Context:
     skills_dir: str = ""
     moxi: str = "moxi"
     host: str | None = None
+    comms_wrapper: bool = False
     comms_codex: bool = False
     comms_codex_resume: bool = False
     comms_headless: bool = False

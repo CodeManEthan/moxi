@@ -6,6 +6,7 @@ The mode follows from the target and turns:
 |---|---|---|
 | turns absent, or its OpenCode host can't start | `interactive` (`opencode`) | `run` (`opencode run`) |
 | turns present, host can start | `host`, with a window | `host`, no window |
+| a comms identity | `host` (comms' OpenCode wrapper) | `host`, with the wrapper's headless flags |
 
     interactive  opencode <cwd> [--prompt <first turn>] [-m M] [--agent A] [--auto]
                  env: OPENCODE_CONFIG_CONTENT=<config>
@@ -15,6 +16,23 @@ The mode follows from the target and turns:
     host         moxi-turns-opencode-host --cwd <cwd> [--model M] [--agent A]
                  --options-file <file> [--instructions-file F]
                  [--auto-approve] [--resume SESSION | --fork SESSION] [--no-window]
+    host, comms  moxi comms opencode --name N [--scope S] [--director D ...]
+                 [--no-policy-directors] [--model M] [--agent A]
+                 --options-file <file> [--instructions-file F]
+                 [--auto-approve] [--resume SESSION | --fork SESSION]
+                 [--headless [--exit W ...] --brief <first turn>]
+
+A launch with a comms identity runs comms' OpenCode wrapper, which takes the
+host's flags and execs the host, so it needs the host too. The instructions
+file and the options file it would give the host go to the wrapper as
+`--instructions-file` and `--options-file`; the wrapper builds the host's
+`--cwd` from its own directory, so it gets none and is started in the launch's
+directory. A headless one gives the wrapper `--headless`, one `--exit` per
+`headless_exit` value and its first turn on `--brief`, and is refused where
+comms' wrapper takes no headless flags (`Context.comms_headless`). comms'
+wrapper takes its own grammar and nothing past it, so a launch with an
+identity passes no extra flags on: it is refused when it has any
+(`catalog.WrapperFlags`).
 
 Until turns' host can start (its entry installed and an `opencode` binary
 resolving), a launch with turns runs as one without it (`interactive`, or
@@ -60,13 +78,16 @@ posture line), which turns names in OpenCode's `instructions`. `interactive`
 and `run` can't carry them: a seat with instructions there is refused
 (`NotCarried`), naming the host as the way.
 
-**What no mode carries yet.** A comms name (`identity`, `scope`, `director`)
-is refused (`NotCarried`), naming `moxi comms opencode`: comms' OpenCode
-wrapper does not run on turns' host yet. A `skills` keep-list maps to
+**What no mode carries yet.** A `skills` keep-list maps to
 `permission.skill`, denying every name and allowing each kept name. A resume
 (`Context.resume`) or a fork (`Context.fork_of`) goes through the host's
-`--resume` or `--fork`; in another mode it is refused (`NotYet`), naming turns'
-OpenCode host.
+`--resume` or `--fork` (the wrapper's, on a launch with a comms name); in
+another mode it is refused (`NotYet`), naming turns' OpenCode host. What
+refuses a name on OpenCode is what refuses one on Codex: comms not installed
+(the name is ignored, one warning line), a comms whose `WRAPPERS` lacks
+`opencode` (`NotYet`, naming the upgrade of moxi-comms), turns' host unable
+to start (`NotYet`, naming the reason), and a headless launch where comms'
+`HEADLESS` lacks `opencode`.
 """
 
 from __future__ import annotations
@@ -111,27 +132,34 @@ class NeedsAgent(catalog.Refused):
                          "set agent too, or leave " + row + " out")
 
 
+def comms_identity(values: Mapping[str, object], ctx: Context) -> str | None:
+    """The launch's comms name, when it has one and comms is installed."""
+    identity = values.get("identity")
+    return str(identity) if identity and "comms" in ctx.modules else None
+
+
 def mode_of(target: str, *, identity: str | None = None, turns: bool = False,
             host_available: bool = False
             ) -> tuple[str, bool, list[str]]:
     """The command an OpenCode launch composes, whether it goes with turns, and any
     warning line: `host` with turns when turns' OpenCode host can start, else
     `run` headless or `interactive`, with one warning line when turns is
-    installed but the host can't start. A launch with a comms name is refused
-    (`NotCarried`), naming `moxi comms opencode`."""
+    installed but the host can't start. A launch with a comms name is `host`:
+    it runs comms' OpenCode wrapper, which execs turns' host (the resolver
+    refuses it where comms offers no such wrapper or the host can't start)."""
     if identity:
-        raise NotCarried("identity", "an OpenCode launch takes no comms name yet",
-                         "give an OpenCode session a name with moxi comms opencode, "
-                         "or launch without an identity")
+        return "host", True, []
     if turns and host_available:
         return "host", True, []
     mode = "run" if target == "headless" else "interactive"
     return mode, False, [HOST_WARNING] if turns else []
 
 
-def _mode(values: Mapping[str, object], ctx: Context) -> str:
+def _mode(values: Mapping[str, object], ctx: Context,
+          identity: str | None) -> str:
     """The launch's mode: the resolver's when the context carries it, else
-    `host` with turns and its host, `run` headless, else `interactive`."""
+    `host` for a launch with a comms name or with turns and its host, `run`
+    headless, else `interactive`."""
     target = str(values.get("target") or "terminal")
     if ctx.mode is not None:
         if ctx.mode not in catalog.MODES[HARNESS]:
@@ -140,7 +168,7 @@ def _mode(values: Mapping[str, object], ctx: Context) -> str:
             raise ValueError("an OpenCode launch in host mode needs turns' "
                              "OpenCode host")
         return ctx.mode
-    if "turns" in ctx.modules and ctx.host:
+    if identity or ("turns" in ctx.modules and ctx.host):
         return "host"
     return "run" if target == "headless" else "interactive"
 
@@ -227,14 +255,31 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     cat = catalog.load(HARNESS)
     values = common.with_defaults(HARNESS, values)
     asked = values
-    for name, words in (("identity", "a comms name"), ("scope", "a comms scope"),
-                        ("director", "comms directors")):
-        if catalog.is_set(values.get(name)):
-            raise NotCarried(name, f"an OpenCode launch takes no {words} yet",
-                             "give an OpenCode session a name with moxi comms "
-                             "opencode, or launch without one")
+    identity = comms_identity(values, ctx)
+    warnings: list[str] = []
+    if values.get("identity") and not identity:
+        warnings.append(f"identity {values['identity']} is ignored: comms is not installed")
     target = str(values.get("target") or "terminal")
-    mode = _mode(values, ctx)
+    if identity:
+        if not ctx.comms_wrapper:
+            from ..presets import needed
+
+            raise NotYet("identity", "an OpenCode launch with an identity needs "
+                         "comms' OpenCode wrapper (moxi comms opencode), which this "
+                         "comms does not offer",
+                         f"install {needed('comms')}, or leave the identity out")
+        if not ctx.host:
+            raise NotYet("identity", "an OpenCode launch with an identity runs under "
+                         "turns' OpenCode host, which can't start here",
+                         "install moxi-turns with its OpenCode host, or leave the "
+                         "identity out")
+        if target == "headless" and not ctx.comms_headless:
+            raise NotYet("identity", "a headless OpenCode launch with an identity "
+                         "needs comms' headless wrapper flags, which this comms does "
+                         "not take yet", "leave the identity out, or launch in this "
+                         "terminal or a slot")
+    scope = (str(values.get("scope") or "") or None) if identity else None
+    mode = _mode(values, ctx, identity)
     host = mode == "host"
     if ctx.resume and ctx.fork_of:
         raise ValueError("a launch is a resume or a fork, not both")
@@ -265,8 +310,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                       "give it --brief, --brief-file or --handoff")
     fit = catalog.fit(HARNESS, mode, {**values, "cwd": cwd}, ctx.chosen)
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
+    catalog.refuse_wrapper_flags(HARNESS, identity, extra)
     catalog.refuse_passthrough(HARNESS, extra, mode)
-    if host and extra:
+    if host and extra and not identity:
         raise NotCarried(catalog.EXTRA,
                          "an OpenCode launch under turns' host takes no flags "
                          "passed on: the host takes only its own flags",
@@ -282,7 +328,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if host:
         flags: list[str] = []
         for name in HOST_ORDER:
-            if name in fit.applied:
+            if name in fit.applied and not (identity and name == "cwd"):
                 flags += rows[name].tokens(mode, fit.applied[name], cwd=cwd)
         options_file = PromptFile(skills.settings_path(ctx.skills_dir, obj_text), obj_text)
         block = common.identity_block(
@@ -296,18 +342,32 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                 else f"start posture: {posture}"
         instructions_file = PromptFile(
             common.instructions_path(ctx.runs_dir, ctx.request_id), seat)
-        argv: list[str] = [str(ctx.host), *flags,
-                           "--options-file", options_file.path,
-                           "--instructions-file", instructions_file.path]
+        headless = bool(identity) and target == "headless"
+        if identity:
+            argv: list[str] = [ctx.moxi, "comms", HARNESS, "--name", identity]
+            if scope:
+                argv += ["--scope", scope]
+            argv += common.director_words(values, ctx)
+            argv += flags
+            argv += ["--options-file", options_file.path,
+                     "--instructions-file", instructions_file.path]
+        else:
+            argv = [str(ctx.host), *flags,
+                    "--options-file", options_file.path,
+                    "--instructions-file", instructions_file.path]
         for path in values.get("instruction_files") or ():
             argv += ["--instruction-file", str(path)]
         if ctx.resume:
             argv += ["--resume", str(ctx.session_id)]
         if ctx.fork_of:
             argv += ["--fork", str(ctx.fork_of)]
-        if target == "headless":
-            argv += ["--no-window"]
-        prompt, first = None, text
+        if headless:
+            argv += common.headless_words(values, str(text))
+            prompt, first = text, None
+        else:
+            if target == "headless":
+                argv += ["--no-window"]
+            prompt, first = None, text
     else:
         flags = []
         for name in ORDER:
@@ -322,7 +382,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             argv = ["opencode", cwd, *(["--prompt", text] if text is not None else []),
                     *flags, *extra]
         prompt, first = text, None
-    warnings = [] if host else ([HOST_WARNING] if "turns" in ctx.modules else [])
+    if not host and "turns" in ctx.modules:
+        warnings.append(HOST_WARNING)
     env = common.stamps(ctx.request_id, turns=host, options=ctx.options(values))
     if control is not None:
         env.update(control.env)
@@ -355,6 +416,7 @@ __all__ = [
     "ORDER",
     "NeedsAgent",
     "NotCarried",
+    "comms_identity",
     "compose",
     "config_object",
     "mode_of",

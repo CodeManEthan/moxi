@@ -18,10 +18,10 @@ from types import SimpleNamespace
 import launcher_plain_kit as kit
 import pytest
 
-from moxi_launcher import (agent_names, catalog, exits, first, fork, joiner, keepwarm,
-                           pagehandlers, parent_refuse, park, presets, recycle, relaunch,
-                           resume, rotation, run_limit, store, target, targets, tick, waits,
-                           watch, wrapup)
+from moxi_launcher import (agent_names, brief, catalog, exits, first, fork, joiner,
+                           keepwarm, pagehandlers, parent_refuse, park, presets, recycle,
+                           relaunch, resume, rotation, run_limit, store, target, targets,
+                           tick, waits, watch, wrapup)
 from moxi_launcher.catalog import CatalogError, Traits
 
 SRC = Path(catalog.__file__).resolve().parent
@@ -474,14 +474,14 @@ def test_every_site_gives_today_s_answers_for_claude_codex_and_each_plain_harnes
         assert answer(site, harness, monkeypatch) == plain, harness
 
 
-#: The sites where OpenCode from B3 still gets a plain harness's answer: its
-#: `cache`, `identity` and `batch_prompt` traits stay a plain harness's.
+#: The sites where OpenCode still gets a plain harness's answer: its `cache` and
+#: `batch_prompt` traits stay a plain harness's, and it binds no identity of its
+#: own, so the page offers it no default name. Its `identity` trait is `wrapper`,
+#: so the name-sequence sites give it Codex's answer.
 OPENCODE_PLAIN_SITES = ("targets.command_of", "keepwarm._ask",
                         "recycle._expiry", "recycle.cache_read",
                         "joiner.cache_fact", "joiner.transcripts_root",
-                        "agent_names.has_sequence",
-                        "pagehandlers.default_harnesses",
-                        "presets._settle_identity_and_mode")
+                        "pagehandlers.default_harnesses")
 
 
 @pytest.mark.parametrize("site", SITES)
@@ -494,7 +494,8 @@ def test_opencode_gets_section_4s_from_b3_column_at_every_site(
 
 
 def test_opencode_declares_the_traits_its_host_launch_has():
-    assert traits_of("opencode") == Traits(fork=True, resume=True, turns="host")
+    assert traits_of("opencode") == Traits(fork=True, identity="wrapper",
+                                           resume=True, turns="host")
 
 
 def test_pi_declares_the_traits_its_launch_has():
@@ -715,3 +716,12 @@ def test_traits_that_are_not_a_table_are_refused():
 def test_a_plain_harness_s_file_takes_no_traits_table():
     with pytest.raises(CatalogError, match="not taken with composer"):
         kit.parse(meta="\n[catalog.traits]\nresume = true\n")
+
+
+@pytest.mark.parametrize("harness", catalog.HARNESSES)
+def test_wrapped_headless_reads_every_catalog_harness(harness):
+    wrapped = ["moxi", "comms", harness, "--name", "ann", "--headless",
+               "--brief", "do it"]
+    assert brief.wrapped_headless(wrapped)
+    assert not brief.wrapped_headless(wrapped[:-3] + ["--brief", "do it"])
+    assert not brief.wrapped_headless(["moxi", "comms", "no-such", "--headless"])
