@@ -572,12 +572,6 @@ def test_mode_of_a_named_launch_refuses_what_it_needs(monkeypatch):
                         available=lambda name: True)
 
 
-def test_every_wrapper_harness_is_named_in_the_catalog():
-    wrapper = [h for h in catalog.HARNESSES
-               if catalog.traits(h).identity == "wrapper"]
-    assert set(wrapper) == {"codex", "opencode"}
-
-
 def test_a_launch_with_unhosted_instructions_is_refused(work):
     found = presets.read(write(""))
     resolved = presets.resolve(

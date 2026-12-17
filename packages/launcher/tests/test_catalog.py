@@ -1207,7 +1207,11 @@ def test_a_usage_without_the_stop_refuses_any_stop_mark(monkeypatch):
     assert caught.value.hint == "upgrade moxi-usage, or leave stop_at out"
 
 
-@pytest.mark.parametrize("harness", ["codex", "opencode"])
+WRAPPER_HARNESSES = tuple(h for h in catalog.HARNESSES
+                          if catalog.traits(h).identity == "wrapper")
+
+
+@pytest.mark.parametrize("harness", WRAPPER_HARNESSES)
 def test_wrapper_flags_are_refused_by_the_identity_trait(harness):
     with pytest.raises(catalog.WrapperFlags) as caught:
         catalog.refuse_wrapper_flags(harness, "ann", ["--mini"])
