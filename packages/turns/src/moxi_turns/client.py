@@ -530,15 +530,21 @@ class Session:
                             life_s: float | None = None,
                             lifetime: str = "until-report",
                             delivery: str = "while-running",
-                            late_report: str = "at-once") -> dict[str, Any]:
+                            late_report: str = "at-once",
+                            keep_open: bool = False) -> dict[str, Any]:
         """Register `invocation` for `child` in this session, as a `Fired` answer does,
-        for a firing made outside a prompt. Answers `{state, end}`. Raises
-        `TurnsError`."""
-        return self._invocation_call("invocation.register", {
+        for a firing made outside a prompt. Answers `{state, end}`. With `keep_open`, for
+        a child that lives until its report, an invocation of the same child still
+        `open` or `in-flight` is kept: nothing is registered or ended, and the answer is
+        `{state: "owed", invocation}` with that invocation's id. Raises `TurnsError`."""
+        params: dict[str, Any] = {
             "invocation": invocation, "child": child, "hold": hold, "wait_s": wait_s,
             "launch_s": launch_s, "life_s": life_s, "lifetime": lifetime,
             "delivery": delivery,
-            "late_report": late_report})
+            "late_report": late_report}
+        if keep_open:
+            params["keep_open"] = True
+        return self._invocation_call("invocation.register", params)
 
     def invocation(self, invocation: str) -> dict[str, Any]:
         """Read `invocation`'s state in this session, writing nothing. Answers `{state,

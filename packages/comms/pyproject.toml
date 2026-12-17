@@ -70,6 +70,7 @@ moxi-comms-shim = "moxi_comms.adapters.claude_shim:main"
 moxi-comms-claude = "moxi_comms.adapters.session:main"
 moxi-comms-codex = "moxi_comms.adapters.codex:main"
 moxi-comms-opencode = "moxi_comms.adapters.opencode_wrapper:main"
+moxi-comms-pi = "moxi_comms.adapters.pi_wrapper:main"
 moxi-comms-provision = "moxi_comms.provision:main"
 
 # The module's one announcement, read by moxi.modules.
@@ -102,6 +103,7 @@ session = "moxi_comms.grants:ROUTE"
 claude-shim = "moxi_comms.kinds:CLAUDE_SHIM"
 codex = "moxi_comms.kinds:CODEX"
 opencode = "moxi_comms.kinds:OPENCODE"
+pi = "moxi_comms.kinds:PI"
 connector = "moxi_comms.kinds:CONNECTOR"
 speech = "moxi_comms.kinds:SPEECH"
 

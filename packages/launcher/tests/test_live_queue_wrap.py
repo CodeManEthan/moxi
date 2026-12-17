@@ -235,6 +235,24 @@ def _lifecycle(text: str) -> list[dict[str, Any]]:
             and isinstance(line.get("command_uuid"), str)]
 
 
+def _late_wrap_failure(seq: int, request_id: str, log_path: Path) -> str:
+    """All waiter and command-lifecycle evidence for a late-wrap timeout."""
+    text = _read(log_path)
+    waiter_prefix = f"launch {request_id}:"
+    waiter_lines = [line for line in text.splitlines() if line.startswith(waiter_prefix)]
+    lifecycle_lines = []
+    for line in text.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and value.get("type") == "command_lifecycle":
+            lifecycle_lines.append(line)
+    return (f"a late started wrap; wraps={_wraps(seq)!r}; "
+            f"waiter lines={waiter_lines!r}; "
+            f"command_lifecycle lines={lifecycle_lines!r}")
+
+
 def _host_lines(text: str) -> list[str]:
     """The host's own log lines, apart from the stream JSON it copies to stdout."""
     out = []
@@ -460,8 +478,7 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
             wraps = wait_for(
                 lambda: _two_wraps(job.seq),
                 timeout=RUN_S + 90, interval=0.5,
-                what=lambda: f"a late started wrap; wraps={_wraps(job.seq)!r}; "
-                            f"run log: {_read(log_path)[-5000:]}")
+                what=lambda: _late_wrap_failure(job.seq, request_id, log_path))
             assert [row["outcome"] for row in wraps[:2]] == ["unconfirmed", "started"], wraps
         else:
             assert after_initial_wait["kind"] == "started", after_initial_wait

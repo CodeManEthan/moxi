@@ -196,6 +196,46 @@ def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_times, 
     expect(_launch(ui_page, stale).locator("[data-field='state']")).to_have_text("spawning (stale)")
 
 
+def test_a_live_launch_never_reads_ended_while_the_live_states_are_out_or_failed(
+        ui_shell, ui_page, ended):
+    running = seed(ui_shell, "slow-states", live=True)
+    ended.append(running)
+    held, failing = [], []
+
+    def hold(route):
+        # Held unanswered at first; once `failing`, each read of them fails.
+        if failing:
+            route.fulfill(status=500, body="{}")
+        else:
+            held.append(route)
+
+    ui_page.route("**/m/launcher/api/state*", hold)
+    ui_page.goto(f"/m/ui/#launch-{running}")
+    state = _launch(ui_page, running).locator("[data-field='state']")
+    # The live launches' states have not answered: the row's own run says running.
+    expect(state).to_have_text("running")
+    assert held, "the page read no /api/state"
+    # A failed read of them leaves it so.
+    failing.append(True)
+    for route in held:
+        route.fulfill(status=500, body="{}")
+    expect(state).to_have_text("running")
+    # Once they answer, it still reads running.
+    ui_page.unroute("**/m/launcher/api/state*")
+    ui_page.reload()
+    expect(_launch(ui_page, running).locator("[data-field='state']")).to_have_text("running")
+
+
+def test_a_command_launch_reads_running_while_it_runs_and_ended_after(ui_shell, ui_page, ended):
+    command = seed(ui_shell, "make-check", live=True, harness="command", target="headless")
+    ended.append(command)
+    ui_page.goto(f"/m/ui/#launch-{command}")
+    state = _launch(ui_page, command).locator("[data-field='state']")
+    expect(state).to_have_text("running")
+    kit.end(ui_shell, command)
+    expect(state).to_have_text("ended")
+
+
 def test_a_launchs_time_is_the_settings_exactly(ui_shell, ui_times, ui_browser, ended):
     ui_page = ui_times.context(ui_shell).pages[0]
     days = Days(zone=ui_times.zone)

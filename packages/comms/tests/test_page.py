@@ -51,7 +51,7 @@ def fresh_handlers(monkeypatch):
 
 
 #: The harness each of comms' own adapter kinds is a session of.
-HARNESS_OF = {"claude-shim": "claude", "codex": "codex", "opencode": "opencode"}
+HARNESS_OF = {"claude-shim": "claude", "codex": "codex", "opencode": "opencode", "pi": "pi"}
 
 
 def row(r: api.RosterRow) -> dict:

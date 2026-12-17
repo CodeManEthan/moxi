@@ -608,15 +608,19 @@ by its name (`assumptions`: each assumption the main agent's replies and asks ma
 own `Heading: what to check`: the report needs each `Heading:` line with one item line
 under it per item, `- <item>: true`, `false`, `no record` or `not applicable` (case
 ignored), or the single line `- none`, and the check names the first heading or line it
-lacks. `await_by`, a steer sender: while a report is held, the stop is refused, not
-counting against `tries`, until a steer from that sender has reached the turn, and the
-endpoint waits for one within `stop_handler.wait_ms` first; a stop with no report gets the
-not-sent refusal first, as without `await_by`. `at_limit = "as-is"`: refusals before the run
-limit's seconds don't count; once the turn passes them, turns steers in one line asking
-for the final report now, and the next stop accepts the report as it is, headed by a line
-naming what it left unmarked; a stop with no report is refused once and the next ends it
-`failed`. With no seconds limit stamped, those refusals count as any other. The await
-ends at the run limit under either value.
+lacks. `await_by`, a steer sender: while a report is held that would otherwise pass, the
+stop is refused, not counting against `tries` with a seconds run limit, until a steer from
+that sender has reached the turn. The endpoint first waits for one inside the stop, up to
+`report.await_wait_ms` (on a harness that can steer; capped at the run limit and at the
+harness's own hook limit), so a child ready before the reply does not stop again every few
+seconds; any other steer it has not seen ends the wait at once and is quoted. A stop with
+no report gets the not-sent refusal first, and a report the check refuses gets that
+refusal first, counted against `tries` as any of the check's refusals is; neither waits.
+`at_limit = "as-is"`: refusals before the run limit's seconds don't count; once the turn
+passes them, turns steers in one line asking for the final report now, and the next stop
+accepts the report as it is, headed by a line naming what it left unmarked; a stop with
+no report is refused once and the next ends it `failed`. With no seconds limit stamped,
+those refusals count as any other. The await ends at the run limit under either value.
 
 While a child owes its report, the endpoint decides its stop and admits steers from other
 sessions under one lock. A steer the child has not seen (taken after its report was
@@ -664,6 +668,13 @@ running turn as it arrives. `Fired.life_s`, and `Session.register_invocation(lif
 bound only the invocation's open state from its `launched` word; an accepted report
 keeps its existing flight bound. A nothing-found answer a child delivers
 (`deliver_nothing_found`) travels like any report; with it off, it is only logged.
+
+A newer firing of a child that lives until its report ends an earlier `open` invocation
+of the same child `superseded`. `Session.register_invocation(keep_open=True)` asks the
+endpoint to keep the earlier one instead: while an invocation of the same child is
+`open` or `in-flight`, it registers nothing, ends nothing, and answers
+`{"state": "owed", "invocation": ID}` with that invocation's id, so the caller can send
+its work to the running child. A `with-parent` registration ignores `keep_open`.
 
 A child may run as a subagent in its parent's session: the fork request takes a
 `name` for the agent list and may start fresh, with no context; a fresh fork may
@@ -731,7 +742,17 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   environment's `moxi-turns-endpoint`.
 - `stop_handler.wait_ms`: how long a Stop waits for the session's stop handler, in
   milliseconds. Default 2000. A reporting child's check, `stop` listeners and the
-  handler share this bound, in that order.
+  handler share this bound, in that order; after the check's own wait for an awaited
+  reply (`report.await_wait_ms`), the listeners and handler get it counted from that
+  wait's end.
+- `report.await_wait_ms`: the most a reporting child's Stop waits for the main agent's
+  awaited reply (its duty's `await_by`) before it refuses once, in milliseconds. Default
+  60000. The run limit ends the wait sooner. Only such a child, on a harness that can
+  steer, gets the longer Stop bound; every other session's Stop waits
+  `stop_handler.wait_ms` as before. Each harness's Stop hook or call waits past the
+  bound, which is held under the harness's own limit: 25 s in all on the Claude Code
+  plugin's path (one HTTP request of the plugin's is capped at 30 s), 600 s on Codex.
+  0 waits only within `stop_handler.wait_ms`.
 - `report.flight_s`: the most a child's accepted report may take, once announced, to
   reach the session that fired the child, in seconds. Default 10. Past it the report is
   undeliverable and the firing ends so.
@@ -760,6 +781,15 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   and has a silent entry shares its room evenly across the entries that answered, where
   before the entry right after the silent one got the extra; a session where every answer
   fits reads what it read before.
+  A module's start row may answer kept text (`moxi_turns.KeptText`), alone or in a list
+  beside plain text: each kept text takes its whole length, with the separator before
+  it, off the total first, in list order, and the rest is split over the plain answers
+  as above. An entry's kept text goes ahead of its plain text, and the separator between
+  them comes out of the plain share. Kept text is cut, in list order, only when the kept
+  texts together pass the total; then the other entries are cut or dropped by what is
+  left. `moxi_turns.start_plan(harness, kept_chars={entry: length})` reads the shares a
+  caller's kept lengths would leave, and `moxi_turns.SMALLEST_START_CHARS` is the
+  smallest total turns gives any harness.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
 - `guards.removal`, `guards.no_nested_agents`, `guards.question_mode`: the switches of

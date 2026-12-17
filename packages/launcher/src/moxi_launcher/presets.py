@@ -482,11 +482,13 @@ def _all_problems(found: Presets, env: Mapping[str, str] | None, avail, *,
     for preset in found.all():
         problems += _preset_problems(preset, defaults, base_harness, avail, env,
                                      left_out=left_out)
-    return problems + _child_problems(found, base_harness, avail, per_where=per_where)
+    return problems + _child_problems(found, base_harness, avail, per_where=per_where,
+                                      env=env)
 
 
 def _child_problems(found: Presets, base_harness: str, avail, *,
-                    per_where: bool = False) -> list[Problem]:
+                    per_where: bool = False,
+                    env: Mapping[str, str] | None = None) -> list[Problem]:
     """The file's child definitions and attachments checked in their launch contexts.
 
     A definition attached under defaults is checked for the defaults harness and every
@@ -498,9 +500,12 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     children (`[child.A.child.B]`) are checked with it, as the launch that turns it on
     checks them. A definition
     that reports to its caller, and its `[defaults]` attachment, are checked as
-    `launch_child` checks them; that attachment turns it on for no preset. In per-where
-    form a refusal is kept once per where, child, code and problem, however many
-    harness contexts reach the definition that holds it."""
+    `launch_child` checks them; that attachment turns it on for no preset. The children
+    each context turns on are warned of when their `parent_instructions` together pass
+    the start total of its harness in `env`, or take more than half of it
+    (`children.start_warnings`), or, once, when turns is too old to keep them whole. In
+    per-where form a refusal is kept once per where, child, code and problem, however
+    many harness contexts reach the definition that holds it."""
     from . import children
 
     if not (found.children or found.default_children
@@ -534,6 +539,24 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             seen.add(mark)
             out.append(Problem(where, None, problem, children.warning_hint(problem),
                                code="child-warning", level=WARNING, child=child.preset))
+
+    plans: dict[tuple[str, int], tuple[str, ...]] = {}
+
+    def seat_warn(where: str, harness: str, kids: list) -> None:
+        kept = len(children.parent_instructions(kid.settings for kid in kids))
+        if not kept:
+            return
+        if (harness, kept) not in plans:
+            plans[harness, kept] = children.seat_start(harness, kids, env=env)[1]
+        for problem in plans[harness, kept]:
+            mark = (where, "child-warning", problem)
+            if problem == children.TURNS_TOO_OLD:
+                mark = ("child-warning", problem)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            out.append(Problem(where, None, problem, children.warning_hint(problem),
+                               code="child-warning", level=WARNING))
 
     def collect(where: str, name: str, values, harness: str, origin: str, *,
                 caller: bool = False):
@@ -666,6 +689,7 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                     f"{child.name!r}", "give one of them another name"))
             else:
                 run_as[child.name] = child.preset
+        seat_warn(where, harness, passed)
     return out
 
 
@@ -953,9 +977,7 @@ REFUSED_UNCARRIED = ("skills",)
 def _not_carried_problem(where: str, key: str, value: object,
                          harness: str) -> Problem | None:
     """The refusal every launch of a plain `harness` would meet at compose for a preset's
-    `value` of a `REFUSED_UNCARRIED` row it can't carry (`compose.plain.NOT_CARRIED`).
-    An OpenCode launch can't carry one either (`compose.opencode`), so a preset of it
-    is refused here too."""
+    `value` of a `REFUSED_UNCARRIED` row it can't carry (`compose.plain.NOT_CARRIED`)."""
     if key not in REFUSED_UNCARRIED or not catalog.is_set(value):
         return None
     if catalog.plain(harness):
@@ -966,12 +988,6 @@ def _not_carried_problem(where: str, key: str, value: object,
         except plain.NotCarried as exc:
             return Problem.of(where, key, exc)
         return None
-    if harness == "opencode":
-        from .compose import opencode
-
-        return Problem.of(where, key, opencode.NotCarried(
-            key, "opencode launches take no skills kept by name yet",
-            "leave skills out of an OpenCode launch"))
     return None
 
 
@@ -3116,7 +3132,7 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     """The command a launch composes, whether it goes with turns, and any warning line.
 
     Claude and Pi: `interactive` in a terminal or slot, `print` headless; a Pi launch
-    with an identity is refused (`NotYet`), naming comms' Pi wrapper. Codex: `host` with
+    with an identity runs comms' Pi wrapper. Codex: `host` with
     turns, in a terminal, a slot or headless (with no window); without turns
     `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
     installed, or headless where Python has no Unix sockets (Windows), runs as one without
@@ -3150,10 +3166,6 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     if harness == "claude":
         return ("print" if headless else "interactive"), turns, []
     if harness == "pi":
-        if identity:
-            raise NotYet("identity", "a Pi launch with an identity needs comms' Pi wrapper "
-                         "(moxi comms pi), which this comms does not offer",
-                         "launch without an identity")
         return ("print" if headless else "interactive"), turns, []
     if harness != "codex":
         raise ValueError(f"no composer for harness {harness!r}")

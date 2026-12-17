@@ -394,6 +394,9 @@ class Rpc:
         child = params.get("child")
         if not isinstance(child, str) or not child:
             raise invalid("child is the child's name, a non-empty string")
+        keep_open = params.get("keep_open", False)
+        if not isinstance(keep_open, bool):
+            raise invalid("keep_open is true or false")
         try:
             return self.ep.register_child(
                 invocation, child, hold=str(params.get("hold") or "none"),
@@ -404,7 +407,8 @@ class Rpc:
                         else None),
                 lifetime=str(params.get("lifetime") or "until-report"),
                 delivery=str(params.get("delivery") or "while-running"),
-                late_report=str(params.get("late_report") or "at-once"))
+                late_report=str(params.get("late_report") or "at-once"),
+                keep_open=keep_open)
         except (ValueError, TypeError) as exc:
             raise invalid(str(exc)) from None
 

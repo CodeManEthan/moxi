@@ -108,6 +108,9 @@ _DB_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: `cloud`, `uploaded`, `archive`) the row's session was read from (NULL on rows stored
 #: before the step, read as `live`).
 #:
+#: Step 4 adds `sources_by_session` and `rows_by_agent`, so a lookup of one session id
+#: (`references`) finds a source's or a subagent's id without scanning a table.
+#:
 #: `tails` holds tier 2: the end of each main-session tool result, one row per record
 #: under that record's key, with whether the tool failed.
 #:
@@ -201,6 +204,11 @@ SCHEMA = (
     ALTER TABLE rows ADD COLUMN held_in TEXT;
     ALTER TABLE tails ADD COLUMN held_in TEXT;
     UPDATE meta SET value = '3' WHERE key = 'schema';
+    """,
+    """
+    CREATE INDEX sources_by_session ON sources (session_id);
+    CREATE INDEX rows_by_agent ON rows (agent_id) WHERE agent_id IS NOT NULL;
+    UPDATE meta SET value = '4' WHERE key = 'schema';
     """,
 )
 

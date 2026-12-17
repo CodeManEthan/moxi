@@ -28,6 +28,11 @@ The first line, always first, before the runner sends anything:
 A headless endpoint (`--headless`, a session nobody attends) speaks the same leg; its
 table never holds question mode.
 
+`stop_wait_ms` is the session's Stop bound (`Endpoint.stop_bound_s`), decided at the
+endpoint's start: `stop_handler.wait_ms`, plus `report.await_wait_ms` for a reporting
+child that awaits a reply, held within the harness's `stop_ceiling_s` (the Claude runner's
+`STOP_CEILING_S`). The runner waits that plus its margin for `/ask/stop`.
+
 `prompt_wait_ms` is the session's prompt bound, decided at the endpoint's start: the
 longest of `listen_wait_ms` and the `prompt` rows' own waits for this session. The runner
 waits that plus its margin for a prompt's context; a runner that finds no
@@ -307,7 +312,8 @@ when there is none. Answer `{"ok": true}`.
 
 `/ask/stop` — `{turn_id, session_id, stop_hook_active, task_types, crons}` at a main-loop
 `classic.Stop`. Answer `{"ok": true, "reason": "<text>" | null}`: a reason holds the turn
-open (`block`), null lets it end. The endpoint answers within `stop_handler.wait_ms`.
+open (`block`), null lets it end. The endpoint answers within the first line's
+`stop_wait_ms`.
 
 `/ask/context` — `{event: "ready" | "prompt", source, session_id, wait_ms}` at
 `classic.SessionStart` (`ready`) and `classic.UserPromptSubmit` (`prompt`). A `ready` also

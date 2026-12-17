@@ -2,12 +2,42 @@
 
 ## Unreleased
 
+- A reporting child whose duty awaits the main agent's reply (`await_by`) now waits for it
+  inside its Stop, up to the new setting `report.await_wait_ms` (default 60000), instead
+  of within `stop_handler.wait_ms` alone. A child that is ready before the reply no longer
+  stops again every couple of seconds, a model turn each time: the wait ends when the
+  reply is steered in, at the run limit, or at the bound, where the Stop is refused once
+  as before. Only a Stop whose sole refusal would be the await waits: a steer the child
+  has not seen ends the wait at once and is quoted, and a report the check refuses gets
+  that refusal at once, ahead of the await, counted against `tries` as any of the check's
+  refusals is. A report sent during the wait is the one decided. The endpoint names each
+  session's Stop bound (`Endpoint.stop_bound_s`), and the Claude host's Stop hook, Codex's
+  Stop ping and the first line the Claude Code plugin and Pi's extension read are written
+  from it, each held under its harness's own limit (`Harness.stop_ceiling_s`: 25 s on the
+  plugin's path, 600 s on Codex). Every other session, and every harness that cannot
+  steer, keeps `stop_handler.wait_ms` as before. 0 turns the longer wait off.
+- `Session.register_invocation` and the wire's `invocation.register` take `keep_open`.
+  With it, a registration for a child that lives until its report, made while an
+  invocation of the same child is `open` or `in-flight`, registers nothing and ends
+  nothing, and answers `{"state": "owed", "invocation": ID}` with that invocation's id.
+  Without it, a registration supersedes an earlier `open` invocation as before.
+- A Claude host run's end is told only after its state is cleared, so a reader that
+  sees the run ended no longer reads its agents.
+
 - `moxi_turns.refused_command(env, words)` names the child whose parent refusal in a
   session's `MOXI_TURNS_REFUSE` stamp covers a command (a `command:<words>` entry whose
   words start the command, read by the guard's own word rules, so it answers refused
   exactly when the guard would refuse that plain command), or None with no stamp or one
   that does not read,
   so a module can leave out text that tells a session to run a command it is refused.
+- A module's `start` row may answer kept text, `moxi_turns.KeptText`, alone or in a list
+  beside plain text. Kept text is accounted first, whole, in list order with the
+  separator before it, and the rest of the start total is shared over the plain answers
+  as before; it is cut only when the kept texts together pass the total. In the output
+  an entry's kept text goes ahead of its plain text. `start_plan` takes `kept_chars`, a
+  map of entry to kept length from its caller, and its `StartEntry` gains `kept_chars`;
+  `share` is then the plain text's room. `SMALLEST_START_CHARS` names the smallest start
+  total turns gives any harness.
 - The OpenCode host tells every stop handler that it has no background tasks or crons,
   so reply reminders can hold an owing turn.
 - On Windows, turns' OpenCode window now restores the console's input and output modes

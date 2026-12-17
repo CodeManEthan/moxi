@@ -285,6 +285,8 @@ class CodexHarness(Harness):
                      "reply-text",
                      "mcp-token", "environ", "keep"})
     mod_version = None
+    #: Codex cuts a hook at the timeout turns writes into it and goes on without it.
+    stop_ceiling_s = float(codex_hooks.CODEX_HOOK_LIMIT_S)
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
@@ -457,7 +459,7 @@ class CodexHarness(Harness):
                   if not self.guards.watched or not e.id.startswith(STAND_IN_PREFIX)]
         self.pre_matcher = pre_matcher
         flags, self.hook_keys = codex_hooks.session_flags(
-            list(ping), hook_socket, hold_wait_s=endpoint.stop_wait_s,
+            list(ping), hook_socket, hold_wait_s=endpoint.stop_bound_s,
             listen_wait_s=endpoint.listen_wait_s, prompt_wait_s=endpoint.prompt_wait_s,
             pre_matcher=pre_matcher, guard_wait_s=self._guard_wait_ms / 1000,
             refuse=codex_hooks.refuse_table(refuse),

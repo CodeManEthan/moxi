@@ -1287,8 +1287,8 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                          "MOXI_COMMS_BACKEND, then the config file, then local)")
     sub = ap.add_subparsers(dest="verb", required=True)
 
-    # `claude`, `codex` and `opencode` are the wrappers (`adapters/session.py`,
-    # `adapters/codex_wrapper.py`, `adapters/opencode_wrapper.py`), each with a parser of its own;
+    # `claude`, `codex`, `opencode` and `pi` are the wrappers (`adapters/session.py`,
+    # `adapters/codex_wrapper.py`, `adapters/opencode_wrapper.py`, `adapters/pi_wrapper.py`), each with a parser of its own;
     # `main` hands it every argument after the verb. Listed here so `--help` names them.
     sub.add_parser("claude", add_help=False,
                    help="start a Claude Code session with a comms identity "
@@ -1298,6 +1298,11 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="start a Codex session with a comms identity, through turns' "
                         "Codex host (`codex --help` for its options). The options of "
                         "`moxi comms` itself, such as --backend, do not apply to it")
+    sub.add_parser("pi", add_help=False,
+                   help="start a Pi session with a comms identity "
+                        "(`pi --help` for its options). The options of "
+                        "`moxi comms` itself, such as --backend, do not apply "
+                        "to it")
     sub.add_parser("opencode", add_help=False,
                    help="start an OpenCode session with a comms identity, through "
                         "turns' OpenCode host (`opencode --help` for its options). The "
@@ -1610,6 +1615,9 @@ def main(argv=None, ctx: Context | None = None, *, prog: str = PROG) -> int:
     if argv[:1] == ["opencode"]:
         from .adapters import opencode_wrapper
         return opencode_wrapper.main(argv[1:], prog=f"{prog} opencode")
+    if argv[:1] == ["pi"]:
+        from .adapters import pi_wrapper
+        return pi_wrapper.main(argv[1:], prog=f"{prog} pi")
     args = build_parser(prog).parse_args(argv)
     ctx = ctx or Context(backend=getattr(args, "backend", None))
     try:

@@ -446,7 +446,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `report.ended` | `{invocation, end, reason?, by?}` | `{taken, state, end}` |
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
 | `invocation` | `{invocation}` | `{state, end}` |
-| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?}` | `{state, end}` |
+| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?, keep_open?}` | `{state, end}`, or `{state, invocation}` when owed |
 | `report` | `{text}` | `{held, reason, invocation}` |
 | `interactions` | `{}` | `{interactions}` |
 | `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
@@ -775,10 +775,15 @@ the connection lives, the Stop sends the notification
 `stops.answer {ask, reason}`, where `reason` is a string or null: a string holds the turn
 open with that text, null lets it end. Result `{taken: bool}`. `taken` is false for a late
 answer, past `stop_handler.wait_ms` (turns config, default 2000), which let the turn end,
-or for an unknown `ask`. The report check, listeners and handler share that one bound.
-On a second Stop whose `stop_hook_active` is true, listeners are told but their answers
-are ignored, so a listener holds a Stop once; the report check and the handler act on
-it as on any Stop. Closing the connection gives the handler up.
+or for an unknown `ask`. The report check, listeners and handler share that one bound,
+but for one case: a reporting child that awaits the main agent's reply (its duty's
+`await_by`), on a harness that can steer, first waits in the check for that reply, up to
+`report.await_wait_ms` (default 60000), ended sooner by the run limit and held under the
+harness's own Stop hook limit; the listeners and handler then count
+`stop_handler.wait_ms` from that wait's end. On a second Stop whose `stop_hook_active` is
+true, listeners are told but their answers are ignored, so a listener holds a Stop once;
+the report check and the handler act on it as on any Stop. Closing the connection gives
+the handler up.
 
 ### `environ`
 
@@ -867,17 +872,21 @@ changes nothing.
 - `invocation {invocation}`: reads the invocation's `state` and `end` and writes nothing,
   so the process firing a newer child can wait for an earlier one's flight to end.
 - `invocation.register {invocation, child, hold?, wait_s?, launch_s?, lifetime?,
-  delivery?, late_report?}`: registers an invocation for a firing made outside a
-  prompt, as a prompt row's `Fired` answer does, with its delivery and late report.
+  delivery?, late_report?, keep_open?}`: registers an invocation for a firing made outside
+  a prompt, as a prompt row's `Fired` answer does, with its delivery and late report.
+  With `keep_open` true, for a child that lives until its report, while an invocation of
+  the same child is `open` or `in-flight` the endpoint registers nothing and ends
+  nothing, and answers `{state: "owed", invocation}` with that invocation's id (the
+  newest such). `keep_open` is false when absent; a `with-parent` registration ignores it.
 
 The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
 flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an
 `open` invocation gets no `launched`, no `report.accepted` and no end within the launch
 bound its firing named. `superseded` comes when a newer firing of the same child that
-lives until its report is registered while the earlier one is `open`. Each end is logged
-for the session and told to its listeners as an `invocation` event. When the endpoint
-ends, every invocation still open or in flight is logged `parent-gone`. An invocation
-that ends `failed` with no hold of a prompt open on it is told to the session: the line
+lives until its report is registered, without `keep_open`, while the earlier one is
+`open`. Each end is logged for the session and told to its listeners as an `invocation`
+event. When the endpoint ends, every invocation still open or in flight is logged
+`parent-gone`. An invocation that ends `failed` with no hold of a prompt open on it is told to the session: the line
 `[child NAME failed to report: REASON]` is steered into the running turn, or handed in as
 a turn of its own when none runs.
 
