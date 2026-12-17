@@ -60,9 +60,10 @@ and `run` can't carry them: a seat with instructions there is refused
 **What no mode carries yet.** A comms name (`identity`, `scope`, `director`)
 is refused (`NotCarried`), naming `moxi comms opencode`: comms' OpenCode
 wrapper does not run on turns' host yet. A `skills` keep-list maps to
-`permission.skill`, denying every name and allowing each kept name. A resume (`Context.resume`) or a fork
-(`Context.fork_of`) goes through the host's `--resume` or `--fork`; in another
-mode it is refused (`NotYet`), naming turns' OpenCode host.
+`permission.skill`, denying every name and allowing each kept name. A resume
+(`Context.resume`) or a fork (`Context.fork_of`) goes through the host's
+`--resume` or `--fork`; in another mode it is refused (`NotYet`), naming turns'
+OpenCode host.
 """
 
 from __future__ import annotations

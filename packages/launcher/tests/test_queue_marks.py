@@ -169,8 +169,11 @@ def parts(monkeypatch, *, absent=(), lacking=(), readers=None, points=None) -> N
             return SimpleNamespace(ok=False, state=modules.BROKEN, api=None)
         found = real(name, interface=interface)
         if name == "usage" and readers is not None:
+            attrs = {"session_readers": lambda: readers}
+            if hasattr(found.api, "cost_multiple"):
+                attrs["cost_multiple"] = found.api.cost_multiple
             return SimpleNamespace(ok=found.ok, state=found.state,
-                                   api=SimpleNamespace(session_readers=lambda: readers))
+                                   api=SimpleNamespace(**attrs))
         if name == "turns" and points is not None:
             return SimpleNamespace(ok=found.ok, state=found.state,
                                    api=SimpleNamespace(opencode_points=points))
@@ -215,6 +218,7 @@ def test_an_opencode_build_is_marked_only_with_both_points_for_its_environment(
     own_env = {"HOME": "/account", "XDG_CONFIG_HOME": "/account/config"}
     parts(monkeypatch, readers=("opencode",), points=points)
     monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
+    write_rotation(("a1", "opencode", 1))
     job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
     request = tick.launch_request(
         job, entry("opencode"), "r", first=True, mark_env=own_env)
@@ -233,6 +237,7 @@ def test_an_opencode_build_without_either_point_is_unmarked(
         brief, tmp_path, monkeypatch, points, words):
     parts(monkeypatch, readers=("opencode",), points=lambda env: points)
     monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
+    write_rotation(("a1", "opencode", 1))
     job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
     choice = tick.mark_choice(job, entry("opencode"), env={"HOME": "/account"})
     assert choice.intended and not choice.marked
@@ -244,10 +249,79 @@ def test_an_opencode_build_outside_the_host_is_unmarked(
     parts(monkeypatch, readers=("opencode",), points=lambda env: pytest.fail(
         "points are not read outside host mode"))
     monkeypatch.setattr(presets, "opencode_host", lambda: None)
+    write_rotation(("a1", "opencode", 1))
     job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
     choice = tick.mark_choice(job, entry("opencode"))
     assert choice.missing == (
         "turns' OpenCode host can't start here; run moxi install turns")
+
+
+def test_an_opencode_build_reads_points_from_its_resolved_profile(
+        usage, brief, tmp_path, monkeypatch):
+    profile_dir = tmp_path / "account"
+    caller_dir = tmp_path / "caller"
+    seen = []
+
+    def points(env):
+        seen.append(dict(env))
+        own = env.get("OPENCODE_CONFIG_DIR") == str(profile_dir)
+        return {"pre": own, "after": own, "reason": "the wrong profile was read"}
+
+    parts(monkeypatch, readers=("opencode",), points=points)
+    monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
+    monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(caller_dir))
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[seat.account]\nharness = "opencode"\n'
+        f'profile_dir = {catalog.toml_literal(profile_dir)}\n\n'
+        '[rotation.a1]\nharness = "opencode"\nmax_running = 1\n'
+        'preset = "seat.account"\n')
+    add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
+    launcher = Launcher()
+
+    run_tick(usage, launcher)
+
+    job = find("j")
+    assert job.last_run["marks"] == MARKS
+    assert {row: launcher.requests[0].typed[row] for row in MARKS} == MARKS
+    assert [env["OPENCODE_CONFIG_DIR"] for env in seen] == [str(profile_dir)]
+
+
+@pytest.mark.parametrize(("stored", "new_points", "marked"), [
+    ({"marks": MARKS}, {"pre": False, "after": False}, True),
+    ({"marks_missing": "the plugin was missing"},
+     {"pre": True, "after": True}, False),
+])
+def test_a_lost_launch_keeps_its_picked_mark_choice(
+        usage, brief, tmp_path, monkeypatch, stored, new_points, marked):
+    seen = []
+
+    def points(env):
+        seen.append(env)
+        return new_points
+
+    parts(monkeypatch, readers=("opencode",), points=points)
+    monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
+    write_rotation(("a1", "opencode", 1))
+    job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work",
+              "build")
+    run = {"n": 1, "request_id": "rid-1", "entry": "a1", "harness": "opencode",
+           **stored}
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="launching", request_id="rid-1",
+                           entry="a1", runs=[run])
+    finally:
+        conn.close()
+    launcher = Launcher()
+
+    run_tick(usage, launcher)
+
+    request = launcher.requests[0]
+    assert (set(MARKS) <= set(request.typed)) is marked
+    assert {key: find("j").last_run[key] for key in stored} == stored
+    assert seen == []
 
 
 @pytest.mark.parametrize("harness", ["claude", "grok"])

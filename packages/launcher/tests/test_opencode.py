@@ -133,7 +133,7 @@ def hosted(work: Path, brief: str | None = None, *, target: str = "terminal",
                 cwd=str(work), off_posture=True, extra=tuple(extra)),
         presets=found, available=NONE)
     ctx = Context(request_id="r1", actor="ann", runs_dir=runs_dir,
-                  skills_dir="/state/skills", brief=brief,
+                  skills_dir=str(Path(runs_dir).parent / "skills"), brief=brief,
                   mode="host", chosen=frozenset(resolved.chosen), resume=resume,
                   fork_of=fork_of, session_id=session_id, host=HOST_BIN,
                   modules=frozenset({"turns"}), instructions=instructions,
@@ -226,6 +226,7 @@ def at_path(obj: dict, parts) -> object:
 def test_opencode_has_a_composer_of_its_own_in_the_three_lists():
     assert HARNESS in catalog.HARNESSES and HARNESS in store.HARNESSES
     assert HARNESS in catalog.launcher()["harness"].values
+    assert HARNESS in skills.HARNESSES
     cat = catalog.load(HARNESS)
     assert not catalog.plain(HARNESS) and cat.composer is None and cat.command is None
     assert "opencode" in compose.COMPOSERS

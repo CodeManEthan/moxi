@@ -1428,6 +1428,9 @@ class _Tick:
         runs = [dict(r) for r in job.runs]
         first = not runs or (again and len(runs) == 1)
         last_run = job.last_run or {}
+        stored_marks = _run_mark_choice(last_run) if again else None
+        preliminary_marks = ((stored_marks or MarkChoice(False)) if again else
+                             MarkChoice(_marks_intended(job, item)))
         selected_id = last_run.get("usage_account") if again else item.usage_account
         recorded_choice = (_run_account_choice(last_run, item.harness)
                            if again else None)
@@ -1447,7 +1450,7 @@ class _Tick:
         request = launch_request(job, item, request_id, first=first,
                                  run_n=len(runs) if again else len(runs) + 1,
                                  selected=selected_seed, choice=recorded_choice,
-                                 mark_env=selected_env)
+                                 marks_choice=preliminary_marks)
         planned = ({"session_id": fork.session_id, "request_id": fork.request_id,
                     "base": fork.id} if fork is not None and fork.session_id
                    and fork.request_id else None)
@@ -1463,11 +1466,16 @@ class _Tick:
             resolved = accounts.apply(base, selected_env, choice=choice,
                                       caller_env=self.env)
             selected = self._usage_selection(choice, selected_seed)
-            mark_env = usage_client.launch_env(selected, self.env)
+            from .compose import common
+
+            mark_env = common.launch_env(
+                resolved.values, dict(os.environ if self.env is None else self.env))
+            marks_choice = ((stored_marks or MarkChoice(False)) if again else
+                            mark_choice(job, item, env=mark_env))
             request = launch_request(
                 job, item, request_id, first=first,
                 run_n=len(runs) if again else len(runs) + 1,
-                selected=selected, choice=choice, mark_env=mark_env)
+                selected=selected, choice=choice, marks_choice=marks_choice)
             request = _account_request(request, choice, selected_seed, selected,
                                        env=self.env)
             cwd = str(resolved.values.get("cwd") or job.cwd)
@@ -1514,7 +1522,7 @@ class _Tick:
                          "account_source": choice.source,
                          **({"usage_started_at": time.time()} if selected else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
-                         **mark_choice(job, item, env=mark_env).as_run()})
+                         **marks_choice.as_run()})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
@@ -1690,6 +1698,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
                    first: bool, run_n: int | None = None,
                    selected: usage_client.Selected | None = None,
                    choice: accounts.Choice | None = None,
+                   marks_choice: MarkChoice | None = None,
                    mark_env: Mapping[str, str] | None = None):
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
@@ -1713,7 +1722,9 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     preset = found.get("preset") or item.preset
     kind, _, name = (preset or "").partition(".")
     run = {"n": run_n or len(job.runs) + 1}
-    marked = mark_choice(job, item, env=mark_env).marked
+    chosen_marks = (marks_choice if marks_choice is not None else
+                    mark_choice(job, item, env=mark_env))
+    marked = chosen_marks.marked
     typed: dict[str, object] = {
         "harness": item.harness, "brief": job.brief,
         "handoff_to": str(handoff_path(job, run)),
@@ -1982,14 +1993,30 @@ class MarkChoice:
         return {"marks_missing": self.missing} if self.intended else {}
 
 
+def _run_mark_choice(run: Mapping[str, object] | None) -> MarkChoice | None:
+    """The mark choice persisted when a queue run was picked, or None for an older
+    or unintended run that recorded neither marks nor a missing capability."""
+    if not isinstance(run, Mapping):
+        return None
+    if isinstance(run.get("marks"), Mapping):
+        return MarkChoice(True)
+    missing = run.get("marks_missing")
+    return MarkChoice(True, missing) if isinstance(missing, str) else None
+
+
 def mark_choice(job: queue_store.Job, item: rotation.Entry, *,
                 env: Mapping[str, str] | None = None) -> MarkChoice:
     """The marks a run of `job` on `item` is asked for, from queue facts alone: intended
     on a Claude entry or for `build` work, never from the brief's words. An intended run
     is marked only when `marks_missing` finds every part of the path; otherwise it runs
     unmarked on the same entry, the gap recorded. Marks never make a run ineligible."""
-    intended = not job.is_command and (item.harness == "claude" or job.work == "build")
+    intended = _marks_intended(job, item)
     return MarkChoice(intended, marks_missing(item.harness, env=env) if intended else None)
+
+
+def _marks_intended(job: queue_store.Job, item: rotation.Entry) -> bool:
+    """Whether queue facts ask this run to carry marks, without reading capability."""
+    return not job.is_command and (item.harness == "claude" or job.work == "build")
 
 
 def marks_missing(harness: str, *, env: Mapping[str, str] | None = None) -> str | None:
