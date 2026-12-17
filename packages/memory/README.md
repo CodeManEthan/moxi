@@ -889,8 +889,12 @@ further, and an answer of at most `recall.max_points` points or the single word
 The launcher's `brief_add` adds the preset's own text below the brief.
 
 A report's session reference is written `[session <id>]`, with any further note after
-a comma or a space. It is real when memory's index holds that id. A path reference is
-a backticked path, which turns checks.
+a comma or a space. It is real when memory's index holds that id: a main session, a
+subagent, a tool result's tail or a source memory has read. memory answers through the
+index's indexes, so the check stays quick on a large index. A generation made before
+those indexes gains them when memory next writes to it; until then an id that names no
+main session is looked for by reading the whole table. A path reference is a backticked
+path, which turns checks.
 
 **A recall on a topic.** With the child on, an agent asks it about a topic with
 `moxi launcher child NAME "TOPIC"`; the brief takes TOPIC as its text. No cap counts
