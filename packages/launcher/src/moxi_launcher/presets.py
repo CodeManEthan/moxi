@@ -96,6 +96,8 @@ PLACE_ROWS = tuple(key for key in PLACE if key != HOME)
 CODEX_START_CEILING = 4500
 #: turns' Codex host, which a Codex launch with turns runs under.
 CODEX_HOST = "moxi-turns-codex-host"
+#: turns' OpenCode host, which an OpenCode launch with turns runs under.
+OPENCODE_HOST = "moxi-turns-opencode-host"
 #: The comms interface whose names the launcher calls: `identity_state`, and the Codex
 #: wrapper `moxi comms codex` that ships with it. An older comms offers neither.
 COMMS_INTERFACE = 2
@@ -480,11 +482,13 @@ def _all_problems(found: Presets, env: Mapping[str, str] | None, avail, *,
     for preset in found.all():
         problems += _preset_problems(preset, defaults, base_harness, avail, env,
                                      left_out=left_out)
-    return problems + _child_problems(found, base_harness, avail, per_where=per_where)
+    return problems + _child_problems(found, base_harness, avail, per_where=per_where,
+                                      env=env)
 
 
 def _child_problems(found: Presets, base_harness: str, avail, *,
-                    per_where: bool = False) -> list[Problem]:
+                    per_where: bool = False,
+                    env: Mapping[str, str] | None = None) -> list[Problem]:
     """The file's child definitions and attachments checked in their launch contexts.
 
     A definition attached under defaults is checked for the defaults harness and every
@@ -496,9 +500,12 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     children (`[child.A.child.B]`) are checked with it, as the launch that turns it on
     checks them. A definition
     that reports to its caller, and its `[defaults]` attachment, are checked as
-    `launch_child` checks them; that attachment turns it on for no preset. In per-where
-    form a refusal is kept once per where, child, code and problem, however many
-    harness contexts reach the definition that holds it."""
+    `launch_child` checks them; that attachment turns it on for no preset. The children
+    each context turns on are warned of when their `parent_instructions` together pass
+    the start total of its harness in `env`, or take more than half of it
+    (`children.start_warnings`), or, once, when turns is too old to keep them whole. In
+    per-where form a refusal is kept once per where, child, code and problem, however
+    many harness contexts reach the definition that holds it."""
     from . import children
 
     if not (found.children or found.default_children
@@ -532,6 +539,24 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             seen.add(mark)
             out.append(Problem(where, None, problem, children.warning_hint(problem),
                                code="child-warning", level=WARNING, child=child.preset))
+
+    plans: dict[tuple[str, int], tuple[str, ...]] = {}
+
+    def seat_warn(where: str, harness: str, kids: list) -> None:
+        kept = len(children.parent_instructions(kid.settings for kid in kids))
+        if not kept:
+            return
+        if (harness, kept) not in plans:
+            plans[harness, kept] = children.seat_start(harness, kids, env=env)[1]
+        for problem in plans[harness, kept]:
+            mark = (where, "child-warning", problem)
+            if problem == children.TURNS_TOO_OLD:
+                mark = ("child-warning", problem)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            out.append(Problem(where, None, problem, children.warning_hint(problem),
+                               code="child-warning", level=WARNING))
 
     def collect(where: str, name: str, values, harness: str, origin: str, *,
                 caller: bool = False):
@@ -664,6 +689,7 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                     f"{child.name!r}", "give one of them another name"))
             else:
                 run_as[child.name] = child.preset
+        seat_warn(where, harness, passed)
     return out
 
 
@@ -3123,8 +3149,9 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
     for a harness comms' `HEADLESS` doesn't name (`comms_headless`). OpenCode: its own
-    composer's `mode_of` (`compose.opencode`), `interactive` or `run`, never with turns
-    yet. A plain harness
+    composer's `mode_of` (`compose.opencode`): `host` with turns when turns'
+    OpenCode host can start (with a window in a terminal or a slot, without one
+    headless), else `interactive` or `run` with one warning line. A plain harness
     (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
     `compose.plain.NoMode` when none does. A harness with no composer of its own and
     not plain raises `ValueError`, as `compose.compose` does."""
@@ -3137,7 +3164,8 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     if harness == "opencode":
         from .compose import opencode
 
-        return opencode.mode_of(target, identity=identity, turns=turns)
+        return opencode.mode_of(target, identity=identity, turns=turns,
+                                host_available=_opencode_host_installed())
     headless = target == "headless"
     if identity and headless and harness not in comms_headless(comms_api()):
         raise NotYet("identity", "a headless launch with an identity is not taken yet",
@@ -3270,8 +3298,33 @@ def codex_host() -> str | None:
     return str(script)
 
 
+def opencode_host() -> str | None:
+    """turns' OpenCode host, when it can start here, else None: its script is
+    installed in this environment, and turns says the host can start
+    (`opencode_host_available()`, true once an `opencode` binary resolves).
+    A turns that can't be reached at the interface the launcher calls has no
+    host to offer."""
+    from moxi import paths
+
+    from . import first
+
+    try:
+        script = paths.script(OPENCODE_HOST)
+    except FileNotFoundError:
+        return None
+    api = first.turns_api(quiet=True)
+    available = getattr(api, "opencode_host_available", None) if api is not None else None
+    if available is None or not available():
+        return None
+    return str(script)
+
+
 def _host_installed() -> bool:
     return codex_host() is not None
+
+
+def _opencode_host_installed() -> bool:
+    return opencode_host() is not None
 
 
 def unix_sockets() -> bool:

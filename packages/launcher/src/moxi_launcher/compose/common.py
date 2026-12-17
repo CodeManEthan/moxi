@@ -30,6 +30,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 from moxi import files, harnesses, modules, names, paths
 
@@ -278,12 +279,15 @@ class Context:
     is the launch model's full window read from Codex's models cache, or None when it
     could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
-    gives. `runs_dir` holds the system prompt file and the
+    gives; `pi_trust` is a Pi launch's (`codex_trust.settle_pi`), None to pass nothing.
+    `pi_fork_file` is the absolute session file of the session a Pi fork forks, as the
+    parent's ready recorded it (`fork.recorded_file`), None when none is recorded.
+    `runs_dir` holds the system prompt file and the
     settings run file. `skills` lists every skill the session would see, read when the
     launch has a `skills` row (`skills.installed`), else None; `skills_dir` is the folder
     the hash-named settings file of such a Claude launch goes in. `moxi` is the command
-    comms' wrappers run under; `host` turns' Codex host, None
-    when it is not installed. `comms_codex` and `comms_headless` say whether comms takes
+    comms' wrappers run under; `host` turns' host for the launch's harness (Codex's
+    or OpenCode's), None when it can't start here. `comms_codex` and `comms_headless` say whether comms takes
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
     for a resume). `comms_has_policy` says whether comms has policy directors, so its
@@ -331,6 +335,8 @@ class Context:
     compaction_enabled: bool = True
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
+    pi_trust: Trust | None = None
+    pi_fork_file: str | None = None
     runs_dir: str = ""
     skills: tuple[Skill, ...] | None = None
     skills_dir: str = ""
@@ -399,12 +405,18 @@ class Composition:
     `not_applied`. `prompt_file` is Claude's system prompt file, and `settings_file` the
     per-run settings file a launch passes, each written before the start;
     `brief_file` the run file a plain or Pi launch's first turn goes in, when it takes
-    it in a file, also written before the start. `unset_env` names the variables taken out of
+    it in a file, also written before the start. `options_file` is an OpenCode host
+    launch's config object file and `instructions_file` its seat text file, each
+    written before the start and named on the host's argv. `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
-    (Claude's settings file, Codex's override), None without the row.
+    (Claude's settings file, Codex's override), None without the row. `start_plan` is
+    turns' start plan for the session (a `moxi_turns.StartPlan`), which only `preview`
+    fills, and only for a launch whose children set `parent_instructions`;
+    `start_kept` maps each of its entries given kept text to the length asked, which the
+    plan's `kept_chars` falls short of when turns cuts it.
     """
 
     harness: str
@@ -419,11 +431,15 @@ class Composition:
     prompt_file: PromptFile | None = None
     settings_file: SettingsFile | None = None
     brief_file: PromptFile | None = None
+    options_file: PromptFile | None = None
+    instructions_file: PromptFile | None = None
     not_applied: tuple[str, ...] = ()
     unset_env: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     compaction_controlled: bool = False
     skills_hash: str | None = None
+    start_plan: Any = None
+    start_kept: Mapping[str, int] = field(default_factory=dict)
 
 
 # -- values -----------------------------------------------------------------------------
@@ -531,6 +547,18 @@ def agent_role(role: str | None, *, found: bool | None) -> str | None:
 def prompt_path(runs_dir: str | os.PathLike, request_id: str) -> str:
     """Where a launch's system prompt file goes: `<runs>/<request id>.prompt.md`."""
     return str(Path(runs_dir) / f"{request_id}.prompt.md")
+
+
+def options_path(runs_dir: str | os.PathLike, request_id: str) -> str:
+    """Where an OpenCode host launch's config object file goes:
+    `<runs>/<request id>.opencode.json`."""
+    return str(Path(runs_dir) / f"{request_id}.opencode.json")
+
+
+def instructions_path(runs_dir: str | os.PathLike, request_id: str) -> str:
+    """Where an OpenCode host launch's instructions file goes:
+    `<runs>/<request id>.opencode.md`."""
+    return str(Path(runs_dir) / f"{request_id}.opencode.md")
 
 
 def write_prompt(prompt_file: PromptFile) -> None:
@@ -1182,8 +1210,8 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "given_settings",
            "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
-           "limit_mark", "locator", "no_credentials", "option_stamps",
-           "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
+           "instructions_path", "limit_mark", "locator", "no_credentials", "option_stamps",
+           "options_path", "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
            "scratch_root_problem", "scrub", "seat_text",
            "settings_arg",

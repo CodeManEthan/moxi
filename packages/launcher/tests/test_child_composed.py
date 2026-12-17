@@ -227,8 +227,8 @@ def test_the_launch_records_every_composed_key(helper):
 
 
 def test_the_parent_is_told_how_to_ask_at_its_start(launched, fired):
-    told = listen_children.start(Event("start", session_env()))
-    assert told is not None and ASK in told
+    [told] = listen_children.start(Event("start", session_env()))
+    assert isinstance(told, turns.KeptText) and ASK in told.text
 
 
 def test_a_prompt_fires_the_helper_unheld_with_its_life_bound(launched, fired):

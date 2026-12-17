@@ -139,8 +139,9 @@ connects MCP servers. With turns installed, the launch loads turns' Pi extension
 extension reads the launcher's compaction control and cancels Pi's automatic compaction.
 On Windows, where turns cannot serve Pi's endpoint, a headless launch is refused before
 it starts because it would run unguarded. Terminal and slot launches still start and Pi's
-extension reports that turns is unavailable. Pi forks and comms identities are not built
-yet; the launcher refuses them instead of starting a different kind of session.
+extension reports that turns is unavailable. `moxi launcher fork` forks a Pi session
+(see Fork, below). Comms identities on Pi are not built yet; the launcher refuses them
+instead of starting a different kind of session.
 
 Set `moxi config set launcher compaction.enabled true` to keep every harness's own
 compaction default. While compaction is off, a launch cannot set
@@ -415,6 +416,16 @@ folder runs `trusted` for this launch only, written nowhere. A folder you want u
 needs one `trust_level = "untrusted"` entry there. `preview` prints which case applied,
 and the launch records it as its `trust` value. The launcher never writes Codex's config.
 
+**Pi folder trust.** A Pi launch settles its folder's trust on the command line, so a
+launch in a fresh folder never waits at Pi's trust question. With the `trust_cwd` row on
+it passes `--approve`, which trusts the folder for this launch only. With it off, your Pi
+trust file (`trust.json` in Pi's agent folder) decides when it saves `true` or `false` for
+the folder or the nearest folder above it, matched as Pi matches paths (without case on
+Windows), and the launcher passes nothing; with no decision there, or a file that can't
+be read, the launch passes `--approve` for this launch only. `preview` prints which case
+applied, and the launch records it as its `trust` value. The launcher never writes Pi's
+trust file.
+
 **Antigravity folder trust.** Every Antigravity slot launch trusts its own folder for
 that launch through one inline settings object, so agy's folder-trust question no longer
 appears there. The object keeps the person's `settings` row object and trusted workspaces,
@@ -471,7 +482,10 @@ default, there is no line.
 
 `moxi launcher preview` takes the same words as `run` and prints the command, the
 resolved comms identity (when the launch binds one) and the environment variables the
-launch would set, starting nothing.
+launch would set, starting nothing. For a launch whose children set
+`parent_instructions`, it also prints the session's start context as turns would share
+it: the total for the harness, then each start entry's room, the launcher's kept
+instructions first (`start_plan` in `--json`).
 
 ### The session's name
 
@@ -895,7 +909,19 @@ there is no running or queued firing; otherwise it queues the prompt or a named
 under its own heading. A prompt or ask that waits past the earlier child's end starts a
 new child; a reply never starts one. The child's first turn says that later prompts,
 replies and asks may arrive this way. A child harness turns cannot steer is refused
-`not-yet`. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
+`not-yet`.
+
+Such a child (`refire = "feed"` with `lifetime = "until-report"`) starting a new launch
+need not wait for a slow brief. Its builder is called with `later_ok` set in the facts
+and may return a pair: the brief's first text, which the child starts on at once, and a
+function of no arguments that builds the rest. Once the parent has the launch, the
+firing runs that function within the same bound as the builder and steers what it
+returns into the child's open turn under "The rest of your brief:", waiting for the
+child's first turn when it isn't up yet. A rest that fails, runs past the bound or gives
+no text sends one line saying it found nothing, so the child never waits on it. The rest
+goes only to the firing it was built for: once another firing or none is current, it is
+dropped. A builder called without `later_ok` returns the whole brief, as always; a pair
+there launches nothing. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
 already become later turns; `presets check` warns about that pairing.
 
 `parent_replies` is `none` (the default), `feed`, or `feed-and-wait`. The latter two feed
@@ -925,7 +951,17 @@ it stands once the child's seconds run limit is reached.
 `parent_instructions` is text added to the parent session's start context while the
 child is on, and added again after the parent clears its context. It can tell the parent
 when and how to use `moxi launcher child NAME "<what>"`; the launcher otherwise treats
-the text as written.
+the text as written. It reaches the parent whole: the launcher gives turns the
+instructions of every child on for the launch, one after another, as kept text, which
+turns takes off the start context's total before it shares the rest among the other
+start entries, so a long instruction leaves those entries less room rather than being
+cut. turns cuts kept text only when it passes the whole total. `presets check` and
+`preview` warn, as `child-warning`, when one child's instructions pass the smallest start
+total turns gives any harness, and when the instructions of the children one seat turns
+on together pass its harness's start total (`start.limit_chars` included) or take more
+than half of it; each warning names the characters over, or the room left. With a turns
+too old to keep text whole, the instructions go to the start context as plain text, as
+any other entry's, and `presets check` and `preview` say so in place of those figures.
 
 `parent_reminder` is text added to each prompt you type in the parent session while the
 child is on, whatever the child's trigger and whether or not the prompt fires it. With
@@ -1586,7 +1622,14 @@ session's conversation, live or not, and prints the new session's id; the sessio
 goes on as it was. Claude Code gets `--resume PARENT --fork-session` beside the session id
 the launcher mints. Codex needs turns' Codex host, which forks the thread with `--fork
 THREAD_ID` from moxi-turns 0.2.6 on; with an older turns the fork is refused `not-yet`,
-naming the version it needs. The fork runs in this terminal (`--target terminal`, the
+naming the version it needs. Pi gets `--fork PARENT_FILE --session-id NEW`: it names
+the parent by the absolute session file its newest ready recorded (turns' Pi adapter
+reports it, and the launch keeps it as a `record-path` event), never by id. A Pi parent
+with no file recorded is refused `no-record-file`. Before it starts, the fork waits up to
+30 seconds for that file to hold a whole user or assistant message, read through
+sessions' Pi reader; a file that holds none by then is refused `no-parent-file`, so fire
+the fork once the parent's first prompt is under way. A Pi fork with no model on its row
+runs the model of the parent file's newest request, as `provider/model`. The fork runs in this terminal (`--target terminal`, the
 default), a slot (`--target slot`, `--slot N` for one, else the lowest free one), or
 headless (`--target headless`). A headless Claude fork may take `--brief` or
 `--brief-file`, `--handoff-to`, `--warn-at`, and `--wall-clock-s`. It uses the prompt
@@ -1912,7 +1955,11 @@ preset or `[defaults]` naming a machine, and a machine choice in Home's box are 
 
 `moxi launcher signins [--harness H]... [--machine NAME] [--json]` reads, for each harness,
 where its command is and whether it is signed in, with the harness's own status command
-(`claude auth status`, `codex login status`), which spends no model request. A token the
+(`claude auth status`, `codex login status`, `pi auth check --no-refresh`), which spends
+no model request. Pi's check needs a model: a launch's sign-in read passes the launch's
+model with `--model`, and a read with no model, such as `signins` itself, can't tell and
+says to pick a model or run `pi auth login <provider>`. A harness's catalog names that
+flag as `model_flag` in its `[catalog.signin]` table. A token the
 provider revoked shows when the launch fails. Each launch on another machine reads its
 harness's sign-in there before anything is written:
 

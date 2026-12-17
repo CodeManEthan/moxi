@@ -17,6 +17,48 @@
 - The relaunch handoff's line, the pointer handoff and the director's `handoff` refusal
   leave out `moxi sessions read` for a session its children refuse that command, as
   turns' `refused_command` answers; a turns without that helper refuses nothing.
+- `moxi launcher fork` forks a Pi session: the fork runs `pi --fork PARENT_FILE
+  --session-id NEW`, naming the parent by the session file its newest ready recorded
+  (kept as a `record-path` launch event), and waits up to 30 seconds for that file to
+  hold a whole message. It is refused `no-record-file` when the parent recorded no file
+  and `no-parent-file` when the file holds no conversation in time. With no model on its
+  row it runs the parent file's newest model as `provider/model`.
+- A Pi launch settles its folder's trust on the command line, as a Codex launch does:
+  the new `trust_cwd` row passes `--approve`; with it off, Pi's own `trust.json` decides
+  when it saves a decision for the folder or one above it, and with none the launch
+  passes `--approve` for this launch only. The launch records the case as its `trust`
+  value and never writes `trust.json`.
+- Pi has a sign-in check, `pi auth check --no-refresh --model <model>`. A
+  `[catalog.signin]` table may name a `model_flag`, which passes the launch's model to the
+  status command; a read with no model is `unknown`.
+- An OpenCode launch with turns now runs under turns' OpenCode host
+  (`moxi-turns-opencode-host`): with a window in a terminal or a slot, and
+  without one headless, where the deliverer ends the host when the turn that
+  took its first turn ends. The launch's config object goes in the host's
+  private options file, its identity block, instructions and posture in the
+  host's instructions file, and its first turn through turns. Resume and fork
+  go through the host (`--resume`, `--fork`). Without the host a launch falls
+  back to `opencode` or `opencode run` with one warning line. Flags passed on
+  are refused under the host, which takes only its own flags. The tick learns
+  an `opencode run --format json` launch's session id from its run log.
+- A child with `refire = "feed"` and `lifetime = "until-report"` that starts a new
+  launch no longer waits for a slow brief. Its `brief_from` builder is called with
+  `later_ok` set and may return the brief's first text with a function that builds the
+  rest; the child starts on the first text, and the firing steers the rest into its turn
+  under "The rest of your brief:" through the feed, as a new `brief` entry bound to that
+  firing. A rest that fails, overruns the brief bound or gives nothing sends one line
+  saying so. A builder that returns text alone, and every other child, waits for the
+  whole brief as before.
+- A child's `parent_instructions` reach the parent whole. The `start` row gives them to
+  turns as kept text, taken off the start total before the other start entries share
+  it, and cut only when they pass the whole total; the lines for children that start
+  only when asked stay plain text. `presets check` warns (`child-warning`) when one
+  child's instructions pass the smallest start total turns gives any harness, and when a
+  seat's children's instructions together pass its harness's start total or take more
+  than half of it. `preview` of such a launch prints the start context's shares with
+  the instructions kept, and the same seat warnings (`start_plan` in `--json`). With a
+  turns too old to keep text whole, the instructions go as plain start text as before,
+  and `presets check` and `preview` say so once in place of the shares.
 - OpenCode launches now compose with OpenCode's own composer instead of the
   general plain one. In a terminal or a slot a launch starts as
   `opencode <folder>` with its first turn on `--prompt`; headless it runs

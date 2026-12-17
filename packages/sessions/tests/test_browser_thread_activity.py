@@ -21,13 +21,14 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout
 from playwright.sync_api import expect
 
-from test_browser_list import changed_at, env_of, sid, tid
+from test_browser_list import ZONE, changed_at, clock_words, env_of, in_zone, sid, tid
 from test_browser_thread import DESK, PANEL, PHONE, SMALL, Stubs
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -160,6 +161,8 @@ def bound(stubs: Activity) -> None:
 @pytest.fixture(scope="module")
 def full_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("full")))
+    # Times are shown in the zone the shell's time setting names.
+    in_zone(shell)
     seed(shell.env)
     return shell
 
@@ -168,6 +171,7 @@ def full_shell(ui_shells, tmp_path_factory):
 def small_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(leave_out=[found.name for found in modules.scan() if found.name not in SMALL],
                       **env_of(tmp_path_factory.mktemp("small")))
+    in_zone(shell)
     seed(shell.env)
     seed_codex(shell.env)
     return shell
@@ -206,9 +210,9 @@ def colour_of(locator, token: str) -> tuple[str, str]:
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
-def test_the_thread_sets_mail_rounds_hooks_and_background_among_the_records_by_time(full_shell, ui_contexts,
+def test_the_thread_sets_mail_rounds_hooks_and_background_among_the_records_by_time(full_shell, ui_contexts, ui_times,
                                                                                      ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+    page = ui_times.context(full_shell).pages[0]
     stubs = Activity(page)
     bound(stubs)
     thread = open_thread(page)
@@ -225,6 +229,10 @@ def test_the_thread_sets_mail_rounds_hooks_and_background_among_the_records_by_t
     expect(hooks.nth(1).locator(".mini")).to_contain_text("Stop refused")
     # Agent mail as one line; the message from before the records is not shown.
     expect(thread.locator('li[data-kind="mail"] .mini')).to_contain_text("lead@atlas messaged builder-1@atlas")
+    # Its time, in the shell's zone and clock.
+    mailed = datetime.fromtimestamp(T["ask"] + 5, ZoneInfo(ZONE))
+    expect(thread.locator('li[data-kind="mail"] .mini .t')).to_have_text(
+        clock_words(ui_times, mailed.hour, mailed.minute))
     expect(thread).not_to_contain_text("Before the records")
     # For you as a card, bordered all round in its kind's colour, that opens to the message.
     foryou = thread.locator('li[data-kind="foryou"] .card')
@@ -257,13 +265,14 @@ def test_the_thread_sets_mail_rounds_hooks_and_background_among_the_records_by_t
     expect(fold.locator('li[data-kind="tool_call"]').first).to_be_visible()
     # The replies are drawn under the session's name.
     expect(thread.locator('li.msg[data-role="assistant"] .who').first).to_contain_text(NAME)
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
     expect(thread.locator('li[data-kind="foryou"] .card')).to_be_visible()
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
-def test_a_session_comms_never_bound_has_no_mail_rounds_or_questions(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_session_comms_never_bound_has_no_mail_rounds_or_questions(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Activity(page)
     bound(stubs)
     stubs.spans = []
@@ -273,12 +282,13 @@ def test_a_session_comms_never_bound_has_no_mail_rounds_or_questions(full_shell,
     for kind in ("mail", "foryou", "yours", "round", "question"):
         expect(thread.locator(f'li[data-kind="{kind}"]')).to_have_count(0)
     assert stubs.asked == []
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
-def test_a_failed_mail_read_drops_only_the_mail(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_failed_mail_read_drops_only_the_mail(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Activity(page)
     bound(stubs)
     stubs.thread_status = 500
@@ -293,13 +303,14 @@ def test_a_failed_mail_read_drops_only_the_mail(full_shell, ui_contexts, ui_widt
     for kind in ("mail", "foryou"):
         expect(chips.locator(f'[data-kind="{kind}"]')).to_have_count(0)
     expect(page.locator(PANEL).locator('[data-part="levels"] .lvrow[data-kind="mail"]')).to_have_count(0)
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
     expect(chips.locator('[data-kind="mail"]')).to_have_count(0)
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
-def test_a_failed_rounds_read_drops_only_the_rounds(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_failed_rounds_read_drops_only_the_rounds(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Activity(page)
     bound(stubs)
     stubs.name_read_status = 500
@@ -312,13 +323,14 @@ def test_a_failed_rounds_read_drops_only_the_rounds(full_shell, ui_contexts, ui_
     expect(chips.locator('[data-kind="foryou"] .c')).to_have_text("1")
     expect(chips.locator('[data-kind="round"]')).to_have_count(0)
     expect(page.locator(PANEL).locator('[data-part="levels"] .lvrow[data-kind="round"]')).to_have_count(0)
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
     expect(chips.locator('[data-kind="round"]')).to_have_count(0)
 
 
-def test_a_small_install_draws_the_sessions_own_thread_and_reads_no_other_module(small_shell, ui_contexts,
+def test_a_small_install_draws_the_sessions_own_thread_and_reads_no_other_module(small_shell, ui_contexts, ui_times,
                                                                                 ui_width_check):
-    page = ui_contexts(small_shell).pages[0]
+    page = ui_times.context(small_shell).pages[0]
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
     thread = open_thread(page)
@@ -326,12 +338,13 @@ def test_a_small_install_draws_the_sessions_own_thread_and_reads_no_other_module
     assert order(thread) == ["hook", "tools", "user", "assistant", "tools", "hook", "bg", "user", "assistant", "tools"]
     others = [url for url in asked if "/m/" in url and not any(f"/m/{own}/" in url for own in SMALL)]
     assert others == []
+    ui_times.check(page.locator(PANEL))
     ui_width_check(page, width=PHONE)
     expect(thread.locator('li[data-kind="hook"]').first).to_be_visible()
 
 
-def test_each_kinds_mark_is_drawn_in_its_kinds_colour(small_shell, ui_contexts):
-    page = ui_contexts(small_shell).pages[0]
+def test_each_kinds_mark_is_drawn_in_its_kinds_colour(small_shell, ui_contexts, ui_times):
+    page = ui_times.context(small_shell).pages[0]
     thread = open_thread(page)
     hook = thread.locator('li[data-kind="hook"] .mk').first
     colour, want = hook.evaluate("""node => {
@@ -343,13 +356,15 @@ def test_each_kinds_mark_is_drawn_in_its_kinds_colour(small_shell, ui_contexts):
         return [getComputedStyle(node).backgroundColor, want];
     }""")
     assert colour == want
+    ui_times.check(page.locator(PANEL))
 
 
-def test_a_codex_threads_opening_hooks_are_drawn_once_in_the_start_item(small_shell, ui_contexts):
-    page = ui_contexts(small_shell).pages[0]
+def test_a_codex_threads_opening_hooks_are_drawn_once_in_the_start_item(small_shell, ui_contexts, ui_times):
+    page = ui_times.context(small_shell).pages[0]
     thread = open_thread(page, route=f"codex/{tid(1)}")
     expect(thread.locator('li.msg[data-role="user"]')).to_have_count(1)
     hooks = thread.locator('li[data-kind="hook"]')
     expect(hooks).to_have_count(1)
     expect(hooks.first.locator(".mini")).to_contain_text(
         "Before turn 1, hooks gave the agent 2 injections · ")
+    ui_times.check(page.locator(PANEL))

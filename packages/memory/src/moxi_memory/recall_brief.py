@@ -11,18 +11,28 @@ whole conversation) and subagent rows, and reading the notes: the Markdown files
 the part's notes directories whose text holds the most of the keywords, at most
 `NOTES_SHOWN` of each part, each with its first `NOTES_LINES` matching lines and one line
 around each, every shown line cut at `NOTES_LINE_CHARS` characters. Every file under a
-directory is read, however many there are, and only its score is kept; the files shown
-are read again for their lines. Directories and files whose names start with a dot are
-not read; a file larger than `NOTES_FILE_MAX_BYTES`, or one that isn't valid UTF-8, is
-skipped; files that match alike are ordered by path. A notes directory that doesn't exist is none.
+directory is read once per first search, however many there are, and only its score is
+kept; the files shown are read again for their lines. A keyword counts in a file when
+it is in it with case ignored: an ASCII keyword is looked for in the file's bytes,
+lowered once, and a keyword with other letters by a case-ignoring search of its text, so
+a letter outside ASCII that case-folds to ASCII letters (a long s, a sharp s, the Kelvin
+sign, a ligature) does not match an ASCII keyword. Directories and files whose names
+start with a dot are not read; a file larger than `NOTES_FILE_MAX_BYTES`, or one that
+isn't valid UTF-8, is skipped; files that match alike are ordered by path. A notes
+directory that doesn't exist is none. The parts' session searches and the notes scan
+run at once, each in its own thread, and what one part leaves out because another
+showed it is left out when all of them have returned.
 
 `recall.scope` says where. `project`: one part, the session's project and its
 notes directory. `everywhere`: one part, the whole index and the notes root.
 `project-first`: two parts, both run every time: the project's, then everything beyond
 it, which is the whole index's best hits less the sessions the project's part showed and
 the notes root's best files less the files it showed (a file known by
-`os.path.normcase(os.path.realpath(path))`). A session with no project label has no
-project part and searches everywhere under any scope.
+`os.path.normcase(os.path.realpath(path))`). One walk of the notes root serves both
+parts when the walk reaches the project's notes directory; one it doesn't reach
+(outside the root, under a dot name, or reached only through a link) is walked on its
+own. A session with no project label has no project part and searches everywhere under
+any scope.
 
 **The builder (`recall`).** The brief of a child whose brief comes from `memory.recall`:
 the prompt or the caller's text, the first search's hits (the project's part first under
@@ -30,10 +40,13 @@ its own heading when there are two), where the child may look further, and how i
 answers (`RECALL`). Under `project-first` the child's own searches run without
 `--project`, and the brief names the project and its notes directory so the child can
 tell the project's hits from the rest. It is called with the firing's facts and returns
-the brief's text, or None when the prompt and the caller's text are both empty. The
-launcher runs it in a process that carries the firing session's environment, so a
-session's notes directory override (notes' `NOTES_DIR_ENV`, which the launcher's
-`notes_dir` row sets) is its notes directory (`notes_override`). It reads `recall.scope`,
+the brief's text, or None when the prompt and the caller's text are both empty. When the
+facts say the firing can steer a later part in (`later_ok`) and there is a first search
+to run, it returns the brief at once, with a line saying the first search's hits are on
+their way where its block goes, and a function that runs the first search and returns
+that block. The launcher runs it in a process that carries the firing session's
+environment, so a session's notes directory override (notes' `NOTES_DIR_ENV`, which the
+launcher's `notes_dir` row sets) is its notes directory (`notes_override`). It reads `recall.scope`,
 `recall.prefetch_hits` and `recall.max_points`. The report, and the command that sends
 it, come from turns.
 
@@ -43,6 +56,7 @@ Standard library at import; the search is imported at use.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -105,10 +119,7 @@ RECALL = """\
 <<<
 {prompt}
 >>>
-A first search of past sessions and notes, already run for you:
-<<<
-{prefetch}
->>>
+{first_search}
 
 Answer from these hits if they hold what is needed. Only if they don't, you may look
 further:
@@ -132,6 +143,17 @@ further:
   needs no escape. Backslash-escape each backslash, dollar sign, backtick or double quote
   inside it.
 """
+
+#: The first search's block in a brief, and in the rest of a brief sent later.
+FIRST_SEARCH = """\
+A first search of past sessions and notes, already run for you:
+<<<
+{prefetch}
+>>>"""
+#: The line that stands for the first search's block in a brief sent before it ran.
+FIRST_SEARCH_LATER = ("A first search of past sessions and notes is running now. Its hits "
+                      "will be steered in to you within seconds. Don't wait for them: start "
+                      "your own searches now.")
 
 JOB_FORK = ("Your one job: find facts from past work that the main agent needs for this "
             "and does not already have in this conversation, and hand them over.")
@@ -235,14 +257,17 @@ def within(path: str, root: str) -> bool:
 
 
 def _sessions(words: list[str], session_id: str, project: str | None, limit: int,
-              search, *, skip: frozenset[str] = frozenset()) -> list:
+              search, *, skip: frozenset[str] = frozenset(), first=None) -> list:
     """The best `limit` hits for `words`, none of this session's or of a session in
-    `skip`; asks for more hits while the ones left out leave fewer than `limit`."""
+    `skip`; asks for more hits while the ones left out leave fewer than `limit`. `first`
+    is the answer to the first ask (`limit` and 50 more) when it was asked already."""
     if limit < 1:
         return []
-    asked = limit + 50
+    asked = _first_ask(limit)
     while True:
-        result = search(" ".join(words), project=project, limit=asked)
+        result = first if first is not None else search(
+            " ".join(words), project=project, limit=asked)
+        first = None
         kept = [h for h in result.hits
                 if h.session_id != session_id and h.session_id not in skip][:limit]
         if len(kept) >= limit or len(result.hits) < asked or asked >= SEARCH_ASK_MAX:
@@ -250,35 +275,120 @@ def _sessions(words: list[str], session_id: str, project: str | None, limit: int
         asked = min(asked * 4, SEARCH_ASK_MAX)
 
 
-def _note_files(roots: list[str]) -> list[Path]:
-    files: list[Path] = []
+def _first_ask(limit: int) -> int:
+    return limit + 50
+
+
+class _Words:
+    """The keywords as the notes scan looks for them: the ASCII ones lowered, as bytes,
+    and the others as case-ignoring patterns of their lowered and case-folded forms."""
+
+    def __init__(self, words: list[str]):
+        self.folded = [w.casefold() for w in words]
+        self.ascii = [w.lower().encode("ascii") for w in words if w.isascii()]
+        self.other = [re.compile("|".join(re.escape(form) for form in
+                                          dict.fromkeys((w.lower(), w.casefold()))),
+                                 re.IGNORECASE)
+                      for w in words if not w.isascii()]
+
+    def score(self, path: Path) -> int:
+        """How many keywords notes file `path` holds; 0 when it holds none, is past
+        `NOTES_FILE_MAX_BYTES`, can't be read or isn't UTF-8."""
+        try:
+            if path.stat().st_size > NOTES_FILE_MAX_BYTES:
+                return 0
+            data = path.read_bytes()
+        except OSError:
+            return 0
+        low = data.lower()
+        score = sum(1 for w in self.ascii if w in low)
+        if not score and not self.other:
+            return 0
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return 0
+        return score + sum(1 for pattern in self.other if pattern.search(text))
+
+
+@dataclass
+class _Note:
+    """A notes file that holds a keyword: its place in the walk, how the first search
+    knows it (`path_key`), its path as the walk names it, its score, and its path as a
+    walk of the project's notes directory names it when it lies there."""
+
+    order: int
+    key: str
+    path: str
+    score: int
+    project_path: str | None = None
+
+
+def _scan(words: _Words, roots: list[str], *,
+          project_dir: str | None = None) -> tuple[list[_Note], bool]:
+    """Every notes file under `roots` that holds a keyword, in walk order, and whether
+    the walk reached `project_dir`; a file reached there has its `project_path`."""
+    target = path_key(project_dir) if project_dir else None
+    found: list[_Note] = []
+    reached = False
+    order = 0
     for root in roots:
+        dir_keys: dict[str, str] = {}
+        project_top: str | None = None
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            dir_key = _dir_key(dirpath, dir_keys)
+            inside = target is not None and (
+                dir_key == target or dir_key.startswith(target.rstrip(os.sep) + os.sep))
+            shown_dir = None
+            if inside and project_dir:
+                if project_top is None:
+                    project_top, reached = dirpath, True
+                shown_dir = Path(project_dir) / os.path.relpath(dirpath, project_top)
             for name in sorted(filenames):
                 if name.startswith(".") or not name.lower().endswith(NOTES_SUFFIX):
                     continue
-                files.append(Path(dirpath) / name)
-    return files
+                path = Path(dirpath) / name
+                order += 1
+                score = words.score(path)
+                if not score:
+                    continue
+                key = (path_key(path) if os.path.islink(path)
+                       else os.path.join(dir_key, os.path.normcase(name)))
+                found.append(_Note(order, key, str(path), score,
+                                   str(shown_dir / name) if shown_dir else None))
+    return found, reached
 
 
-def _notes(words: list[str], roots: list[str], *,
+def _dir_key(dirpath: str, dir_keys: dict[str, str]) -> str:
+    """`path_key(dirpath)`, from its parent's when the walk came through the parent
+    and `dirpath` is no link, so the walk resolves each directory once."""
+    parent = dir_keys.get(os.path.dirname(dirpath))
+    if parent is not None and not (os.path.islink(dirpath) or os.path.isjunction(dirpath)):
+        key = os.path.join(parent, os.path.normcase(os.path.basename(dirpath)))
+    else:
+        key = path_key(dirpath)
+    dir_keys[dirpath] = key
+    return key
+
+
+def _project_scan(words: _Words, project_dir: str) -> list[_Note]:
+    found, _ = _scan(words, [project_dir], project_dir=project_dir)
+    return found
+
+
+def _shown(found: list[_Note], words: _Words, *, project: bool = False,
            skip: frozenset[str] = frozenset()) -> list[tuple[str, list[str]]]:
-    folded = [w.casefold() for w in words]
-    scored = []
+    """The best `NOTES_SHOWN` of `found` with their lines: the project's notes alone and
+    by their project paths when `project`, none whose key is in `skip`, each file once."""
     seen: set[str] = set(skip)
-    for path in _note_files(roots):
-        key = path_key(path)
-        if key in seen:
+    scored = []
+    for note in found:
+        path = note.project_path if project else note.path
+        if path is None or note.key in seen:
             continue
-        seen.add(key)
-        text = _note_text(path)
-        if text is None:
-            continue
-        low = text.casefold()
-        score = sum(1 for w in folded if w in low)
-        if score:
-            scored.append((-score, str(path)))
+        seen.add(note.key)
+        scored.append((-note.score, path))
     scored.sort()
     out = []
     for _score, path in scored:
@@ -288,7 +398,7 @@ def _notes(words: list[str], roots: list[str], *,
         lines = text.splitlines()
         shown: list[int] = []
         for i, line in enumerate(lines):
-            if any(w in line.casefold() for w in folded):
+            if any(w in line.casefold() for w in words.folded):
                 shown.append(i)
                 if len(shown) >= NOTES_LINES:
                     break
@@ -350,21 +460,56 @@ def _existing(path: str | None) -> str | None:
     return path if path and os.path.isdir(path) else None
 
 
-def _run_part(part: Part, words: list[str], session_id: str, project: str | None,
-              hits: int, search, notes_dirs: list[str], *,
-              skip_sessions: frozenset[str] = frozenset(),
-              skip_notes: frozenset[str] = frozenset()) -> Part:
+def _search_once(search, query: str, project: str | None, limit: int):
+    """The first ask of one part's session search: its result, or the exception it
+    raised."""
     try:
-        part.hits = _sessions(words, session_id, project, hits, search, skip=skip_sessions)
+        return search(query, project=project, limit=_first_ask(limit))
+    except Exception as exc:  # noqa: BLE001 - a search that fails is said in the brief
+        return exc
+
+
+def _part_sessions(part: Part, first, words: list[str], session_id: str,
+                   project: str | None, hits: int, search, *,
+                   skip: frozenset[str] = frozenset()) -> None:
+    try:
+        if isinstance(first, Exception):
+            raise first
+        part.hits = _sessions(words, session_id, project, hits, search, skip=skip,
+                              first=first)
     except Exception as exc:  # noqa: BLE001 - a search that fails is said in the brief
         part.error = str(exc) or type(exc).__name__
-    part.notes = _notes(words, notes_dirs, skip=skip_notes)
-    return part
+
+
+def _notes_scan(words: _Words, scope: str, notes_dirs: list[str],
+                project_dir: str | None,
+                root: str | None) -> tuple[list[_Note], list[_Note]]:
+    """The notes files that hold a keyword: (the project part's, the other part's).
+    Under `project-first` one walk of the root serves both when it reaches the
+    project's notes directory; otherwise the project's is walked on its own. Under
+    the other scopes the first list is empty and the second holds `notes_dirs`'."""
+    if scope != PROJECT_FIRST:
+        return [], _scan(words, notes_dirs)[0]
+    if root is None:
+        return (_project_scan(words, project_dir) if project_dir else []), []
+    beyond, reached = _scan(words, [root], project_dir=project_dir)
+    if reached or not project_dir:
+        return beyond, beyond
+    return _project_scan(words, project_dir), beyond
 
 
 def prefetch(text: str, *, session_id: str, cwd: str | None, notes_dir: str | None,
              scope: str, hits: int, search=None, places=None) -> Prefetch:
     """The first search for prompt or topic `text`. See the module's docstring."""
+    found = _plan(text, cwd=cwd, notes_dir=notes_dir, scope=scope, places=places)
+    _run(found, session_id=session_id, hits=hits, search=search)
+    return found
+
+
+def _plan(text: str, *, cwd: str | None, notes_dir: str | None, scope: str,
+         places=None) -> Prefetch:
+    """The first search for `text` before it runs: its keywords, scope, project and
+    notes directories, with no part. Searches nothing."""
     from .labels import project_label
 
     words = keywords(text)
@@ -385,24 +530,80 @@ def prefetch(text: str, *, session_id: str, cwd: str | None, notes_dir: str | No
         found.notes_dirs = [root] if root else []
         if project_dir and not (root and within(project_dir, root)):
             found.notes_dirs.append(project_dir)
-    if not words or hits < 1:
+    return found
+
+
+def _pending(found: Prefetch, hits: int) -> bool:
+    """Whether planned first search `found` has searching left to run."""
+    return bool(found.keywords) and hits >= 1
+
+
+def _at_once(*calls):
+    """Each of `calls` run at once, each in its own daemon thread; their results in
+    order, once all have returned. A call that raised raises here. The threads are
+    daemons, so a caller that stops waiting (the launcher's bound on the rest of a
+    brief) leaves nothing that keeps its process alive."""
+    import threading
+
+    results: list = [None] * len(calls)
+
+    def call(index: int, fn) -> None:
+        try:
+            results[index] = (True, fn())
+        except BaseException as exc:  # noqa: BLE001 - raised again in the caller
+            results[index] = (False, exc)
+
+    threads = [threading.Thread(target=call, args=(i, fn), daemon=True,
+                                name=f"recall-first-search-{i}")
+               for i, fn in enumerate(calls)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    out = []
+    for ok, value in results:
+        if not ok:
+            raise value
+        out.append(value)
+    return out
+
+
+def _run(found: Prefetch, *, session_id: str, hits: int, search=None) -> Prefetch:
+    """Runs planned first search `found` and sets its parts; returns it. The parts'
+    session searches and the notes scan run at once, in threads, and the project
+    part's sessions and files are left out of the other part when all have returned."""
+    if not _pending(found, hits):
         return found
     if search is None:
         from .api import search
-    if scope == PROJECT:
-        found.parts = [_run_part(Part(PROJECT_PART), words, session_id, project, hits,
-                                 search, found.notes_dirs)]
-    elif scope == EVERYWHERE:
-        found.parts = [_run_part(Part(BEYOND_PART), words, session_id, None, hits, search,
-                                 found.notes_dirs)]
+    words = found.keywords
+    query = " ".join(words)
+    note_words = _Words(words)
+    if found.scope == PROJECT:
+        parts = [(Part(PROJECT_PART), found.project)]
+    elif found.scope == EVERYWHERE:
+        parts = [(Part(BEYOND_PART), None)]
     else:
-        own = _run_part(Part(PROJECT_PART), words, session_id, project, hits, search,
-                        [project_dir] if project_dir else [])
-        beyond = _run_part(Part(BEYOND_PART), words, session_id, None, hits, search,
-                           [root] if root else [],
-                           skip_sessions=frozenset(h.session_id for h in own.hits),
-                           skip_notes=frozenset(path_key(p) for p, _ in own.notes))
-        found.parts = [own, beyond]
+        parts = [(Part(PROJECT_PART), found.project), (Part(BEYOND_PART), None)]
+    *firsts, (own_notes, other_notes) = _at_once(
+        *[lambda project=project: _search_once(search, query, project, hits)
+          for _part, project in parts],
+        lambda: _notes_scan(note_words, found.scope, found.notes_dirs, found.project_dir,
+                            found.notes_root))
+    if found.scope != PROJECT_FIRST:
+        part, project = parts[0]
+        _part_sessions(part, firsts[0], words, session_id, project, hits, search)
+        part.notes = _shown(other_notes, note_words)
+        found.parts = [part]
+        return found
+    (own, own_project), (beyond, _beyond_project) = parts
+    _part_sessions(own, firsts[0], words, session_id, own_project, hits, search)
+    own.notes = _shown(own_notes, note_words, project=True)
+    _part_sessions(beyond, firsts[1], words, session_id, None, hits, search,
+                   skip=frozenset(h.session_id for h in own.hits))
+    beyond.notes = _shown(other_notes, note_words,
+                          skip=frozenset(path_key(p) for p, _ in own.notes))
+    found.parts = [own, beyond]
     return found
 
 
@@ -479,12 +680,17 @@ def _fact_text(facts, name: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def recall(facts, *, search=None, places=None) -> str | None:
+def recall(facts, *, search=None, places=None):
     """The brief for one firing. `facts` carries the prompt, the parent session, the
-    harness, the directory, the child's name, recent turns and a caller's text. Returns
-    the brief's text, or None when the prompt and the caller's text are both empty. A
-    config that cannot be read raises. `search` and `places` stand in for the first
-    search."""
+    harness, the directory, the child's name, recent turns, a caller's text and
+    `later_ok`. Returns the brief's text, or None when the prompt and the caller's text
+    are both empty. A config that cannot be read raises. `search` and `places` stand in
+    for the first search.
+
+    When `facts.later_ok` is true and the first search has searching to run, returns the
+    pair (first text, later) instead: the first text is the brief with
+    `FIRST_SEARCH_LATER` where the first search's block goes, built without searching,
+    and `later()` runs the first search and returns its block (`FIRST_SEARCH`)."""
     prompt = _fact_text(facts, "prompt")
     caller = _fact_text(facts, "caller_text")
     if prompt.strip():
@@ -501,8 +707,7 @@ def recall(facts, *, search=None, places=None) -> str | None:
     scope = str(held["recall.scope"])
     hits = int(held["recall.prefetch_hits"])
     points = int(held["recall.max_points"])
-    found = prefetch(text, session_id=session_id, cwd=cwd, notes_dir=notes_override(),
-                     scope=scope, hits=hits, search=search, places=places)
+    found = _plan(text, cwd=cwd, notes_dir=notes_override(), scope=scope, places=places)
     scope_args, notes_line, project_line = _where(found)
     if session_id:
         opening = ("You are a recall fork of this session. You have its whole "
@@ -514,15 +719,25 @@ def recall(facts, *, search=None, places=None) -> str | None:
         opening = f"You are recalling with no parent session. {START_CALLER}"
         job = JOB_CALLER
         skip = ""
-    return RECALL.format(
-        opening=opening, job=job, what=what, prompt=text,
-        prefetch=prefetch_text(found, hits), scope_args=scope_args, skip=skip,
-        notes=notes_line, project_line=project_line,
-        prompt_head=text[:PROMPT_HEAD_CHARS], max_points=points)
+
+    def brief(first_search: str) -> str:
+        return RECALL.format(
+            opening=opening, job=job, what=what, prompt=text, first_search=first_search,
+            scope_args=scope_args, skip=skip, notes=notes_line, project_line=project_line,
+            prompt_head=text[:PROMPT_HEAD_CHARS], max_points=points)
+
+    def block() -> str:
+        _run(found, session_id=session_id, hits=hits, search=search)
+        return FIRST_SEARCH.format(prefetch=prefetch_text(found, hits))
+
+    if getattr(facts, "later_ok", False) is True and _pending(found, hits):
+        return brief(FIRST_SEARCH_LATER), block
+    return brief(block())
 
 
 __all__ = ["COMMON", "MIN_CHARS", "NOTES_SHOWN", "NOTES_SUFFIX", "NOTES_LINE_CHARS",
            "PROJECT", "PROJECT_FIRST", "EVERYWHERE", "PROJECT_PART", "BEYOND_PART",
            "NO_KEYWORD", "NO_HITS", "NO_SEARCH", "NO_PART_HITS", "RECALL",
+           "FIRST_SEARCH", "FIRST_SEARCH_LATER",
            "keywords", "Part", "Prefetch", "path_key", "within", "notes_override",
            "notes_places", "prefetch", "prefetch_text", "split_recalled", "recall"]
