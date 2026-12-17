@@ -34,7 +34,7 @@ import pytest
 from moxi import config, proc
 from moxi_dev.testing import wait_for
 from test_live import CLAUDE_MODEL, live_env, needs, work  # noqa: F401
-from test_live_acts import last_tool, processes_running, wait_command
+from test_live_acts import last_tool, processes_running, wait_code, wait_command
 
 from moxi_launcher import (catalog, compose, first, presets, queue, queue_store, signin,
                            store, targets, tick, waiter, wrapup)
@@ -182,14 +182,14 @@ def _readiness_failure(harness: str, request_id: str, env: dict[str, str],
             f"{_last_tool(harness, session_id, env)}")
 
 
-def _wait_process(harness: str, request_id: str, env: dict[str, str], token: str,
-                  turns: Any, *, timeout_s: float) -> list[int]:
+def _wait_process(harness: str, request_id: str, env: dict[str, str], code: str,
+                  token: str, turns: Any, *, timeout_s: float) -> list[int]:
     """Wait only on the process table, failing when the run has already ended."""
     host_seen = False
 
     def running() -> list[int] | None:
         nonlocal host_seen
-        pids = processes_running(token)
+        pids = processes_running(code)
         if pids:
             return pids
         current = _row(request_id)
@@ -400,6 +400,7 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
     monkeypatch.setattr(proc, "reap", reap)
     before_scopes = _scope_waiters()
     token = f"moxi-queue-wrap-{uuid.uuid4().hex}"
+    code = wait_code(RUN_S, token)
     command = wait_command(RUN_S, token)
     brief_text = (f"Run the shell command `{command}` in one tool call. After it finishes, "
                   "run the shell command `true` in a second tool call. Then reply with "
@@ -431,7 +432,7 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
                        what=f"launch row {request_id}")
         log_path = targets.run_log(request_id, live_env)
 
-        _wait_process(harness, request_id, live_env, token, turns, timeout_s=180)
+        _wait_process(harness, request_id, live_env, code, token, turns, timeout_s=180)
 
         def session_and_transcript():
             current = _row(request_id)

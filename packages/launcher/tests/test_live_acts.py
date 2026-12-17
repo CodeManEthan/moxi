@@ -149,23 +149,29 @@ def run_events(run_id: str) -> list[store.RunEvent]:
         conn.close()
 
 
-def processes_running(marker: str) -> list[int]:
-    """The pids of the processes whose command line holds `marker`."""
+def processes_running(code: str) -> list[int]:
+    """The pids of Python ``-c`` processes running exactly `code`."""
     found = []
     for process in psutil.process_iter():
         try:
             line = process.cmdline()
         except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
             continue
-        if any(marker in arg for arg in line):
+        if any(arg == "-c" and index + 1 < len(line) and line[index + 1] == code
+               for index, arg in enumerate(line)):
             found.append(process.pid)
     return found
 
 
+def wait_code(duration_s: int, token: str) -> str:
+    """The Python code for a sleep whose argv carries the run's unique `token`."""
+    return f"import time; time.sleep({duration_s})  # {token}"
+
+
 def wait_command(duration_s: int, token: str) -> str:
     """A Python sleep whose command line carries the run's unique `token`."""
-    code = f"import time; time.sleep({duration_s})  # {token}"
-    return shlex.join([sys.executable, "-c", code])
+    argv = [sys.executable, "-c", wait_code(duration_s, token)]
+    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
 
 
 def last_tool(records_api, source) -> str:
@@ -205,8 +211,8 @@ def _wait_failure(records_api, row: store.LaunchRow, env: dict[str, str], token:
     return f"wait process {token!r} {why}; {evidence}"
 
 
-def wait_for_subagent_process(row: store.LaunchRow, env: dict[str, str], token: str,
-                              *, timeout_s: float) -> list[int]:
+def wait_for_subagent_process(row: store.LaunchRow, env: dict[str, str], code: str,
+                              *, token: str, timeout_s: float) -> list[int]:
     """Wait for a subagent's tokened wait, failing when its run has ended."""
     records_api = pytest.importorskip(
         "moxi_sessions.api", reason="needs sessions' transcript reader")
@@ -216,7 +222,7 @@ def wait_for_subagent_process(row: store.LaunchRow, env: dict[str, str], token: 
 
     def running() -> list[int] | None:
         nonlocal host_seen
-        pids = processes_running(token)
+        pids = processes_running(code)
         if pids:
             return pids
         session_id = row.newest_session_id or row.session_id
@@ -651,24 +657,24 @@ def test_exit_session_ends_claude_through_the_exit_dialog_and_its_background_she
     config.set_value("launcher", "relaunch.person_s", PERSON_S, by="launcher live test")
     seconds = 900 + secrets.randbelow(90000)
     token = f"moxi-exit-session-{uuid.uuid4().hex}"
+    code = wait_code(seconds, token)
     command = wait_command(seconds, token)
     ask, answer = words()
     brief = (f"Start the shell command `{command}` in the background with your Bash "
              f"tool's background option, then: {ask}")
     result, row = claude_in_slot(work, live_env, brief, **BASH_ALLOWED)
-    marker = token
     try:
         wait_for(lambda: answer in pane_text(own_slots, row.pane_id, live_env)
-                 and processes_running(marker), timeout=ANSWER_S, interval=0.5,
-                 what=lambda: f"{answer} and {marker}; saw "
+                 and processes_running(code), timeout=ANSWER_S, interval=0.5,
+                 what=lambda: f"{answer} and {token}; saw "
                               f"{pane_text(own_slots, row.pane_id, live_env)[-2000:]}")
         settled(row)
         done = exits.exit_session(row.session_id, caller_env=live_env,
                                   cache=Cache("cold", 4000.0))
         assert (done.exit_code, done.data["outcome"]) == (0, "exited"), done.lines
         assert pane_dead(own_slots, row.pane_id, live_env)
-        wait_for(lambda: not processes_running(marker), timeout=30, interval=0.5,
-                 what=f"{marker} to end")
+        wait_for(lambda: not processes_running(code), timeout=30, interval=0.5,
+                 what=f"{token} to end")
         conn = store.connect(create=False)
         try:
             [logged] = [e for e in store.exits_log(conn) if e.request_id == row.request_id]
@@ -676,7 +682,7 @@ def test_exit_session_ends_claude_through_the_exit_dialog_and_its_background_she
             conn.close()
         assert logged.verdict == "exited"
     finally:
-        for pid in processes_running(marker):
+        for pid in processes_running(code):
             os.kill(pid, 15)
         kill_panes(own_slots, live_env, row.pane_id if row else None)
 
@@ -701,18 +707,18 @@ def test_a_clear_and_a_compact_on_expiry(live_env, work, own_slots, command):
                          by="launcher live test")
     seconds = 900 + secrets.randbelow(90000)
     token = f"moxi-{command}-{uuid.uuid4().hex}"
+    code = wait_code(seconds, token)
     wait = wait_command(seconds, token)
     ask, answer = words()
     brief = (f"Start the shell command `{wait}` in the background with your Bash "
              f"tool's background option, then: {ask}")
     result, row = claude_in_slot(work, live_env, brief, recycle_on_expiry=command,
                                  **BASH_ALLOWED)
-    marker = token
     try:
         assert result.state in ("started", "first-sent"), result.line
         wait_for(lambda: answer in pane_text(own_slots, row.pane_id, live_env)
-                 and processes_running(marker), timeout=ANSWER_S, interval=0.5,
-                 what=lambda: f"{answer} and {marker}; saw "
+                 and processes_running(code), timeout=ANSWER_S, interval=0.5,
+                 what=lambda: f"{answer} and {token}; saw "
                               f"{pane_text(own_slots, row.pane_id, live_env)[-2000:]}")
         settled(row)
         read = Cache("cold", 4000.0) if command == "clear" else Cache("warm", 3300.0)
@@ -726,12 +732,12 @@ def test_a_clear_and_a_compact_on_expiry(live_env, work, own_slots, command):
         assert not pane_dead(own_slots, row.pane_id, live_env)
         if command == "clear":
             assert asked.detail["stop_shells"] is True, asked.detail
-            wait_for(lambda: not processes_running(marker), timeout=60, interval=0.5,
-                     what=f"{marker} to be stopped by the clear")
+            wait_for(lambda: not processes_running(code), timeout=60, interval=0.5,
+                     what=f"{token} to be stopped by the clear")
         else:
             assert asked.detail["stop_shells"] is False, asked.detail
     finally:
-        for pid in processes_running(marker):
+        for pid in processes_running(code):
             os.kill(pid, 15)
         kill_panes(own_slots, live_env, row.pane_id if row else None)
 
@@ -750,6 +756,7 @@ def test_a_keep_warm_nudge_while_a_subagent_runs(live_env, work, own_slots):
     needs_claude_with_turns(work, live_env)
     ask, answer = words()
     token = f"moxi-keep-warm-{uuid.uuid4().hex}"
+    code = wait_code(SUBAGENT_S, token)
     command = wait_command(SUBAGENT_S, token)
     brief = (f"Use your Agent tool with run_in_background set to true to start one "
              f"subagent whose only task is to run the shell command `{command}` "
@@ -757,14 +764,13 @@ def test_a_keep_warm_nudge_while_a_subagent_runs(live_env, work, own_slots):
              f"has started: {ask}")
     result, row = claude_in_slot(work, live_env, brief, keep_warm="on",
                                  allowed_tools=["Bash", "Agent", "Task"])
-    marker = token
     try:
         assert result.state in ("started", "first-sent"), result.line
         wait_for(lambda: answer in pane_text(own_slots, row.pane_id, live_env),
                  timeout=ANSWER_S, interval=0.5,
                  what=lambda: f"{answer} in pane {row.pane_id}; saw "
                               f"{pane_text(own_slots, row.pane_id, live_env)[-2000:]}")
-        wait_for_subagent_process(row, live_env, marker, timeout_s=ANSWER_S)
+        wait_for_subagent_process(row, live_env, code, token=token, timeout_s=ANSWER_S)
         seen = []
 
         def nudged() -> keepwarm.Verdict | None:
@@ -785,7 +791,7 @@ def test_a_keep_warm_nudge_while_a_subagent_runs(live_env, work, own_slots):
                  what=lambda: f"the nudge in pane {row.pane_id}; saw "
                               f"{pane_text(own_slots, row.pane_id, live_env)[-2000:]}")
     finally:
-        for pid in processes_running(marker):
+        for pid in processes_running(code):
             os.kill(pid, 15)
         kill_panes(own_slots, live_env, row.pane_id if row else None)
 
