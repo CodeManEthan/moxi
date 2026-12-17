@@ -44,11 +44,16 @@ place it is accepted:
   A Stop let through marks the turn ending before the parent is told, and every later
   steer is refused `idle`, as is every steer from another session once the turn has run
   past its run limit's seconds (`run_limit`).
-- `await_by` names a steer sender: the check refuses a held candidate, not counting,
-  until the turn has taken a steer from it (`AWAITING`); with no candidate `NOT_SENT`
-  answers first. The endpoint first waits for one within the Stop's own wait, only
-  while a candidate is held. The wait ends at the run limit's seconds, after which the
-  check runs without it.
+- `await_by` names a steer sender: the check refuses a held candidate that would
+  otherwise pass, not counting, until the turn has taken a steer from it (`AWAITING`);
+  with no candidate `NOT_SENT` answers first, and the check's own refusal of a
+  candidate comes before `AWAITING` and counts against `tries` as any refusal of the
+  check does (`at_limit`, below). The endpoint first waits for the
+  steer, only while `AWAITING` would be the Stop's sole refusal (`waits_for_reply`): up
+  to `report.await_wait_ms` past the Stop's own wait, on a harness that can steer, or
+  within the Stop's own wait when that is 0. A steer the fork has not seen ends the
+  wait at once. The wait ends at the run limit's seconds, after which the check runs
+  without it.
 - `at_limit` `as-is`: refusals before the run limit's seconds don't count against
   `tries`. Once the turn passes them, the endpoint steers `LIMIT_LINE` into it once, and
   the next Stop accepts the candidate as it is, headed by a line saying what it left
@@ -798,8 +803,21 @@ class Reporter:
         """Whether the stop still waits for a steer from `await_by`: only while a
         candidate is held, so a stop with no candidate is not held up."""
         with self._s.lock:
-            return (self._s.state == "open" and self._s.candidate is not None
-                    and self.duty.await_by is not None and not self._s.awaited)
+            return self._awaiting()
+
+    def _awaiting(self) -> bool:
+        return (self._s.state == "open" and self._s.candidate is not None
+                and self.duty.await_by is not None and not self._s.awaited)
+
+    def waits_for_reply(self, judged: tuple[str | None, Verdict] | None) -> bool:
+        """Whether a Stop waits for the awaited steer: while `awaiting()` holds, the
+        candidate `judge` judged would pass (`passed` or `nothing-found`), and every
+        steer taken in the turn has been seen, so its only refusal would be `AWAITING`.
+        A candidate the check refuses, or a steer to quote, is answered at once."""
+        if judged is None or judged[1].verdict == "refused":
+            return False
+        with self._s.lock:
+            return self._awaiting() and all(i in self._s.seen for i in self._s.steers)
 
     def at_stop(self, *, past_limit: bool = False) -> str | None:
         """The check at a Stop of the main loop: a refusal's reason holds the stop, None
@@ -858,7 +876,8 @@ class Reporter:
                 body = text if line is None else f"{line}\n{text}"
                 self._s.state = "announced"
                 return None, lambda: self._accept(body)
-            if not awaited and not past_limit and has_candidate:
+            if (verdict.verdict != "refused" and not awaited and not past_limit
+                    and has_candidate):
                 if timed:
                     return AWAITING, None
                 verdict = Verdict("refused", AWAITING)

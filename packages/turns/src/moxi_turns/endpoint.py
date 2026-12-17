@@ -138,8 +138,15 @@ ANSWER_WAIT_S = 1.0
 #: How often a `hold_wait` looks whether its holds were released while it waits.
 HOLD_STEP_S = 0.2
 #: What a reporting child's Stop keeps of `stop_handler.wait_ms` after its wait for an
-#: awaited steer, so its answer still reaches the harness inside the bound.
+#: awaited steer when `report.await_wait_ms` gives it no wait of its own, so its answer
+#: still reaches the harness inside the bound.
 AWAIT_MARGIN_S = 0.5
+#: How much longer than the session's Stop bound (`Endpoint.stop_bound_s`) each layer
+#: that carries a Stop to the endpoint waits for its answer.
+STOP_MARGIN_S = 1.0
+#: How often a reporting child's wait for its awaited steer reads the run limit again:
+#: the limit signals nothing, so the wait ends within this of it.
+AWAIT_STEP_S = 0.5
 #: The after-tool floor row sent at 0 while hidden wake items wait, and left out once
 #: they are taken. Not a listener row: an ask that names it asks no listener.
 WAKE_FLOOR_ROW = "turns.wake"
@@ -503,6 +510,16 @@ class Endpoint:
                 duty, cwd=getattr(harness, "cwd", None) or os.getcwd(),
                 session=lambda: self.ledger.session_id, env=self.env,
                 keep=self._keep_report, limit_s=limit.seconds if limit else 0)
+        #: How long a reporting child's Stop may wait for its awaited steer, past
+        #: `stop_handler.wait_ms`: `report.await_wait_ms` for a duty that names
+        #: `await_by` on a harness that can steer, within the run limit's seconds and the
+        #: harness's `stop_ceiling_s`; 0 for every other session, whose Stop waits only
+        #: within `stop_wait_s`.
+        self.await_s = self._await_bound(
+            max(0, int(settings[turns_config.AWAIT_WAIT])) / 1000)
+        #: The session's Stop bound: the most the endpoint takes to answer a Stop. Each
+        #: harness layer that carries the Stop waits `STOP_MARGIN_S` past it.
+        self.stop_bound_s = self.stop_wait_s + self.await_s
         #: The turn the run limit's line was steered into (`at_limit` `as-is`).
         self._limit_told: Turn | None = None
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
@@ -1862,13 +1879,14 @@ class Endpoint:
         """A Stop of the main loop: a reporting child's check first (`report`), the
         `stop` listeners, then the stop handler. A string holds the turn open with that
         text as the reason; None (no handler, no answer in time) lets it end. Each step
-        waits what is left of `stop_handler.wait_ms`, so all stay inside the harness's
-        bound. A second try (`stop_hook_active`) still tells the listeners but ignores
+        waits what is left of `stop_handler.wait_ms`, counted from the end of the report
+        check's own wait when it has one (`await_s`), so all stay inside the session's
+        Stop bound (`stop_bound_s`), which the harness waits past. A second try (`stop_hook_active`) still tells the listeners but ignores
         their answers, so a listener holds a Stop once; the report check and the handler
         act on it as on any Stop."""
         started = time.monotonic()
         if self.reporter is not None and self._gone is None:
-            refused = self._report_stop(started)
+            refused, started = self._report_stop(started)
             if refused:
                 return refused
         left_s = max(0.0, self.stop_wait_s - (time.monotonic() - started))
@@ -1902,26 +1920,57 @@ class Endpoint:
             return None
         return answer if isinstance(answer, str) and answer else None
 
-    def _report_stop(self, started: float) -> str | None:
-        """A reporting child's check at a Stop. A stop that awaits a steer waits for it
-        first, within the Stop's own wait and before the run limit. The decision is taken
-        under the lock `steer` admits under, and one that lets the Stop through marks the
-        open turn ending there, so no steer is admitted after it; the parent is told
-        outside the lock."""
+    def _report_stop(self, started: float) -> tuple[str | None, float]:
+        """A reporting child's check at a Stop: a refusal's reason or None, and the time
+        the rest of the Stop counts `stop_handler.wait_ms` from.
+
+        The candidate is judged first. A Stop whose only refusal would be `AWAITING`
+        (`Reporter.waits_for_reply`) waits for the awaited steer: up to `await_s`, or
+        when that is 0 within the Stop's own wait, and never past the run limit's seconds.
+        Any steer the fork has not seen ends the wait at once. Nothing is held while it
+        waits: the condition's wait releases the lock `steer` admits under. A wait that
+        ran judges the candidate again, so a report sent during it is the one decided;
+        after a wait of its own (`await_s` above 0) the rest of the Stop counts from the
+        wait's end. The decision is taken under the lock `steer` admits under, and one
+        that lets the Stop through marks the open turn ending there, so no steer is
+        admitted after it; the parent is told outside the lock."""
         reporter = self.reporter
-        deadline = started + max(0.0, self.stop_wait_s - AWAIT_MARGIN_S)
-        with self._lock:
-            while (reporter.awaiting() and self._gone is None
-                   and not self._past_limit() and time.monotonic() < deadline):
-                self._cond.wait(min(0.5, max(0.0, deadline - time.monotonic())))
         judged = reporter.judge()
+        deadline = started + (self.await_s if self.await_s > 0 else
+                              max(0.0, self.stop_wait_s - AWAIT_MARGIN_S))
+        waited = False
+        with self._lock:
+            while (reporter.waits_for_reply(judged) and self._gone is None
+                   and not self._past_limit() and time.monotonic() < deadline):
+                waited = True
+                self._cond.wait(min(AWAIT_STEP_S, max(0.0, deadline - time.monotonic())))
+        if self.await_s > 0:
+            started = time.monotonic()
+        if waited:
+            judged = reporter.judge()
         with self._lock:
             reason, act = reporter.decide(judged, past_limit=self._past_limit())
             if act is not None:
                 self.ledger.ending()
         if act is not None:
             act()
-        return reason
+        return reason, started
+
+    def _await_bound(self, await_s: float) -> float:
+        """This session's wait for an awaited steer at its Stop, past `stop_wait_s`, from
+        `report.await_wait_ms` in seconds: 0 unless the duty names `await_by` and the
+        harness can steer; capped at the run limit's seconds, and so that the Stop bound
+        plus `STOP_MARGIN_S` stays within the harness's `stop_ceiling_s`."""
+        reporter = self.reporter
+        if (reporter is None or reporter.duty.await_by is None
+                or "steer" not in self.harness.can):
+            return 0.0
+        if reporter.limit_s:
+            await_s = min(await_s, float(reporter.limit_s))
+        ceiling_s = getattr(self.harness, "stop_ceiling_s", None)
+        if ceiling_s is not None:
+            await_s = min(await_s, ceiling_s - STOP_MARGIN_S - self.stop_wait_s)
+        return max(0.0, await_s)
 
     def _past_limit(self) -> bool:
         """Under the lock: whether the open turn of a reporting child with a seconds run
