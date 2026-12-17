@@ -1,8 +1,14 @@
 """The Pi composer: a launch's values in, its argv and stamped environment out.
 
 The mode follows from the target: `interactive` (`pi`, its TUI) in this terminal or a
-slot, `print` (`pi -p`) headless. A Pi launch takes no comms name (`presets.mode_of`
-refuses one).
+slot, `print` (`pi -p`) headless. With comms and an identity, comms' Pi wrapper runs
+`pi`, with the `pi` argv after `--`:
+
+    moxi comms pi --name N [--scope S] [--director D ...] [--no-policy-directors]
+      --session-id <U> [--headless [--exit W ...] --brief <first turn>] -- [pi flags]
+
+The wrapper asks turns for its additions itself, so the `pi` argv then carries
+neither `--session-id` nor them.
 
     pi [-p] --session-id <U> --append-system-prompt <F> [--model M] [--thinking T]
       [--tools A,B] [--exclude-tools C] [--no-context-files] [--no-skills]
@@ -106,10 +112,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise catalog.Refused("fork", f"session {ctx.fork_of} has recorded no Pi session "
                               "file to fork (no-record-file)",
                               "the parent has not started a Pi session yet")
-    if values.get("identity") and "comms" in ctx.modules:
-        raise NotYet("identity", "a Pi launch with an identity needs comms' Pi wrapper "
-                     "(moxi comms pi), which this comms does not offer",
-                     "launch without an identity")
+    identity = str(values["identity"]) if values.get("identity") and "comms" in ctx.modules else None
+    scope = (str(values.get("scope") or "") or None) if identity else None
     if values.get("skills"):
         raise NotYet("skills", "a Pi launch keeps no skills by name",
                      "leave skills out, or set skill_discovery off")
@@ -149,7 +153,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     fit = catalog.fit(HARNESS, mode_, {**values, **owned}, ctx.chosen)
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(HARNESS, extra, mode_)
-    additions = ctx.additions if turns else None
+    additions = ctx.additions if (turns and not identity) else None
 
     rows = catalog.load(HARNESS).rows
     flags: list[str] = [RESUME_FLAG, ctx.session_id] if ctx.resume else []
@@ -164,11 +168,34 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         flags.append(APPROVE_FLAG)
     if additions is not None:
         flags += list(additions.argv)
-    argv = [HARNESS] + (["-p"] if mode_ == "print" else []) + flags + extra
     brief_file = (PromptFile(plain.brief_path(ctx.runs_dir, ctx.request_id), text)
                   if text is not None else None)
-    if brief_file is not None:
-        argv += [END, FIRST_TURN_LINE, f"@{brief_file.path}"]
+    if identity:
+        tail = []
+        skip = False
+        for token in flags:
+            if skip:
+                skip = False
+                continue
+            if token == "--session-id":
+                skip = True
+                continue
+            tail.append(token)
+        tail += extra
+        if brief_file is not None and mode_ != "print":
+            tail += [END, FIRST_TURN_LINE, f"@{brief_file.path}"]
+        argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
+        if scope:
+            argv += ["--scope", scope]
+        argv += common.director_words(values, ctx)
+        argv += ["--session-id", ctx.session_id]
+        if mode_ == "print":
+            argv += common.headless_words(values, text or "")
+        argv += ["--", *tail]
+    else:
+        argv = [HARNESS] + (["-p"] if mode_ == "print" else []) + flags + extra
+        if brief_file is not None:
+            argv += [END, FIRST_TURN_LINE, f"@{brief_file.path}"]
 
     if additions is not None:
         warnings += list(additions.notes)
@@ -182,7 +209,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         control = catalog.load(HARNESS).modes[mode_].compaction_off
         if control is not None:
             env.update(control.env)
-            controlled = additions is not None and EXTENSION_FLAG in additions.argv
+            controlled = bool(identity) or (additions is not None and EXTENSION_FLAG in additions.argv)
     env.update(tool_limit.stamps(HARNESS, values, cwd))
     env.update(run_limit.stamps(values))
     recorded = common.recorded(HARNESS, asked, mode_, fit.not_applied)

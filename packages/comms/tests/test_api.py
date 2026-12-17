@@ -73,6 +73,7 @@ def test_the_set_of_wrappers_that_end_on_a_bind_timeout_is_what_they_do(
         "claude",
         "codex",
         "opencode",
+        "pi",
     })
     assert isinstance(api.ENDS_ON_BIND_TIMEOUT, frozenset)
 
@@ -103,6 +104,7 @@ def test_headless_names_the_wrappers_that_take_a_headless_launch():
         "claude",
         "codex",
         "opencode",
+        "pi",
     })
     assert isinstance(api.HEADLESS, frozenset)
     args = codex_wrapper.build_parser().parse_args(

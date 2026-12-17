@@ -33,7 +33,7 @@ before using comms on a machine other people log in to.
  (any shell)                 (writes, routes by name)  (SQLite)              (at a turn boundary)
 ```
 
-Claude Code, Codex and OpenCode sessions take part through adapters. A Claude Code
+Claude Code, Codex, OpenCode and Pi sessions take part through adapters. A Claude Code
 session `moxi comms claude` launches gets an adapter process of its own, which binds the
 session's name and delivers mail into the session through Moxi turns, the one way into a
 harness session: `moxi comms claude` loads turns' Claude plugins into the session it

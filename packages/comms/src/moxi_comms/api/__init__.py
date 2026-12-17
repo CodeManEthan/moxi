@@ -208,11 +208,11 @@ every other refusal and comms' `unknown` end the send.
   whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
   A launcher treats a comms without it as offering only the Codex wrapper.
 * `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
-  "opencode"}`: the
+  "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
   its bind isn't answered in the wrapper's wait, and never starts the harness without
   the name. A comms without it has wrappers that start the harness anyway.
-* `HEADLESS`: a frozenset of harness names, `{"claude", "codex", "opencode"}`: the
+* `HEADLESS`: a frozenset of harness names, `{"claude", "codex", "opencode", "pi"}`: the
   harnesses whose
   comms wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session
   with no window that holds its name and ends by its exit rule. A comms without it has
@@ -290,6 +290,7 @@ ENDS_ON_BIND_TIMEOUT = frozenset({
     "claude",
     "codex",
     "opencode",
+    "pi",
 })
 
 #: The longest the hosted wrappers wait for their bind, in seconds.
