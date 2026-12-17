@@ -145,8 +145,7 @@ class Mapper:
         payload_type = entry.get("payload_type")
         if not isinstance(payload, dict):
             return [Malformed(harness="muse", session_id=self.session_id,
-                              agent_id=self.agent_id, at=at,
-                              raw=entry if self.keep_raw else data,
+                              agent_id=self.agent_id, at=at, raw=data,
                               unterminated=unterminated, why=BAD_STRUCTURE)]
         time = _time(entry.get("recorded_at"))
         raw = entry if self.keep_raw else None
@@ -158,8 +157,8 @@ class Mapper:
                             role="user", text=_intent_text(payload), injected=UNKNOWN)]
         event = payload.get("event")
         if isinstance(event, dict) and isinstance(event.get("kind"), str):
-            return self._run_event(entry, payload, event, at=at, time=time, line=line,
-                                   unterminated=unterminated)
+            return self._run_event(entry, payload, event, data, at=at, time=time,
+                                   line=line, unterminated=unterminated)
         if payload_type == "session.name.changed":
             return [Marker(harness="muse", session_id=self.session_id,
                            agent_id=self.agent_id, at=at, time=time, turn_id=UNKNOWN,
@@ -191,7 +190,7 @@ class Mapper:
                       raw=raw, recognised=recognised)]
 
     def _run_event(self, entry: dict[str, Any], payload: dict[str, Any],
-                   event: dict[str, Any], *, at: dict[str, int], time: Any,
+                   event: dict[str, Any], data: bytes, *, at: dict[str, int], time: Any,
                    line: int, unterminated: bool) -> list[Any]:
         kind = event["kind"]
         common = dict(harness="muse", session_id=self.session_id,
@@ -212,7 +211,7 @@ class Mapper:
             if not isinstance(calls, list):
                 return [Malformed(harness="muse", session_id=self.session_id,
                                   agent_id=self.agent_id, at=at,
-                                  raw=entry if self.keep_raw else None,
+                                  raw=data,
                                   unterminated=unterminated, why=BAD_STRUCTURE)]
             out = []
             for item in calls:
@@ -230,7 +229,7 @@ class Mapper:
             if not isinstance(results, list):
                 return [Malformed(harness="muse", session_id=self.session_id,
                                   agent_id=self.agent_id, at=at,
-                                  raw=entry if self.keep_raw else None,
+                                  raw=data,
                                   unterminated=unterminated, why=BAD_STRUCTURE)]
             out = []
             for item in results:
@@ -250,7 +249,7 @@ class Mapper:
             if not isinstance(usage, dict) or not isinstance(event.get("model"), str):
                 return [Malformed(harness="muse", session_id=self.session_id,
                                   agent_id=self.agent_id, at=at,
-                                  raw=entry if self.keep_raw else None,
+                                  raw=data,
                                   unterminated=unterminated, why=BAD_STRUCTURE)]
             request_id = entry.get("id")
             if not isinstance(request_id, str) or not request_id:

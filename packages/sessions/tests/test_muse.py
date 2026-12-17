@@ -91,6 +91,23 @@ def test_model_completed_maps_tokens_and_ignores_cached_tokens(tmp_path):
     assert request.provider == "meta" and request.model == "muse-model-x"
 
 
+def test_malformed_run_events_carry_the_lines_bytes(tmp_path):
+    session = made(tmp_path)
+    bad_lines = []
+    for event in ({"kind": "assistant_tool_calls_committed", "tool_calls": "nope"},
+                  {"kind": "tool_result_batch_committed", "results": {}},
+                  {"kind": "model_completed", "model": "muse-model-x"}):
+        line = json.dumps({"id": "record-bad", "recorded_at": 1793354400000000,
+                           "payload_type": "runtime.session",
+                           "payload": {"run_id": "run-1", "event": event}})
+        bad_lines.append(line)
+        session.add_raw(line)
+    out = read_all(session)
+    bad = [r for r in out if isinstance(r, Malformed)]
+    assert len(bad) == 3
+    assert [r.raw for r in bad] == [(line + "\n").encode() for line in bad_lines]
+
+
 def test_title_and_settings_markers(tmp_path):
     session = made(tmp_path)
     session.name_changed("my session")
