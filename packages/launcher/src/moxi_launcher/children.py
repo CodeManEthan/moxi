@@ -1262,21 +1262,39 @@ def start_plan(harness: str, kids: Iterable[Child], *,
         return api.StartPlan(harness, least, 0, least, (), ())
 
 
-def start_warnings(kids: Sequence[Child], total: int) -> tuple[str, ...]:
+def kept_room(plan, *, env: Mapping[str, str] | None = None) -> int:
+    """The most kept text the launcher's start entry holds whole in `plan` (from
+    `start_plan`): its total less the separator turns puts before the entry when it is
+    not first on the start list. The total when the plan has no such entry."""
+    api = kept_api()
+    if api is None or not any(e.name == START_ENTRY for e in plan.entries):
+        return plan.total
+    full = api.start_plan(plan.harness, env, kept_chars={START_ENTRY: plan.total})
+    return next((e.kept_chars for e in full.entries if e.name == START_ENTRY),
+                plan.total)
+
+
+def start_warnings(kids: Sequence[Child], total: int,
+                   room: int | None = None) -> tuple[str, ...]:
     """Warnings for the children one launch turns on, against the start total `total` of
-    its harness: their `parent_instructions` together pass it, so turns cuts them and the
-    other start entries get no room; or they take more than half of it, which leaves each
-    other start entry less than half the room it has without them."""
+    its harness, of which `room` (`kept_room`, `total` when None) holds the launcher's
+    kept text: their `parent_instructions` together pass that room, so turns cuts them
+    and the other start entries get no room; or they take more than half of the total,
+    which leaves each other start entry less than half the room it has without them."""
     kept = len(parent_instructions(kid.settings for kid in kids))
+    room = total if room is None else room
     if not kept or total <= 0:
         return ()
-    if kept > total:
+    if kept > room:
+        where = (f"the {total}-character start context" if room == total
+                 else f"the {room} characters the {total}-character start context holds "
+                      "for them")
         return (f"the children's parent_instructions together are {kept} characters, "
-                f"{kept - total} over the {total}-character start context; turns cuts "
-                "them there, and the other start entries get no room",)
+                f"{kept - room} over {where}; turns cuts them there, and the other start "
+                "entries get no room",)
     if kept * 2 > total:
         return (f"the children's parent_instructions together take {kept} of the "
-                f"{total}-character start context, leaving {total - kept} for every "
+                f"{total}-character start context, leaving {room - kept} for every "
                 "other start entry",)
     return ()
 
@@ -1291,7 +1309,7 @@ def seat_start(harness: str, kids: Sequence[Child], *,
     plan = start_plan(harness, kids, env=env)
     if plan is None:
         return None, ((TURNS_TOO_OLD,) if turns_too_old() else ())
-    return plan, start_warnings(kids, plan.total)
+    return plan, start_warnings(kids, plan.total, kept_room(plan, env=env))
 
 
 def warnings(child: Child) -> tuple[str, ...]:

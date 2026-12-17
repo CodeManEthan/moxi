@@ -351,14 +351,19 @@ def _start_json(plan) -> dict | None:
                         for e in plan.entries]}
 
 
-def _start_lines(plan) -> list[str]:
+def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
     """A preview's start plan as `preview` prints it: the total, then each start entry's
-    kept characters and the room its other text holds when every entry fills its own."""
+    kept characters and the room its other text holds when every entry fills its own.
+    Kept text is whole only when the plan holds every character `asked` gives it."""
     lines = [f"start context, {plan.total} characters on {plan.harness}:"]
     for e in plan.entries:
-        kept = e.kept_chars
-        held = f"{kept} kept whole, then {e.share} for the rest" if kept \
-            else f"{e.share}"
+        kept, want = e.kept_chars, asked.get(e.name, 0)
+        if want > kept:
+            held = f"{want} to keep, cut to at most {kept}, then {e.share} for the rest"
+        elif kept:
+            held = f"{kept} kept whole, then {e.share} for the rest"
+        else:
+            held = f"{e.share}"
         lines.append(f"  {e.name}: {held}")
     return lines
 
@@ -399,7 +404,8 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
     if getattr(composition, "start_plan", None) is not None:
-        for line in _start_lines(composition.start_plan):
+        for line in _start_lines(composition.start_plan,
+                                 getattr(composition, "start_kept", {})):
             print(line)
     if composition.first:
         print("first turn, sent once the session is ready:")

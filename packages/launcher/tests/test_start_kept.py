@@ -85,9 +85,12 @@ def turns_config(monkeypatch, tmp_path):
     (root / "turns").mkdir(parents=True)
     monkeypatch.setenv("MOXI_TURNS_CONFIG_HOME", str(root))
 
-    def limit(chars: int) -> None:
-        (root / "turns" / "config.toml").write_text(f"[start]\nlimit_chars = {chars}\n",
-                                                    encoding="utf-8")
+    def limit(chars: int, first: str | None = None) -> None:
+        """Set the start total; with `first`, a start file listed before the launcher."""
+        order = "" if first is None else \
+            f"order = [{toml_string(first)}, {toml_string(children.START_ENTRY)}]\n"
+        (root / "turns" / "config.toml").write_text(
+            f"[start]\nlimit_chars = {chars}\n{order}", encoding="utf-8")
     return limit
 
 
@@ -242,3 +245,43 @@ def test_with_an_older_turns_preview_says_so_and_shows_no_plan(
     monkeypatch.setattr(api, "preview", lambda request, **kw: got)
     assert cli.main(["preview", "--seat", "lead"]) == 0
     assert "start context, " not in capsys.readouterr().out
+
+
+def test_the_over_warning_counts_the_separator_before_the_kept_text():
+    one = [kid("a", "x" * 3999)]
+    [over] = children.start_warnings(one, 4000, 3998)
+    assert over == ("the children's parent_instructions together are 3999 characters, 1 "
+                    "over the 3998 characters the 4000-character start context holds for "
+                    "them; turns cuts them there, and the other start entries get no room")
+    [half] = children.start_warnings([kid("a", "x" * 3000)], 4000, 3998)
+    assert half.endswith("take 3000 of the 4000-character start context, leaving 998 for "
+                         "every other start entry")
+    assert children.start_warnings(one, 4000) == children.start_warnings(one, 4000, 4000)
+
+
+def test_kept_text_after_another_start_entry_is_warned_of_within_the_separator(
+        tmp_path, monkeypatch, turns_config, capsys):
+    Harness.on_path(tmp_path, monkeypatch)
+    note = tmp_path / "note.md"
+    note.write_text("n", encoding="utf-8")
+    turns_config(4000, first=str(note))
+    work = tmp_path / "work"
+    work.mkdir()
+    write_presets(f'[seat.lead]\nharness = "claude"\ncwd = {toml_string(work)}\n'
+                  '\n[child.helper]\nbrief = "Look."\ntrigger = "none"\n'
+                  f'parent_instructions = "{"i" * 3999}"\n'
+                  '\n[seat.lead.child.helper]\n')
+    [seat] = warnings_found()
+    assert seat.problem.startswith("the children's parent_instructions together are 3999 "
+                                   "characters, 1 over the 3998 characters")
+    request = SimpleNamespace(**vars(presets.Request(seat="lead")), request_id="r1",
+                              session_id=None, actor="ann")
+    got = api.preview(request)
+    [launcher] = [e for e in got.start_plan.entries if e.name == children.START_ENTRY]
+    assert launcher.kept_chars == 3998 and got.start_kept == {"launcher": 3999}
+    assert f"start context: {seat.problem}" in got.warnings
+    monkeypatch.setattr(api, "preview", lambda request, **kw: got)
+    assert cli.main(["preview", "--seat", "lead"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "  launcher: 3999 to keep, cut to at most 3998, then 0 for the rest" in out
+    assert not any("kept whole" in line for line in out)
