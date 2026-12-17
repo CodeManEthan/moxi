@@ -306,7 +306,7 @@ def test_the_catalog_offers_pi_with_its_rows():
     fields = {field["name"]: field for field in pi["fields"]}
     own = [row.name for row in catalog.load("pi") if row.settable]
     assert own == ["model", "thinking", "tools", "exclude_tools", "context_files",
-                   "skill_discovery", "prompt_templates", "mcp", "session_dir"]
+                   "skill_discovery", "prompt_templates", "mcp", "session_dir", "trust_cwd"]
     assert list(fields)[-len(own):] == own
     assert fields["thinking"]["values"] == [
         "off", "minimal", "low", "medium", "high", "xhigh", "max"]

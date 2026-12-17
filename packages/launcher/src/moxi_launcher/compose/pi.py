@@ -11,8 +11,15 @@ refuses one).
 
 **The session id** is minted before the start and passed as `--session-id`, so the
 launch is found by it from the first moment. A resume (`Context.resume`) passes
-`--session <U>` in its place, which opens the session it names. A fork is not built yet
-and is refused (`NotYet`).
+`--session <U>` in its place, which opens the session it names. A fork
+(`Context.fork_of`) passes `--fork <parent file> --session-id <U>`: the parent's absolute
+session file as its ready recorded it (`Context.pi_fork_file`), never its id; with none
+recorded it is refused `no-record-file`.
+
+**Folder trust** is settled on the argv (`Context.pi_trust`, `codex_trust.settle_pi`):
+`--approve` with `trust_cwd` on or no saved decision for the folder, nothing when Pi's
+`trust.json` saves one. The case and what was passed are recorded as the launch's `trust`
+value. The launcher never writes `trust.json`.
 
 **The first turn** (`common.first_turn`, its header line first) goes in a run file,
 `<runs>/<request id>.brief.md`, passed as its own `@<file>` word after `--` on every
@@ -51,6 +58,13 @@ from .common import Composition, Context, NoBrief, NotYet, PromptFile
 HARNESS = "pi"
 #: The flag that opens a session by id: a resume's, in the place of `--session-id`.
 RESUME_FLAG = "--session"
+#: The flag that starts a session from a copy of the parent's session file.
+FORK_FLAG = "--fork"
+#: The flag that trusts the project's own files for this run.
+APPROVE_FLAG = "--approve"
+#: The row a launch turns folder trust on with, and the value its trust is recorded as.
+TRUST_ROW = "trust_cwd"
+TRUST = "trust"
 #: The flag that gives Pi the seat's system prompt file.
 PROMPT_FLAG = "--append-system-prompt"
 #: The word that ends Pi's flags; the first turn follows it.
@@ -87,9 +101,11 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     values = tool_limit.composed(HARNESS, values)
     if not ctx.session_id:
         raise ValueError("a Pi launch needs its session id")
-    if ctx.fork_of:
-        raise NotYet("fork", "a fork of a Pi session is not built yet",
-                     "resume the session, or launch a new one")
+    fork = bool(ctx.fork_of) and not ctx.resume
+    if fork and not ctx.pi_fork_file:
+        raise catalog.Refused("fork", f"session {ctx.fork_of} has recorded no Pi session "
+                              "file to fork (no-record-file)",
+                              "the parent has not started a Pi session yet")
     if values.get("identity") and "comms" in ctx.modules:
         raise NotYet("identity", "a Pi launch with an identity needs comms' Pi wrapper "
                      "(moxi comms pi), which this comms does not offer",
@@ -137,10 +153,15 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     rows = catalog.load(HARNESS).rows
     flags: list[str] = [RESUME_FLAG, ctx.session_id] if ctx.resume else []
+    if fork:
+        flags += [FORK_FLAG, str(ctx.pi_fork_file)]
     for name in ORDER:
         if name in fit.applied:
             flags += rows[name].tokens(mode_, fit.applied[name], cwd=cwd)
     flags += [PROMPT_FLAG, prompt_file.path]
+    trust = ctx.pi_trust
+    if trust is not None and trust.level is not None:
+        flags.append(APPROVE_FLAG)
     if additions is not None:
         flags += list(additions.argv)
     argv = [HARNESS] + (["-p"] if mode_ == "print" else []) + flags + extra
@@ -165,6 +186,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     env.update(tool_limit.stamps(HARNESS, values, cwd))
     env.update(run_limit.stamps(values))
     recorded = common.recorded(HARNESS, asked, mode_, fit.not_applied)
+    if trust is not None:
+        recorded[TRUST] = trust.recorded()
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=text,
                        is_windows=ctx.windows)
     return Composition(harness=HARNESS, mode=mode_,
@@ -175,5 +198,6 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        warnings=tuple(warnings), compaction_controlled=controlled)
 
 
-__all__ = ["END", "EXTENSION_FLAG", "FIRST_TURN_LINE", "HARNESS", "ORDER", "PROMPT_FLAG",
-           "RESUME_FLAG", "UNSERVED", "UNSERVED_HINT", "compose", "mode"]
+__all__ = ["APPROVE_FLAG", "END", "EXTENSION_FLAG", "FIRST_TURN_LINE", "FORK_FLAG",
+           "HARNESS", "ORDER", "PROMPT_FLAG", "RESUME_FLAG", "TRUST", "TRUST_ROW", "UNSERVED",
+           "UNSERVED_HINT", "compose", "mode"]

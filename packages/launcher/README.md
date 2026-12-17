@@ -139,8 +139,9 @@ connects MCP servers. With turns installed, the launch loads turns' Pi extension
 extension reads the launcher's compaction control and cancels Pi's automatic compaction.
 On Windows, where turns cannot serve Pi's endpoint, a headless launch is refused before
 it starts because it would run unguarded. Terminal and slot launches still start and Pi's
-extension reports that turns is unavailable. Pi forks and comms identities are not built
-yet; the launcher refuses them instead of starting a different kind of session.
+extension reports that turns is unavailable. `moxi launcher fork` forks a Pi session
+(see Fork, below). Comms identities on Pi are not built yet; the launcher refuses them
+instead of starting a different kind of session.
 
 Set `moxi config set launcher compaction.enabled true` to keep every harness's own
 compaction default. While compaction is off, a launch cannot set
@@ -413,6 +414,16 @@ the folder, or the git project it belongs to, a trust level; with no entry there
 folder runs `trusted` for this launch only, written nowhere. A folder you want untrusted
 needs one `trust_level = "untrusted"` entry there. `preview` prints which case applied,
 and the launch records it as its `trust` value. The launcher never writes Codex's config.
+
+**Pi folder trust.** A Pi launch settles its folder's trust on the command line, so a
+launch in a fresh folder never waits at Pi's trust question. With the `trust_cwd` row on
+it passes `--approve`, which trusts the folder for this launch only. With it off, your Pi
+trust file (`trust.json` in Pi's agent folder) decides when it saves `true` or `false` for
+the folder or the nearest folder above it, matched as Pi matches paths (without case on
+Windows), and the launcher passes nothing; with no decision there, or a file that can't
+be read, the launch passes `--approve` for this launch only. `preview` prints which case
+applied, and the launch records it as its `trust` value. The launcher never writes Pi's
+trust file.
 
 **Antigravity folder trust.** Every Antigravity slot launch trusts its own folder for
 that launch through one inline settings object, so agy's folder-trust question no longer
@@ -1571,7 +1582,14 @@ session's conversation, live or not, and prints the new session's id; the sessio
 goes on as it was. Claude Code gets `--resume PARENT --fork-session` beside the session id
 the launcher mints. Codex needs turns' Codex host, which forks the thread with `--fork
 THREAD_ID` from moxi-turns 0.2.6 on; with an older turns the fork is refused `not-yet`,
-naming the version it needs. The fork runs in this terminal (`--target terminal`, the
+naming the version it needs. Pi gets `--fork PARENT_FILE --session-id NEW`: it names
+the parent by the absolute session file its newest ready recorded (turns' Pi adapter
+reports it, and the launch keeps it as a `record-path` event), never by id. A Pi parent
+with no file recorded is refused `no-record-file`. Before it starts, the fork waits up to
+30 seconds for that file to hold a whole user or assistant message, read through
+sessions' Pi reader; a file that holds none by then is refused `no-parent-file`, so fire
+the fork once the parent's first prompt is under way. A Pi fork with no model on its row
+runs the model of the parent file's newest request, as `provider/model`. The fork runs in this terminal (`--target terminal`, the
 default), a slot (`--target slot`, `--slot N` for one, else the lowest free one), or
 headless (`--target headless`). A headless Claude fork may take `--brief` or
 `--brief-file`, `--handoff-to`, `--warn-at`, and `--wall-clock-s`. It uses the prompt
@@ -1897,7 +1915,11 @@ preset or `[defaults]` naming a machine, and a machine choice in Home's box are 
 
 `moxi launcher signins [--harness H]... [--machine NAME] [--json]` reads, for each harness,
 where its command is and whether it is signed in, with the harness's own status command
-(`claude auth status`, `codex login status`), which spends no model request. A token the
+(`claude auth status`, `codex login status`, `pi auth check --no-refresh`), which spends
+no model request. Pi's check needs a model: a launch's sign-in read passes the launch's
+model with `--model`, and a read with no model, such as `signins` itself, can't tell and
+says to pick a model or run `pi auth login <provider>`. A harness's catalog names that
+flag as `model_flag` in its `[catalog.signin]` table. A token the
 provider revoked shows when the launch fails. Each launch on another machine reads its
 harness's sign-in there before anything is written:
 

@@ -950,7 +950,9 @@ def _remote_signin(composition: Composition, launch_env: Mapping[str, str]):
     """The harness's sign-in for a launch from another machine, read in its launch
     environment; raises the refusal its state calls for (see `signin`)."""
     where = here_name()
-    reading = signin_mod.read(composition.harness, launch_env, remote=True, where=where)
+    model = composition.values.get("model")
+    reading = signin_mod.read(composition.harness, launch_env, remote=True, where=where,
+                              model=str(model) if model else None)
     if reading.state == signin_mod.NOT_INSTALLED:
         raise NotInstalledThere(composition.harness, where, reading.found.tried
                                 if reading.found else ())

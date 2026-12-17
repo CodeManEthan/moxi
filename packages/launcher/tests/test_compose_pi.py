@@ -97,10 +97,17 @@ def test_a_resume_with_a_brief_sends_it_as_the_message():
     assert got.brief_file is not None and got.brief_file.text.endswith("carry on")
 
 
-def test_a_fork_is_refused_until_it_is_built():
-    with pytest.raises(NotYet) as refused:
+def test_a_fork_names_its_parent_by_its_recorded_file_beside_its_new_id():
+    parent = str(Path("/agent/sessions/--work--/2026_parent.jsonl"))
+    got = compose.compose(values(), ctx(fork_of="parent-session", pi_fork_file=parent))
+    assert list(got.argv) == ["pi", "--fork", parent, *HEAD, *SEAT]
+
+
+def test_a_fork_with_no_recorded_file_is_refused():
+    with pytest.raises(catalog.Refused) as refused:
         compose.compose(values(), ctx(fork_of="parent-session"))
-    assert refused.value.problem == "a fork of a Pi session is not built yet"
+    assert "no-record-file" in refused.value.problem
+    assert refused.value.hint == "the parent has not started a Pi session yet"
 
 
 ROWS = [
@@ -128,7 +135,7 @@ def test_each_pi_row_in_both_modes(row, flags, target):
 def test_the_order_covers_every_row_pi_s_catalog_spells():
     spelled = {name for name, row in catalog.load("pi").rows.items()
                if name not in catalog.launcher() and not row.retired}
-    assert spelled == set(pi.ORDER)
+    assert spelled == {*pi.ORDER, pi.TRUST_ROW}
 
 
 def test_extra_flags_go_after_the_rows_and_before_the_message():
