@@ -240,3 +240,42 @@ def test_the_build_mints_a_pi_session_id(monkeypatch):
     minted = got.argv[got.argv.index("--session-id") + 1]
     assert len(minted) == 36
     assert "session_id" not in got.values
+
+
+def test_a_named_launch_runs_through_comms_pi_wrapper():
+    got = compose.compose(values(identity="worker", scope="proj"),
+                          ctx(modules=frozenset({"comms", "turns"}), additions=TURNS))
+    assert list(got.argv) == ["moxi", "comms", "pi", "--name", "worker",
+                              "--scope", "proj", "--session-id", SID,
+                              "--", *SEAT]
+    assert "MOXI_TURNS_ENDPOINT" not in got.env
+    assert not got.warnings
+
+
+def test_a_named_launch_without_comms_warns_that_the_identity_is_ignored():
+    got = compose.compose(values(identity="worker"), ctx(modules=frozenset({"turns"}),
+                                                       additions=TURNS))
+    assert got.warnings == ("identity worker is ignored: comms is not installed",)
+    assert list(got.argv[:2]) == ["pi", "--session-id"]
+
+
+def test_a_named_fork_keeps_its_fork_word_for_the_wrapper():
+    parent = str(Path("/agent/sessions/--work--/2026_parent.jsonl"))
+    got = compose.compose(values(identity="worker"),
+                          ctx(modules=frozenset({"comms", "turns"}), additions=TURNS,
+                              fork_of="parent-session", pi_fork_file=parent))
+    tail = got.argv[got.argv.index("--") + 1:]
+    assert "--fork" in tail and parent in tail
+    assert "--session-id" not in tail
+
+
+def test_a_named_headless_launch_gives_the_wrapper_its_headless_flags():
+    got = compose.compose(values(target="headless", identity="worker"),
+                          ctx(brief="fix it", modules=frozenset({"comms", "turns"}),
+                              additions=TURNS, pi_leg=True))
+    assert got.mode == "print"
+    assert list(got.argv[:5]) == ["moxi", "comms", "pi", "--name", "worker"]
+    assert "--headless" in got.argv and "--brief" in got.argv
+    assert got.argv[got.argv.index("--") + 1] == "--append-system-prompt"
+    assert "-p" not in got.argv
+    assert got.argv[got.argv.index("--brief") + 1].endswith("fix it")

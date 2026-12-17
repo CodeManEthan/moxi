@@ -59,12 +59,13 @@ def test_parse_exit_refuses_a_harness_with_no_headless_launch(harness):
     """Only a harness whose wrapper takes the headless flags, the ones comms' API names
     in `HEADLESS`, has a rule to parse."""
     with pytest.raises(ValueError, match=f"{harness} has no headless launch; one of "
-                                         "claude, codex, opencode has"):
+                                         "claude, codex, opencode, pi has"):
         parse_exit(["done"], harness=harness)
     assert headless.HEADLESS == frozenset({
         "claude",
         "codex",
         "opencode",
+        "pi",
     })
 
 

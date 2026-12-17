@@ -38,6 +38,8 @@
   ahead of the text that fired the child, and in the first text of a brief in two parts.
   It is not a brief way of its own; `presets check` refuses a `brief_add` with no brief
   (`child-key`).
+- A Pi launch with a comms identity now runs through comms' Pi wrapper (`moxi comms pi --name ... --session-id ... -- <pi flags>`); a named headless launch gives the wrapper its headless flags and brief.
+
 - `moxi launcher fork` forks a Pi session: the fork runs `pi --fork PARENT_FILE
   --session-id NEW`, naming the parent by the session file its newest ready recorded
   (kept as a `record-path` launch event), and waits up to 30 seconds for that file to
