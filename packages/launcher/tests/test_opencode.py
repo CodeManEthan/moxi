@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from moxi import modules
 from moxi_launcher import catalog, compose, presets, store
 from moxi_launcher.compose import Context, common, opencode
 from moxi_launcher.presets import Request
@@ -774,7 +775,9 @@ def test_a_host_launch_writes_identity_instructions_and_posture_to_its_file(work
 
 
 def test_host_instruction_files_follow_turns_own_file(work, tmp_path):
-    from moxi_turns.opencode_host import launch_args
+    found = modules.load("turns", interface=compose.TURNS_INTERFACE)
+    if not found.ok:
+        pytest.skip("needs a turns that offers the interface the launcher calls")
 
     extra = [str(tmp_path / "one.md"), str(tmp_path / "two.md")]
     runs_dir = tmp_path / "runs"
@@ -783,7 +786,7 @@ def test_host_instruction_files_follow_turns_own_file(work, tmp_path):
     assert got.options_file is not None and got.instructions_file is not None
     common.write_prompt(got.options_file)
     common.write_prompt(got.instructions_file)
-    parsed = launch_args(got.argv[1:])
+    parsed = found.api.opencode.launch_args(got.argv[1:])
     assert "instructions" not in parsed["options"]
     assert parsed["instruction_files"] == extra
 
