@@ -1106,6 +1106,9 @@ def test_a_first_prompt_pi_fork_uses_the_prompt_events_measured_api(conn, tmp_pa
     assert got.warning is None and len(start.calls) == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: Python has no AF_UNIX there, and turns' Pi leg "
+                           "serves on a Unix socket")
 def test_a_first_prompt_hold_waits_for_the_parent_file_then_returns_the_child_report(
         conn, started, tmp_path):
     leg = pytest.importorskip("moxi_turns.claude_leg")
