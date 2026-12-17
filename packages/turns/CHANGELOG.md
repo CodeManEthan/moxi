@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A reporting child whose duty awaits the main agent's reply (`await_by`) now waits for it
+  inside its Stop, up to the new setting `report.await_wait_ms` (default 60000), instead
+  of within `stop_handler.wait_ms` alone. A child that is ready before the reply no longer
+  stops again every couple of seconds, a model turn each time: the wait ends when the
+  reply is steered in, at the run limit, or at the bound, where the Stop is refused once
+  as before. Only a Stop whose sole refusal would be the await waits: a steer the child
+  has not seen ends the wait at once and is quoted, and a report the check refuses gets
+  that refusal at once, ahead of the await, counted against `tries` as any of the check's
+  refusals is. A report sent during the wait is the one decided. The endpoint names each
+  session's Stop bound (`Endpoint.stop_bound_s`), and the Claude host's Stop hook, Codex's
+  Stop ping and the first line the Claude Code plugin and Pi's extension read are written
+  from it, each held under its harness's own limit (`Harness.stop_ceiling_s`: 25 s on the
+  plugin's path, 600 s on Codex). Every other session, and every harness that cannot
+  steer, keeps `stop_handler.wait_ms` as before. 0 turns the longer wait off.
 - `moxi_turns.refused_command(env, words)` names the child whose parent refusal in a
   session's `MOXI_TURNS_REFUSE` stamp covers a command (a `command:<words>` entry whose
   words start the command, read by the guard's own word rules, so it answers refused
