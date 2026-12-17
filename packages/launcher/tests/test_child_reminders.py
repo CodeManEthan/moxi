@@ -289,19 +289,39 @@ def fired_text(tmp_path, monkeypatch, **values) -> str:
     return texts[0]
 
 
+OWN_NOTICE = "You are the helper. Do the recall yourself."
+
+
+def test_the_fork_notice_key_defaults_to_empty_and_keeps_its_text():
+    assert children.KEYS["fork_notice"].default == ""
+    got = children.check_child("probe", {"target": ["headless"], "fork_notice": OWN_NOTICE},
+                               "claude", available=every, conditions=every, briefs=every)
+    assert got.settings["fork_notice"] == OWN_NOTICE
+
+
 @pytest.mark.parametrize("values", [{"parent_instructions": "Ask helper."},
                                     {"parent_reminder": REMIND}])
-def test_a_fork_told_about_to_its_parent_ends_its_first_turn_with_the_line(
+def test_a_fork_told_about_to_its_parent_ends_its_first_turn_with_the_general_line(
         tmp_path, monkeypatch, values):
     text = fired_text(tmp_path, monkeypatch, **values)
-    assert text.endswith(firing.SELF_NOTICE.format(name="helper"))
+    assert text.endswith("\n\nYou are helper. Don't call helper; do that work yourself.")
 
 
-@pytest.mark.parametrize("values", [{}, {"start": "fresh", "parent_reminder": REMIND}])
+@pytest.mark.parametrize("values", [{"parent_instructions": "Ask helper."},
+                                    {"parent_reminder": REMIND}, {}])
+def test_a_fork_that_sets_its_notice_ends_its_first_turn_with_it_as_written(
+        tmp_path, monkeypatch, values):
+    text = fired_text(tmp_path, monkeypatch, fork_notice=OWN_NOTICE, **values)
+    assert text.endswith(f"\n\n{OWN_NOTICE}")
+    assert "Don't call helper" not in text
+
+
+@pytest.mark.parametrize("values", [{}, {"start": "fresh", "parent_reminder": REMIND},
+                                    {"start": "fresh", "fork_notice": OWN_NOTICE}])
 def test_a_fresh_child_or_one_its_parent_is_not_told_about_gets_no_line(
         tmp_path, monkeypatch, values):
     text = fired_text(tmp_path, monkeypatch, **values)
-    assert firing.SELF_NOTICE.format(name="helper") not in text
+    assert "Don't call helper" not in text and OWN_NOTICE not in text
 
 
 # -- the texts that name moxi sessions read ---------------------------------------------------

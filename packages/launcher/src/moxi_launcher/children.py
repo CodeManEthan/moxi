@@ -184,6 +184,9 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
                                      doc="Main-loop tool calls in a turn between parent "
                                      "reminders on tool calls; 0 adds none there.",
                                      label="Parent reminder calls"),
+    "fork_notice": KeySpec(_STR, "", doc="The line a fork's first turn ends with; empty "
+                           "gives the general line naming the child.",
+                           label="Fork notice"),
     "hold": KeySpec(_ENUM, "none", ("none", "timed", "until-report"),
                     doc="How long the parent waits after starting the child."),
     "hold_s": KeySpec(_INT, 10, low=1, high=600,

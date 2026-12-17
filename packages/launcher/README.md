@@ -939,8 +939,12 @@ as written: what the parent should keep in mind, such as when to ask the child.
 
 A fork child whose preset sets `parent_instructions` or `parent_reminder` reads, in its
 copy of the parent's conversation, what the parent was told about it. Its first turn
-ends with one line saying that this text is about the fork itself, so it does what the
-parent was told to ask it for.
+ends with one line telling it that it is that child, so it does what the parent was
+told to ask it for. `fork_notice` is that line, as written; left empty (the default),
+the line is `You are NAME. Don't call NAME; do that work yourself.`, with the child's
+name. A fork that sets `fork_notice` ends its first turn with it whether or not the
+parent is told about it. A fresh child, and a later turn of a running child, get no
+such line.
 
 The launcher's own texts that name `moxi sessions read` (the relaunch handoff's line and
 hints, below) leave the command out for a session its children refuse it, as turns'

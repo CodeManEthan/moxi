@@ -23,7 +23,8 @@ turns at once. The process, its output appended to `STATE/runs/<invocation>.log`
    `declined`, a builder that raises or overruns `launch-failed`. A fork whose preset
    sets `parent_instructions` or `parent_reminder` carries, in its copy of the
    conversation, text addressed to the main agent about this child, so its first turn
-   ends with `SELF_NOTICE`: that text is about the fork itself;
+   ends with its `fork_notice`, or `SELF_NOTICE` when that is empty: that text is about
+   the fork itself. A fork that sets only `fork_notice` ends its first turn with it too;
 4. launches the child (`launch_child`): a child reporting to its parent is granted its
    sender by comms for the new launch, and the fork of the parent goes into the first
    place of its `target` list that runs here (a slot, else headless) with the brief as
@@ -123,21 +124,23 @@ RUN_OPEN, FORCED = "run-open", "forced"
 ASK_AGAIN = ("held", RUN_OPEN)
 #: The lifetime whose child takes each later firing as a turn of its own.
 WITH_PARENT = "with-parent"
-#: The line a fork's first turn ends with when its parent was told about it: the
-#: fork reads, in its copy of the conversation, what the main agent was told to ask it.
-SELF_NOTICE = ("The instructions and reminders above in this conversation that tell the "
-               "main agent about its child {name} are about you: you are {name}, so do "
-               "yourself what they say to ask {name} for.")
+#: The general line a fork's first turn ends with when its parent was told about it
+#: and its preset sets no `fork_notice`: the fork reads, in its copy of the
+#: conversation, what the main agent was told to ask it.
+SELF_NOTICE = "You are {name}. Don't call {name}; do that work yourself."
 
 
 def self_notice(child: Mapping[str, Any], name: str) -> str | None:
-    """`SELF_NOTICE` for a fork child (`start = "fork"`) whose preset tells its parent
-    about it (`parent_instructions` or `parent_reminder`), or None."""
+    """The line a fork child's (`start = "fork"`) first turn ends with, or None. A fork
+    whose preset sets `fork_notice`, `parent_instructions` or `parent_reminder` gets its
+    `fork_notice` as written, else `SELF_NOTICE` naming it."""
     if str(child.get("start") or "fork") != "fork":
         return None
-    if not child.get("parent_instructions") and not child.get("parent_reminder"):
+    own = str(child.get("fork_notice") or "")
+    if not own and not child.get("parent_instructions") \
+            and not child.get("parent_reminder"):
         return None
-    return SELF_NOTICE.format(name=name)
+    return own or SELF_NOTICE.format(name=name)
 
 
 @dataclass(frozen=True)

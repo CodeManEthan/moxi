@@ -607,7 +607,8 @@ def test_a_running_with_parent_child_takes_the_later_brief_as_its_next_turn(
 
 
 @pytest.mark.parametrize("told", [{"parent_instructions": "Ask sub."},
-                                  {"parent_reminder": "Recall is sub's: ask it."}])
+                                  {"parent_reminder": "Recall is sub's: ask it."},
+                                  {"fork_notice": "You are sub. Do it yourself."}])
 def test_a_running_fork_its_parent_is_told_about_gets_no_line_on_a_later_turn(
         conn, monkeypatch, told):
     parent(conn)
