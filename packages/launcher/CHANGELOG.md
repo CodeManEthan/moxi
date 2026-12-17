@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- An ask by name, `moxi launcher child NAME "<what>"`, no longer ends a running
+  `until-report` child. Under `refire = "replace"`, the default, it used to start a new
+  firing at once that ended the running one; now every ask of an `until-report` child
+  goes through the child's feed whatever `refire` says: it fires only when no child runs
+  and nothing waits, and otherwise is queued and steered into the running child's turn
+  under `The main agent asks:`. `refire` now decides only what a prompt's firing does.
+  The ask and every firing the feed makes register with turns' `keep_open`: while the
+  parent's endpoint holds an invocation of the child `open` or `in-flight`, nothing is
+  registered or ended and the ask is queued for that child. Under `replace` each
+  prompt's firing is the one later asks go to, a failed start frees the feed under
+  either value, and a prompt that can't write the feed's state still fires. A child that
+  can take a steer (a `session`-route child on a harness turns steers) is told on its
+  first turn that asks arrive in its turn; under `feed` the existing line now has the
+  same condition. `moxi launcher child --wait` prints `queued for its running fork` for
+  a queued ask and does not wait on it. Reply feeds (`parent_replies`) still need
+  `refire = "feed"`.
+- A child preset's new `brief_add` key adds its own text to the brief its one brief way
+  gives (`brief`, `brief_file` or `brief_from`): below that brief after a blank line,
+  ahead of the text that fired the child, and in the first text of a brief in two parts.
+  It is not a brief way of its own; `presets check` refuses a `brief_add` with no brief
+  (`child-key`).
 - `moxi launcher fork` forks a Pi session: the fork runs `pi --fork PARENT_FILE
   --session-id NEW`, naming the parent by the session file its newest ready recorded
   (kept as a `record-path` launch event), and waits up to 30 seconds for that file to

@@ -517,6 +517,21 @@ def test_feed_paths_hash_both_session_and_child(feed_env):
     assert "parent" not in path.name and "child" not in path.name
 
 
+def test_replies_are_not_fed_to_a_child_a_prompt_replaces(monkeypatch):
+    row = SimpleNamespace(request_id="launch-1",
+                          values={"children": [child(refire="replace")]},
+                          child_of=None, child=None, lifetime=None)
+    monkeypatch.setattr(listeners, "open_store", lambda: Closed())
+    monkeypatch.setattr(listeners, "claim", lambda _event, _conn: row)
+    sent = []
+    monkeypatch.setattr(feed, "append_reply",
+                        lambda _parent, _request, _child, text, **_kw: sent.append(text) or True)
+    listen_children._replied.clear()  # noqa: SLF001 -- listener process state
+    listen_children.after_tool(event(reply_text="First"))
+    listen_children.turn(event(reply_text="First and second"))
+    assert sent == []
+
+
 def test_the_rest_of_a_brief_queues_only_for_its_current_invocation(feed_env):
     spawned = []
     assert not feed.append_brief(PARENT, "launch-1", CHILD, "inv-1", "hits",

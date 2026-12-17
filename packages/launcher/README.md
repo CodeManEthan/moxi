@@ -888,6 +888,18 @@ seconds; one that raises or runs past that launches nothing and is logged. A `br
 naming no registered builder is refused at check. A session child is named
 `<name>-<parent's session name>`.
 
+`brief_add` is text a preset adds to the brief its one way gives, so a preset can keep a
+module builder's brief and add lines of its own. It goes below that brief after a blank
+line, ahead of the text that fired the child, and when the brief comes in two parts it
+goes with the first. It is not a fourth way: one of the three still sets the brief, and a
+`brief_add` with none of them is refused at check (`child-key`).
+
+```toml
+[child.helper]
+brief_from = "memory.recall"
+brief_add = "Quote each claim you check in the words it was made in."
+```
+
 A child with `trigger = "prompt-submit"` fires at each prompt of its parent that its
 `trigger_prompts` admits: `own`, the prompts you type, or `own-and-deliveries`, those and
 turns deliveries such as comms mail, less mail whose every sender is one of this launch's
@@ -901,27 +913,49 @@ comms name for a report, or slots don't run here) launches nothing and adds one 
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
 
-`refire` says what another firing does to an `until-report` child. `replace` (the
-default) ends the earlier firing and launches the next one. `feed` fires immediately when
-there is no running or queued firing; otherwise it queues the prompt or a named
-`moxi launcher child NAME "<what>"` ask, then steers it into the running child's turn
-under its own heading. A prompt or ask that waits past the earlier child's end starts a
-new child; a reply never starts one. The child's first turn says that later prompts,
-replies and asks may arrive this way. A child harness turns cannot steer is refused
-`not-yet`.
+`refire` says what a prompt's firing does to an `until-report` child that still runs.
+`replace` (the default) ends the earlier firing and launches the next one. `feed` fires
+immediately when there is no running or queued firing; otherwise it queues the prompt,
+then steers it into the running child's turn under its own heading. A prompt that waits
+past the earlier child's end starts a new child; a reply never starts one. The child's
+first turn says that later prompts, replies and asks may arrive this way. A child harness
+turns cannot steer is refused `not-yet`. `refire` has no effect with
+`lifetime = "with-parent"`, whose later firings already become later turns;
+`presets check` warns about that pairing.
 
 Such a child (`refire = "feed"` with `lifetime = "until-report"`) starting a new launch
 need not wait for a slow brief. Its builder is called with `later_ok` set in the facts
 and may return a pair: the brief's first text, which the child starts on at once, and a
-function of no arguments that builds the rest. Once the parent has the launch, the
+function of no arguments that builds the rest. The first text takes the child's
+`brief_add` and the text that fired it. Once the parent has the launch, the
 firing runs that function within the same bound as the builder and steers what it
 returns into the child's open turn under "The rest of your brief:", waiting for the
 child's first turn when it isn't up yet. A rest that fails, runs past the bound or gives
 no text sends one line saying it found nothing, so the child never waits on it. The rest
 goes only to the firing it was built for: once another firing or none is current, it is
 dropped. A builder called without `later_ok` returns the whole brief, as always; a pair
-there launches nothing. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
-already become later turns; `presets check` warns about that pairing.
+there launches nothing.
+
+An ask by name, `moxi launcher child NAME "<what>"`, never ends a running `until-report`
+child, whatever `refire` says. With no child running and nothing queued it fires a new
+one, and the command prints `child NAME fired: ID`. Otherwise it queues the ask, prints
+`child NAME queued for its running fork`, and the ask is steered into the running
+child's turn under `The main agent asks:`; it starts a new child only once that one has
+ended. The ask and every firing the feed makes register with turns' `keep_open`, so the
+parent's endpoint decides it: while it holds an invocation of the child that is `open`
+or `in-flight`, it registers nothing and ends nothing, and the ask is queued for that
+child even when the feed had lost track of it. A turns without `keep_open` registers as
+it did before. Under `replace` each prompt's firing becomes the one asks go to, and asks
+still queued when a prompt replaces the child go to the new one; an ask already steered
+into the replaced child goes with it. A prompt under `replace` that can't write the
+feed's state is logged and fires all the same.
+
+A child under `replace` is told on its first turn that asks arrive this way, and one
+under `feed` that prompts, replies and asks do, only when it can take a steer: a
+`session`-route child on a harness turns can steer. A subagent-route child, or a child
+harness turns cannot steer, gets no such line, since there an ask waits for the running
+child to end and then starts a new one. A child that cannot take a steer and has no life
+bound (`run_limit_s = 0`) holds an ask until it reports or its session ends.
 
 `parent_replies` is `none` (the default), `feed`, or `feed-and-wait`. The latter two feed
 the not-yet-fed part of the parent's visible reply from the person's own turn into an
@@ -982,7 +1016,9 @@ subagent child left at `with-parent`, the default, is refused `not-yet`. An agen
 a line apiece, with the command that starts it. `moxi launcher child --wait [--wait-s
 SECONDS]` waits until the newest firing of each child the session fired that way has
 reported or ended, at most SECONDS (300 by default), and prints one line per child with
-its state: `fired` (no launch yet), `running`, `reported` or `ended`. It exits 1 when the
+its state: `fired` (no launch yet), `running`, `reported` or `ended`. It waits only on
+firings: an ask by name that was queued for a child already running reads `queued for its
+running fork`, which the wait does not wait on and is no failure. It exits 1 when the
 bound passed first.
 
 A child preset with `status = "parent-tools"` puts a status line on its parent's tool
@@ -1005,8 +1041,10 @@ Every fired child's first turn holds the text that fired it. A `brief` or `brief
 brief gets it below, after a blank line and the line `The text that fired you:`; a
 `brief_from` builder's brief gets it there unless the builder quoted it word for word on
 lines of its own (met inside a line, or with its spacing changed, it gets it a second
-time); a fresh child whose `context` is `prompt` or `recent-turns` already has it ahead
-of its brief and gets nothing more. An empty text adds nothing.
+time; a `brief_add` that quotes it does not count); a fresh child whose `context` is
+`prompt` or `recent-turns` already has it ahead of its brief and gets nothing more. An
+empty text adds nothing. A child's `brief_add` goes between the brief and that line, and
+stays when the text is left out.
 
 A child preset may turn on children of its own, as a seat preset does:
 

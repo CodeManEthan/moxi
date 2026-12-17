@@ -669,6 +669,13 @@ bound only the invocation's open state from its `launched` word; an accepted rep
 keeps its existing flight bound. A nothing-found answer a child delivers
 (`deliver_nothing_found`) travels like any report; with it off, it is only logged.
 
+A newer firing of a child that lives until its report ends an earlier `open` invocation
+of the same child `superseded`. `Session.register_invocation(keep_open=True)` asks the
+endpoint to keep the earlier one instead: while an invocation of the same child is
+`open` or `in-flight`, it registers nothing, ends nothing, and answers
+`{"state": "owed", "invocation": ID}` with that invocation's id, so the caller can send
+its work to the running child. A `with-parent` registration ignores `keep_open`.
+
 A child may run as a subagent in its parent's session: the fork request takes a
 `name` for the agent list and may start fresh, with no context; a fresh fork may
 carry a model (`Session.fork(model=)`), which its subagent spawn runs on. A fork request may

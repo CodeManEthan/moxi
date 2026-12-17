@@ -44,10 +44,10 @@ the tool-limit rows (`FORK_ROWS`); a fork setting a copied row is refused
 
 **Refusals**, each a `ChildRefused` with its code: `unknown-child`, `child-conflict`,
 `child-key` (a key no child takes, a key of the wrong type or out of range, a `from`
-chain deeper than one, a brief set two ways), `child-fork-row`, `child-needs` (an unmet
-need: a module or a condition, from the child's keys or its `requires`),
-`child-no-parent`, `child-no-caller`, and `not-yet` (a value this launcher can't run
-yet).
+chain deeper than one, a brief set two ways, a `brief_add` with no brief),
+`child-fork-row`, `child-needs` (an unmet need: a module or a condition, from the
+child's keys or its `requires`), `child-no-parent`, `child-no-caller`, and `not-yet` (a
+value this launcher can't run yet).
 
 **Where a session child runs** is the first of its `target` list that can run here
 (`target_here`): `slot` where slots run, `headless` everywhere, so `["slot",
@@ -72,13 +72,17 @@ names children of its own is refused (`child-key`).
 below the brief under `FIRE_HEADING`, unless it is empty or the first turn already holds
 it: a fresh child whose context copies it, or a builder's brief that quotes it word for
 word on lines of its own (`quotes_fire_text`). A `brief` or `brief_file` brief always
-gets it.
+gets it. A child's `brief_add` goes between the brief and the fire text, after a blank
+line: text a preset adds to the brief its one brief way gives, a module builder's
+included. It is not a brief way of its own: set with none of the three, it is refused
+(`child-key`).
 
 **A brief in two parts.** A firing that can steer a later part into its child sets
 `BriefFacts.later_ok`; a `brief_from` builder called with it may return a pair, the
 brief's first text and a function of no arguments that builds the rest (`Brief.later`).
-The fire text goes with the first text, and the firing runs the rest after the launch
-(`later_text`). A pair given to a firing without `later_ok` fails its launch.
+The `brief_add` and the fire text go with the first text, and the firing runs the rest
+after the launch (`later_text`). A pair given to a firing without `later_ok` fails its
+launch.
 
 `resolve_on` is what a launch calls: the children on, each `Child` with its settings
 resolved and checked. The launch row records them under `children`.
@@ -170,6 +174,8 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
                           label="Brief file"),
     "brief_from": KeySpec(_STR, "", doc="A module brief builder, as module.name.",
                           label="Brief builder"),
+    "brief_add": KeySpec(_STR, "", doc="Text added below the brief, ahead of the text "
+                         "that fired the child.", label="Added to the brief"),
     "trigger": KeySpec(_ENUM, "none", ("prompt-submit", "none"),
                        doc="The parent event that starts this child."),
     "trigger_prompts": KeySpec(_ENUM, "own", ("own", "own-and-deliveries"),
@@ -279,6 +285,11 @@ def _adapter_capabilities(harness: str) -> frozenset[str]:
     if not found.ok or found.api is None:
         return frozenset()
     return frozenset(found.api.adapter_capabilities(harness))
+
+
+def can_steer(harness: str) -> bool:
+    """Whether turns can steer a running turn of `harness`."""
+    return "steer" in _adapter_capabilities(harness)
 
 
 def _checklist_problems(name: str, entries: Sequence[str]) -> list[ChildRefused]:
@@ -787,6 +798,10 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
     if len(ways) > 1:
         refuse("child-key", f"the brief is set two ways ({', '.join(ways)})",
                "keep one of them")
+    if not reads_refused("brief_add", "brief", "brief_file", "brief_from") \
+            and str(settings["brief_add"]).strip() and not ways:
+        refuse("child-key", "brief_add has no brief to add to",
+               "set brief, brief_file or brief_from, or drop brief_add")
     if not reads_refused("brief_from") and settings["brief_from"] \
             and not _BRIEF_FROM.fullmatch(str(settings["brief_from"])):
         refuse("child-key", f"brief_from {settings['brief_from']!r} must be "
@@ -842,7 +857,7 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
     if not reads_refused("refire", "lifetime", "harness") \
             and settings["refire"] == "feed" \
             and settings["lifetime"] == "until-report" \
-            and "steer" not in _adapter_capabilities(child_harness):
+            and not can_steer(child_harness):
         refuse("not-yet", f"refire = 'feed' is not built yet on {child_harness}, where "
                "turns cannot steer a running turn", _hint_leave_out(name))
     if not reads_refused("parent_replies") \
@@ -1176,11 +1191,12 @@ def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = N
                 bound_s: float | None = None) -> Brief:
     """The child's brief for one firing: its `brief`, its `brief_file` read, or its
     `brief_from` builder called with `facts` and bounded by `bound_s`
-    (`brief_bound_s`), with the fire text (`facts.prompt`) below it
-    (`with_fire_text`). A builder that returns None declines; one that raises, overruns
-    or returns no text fails the launch, and is logged. A builder called with
-    `facts.later_ok` that returns a pair gives the first text, which takes the fire
-    text, and `later`. Never raises."""
+    (`brief_bound_s`), with the child's `brief_add` and then the fire text
+    (`facts.prompt`) below it (`with_fire_text`). A builder that returns None
+    declines; one that raises, overruns or returns no text fails the launch, and
+    is logged. A builder called with
+    `facts.later_ok` that returns a pair gives the first text, which takes the
+    `brief_add` and the fire text, and `later`. Never raises."""
     got = _brief(child, facts, entries=entries, bound_s=bound_s)
     if got.outcome != BUILT:
         return got
@@ -1190,19 +1206,23 @@ def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = N
 
 def with_fire_text(brief: str, text: str, settings: Mapping[str, object], *,
                    heading: str = FIRE_HEADING) -> str:
-    """`brief` with the fire text `text` below it, after a blank line and `heading`;
-    `brief` as it is when `text` is empty, when the child is a fresh one whose context
-    puts it ahead of the brief (`first_turn`), or when the brief is a `brief_from`
-    builder's that quotes it (`quotes_fire_text`). A `brief` or `brief_file` brief that
+    """`brief` with the child's `brief_add` below it after a blank line, when it sets
+    one, and the fire text `text` below that, after a blank line and `heading`. The fire
+    text is left out when it is empty, when the child is a fresh one whose context puts
+    it ahead of the brief (`first_turn`), or when the brief is a `brief_from` builder's
+    that quotes it (`quotes_fire_text`); whether it quotes it is read from the
+    builder's text alone, never from `brief_add`. A `brief` or `brief_file` brief that
     happens to contain the text still gets it below."""
+    added = str(settings.get("brief_add") or "").strip()
+    head = f"{brief.rstrip()}\n\n{added}" if added else brief
     if not text:
-        return brief
+        return head
     if settings.get("start") == "fresh" and settings.get("context") in _CONTEXT_HOLDS_TEXT:
-        return brief
+        return head
     from_builder = not settings.get("brief") and not settings.get("brief_file")
     if from_builder and quotes_fire_text(brief, text):
-        return brief
-    return f"{brief.rstrip()}\n\n{heading}\n{text}"
+        return head
+    return f"{head.rstrip()}\n\n{heading}\n{text}"
 
 
 #: The start list entry the launcher's `start` row answers under: its module's name.
@@ -1663,6 +1683,7 @@ __all__ = [
     "brief_bound_s",
     "build_brief",
     "builders",
+    "can_steer",
     "check_child",
     "check_child_keys",
     "check_child_problems",
