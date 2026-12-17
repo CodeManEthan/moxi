@@ -446,7 +446,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `report.ended` | `{invocation, end, reason?, by?}` | `{taken, state, end}` |
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
 | `invocation` | `{invocation}` | `{state, end}` |
-| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?}` | `{state, end}` |
+| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?, keep_open?}` | `{state, end}`, or `{state, invocation}` when owed |
 | `report` | `{text}` | `{held, reason, invocation}` |
 | `interactions` | `{}` | `{interactions}` |
 | `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
@@ -867,17 +867,21 @@ changes nothing.
 - `invocation {invocation}`: reads the invocation's `state` and `end` and writes nothing,
   so the process firing a newer child can wait for an earlier one's flight to end.
 - `invocation.register {invocation, child, hold?, wait_s?, launch_s?, lifetime?,
-  delivery?, late_report?}`: registers an invocation for a firing made outside a
-  prompt, as a prompt row's `Fired` answer does, with its delivery and late report.
+  delivery?, late_report?, keep_open?}`: registers an invocation for a firing made outside
+  a prompt, as a prompt row's `Fired` answer does, with its delivery and late report.
+  With `keep_open` true, for a child that lives until its report, while an invocation of
+  the same child is `open` or `in-flight` the endpoint registers nothing and ends
+  nothing, and answers `{state: "owed", invocation}` with that invocation's id (the
+  newest such). `keep_open` is false when absent; a `with-parent` registration ignores it.
 
 The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
 flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an
 `open` invocation gets no `launched`, no `report.accepted` and no end within the launch
 bound its firing named. `superseded` comes when a newer firing of the same child that
-lives until its report is registered while the earlier one is `open`. Each end is logged
-for the session and told to its listeners as an `invocation` event. When the endpoint
-ends, every invocation still open or in flight is logged `parent-gone`. An invocation
-that ends `failed` with no hold of a prompt open on it is told to the session: the line
+lives until its report is registered, without `keep_open`, while the earlier one is
+`open`. Each end is logged for the session and told to its listeners as an `invocation`
+event. When the endpoint ends, every invocation still open or in flight is logged
+`parent-gone`. An invocation that ends `failed` with no hold of a prompt open on it is told to the session: the line
 `[child NAME failed to report: REASON]` is steered into the running turn, or handed in as
 a turn of its own when none runs.
 
