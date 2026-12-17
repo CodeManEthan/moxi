@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The unused standalone OpenCode adapter and the tests that launched it are gone.
+  OpenCode bindings use the hosted adapter on turns' host.
 - Operator reply debts now use the configured operator name shown on the message. A
   reply to that name or to `operator` pays the debt, while an unanswered row and the
   owed status name the configured operator.
