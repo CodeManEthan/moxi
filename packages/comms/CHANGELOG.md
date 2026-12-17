@@ -10,8 +10,9 @@
 
 - `moxi comms opencode` runs on turns' OpenCode host, as `moxi comms codex` runs on
   turns' Codex host: a `--name` form taking the host's flags (`--model`, `--agent`,
-  `--options-file`, `--instructions-file`, joined after layer one, `--auto-approve`,
-  `--resume`, `--fork`, `--no-window`), and the roster form, which still chooses a free
+  `--options-file`, `--instructions-file`, joined after layer one, repeatable
+  `--instruction-file`, passed after it, `--auto-approve`, `--resume`, `--fork`,
+  `--no-window`), and the roster form, which still chooses a free
   model at launch, now from `opencode models --verbose` in the order of OpenCode's model
   list file, and passes it as `--model` and `small_model`. comms runs no OpenCode server
   of its own and posts no reminder itself; the reply check runs in the host's stop

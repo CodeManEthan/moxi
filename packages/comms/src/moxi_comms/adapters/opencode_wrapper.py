@@ -3,7 +3,8 @@ starts an OpenCode session with a comms identity, through turns' OpenCode host.
 
     moxi comms opencode --name NAME [--scope SCOPE | --global] [--director NAME]...
                         [--no-policy-directors] [--model M] [--agent A]
-                        [--options-file F] [--instructions-file F] [--auto-approve]
+                        [--options-file F] [--instructions-file F]
+                        [--instruction-file F]... [--auto-approve]
                         [--resume SESSION | --fork SESSION] [--no-window] [--dry-run]
     moxi comms opencode --name NAME [...the same...] --headless [--exit WHEN]...
                         (--brief TEXT | --brief-file F) [--dry-run]
@@ -27,7 +28,8 @@ Where it differs from the Codex wrapper:
     host's own launch additions, from the token and URL stamped in its environment.
   * **Instructions.** The caller's `--instructions-file F` is taken, not refused: the
     wrapper writes one 0600 file in the session's runtime directory, layer one, a blank
-    line, then F's text, so a seat's text can't hide layer one.
+    line, then F's text, so a seat's text can't hide layer one. Each repeatable
+    `--instruction-file F` stays separate and follows that file on the host's line.
   * **`--resume SESSION` and `--fork SESSION`** pass to the host. A resume is reported
     as a resume of SESSION; a fork is a new session, the host's copy of SESSION.
   * **The window.** The `--name` form opens the host's window unless `--no-window` or
@@ -126,6 +128,8 @@ class Launch(hosted_wrapper.HostedLaunch):
 
     #: The caller's own instructions, joined after layer one; None for none.
     caller_instructions: str | None = None
+    #: Extra OpenCode instruction files, in the order the caller passed them.
+    instruction_files: list[str] = field(default_factory=list)
     #: A roster launch's row models, from which `choose_model` picks.
     wanted: list = field(default_factory=list)
     #: The model a roster launch chose, written as `small_model` to its options file.
@@ -144,6 +148,8 @@ class Launch(hosted_wrapper.HostedLaunch):
 
     def host_argv(self, host) -> list[str]:
         argv = super().host_argv(host)
+        for path in self.instruction_files:
+            argv += ["--instruction-file", path]
         if self.small_model:
             argv += ["--options-file", str(self.options_path)]
         return argv
@@ -261,6 +267,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             ("--model", args.model), ("--agent", args.agent),
             ("--options-file", args.options_file),
             ("--instructions-file", args.instructions_file),
+            ("--instruction-file", args.instruction_file or None),
             ("--auto-approve", args.auto_approve or None),
             ("--resume", args.resume), ("--fork", args.fork)) if value is not None]
         if given:
@@ -295,6 +302,8 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
     asked = ["--cwd", cwd, *flags]
     if caller_file is not None:
         asked += ["--instructions-file", caller_file]
+    for path in args.instruction_file:
+        asked += ["--instruction-file", path]
     read = launch_args(asked)
     tools_url, tools_why = endpoint() if endpoint is not None else (None, "")
     choice = _opencode_comms(agent)
@@ -305,6 +314,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
                   tools_url=tools_url, tools_why=tools_why, resume=read["resume"],
                   exit_rule=exit_rule, brief=brief,
                   caller_instructions=read["instructions"], wanted=wanted,
+                  instruction_files=read["instruction_files"],
                   log_level=args.log_level or "INFO")
 
 
@@ -392,6 +402,8 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     host.add_argument("--options-file", metavar="F", help="a JSON object of OpenCode config")
     host.add_argument("--instructions-file", metavar="F",
                       help="instructions joined after comms' own")
+    host.add_argument("--instruction-file", action="append", default=[], metavar="F",
+                      help="an extra OpenCode instruction file")
     host.add_argument("--auto-approve", action="store_true",
                       help="with no window, answer every permission ask once")
     session = host.add_mutually_exclusive_group()

@@ -522,7 +522,8 @@ roster form keeps the free-model choice and opens a window by default:
 ```text
 moxi comms opencode --name NAME [--scope SCOPE | --global] [--director NAME]...
                     [--no-policy-directors] [--model M] [--agent A]
-                    [--options-file F] [--instructions-file F] [--auto-approve]
+                    [--options-file F] [--instructions-file F]
+                    [--instruction-file F]... [--auto-approve]
                     [--resume SESSION | --fork SESSION] [--no-window] [--dry-run]
 moxi comms opencode --name NAME [...the same...] --headless [--exit WHEN]...
                     (--brief TEXT | --brief-file F) [--dry-run]
@@ -541,7 +542,8 @@ directors = ["main"]
 
 **What runs.** The wrapper checks the whole host line with turns' own parser, starts the
 adapter, waits for its bind, writes layer one followed by the caller's instructions,
-and starts `moxi-turns-opencode-host`. The host owns `opencode serve`, the event stream,
+then passes each repeatable `--instruction-file` after that file, and starts
+`moxi-turns-opencode-host`. The host owns `opencode serve`, the event stream,
 the window, prompt posting, supervision and the session tree. The wrapper opens the
 host's window unless `--no-window` or `--headless`; the roster form opens it too. A bind
 the daemon does not answer in 15 seconds exits 75 and starts no host.

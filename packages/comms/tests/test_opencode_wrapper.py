@@ -45,6 +45,7 @@ def host_flags(tmp_path) -> dict:
         "agent": ["--agent", "plan"],
         "auto_approve": ["--auto-approve"],
         "fork": ["--fork", "ses_2"],
+        "instruction_file": ["--instruction-file", str(options)],
         "instructions_file": ["--instructions-file", str(options)],
         "model": ["--model", "prov/m"],
         "options_file": ["--options-file", str(options)],
@@ -67,14 +68,34 @@ def test_every_flag_of_turns_host_grammar_passes_the_wrapper_and_turns_parser(tm
         launch = plan("--name", "probe", *argv, cwd=tmp_path)
         if flag == "--instructions-file":
             assert launch.caller_instructions == '{"share": "disabled"}'
+        elif flag == "--instruction-file":
+            assert launch.instruction_files == [str(tmp_path / "options.json")]
         else:
             assert argv[0] in launch.flags
         line = launch.host_argv("host")
         assert line[:3] == ["host", "--cwd", str(tmp_path)]
-        assert line[-2] == "--instructions-file"
+        own = line.index("--instructions-file")
+        assert line[own + 1] == str(launch.instructions)
         # turns' own parser reads the line the host gets, but the instructions file the
         # wrapper writes after the bind.
-        ow.launch_args(line[1:-2])
+        ow.launch_args(line[1:own] + line[own + 2:])
+
+
+def test_extra_instruction_files_follow_comms_instructions_in_order(tmp_path):
+    seat = tmp_path / "seat.md"
+    seat.write_text("the seat's own text")
+    extra = [tmp_path / "one.md", tmp_path / "two.md"]
+    launch = plan("--name", "probe", "--instructions-file", str(seat),
+                  "--instruction-file", str(extra[0]),
+                  "--instruction-file", str(extra[1]), cwd=tmp_path)
+
+    line = launch.host_argv("host")
+    own = line.index("--instructions-file")
+    assert line[own:] == ["--instructions-file", str(launch.instructions),
+                          "--instruction-file", str(extra[0]),
+                          "--instruction-file", str(extra[1])]
+    read = ow.launch_args(line[1:own] + line[own + 2:])
+    assert read["instruction_files"] == [str(path) for path in extra]
 
 
 def test_a_flag_the_host_refuses_refuses_the_launch(tmp_path):
@@ -113,7 +134,8 @@ def test_a_resume_and_a_fork_pass_to_the_host(tmp_path):
 # --------------------------------------------------------------------------- the forms
 
 @pytest.mark.parametrize("argv", [["--model", "p/m"], ["--agent", "a"],
-                                  ["--auto-approve"], ["--resume", "s"], ["--fork", "s"],
+                                  ["--instruction-file", "x"], ["--auto-approve"],
+                                  ["--resume", "s"], ["--fork", "s"],
                                   ["--scope", "x"], ["--director", "d"]])
 def test_a_roster_launch_takes_its_settings_from_its_row(tmp_path, argv):
     with pytest.raises(ow.Refused, match="a roster launch takes"):
