@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Operator reply debts now use the configured operator name shown on the message. A
+  reply to that name or to `operator` pays the debt, while an unanswered row and the
+  owed status name the configured operator.
 - OpenCode's hosted reply check posts its reminder once again and settles the debt after
   the identity replies.
 - comms' API advertises OpenCode's hosted wrapper in `WRAPPERS`, `HEADLESS` and
