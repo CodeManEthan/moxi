@@ -15,6 +15,9 @@
   `Excused: JOB (REASON)` line for each after the CHANGELOG section of the tag's message.
   It makes no tag when its gate run would not take every excuse given, including one for
   a job that passed.
+- Each excused job and its reason show in the gate's notes, in the step summary when
+  `ci gate` runs in GitHub Actions, and under `### Excused jobs` after the CHANGELOG
+  section that `ci notes` prints for the GitHub Release.
 - `bump` sets each released package's floors on the other packages it requires to the
   versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when
   that package is in the run or released. It refuses a run that leaves out a package its

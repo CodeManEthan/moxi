@@ -502,7 +502,8 @@ name no system, or more than one, refuse the excuse; two labels naming one syste
 (`ubuntu-latest`, `ubuntu-24.04`) are one. A job missing from the run is never excused,
 since nothing tells its system: a rerun that runs it is the way through. Nor is
 `check-job`, or a job still running. An `Excused` line that names no `full-jobs` job
-excuses nothing, and the notes say so.
+excuses nothing, and the notes say so. Each job excused shows its reason in the gate's
+notes, in the release workflow's gate summary, and in the GitHub Release's notes.
 
 Only the names in `full-jobs` are read. Moxi's own list names every job of a whole run of
 `ci.yml` except its `pick` job and `check-job`, on Linux, Windows and macOS alike: the
@@ -628,7 +629,8 @@ the run of `check-job` that the push of `main` starts.
   the tagged tree; one build of the sdist and wheel, tested from a fresh install; the
   published-siblings test of that build; the gate again, judging the files the index may
   already hold against that build; the upload to the index, in the `pypi` environment;
-  and the GitHub Release, with the CHANGELOG section as its notes. The file's opening
+  and the GitHub Release, with the CHANGELOG section and the excused jobs as its notes.
+  The file's opening
   comment says which re-run is for which failure.
 
 Each job holds `contents: read` only, but for `actions: read` where the gate runs,
@@ -650,8 +652,11 @@ The steps the workflow runs:
 - `moxi publishing ci gate TAG [--github OWNER/REPO] [--artifact DIR]`: the gate, with
   main read from `origin/<the default branch>`. Without `--artifact` a version the index
   already holds files of passes check 6, since the verify job runs the gate again with
-  the build's files.
-- `moxi publishing ci notes TAG`: the tag's CHANGELOG section.
+  the build's files. When it passes with excused jobs and `GITHUB_STEP_SUMMARY` names a
+  file, as in GitHub Actions, it adds each excused job and its reason to that step
+  summary.
+- `moxi publishing ci notes TAG`: the tag's CHANGELOG section, then, under
+  `### Excused jobs`, each job the tag's message excuses with its reason.
 - `moxi publishing ci siblings TAG --artifact DIR [--resolution highest|lowest-direct]`:
   the package's whole test suite from a fresh venv that holds only its wheel, its
   published siblings, the extras whose sibling requirements a published version admits,

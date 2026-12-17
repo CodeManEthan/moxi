@@ -21,10 +21,11 @@ prints the order to tag them in.
 package's annotated release tag only when every check passes; it pushes nothing. Each
 `--excuse JOB=REASON` goes in the tag's message as an `Excused: JOB (REASON)` line after
 the CHANGELOG section, and `tag` makes no tag when its gate run would not take every
-excuse given. The
-`ci` steps are the release workflow's: `ci gate` runs the gate on a pushed tag, `ci
-notes` prints the release's CHANGELOG section, and `ci siblings` tests the built package
-against the sibling versions the package index has, from fresh venvs.
+excuse given. The `ci` steps are the release workflow's: `ci gate` runs the gate on a
+pushed tag, and in GitHub Actions lists each job it excused in the step's summary; `ci
+notes` prints the release's CHANGELOG section, then the jobs the tag's message excuses;
+and `ci siblings` tests the built package against the sibling versions the package index
+has, from fresh venvs.
 `workflows write` writes the two workflow files the release and the public scan run on.
 """
 
@@ -42,6 +43,10 @@ PARTS = ("patch", "minor", "major")
 UNRELEASED = "## Unreleased"
 #: How long `uv lock` may take.
 LOCK_TIMEOUT_S = 300.0
+#: The file GitHub Actions shows as a step's summary, which `ci gate` adds its excuses to.
+STEP_SUMMARY_ENV = "GITHUB_STEP_SUMMARY"
+#: The heading the excused jobs go under, in the step summary and the release notes.
+EXCUSED_HEADING = "### Excused jobs"
 #: The push piece's setting that names the main branch.
 MAIN_KEY = "moxi-repo.piece.publishing/push.main"
 GITHUB_KEY = "moxi-publishing.github"
@@ -805,11 +810,44 @@ def ci_gate(path: str, name: str, *, github: str | None = None,
     where = tags.Where(f"refs/remotes/{remote}/{branch}", branch, github)
     verdict = tags.gate(git, name, where=where, tag_object=obj, web=web, artifact=artifact,
                         files_checked_later=artifact is None)
-    return Result(verdict.lines(), 0 if verdict.passed else 3)
+    result = Result(verdict.lines(), 0 if verdict.passed else 3)
+    if verdict.passed and verdict.excused:
+        result.lines += _step_summary(name, verdict.excused)
+    return result
+
+
+def _excused_markdown(excused: dict[str, str]) -> list[str]:
+    """The lines that list `excused` ({job: reason}) under `EXCUSED_HEADING`."""
+    return [EXCUSED_HEADING, ""] + [f"- `{job}`: {why}" for job, why in excused.items()]
+
+
+def _step_summary(name: str, excused: dict[str, str]) -> list[str]:
+    """Add `excused` to the end of the step summary GitHub Actions names; the lines to
+    print, which say so only when the summary can't be written."""
+    import os
+    from pathlib import Path
+
+    from moxi import files
+
+    summary = os.environ.get(STEP_SUMMARY_ENV)
+    if not summary:
+        return []
+    text = "\n".join([f"{name}: {len(excused)} job(s) excused", ""]
+                     + _excused_markdown(excused)) + "\n"
+    try:
+        try:
+            before = Path(summary).read_bytes()
+        except FileNotFoundError:
+            before = b""
+        files.atomic_write(summary, before + text.encode("utf-8"), mode=0o644)
+    except OSError as exc:
+        return [f"note: the step summary can't be written: {exc}"]
+    return []
 
 
 def ci_notes(path: str, name: str) -> Result:
-    """`moxi publishing ci notes TAG`: the CHANGELOG section of the tag's version."""
+    """`moxi publishing ci notes TAG`: the CHANGELOG section of the tag's version, then
+    the jobs the tag's message excuses, each with its reason."""
     from moxi_publishing import flag, tags
 
     root = flag.work_tree(path)
@@ -829,7 +867,11 @@ def ci_notes(path: str, name: str) -> Result:
     section = tags.changelog_section(data.decode("utf-8", "replace"), version)
     if section is None:
         raise Failure(f"{dist}'s CHANGELOG at {commit[:12]} has no section for {version}", 3)
-    return Result(section.split("\n"))
+    try:
+        excused = tags.read_excuses(tags.tag_object_message(git, obj), ws.full_jobs())[0]
+    except tags.ReleaseError as exc:
+        raise Failure(f"{name}'s excuses can't be read: {exc}", 1) from None
+    return Result(section.split("\n") + (["", *_excused_markdown(excused)] if excused else []))
 
 
 

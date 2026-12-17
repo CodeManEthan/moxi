@@ -198,14 +198,17 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         "gate", help="run the tag gate on a pushed tag",
         description="Run the tag gate on TAG, with main read from origin/<the "
                     "repository's default branch>. Given --artifact, the index may hold "
-                    "files of the version only when each is one of the build's.")
+                    "files of the version only when each is one of the build's. Each "
+                    "job the gate excused goes in the step summary GITHUB_STEP_SUMMARY "
+                    "names, when it names one.")
     s.add_argument("tag", metavar="TAG")
     s.add_argument("--github", metavar="OWNER/REPO",
                    help="the GitHub repo (default: moxi-publishing.github)")
     s.add_argument("--artifact", metavar="DIR", help="the directory of the build's files")
     s = steps.add_parser("notes", help="print the CHANGELOG section of a tag's version",
                          description="Print the CHANGELOG section of TAG's version, read "
-                                     "at the tagged commit.")
+                                     "at the tagged commit, then each job the tag's "
+                                     "message excuses, with its reason.")
     s.add_argument("tag", metavar="TAG")
     s = steps.add_parser(
         "siblings", help="test the built package against its published siblings",

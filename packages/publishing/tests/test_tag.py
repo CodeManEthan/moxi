@@ -238,3 +238,68 @@ def test_ci_notes_prints_the_section(released_repo, monkeypatch, capsys):
     assert cli.main(["ci", "notes", "proj-a-v0.1.0"]) == 0
     assert capsys.readouterr().out == "- First.\n\n### Fixed\n\n- A fix.\n"
     assert cli.main(["ci", "notes", "proj-a-v9.9.9"]) == 2
+
+
+def excused_tag(repo, fake):
+    """`proj-a-v0.1.0` made at main's tip, `secrets-windows` failed there and excused."""
+    red_and_excusable(repo, fake, "secrets-windows")
+    made = release.tag(str(repo), "proj-a", web=fake_web(fake),
+                       excuses=["secrets-windows=test_store times out"])
+    assert made.code == 0, made.lines
+    return made
+
+
+def test_the_gate_notes_each_excused_job_and_its_reason(released_repo, fake):
+    made = excused_tag(released_repo, fake)
+    sha = head(released_repo)[:12]
+    assert (f"note: ci.yml's secrets-windows at {sha}: failure, excused: test_store "
+            "times out") in made.lines
+    assert f"note: ci.yml's other (windows-latest) at {sha}: success" in made.lines
+
+
+def test_ci_gate_lists_the_excused_jobs_in_the_step_summary(released_repo, fake,
+                                                           monkeypatch, tmp_path):
+    excused_tag(released_repo, fake)
+    summary = tmp_path / "summary.md"
+    summary.write_text("before\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    gated = release.ci_gate(str(released_repo), "proj-a-v0.1.0", github="operator/proj-a",
+                            web=fake_web(fake))
+    assert gated.code == 0, gated.lines
+    assert summary.read_text(encoding="utf-8") == (
+        "before\nproj-a-v0.1.0: 1 job(s) excused\n\n### Excused jobs\n\n"
+        "- `secrets-windows`: test_store times out\n")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path))  # a directory
+    gated = release.ci_gate(str(released_repo), "proj-a-v0.1.0", github="operator/proj-a",
+                            web=fake_web(fake))
+    assert gated.code == 0
+    assert gated.lines[-1].startswith("note: the step summary can't be written: ")
+
+
+def test_ci_gate_writes_no_summary_outside_github_actions_or_without_excuses(
+        released_repo, fake, monkeypatch, tmp_path):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    excused_tag(released_repo, fake)
+    gated = release.ci_gate(str(released_repo), "proj-a-v0.1.0", github="operator/proj-a",
+                            web=fake_web(fake))
+    assert gated.code == 0 and not any("summary" in line for line in gated.lines)
+    git(released_repo, "tag", "-a", "-m", "proj-a-extra 0.2.0", "proj-a-extra-v0.2.0")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    fake.runs.clear()
+    fake.full_jobs = ["other (windows-latest)", "secrets-windows"]
+    fake.green(head(released_repo))
+    gated = release.ci_gate(str(released_repo), "proj-a-extra-v0.2.0",
+                            github="operator/proj-a", web=fake_web(fake))
+    assert gated.code == 0, gated.lines
+    assert not summary.exists()
+
+
+def test_ci_notes_lists_the_excused_jobs_after_the_section(released_repo, fake, monkeypatch,
+                                                          capsys):
+    excused_tag(released_repo, fake)
+    monkeypatch.chdir(released_repo)
+    assert cli.main(["ci", "notes", "proj-a-v0.1.0"]) == 0
+    assert capsys.readouterr().out == (
+        "- First.\n\n### Fixed\n\n- A fix.\n\n### Excused jobs\n\n"
+        "- `secrets-windows`: test_store times out\n")

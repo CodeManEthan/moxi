@@ -56,7 +56,7 @@ seven checks, for a tag on commit C naming distribution D and version V:
    name exactly one system, one that `excusable-systems` names. A name with no job in
    the run and a job still running are never excused. The jobs read are the run's latest
    attempt (the jobs list's default), and each `full-jobs` job's conclusion goes in the
-   verdict's notes;
+   verdict's notes, with the reason of each job excused;
 4. ready: D is not on the not-ready list at C, and, where the table keeps a ready list,
    D is on that list;
 5. siblings: each required dependency of D on another member admits at least one
@@ -1021,17 +1021,19 @@ def _full_jobs(jobs, full, *, workflow, short, check_job, excuses, excusable):
                 notes.append(f"{workflow}'s {name} at {short}: {one.get('status')}")
                 continue
             conclusion = one.get("conclusion")
-            notes.append(f"{workflow}'s {name} at {short}: {conclusion}")
+            note = f"{workflow}'s {name} at {short}: {conclusion}"
+            why = "" if conclusion == "success" or not excused else _not_excusable(
+                one, name, check_job=check_job, excusable=excusable)
             if conclusion == "success":
-                continue
-            why = _not_excusable(one, name, check_job=check_job, excusable=excusable) \
-                if excused else ""
-            if not excused:
+                pass
+            elif not excused:
                 wrong.append(f"{name} concluded {conclusion}")
             elif why:
                 wrong.append(f"{name} concluded {conclusion}, and its excuse is refused: {why}")
             else:
                 taken[name] = excuses[name]
+                note += f", excused: {excuses[name]}"
+            notes.append(note)
     return notes, wrong, pending, taken
 
 
