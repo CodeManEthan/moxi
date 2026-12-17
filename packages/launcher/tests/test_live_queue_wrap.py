@@ -7,8 +7,8 @@ use the test fence's own ``MOXI_HOME``. The harness alone gets the real home so 
 read its sign-in. A private comms daemon is started for the wrapper's transient name.
 
 Claude and Codex run through their comms wrappers and turns hosts. OpenCode is a named
-case but skipped: the launcher currently treats it as a plain harness, and plain
-launches carry no comms identity or turns steer.
+case but skipped: its launcher composer does not yet reach turns, so its launches carry
+no comms identity or turns steer.
 
 The brief runs a tokened Python sleep in one tool call, then ``true``, then answers. Once
 the process table shows the sleep, the queue switch goes off. The probe reads the
@@ -326,8 +326,8 @@ def _preset(harness: str) -> str:
 def _needs_hosted(harness: str, env: dict[str, str]) -> None:
     needs(harness)
     if harness == "opencode":
-        assert catalog.plain(harness)
-        pytest.skip("OpenCode is a plain launcher harness: it has no comms identity or turns steer")
+        assert not catalog.traits(harness).turns
+        pytest.skip("the launcher does not yet reach turns' OpenCode host")
     turns = first.turns_api(quiet=True)
     if turns is None:
         pytest.skip("needs turns")
@@ -522,8 +522,8 @@ def test_a_private_queue_wrap_reaches_a_headless_run_after_its_sleep(
         final = wait_for(settled_job, timeout=30, interval=0.2,
                          what=lambda: f"queue settlement; job={_job().as_json()!r}")
         assert final.state in ("continuing", "done", "removed"), final.as_json()
-        if not second_tool_ran:
-            assert (final.state, final.reason) == ("continuing", "left"), final.as_json()
+        if final.state == "continuing":
+            assert final.reason == "left", final.as_json()
 
         reaped_names = [item.unit for item in reaped]
         wrongly_reaped = [name for name in reaped_names

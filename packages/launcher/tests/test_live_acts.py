@@ -696,6 +696,9 @@ def test_a_clear_and_a_compact_on_expiry(live_env, work, own_slots, command):
     turns can; a compact never does."""
     needs_claude_with_turns(work, live_env)
     config.set_value("launcher", "relaunch.person_s", PERSON_S, by="launcher live test")
+    if command == "compact":
+        config.set_value("launcher", "compaction.enabled", value=True,
+                         by="launcher live test")
     seconds = 900 + secrets.randbelow(90000)
     token = f"moxi-{command}-{uuid.uuid4().hex}"
     wait = wait_command(seconds, token)
@@ -713,7 +716,8 @@ def test_a_clear_and_a_compact_on_expiry(live_env, work, own_slots, command):
                               f"{pane_text(own_slots, row.pane_id, live_env)[-2000:]}")
         settled(row)
         read = Cache("cold", 4000.0) if command == "clear" else Cache("warm", 3300.0)
-        verdict = recycle.ask_expiry(row.session_id, cache=read, caller_env=live_env)
+        verdict = recycle.ask_expiry(row.session_id, cache=read, comms=None,
+                                     caller_env=live_env)
         done = "cleared" if command == "clear" else "compacted"
         assert verdict.outcome == done, verdict
         [run] = [r for r in runs_of(row.request_id) if r.mode == "expiry"]
