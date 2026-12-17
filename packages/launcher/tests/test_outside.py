@@ -525,7 +525,7 @@ def test_the_stuck_trigger_starts_an_outside_run_with_its_job_and_handoff(
     run, started = restart_outside(conn, monkeypatch)
     assert run is not None and started == [run.run_id]
     assert (run.kind, run.mode, run.actor, run.handoff_path) == (
-        "relaunch", "outside", store.LAUNCHER, "/work/h.md")
+        "relaunch", "outside", store.LAUNCHER, str(Path("/work/h.md")))
     assert run.job == f"slots:{job.job_name('relaunch', run.run_id)}"
 
 
