@@ -346,9 +346,9 @@ def test_parent_instructions_join_the_start_context(monkeypatch):
     monkeypatch.setattr(store, "get", lambda _conn, _request: row)
     start_event = SimpleNamespace(event="start", env={listeners.REQUEST_ENV: "launch-1"})
     monkeypatch.setattr(listeners, "claim", lambda _event, _conn: row)
-    got = listen_children.start(start_event)
-    assert got is not None and got.splitlines()[:2] == ["Answer now.", "Use recall."]
-    assert "moxi launcher child manual" in got
+    kept, lines = listen_children.start(start_event)
+    assert kept.text.splitlines() == ["Answer now.", "Use recall."]
+    assert "moxi launcher child manual" in lines
 
 
 def test_feed_and_wait_awaits_a_reply_only_for_a_prompt():
@@ -515,3 +515,68 @@ def test_feed_paths_hash_both_session_and_child(feed_env):
     path = feed.state_path("../../parent", "../child", feed_env)
     assert path.parent.name == feed.FEEDS and path.name.endswith(".json")
     assert "parent" not in path.name and "child" not in path.name
+
+
+def test_replies_are_not_fed_to_a_child_a_prompt_replaces(monkeypatch):
+    row = SimpleNamespace(request_id="launch-1",
+                          values={"children": [child(refire="replace")]},
+                          child_of=None, child=None, lifetime=None)
+    monkeypatch.setattr(listeners, "open_store", lambda: Closed())
+    monkeypatch.setattr(listeners, "claim", lambda _event, _conn: row)
+    sent = []
+    monkeypatch.setattr(feed, "append_reply",
+                        lambda _parent, _request, _child, text, **_kw: sent.append(text) or True)
+    listen_children._replied.clear()  # noqa: SLF001 -- listener process state
+    listen_children.after_tool(event(reply_text="First"))
+    listen_children.turn(event(reply_text="First and second"))
+    assert sent == []
+
+
+def test_the_rest_of_a_brief_queues_only_for_its_current_invocation(feed_env):
+    spawned = []
+    assert not feed.append_brief(PARENT, "launch-1", CHILD, "inv-1", "hits",
+                                 env=feed_env)
+    feed.submit(job(), feed.PROMPT, env=feed_env, spawn=lambda *_: None)
+    assert not feed.append_brief(PARENT, "launch-1", CHILD, "inv-0", "hits",
+                                 env=feed_env, spawn=lambda *args: spawned.append(args))
+    assert not feed.append_brief(PARENT, "launch-1", CHILD, "inv-1", "", env=feed_env)
+    assert feed.append_brief(PARENT, "launch-1", CHILD, "inv-1", "hits", env=feed_env,
+                             at=30.0, spawn=lambda *args: spawned.append(args))
+    [queued] = read_state(feed_env)["queue"]
+    assert queued["kind"] == feed.BRIEF and queued["invocation"] == "inv-1"
+    assert queued["text"] == "hits" and queued["job"] is None
+    assert len(spawned) == 1
+
+
+def test_the_rest_of_a_brief_reads_under_its_heading(monkeypatch):
+    monkeypatch.setattr(feed.times, "moment", lambda at, **_kw: f"moment-{at:g}")
+    assert feed.format_entry({"kind": feed.BRIEF, "text": "the hits", "at": 3.0}) == \
+        "The rest of your brief:\nthe hits\n\nSent: moment-3"
+
+
+def brief_entry(invocation):
+    return feed._entry(feed.BRIEF, "hits", None, 22.0,  # noqa: SLF001 -- queue fixture
+                       invocation=invocation)
+
+
+def test_the_rest_of_a_brief_is_steered_into_its_own_invocation(feed_env, monkeypatch):
+    queued_state(feed_env, brief_entry("inv-old"))
+    monkeypatch.setattr(feed, "_invocation", lambda *_args: ("open", {}))
+    monkeypatch.setattr(feed, "_child_row", lambda *args: SimpleNamespace(invocation=args[3]))
+    steered = []
+    monkeypatch.setattr(feed, "_steer", lambda entry, row, _turns: steered.append(
+        (entry["kind"], row.invocation)) or "started")
+    assert feed.run(PARENT, CHILD, turns=object(), env=feed_env, sleep=lambda _s: None) == 0
+    assert steered == [(feed.BRIEF, "inv-old")]
+    assert read_state(feed_env)["queue"] == []
+
+
+@pytest.mark.parametrize("current", [None, "inv-new"])
+def test_the_rest_of_a_brief_for_an_invocation_no_longer_current_is_dropped(
+        feed_env, monkeypatch, current):
+    queued_state(feed_env, brief_entry("inv-old"), current=current)
+    monkeypatch.setattr(feed, "_invocation", lambda *_args: ("open", {}))
+    monkeypatch.setattr(feed, "_steer", lambda *_args: pytest.fail("steered"))
+    monkeypatch.setattr(feed, "_fire_front", lambda *_args: pytest.fail("fired"))
+    assert feed.run(PARENT, CHILD, turns=object(), env=feed_env, sleep=lambda _s: None) == 0
+    assert read_state(feed_env)["queue"] == []

@@ -665,6 +665,13 @@ bound only the invocation's open state from its `launched` word; an accepted rep
 keeps its existing flight bound. A nothing-found answer a child delivers
 (`deliver_nothing_found`) travels like any report; with it off, it is only logged.
 
+A newer firing of a child that lives until its report ends an earlier `open` invocation
+of the same child `superseded`. `Session.register_invocation(keep_open=True)` asks the
+endpoint to keep the earlier one instead: while an invocation of the same child is
+`open` or `in-flight`, it registers nothing, ends nothing, and answers
+`{"state": "owed", "invocation": ID}` with that invocation's id, so the caller can send
+its work to the running child. A `with-parent` registration ignores `keep_open`.
+
 A child may run as a subagent in its parent's session: the fork request takes a
 `name` for the agent list and may start fresh, with no context; a fresh fork may
 carry a model (`Session.fork(model=)`), which its subagent spawn runs on. A fork request may
@@ -760,6 +767,15 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   and has a silent entry shares its room evenly across the entries that answered, where
   before the entry right after the silent one got the extra; a session where every answer
   fits reads what it read before.
+  A module's start row may answer kept text (`moxi_turns.KeptText`), alone or in a list
+  beside plain text: each kept text takes its whole length, with the separator before
+  it, off the total first, in list order, and the rest is split over the plain answers
+  as above. An entry's kept text goes ahead of its plain text, and the separator between
+  them comes out of the plain share. Kept text is cut, in list order, only when the kept
+  texts together pass the total; then the other entries are cut or dropped by what is
+  left. `moxi_turns.start_plan(harness, kept_chars={entry: length})` reads the shares a
+  caller's kept lengths would leave, and `moxi_turns.SMALLEST_START_CHARS` is the
+  smallest total turns gives any harness.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
 - `guards.removal`, `guards.no_nested_agents`, `guards.question_mode`: the switches of

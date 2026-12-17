@@ -815,7 +815,13 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     """The composition `request` would launch: argv, the stamped environment, target and
     mode. Starts nothing and writes nothing of the launcher's. Its `warnings` are the
-    ones `launch` gives: the resolver's, then the composer's."""
+    ones `launch` gives, the resolver's then the composer's, and then, when the children
+    it turns on set `parent_instructions`, the start context's: those that pass the
+    harness's start total or take more than half of it, or the line that turns is too old
+    to keep them whole. Its `start_plan` is then turns' start plan for the session, the
+    instructions taken off first as kept text, and `start_kept` the length asked."""
+    from . import children
+
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
               or _stamps_refusal(request))
     if bad_id is not None:
@@ -831,8 +837,14 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     else:
         composition = compose.build(request, resolved, env=env,
                                     fork_of_name=_parent_name(reuse_parent))
-    return dataclasses.replace(composition,
-                               warnings=_warnings(resolved, composition))
+    kids = tuple(getattr(resolved, "children", ()) or ())
+    start, lines = children.seat_start(composition.harness, kids, env=env)
+    seat = tuple(f"start context: {line}" for line in lines)
+    kept = len(children.parent_instructions(kid.settings for kid in kids))
+    return dataclasses.replace(
+        composition, start_plan=start,
+        start_kept={children.START_ENTRY: kept} if start is not None else {},
+        warnings=_warnings(resolved, composition) + seat)
 
 
 def prepare(request, composition: Composition,

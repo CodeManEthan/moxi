@@ -337,7 +337,35 @@ def preview_json(composition) -> dict:
             "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values),
-            "skills_hash": composition.skills_hash}
+            "skills_hash": composition.skills_hash,
+            "start_plan": _start_json(getattr(composition, "start_plan", None))}
+
+
+def _start_json(plan) -> dict | None:
+    """A preview's start plan as `preview --json` gives it, or None without one."""
+    if plan is None:
+        return None
+    return {"harness": plan.harness, "total": plan.total,
+            "entries": [{"name": e.name, "kind": e.kind, "share": e.share,
+                         "kept_chars": e.kept_chars, "size": e.size}
+                        for e in plan.entries]}
+
+
+def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
+    """A preview's start plan as `preview` prints it: the total, then each start entry's
+    kept characters and the room its other text holds when every entry fills its own.
+    Kept text is whole only when the plan holds every character `asked` gives it."""
+    lines = [f"start context, {plan.total} characters on {plan.harness}:"]
+    for e in plan.entries:
+        kept, want = e.kept_chars, asked.get(e.name, 0)
+        if want > kept:
+            held = f"{want} to keep, cut to at most {kept}, then {e.share} for the rest"
+        elif kept:
+            held = f"{kept} kept whole, then {e.share} for the rest"
+        else:
+            held = f"{e.share}"
+        lines.append(f"  {e.name}: {held}")
+    return lines
 
 
 def _preview(args: argparse.Namespace, prog: str) -> int:
@@ -375,6 +403,10 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
+    if getattr(composition, "start_plan", None) is not None:
+        for line in _start_lines(composition.start_plan,
+                                 getattr(composition, "start_kept", {})):
+            print(line)
     if composition.first:
         print("first turn, sent once the session is ready:")
         for line in composition.first.splitlines():
@@ -1111,7 +1143,8 @@ def _child_wait(args: argparse.Namespace, prog: str) -> int:
     if not states:
         print("no child fired by name in this session")
     for name, state in states:
-        print(f"{name}: {state}")
+        print(f"{name}: queued for its running fork" if state == firing.QUEUED
+              else f"{name}: {state}")
     if not done:
         print(f"the wait ended after {wait_s:g} s with children still running")
         return codes.ERROR

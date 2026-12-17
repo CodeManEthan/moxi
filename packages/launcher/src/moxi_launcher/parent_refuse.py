@@ -8,11 +8,16 @@ refuses the key `not-yet` on a parent harness turns' guard does not judge
 guard on the parent launch. The variable is turns' session stamp, so the launch scrub
 drops it before any child is composed; a child's own recall calls therefore remain its
 own.
+
+`refused` asks turns' `refused_command` whether a session is refused a command, so the
+launcher's own texts never tell a session to run one it is refused; `refused_in` asks it
+for the session of a launch, by the stamp its recorded children set. A turns without
+`refused_command`, or none at all, refuses nothing.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
 from . import catalog, first
 
@@ -107,4 +112,37 @@ def stamps(values: Mapping[str, object]) -> dict[str, str]:
     return {env_name: str(make(found))}
 
 
-__all__ = ["KEY", "NOT_YET", "ParentRefuseRefused", "check", "stamps", "unreachable"]
+def refused(env: Mapping[str, str] | None, words: str | Sequence[str]) -> str | None:
+    """The name of the child whose refusal covers the command `words` in a session whose
+    environment is `env`, as turns' `refused_command` answers it, or None. None too when
+    turns is not installed, has no `refused_command`, or the helper fails: nothing is
+    refused."""
+    turns = _api()
+    helper = getattr(turns, "refused_command", None) if turns is not None else None
+    if not callable(helper):
+        return None
+    try:
+        found = helper(dict(env or {}), words)
+    except Exception:  # noqa: BLE001 -- a helper that fails refuses nothing
+        return None
+    return str(found) if found else None
+
+
+def launch_stamp(values: Mapping[str, object]) -> dict[str, str]:
+    """The refuse stamp the session of the launch whose recorded values are `values`
+    carries: `stamps`, or empty when turns' guard can't be loaded."""
+    try:
+        return stamps(values)
+    except ParentRefuseRefused:
+        return {}
+
+
+def refused_in(values: Mapping[str, object], words: str | Sequence[str]) -> str | None:
+    """`refused` for the session of the launch whose recorded values are `values`, by the
+    stamp its children set (`launch_stamp`)."""
+    stamp = launch_stamp(values)
+    return refused(stamp, words) if stamp else None
+
+
+__all__ = ["KEY", "NOT_YET", "ParentRefuseRefused", "check", "launch_stamp", "refused",
+           "refused_in", "stamps", "unreachable"]

@@ -1280,7 +1280,6 @@ class ClaudeHostHarness(Harness):
             self.on_fatal(reason)
 
     def _on_exit(self, run: _Run, code) -> None:
-        run.exited.set()
         run.close_stdin()
         if run.fifo is not None:
             with contextlib.suppress(OSError):
@@ -1303,6 +1302,9 @@ class ClaudeHostHarness(Harness):
                     carried.append(msg)
                 else:
                     del self._msgs[msg.uuid]
+            # The run reads ended only once its state is cleared, so a reader
+            # that sees it ended never reads its live state.
+            run.exited.set()
         if turn is not None:
             self._end_turn(run, turn, "aborted" if run.ended_by_host else "error", None,
                            has_result=False)

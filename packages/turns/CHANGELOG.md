@@ -2,12 +2,28 @@
 
 ## Unreleased
 
+- `Session.register_invocation` and the wire's `invocation.register` take `keep_open`.
+  With it, a registration for a child that lives until its report, made while an
+  invocation of the same child is `open` or `in-flight`, registers nothing and ends
+  nothing, and answers `{"state": "owed", "invocation": ID}` with that invocation's id.
+  Without it, a registration supersedes an earlier `open` invocation as before.
+- A Claude host run's end is told only after its state is cleared, so a reader that
+  sees the run ended no longer reads its agents.
+
 - `moxi_turns.refused_command(env, words)` names the child whose parent refusal in a
   session's `MOXI_TURNS_REFUSE` stamp covers a command (a `command:<words>` entry whose
   words start the command, read by the guard's own word rules, so it answers refused
   exactly when the guard would refuse that plain command), or None with no stamp or one
   that does not read,
   so a module can leave out text that tells a session to run a command it is refused.
+- A module's `start` row may answer kept text, `moxi_turns.KeptText`, alone or in a list
+  beside plain text. Kept text is accounted first, whole, in list order with the
+  separator before it, and the rest of the start total is shared over the plain answers
+  as before; it is cut only when the kept texts together pass the total. In the output
+  an entry's kept text goes ahead of its plain text. `start_plan` takes `kept_chars`, a
+  map of entry to kept length from its caller, and its `StartEntry` gains `kept_chars`;
+  `share` is then the plain text's room. `SMALLEST_START_CHARS` names the smallest start
+  total turns gives any harness.
 - The OpenCode host tells every stop handler that it has no background tasks or crons,
   so reply reminders can hold an owing turn.
 - On Windows, turns' OpenCode window now restores the console's input and output modes

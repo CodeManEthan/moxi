@@ -7,6 +7,8 @@
   owed status name the configured operator.
 - OpenCode wrapper tests write roster working folders as escaped TOML on every system,
   and the roster documentation explains the supported Windows path forms.
+- `moxi comms pi` starts a Pi session with a comms identity: its wrapper binds the name, forks its adapter, and execs `pi` with turns' Pi launch additions; the adapter delivers mail through turns as a turn or a steer and settles it from the turn's outcome. The `pi` kind reads its cache through cache's Pi clock.
+
 - OpenCode's hosted reply check posts its reminder once again and settles the debt after
   the identity replies.
 - comms' API advertises OpenCode's hosted wrapper in `WRAPPERS`, `HEADLESS` and

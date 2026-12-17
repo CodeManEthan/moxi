@@ -117,7 +117,10 @@ window and warns. Muse has no true off switch either: each launch passes
 `-c context_compaction.soft_threshold=0.99 -c context_compaction.hard_threshold=1.0`,
 which moves both of its thresholds to the window's edge, and refuses a `config` item, a
 passed-on `-c` or a passed-on `--context-compaction-soft-threshold` or
-`--context-compaction-hard-threshold` flag that sets either key. A harness with no per-run control Moxi knows (Grok
+`--context-compaction-hard-threshold` flag that sets either key. OpenCode has a true off
+switch: in every mode each launch sets `OPENCODE_DISABLE_AUTOCOMPACT=1` in its
+environment and `compaction.auto = false` in its composed config object, and removes a
+caller's own copy of that environment switch. A harness with no per-run control Moxi knows (Grok
 and Antigravity today) still launches and warns.
 
 A plain harness's catalog names its control per mode, as `compaction_off` in the mode's
@@ -191,7 +194,8 @@ launcher writes a private pointer handoff. The pointer names the stopped session
 seat's newest earlier handoff, and names `moxi sessions read SESSION_ID` when sessions is
 installed. The replacement's first turn says that the old session stopped taking input
 and the launcher closed and relaunched it. It includes the same sessions-read hint when
-available.
+available. Neither names the command when the launch's children refuse its session
+`moxi sessions read` (`parent_refuse`, under Child presets).
 
 Every harness catalog also needs a row in the core harness table with at least one
 program or tool mark, so Moxi's agent test can distinguish that harness's shells from
@@ -481,7 +485,10 @@ default, there is no line.
 
 `moxi launcher preview` takes the same words as `run` and prints the command, the
 resolved comms identity (when the launch binds one) and the environment variables the
-launch would set, starting nothing.
+launch would set, starting nothing. For a launch whose children set
+`parent_instructions`, it also prints the session's start context as turns would share
+it: the total for the harness, then each start entry's room, the launcher's kept
+instructions first (`start_plan` in `--json`).
 
 ### The session's name
 
@@ -885,6 +892,18 @@ seconds; one that raises or runs past that launches nothing and is logged. A `br
 naming no registered builder is refused at check. A session child is named
 `<name>-<parent's session name>`.
 
+`brief_add` is text a preset adds to the brief its one way gives, so a preset can keep a
+module builder's brief and add lines of its own. It goes below that brief after a blank
+line, ahead of the text that fired the child, and when the brief comes in two parts it
+goes with the first. It is not a fourth way: one of the three still sets the brief, and a
+`brief_add` with none of them is refused at check (`child-key`).
+
+```toml
+[child.helper]
+brief_from = "memory.recall"
+brief_add = "Quote each claim you check in the words it was made in."
+```
+
 A child with `trigger = "prompt-submit"` fires at each prompt of its parent that its
 `trigger_prompts` admits: `own`, the prompts you type, or `own-and-deliveries`, those and
 turns deliveries such as comms mail, less mail whose every sender is one of this launch's
@@ -898,15 +917,49 @@ comms name for a report, or slots don't run here) launches nothing and adds one 
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
 
-`refire` says what another firing does to an `until-report` child. `replace` (the
-default) ends the earlier firing and launches the next one. `feed` fires immediately when
-there is no running or queued firing; otherwise it queues the prompt or a named
-`moxi launcher child NAME "<what>"` ask, then steers it into the running child's turn
-under its own heading. A prompt or ask that waits past the earlier child's end starts a
-new child; a reply never starts one. The child's first turn says that later prompts,
-replies and asks may arrive this way. A child harness turns cannot steer is refused
-`not-yet`. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
-already become later turns; `presets check` warns about that pairing.
+`refire` says what a prompt's firing does to an `until-report` child that still runs.
+`replace` (the default) ends the earlier firing and launches the next one. `feed` fires
+immediately when there is no running or queued firing; otherwise it queues the prompt,
+then steers it into the running child's turn under its own heading. A prompt that waits
+past the earlier child's end starts a new child; a reply never starts one. The child's
+first turn says that later prompts, replies and asks may arrive this way. A child harness
+turns cannot steer is refused `not-yet`. `refire` has no effect with
+`lifetime = "with-parent"`, whose later firings already become later turns;
+`presets check` warns about that pairing.
+
+Such a child (`refire = "feed"` with `lifetime = "until-report"`) starting a new launch
+need not wait for a slow brief. Its builder is called with `later_ok` set in the facts
+and may return a pair: the brief's first text, which the child starts on at once, and a
+function of no arguments that builds the rest. The first text takes the child's
+`brief_add` and the text that fired it. Once the parent has the launch, the
+firing runs that function within the same bound as the builder and steers what it
+returns into the child's open turn under "The rest of your brief:", waiting for the
+child's first turn when it isn't up yet. A rest that fails, runs past the bound or gives
+no text sends one line saying it found nothing, so the child never waits on it. The rest
+goes only to the firing it was built for: once another firing or none is current, it is
+dropped. A builder called without `later_ok` returns the whole brief, as always; a pair
+there launches nothing.
+
+An ask by name, `moxi launcher child NAME "<what>"`, never ends a running `until-report`
+child, whatever `refire` says. With no child running and nothing queued it fires a new
+one, and the command prints `child NAME fired: ID`. Otherwise it queues the ask, prints
+`child NAME queued for its running fork`, and the ask is steered into the running
+child's turn under `The main agent asks:`; it starts a new child only once that one has
+ended. The ask and every firing the feed makes register with turns' `keep_open`, so the
+parent's endpoint decides it: while it holds an invocation of the child that is `open`
+or `in-flight`, it registers nothing and ends nothing, and the ask is queued for that
+child even when the feed had lost track of it. A turns without `keep_open` registers as
+it did before. Under `replace` each prompt's firing becomes the one asks go to, and asks
+still queued when a prompt replaces the child go to the new one; an ask already steered
+into the replaced child goes with it. A prompt under `replace` that can't write the
+feed's state is logged and fires all the same.
+
+A child under `replace` is told on its first turn that asks arrive this way, and one
+under `feed` that prompts, replies and asks do, only when it can take a steer: a
+`session`-route child on a harness turns can steer. A subagent-route child, or a child
+harness turns cannot steer, gets no such line, since there an ask waits for the running
+child to end and then starts a new one. A child that cannot take a steer and has no life
+bound (`run_limit_s = 0`) holds an ask until it reports or its session ends.
 
 `parent_replies` is `none` (the default), `feed`, or `feed-and-wait`. The latter two feed
 the not-yet-fed part of the parent's visible reply from the person's own turn into an
@@ -935,7 +988,40 @@ it stands once the child's seconds run limit is reached.
 `parent_instructions` is text added to the parent session's start context while the
 child is on, and added again after the parent clears its context. It can tell the parent
 when and how to use `moxi launcher child NAME "<what>"`; the launcher otherwise treats
-the text as written.
+the text as written. It reaches the parent whole: the launcher gives turns the
+instructions of every child on for the launch, one after another, as kept text, which
+turns takes off the start context's total before it shares the rest among the other
+start entries, so a long instruction leaves those entries less room rather than being
+cut. turns cuts kept text only when it passes the whole total. `presets check` and
+`preview` warn, as `child-warning`, when one child's instructions pass the smallest start
+total turns gives any harness, and when the instructions of the children one seat turns
+on together pass its harness's start total (`start.limit_chars` included) or take more
+than half of it; each warning names the characters over, or the room left. With a turns
+too old to keep text whole, the instructions go to the start context as plain text, as
+any other entry's, and `presets check` and `preview` say so in place of those figures.
+
+`parent_reminder` is text added to each prompt you type in the parent session while the
+child is on, whatever the child's trigger and whether or not the prompt fires it. With
+`parent_reminder_calls` set to N above 0 (the default is 0), it is also added after
+every Nth tool call of the parent's main loop in a turn, any turn, the count starting
+again with each turn; a subagent's calls are not counted. Two children with reminders
+give both, in the order the launch lists them. A count with no text has no effect, and
+`presets check` warns about it; a negative count is refused `child-key`. A launch with
+no child that reminds on tool calls is not asked anything on them. The text is yours,
+as written: what the parent should keep in mind, such as when to ask the child.
+
+A fork child whose preset sets `parent_instructions` or `parent_reminder` reads, in its
+copy of the parent's conversation, what the parent was told about it. Its first turn
+ends with one line telling it that it is that child, so it does what the parent was
+told to ask it for. `fork_notice` is that line, as written; left empty (the default),
+the line is `You are NAME. Don't call NAME; do that work yourself.`, with the child's
+name. A fork that sets `fork_notice` ends its first turn with it whether or not the
+parent is told about it. A fresh child, and a later turn of a running child, get no
+such line.
+
+The launcher's own texts that name `moxi sessions read` (the relaunch handoff's line and
+hints, below) leave the command out for a session its children refuse it, as turns'
+`refused_command` answers; with a turns that has no such helper, nothing is refused.
 
 A session child runs in the first place of its `target` list that can run here: `slot`
 where slots run, `headless` on every system, so `["slot", "headless"]` is a slot you can
@@ -957,7 +1043,9 @@ subagent child left at `with-parent`, the default, is refused `not-yet`. An agen
 a line apiece, with the command that starts it. `moxi launcher child --wait [--wait-s
 SECONDS]` waits until the newest firing of each child the session fired that way has
 reported or ended, at most SECONDS (300 by default), and prints one line per child with
-its state: `fired` (no launch yet), `running`, `reported` or `ended`. It exits 1 when the
+its state: `fired` (no launch yet), `running`, `reported` or `ended`. It waits only on
+firings: an ask by name that was queued for a child already running reads `queued for its
+running fork`, which the wait does not wait on and is no failure. It exits 1 when the
 bound passed first.
 
 A child preset with `status = "parent-tools"` puts a status line on its parent's tool
@@ -980,8 +1068,10 @@ Every fired child's first turn holds the text that fired it. A `brief` or `brief
 brief gets it below, after a blank line and the line `The text that fired you:`; a
 `brief_from` builder's brief gets it there unless the builder quoted it word for word on
 lines of its own (met inside a line, or with its spacing changed, it gets it a second
-time); a fresh child whose `context` is `prompt` or `recent-turns` already has it ahead
-of its brief and gets nothing more. An empty text adds nothing.
+time; a `brief_add` that quotes it does not count); a fresh child whose `context` is
+`prompt` or `recent-turns` already has it ahead of its brief and gets nothing more. An
+empty text adds nothing. A child's `brief_add` goes between the brief and that line, and
+stays when the text is left out.
 
 A child preset may turn on children of its own, as a seat preset does:
 
@@ -1052,6 +1142,8 @@ parent_refuse = ["command:moxi memory search", "command:moxi sessions read"]
 parent_instructions = """Answer at once from what you know. To recall anything from \
 memory or past sessions, ask: moxi launcher child helper "<what>". Tell the person \
 what its findings add. You may act on a topic once it is done."""
+parent_reminder = "Recall is the helper's: ask it with moxi launcher child helper \"<what>\"."
+parent_reminder_calls = 8         # and after every 8th tool call of a turn
 brief = "Recall and connect what this session needs. Read and search only."
 tool_limit = "listed"
 tool_limit_list = ["read", "search", "command:moxi memory search",
@@ -1074,8 +1166,10 @@ or a `moxi launcher child helper "<what>"` ask that comes while it runs is steer
 its turn; one that comes once it is ending, or after it has ended, starts the next fork.
 The parent's visible reply is fed in as it appears, and the fork's final report waits
 for the first one. The parent's own memory search and sessions read are refused while
-the child is on, so it asks the fork. Code and file search stay its own, and the fork
-runs both recall commands itself. The fork names its two or three topics first, sends
+the child is on, so it asks the fork, and each prompt you type and every 8th tool call of
+a turn remind it so. Code and file search stay its own, and the fork
+runs both recall commands itself: its first turn says that what the parent was told
+about the helper is about the fork. The fork names its two or three topics first, sends
 each finding under one with `moxi turns report --finding "<text>" --topic "<name>"` and
 closes a topic with `--topic "<name>" --done`. Each finding reaches the parent hidden
 during its turn, or wakes it with one line after the turn, headed by its topic; once a
@@ -1439,7 +1533,8 @@ as a self relaunch's is, against the relaunched session's launch: a readable UTF
 of at most 64 KiB, not blank, written since that session began, and with notes installed
 in that launch's `handoffs/` folder (`moxi launcher handoffs --key KEY` lists it). With
 neither, the call is refused (`handoff`), and with sessions installed it names `moxi
-sessions read SESSION_ID`, which shows how the session ended. A session that isn't
+sessions read SESSION_ID`, which shows how the session ended, unless the caller's own
+session is refused that command. A session that isn't
 quiet now is held (exit 75): `held: <word>: <detail>; nothing was done. Next: <step>`,
 and `--json` carries the step as `next`. A subagent at work is named with how long ago it
 last wrote and when it would read stale, and the words say whether keep-warm was on for
@@ -1465,7 +1560,8 @@ runs the launcher on this machine. A caller that is not a director is told to as
 The new session starts with the posture `relaunched` and the handoff as its first turn,
 as a self relaunch's does; the line after the header names the old session and whether
 it went cold or could not take a message, and, with sessions installed, the `moxi
-sessions read` command for it. The call follows the run for
+sessions read` command for it, unless the launch's children refuse the new session that
+command. The call follows the run for
 `relaunch.follow_s` and prints how it ended; past that it exits 75 and names the run.
 An agent making the call gives Bash a timeout of at least `relaunch.follow_s` plus 30 s,
 since Bash's own default is shorter. The job reads the session's cache again just before
