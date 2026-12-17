@@ -446,9 +446,30 @@ def test_an_entry_covers_the_exact_command():
 
 @pytest.mark.parametrize("words", ["moxi sessions", "moxi sessions list", "moxi", "",
                                    (), "moxi memorys search", "memory search",
-                                   "mcp__memory__search", "uv run moxi memory search"])
+                                   "mcp__memory__search", "moxi sessions show read"])
 def test_other_words_are_not_refused(words):
     assert tl.refused_command(REFUSING, words) is None
+
+
+@pytest.mark.parametrize("first", ["moxi.exe", "moxi.EXE", "/usr/local/bin/moxi",
+                                   "C:\\Tools\\moxi.exe", "./moxi"])
+def test_an_entry_naming_the_program_by_path_or_exe_covers_the_plain_command(first):
+    env = {tl.REFUSE_ENV: tl.refuse_stamp([("recall", [f"command:{first} memory"])])}
+    assert tl.refused_command(env, "moxi memory search") == "recall"
+    assert tl.refused_command(env, ["/opt/bin/moxi.exe", "memory", "search"]) == "recall"
+    assert tl.refused_command(env, "moxi sessions read") is None
+
+
+@pytest.mark.parametrize("words", ["moxi memory search", "moxi.exe memory search x",
+                                   "/usr/local/bin/moxi memory", "uv run moxi memory search",
+                                   "python -m moxi memory search", "moxi --quiet memory",
+                                   "moxi sessions read", "moxi notes find",
+                                   "uvx moxi sessions read s1"])
+def test_the_helper_answers_as_the_guard_judges_the_plain_command(words):
+    entries = ["command:moxi.exe memory", "command:/usr/bin/moxi sessions read"]
+    call_ = parent_call("Bash", {"command": words}, rules=[("recall", entries)])
+    env = {tl.REFUSE_ENV: tl.refuse_stamp([("recall", entries)])}
+    assert (tl.refused_command(env, words) == "recall") == (denied(call_) is not None)
 
 
 def test_the_first_child_whose_entry_covers_the_command_is_named():

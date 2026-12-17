@@ -4,7 +4,9 @@
 
 - `moxi_turns.refused_command(env, words)` names the child whose parent refusal in a
   session's `MOXI_TURNS_REFUSE` stamp covers a command (a `command:<words>` entry whose
-  words are the command's first words), or None with no stamp or one that does not read,
+  words start the command, read by the guard's own word rules, so it answers refused
+  exactly when the guard would refuse that plain command), or None with no stamp or one
+  that does not read,
   so a module can leave out text that tells a session to run a command it is refused.
 - The OpenCode host tells every stop handler that it has no background tasks or crons,
   so reply reminders can hold an owing turn.

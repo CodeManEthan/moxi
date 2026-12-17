@@ -313,8 +313,10 @@ example `moxi config set turns guards.removal true`:
   session to run a command: the name of the child whose `command:<words>` entry in the
   session's stamp starts the command's words (`command:moxi memory` covers `moxi memory
   search`), or None when no entry does, the session has no stamp, or its stamp does not
-  read. It matches the words alone, so a text it keeps names no command the guard
-  refuses in that plain form.
+  read. It reads the words by the guard's own rules (a first word by its executable
+  name, so `command:moxi.exe memory` or a full path to `moxi` covers `moxi memory
+  search`; known launchers and option words as above), so it answers refused exactly
+  when the guard would refuse that command run plainly.
 
 - **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code or Pi
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
