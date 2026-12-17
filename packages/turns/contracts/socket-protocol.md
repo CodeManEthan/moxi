@@ -911,8 +911,10 @@ is steered into the running turn, or handed in as a turn of its own when none ru
 `nothing-found`, `declined` and `superseded` are told in no line.
 
 Every end of an invocation is written once to turns' reports store
-(`STATE/turns/reports.jsonl`, read by `moxi turns reports`), each row naming who wrote it
-(`by`) and, when a check finished, how long it took (`check_ms`). The parent's endpoint
+(`STATE/turns/reports.jsonl`, read by `moxi turns reports`), each row naming who sent the
+end (`by`), which need not be the row's writer (the parent writes a child-sent `unchecked`
+with `by` the child), and, when a check finished, how long it took (`check_ms`). The
+parent's endpoint
 writes the row of every end it takes, except a `passed` taken at a hand-in and an end a
 child sent that was taken as sent (`failed`, `nothing-found`, `undeliverable`): the child
 writes those, and its own `late` and `parent-gone`, and writes a row for an end it sent

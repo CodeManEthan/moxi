@@ -39,9 +39,18 @@ def rows_for(invocation):
     return [r for r in rp.outcomes() if r.get("invocation") == invocation]
 
 
+#: How long `settled` waits for a first row: past the held folder's lock wait, which a
+#: parent's row may sit behind.
+ROW_WAIT_S = 15.0
+#: How long `settled` waits after the first row, so a second row would show.
+SETTLE_S = 0.1
+
+
 def settled(invocation):
-    """The rows of an ended invocation, once its parent's row had time to land."""
-    time.sleep(0.1)
+    """The rows of an ended invocation: once one has landed, and a short settle after
+    it, so a second row written by mistake shows too."""
+    until(lambda: rows_for(invocation), ROW_WAIT_S)
+    time.sleep(SETTLE_S)
     return rows_for(invocation)
 
 
@@ -108,6 +117,21 @@ def test_the_flight_bound_s_undeliverable_has_one_row_the_parents(parent):
     until(lambda: parent.invocations.state("f1")["state"] == ENDED)
     (row,) = settled("f1")
     assert (row["outcome"], row["by"]) == ("undeliverable", "endpoint")
+
+
+def test_a_parent_row_that_lands_late_is_still_waited_for(parent, monkeypatch):
+    record = parent._record_end
+
+    def slow(inv, copy):
+        time.sleep(SETTLE_S * 5)
+        record(inv, copy)
+
+    monkeypatch.setattr(parent, "_record_end", slow)
+    parent.register_child("c2", "sub", life_s=0.05)
+    parent.invocations.launched("c2", "launch-1")
+    until(lambda: parent.invocations.state("c2")["state"] == ENDED)
+    (row,) = settled("c2")
+    assert (row["outcome"], row["by"]) == ("capped", "endpoint")
 
 
 def test_a_placed_copy_s_row_is_the_parents_with_its_check_ms(parent):

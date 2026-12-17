@@ -659,9 +659,10 @@ session has ended too, and removes it with `turns.ack(invocation, session_id=...
 
 lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
 `undeliverable`, `unchecked`, `late`, `parent-gone`, and `child-gone` for a caller's),
-with the stops each took. Every end of an invocation with a parent has one row, written
-by the side that knows it, which the row names (`by`): the parent's endpoint writes the
-ends it takes itself or is told (`child-gone`, `unchecked`, `capped`, `no-word`,
+with the stops each took. Every end of an invocation with a parent has one row, naming
+who sent the end (`by`: the child, the parent's endpoint, a prompt hold or the launcher),
+written by the side that knows it: the parent's endpoint writes the ends it takes itself
+or is told (`child-gone`, `unchecked`, `capped`, `no-word`,
 `launch-failed`, `superseded`, `declined`, the flight bound's `undeliverable`, and a
 `passed` placed from the held copy), and the child writes its `passed` after its post,
 its `late` and `parent-gone`, and an end it sent (`failed`, `nothing-found`,

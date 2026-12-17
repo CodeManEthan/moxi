@@ -464,6 +464,9 @@ class Endpoint:
         #: The invocations of the children this session fired, one end each.
         #: The prompts' open holds, by invocation id (`_hold`).
         self._holds: dict[str, _Hold] = {}
+        #: The invocations whose lost end a hold told in its own line before the end
+        #: reached `_invocation_ended`, which then tells no line of its own.
+        self._hold_told: set[str] = set()
         #: The holds a `prompt` asked with `hold_later` registered and left open, by the
         #: hold's id, until `hold_wait` ends them or `hold_release` lets them go.
         self._later: dict[str, LaterHold] = {}
@@ -1051,18 +1054,24 @@ class Endpoint:
         for f in holding:
             if released is None or not released.is_set():
                 self._wait_hold(f, fired_at, bound, released)
+            # The hold closes, and decides its line, in one step under the lock
+            # `_invocation_ended` reads it under, so a lost end is told once: by the
+            # hold's line, or by the lost line when the hold closed before the end.
             with self._lock:
                 hold = self._holds.pop(f.invocation, None) or _Hold(f.child)
                 hold.open = False
-            if released is not None and released.is_set() and hold.text is None:
+                quiet = released is not None and released.is_set() and hold.text is None
+                inv = self.invocations.get(f.invocation)
+                end = inv.end if inv is not None else None
+                line = None if quiet else _hold_line(f, inv if end else None, hold)
+                if line and end in LOST_ENDS and not hold.end_seen:
+                    self._hold_told.add(f.invocation)
+            if quiet:
                 log.info("hold.released session=%s invocation=%s child=%s",
                          self.ledger.session_id, f.invocation, f.child)
                 continue
-            inv = self.invocations.get(f.invocation)
-            line = _hold_line(f, inv, hold)
             log.info("hold.ended session=%s invocation=%s child=%s how=%s",
-                     self.ledger.session_id, f.invocation, f.child,
-                     inv.end if inv is not None and inv.end else "waited")
+                     self.ledger.session_id, f.invocation, f.child, end or "waited")
             if line:
                 lines.append(line)
         return lines
@@ -2554,8 +2563,9 @@ class Endpoint:
                            rows: list[dict[str, Any]]) -> str:
         """Under the lock: check a child fork round's answer. Return the adapter's
         decision and place an accepted report by its invocation before returning. The
-        outcome row of an end it took is added to `rows`, which the caller writes once
-        the lock is released."""
+        outcome row of an end the table took, or of a report that came after the end, is
+        added to `rows`, which the caller writes once the lock is released; an end the
+        table did not take adds none, since the end it holds has its row."""
         spec = dict(d.spec.report)  # type: ignore[arg-type]
         invocation = str(spec.get("invocation") or "")
         child = str(spec.get("child") or d.spec.name or "child")
@@ -2580,27 +2590,29 @@ class Endpoint:
             log.warning("report.failed session=%s invocation=%s: %s",
                         self.ledger.session_id, invocation, verdict.reason)
             self._fork_rows.add(invocation)
-            if not self.invocations.ended(invocation, "failed", verdict.reason,
-                                          by="endpoint")["taken"]:
+            if self.invocations.ended(invocation, "failed", verdict.reason,
+                                      by="endpoint")["taken"]:
+                rows.append({"parent": self.ledger.session_id, "child": child,
+                             "invocation": invocation, "outcome": "failed",
+                             "tries": self._fork_tries[key], "reason": verdict.reason,
+                             "by": "endpoint"})
+            else:
                 self._fork_rows.discard(invocation)
-            rows.append({"parent": self.ledger.session_id, "child": child,
-                         "invocation": invocation, "outcome": "failed",
-                         "tries": self._fork_tries[key], "reason": verdict.reason,
-                         "by": "endpoint"})
             return "failed"
         if verdict.verdict == "nothing-found" and not duty.deliver_nothing_found:
             self._fork_rows.add(invocation)
-            if not self.invocations.ended(invocation, "nothing-found", None,
-                                          by="endpoint")["taken"]:
+            if self.invocations.ended(invocation, "nothing-found", None,
+                                      by="endpoint")["taken"]:
+                rows.append({"parent": self.ledger.session_id, "child": child,
+                             "invocation": invocation, "outcome": "nothing-found",
+                             "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
+            else:
                 self._fork_rows.discard(invocation)
-            rows.append({"parent": self.ledger.session_id, "child": child,
-                         "invocation": invocation, "outcome": "nothing-found",
-                         "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
             return "nothing-found"
         if not self._place_child_report(invocation, answer or "", child):
             rows.append({"parent": self.ledger.session_id, "child": child,
                          "invocation": invocation, "outcome": "late",
-                         "tries": self._fork_tries.get(key, 0) + 1})
+                         "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
             return "retired"
         rows.append({"parent": self.ledger.session_id, "child": child,
                      "invocation": invocation,
@@ -3412,13 +3424,19 @@ class Endpoint:
         """An invocation ended: its outcome row is written when it is the parent's
         (`_writes_row`), its held copy is removed, the session's listeners are told, and
         what waits wakes. An end that leaves no report placed (`LOST_ENDS`) with no hold
-        open on it is told to the session in one line (`_lost_line`): steered into the
-        running turn, or handed in as a turn of its own when none runs."""
+        open on it, and none that closed and told it already (`_hold_told`), is told to
+        the session in one line (`_lost_line`): steered into the running turn, or handed
+        in as a turn of its own when none runs."""
         with self._lock:
             self._cond.notify_all()
             gone = self._gone is not None
             hold = self._holds.get(inv.id)
             held = hold is not None and hold.open
+            if held:
+                hold.end_seen = True        # the hold's own line tells this end
+            if inv.id in self._hold_told:   # the hold closed and told it already
+                self._hold_told.discard(inv.id)
+                held = True
             turn = self.ledger.open
             running = turn is not None and not turn.ending
             meta = self._fired_meta.get(inv.id)
@@ -3518,6 +3536,8 @@ class _Hold:
     #: The accepted report placed into it.
     text: str | None = None
     open: bool = True
+    #: `_invocation_ended` saw it open, so the hold's line tells the end.
+    end_seen: bool = False
 
 
 @dataclass

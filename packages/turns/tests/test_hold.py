@@ -117,6 +117,41 @@ def test_a_failed_report_under_an_open_hold_is_not_handed_in_again(parent, monke
     assert told == []
 
 
+@pytest.mark.parametrize("end, line", [
+    ("child-gone", "[child sub child-gone: its endpoint went away]"),
+    ("no-word", "[child sub no-word: no word]"),
+    ("failed", "[child sub failed to report: no field]"),
+])
+def test_a_lost_end_a_hold_tells_before_the_end_is_handed_on_is_told_once(
+        parent, monkeypatch, end, line):
+    """The end wakes the hold, which closes and tells it, before the endpoint is handed
+    the end: the session gets the hold's line only."""
+    told = []
+
+    def tell(text, by=None):
+        told.append(text)
+        return type("D", (), {"id": "d1"})()
+
+    monkeypatch.setattr(parent, "deliver", tell)
+    monkeypatch.setattr(parent, "steer", tell)
+    on_end = parent.invocations._on_end
+
+    def after_the_hold_closed(inv):
+        assert _until(lambda: "i10" not in parent._holds)
+        on_end(inv)
+
+    monkeypatch.setattr(parent.invocations, "_on_end", after_the_hold_closed)
+    FIRED.append(Fired("i10", "sub", "until-report", wait_s=10))
+    reason = {"child-gone": "its endpoint went away", "no-word": "no word"}.get(end, "no field")
+    ender = threading.Timer(0.2, lambda: parent.invocations.ended("i10", end, reason,
+                                                                  by="endpoint"))
+    ender.start()
+    assert parent.prompt("hi", "composer").endswith(line)
+    ender.join(PROC_WAIT_S)
+    assert parent.invocations.state("i10")["end"] == end
+    assert told == []
+
+
 @pytest.mark.parametrize("hold, wait_s, prompt_wait_s", [
     ("timed", 0.3, 30.0),            # the hold's own wait runs out
     ("until-report", 10, 0.5),       # the session's prompt bound runs out, in flight

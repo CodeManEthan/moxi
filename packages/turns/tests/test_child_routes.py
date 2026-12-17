@@ -396,6 +396,48 @@ def test_a_subagent_nothing_found_with_delivery_on_travels(parent):
     assert ep.invocations.state("s2")["end"] == "passed"
 
 
+def _end_before_the_answer(ep, end):
+    """End invocation s1 by `end` before its subagent's answer is checked; return the
+    parent's row it should leave."""
+    if end == "superseded":
+        ep.register_child("newer", "sub", delivery="while-running", launch_s=30)
+        return ("superseded", "endpoint")
+    if end == "capped":
+        ep.invocations.ended("s1", "capped", "the hold ended", by="hold")
+        return ("capped", "hold")
+    ep.invocations.ended("s1", "no-word", "no word", by="endpoint")
+    return ("no-word", "endpoint")
+
+
+@pytest.mark.parametrize("end", ["superseded", "capped", "no-word"])
+@pytest.mark.parametrize("answer", ["failed", "nothing-found"])
+def test_a_subagent_end_the_table_did_not_take_writes_no_row(parent, end, answer):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness, {**SPEC, "tries": 1})
+    ep.fork_started(d.id, "a1")
+    if answer == "failed":
+        assert ep.fork_ended(d.id, "no field here") == "retry"
+        _wait_forked(harness, 2)
+        d = harness.forked[1]
+        ep.fork_started(d.id, "a1")
+    parent_row = _end_before_the_answer(ep, end)
+    assert ep.invocations.state("s1")["end"] == end
+    assert ep.fork_ended(d.id, "no field here" if answer == "failed"
+                         else "NOTHING") == answer
+    assert ep.invocations.state("s1")["end"] == end
+    assert _rows() == [parent_row]
+
+
+@pytest.mark.parametrize("end", ["superseded", "capped", "no-word"])
+def test_a_subagent_answer_after_its_end_writes_a_late_row_with_its_sender(parent, end):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    ep.fork_started(d.id, "a1")
+    parent_row = _end_before_the_answer(ep, end)
+    assert ep.fork_ended(d.id, "found: stale") == "retired"
+    assert _rows() == [parent_row, ("late", "endpoint")]
+
+
 def test_a_capped_subagent_before_it_starts_is_cancelled_when_it_starts(parent):
     ep, harness = parent, parent.harness
     ep.register_child("s1", "sub", delivery="while-running", launch_s=30)
