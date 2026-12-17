@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `Session.register_invocation` and the wire's `invocation.register` take `keep_open`.
+  With it, a registration for a child that lives until its report, made while an
+  invocation of the same child is `open` or `in-flight`, registers nothing and ends
+  nothing, and answers `{"state": "owed", "invocation": ID}` with that invocation's id.
+  Without it, a registration supersedes an earlier `open` invocation as before.
 - `moxi_turns.refused_command(env, words)` names the child whose parent refusal in a
   session's `MOXI_TURNS_REFUSE` stamp covers a command (a `command:<words>` entry whose
   words start the command, read by the guard's own word rules, so it answers refused

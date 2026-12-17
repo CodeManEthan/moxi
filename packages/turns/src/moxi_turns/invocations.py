@@ -22,7 +22,8 @@ The endpoint's own ends:
 - `no-word` at the launch bound the registration names, when neither `launched`, nor
   `report.accepted`, nor an end came in time;
 - `superseded`, for an earlier `open` invocation of the same child, when a newer firing
-  of a child that lives until its report is registered;
+  of a child that lives until its report is registered without `keep_open` (with it, the
+  registration finds the earlier invocation `owed`, registers nothing and ends nothing);
 - `child-gone`, once `launched` names the child's session: the endpoint finds the child's
   endpoint and watches it, and its `gone` ends the invocation.
 
@@ -59,6 +60,9 @@ UNKNOWN = "unknown"
 PARENT_GONE = "parent-gone"
 #: The lifetime whose newer firing supersedes an earlier open invocation of its child.
 UNTIL_REPORT = "until-report"
+#: The answer's state for a registration with `keep_open` that found an invocation of the
+#: same child still owing its report (`open` or `in-flight`): nothing was registered.
+OWED = "owed"
 #: The longest invocation id, in characters.
 ID_MAX = 128
 #: A finished invocation is kept this long, so a late end or a late acceptance is still
@@ -150,10 +154,13 @@ class Invocations:
 
     def register(self, invocation: str, child: str, *, launch_s: float,
                  life_s: float | None = None,
-                 lifetime: str = UNTIL_REPORT) -> bool:
+                 lifetime: str = UNTIL_REPORT, keep_open: bool = False) -> bool | str:
         """Register a firing. Under `until-report` an earlier `open` invocation of the
-        same child ends `superseded`; one in flight is left to its flight. False, logged,
-        for an id already held or an endpoint that has ended."""
+        same child ends `superseded`; one in flight is left to its flight. With
+        `keep_open`, under `until-report`, while an invocation of the same child is
+        `open` or `in-flight` nothing is registered and nothing ends: the answer is that
+        invocation's id, the newest such. True once registered; False, logged, for an id
+        already held or an endpoint that has ended."""
         check_id(invocation)
         ended: list[Invocation] = []
         with self._lock:
@@ -166,6 +173,14 @@ class Invocations:
                          "twice; the second changes nothing", self._session(), invocation)
                 return False
             now = self._clock()
+            if keep_open and lifetime == UNTIL_REPORT:
+                owed = [held for held in self._held.values()
+                        if held.child == child and held.state in (OPEN, IN_FLIGHT)]
+                if owed:
+                    log.info("invocation.owed session=%s invocation=%s child=%s owed=%s: "
+                             "kept open; nothing registered", self._session(),
+                             invocation, child, owed[-1].id)
+                    return owed[-1].id
             if lifetime == UNTIL_REPORT:
                 for earlier in self._held.values():
                     if earlier.child == child and earlier.state == OPEN:
@@ -447,5 +462,5 @@ def _close(thing: Any) -> None:
         log.debug("closing %r failed: %s", thing, exc)
 
 
-__all__ = ["ENDS", "FLIGHT_ENDS", "OPEN", "IN_FLIGHT", "ENDED", "UNKNOWN", "PARENT_GONE",
-           "UNTIL_REPORT", "ID_MAX", "Invocation", "Invocations", "check_id"]
+__all__ = ["ENDS", "FLIGHT_ENDS", "OPEN", "IN_FLIGHT", "ENDED", "UNKNOWN", "OWED",
+           "PARENT_GONE", "UNTIL_REPORT", "ID_MAX", "Invocation", "Invocations", "check_id"]
