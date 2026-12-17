@@ -392,6 +392,54 @@ def simple_header(source: Source, handle: BinaryIO, end: int) -> Header:
                   started=started if started is not None else UNKNOWN)
 
 
+def muse_header(source: Source, handle: BinaryIO, end: int) -> Header:
+    """A Muse session's header from its head: the opened line's session id and
+    workspace kind, the route facts' cwd, the metadata line's version and model
+    facts, the first envelope's time, and an automatic name as the title."""
+    found: dict[str, Any] = {}
+    extra: dict[str, Any] = {}
+    for entry in _head_entries(handle, end):
+        if "started" not in found:
+            stamp = entry.get("recorded_at")
+            when = (stamp / 1_000_000 if isinstance(stamp, (int, float))
+                    and not isinstance(stamp, bool)
+                    else claude.parse_timestamp(stamp))
+            if when is not None:
+                found["started"] = when
+        payload = entry.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        payload_type = entry.get("payload_type")
+        record = payload.get("record") if isinstance(payload.get("record"), dict) \
+            else {}
+        if payload_type == "session.opened.observed":
+            if isinstance(record.get("session_id"), str):
+                found["session_id"] = record["session_id"]
+            if "workspace_kind" in record:
+                extra["workspace_kind"] = record["workspace_kind"]
+        elif payload_type == "runtime.session.route_facts":
+            if isinstance(record.get("cwd"), str):
+                found["cwd"] = record["cwd"]
+        elif payload_type == "runtime.session.metadata":
+            build = record.get("build") if isinstance(record.get("build"), dict) \
+                else {}
+            if isinstance(build.get("semver"), str):
+                found["version"] = build["semver"]
+            for key in ("model_id", "provider_id", "workspace_root"):
+                if key in record:
+                    extra[key] = record[key]
+        elif payload_type == "session.name.changed":
+            if payload.get("source") == "automatic" \
+                    and isinstance(payload.get("new_name"), str):
+                found["title"] = payload["new_name"]
+    return Header(harness=MUSE,
+                  session_id=found.get("session_id", source.session_id),
+                  agent_id=source.agent_id, cwd=found.get("cwd", UNKNOWN),
+                  title=found.get("title", UNKNOWN),
+                  version=found.get("version", UNKNOWN),
+                  started=found.get("started", UNKNOWN), extra=extra)
+
+
 def pi_header(source: Source, handle: BinaryIO, end: int) -> Header:
     """A Pi session file's header from its line 1 (`pi.head`); a file whose head can't be
     read (no header, a newer format) gives a header naming the harness and ids alone."""
@@ -427,7 +475,7 @@ def _codex_file_header(source: Source, handle: BinaryIO, end: int) -> Header:
 
 #: The file-header reader for each harness; OpenCode reads a database row instead.
 FILE_HEADERS = {CLAUDE: claude_header, CODEX: _codex_file_header, OPENCODE: None,
-                MUSE: simple_header, GROK: grok_header, ANTIGRAVITY: simple_header,
+                MUSE: muse_header, GROK: grok_header, ANTIGRAVITY: simple_header,
                 PI: pi_header}
 
 
@@ -503,13 +551,17 @@ def grok_root(env: Mapping[str, str] | None = None) -> Path:
 
 
 def muse_root(env: Mapping[str, str] | None = None) -> Path:
-    """Muse's sessions root below the XDG data root."""
+    """Muse's sessions root: `MUSE_SESSIONS_DIR` when it is set, else below the XDG
+    data root."""
     if env is None:
         configured = _configured(MUSE)
         if configured is not None:
             return configured
         env = os.environ
     home = _home(env)
+    named = env.get("MUSE_SESSIONS_DIR")
+    if named:
+        return _expand(named, home)
     data = env.get("XDG_DATA_HOME")
     base = _expand(data, home) if data else Path(home) / ".local" / "share"
     return base / "muse" / "sessions"
@@ -690,6 +742,8 @@ def root_origin(harness: str) -> RootOrigin:
             else "~/.grok/sessions"
         return RootOrigin(harness, path, "default", f"{default} (GROK_HOME is unset)")
     if harness == MUSE:
+        if os.environ.get("MUSE_SESSIONS_DIR"):
+            return RootOrigin(harness, path, "environment", "MUSE_SESSIONS_DIR")
         if os.environ.get("XDG_DATA_HOME"):
             return RootOrigin(harness, path, "environment",
                               "XDG_DATA_HOME/muse/sessions")
@@ -830,7 +884,8 @@ def root_kind(harness: str, path: str | os.PathLike,
 __all__ = ["HEAD_LINES", "HEAD_BYTES", "Source", "Header", "unpack", "sidecar_labels",
            "file_header", "claude_header", "claude_head_name", "claude_named_head",
            "codex_header", "codex_head", "opencode_header",
-           "codex_root", "opencode_root", "muse_root", "grok_root", "antigravity_root",
+           "codex_root", "opencode_root", "muse_root", "muse_header", "grok_root",
+           "antigravity_root",
            "pi_root", "pi_session_dir", "grok_header", "pi_header", "simple_header",
            "root",
            "root_origin", "RootOrigin", "ROOT_KEYS", "FILE_HEADERS",
