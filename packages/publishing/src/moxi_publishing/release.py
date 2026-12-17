@@ -746,9 +746,13 @@ def tag(path: str, package: str, *, rev: str | None = None, remote: str = REMOTE
         result.code = 3
         return result
     message = tag_message(git, ws, dist, version, excused=excused)
-    if tags.read_excuses(message, ws.full_jobs())[0] != excused:
+    # Read back as the gate reads the tag: a line of the CHANGELOG section that starts
+    # as a signature does would have git and the gate cut the excuses off there.
+    read_back = tags.without_signature(message.encode("utf-8")).decode("utf-8")
+    if tags.read_excuses(read_back, ws.full_jobs())[0] != excused:
         raise Failure(f"the excuses can't be read back from {name}'s message as given; "
-                      "reword their reasons", 3)
+                      "reword their reasons, or the CHANGELOG line that starts as a "
+                      "signature does", 3)
     done = git("tag", "-a", "--cleanup=verbatim", "-F", "-", name, commit,
                stdin_data=message.encode("utf-8"))
     if done.returncode != 0:

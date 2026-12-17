@@ -773,9 +773,22 @@ def release_commit(git, dist: str, version: str) -> str | None:
     return commit
 
 
-#: Where a signature appended to a tag object's message starts.
-_SIGNATURES = (b"-----BEGIN PGP SIGNATURE-----", b"-----BEGIN SSH SIGNATURE-----",
-               b"-----BEGIN SIGNED MESSAGE-----")
+#: The starts of the lines git takes to begin a signature appended to a tag's message.
+_SIGNATURES = (b"-----BEGIN PGP SIGNATURE-----", b"-----BEGIN PGP MESSAGE-----",
+               b"-----BEGIN SSH SIGNATURE-----", b"-----BEGIN SIGNED MESSAGE-----")
+
+
+def without_signature(message: bytes) -> bytes:
+    """Tag `message` up to the signature appended to it, cut where git cuts it: at the
+    last line that starts as a signature does. Whole when no line does."""
+    cut = len(message)
+    at = 0
+    while at < len(message):
+        if message.startswith(_SIGNATURES, at):
+            cut = at
+        end = message.find(b"\n", at)
+        at = len(message) if end < 0 else end + 1
+    return message[:cut]
 
 
 def tag_object_message(git, obj: str) -> str:
@@ -789,13 +802,7 @@ def tag_object_message(git, obj: str) -> str:
         raise ReleaseError(str(exc)) from None
     if found is None or found[0] != "tag":
         return ""
-    message = found[1].partition(b"\n\n")[2]
-    for start in _SIGNATURES:
-        if message.startswith(start):
-            message = b""
-        elif (at := message.find(b"\n" + start)) >= 0:
-            message = message[:at + 1]
-    return message.decode("utf-8", "replace")
+    return without_signature(found[1].partition(b"\n\n")[2]).decode("utf-8", "replace")
 
 
 def excused_line(job: str, reason: str) -> str:
@@ -1276,6 +1283,7 @@ __all__ = [
     "tag_object_message",
     "version_headings",
     "why_not_ready",
+    "without_signature",
     "work_tree_workspace",
     "workspace",
 ]

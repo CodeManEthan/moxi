@@ -152,6 +152,22 @@ def test_tag_refuses_a_job_excused_twice(released_repo, fake):
                     excuses=["secrets-windows=a", "secrets-windows=b"])
 
 
+def test_tag_refuses_excuses_a_changelog_line_starting_a_signature_would_cut_off(
+        released_repo, fake):
+    from moxi_publishing.flag import Failure
+
+    path = released_repo / "packages/a/CHANGELOG.md"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "- A fix.\n", "- A fix.\n\n-----BEGIN PGP SIGNATURE----- is no longer misread.\n"),
+        encoding="utf-8")
+    red_and_excusable(released_repo, fake, "secrets-windows")
+    with pytest.raises(Failure, match="starts as a signature does") as caught:
+        release.tag(str(released_repo), "proj-a", web=fake_web(fake),
+                    excuses=["secrets-windows=a timeout"])
+    assert caught.value.code == 3
+    assert tags_here(released_repo) == []
+
+
 def test_the_cli_takes_each_excuse(released_repo, served, capsys):
     red_and_excusable(released_repo, served, "other (windows-latest)", "secrets-windows")
     assert cli.main(["tag", "proj-a", "--path", str(released_repo),

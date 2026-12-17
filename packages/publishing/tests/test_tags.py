@@ -812,6 +812,33 @@ def test_the_excuses_are_read_from_a_signed_tags_message_without_its_signature(r
     assert tags.tag_object_message(tags.repo_git(str(repo)), head(repo)) == ""
 
 
+@pytest.mark.parametrize(("message", "kept"), [
+    (b"t\n", b"t\n"),
+    (b"-----BEGIN SSH SIGNATURE-----\nabc\n", b""),
+    (b"t\n-----BEGIN PGP MESSAGE-----\nabc\n", b"t\n"),
+    (b"t\nsee -----BEGIN PGP SIGNATURE-----\n", b"t\nsee -----BEGIN PGP SIGNATURE-----\n"),
+    (b"t\n-----BEGIN PGP SIGNATURE----- in a note\nExcused: web (flaky)\n"
+     b"-----BEGIN SIGNED MESSAGE-----\nabc\n",
+     b"t\n-----BEGIN PGP SIGNATURE----- in a note\nExcused: web (flaky)\n"),
+])
+def test_a_signature_is_cut_at_the_last_line_starting_one_as_git_cuts_it(message, kept):
+    assert tags.without_signature(message) == kept
+
+
+def test_a_signed_tags_excuses_are_read_past_a_line_in_its_text_starting_a_signature(repo):
+    write(repo, "a.txt", "a\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "A")
+    text = ("t\n\n- Quote:\n-----BEGIN PGP SIGNATURE-----\n\nExcused: web (flaky)\n")
+    obj = git(repo, "mktag", stdin_data=(
+        f"object {head(repo)}\ntype commit\ntag t\ntagger T <t@example.test> 0 +0000\n\n"
+        f"{text}-----BEGIN PGP SIGNATURE-----\n\nabc\n-----END PGP SIGNATURE-----\n"
+    )).stdout.strip()
+    message = tags.tag_object_message(tags.repo_git(str(repo)), obj)
+    assert message == text
+    assert tags.read_excuses(message, ["web"]) == ({"web": "flaky"}, [])
+
+
 def test_check_4_refuses_a_package_on_the_not_ready_list(repo, remote, fake):
     release_files(repo, not_ready=["proj-a"])
     git(repo, "add", "-A")
