@@ -188,6 +188,29 @@ def test_a_stuck_check_past_a_checked_limit_ends_the_invocation_unchecked(kept_p
 
 
 @_POSIX
+def test_an_as_is_report_whose_post_is_refused_is_placed_with_its_cut_line(kept_pair,
+                                                                            slow):
+    parent, make_child, route = kept_pair
+    route.refuse = "the grant was revoked"
+    child, _ = make_child(limit_s=180, at_limit="as-is")
+    child.reporter.hold("Found: it [ref one]")
+    assert slow.called.wait(2.0)
+    child.ledger.open.started_at = time.time() - 200
+    box, thread = in_thread(lambda: child.on_stop(StopFacts(turn_id="t1")))
+    thread.join(child.stop_bound_s + 1.0)
+    slow.release.set()
+    assert box == [None]
+    cut = ("[turns: cut at the time limit and accepted as it is; its check had not "
+           "finished]")
+    assert route.posts == [("cred-g1", "i1", f"{cut}\nFound: it [ref one]")]
+    inv = parent.invocations.get("i1")
+    assert (inv.state, inv.end) == (ENDED, "passed")
+    assert inv.reason == "placed from the held copy: the grant was revoked"
+    (placed,) = parent.harness.handed(1)
+    assert placed.text == f"Report from sub:\n{cut}\nFound: it [ref one]"
+
+
+@_POSIX
 def test_with_no_seconds_limit_spent_checking_tries_end_unchecked_not_failed(kept_pair,
                                                                               slow):
     parent, make_child, _ = kept_pair
@@ -224,9 +247,9 @@ def test_a_newer_candidate_drops_the_stale_verdict_and_the_copy_holds_the_newer(
     writes = []
     real_write = held_copy.write
 
-    def write(record, env=None):
+    def write(record, env=None, **kw):
         writes.append((record["count"], record["text"], record.get("verdict")))
-        return real_write(record, env)
+        return real_write(record, env, **kw)
 
     monkeypatch.setattr(held_copy, "write", write)
     woken = threading.Event()
@@ -257,7 +280,7 @@ def test_a_newer_candidate_drops_the_stale_verdict_and_the_copy_holds_the_newer(
 
 def test_a_copy_write_that_fails_is_logged_and_the_hold_still_answers_held(
         tmp_path, monkeypatch, caplog):
-    def refuse(record, env=None):
+    def refuse(record, env=None, **kw):
         raise OSError("no space left on the device")
 
     monkeypatch.setattr(held_copy, "write", refuse)
@@ -267,6 +290,38 @@ def test_a_copy_write_that_fails_is_logged_and_the_hold_still_answers_held(
         assert r.hold("Found: it [ref one]") == rp.HELD
     assert any("report.copy-failed" in m.getMessage() for m in caplog.records)
     assert r.at_stop() is None
+
+
+def test_a_report_sent_again_after_the_parent_removed_its_copy_writes_none(tmp_path):
+    kind = Slow(blocking={"two"})
+    r, _, _ = reporter(tmp_path, kind)
+    r.hold("Found: A [ref one]")
+    until(lambda: r.judge()[1].verdict == "passed")
+    assert held_copy.read("i1")["verdict"] == "passed"
+    assert held_copy.remove("i1")             # the parent ended the invocation
+    r.hold("Found: B [ref two]")
+    assert not held_copy.path("i1").exists(), "the re-sent hold wrote the copy again"
+    kind.release.set()
+    until(lambda: r.judge()[1].verdict != "checking")
+    assert not held_copy.path("i1").exists(), "the verdict wrote the copy again"
+
+
+def test_a_write_over_the_copy_and_its_removal_take_one_lock(tmp_path):
+    copy = copy_of("i7")
+    assert held_copy.write(copy, create=False) is None
+    assert not held_copy.update("i7", {"cut_line": "[cut]"})
+    assert not held_copy.path("i7").exists()
+    held_copy.write(copy)
+    done = threading.Event()
+    with held_copy._locked(None):
+        thread = threading.Thread(target=lambda: (held_copy.remove("i7"), done.set()),
+                                  daemon=True)
+        thread.start()
+        assert not done.wait(0.2), "the removal did not wait for the lock"
+        assert held_copy.read("i7") is not None
+    assert done.wait(2.0)
+    assert held_copy.write(copy, create=False) is None
+    assert not held_copy.path("i7").exists()
 
 
 def test_a_caller_target_keeps_no_held_copy(tmp_path):

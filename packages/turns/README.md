@@ -696,8 +696,9 @@ invocation that has one ends it `unchecked`, the copy placed as its report heade
 REASON saying what its check found (`its check passed`, `its check refused it: ...`,
 `its check had not finished`) and why no Stop settled it. An `undeliverable` reaching an
 invocation in flight (its post failed, or never came within `report.flight_s`) places
-the copy as it is, its check and its Stop having passed it, and ends `passed`. With no
-copy, those ends are taken as before, and a child's `unchecked` ends `failed`. The end
+the copy its Stop accepted and ends `passed`: as it is when its check passed it, headed
+by the cut line the Stop wrote into the copy when it accepted it as it is at the time
+limit, and otherwise headed by the unchecked line. With no copy, those ends are taken as before, and a child's `unchecked` ends `failed`. The end
 and the placement are one step under the lock a report's placement takes, so nothing is
 placed twice: a report posted after its copy was placed goes nowhere. The copy goes
 where the registration sends a report with no prompt waiting for it, under `Report from
@@ -706,10 +707,13 @@ NAME:`: into a prompt's hold open on the invocation; for `with-prompt`, by its
 with nothing reaching the main agent, as that setting keeps every late report from it;
 and for `while-running`, `with-prompt` with `at-once`, or no registration kept, handed
 in by the parent's endpoint as a delivery of its own, steered into the running turn or
-a turn of its own when none runs. If that step fails, the invocation still ends,
-`failed`, with the error as its reason. The parent's endpoint removes a copy when the
+a turn of its own when none runs. If that step fails before the end is taken, the invocation still
+ends, `failed`, with the error as its reason; once the end is taken it is told whatever
+fails after it. The parent's endpoint removes a copy when the
 invocation ends and, at its own end, the copies of every invocation it still holds;
-every endpoint, when it opens, removes copies older than a day.
+every endpoint, when it opens, removes copies older than a day. A child writes over its
+copy only while it is there, under a lock its parent's removal takes too, so a copy the
+parent removed never comes back.
 
 A newer firing of a child that lives until its report ends an earlier `open` invocation
 of the same child `superseded`. `Session.register_invocation(keep_open=True)` asks the

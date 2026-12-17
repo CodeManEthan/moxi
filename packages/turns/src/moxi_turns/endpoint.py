@@ -2644,45 +2644,53 @@ class Endpoint:
         one `place_report` takes, the end decided is taken (`ended(..., settling=True)`)
         and, when taken, the copy placed where the registration sends a report; after the
         lock a copy whose placement is a delivery of its own is handed in, the end is told
-        and the copy removed. Answers as `Invocations.ended` does.
+        and the copy removed. Answers as `Invocations.ended` does. Once the end is taken it
+        is told whatever raises after it (logged), and the answer stands.
 
         With a copy, an `open` invocation ends `unchecked`, the copy headed by
         `report.unchecked_line` (one whose verdict found nothing, for a duty that does not
         deliver that, places nothing and ends `nothing-found`); an in-flight one ends
-        `passed`, the copy placed as it is, its check and its Stop having passed it. With
-        none, the end is taken as it came, except a child's `unchecked`, which ends
-        `failed`."""
+        `passed`, its Stop having accepted it: placed as it is when its check passed it,
+        headed by the cut line the Stop wrote into it when it was accepted as it is at the
+        time limit, and otherwise headed by the unchecked line. With none, the end is
+        taken as it came, except a child's `unchecked`, which ends `failed`."""
         copy = turns_held_copy.read(invocation, self.env)
         decided, why, text = self._copy_decision(copy, end, reason, by)
         handed = None
-        with self._publishing_wake_floor():
-            with self._lock:
-                inv = self.invocations.get(invocation)
-                if text is not None and inv is not None \
-                        and self._placement(invocation) == "log":
-                    why = f"{why}; logged only (late_report log)"
-                answer = self.invocations.ended(invocation, decided, why, by=by, tell=False,
-                                                settling=True)
-                if answer["taken"] and text is not None and inv is not None:
-                    handed = self._place_where_registered(invocation, inv.child, text)
-                    log.info("report.copy-placed session=%s invocation=%s child=%s end=%s "
-                             "how=%s", self.ledger.session_id, invocation, inv.child,
-                             decided, "own" if handed is not None
-                             else self._placement(invocation))
-                turn = self.ledger.open
-                running = turn is not None and not turn.ending
+        answer: dict[str, Any] | None = None
         try:
+            with self._publishing_wake_floor():
+                with self._lock:
+                    inv = self.invocations.get(invocation)
+                    if text is not None and inv is not None \
+                            and self._placement(invocation) == "log":
+                        why = f"{why}; logged only (late_report log)"
+                    answer = self.invocations.ended(invocation, decided, why, by=by,
+                                                    tell=False, settling=True)
+                    if answer["taken"] and text is not None and inv is not None:
+                        handed = self._place_where_registered(invocation, inv.child, text)
+                        log.info("report.copy-placed session=%s invocation=%s child=%s "
+                                 "end=%s how=%s", self.ledger.session_id, invocation,
+                                 inv.child, decided, "own" if handed is not None
+                                 else self._placement(invocation))
+                    turn = self.ledger.open
+                    running = turn is not None and not turn.ending
             if handed is not None:
                 if running:
                     self.steer(handed, by="turns")
                 else:
                     self.deliver(handed, by="turns")
+        except Exception:
+            if answer is None or not answer["taken"]:
+                raise
+            log.exception("report.copy-place-failed session=%s invocation=%s: the end %s "
+                          "stands", self.ledger.session_id, invocation, decided)
         finally:
-            if answer["taken"]:
+            if answer is not None and answer["taken"]:
                 self.invocations.tell_end(invocation)
-            elif answer["state"] == turns_invocations.ENDED:
+            elif answer is not None and answer["state"] == turns_invocations.ENDED:
                 turns_held_copy.remove(invocation, self.env)
-        return answer
+        return answer  # set: a raise before the end is taken leaves above
 
     @staticmethod
     def _copy_decision(copy: dict[str, Any] | None, end: str, reason: str | None,
@@ -2694,7 +2702,16 @@ class Endpoint:
             return end, reason, None
         child, body = str(copy.get("child") or "?"), str(copy["text"])
         if end == "undeliverable":
-            return "passed", f"placed from the held copy: {reason}", body
+            placed = f"placed from the held copy: {reason}"
+            cut = copy.get("cut_line")
+            if isinstance(cut, str) and cut:
+                return "passed", placed, f"{cut}\n{body}"
+            if copy.get("verdict") in ("passed", "nothing-found"):
+                return "passed", placed, body
+            found = turns_report.verdict_text(copy.get("verdict"), copy.get("reason"))
+            unsettled = f"{found}; it was not delivered: {reason}"
+            return ("passed", placed,
+                    f"{turns_report.unchecked_line(child, unsettled)}\n{body}")
         if copy.get("verdict") == "nothing-found" and not copy.get("deliver_nothing_found"):
             return "nothing-found", None, None
         if end == "unchecked" and reason:

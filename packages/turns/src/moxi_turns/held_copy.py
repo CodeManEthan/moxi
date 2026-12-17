@@ -9,11 +9,17 @@ by its owner's access. A record holds the invocation, the child's name, the pare
 session id, the child's session id, the hold's count, the text and when it was held
 (`held_at`), whether the duty delivers a nothing-found answer (`deliver_nothing_found`),
 and, once the check of that text is done, its verdict, the verdict's reason
-and how long the check took (`check_ms`); null before. A newer hold replaces it.
+and how long the check took (`check_ms`); null before. A newer hold replaces it. A Stop
+that accepts the text as it is at the time limit writes its cut line (`cut_line`) into
+the copy before the report is posted; null otherwise.
 
 Only the parent's endpoint removes a copy: when the invocation ends, whatever the end, and
 at its own `stop` for every invocation it still holds. Every turns endpoint, when it opens,
 removes copies older than `HELD_KEEP_S`, which covers a parent that ended with no `stop`.
+A child writes over its copy only while it is there (`write(..., create=False)`,
+`update`), so a copy the parent removed never comes back. Every write and removal takes
+the folder's lock (`LOCK`), shared by the child's and the parent's processes, so a
+removal never falls between a write's look and its replace.
 """
 
 from __future__ import annotations
@@ -22,8 +28,10 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +47,13 @@ HELD_DIR = "held"
 #: A copy older than this, in seconds, is removed when an endpoint opens: longer than
 #: any invocation's life bound and launch bound.
 HELD_KEEP_S = 86400.0
+#: The lock file in the held folder that every write and removal of a copy takes.
+LOCK = ".lock"
+#: How long a write or removal waits for the folder's lock, in seconds.
+LOCK_WAIT_S = 10.0
+
+#: This process's threads queue here for the folder's lock, which a process takes once.
+_gate = threading.Lock()
 
 
 def held_dir(env: Mapping[str, str] | None = None) -> Path:
@@ -56,19 +71,51 @@ def path(invocation: str, env: Mapping[str, str] | None = None) -> Path:
 def entry(*, invocation: str, child: str, parent: str | None, session: str | None,
            count: int, text: str, held_at: float, deliver_nothing_found: bool = False,
            verdict: str | None = None, reason: str | None = None,
-           check_ms: int | None = None) -> dict[str, Any]:
+           check_ms: int | None = None, cut_line: str | None = None) -> dict[str, Any]:
     """A held copy's record, as `write` takes it."""
     return {"invocation": invocation, "child": child, "parent": parent,
             "session": session, "count": count, "text": text, "held_at": held_at,
             "deliver_nothing_found": deliver_nothing_found, "verdict": verdict,
-            "reason": reason, "check_ms": check_ms}
+            "reason": reason, "check_ms": check_ms, "cut_line": cut_line}
 
 
-def write(copy: dict[str, Any], env: Mapping[str, str] | None = None) -> Path:
-    """Write one held copy (`copy`, as `entry` makes it) in one step. Raises `OSError`."""
+@contextmanager
+def _locked(env: Mapping[str, str] | None) -> Iterator[None]:
+    """Hold the held folder's lock, across processes. Raises `OSError` when it can't be
+    taken in `LOCK_WAIT_S`."""
+    with _gate:
+        try:
+            with files.lock(held_dir(env) / LOCK, timeout_s=LOCK_WAIT_S):
+                yield
+        except files.LockTimeout as exc:
+            raise OSError(str(exc)) from exc
+
+
+def write(copy: dict[str, Any], env: Mapping[str, str] | None = None, *,
+          create: bool = True) -> Path | None:
+    """Write one held copy (`copy`, as `entry` makes it) in one step. With `create` false
+    it is written only over a copy that is there: None, and nothing written, when there
+    is none. Raises `OSError`."""
     target = path(copy["invocation"], env)
-    files.atomic_write(target, json.dumps(copy, sort_keys=True) + "\n")
+    with _locked(env):
+        if not create and not target.exists():
+            return None
+        files.atomic_write(target, json.dumps(copy, sort_keys=True) + "\n")
     return target
+
+
+def update(invocation: str, changes: Mapping[str, Any],
+           env: Mapping[str, str] | None = None) -> bool:
+    """Write `changes` into `invocation`'s held copy, in one step, while it is there.
+    False, and nothing written, when there is none or it does not read. Raises
+    `OSError`."""
+    with _locked(env):
+        copy = read(invocation, env)
+        if copy is None:
+            return False
+        files.atomic_write(path(invocation, env),
+                           json.dumps({**copy, **changes}, sort_keys=True) + "\n")
+    return True
 
 
 def read(invocation: str, env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
@@ -92,7 +139,8 @@ def remove(invocation: str, env: Mapping[str, str] | None = None) -> bool:
     """Remove `invocation`'s held copy. True when one was removed; a removal that fails is
     logged."""
     try:
-        os.unlink(path(invocation, env))
+        with _locked(env):
+            os.unlink(path(invocation, env))
     except FileNotFoundError:
         return False
     except OSError as exc:
@@ -130,12 +178,15 @@ __all__ = [
     # keep-sorted start
     "HELD_DIR",
     "HELD_KEEP_S",
+    "LOCK",
+    "LOCK_WAIT_S",
     "entry",
     "held_dir",
     "path",
     "read",
     "remove",
     "remove_old",
+    "update",
     "write",
     # keep-sorted end
 ]

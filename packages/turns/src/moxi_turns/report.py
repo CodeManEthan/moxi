@@ -24,9 +24,12 @@ place it is accepted:
   endpoint gave it, so a Stop waiting on a verdict reads the current one at once.
 - For a parent target the candidate is also written as the invocation's **held copy**
   (`held_copy`), before the hand-in answers, and rewritten with its verdict when that
-  lands; a stale verdict writes nothing. One lock of the reporter's own orders every
-  write of the copy. A write that fails is logged (`report.copy-failed`) and the hand-in
-  still answers `HELD`.
+  lands; a stale verdict writes nothing. A report a Stop accepts as it is at the time
+  limit has its cut line written into the copy before it is posted. Only the first
+  hold creates the copy; every later write replaces it only while it is there, so a
+  copy the parent removed is never written again. One lock of the reporter's own orders
+  every write of the copy. A write that fails is logged (`report.copy-failed`) and the
+  hand-in still answers `HELD`.
 - With `stream_findings` true, `moxi turns report --finding` posts one unchecked finding
   through the route's `finding` call. It changes no candidate, try or invocation state.
 - With `group_by_topic` true as well, the child first names two or three topics
@@ -638,6 +641,9 @@ class _State:
     held_at: float = 0.0
     #: The current candidate's verdict and how long its check took, once it landed.
     verdict: Verdict | None = None
+    #: A held copy was written for this invocation: later writes only replace it, so
+    #: one the parent removed is never written again.
+    copied: bool = False
     check_ms: int | None = None
 
 
@@ -720,11 +726,14 @@ class Reporter:
                 held.seen.update(held.confirmed)
                 self._state_cond.notify_all()
             if duty.target == "parent":
-                self._write_copy(held_copy.entry(
+                written = self._write_copy(held_copy.entry(
                     invocation=duty.invocation, child=duty.child, parent=duty.parent,
                     session=self._session(), count=count, text=text,
                     held_at=held.held_at,
-                    deliver_nothing_found=duty.deliver_nothing_found))
+                    deliver_nothing_found=duty.deliver_nothing_found),
+                    create=not held.copied)
+                if written:
+                    held.copied = True
         log.info("report.candidate session=%s invocation=%s chars=%d count=%d",
                  self._session(), duty.invocation, len(text), count)
         self._start_check(held, count, text, duty)
@@ -1007,7 +1016,7 @@ class Reporter:
                     cut_line(text, self.duty, verdict, awaited=awaited)
                 body = text if line is None else f"{line}\n{text}"
                 self._s.state = "announced"
-                return None, lambda: self._accept(body)
+                return None, lambda: self._accept(body, cut=line)
             if checking and past_limit and timed and has_candidate:
                 return None, self._unchecked_now(CHECK_UNFINISHED_BY_LIMIT, text)
             if checking:
@@ -1158,12 +1167,23 @@ class Reporter:
                           end, self.duty.invocation, exc)
         self._record(end, reason)
 
-    def _accept(self, text: str) -> None:
+    def _accept(self, text: str, *, cut: str | None = None) -> None:
+        """Announce the accepted `text` and post it. A report accepted as it is at the
+        time limit (`cut`, its cut line) has the line written into its held copy first,
+        so a copy the parent places for a post that fails carries it too."""
         with self._s.lock:
             self._s.state = "announced"
         if self.duty.target == "caller":
             self._kept("passed", None, text)
             return
+        if cut is not None:
+            with self._copying:
+                try:
+                    held_copy.update(self.duty.invocation, {"cut_line": cut},
+                                     self._copy_env)
+                except OSError as exc:
+                    log.error("report.copy-failed session=%s invocation=%s: %s",
+                              self._session(), self.duty.invocation, exc)
         answer = self._tell("report.accepted")
         if answer is None:
             self._record("parent-gone", "the parent's endpoint did not answer")
@@ -1227,13 +1247,13 @@ class Reporter:
                 log.info("report.verdict-stale session=%s invocation=%s count=%d",
                          self._session(), duty.invocation, count)
                 return
-            if duty.target == "parent" and still_open \
-                    and held_copy.path(duty.invocation, self._copy_env).exists():
+            if duty.target == "parent" and still_open:
                 self._write_copy(held_copy.entry(
                     invocation=duty.invocation, child=duty.child, parent=duty.parent,
                     session=self._session(), count=count, text=text,
                     held_at=held_at, deliver_nothing_found=duty.deliver_nothing_found,
-                    verdict=verdict.verdict, reason=verdict.reason, check_ms=check_ms))
+                    verdict=verdict.verdict, reason=verdict.reason, check_ms=check_ms),
+                    create=False)
             with self._s.lock:
                 if held is not self._s:         # the duty moved on meanwhile
                     return
@@ -1243,13 +1263,21 @@ class Reporter:
                  self._session(), duty.invocation, count, verdict.verdict, check_ms)
         self._call_wake()
 
-    def _write_copy(self, copy: dict[str, Any]) -> None:
-        """Under the copy lock: write the held copy; a write that fails is logged."""
+    def _write_copy(self, copy: dict[str, Any], *, create: bool) -> bool:
+        """Under the copy lock: write the held copy, only over one that is there unless
+        `create`; whether it was written. A write that fails is logged."""
         try:
-            held_copy.write(copy, self._copy_env)
+            written = held_copy.write(copy, self._copy_env, create=create)
         except OSError as exc:
             log.error("report.copy-failed session=%s invocation=%s: %s", self._session(),
                       copy["invocation"], exc)
+            return False
+        if written is None:
+            log.info("report.copy-gone session=%s invocation=%s: the parent removed the "
+                     "held copy; it is not written again", self._session(),
+                     copy["invocation"])
+            return False
+        return True
 
     def _call_wake(self) -> None:
         if self._wake is None:

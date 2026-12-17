@@ -861,7 +861,10 @@ check refusing it or not finished, or its check had not finished when its Stop c
 refuse no longer. Its `reason` names what its check found and why it was not settled;
 the report's text is in the invocation's held copy in turns' state folder
 (`STATE/turns/held/`), which the parent's endpoint removes when the invocation ends,
-and at its own end for every invocation it still holds.
+and at its own end for every invocation it still holds. The child creates the copy at
+its first hand-in and afterwards only writes over it while it is there, under the
+folder's lock (`held/.lock`) that the parent's removal takes too, so a copy the parent
+removed is never written again.
 
 - `report.accepted {invocation}`: the child's report passed its check. An `open`
   invocation goes in flight and answers `in-flight`, and the child may post its report;
@@ -913,9 +916,13 @@ its copy are never both placed and `report.ended` answers the end taken:
   nothing-found answer, places nothing and ends `nothing-found`.
 - the same ends with no held copy: taken as they came, except a child's `unchecked`,
   which ends `failed`, reason `its report was not settled and its held copy is missing`.
-- `undeliverable` in flight, with a held copy: the copy is placed as it is, since its
-  check and its Stop passed it, and the invocation ends `passed`, reason `placed from the
-  held copy: ` and why the post failed. With none, `undeliverable` as before.
+- `undeliverable` in flight, with a held copy: the invocation ends `passed`, reason
+  `placed from the held copy: ` and why the post failed, and the copy its Stop accepted
+  is placed: as it is when its check passed it; headed by the copy's `cut_line` when the
+  Stop accepted it as it is at the time limit (`[turns: cut at the time limit and
+  accepted as it is; ...]`); otherwise headed by the unchecked line, REASON what its
+  check found and `it was not delivered: ` with why. With none, `undeliverable` as
+  before.
 
 The copy goes where the registration sends a report handed in with no hold waiting for
 it, under `Report from NAME:`: into a prompt's hold open on the invocation; for a
@@ -925,7 +932,8 @@ it, under `Report from NAME:`: into a prompt's hold open on the invocation; for 
 reaches the session; and for every other registration (`while-running`, `with-prompt`
 with `at-once`, or none kept for the id) handed in by the endpoint as a delivery of its
 own, `by` `turns`, steered into the running turn or a turn of its own when none runs. A
-step that fails still ends the invocation, `failed`, with the error as its reason.
+step that fails before the end is taken still ends the invocation, `failed`, with the
+error as its reason; once the end is taken, it is told whatever fails after it.
 
 ### `report`
 

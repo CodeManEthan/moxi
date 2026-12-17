@@ -17,7 +17,9 @@
   The parent then places the held copy as the invocation's report, headed by `[turns:
   unchecked: NAME's report was placed without its check settled: REASON]`, for
   `unchecked`, for `child-gone` (a child killed outright) and for `capped`; for an
-  in-flight `undeliverable` it places the copy as it is and ends `passed`. A child's
+  in-flight `undeliverable` it places the copy and ends `passed`, the copy headed by the
+  cut line of a Stop that accepted it as it is, or by the unchecked line when its check
+  had not passed it. A child's
   `unchecked` with no copy ends `failed`. The end and the placement are one step under
   the endpoint's lock, so nothing is placed twice. The copy goes where the registration
   sends a report with no prompt waiting: into an open hold, by `late_report` for
@@ -25,8 +27,10 @@
   main agent as it keeps every late report), and otherwise handed in by the parent as a
   delivery of its own under `while-running`, `with-prompt` with `at-once`, or with no
   registration kept for the invocation. A failure in that step still ends the
-  invocation, `failed`. The parent removes a copy when its invocation ends and at its own
-  end; every endpoint removes copies older than a day when it opens. A child's endpoint
+  invocation, `failed`, and an end it has taken is told whatever fails after it. The parent removes a copy when its invocation ends and at its own
+  end; every endpoint removes copies older than a day when it opens. A child writes over
+  its copy only while it is there, under the held folder's lock, so a removed copy never
+  comes back. A child's endpoint
   now settles its report before its parent hears that it has gone.
   `Invocations` takes `on_copy_end`, and `Invocations.ended` takes `settling`.
 

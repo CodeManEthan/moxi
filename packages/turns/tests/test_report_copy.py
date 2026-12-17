@@ -3,7 +3,9 @@
 under the endpoint's lock, and the copy reaches the main agent where the registration
 sends a report (a hold, `next-prompt`, `wake`, logged only under `log`, or handed in as a
 delivery of its own), headed by the unchecked line unless its check and its Stop passed
-it. Nothing is placed twice, and a copy-end step that raises still ends the invocation."""
+it, or by the cut line of a Stop that accepted it as it is. Nothing is placed twice, a
+copy-end step that raises still ends the invocation, and one that raises after taking the
+end still tells it."""
 
 from __future__ import annotations
 
@@ -53,12 +55,13 @@ def parent(make_endpoint):
 
 
 def write_copy(invocation, *, text=TEXT, verdict=None, reason=None, child="sub",
-               deliver_nothing_found=False):
+               deliver_nothing_found=False, cut_line=None):
     """The held copy a child wrote when its report was handed in."""
     held_copy.write({"invocation": invocation, "child": child, "parent": "p-copy",
                      "session": "c-1", "count": 1, "text": text, "held_at": time.time(),
                      "deliver_nothing_found": deliver_nothing_found, "verdict": verdict,
-                     "reason": reason, "check_ms": None if verdict is None else 5})
+                     "reason": reason, "check_ms": None if verdict is None else 5,
+                     "cut_line": cut_line})
 
 
 def gone_line(reason="its check had not finished; its session ended"):
@@ -132,6 +135,24 @@ def test_a_hold_open_on_the_invocation_takes_the_copy_into_its_prompt(parent):
     assert box == [f"row text\n\n{PLACED}"]
     assert parent.invocations.get("h1").end == "unchecked"
     assert parent.harness.submitted == [] and parent.harness.appended == []
+
+
+def test_an_until_report_hold_s_cap_places_the_copy_into_its_prompt(parent):
+    FIRED.append(Fired("h2", "sub", "until-report", wait_s=0.3, launch_s=30,
+                       delivery="with-prompt"))
+    box: list = []
+    thread = threading.Thread(target=lambda: box.append(parent.prompt("hi", "composer")),
+                              daemon=True)
+    thread.start()
+    until(lambda: "h2" in parent._holds)
+    write_copy("h2")
+    thread.join(5)
+    reason = "its check had not finished; its hold's cap passed"
+    assert box == [f"row text\n\nReport from sub:\n{gone_line(reason)}\n{TEXT}"]
+    inv = parent.invocations.get("h2")
+    assert (inv.end, inv.by, inv.reason) == ("unchecked", "hold", reason)
+    assert parent.harness.submitted == [] and parent.harness.appended == []
+    assert held_copy.read("h2") is None
 
 
 def test_with_prompt_next_prompt_carries_the_copy_on_the_next_prompt(parent):
@@ -250,6 +271,27 @@ def test_an_in_flight_undeliverable_places_the_copy_as_passed_with_no_line(paren
     inv = parent.invocations.get("v1")
     assert inv.reason == "placed from the held copy: the post failed: refused"
     assert texts(parent.harness.handed(1)) == [f"Report from sub:\n{TEXT}"]
+
+
+CUT = "[turns: cut at the time limit and accepted as it is; its check had not finished]"
+
+
+@pytest.mark.parametrize("verdict, cut, head", [
+    (None, CUT, CUT),
+    ("refused", CUT, CUT),
+    (None, None, gone_line("its check had not finished; it was not delivered: refused")),
+    ("refused", None, gone_line("its check refused it: no [path] resolves; it was not "
+                                "delivered: refused")),
+])
+def test_an_in_flight_undeliverable_copy_its_check_did_not_pass_is_placed_marked(
+        parent, verdict, cut, head):
+    parent.register_child("v2", "sub", delivery="while-running")
+    write_copy("v2", verdict=verdict, cut_line=cut,
+               reason=None if verdict is None else "no [path] resolves")
+    parent.invocations.accepted("v2")
+    answer = parent.invocations.ended("v2", "undeliverable", "refused", by="child")
+    assert answer == {"taken": True, "state": ENDED, "end": "passed"}
+    assert texts(parent.harness.handed(1)) == [f"Report from sub:\n{head}\n{TEXT}"]
 
 
 # -- stop() with a revoked grant -------------------------------------------------------------
@@ -389,6 +431,36 @@ def test_a_copy_end_step_that_raises_still_ends_the_invocation_failed():
         assert table.state("b3") == {"state": ENDED, "end": "failed"}
     finally:
         table.close()
+
+
+def test_a_copy_end_step_that_raises_after_taking_the_end_still_tells_it(parent,
+                                                                         monkeypatch):
+    parent.register_child("e1", "sub", delivery="while-running")
+    write_copy("e1")
+    events = []
+    monkeypatch.setattr(parent, "_ask", lambda event, **kw: events.append(event))
+
+    def broken(invocation, child, text):
+        raise RuntimeError("the placement broke")
+
+    monkeypatch.setattr(parent, "_place_where_registered", broken)
+    woke = threading.Event()
+
+    def waiter():
+        with parent._cond:
+            started.set()
+            parent._cond.wait(5)
+        woke.set()
+
+    started = threading.Event()
+    threading.Thread(target=waiter, daemon=True).start()
+    assert started.wait(2)
+    answer = child_gone(parent, "e1")
+    assert answer == {"taken": True, "state": ENDED, "end": "unchecked"}
+    assert woke.wait(2), "the waiters were not woken"
+    assert [(e.event, e.invocation, e.end) for e in events] == [
+        ("invocation", "e1", "unchecked")]
+    assert held_copy.read("e1") is None
 
 
 def test_the_timer_hands_a_bound_s_end_on_once_and_skips_it_meanwhile():
