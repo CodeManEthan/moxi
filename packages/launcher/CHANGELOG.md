@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- An OpenCode launch with a comms name now runs comms' OpenCode wrapper
+  (`moxi comms opencode`), as a Codex launch runs its wrapper: OpenCode's
+  `identity` trait is `wrapper`, the composer hands the wrapper the host's
+  flags with the options and instructions files, and a headless launch gives
+  it the headless flags. Extra flags on a named launch are refused by the
+  trait for every wrapper harness, and the brief reader reads a headless
+  comms launch of any catalog harness as wrapped.
+
 - OpenCode now takes the `skills` keep-list through `permission.skill`, denying every
   name and allowing the kept names. Every OpenCode launch hashes its full sorted config
   object and records that hash as `skills_hash`; turns' host reads the object from the

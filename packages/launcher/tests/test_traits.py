@@ -18,10 +18,10 @@ from types import SimpleNamespace
 import launcher_plain_kit as kit
 import pytest
 
-from moxi_launcher import (agent_names, catalog, exits, first, fork, joiner, keepwarm,
-                           pagehandlers, parent_refuse, park, presets, recycle, relaunch,
-                           resume, rotation, run_limit, store, target, targets, tick, waits,
-                           watch, wrapup)
+from moxi_launcher import (agent_names, brief, catalog, exits, first, fork, joiner,
+                           keepwarm, pagehandlers, parent_refuse, park, presets, recycle,
+                           relaunch, resume, rotation, run_limit, store, target, targets,
+                           tick, waits, watch, wrapup)
 from moxi_launcher.catalog import CatalogError, Traits
 
 SRC = Path(catalog.__file__).resolve().parent
@@ -474,14 +474,14 @@ def test_every_site_gives_today_s_answers_for_claude_codex_and_each_plain_harnes
         assert answer(site, harness, monkeypatch) == plain, harness
 
 
-#: The sites where OpenCode from B3 still gets a plain harness's answer: its
-#: `cache`, `identity` and `batch_prompt` traits stay a plain harness's.
+#: The sites where OpenCode still gets a plain harness's answer: its `cache` and
+#: `batch_prompt` traits stay a plain harness's, and it binds no identity of its
+#: own, so the page offers it no default name. Its `identity` trait is `wrapper`,
+#: so the name-sequence sites give it Codex's answer.
 OPENCODE_PLAIN_SITES = ("targets.command_of", "keepwarm._ask",
                         "recycle._expiry", "recycle.cache_read",
                         "joiner.cache_fact", "joiner.transcripts_root",
-                        "agent_names.has_sequence",
-                        "pagehandlers.default_harnesses",
-                        "presets._settle_identity_and_mode")
+                        "pagehandlers.default_harnesses")
 
 
 @pytest.mark.parametrize("site", SITES)
@@ -494,7 +494,8 @@ def test_opencode_gets_section_4s_from_b3_column_at_every_site(
 
 
 def test_opencode_declares_the_traits_its_host_launch_has():
-    assert traits_of("opencode") == Traits(fork=True, resume=True, turns="host")
+    assert traits_of("opencode") == Traits(fork=True, identity="wrapper",
+                                           resume=True, turns="host")
 
 
 def test_pi_declares_the_traits_its_launch_has():
@@ -715,3 +716,73 @@ def test_traits_that_are_not_a_table_are_refused():
 def test_a_plain_harness_s_file_takes_no_traits_table():
     with pytest.raises(CatalogError, match="not taken with composer"):
         kit.parse(meta="\n[catalog.traits]\nresume = true\n")
+
+
+@pytest.mark.parametrize("harness", catalog.HARNESSES)
+def test_wrapped_headless_reads_every_catalog_harness(harness):
+    wrapped = ["moxi", "comms", harness, "--name", "ann", "--headless",
+               "--brief", "do it"]
+    assert brief.wrapped_headless(wrapped)
+    assert not brief.wrapped_headless(wrapped[:-3] + ["--brief", "do it"])
+    assert not brief.wrapped_headless(["moxi", "comms", "no-such", "--headless"])
+
+
+# -- the wrapper rule, generated from the catalog ---------------------------------------
+
+
+def wrapper_harnesses() -> list[str]:
+    """Every harness whose catalog traits bind its name through comms' wrapper."""
+    return [h for h in catalog.HARNESSES
+            if catalog.traits(h).identity == "wrapper"]
+
+
+def compose_named(harness: str, *, offered: bool, extra=()):
+    """A named launch of `harness`, composed with comms offering its wrapper or not."""
+    from moxi_launcher.compose import Context, codex, common, opencode
+
+    values = {"harness": harness, "cwd": "/work", "identity": "ann",
+              "target": "terminal", catalog.EXTRA: list(extra)}
+    ctx = Context(request_id="r1", session_id=SID, actor="ann",
+                  runs_dir="/state/runs", skills_dir="/state/skills", brief="hi",
+                  modules=frozenset({"turns", "comms"}),
+                  host="/env/bin/moxi-turns-host", comms_headless=True,
+                  comms_codex=offered, comms_wrapper=offered)
+    composer = {"codex": codex, "opencode": opencode}.get(harness)
+    assert composer is not None, f"no composer setup in this test for {harness}"
+    return composer.compose(values, ctx), common
+
+
+def test_every_wrapper_harness_composes_a_named_launch_through_comms():
+    assert wrapper_harnesses(), "the catalog names no wrapper harness"
+    for harness in wrapper_harnesses():
+        got, _common = compose_named(harness, offered=True)
+        assert list(got.argv[:4]) == ["moxi", "comms", harness, "--name"], harness
+        assert got.argv[4] == "ann", harness
+        assert got.mode == "host", harness
+
+
+def test_every_wrapper_harness_refuses_a_named_launch_comms_does_not_offer():
+    from moxi_launcher.compose import common
+
+    for harness in wrapper_harnesses():
+        with pytest.raises(common.NotYet) as caught:
+            compose_named(harness, offered=False)
+        assert "moxi-comms" in caught.value.hint, harness
+
+
+def test_every_wrapper_harness_refuses_extra_flags_on_a_named_launch():
+    for harness in wrapper_harnesses():
+        with pytest.raises(catalog.WrapperFlags) as caught:
+            compose_named(harness, offered=True, extra=["--mini"])
+        assert caught.value.harness == harness, harness
+        assert f"moxi comms {harness}" in caught.value.hint, harness
+
+
+def test_a_standin_wrapper_harness_gets_the_wrapper_rules(fake):
+    harness = fake(Traits(fork=True, identity="wrapper", resume=True, turns="host"))
+    assert harness in wrapper_harnesses()
+    with pytest.raises(catalog.WrapperFlags) as caught:
+        catalog.refuse_wrapper_flags(harness, "ann", ["--mini"])
+    assert caught.value.harness == harness
+    catalog.refuse_wrapper_flags(harness, None, ["--mini"])
+    catalog.refuse_wrapper_flags(harness, "ann", [])

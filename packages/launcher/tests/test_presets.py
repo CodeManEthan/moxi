@@ -1003,6 +1003,30 @@ def test_comms_headless_reads_comms_list_with_a_type_guard(value, want):
     assert presets.comms_headless(None) == frozenset()
 
 
+@pytest.mark.parametrize("value, codex, opencode", [
+    (frozenset({"codex", "opencode"}), True, True),
+    (["opencode"], False, True),
+    (None, True, False),
+    ("codex", True, False),
+    (3, True, False)])
+def test_comms_wrapper_reads_wrappers_with_older_comms_as_codex_only(value, codex,
+                                                                     opencode):
+    api = SimpleNamespace() if value is None else SimpleNamespace(WRAPPERS=value)
+    assert presets.comms_wrapper("codex", api) is codex
+    assert presets.comms_wrapper("opencode", api) is opencode
+    assert presets.comms_wrapper("claude", api) is False
+
+
+def test_comms_wrapper_reads_comms_api_and_is_false_with_no_comms(monkeypatch):
+    api = SimpleNamespace(WRAPPERS=frozenset({"opencode"}))
+    monkeypatch.setattr(presets, "comms_api", lambda: api)
+    assert presets.comms_wrapper("opencode") is True
+    assert presets.comms_wrapper("codex") is False
+    monkeypatch.setattr(presets, "comms_api", lambda: None)
+    assert presets.comms_wrapper("codex") is False
+    assert presets.comms_wrapper("opencode") is False
+
+
 def test_the_exit_rule_is_checked_with_comms_parser(monkeypatch):
     comms_api = headless_comms("codex")
     got = headless_launch(monkeypatch, comms_api, headless_exit=["idle=90m", "cold"])
