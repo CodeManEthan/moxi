@@ -615,11 +615,11 @@ that sender has reached the turn. The endpoint first waits for one inside the st
 harness's own hook limit), so a child ready before the reply does not stop again every few
 seconds; any other steer it has not seen ends the wait at once and is quoted. A stop with
 no report gets the not-sent refusal first, and a report the check refuses gets that
-refusal first, counted against `tries` as any of the check's refusals is; neither waits. `at_limit = "as-is"`: refusals before the run
-limit's seconds don't count; once the turn passes them, turns steers in one line asking
-for the final report now, and the next stop accepts the report as it is, headed by a line
-naming what it left unmarked; a stop with no report is refused once and the next ends it
-`failed`. With no seconds limit stamped, those refusals count as any other. The await
+refusal first, counted against `tries` as any of the check's refusals is; neither waits.
+`at_limit = "as-is"`: refusals before the run limit's seconds don't count; once the turn
+passes them, turns steers in one line asking for the final report now, and the next stop
+accepts the report as it is, headed by a line naming what it left unmarked; a stop with
+no report is refused once and the next ends it `failed`. With no seconds limit stamped, those refusals count as any other. The await
 ends at the run limit under either value.
 
 While a child owes its report, the endpoint decides its stop and admits steers from other

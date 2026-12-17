@@ -75,12 +75,13 @@ def test_the_run_limit_ends_the_wait_and_as_is_accepts_with_a_handler_still_aske
         make_endpoint, turns_env):
     ep, _ = fork(make_endpoint, turns_env, config="[report]\nawait_wait_ms = 10000\n",
                  limit_s=180, at_limit="as-is")
-    ep.ledger.open.started_at = time.time() - 178     # the limit comes in about 2 s
     ep.reporter.hold("Found: it")
     session = turns.find(session_id="c-wait")
     handler = session.handle_stops(lambda facts: "the handler holds it")
+    started = time.monotonic()     # timed from the limit's setting, after the setup
+    ep.ledger.open.started_at = time.time() - 178     # the limit comes in about 2 s
     try:
-        reason, took_s = timed_stop(ep)
+        reason, took_s = timed_stop(ep, started)
     finally:
         handler.close()
     assert 1.9 <= took_s < 3.0

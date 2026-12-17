@@ -1886,9 +1886,10 @@ class Endpoint:
         text as the reason; None (no handler, no answer in time) lets it end. Each step
         waits what is left of `stop_handler.wait_ms`, counted from the end of the report
         check's own wait when it has one (`await_s`), so all stay inside the session's
-        Stop bound (`stop_bound_s`), which the harness waits past. A second try (`stop_hook_active`) still tells the listeners but ignores
-        their answers, so a listener holds a Stop once; the report check and the handler
-        act on it as on any Stop."""
+        Stop bound (`stop_bound_s`), which the harness waits past. A second try
+        (`stop_hook_active`) still tells the listeners but ignores their answers, so a
+        listener holds a Stop once; the report check and the handler act on it as on
+        any Stop."""
         started = time.monotonic()
         if self.reporter is not None and self._gone is None:
             refused, started = self._report_stop(started)
