@@ -97,8 +97,11 @@ NO_MESSAGE = "Your last session, {old}, could not take a message and {by} relaun
 #: The line for an outside relaunch of a session that stopped taking input.
 OUTSIDE_MESSAGE = ("Your last session, {old}, stopped taking input, and the launcher "
                    "closed it and relaunched it.")
-#: Added to that line when sessions is installed.
+#: Added to that line when sessions is installed and the new session is not refused
+#: `SESSIONS_READ_COMMAND`.
 SESSIONS_READ = "`moxi sessions read {old}` shows how it ended."
+#: The command `SESSIONS_READ` and the launcher's other texts tell a session to run.
+SESSIONS_READ_COMMAND = "moxi sessions read"
 #: The run event a director's call records the cache kind it read under (`kind`).
 CACHE_EVENT = "cache"
 _HEADER_STARTS = ("Brief from launcher, launched by ", "Handoff from launcher, launched by ",
@@ -200,7 +203,9 @@ def relaunch_note(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
 
     A director's line names the old session, worded from the cache kind the call read
     (`CACHE_EVENT`): `WENT_COLD` for `cold`, else `NO_MESSAGE`. An outside run uses
-    `OUTSIDE_MESSAGE`. Both add `SESSIONS_READ` when sessions is installed. The run is
+    `OUTSIDE_MESSAGE`. Both add `SESSIONS_READ` when sessions is installed, unless the
+    launch's children refuse its session `SESSIONS_READ_COMMAND`
+    (`parent_refuse.refused_in`). The run is
     the one the launch's `RELAUNCH_ENV` stamp names (a repair's, the run it repairs).
     None for any other launch.
     """
@@ -224,7 +229,10 @@ def relaunch_note(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
         words = WENT_COLD if kinds and kinds[-1] == "cold" else NO_MESSAGE
         line = words.format(old=run.session_id, by=run.actor)
     if modules.available("sessions"):
-        line += " " + SESSIONS_READ.format(old=run.session_id)
+        from . import parent_refuse
+
+        if parent_refuse.refused_in(row.values, SESSIONS_READ_COMMAND) is None:
+            line += " " + SESSIONS_READ.format(old=run.session_id)
     return line
 
 
@@ -660,7 +668,8 @@ def deliver(request_id: str, *, pid: int | None = None, out: TextIO | None = Non
 
 __all__ = ["BRIEF_HEADER", "CACHE_EVENT", "EVENT", "HANDOFF_HEADER", "HANDOFF_UNREADABLE",
            "NO_MESSAGE", "NO_READY", "NO_TURNS", "OUTSIDE_MESSAGE", "RELAUNCH_HEADER",
-           "SESSIONS_READ", "TURNS_INTERFACE", "TURNS_ENV", "TURN_END_RETRY_S",
+           "SESSIONS_READ", "SESSIONS_READ_COMMAND", "TURNS_INTERFACE", "TURNS_ENV",
+           "TURN_END_RETRY_S",
            "UNCONFIRMED", "WENT_COLD", "HandoffUnreadable", "Outcome", "actor", "deliver",
            "deliverer_argv", "ends_with_its_turn", "finish_turn", "host_where", "on_argv",
            "read_handoff", "ref", "relaunch_note", "run_log", "send", "start_deliverer",

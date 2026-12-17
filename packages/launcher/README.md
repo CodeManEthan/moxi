@@ -191,7 +191,8 @@ launcher writes a private pointer handoff. The pointer names the stopped session
 seat's newest earlier handoff, and names `moxi sessions read SESSION_ID` when sessions is
 installed. The replacement's first turn says that the old session stopped taking input
 and the launcher closed and relaunched it. It includes the same sessions-read hint when
-available.
+available. Neither names the command when the launch's children refuse its session
+`moxi sessions read` (`parent_refuse`, under Child presets).
 
 Every harness catalog also needs a row in the core harness table with at least one
 program or tool mark, so Moxi's agent test can distinguish that harness's shells from
@@ -996,6 +997,29 @@ than half of it; each warning names the characters over, or the room left. With 
 too old to keep text whole, the instructions go to the start context as plain text, as
 any other entry's, and `presets check` and `preview` say so in place of those figures.
 
+`parent_reminder` is text added to each prompt you type in the parent session while the
+child is on, whatever the child's trigger and whether or not the prompt fires it. With
+`parent_reminder_calls` set to N above 0 (the default is 0), it is also added after
+every Nth tool call of the parent's main loop in a turn, any turn, the count starting
+again with each turn; a subagent's calls are not counted. Two children with reminders
+give both, in the order the launch lists them. A count with no text has no effect, and
+`presets check` warns about it; a negative count is refused `child-key`. A launch with
+no child that reminds on tool calls is not asked anything on them. The text is yours,
+as written: what the parent should keep in mind, such as when to ask the child.
+
+A fork child whose preset sets `parent_instructions` or `parent_reminder` reads, in its
+copy of the parent's conversation, what the parent was told about it. Its first turn
+ends with one line telling it that it is that child, so it does what the parent was
+told to ask it for. `fork_notice` is that line, as written; left empty (the default),
+the line is `You are NAME. Don't call NAME; do that work yourself.`, with the child's
+name. A fork that sets `fork_notice` ends its first turn with it whether or not the
+parent is told about it. A fresh child, and a later turn of a running child, get no
+such line.
+
+The launcher's own texts that name `moxi sessions read` (the relaunch handoff's line and
+hints, below) leave the command out for a session its children refuse it, as turns'
+`refused_command` answers; with a turns that has no such helper, nothing is refused.
+
 A session child runs in the first place of its `target` list that can run here: `slot`
 where slots run, `headless` on every system, so `["slot", "headless"]` is a slot you can
 watch where slots run and headless elsewhere. A child starts as its `start` says: `fork`,
@@ -1115,6 +1139,8 @@ parent_refuse = ["command:moxi memory search", "command:moxi sessions read"]
 parent_instructions = """Answer at once from what you know. To recall anything from \
 memory or past sessions, ask: moxi launcher child helper "<what>". Tell the person \
 what its findings add. You may act on a topic once it is done."""
+parent_reminder = "Recall is the helper's: ask it with moxi launcher child helper \"<what>\"."
+parent_reminder_calls = 8         # and after every 8th tool call of a turn
 brief = "Recall and connect what this session needs. Read and search only."
 tool_limit = "listed"
 tool_limit_list = ["read", "search", "command:moxi memory search",
@@ -1137,8 +1163,10 @@ or a `moxi launcher child helper "<what>"` ask that comes while it runs is steer
 its turn; one that comes once it is ending, or after it has ended, starts the next fork.
 The parent's visible reply is fed in as it appears, and the fork's final report waits
 for the first one. The parent's own memory search and sessions read are refused while
-the child is on, so it asks the fork. Code and file search stay its own, and the fork
-runs both recall commands itself. The fork names its two or three topics first, sends
+the child is on, so it asks the fork, and each prompt you type and every 8th tool call of
+a turn remind it so. Code and file search stay its own, and the fork
+runs both recall commands itself: its first turn says that what the parent was told
+about the helper is about the fork. The fork names its two or three topics first, sends
 each finding under one with `moxi turns report --finding "<text>" --topic "<name>"` and
 closes a topic with `--topic "<name>" --done`. Each finding reaches the parent hidden
 during its turn, or wakes it with one line after the turn, headed by its topic; once a
@@ -1502,7 +1530,8 @@ as a self relaunch's is, against the relaunched session's launch: a readable UTF
 of at most 64 KiB, not blank, written since that session began, and with notes installed
 in that launch's `handoffs/` folder (`moxi launcher handoffs --key KEY` lists it). With
 neither, the call is refused (`handoff`), and with sessions installed it names `moxi
-sessions read SESSION_ID`, which shows how the session ended. A session that isn't
+sessions read SESSION_ID`, which shows how the session ended, unless the caller's own
+session is refused that command. A session that isn't
 quiet now is held (exit 75): `held: <word>: <detail>; nothing was done. Next: <step>`,
 and `--json` carries the step as `next`. A subagent at work is named with how long ago it
 last wrote and when it would read stale, and the words say whether keep-warm was on for
@@ -1528,7 +1557,8 @@ runs the launcher on this machine. A caller that is not a director is told to as
 The new session starts with the posture `relaunched` and the handoff as its first turn,
 as a self relaunch's does; the line after the header names the old session and whether
 it went cold or could not take a message, and, with sessions installed, the `moxi
-sessions read` command for it. The call follows the run for
+sessions read` command for it, unless the launch's children refuse the new session that
+command. The call follows the run for
 `relaunch.follow_s` and prints how it ended; past that it exits 75 and names the run.
 An agent making the call gives Bash a timeout of at least `relaunch.follow_s` plus 30 s,
 since Bash's own default is shorter. The job reads the session's cache again just before

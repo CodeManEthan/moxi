@@ -728,6 +728,22 @@ def test_a_running_with_parent_child_takes_the_later_brief_as_its_next_turn(
                            ("launched", "inv-9", "c1", CHILD_SID)]
 
 
+@pytest.mark.parametrize("told", [{"parent_instructions": "Ask sub."},
+                                  {"parent_reminder": "Recall is sub's: ask it."},
+                                  {"fork_notice": "You are sub. Do it yourself."}])
+def test_a_running_fork_its_parent_is_told_about_gets_no_line_on_a_later_turn(
+        conn, monkeypatch, told):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    run(turns, later_job(start="fork", **told),
+        launch=lambda j, b: pytest.fail("launched beside it"),
+        ending=lambda row: pytest.fail("ended it"))
+    assert turns.calls == [("deliver", LOOK, "inv-9", "launcher"),
+                           ("launched", "inv-9", "c1", CHILD_SID)]
+
+
 def test_a_with_parent_child_that_reports_to_no_one_takes_each_later_brief_as_a_turn(
         conn, monkeypatch):
     parent(conn)
