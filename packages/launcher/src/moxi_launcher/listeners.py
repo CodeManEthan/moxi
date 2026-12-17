@@ -11,7 +11,9 @@ when asked answer `start`, the event whose answers turns adds to start context; 
 asks them only when the launcher is on its `start.order`, and joins their answers in the
 order below. The child rows (`listen_children`) fire a launch's
 children at its prompts, with the `prompt` row's own bound (`wait_ms`), and end them at a
-child's `turn`, a parent's `invocation` and a parent's `gone`. The status row
+child's `turn`, a parent's `invocation` and a parent's `gone`; the reminder row
+(`remind_after_tool`) adds a child's `parent_reminder` to the parent's tool calls, its
+floor keeping turns from asking it on a launch with no such child. The status row
 (`listen_status`) answers `after-tool` with one line for each child that sets `status`
 and each of that child's own children, while the child's firing is open; its floor keeps
 turns from asking it on the main loop of a launch with no such child.
@@ -56,6 +58,8 @@ LISTENERS = (
       "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),
     (("after-tool",), "moxi_launcher.listen_children:after_tool",
      {"reply_text": "moxi_launcher.listen_children:reply_text_wanted"}),
+    (("after-tool",), "moxi_launcher.listen_children:remind_after_tool",
+     {"floor": "moxi_launcher.listen_children:remind_floor"}),
     (("turn",), "moxi_launcher.listen_children:turn",
      {"reply_text": "moxi_launcher.listen_children:reply_text_wanted"}),
     (("invocation",), "moxi_launcher.listen_children:invocation"),

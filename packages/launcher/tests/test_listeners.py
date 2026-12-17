@@ -218,6 +218,8 @@ def test_the_registration_names_its_rows_in_answer_order():
           "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),
         (("after-tool",), "moxi_launcher.listen_children:after_tool",
          {"reply_text": "moxi_launcher.listen_children:reply_text_wanted"}),
+        (("after-tool",), "moxi_launcher.listen_children:remind_after_tool",
+         {"floor": "moxi_launcher.listen_children:remind_floor"}),
         (("turn",), "moxi_launcher.listen_children:turn",
          {"reply_text": "moxi_launcher.listen_children:reply_text_wanted"}),
         (("invocation",), "moxi_launcher.listen_children:invocation"),

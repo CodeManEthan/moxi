@@ -93,6 +93,7 @@ HEADLESS = frozenset({
     "claude",
     "codex",
     "opencode",
+    "pi",
 })
 #: The rule with no `--exit`.
 DEFAULT_EXIT = ("done",)
