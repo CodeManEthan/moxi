@@ -8,9 +8,10 @@ finds the session's turns endpoint and delivers through it: turns is the one way
 into a Pi session, and comms' tools reach it through turns' launch additions for
 Pi, which this wrapper is the one caller of on this launch path. A launch with
 `--no-mcp` among its words gets no comms tools and is refused when it has a comms
-name. A headless launch (`--headless`) runs `pi -p` with its brief as its first
-turn and ends by its exit rule. Everything after `--` reaches `pi` unchanged,
-apart from turns' additions, which go before it.
+name. A headless launch (`--headless`) keeps `pi` running: its adapter hands the
+brief to the session once as its first turn and ends the session by its exit
+rule, so later mail still reaches it. Everything after `--` reaches `pi`
+unchanged, apart from turns' additions, which go before it.
 """
 
 from __future__ import annotations
@@ -65,20 +66,58 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     return ap
 
 
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def resume_of(passthrough) -> str | None:
+    """The session a passthrough resumes (`--session <id>`), or None."""
+    words = list(passthrough)
+    if "--session" in words:
+        at = words.index("--session")
+        if at + 1 < len(words):
+            return words[at + 1]
+    return None
+
+
 def pi_argv(session: Session, additions, passthrough, *, binary: str = "pi",
             headless: bool = False) -> list[str]:
-    """The `pi` argv: its session id (a resume in the passthrough keeps its own),
-    turns' additions, then the passthrough."""
+    """The `pi` argv: its session id (a resume in the passthrough keeps its own;
+    a fork keeps the fork word and gains the new id beside it), turns'
+    additions, then the passthrough. Print mode is never used: it ends after
+    one turn, so a headless session could take neither later mail nor its exit
+    rule; the adapter hands a headless brief in once instead."""
     argv = [binary]
-    if headless:
-        argv.append("-p")
-    if session.stated_id and "--session" not in passthrough \
-            and "--fork" not in passthrough:
+    if session.stated_id and "--session" not in passthrough:
         argv += ["--session-id", session.stated_id]
     if additions is not None:
         argv += list(additions.argv)
     argv += list(passthrough)
     return argv
+
+
+def adapter_spec(agent: PiAgent, session: Session, root_pid: int,
+                 root_started) -> dict:
+    """What the Windows adapter needs, as JSON can carry it: no environment.
+
+    The launch environment (comms' minted token and every inherited secret
+    included) reaches the adapter through the spawned process's environment,
+    never through its argv, which every local user can read."""
+    import dataclasses
+
+    spec_agent = dataclasses.asdict(agent)
+    spec_agent.pop("env", None)
+    return {"agent": spec_agent, "session_id": session.id,
+            "exit": list(session.exit_rule.values) if session.headless else None,
+            "root": [root_pid, repr(root_started)]}
+
+
+def agent_of_spec(spec: dict, env: dict) -> PiAgent:
+    """The agent `adapter_spec` wrote, with the adapter process's own
+    environment (the one its wrapper spawned it with)."""
+    agent = dict(spec["agent"])
+    agent["env"] = dict(env)
+    return PiAgent(**agent)
 
 
 def main(argv=None, prog: str = PROG) -> int:
@@ -111,6 +150,10 @@ def main(argv=None, prog: str = PROG) -> int:
             brief_file=args.brief_file, harness="pi")
     except ValueError as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
+        return 2
+    if exit_rule is not None and _is_windows():
+        print(f"{prog}: a headless Pi launch would run unguarded: turns is not "
+              "served on this system, so it is refused at start", file=sys.stderr)
         return 2
     session_id = (args.session_id or str(uuid.uuid4())).lower()
     own_name = qualify(args.name,
@@ -151,8 +194,6 @@ def main(argv=None, prog: str = PROG) -> int:
     session.write()
     if exit_rule is not None:
         session.write_brief()
-        # Pi in print mode takes its first turn as its message: the brief.
-        cmd = [*cmd, "--", brief or ""]
     print(f"session {session.id}")
     print(f"  identity   {session.name} @ {session.scope}")
     said = directors_line(session.directors, session.policy_directors,
@@ -175,6 +216,7 @@ def main(argv=None, prog: str = PROG) -> int:
     agent = PiAgent(qualified=own_name, name=args.name, scope=session.scope,
                     cwd=os.getcwd(), directors=list(full),
                     policy_directors=list(policy), session_id=session_id,
+                    resume=resume_of(passthrough),
                     env=dict(env))
     return hosted_wrapper.launch(
         session, binary, cmd, env,
@@ -199,7 +241,7 @@ def _adapter_process(session: Session, agent: PiAgent, env: dict, harness_pid: i
     adapter = PiAdapter(agent, harness_pid=harness_pid,
                         claim_socket=session.claim_socket,
                         brief=session.brief, exit_rule=session.exit_rule,
-                        launched=launched, resume=agent.session_id)
+                        launched=launched, resume=agent.resume)
     try:
         from .pi_adapter import serve
 
@@ -229,10 +271,13 @@ def adapter_main(argv=None) -> int:  # pragma: no cover - Windows
     spec = json.loads((argv if argv is not None else sys.argv[1:])[0])
     ctypes.WinDLL("kernel32").FreeConsole()
     ready_fd = os.dup(1)
-    agent = PiAgent(**spec["agent"])
+    agent = agent_of_spec(spec, dict(os.environ))
     session = Session(spec["session_id"], name=agent.name, scope=agent.scope,
                       global_=agent.scope == GLOBAL, harness="pi")
     session.stated_id = spec["session_id"]
+    if spec.get("exit") is not None:
+        session.exit_rule = headless_mod.parse_exit(spec["exit"], harness="pi")
+        session.brief = session.brief_path.read_text(encoding="utf-8")
     line = LaunchedLine(0)
     pid, started = int(spec["root"][0]), spec["root"][1]
     try:
@@ -250,7 +295,6 @@ def _spawn_and_wait(session: Session, agent: PiAgent, binary: str, cmd, env: dic
                     ready_wait: float = READY_WAIT) -> int:  # pragma: no cover - Windows
     """Windows: the wrapper stays as the session's root, starting the adapter and
     then `pi` as its child, as the other wrappers do there."""
-    import dataclasses
     import json
     import signal
     import subprocess
@@ -270,15 +314,19 @@ def _spawn_and_wait(session: Session, agent: PiAgent, binary: str, cmd, env: dic
         print(f"{prog}: this process could not read its own start time",
               file=sys.stderr)
         return moxi_exit.ERROR
-    spec = {"agent": dataclasses.asdict(agent), "session_id": session.id,
-            "root": [root.pid, repr(root.started)]}
+    spec = adapter_spec(agent, session, root.pid, root.started)
     log_path = session.log_path()
     moxi_files.private_dir(log_path.parent)
     log_fd = _open_log(log_path)
     try:
-        adapter = moxi_proc.spawn(
-            [sys.executable, "-c", ADAPTER_CODE, json.dumps(spec)],
-            lifeline="stdin", stdout=subprocess.PIPE, stderr=log_fd, env=env)
+        try:
+            adapter = moxi_proc.spawn(
+                [sys.executable, "-c", ADAPTER_CODE, json.dumps(spec)],
+                lifeline="stdin", stdout=subprocess.PIPE, stderr=log_fd, env=env)
+        except OSError as exc:
+            print(f"{prog}: the adapter could not be started: {exc}",
+                  file=sys.stderr)
+            return moxi_exit.ERROR
     finally:
         os.close(log_fd)
     word = await_word(adapter.stdout.fileno(), ready_wait, notice=lambda: print(
@@ -325,4 +373,5 @@ def _spawn_and_wait(session: Session, agent: PiAgent, binary: str, cmd, env: dic
         adapter.lifeline.close()
 
 
-__all__ = ["PROG", "READY_WAIT", "adapter_main", "build_parser", "main", "pi_argv"]
+__all__ = ["PROG", "READY_WAIT", "adapter_main", "adapter_spec", "agent_of_spec",
+           "build_parser", "main", "pi_argv", "resume_of"]

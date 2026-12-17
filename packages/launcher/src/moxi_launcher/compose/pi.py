@@ -122,7 +122,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if mode_ == "print" and turns and ctx.pi_leg is False:
         raise NotYet("target", UNSERVED, UNSERVED_HINT)
     warnings = []
-    if values.get("identity"):
+    if values.get("identity") and not identity:
         warnings.append(f"identity {values['identity']} is ignored: comms is not installed")
     cwd = common.cwd_of(values)
 

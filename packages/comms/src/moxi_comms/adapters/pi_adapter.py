@@ -41,6 +41,8 @@ class PiAgent:
     policy_directors: list = field(default_factory=list)
     #: The session id the launch names to Pi, or None until turns names one.
     session_id: str | None = None
+    #: The session this launch resumes, or None for a fresh session.
+    resume: str | None = None
     #: The launch's environment, for Pi's sessions root.
     env: dict = field(default_factory=dict)
 
@@ -56,11 +58,6 @@ class PiAdapter(HostedAdapter):
     HEADLESS_KIND = KIND
     HARNESS = HARNESS
     log = log
-
-    def __init__(self, agent: PiAgent, **kwargs):
-        super().__init__(agent, **kwargs)
-        if self.thread_id is None and agent.session_id:
-            self.thread_id = agent.session_id
 
     def cache_source(self) -> str | None:
         """Pi's sessions root in the launch's environment: the session-dir variable

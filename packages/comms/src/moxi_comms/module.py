@@ -108,8 +108,6 @@ STORES = {
               "retention": "keep", "rebuildable": False, "lazy": True},
     "opencode": {"root": "state", "path": "opencode", "kind": "dir", "private": True,
                  "retention": "keep", "rebuildable": False, "lazy": True},
-    "pi": {"root": "state", "path": "pi", "kind": "dir", "private": True,
-           "retention": "keep", "rebuildable": False, "lazy": True},
     "chat-address": {"root": "state", "path": "chat-address.json", "kind": "file",
                      "private": True, "retention": "keep", "rebuildable": False,
                      "lazy": True},
