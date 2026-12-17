@@ -377,6 +377,38 @@ def test_the_waiter_calls_its_watch_with_the_row_while_the_harness_runs(conn, tm
     assert len(events(conn)) == 1
 
 
+def test_the_waiter_calls_at_end_once_before_writing_ended(conn):
+    calls = []
+
+    class Watch:
+        def __call__(self, _row):
+            calls.append("watch")
+
+        def at_end(self):
+            assert events(conn) == []
+            calls.append("at-end")
+
+    waiter.follow(conn, "r1", 4242, status=lambda _pid: 0, watch=Watch())
+    assert calls == ["watch", "at-end"]
+    assert len(events(conn)) == 1
+
+
+def test_an_at_end_error_still_leaves_ended_written(conn):
+    calls = []
+
+    class Watch:
+        def __call__(self, _row):
+            pass
+
+        def at_end(self):
+            calls.append("at-end")
+            raise RuntimeError("broken end watch")
+
+    waiter.follow(conn, "r1", 4242, status=lambda _pid: 0, watch=Watch())
+    assert calls == ["at-end"]
+    assert len(events(conn)) == 1
+
+
 def test_the_wait_verb_gives_each_waiter_the_queue_s_watch(tmp_path, monkeypatch):
     """`moxi launcher wait` hands a headless waiter and a slot's waiter the watch
     `wrapup.watch` makes, under the queue's lock beside the launch log."""

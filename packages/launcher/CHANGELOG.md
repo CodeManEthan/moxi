@@ -112,9 +112,10 @@
 - A wrap-up turns can't confirm (`unconfirmed`) or can't hand to the run
   (`unreachable`) is no longer silent: the job's notify name is told once, `queue list`'s
   running row and the waiter's line say the run may go on to its wall clock, with the
-  time, and each names `moxi launcher queue remove --end <job>`. The waiter reads an
-  unconfirmed steer again by its ref every 30 seconds while the run lives, and a late
-  start writes a second `wrap` event (`started`, detail `late`) that clears the warning.
+  time, and each names `moxi launcher queue remove --end <job>`. The waiter holds one
+  wait on an unconfirmed steer's delivery while the run lives, keeps a late start until
+  its record is written, and reads it once more at the run's end before `ended`. The
+  second `wrap` event (`started`, detail `late`) clears the warning.
   `queue list --json` gives each running job's `wrap` record.
 - A rotation limit rule may set `plan` to the harness whose plan readings it reads;
   without it, the entry harness is used as before. A cross-plan entry warns that Moxi

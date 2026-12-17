@@ -2785,10 +2785,12 @@ seconds that the steer went in (`unconfirmed`), or the steer can't reach the run
 running row adds `wrap-up asked <time>, not confirmed: it may run to its end (wall clock
 <time>)` or `wrap-up can't reach it: it runs to its end (wall clock <time>)`, and the
 waiter's line says the same, each with `moxi launcher queue remove --end <job>` to end
-it now. For an `unconfirmed` ask the waiter reads the same delivery again every 30
-seconds, until turns says it started, was refused or was lost, or the run ends (or, for
-a switch-off ask, the switch is on again); a late start writes a second `wrap` event,
-outcome `started`, detail `late`, and the warning goes from `queue list`. A headless
+it now. For an `unconfirmed` ask the waiter notices it on its next 30-second wrap check,
+then holds one turns wait on the delivery until turns says it started, was refused or
+was lost, or the run ends. The waiter keeps a late start until it writes a second `wrap`
+event, outcome `started`, detail `late`, and spends at most two seconds collecting and
+recording that answer at the run's end before it writes `ended`; the warning then goes
+from `queue list`. A headless
 Claude run (`claude -p`) takes the steer at its next turn, not mid-turn: turns delivers
 and starts it, but Claude Code finishes the turn it is in first, so a long turn can still
 run to its end or its wall clock. A run asked that writes `state: left` continues with its hand-off and never counts toward
