@@ -1,7 +1,8 @@
 """`moxi-turns-opencode-host`: a hosted OpenCode session as a process of its own.
 
     moxi-turns-opencode-host --cwd DIR [--model M] [--agent A] [--options-file F]
-                             [--instructions-file F] [--auto-approve]
+                             [--instructions-file F] [--instruction-file F]...
+                             [--auto-approve]
                              [--resume SESSION | --fork SESSION] [--no-window]
 
 An internal entry, spawned and never typed: a launcher spawns it, or execs it in a
@@ -15,7 +16,8 @@ from the one named with the server's fork route.
 `--options-file` holds OpenCode's config object, one JSON object, which the host lays
 into its server's `OPENCODE_CONFIG_CONTENT`; `--model` sets its `model` and `--agent`
 its `default_agent`, each replacing the file's. A key turns owns (`instructions`) is
-refused before anything starts; `--instructions-file` is the way to give instructions.
+refused before anything starts; `--instructions-file` gives turns' own instructions,
+and each `--instruction-file` appends one OpenCode instruction path after it.
 
 **The window.** Without `--no-window` the host runs `opencode attach <url> --session
 <id>` in its own terminal (`OpenCodeWindow`), with the server's password in its
@@ -89,6 +91,8 @@ def _parser():
                         help="a JSON object of OpenCode config")
     parser.add_argument("--instructions-file", metavar="F",
                         help="the session's instructions")
+    parser.add_argument("--instruction-file", action="append", default=[], metavar="F",
+                        help="an extra OpenCode instruction file")
     parser.add_argument("--auto-approve", action="store_true",
                         help="with no window, answer every permission ask once")
     session = parser.add_mutually_exclusive_group()
@@ -103,8 +107,9 @@ def _parser():
 
 def launch_args(argv) -> dict:
     """The keywords of `turns.opencode.launch()` from the host's flags: `cwd`,
-    `options`, `instructions`, `resume`, `fork`, `window` and `asks`. Reads the options
-    and instructions files. Raises `UsageError` for any flag the host refuses."""
+    `options`, `instructions`, `instruction_files`, `resume`, `fork`, `window` and
+    `asks`. Reads the options and turns instructions files. Raises `UsageError` for any
+    flag the host refuses."""
     from .codex_host import UsageError, _options_file, _why
     from .opencode import OWNED_OPTIONS
 
@@ -140,6 +145,7 @@ def launch_args(argv) -> dict:
     else:
         asks = "reject"
     return {"cwd": str(cwd), "options": options, "instructions": instructions,
+            "instruction_files": args.instruction_file,
             "resume": args.resume, "fork": args.fork, "window": args.window,
             "asks": asks}
 

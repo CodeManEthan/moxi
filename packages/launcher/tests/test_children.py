@@ -974,6 +974,70 @@ def test_an_empty_fire_text_adds_nothing():
     assert children.build_brief(child, facts).text == "read it"
 
 
+
+def two_parts(seen):
+    def build(facts):
+        seen.append(facts.later_ok)
+        if facts.later_ok:
+            return f"Recall: {facts.prompt}", lambda: "the hits"
+        return f"Recall: {facts.prompt}\nthe hits"
+    return builder("memory.recall", build)
+
+
+def test_a_builder_called_with_later_ok_gives_its_first_text_and_the_rest():
+    from dataclasses import replace
+
+    seen = []
+    got = children.build_brief(check({**RUNS, "brief_from": "memory.recall"}),
+                               replace(FACTS, later_ok=True), entries=[two_parts(seen)])
+    assert seen == [True]
+    assert got.outcome == children.BUILT
+    assert got.text == f"Recall: fix the build\n\n{HEADING}\nfix the build"
+    assert got.later() == "the hits"
+
+
+def test_a_builder_called_without_later_ok_gives_the_whole_brief():
+    seen = []
+    got = built({"brief_from": "memory.recall"}, two_parts(seen))
+    assert seen == [False] and got.later is None
+    assert got.text.startswith("Recall: fix the build\nthe hits")
+
+
+def test_a_pair_given_to_a_firing_without_later_ok_fails_its_launch():
+    got = built({"brief_from": "memory.recall"},
+                builder("memory.recall", lambda f: ("first", lambda: "rest")))
+    assert got.outcome == children.LAUNCH_FAILED
+    assert "later part" in got.reason
+
+
+def test_a_pair_with_no_first_text_fails_its_launch():
+    from dataclasses import replace
+
+    got = children.build_brief(
+        check({**RUNS, "brief_from": "memory.recall"}), replace(FACTS, later_ok=True),
+        entries=[builder("memory.recall", lambda f: ("  ", lambda: "rest"))])
+    assert got.outcome == children.LAUNCH_FAILED and "gave no text" in got.reason
+
+
+def test_the_rest_of_a_brief_is_its_text_or_the_nothing_line():
+    import queue
+
+    assert children.later_text("probe", lambda: "the hits", 5.0) == "the hits"
+    assert children.later_text("probe", lambda: None, 5.0) == children.LATER_NOTHING
+    assert children.later_text("probe", lambda: " \n", 5.0) == children.LATER_NOTHING
+
+    def broken():
+        raise RuntimeError("index locked")
+
+    assert children.later_text("probe", broken, 5.0) == children.LATER_NOTHING
+    gate: queue.Queue = queue.Queue()
+    try:
+        assert children.later_text("probe", lambda: gate.get(timeout=5.0),
+                                   0.05) == children.LATER_NOTHING
+    finally:
+        gate.put("late")
+
+
 # -- a child's own children and the slot list ----------------------------------------------
 
 PART = {"start": "fork", "target": ["slot"], "trigger": "none", "lifetime": "until-report",

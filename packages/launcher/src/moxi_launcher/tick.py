@@ -639,6 +639,8 @@ class _Tick:
         if job.state == "launching":
             job = queue_store.update(self.conn, job.seq, expect=("launching",),
                                      state="running") or job
+        _learn_opencode_run_session(self.conn, row, env=self.env)
+        row = store.get(self.conn, request_id) or row
         end = end_of(self.conn, row)
         if end is None:
             jobcap.keep_peak(self.conn, row)
@@ -2667,6 +2669,65 @@ def _run_limited(job: queue_store.Job, row: store.LaunchRow | None) -> bool:
     return run_limit.is_limited(row.values if row is not None else job.settings)
 
 
+def _opencode_session_in(event: object) -> str | None:
+    """The session id one `opencode run --format json` event names, or None: the
+    id under `sessionID`, `sessionId` or `session_id`, at the top or under
+    `properties`, `session` or `part`."""
+    if not isinstance(event, dict):
+        return None
+    for key in ("sessionID", "sessionId", "session_id"):
+        value = event.get(key)
+        if isinstance(value, str) and value:
+            return value
+    for key in ("properties", "session", "part"):
+        inner = event.get(key)
+        if isinstance(inner, dict):
+            found = _opencode_session_in(inner)
+            if found:
+                return found
+        elif key == "session" and isinstance(inner, str) and inner:
+            return inner
+    return None
+
+
+def opencode_run_session_id(log_path: str | Path) -> str | None:
+    """The session id an OpenCode `run --format json` launch printed in its run
+    log, or None when the log holds none yet or can't be read. Each line that
+    parses as a JSON object is one event; other lines are skipped."""
+    try:
+        text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        found = _opencode_session_in(event)
+        if found:
+            return found
+    return None
+
+
+def _learn_opencode_run_session(conn, row: store.LaunchRow | None, *,
+                                env: Mapping[str, str] | None = None) -> None:
+    """Record the session id of an OpenCode `run` launch that printed it in its
+    JSON events, when the row knows none yet, so the waiter's wrapper can read
+    that run's record. Only a `run` launch with `output_format = "json"` prints
+    one; any other row is left alone."""
+    if row is None or row.harness != "opencode" or row.session_id:
+        return
+    values = row.values or {}
+    if values.get("mode") != "run" or values.get("output_format") != "json":
+        return
+    found = opencode_run_session_id(_run_log(row.request_id, env))
+    if found:
+        store.learn_session(conn, row.request_id, found, "sender")
+
+
 def _session_ids(conn, row: store.LaunchRow | None) -> list[str | None]:
     """Every session id a run's launch was known by: the row's own, and each it learned
     after (a clear, a compaction, a session id learned late)."""
@@ -3736,7 +3797,7 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "job_place", "launch_request", "listing", "lock_path", "main",
            "mark_choice",
            "marks_fired",
-           "marks_missing",
+           "marks_missing", "opencode_run_session_id",
            "notices",
            "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "read_stamp",
            "row_refused",

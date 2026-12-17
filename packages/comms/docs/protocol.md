@@ -462,10 +462,13 @@ A Claude, Codex or OpenCode session that ends a turn owing a reply is held open 
 its stop: the session's adapter is the session's holder with Moxi turns, which asks it
 at each stop.
 A message owes a reply when it is a verified `[reply-once]` ask from anyone, or is from
-the operator on any posture but `[no reply]` and `[reply-optional]`; and it is under a day old. Nothing else owes. The session pays it by messaging the
-author afterwards; a debt to the operator is paid only by a message to `operator`. With a debt and nothing else running, the Stop is held once,
-naming what is owed; a debt still unpaid at the next Stop is dropped and shown in
-`moxi comms agents --seats` as `unanswered`. `moxi comms help owed` is the agent-facing version.
+the operator on any posture but `[no reply]` and `[reply-optional]`; and it is under a
+day old. Nothing else owes. The session pays it by messaging the author afterwards. A
+debt to the operator is keyed to the configured name its message carries and is paid by
+a message to that name or to `operator`. With a debt and nothing else running, the Stop
+is held once, naming what is owed; a debt still unpaid at the next Stop is dropped and
+shown in `moxi comms agents --seats` as `unanswered`. `moxi comms help owed` is the
+agent-facing version.
 
 ## The daemon socket
 

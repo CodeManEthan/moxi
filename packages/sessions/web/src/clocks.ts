@@ -143,7 +143,7 @@ export function clockOf(clocks: Clocks | null, row: { harness: string; session: 
 export function clockFact(row: ClockRow, now: number, when: (at: number) => string): string | null {
   const cold = coldAt(row);
   if (cold === null) return null;
-  return isCold(row, now) ? "cold" : `warm until ${when(cold)}`;
+  return isCold(row, now) ? "cold" : `warm until ${when(cold)}`; // noqa: MX7 -- when is the caller's times text
 }
 
 /** The opened row's `Cache` line: its value, and a dim tail after it. */
@@ -159,8 +159,8 @@ export function clockLine(row: ClockRow, now: number, when: (at: number) => stri
   const cold = coldAt(row);
   if (cold === null) return null;
   return {
-    value: `${isCold(row, now) ? "cold since" : "warm until"} ${when(cold)}`,
-    tail: isOld(row, now) ? `read ${when(row.seen_at)}, ${READ_TAIL}` : null,
+    value: `${isCold(row, now) ? "cold since" : "warm until"} ${when(cold)}`, // noqa: MX7 -- when is the caller's times text
+    tail: isOld(row, now) ? `read ${when(row.seen_at)}, ${READ_TAIL}` : null, // noqa: MX7 -- when is the caller's times text
   };
 }
 
@@ -171,7 +171,7 @@ export function launchedLine(entry: RunningEntry, when: (at: number) => string):
   const cache = entry.cache;
   if (cache === null) return null;
   const until = stampOf(cache.until);
-  const at = until !== null ? ` ${when(until)}` : "";
+  const at = until !== null ? ` ${when(until)}` : ""; // noqa: MX7 -- when is the caller's times text
   if (cache.state !== "warm") return { value: `cold${at !== "" ? ` since${at}` : ""}`, tail: null };
   return {
     value: `warm${at !== "" ? ` until${at}` : ""}${cache.estimated ? ", est." : ""}`,

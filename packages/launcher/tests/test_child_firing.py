@@ -591,6 +591,95 @@ def test_a_firing_launches_nothing_beside_an_earlier_child_that_still_runs(
                                "the earlier sub child (launch c1) could not be ended")
 
 
+
+def feed_job(invocation="inv-9", **over):
+    return job(invocation, child=child("sub", refire="feed", hold="none", **over))
+
+
+@pytest.fixture
+def two_part_brief(monkeypatch):
+    """A builder that gives its brief in two parts when the facts allow it, and the
+    feed's brief appends, recorded."""
+    from moxi_launcher import feed
+
+    seen = {"facts": [], "appended": [], "later_runs": 0}
+
+    def later():
+        seen["later_runs"] += 1
+        return "the hits"
+
+    def build(child_obj, facts):
+        seen["facts"].append(facts)
+        if facts.later_ok:
+            return children.Brief(children.BUILT, LOOK, later=later)
+        return children.Brief(children.BUILT, LOOK)
+
+    def append_brief(parent_sid, parent_request, name, invocation, text, *, env=None):
+        seen["appended"].append((parent_sid, parent_request, name, invocation, text))
+        return True
+
+    monkeypatch.setattr(children, "build_brief", build)
+    monkeypatch.setattr(feed, "append_brief", append_brief)
+    return seen
+
+
+def test_a_feed_child_starts_on_the_first_text_and_gets_the_rest_through_its_feed(
+        conn, two_part_brief):
+    from moxi_launcher import feed
+
+    parent(conn)
+    turns = FakeTurns()
+    order = []
+
+    def launch(the_job, brief):
+        order.append(("launch", brief))
+        return firing.Launched("c9", CHILD_SID)
+
+    run(turns, feed_job(), launch=launch, ending=lambda row: "x")
+    assert [f.later_ok for f in two_part_brief["facts"]] == [True]
+    assert order == [("launch", f"{LOOK}\n\n{feed.FEED_NOTICE}")]
+    assert turns.calls == [("launched", "inv-9", "c9", CHILD_SID)]
+    assert two_part_brief["appended"] == [(PARENT_SID, "p1", "sub", "inv-9", "the hits")]
+
+
+@pytest.mark.parametrize("state, unknown", [("ended", 0), ("open", 10_000)])
+def test_a_feed_child_the_parent_did_not_take_gets_no_rest(conn, two_part_brief,
+                                                           state, unknown):
+    parent(conn)
+    child_launch(conn, "c9", invocation="inv-9")
+    turns = FakeTurns(state=state, unknown=unknown)
+    ended = []
+    run(turns, feed_job(), launch=lambda j, b: firing.Launched("c9", CHILD_SID),
+        ending=lambda row: ended.append(row.request_id))
+    assert ended == ["c9"]
+    assert two_part_brief["later_runs"] == 0 and two_part_brief["appended"] == []
+
+
+@pytest.mark.parametrize("over", [{"refire": "replace"}, {"lifetime": "with-parent"}])
+def test_a_child_that_takes_nothing_through_a_feed_waits_for_its_whole_brief(
+        conn, two_part_brief, over):
+    parent(conn)
+    turns = FakeTurns()
+    the_job = job(child=child("sub", **{"refire": "feed", **over}))
+    run(turns, the_job, launch=lambda j, b: firing.Launched("c9", CHILD_SID),
+        ending=lambda row: "x")
+    assert [f.later_ok for f in two_part_brief["facts"]] == [False]
+    assert two_part_brief["appended"] == []
+
+
+def test_a_failed_rest_sends_the_nothing_line(conn, monkeypatch, two_part_brief):
+    parent(conn)
+
+    def broken():
+        raise RuntimeError("index locked")
+
+    monkeypatch.setattr(children, "build_brief", lambda child_obj, facts: children.Brief(
+        children.BUILT, LOOK, later=broken))
+    run(FakeTurns(), feed_job(), launch=lambda j, b: firing.Launched("c9", CHILD_SID),
+        ending=lambda row: "x")
+    assert two_part_brief["appended"] == [
+        (PARENT_SID, "p1", "sub", "inv-9", children.LATER_NOTHING)]
+
 # -- a child that lives with its parent ---------------------------------------------------
 
 

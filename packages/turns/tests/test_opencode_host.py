@@ -149,17 +149,20 @@ def test_inherited_copies_of_the_hosts_variables_are_dropped(tmp_path, monkeypat
     assert "OPENCODE_CONFIG_CONTENT" not in h.env and h.env["EXTRA"] == "1"
 
 
-def test_options_are_laid_unread_with_turns_instructions_at_every_server_start(host):
+def test_options_are_laid_unread_with_turns_instructions_at_every_server_start(
+        host, tmp_path):
     options = {"model": "prov/free-one", "small_model": "prov/free-one",
                "permission": {"external_directory": "allow", "doom_loop": "deny"},
                "future_key": {"nested": [1, 2]}}
-    s, h, world = host(instructions="Layer one text.", options=options)
+    extra = [str(tmp_path / "one.md"), str(tmp_path / "two.md")]
+    s, h, world = host(instructions="Layer one text.", instruction_files=extra,
+                       options=options)
     path = h.instructions_path
     assert path.parent == h.endpoint.dir
     assert path.read_text() == "Layer one text."
     if sys.platform != "win32":                  # mode bits mean nothing on Windows
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert world.configs == [{**options, "instructions": [str(path)]}]
+    assert world.configs == [{**options, "instructions": [str(path), *extra]}]
     world.servers[-1].kill()
     assert until(lambda: len(world.configs) == 2 and h._ready)
     assert world.configs[1] == world.configs[0]

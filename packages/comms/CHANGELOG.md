@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Operator reply debts now use the configured operator name shown on the message. A
+  reply to that name or to `operator` pays the debt, while an unanswered row and the
+  owed status name the configured operator.
+- OpenCode wrapper tests write roster working folders as escaped TOML on every system,
+  and the roster documentation explains the supported Windows path forms.
 - OpenCode's hosted reply check posts its reminder once again and settles the debt after
   the identity replies.
 - comms' API advertises OpenCode's hosted wrapper in `WRAPPERS`, `HEADLESS` and
@@ -10,8 +15,9 @@
 
 - `moxi comms opencode` runs on turns' OpenCode host, as `moxi comms codex` runs on
   turns' Codex host: a `--name` form taking the host's flags (`--model`, `--agent`,
-  `--options-file`, `--instructions-file`, joined after layer one, `--auto-approve`,
-  `--resume`, `--fork`, `--no-window`), and the roster form, which still chooses a free
+  `--options-file`, `--instructions-file`, joined after layer one, repeatable
+  `--instruction-file`, passed after it, `--auto-approve`, `--resume`, `--fork`,
+  `--no-window`), and the roster form, which still chooses a free
   model at launch, now from `opencode models --verbose` in the order of OpenCode's model
   list file, and passes it as `--model` and `small_model`. comms runs no OpenCode server
   of its own and posts no reminder itself; the reply check runs in the host's stop

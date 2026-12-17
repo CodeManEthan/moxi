@@ -9,6 +9,16 @@
   start lists (its row is still written) and a prompt note without read commands; one
   refused both gets none of them. memory needs the turns release with
   `refused_command`.
+- A recall's first search is faster with the same hits: it walks the notes root once
+  for both parts of `project-first` (a project notes directory the walk doesn't reach,
+  outside the root or through a link, is walked on its own), scores each file without
+  case-folding it whole, and runs the parts' session searches and the notes scan at
+  once. One difference: a letter outside ASCII that case-folds to ASCII letters (a long
+  s, a sharp s, the Kelvin sign, a ligature) no longer matches an ASCII keyword.
+- `memory.recall` called with `later_ok` set in the firing's facts returns the brief
+  before its first search runs, with a line saying the hits will be steered in, and a
+  function that runs the first search and returns its block, so the launcher starts the
+  child at once. Called without it, the builder returns the whole brief as before.
 - The prompt note can replace the reminder for every session with
   `prompt_note.enabled`, or for the sessions of selected comms identities with
   `prompt_note.identities`; both are off by default. It weighs each prompt inside a

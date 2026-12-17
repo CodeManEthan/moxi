@@ -132,7 +132,7 @@ import string
 import subprocess
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -251,12 +251,16 @@ def idle_from_status(status: int, body, session_id: str) -> bool:
     return isinstance(entry, dict) and entry.get("type") == "idle"
 
 
-def launch_config(options: Mapping, instructions_path: Path | None) -> dict:
+def launch_config(options: Mapping, instructions_path: Path | None,
+                  instruction_files: Sequence[str] = ()) -> dict:
     """What `OPENCODE_CONFIG_CONTENT` carries: the caller's `options` unchanged, with
-    turns' `instructions` (the file's absolute path) when there is one."""
+    turns' `instructions` file first when there is one, followed by the caller's
+    instruction files."""
     config = dict(options)
-    if instructions_path is not None:
-        config["instructions"] = [str(instructions_path)]
+    instructions = [str(instructions_path)] if instructions_path is not None else []
+    instructions += [str(path) for path in instruction_files]
+    if instructions:
+        config["instructions"] = instructions
     return config
 
 
@@ -346,7 +350,8 @@ class OpenCodeHarness(Harness):
                      "stop-handler"})
     mod_version = None
 
-    def __init__(self, cwd, *, instructions: str | None = None, env=None, options=None,
+    def __init__(self, cwd, *, instructions: str | None = None,
+                 instruction_files: Sequence[str] = (), env=None, options=None,
                  binary: str | None = None, server_factory=None, backoff_factory=None,
                  silence: float | None = None, resume: str | None = None,
                  fork: str | None = None, asks: str | None = None,
@@ -376,6 +381,7 @@ class OpenCodeHarness(Harness):
                              f"{', '.join(sorted(owned_env))}")
         self.cwd = str(Path(cwd).resolve())
         self.instructions = instructions
+        self.instruction_files = tuple(str(path) for path in instruction_files)
         self.options = options
         self.env = {k: v for k, v in os.environ.items() if k not in OWNED_ENV}
         self.env.update(caller_env)
@@ -485,7 +491,7 @@ class OpenCodeHarness(Harness):
 
             env[HOST_ENV] = self.hooks
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(
-            launch_config(self.options, self.instructions_path))
+            launch_config(self.options, self.instructions_path, self.instruction_files))
         return env
 
     def start(self) -> None:
@@ -1562,7 +1568,8 @@ _HOSTS: list[tuple[Endpoint, OpenCodeHarness]] = []
 _HOSTS_LOCK = threading.Lock()
 
 
-def launch(cwd, *, instructions: str | None = None, env=None, options=None,
+def launch(cwd, *, instructions: str | None = None,
+           instruction_files: Sequence[str] = (), env=None, options=None,
            additions=None, resume: str | None = None, fork: str | None = None,
            window: bool = False, asks: str | None = None):
     """Launch a hosted OpenCode session (experimental) and return its live turns
@@ -1574,7 +1581,9 @@ def launch(cwd, *, instructions: str | None = None, env=None, options=None,
     go over ``env`` and its options (a ``permission`` fragment among them) under
     ``options``, a mapping in both joined.
 
-    ``resume`` names a session to load instead of creating one; ``fork`` names one to
+    ``instruction_files`` names OpenCode instruction paths that follow turns' own
+    instructions file in the server config. ``resume`` names a session to load instead
+    of creating one; ``fork`` names one to
     fork, and the session is the new copy. ``asks`` (`ASK_ANSWERS`) answers every
     permission ask of the session and its children that way and rejects their
     questions; None leaves them to a client. ``window`` opens ``opencode attach`` on the
@@ -1584,13 +1593,15 @@ def launch(cwd, *, instructions: str | None = None, env=None, options=None,
     The host runs inside the calling process until that process ends. The entry
     ``moxi-turns-opencode-host`` runs it as a process of its own; ``launch_args`` turns
     that entry's flags into this call's keywords."""
-    return _launch(cwd, instructions=instructions, env=env, options=options,
+    return _launch(cwd, instructions=instructions, instruction_files=instruction_files,
+                   env=env, options=options,
                    additions=additions, resume=resume, fork=fork, window=window,
                    asks=asks)[0]
 
 
-def _launch(cwd, *, instructions=None, env=None, options=None, additions=None, resume=None,
-            fork=None, window=False, asks=None, opened: list | None = None):
+def _launch(cwd, *, instructions=None, instruction_files=(), env=None, options=None,
+            additions=None, resume=None, fork=None, window=False, asks=None,
+            opened: list | None = None):
     """`launch`, returning the endpoint beside the session, for the host entry.
 
     With `opened`, the endpoint is appended to it as soon as it is open. A stop asked
@@ -1602,7 +1613,8 @@ def _launch(cwd, *, instructions=None, env=None, options=None, additions=None, r
     if not path.is_dir():
         raise FileNotFoundError(f"OpenCode working directory does not exist: {path}")
     env, options = for_host("opencode", additions, cwd=path, env=env, options=options)
-    harness = OpenCodeHarness(path, instructions=instructions, env=env, options=options,
+    harness = OpenCodeHarness(path, instructions=instructions,
+                              instruction_files=instruction_files, env=env, options=options,
                               resume=resume, fork=fork, asks=asks, watched=window)
     opener = None
     if window:
@@ -1636,9 +1648,10 @@ def _run(harness: OpenCodeHarness, *, window=None, opened: list | None = None):
 
 
 def launch_args(argv) -> dict:
-    """The keywords of `launch` (``cwd``, ``options``, ``instructions``, ``resume``,
-    ``fork``, ``window``, ``asks``) from the flags of ``moxi-turns-opencode-host``. A bad
-    flag raises ``moxi_turns.codex_host.UsageError``, a ``ValueError``."""
+    """The keywords of `launch` (``cwd``, ``options``, ``instructions``,
+    ``instruction_files``, ``resume``, ``fork``, ``window``, ``asks``) from the flags
+    of ``moxi-turns-opencode-host``. A bad flag raises
+    ``moxi_turns.codex_host.UsageError``, a ``ValueError``."""
     from .opencode_host import launch_args as parse
 
     return parse(argv)

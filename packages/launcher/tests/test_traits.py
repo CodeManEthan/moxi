@@ -474,12 +474,27 @@ def test_every_site_gives_today_s_answers_for_claude_codex_and_each_plain_harnes
         assert answer(site, harness, monkeypatch) == plain, harness
 
 
+#: The sites where OpenCode from B3 still gets a plain harness's answer: its
+#: `cache`, `identity` and `batch_prompt` traits stay a plain harness's.
+OPENCODE_PLAIN_SITES = ("targets.command_of", "keepwarm._ask",
+                        "recycle._expiry", "recycle.cache_read",
+                        "joiner.cache_fact", "joiner.transcripts_root",
+                        "agent_names.has_sequence",
+                        "pagehandlers.default_harnesses",
+                        "presets._settle_identity_and_mode")
+
+
 @pytest.mark.parametrize("site", SITES)
-def test_opencode_with_its_own_composer_and_no_traits_gets_the_plain_answer(
+def test_opencode_gets_section_4s_from_b3_column_at_every_site(
         site, fake, monkeypatch):
     del fake
-    plain = SITES[site][2][2]
-    assert same(answer(site, "opencode", monkeypatch)) == plain, site
+    _, codex, plain = SITES[site][2]
+    want = plain if site in OPENCODE_PLAIN_SITES else codex
+    assert same(answer(site, "opencode", monkeypatch)) == same(want), site
+
+
+def test_opencode_declares_the_traits_its_host_launch_has():
+    assert traits_of("opencode") == Traits(fork=True, resume=True, turns="host")
 
 
 def test_pi_declares_the_traits_its_launch_has():
@@ -622,8 +637,9 @@ def test_cache_details_of_a_row_only_harness_keep_the_unshipped_answers():
     )
 
     recycle.cache_read(cache, row, SID, {})
-    assert reads == [((harness, SID), {"projects_root": "/cache/projects"})]
-    assert joiner.transcripts_root(cache, row, {}) == "/cache/projects"
+    expected_root = str(Path("/cache") / "projects")
+    assert reads == [((harness, SID), {"projects_root": expected_root})]
+    assert joiner.transcripts_root(cache, row, {}) == expected_root
     clock = SimpleNamespace(kind="warm", ttl_s=300.0, age_s=10.0,
                             ttl_source="config", basis="measured")
     assert joiner.cache_fact(harness, clock, 1_000.0)["estimated"] is True

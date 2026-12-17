@@ -29,7 +29,16 @@ turns at once. The process, its output appended to `STATE/runs/<invocation>.log`
    launch's request id and the child's session id; a launch that raises tells
    `launch-failed`, its grant revoked;
 5. ends what it launched when the parent has gone or the invocation had already ended by
-   then.
+   then;
+6. for a brief in two parts, once the parent took the launch, builds the rest within the
+   brief's bound (`children.later_text`) and appends it to the child's feed as a `brief`
+   entry bound to this invocation (`feed.append_brief`), which the feeder steers into
+   the child's open turn.
+
+A brief comes in two parts only for a child that takes later entries through its feed
+(`refire = "feed"`, `lifetime = "until-report"`) and starts a new launch: its firing
+sets `later_ok` in the builder's facts, so the child starts on the brief's first text
+without waiting for the rest.
 
 A child that lives with its parent and still runs gets the brief through turns as its
 next turn (`hand_later`), carrying this firing's invocation: its endpoint puts the report
@@ -934,11 +943,14 @@ def fire(invocation: str, *, turns: Any = None,
                            {k: v for k, v in job.child.items()
                             if k not in ("preset", "origin")},
                            str(job.child.get("origin") or children.USER))
+    feeds = job.child.get("refire") == "feed" \
+        and job.child.get("lifetime") == "until-report"
     facts = children.BriefFacts(
         prompt=job.prompt, session=job.parent, harness=job.harness,
         cwd=job.cwd, child=job.name, recent_turns=recent_turns(job),
         fire_heading=(children.ASK_HEADING if job.source == "ask"
-                      else children.FIRE_HEADING))
+                      else children.FIRE_HEADING),
+        later_ok=feeds and later is None)
     brief = children.build_brief(child, facts)
     if brief.outcome == children.DECLINED:
         _end_word(turns, job, DECLINED, None, deadline=deadline, clock=clock, sleep=sleep)
@@ -951,7 +963,7 @@ def fire(invocation: str, *, turns: Any = None,
     if job.child.get("lifetime") == UNTIL_REPORT and _takes_steer(job):
         from .feed import ASK_NOTICE, FEED_NOTICE
 
-        notice = FEED_NOTICE if job.child.get("refire") == "feed" else ASK_NOTICE
+        notice = FEED_NOTICE if feeds else ASK_NOTICE
         brief_text = f"{brief_text.rstrip()}\n\n{notice}"
     if later is not None:
         try:
@@ -986,7 +998,27 @@ def fire(invocation: str, *, turns: Any = None,
         if row is not None:
             log.info("firing.ending-launched invocation=%s launch=%s outcome=%s", invocation,
                      launched.request_id, ending(row))
+        return 0
+    if brief.later is not None:
+        _send_later(job, brief.later, children.brief_bound_s(child.settings), env)
     return 0
+
+
+def _send_later(job: Job, later: Callable[[], object], bound_s: float,
+                env: Mapping[str, str] | None) -> None:
+    """Build the rest of the job's brief and append it to the child's feed (step 6)."""
+    from . import feed
+
+    text = children.later_text(job.name, later, bound_s)
+    try:
+        appended = feed.append_brief(job.parent, job.parent_request, job.name,
+                                     job.invocation, text, env=env)
+    except Exception as exc:  # noqa: BLE001 -- the child goes on without the rest
+        log.warning("firing.later-unsent invocation=%s child=%s: %s", job.invocation,
+                    job.name, exc)
+        return
+    log.info("firing.later invocation=%s child=%s appended=%s nothing=%s", job.invocation,
+             job.name, appended, text == children.LATER_NOTHING)
 
 
 def fire_one(name: str, *, prompt: str = "",

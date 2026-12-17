@@ -74,10 +74,17 @@ out of the harness. This package is turns' whole public API, the announcement's
     names = turns.mcp_server_names(harness, *, cwd, env)
                               # {server name: module}: each MCP server a launch of harness
                               # registers through the additions; asks as the doctor does
-    p = turns.start_plan(harness, env=None)   # StartPlan(harness, total, limit, ceiling,
-                              # entries, skipped): the start list as a session would get
-                              # it, each StartEntry(name, kind, share, size) with its
-                              # nominal share; runs no listener
+    p = turns.start_plan(harness, env=None, *, kept_chars=None)
+                              # StartPlan(harness, total, limit, ceiling, entries,
+                              # skipped): the start list as a session would get it, each
+                              # StartEntry(name, kind, share, size, kept_chars) with its
+                              # nominal share, kept_chars {entry: length} of the kept
+                              # text its caller says an entry answers taken off first;
+                              # runs no listener
+    turns.KeptText(text)      # a start row's answer the start keeps whole: its length
+                              # comes off the total first, cut only when kept texts
+                              # together pass it
+    turns.SMALLEST_START_CHARS   # the smallest start total turns gives any harness
     s = turns.codex.launch(cwd, *, instructions=None, env=None, window=True, options=None,
                            verify=None, additions=None, resume=None)   # a Codex host
     kw = turns.codex.launch_args(argv)   # moxi-turns-codex-host's flags as launch()'s
@@ -203,7 +210,8 @@ _WHERE = {
     "claude_host_refusal": "claude_host",
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
-    **dict.fromkeys(("start_plan", "StartPlan", "StartEntry"), "listeners"),
+    **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS"),
+                    "listeners"),
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
     "opencode_host_available": "opencode_host",
     "opencode_command_lookup": "opencode_shell",
@@ -212,7 +220,8 @@ _WHERE = {
     **dict.fromkeys(("Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost",
                      "Ended", "Ran", "Shells", "LeftShell", "Failed", "Ready",
                      "TurnStarted", "TurnSteered", "TurnEnded", "DeliveryRef", "Gone",
-                     "StopFacts", "SessionEvent", "Fired", "HOLDS", "CAPABILITIES",
+                     "StopFacts", "SessionEvent", "Fired", "KeptText", "HOLDS",
+                     "CAPABILITIES",
                      "OUTCOMES",
                      "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES", "COMMANDS"),
                     "results"),
@@ -245,11 +254,12 @@ __all__ = [
     "opencode_points",
     "pi_leg_available",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
+    "SMALLEST_START_CHARS",
     "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
     "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     "Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost", "Ended", "Ran",
     "Shells", "LeftShell", "Failed", "Ready", "TurnStarted", "TurnSteered", "TurnEnded",
-    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "HOLDS",
+    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "KeptText", "HOLDS",
     "FORK_OF_ENV",
     "REPORT_ENV",
     "Duty", "CAPABILITIES", "OUTCOMES", "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES",
