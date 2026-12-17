@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 10, the module other Moxi modules import
+"""sessions' interfaces 2 to 11, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -21,6 +21,9 @@ source again. Interface 9 is interface 8 plus `turn_end` and `TurnEnd`
 Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`), which an Antigravity
 read gives for every record it doesn't map, where interface 9 gave `other`: a caller
 whose `kinds` names `other` gets none of them, and one that names `unmapped` gets them.
+Interface 11 is interface 10 plus Muse Code's full record mapping (interface 10's
+`muse` mapper mapped only a model completion), `muse.CHECKED_VERSIONS`, and
+`testing.MuseSession`.
 Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
@@ -121,7 +124,7 @@ Writing records for tests:
 
 * `testing`: the builders other modules' tests write harness records with
   (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`, `CoworkAudit`, and, in interface 8,
-  `GrokSession`), and `archive_tests` and
+  `GrokSession`, and, in interface 11, `MuseSession`), and `archive_tests` and
   `forget_archive_answers`, which hold how sessions tests archive folders for a test's
   block (see `moxi_sessions.testing`). A test reaches them through this module, as it
   reaches every other name sessions offers.
@@ -158,6 +161,8 @@ Each harness's mapping, and the line reads under the records:
   the mapping was checked against (`CHECKED_VERSIONS`) and the session row's totals
   (`TOTALS`).
 * `grok` (interface 8): Grok Build's JSONL mapper.
+* `muse` (interface 11): Muse Code's session-file mapper, with the versions the
+  mapping was checked against (`CHECKED_VERSIONS`).
 * `pi` (interface 8): Pi's session-file reader, which reads a file it is handed
   (`conversation`, `head`, `Mapper`, `request_api`, `is_carried`) and lists nothing.
 * `read_back(path, *, block, limit, read_head=False)`: a record read backwards, its lines

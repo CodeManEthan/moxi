@@ -35,7 +35,7 @@ _KNOWN_RUN_KINDS = frozenset({
     "goal_usage_attribution", "reminder_proposal", "reminder_reconciler_outcome",
     "skill_read_observed", "task_stream_linked", "reasoning_summary_delta",
     "proposed", "accepted", "scheduled", "completed", "failed", "status", "output",
-    "side_effect_intent",
+    "side_effect_intent", "tool_output_ref",
 })
 
 
@@ -174,7 +174,9 @@ class Mapper:
                 else {}
             if isinstance(record.get("provider_id"), str):
                 self._provider = record["provider_id"]
-        recognised = payload_type in _KNOWN_PAYLOAD_TYPES
+        recognised = payload_type in _KNOWN_PAYLOAD_TYPES or (
+            payload_type == "runtime.session"
+            and isinstance(payload.get("kind"), str))
         return [Other(harness="muse", session_id=self.session_id,
                       agent_id=self.agent_id, at=at, time=time, turn_id=UNKNOWN,
                       raw_kind=payload_type if isinstance(payload_type, str) else "",
@@ -259,7 +261,8 @@ class Mapper:
             return [Marker(**common, marker="turn_end",
                            fields={"duration_ms": event.get("turn_duration_ms",
                                                             UNKNOWN)})]
-        return [Other(**common, recognised=kind in _KNOWN_RUN_KINDS)]
+        return [Other(**common, recognised=kind in _KNOWN_RUN_KINDS
+                      or kind == "started")]
 
 
 __all__ = ["CHECKED_VERSIONS", "Mapper"]
