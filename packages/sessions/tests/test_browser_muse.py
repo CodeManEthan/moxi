@@ -33,7 +33,7 @@ def seeded(ui_shell) -> dict[str, str]:
     grok.user("grok prompt")
     grok.assistant("grok answer", turn_id="p1")
     grok.turn_end("p1")
-    grok_path = grok.write()
+    grok_path = grok.write(headless=False)
     muse = MuseSession(Path(ui_shell.env["XDG_DATA_HOME"]) / "muse" / "sessions")
     muse.head()
     muse.user("muse prompt")
@@ -48,7 +48,8 @@ def seeded(ui_shell) -> dict[str, str]:
     return {"grok": grok.session_id, "muse": muse.session_id}
 
 
-def test_grok_and_muse_sessions_open_from_the_list(seeded, ui_shell, ui_times):
+def test_grok_and_muse_sessions_open_from_the_list(seeded, ui_shell, ui_contexts,
+                                                   ui_times):
     page = ui_times.context().pages[0]
     view = open_list(page)
     expect(row(view, "grok", seeded["grok"])).to_be_visible()
@@ -63,3 +64,4 @@ def test_grok_and_muse_sessions_open_from_the_list(seeded, ui_shell, ui_times):
     det.get_by_role("link", name="Open", exact=True).click()
     expect(page.locator("#moxi-panel > moxi-sessions-page")).to_contain_text(
         "muse answer")
+    ui_times.check(page)
