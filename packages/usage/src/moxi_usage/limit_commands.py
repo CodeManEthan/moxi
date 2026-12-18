@@ -454,6 +454,8 @@ def outcome_reason(reader: Reader, outcome: str, *, env: Mapping[str, str] | Non
 __all__ = [
     # keep-sorted start
     "COMMAND_TIMEOUT_S",
+    "CommandRead",
+    "Decoded",
     "FAILED",
     "INTERRUPTED",
     "NOT_INSTALLED",
@@ -461,6 +463,8 @@ __all__ = [
     "OK",
     "OTHER_ACCOUNT",
     "READERS",
+    "Reader",
+    "Refusal",
     "TIMED_OUT",
     "TOO_OLD",
     "TURNED_OFF",
@@ -469,10 +473,6 @@ __all__ = [
     "VERSION_TIMED_OUT",
     "VERSION_TIMEOUT_S",
     "VERSION_UNREAD",
-    "CommandRead",
-    "Decoded",
-    "Reader",
-    "Refusal",
     "commands_dir",
     "display_name",
     "is_on",
