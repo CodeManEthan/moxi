@@ -657,25 +657,46 @@ The steps the workflow runs:
   summary.
 - `moxi publishing ci notes TAG [--github OWNER/REPO]`: the tag's CHANGELOG section,
   then, under `### Excused jobs`, each job the tag's message excuses that the gate takes,
-  with its reason: one whose latest attempt in main's run did not pass. An excuse of a
-  job that went green on a rerun after tagging is left out. GitHub is read only when the
-  message excuses a job.
+  with its reason: one whose latest attempt in main's run did not pass; then, under
+  `### Siblings tested from the tagged tree`, each sibling `ci siblings` builds from the
+  tagged tree, by name and version. An excuse of a job that went green on a rerun after
+  tagging is left out. GitHub is read only when the message excuses a job.
 - `moxi publishing ci siblings TAG --artifact DIR [--resolution highest|lowest-direct]`:
   the package's whole test suite from a fresh venv that holds only its wheel, its
-  published siblings, the extras whose sibling requirements a published version admits,
-  and the tools of its own `dev` dependency group at the versions `uv.lock` pins; never
-  another workspace member, save one: when the `dev` group names `moxi-dev`, whose pytest
-  plugin the package's conftest loads, it is installed from the checkout with
-  `--no-deps`, beside pytest, pytest-xdist and pytest-timeout at `uv.lock`'s versions,
-  after the siblings are resolved, so it never moves them. It runs once with the newest
-  published siblings each requirement admits and once with the lowest set that
-  resolves, or only at `--resolution`, and reports a sibling the resolver had to raise
-  above its floor, with what raised it. An extra left out is reported, not failed; a required sibling with no
-  published version it admits refuses, naming it. Before any test runs, the run fails if
-  the package imports from anywhere but the venv's site-packages. The suite runs with
-  `MOXI_TEST_TIMED=hold`, over any value the job had, so its timed tests are held as the
-  land check (`moxi-dev check`) holds them and run only in `moxi-dev timed`; a timing
-  bound never runs on the release's runner.
+  published siblings, its extras, and the tools of its own `dev` dependency group at the
+  versions `uv.lock` pins. It runs once with the newest published siblings each
+  requirement admits and once with the lowest set that resolves, or only at
+  `--resolution`, and reports a sibling the resolver had to raise above its floor, with
+  what raised it. A required sibling with no published version it admits refuses, naming
+  it: release that one first. Before any test runs, the run fails if the package imports
+  from anywhere but the venv's site-packages. The suite runs with `MOXI_TEST_TIMED=hold`,
+  over any value the job had, so its timed tests are held as the land check
+  (`moxi-dev check`) holds them and run only in `moxi-dev timed`; a timing bound never
+  runs on the release's runner.
+
+  An extra is installed when each sibling it names is served, and otherwise left out and
+  reported, never failed, its tests skipping:
+
+  - by the index, when a published version admits the requirement; such a sibling comes
+    from the index at both resolutions, even where the tree holds a newer version;
+  - from the tagged tree, when the sibling is on `ready` there (check 4's reading), at a
+    `project.version` the index lacks and the requirement admits: a sibling releasing
+    alongside, so the extra's tests run against the code that ships with it. The sibling
+    is built from the checkout as the release builds a package (`uv build --package`),
+    into a temporary folder of its own, never `DIR`, which the publish job uploads; the
+    venv names it by its wheel at both resolutions. Each sibling its own `dependencies`
+    (and the extras named on it) require on other members is served the same way, or
+    the extra is left out, naming it. The run prints each sibling built, and in GitHub
+    Actions adds them to the step summary under the heading `ci notes` uses.
+
+  A sibling that is not ready is never built, so a module not yet confirmed never holds
+  the others; a ready one whose code at the tag is broken fails the extra's tests, so
+  the release waits on its fix.
+
+  No other workspace member is installed, save one: when the `dev` group names
+  `moxi-dev`, whose pytest plugin the package's conftest loads, it is installed from the
+  checkout with `--no-deps`, beside pytest, pytest-xdist and pytest-timeout at
+  `uv.lock`'s versions, after the siblings are resolved, so it never moves them.
 
 ## GitHub's side
 
