@@ -3,8 +3,6 @@ report handed in after a steer carried one, and the Stop's quote of one it had n
 
 from __future__ import annotations
 
-import sys
-
 import pytest
 
 from fake_harness import FakeHarness
@@ -161,7 +159,6 @@ def test_with_the_calls_spent_neither_asks_for_a_search(fork, marks):  # noqa: F
     assert stop(ep).endswith(f"- from launcher: {PROMPT}")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="moxi.ipc's named pipe client comes later")
 def test_the_report_call_carries_the_answer(fork):
     ep = fork()
     prompt(ep)

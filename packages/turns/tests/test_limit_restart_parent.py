@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 import threading
 
 import pytest
@@ -21,9 +20,6 @@ from moxi_turns.invocations import ENDED, OPEN
 from moxi_turns.results import Refused, StopFacts
 
 from test_limit_restart import LIMIT_S, clock, duty, until  # noqa: F401
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="moxi.ipc's named pipe client comes later")
 
 #: The child's whole life bound: its limit and the time its report gets past it.
 LIFE_S = LIMIT_S + 60

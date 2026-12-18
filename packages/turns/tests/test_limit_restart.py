@@ -4,7 +4,6 @@ and how the earlier start comes back when the harness does not take it."""
 from __future__ import annotations
 
 import os
-import sys
 import time
 from types import SimpleNamespace
 
@@ -21,9 +20,6 @@ from moxi_turns.client import Session
 from moxi_turns.guards import Deny
 from moxi_turns.pi_endpoint import PiHarness
 from moxi_turns.results import Lost, Refused, Started
-
-_POSIX = pytest.mark.skipif(sys.platform == "win32",
-                            reason="moxi.ipc's named pipe client comes later")
 
 LIMIT_S = 180
 
@@ -304,7 +300,6 @@ def test_a_call_asked_before_a_restart_and_judged_after_it_is_neither_refused_no
     assert rl.run_limit_reached("claude", "c-restart") is False
 
 
-@_POSIX
 def test_the_wire_carries_the_option_and_says_whether_the_limit_restarted(make_endpoint,
                                                                           clock):
     ep, _ = child(make_endpoint)
