@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The OpenCode hosted adapter takes its cache source and default agent's model from
+  turns' host's report at each register, instead of running `opencode db path` and
+  `opencode debug config` itself. `default_agent_model` now lives in turns; comms
+  imports it from there.
 - The unused standalone OpenCode adapter and the tests that launched it are gone.
   OpenCode bindings use the hosted adapter on turns' host.
 - Operator reply debts now use the configured operator name shown on the message. A
