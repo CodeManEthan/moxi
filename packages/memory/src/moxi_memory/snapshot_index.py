@@ -28,9 +28,12 @@ read.
 - **The records (`write_records`).** Each harness the cut list holds gets one folder
   record per root its entries name, answered with its last walk at the moment and listed
   whole; the records of every other harness go. Every last walk and rebuild time and
-  every source's read time later than the moment is set to it. Meta gains
-  `snapshot_name`, `snapshot_at` (`index.SNAPSHOT_AT_KEY`, which every writer refuses)
-  and `snapshot_schema`.
+  every source's read time later than the moment is set to it. Each source's cursor and
+  reuse keys, which say how far a writer read its file and how the file stood when it
+  did, are cleared, since no writer reads on from a snapshot and they were taken after
+  the moment; a compressed rollout keeps its reuse mark, which holds no time or size.
+  Meta gains `snapshot_name`, `snapshot_at` (`index.SNAPSHOT_AT_KEY`, which every writer
+  refuses) and `snapshot_schema`.
 - **The purge (`purge`).** The full-text indexes are merged into one segment each
   (FTS5's `optimize`), which drops the entries of deleted rows, then `VACUUM INTO`
   writes the file anew beside it, the old file and its `-wal`, `-shm` and `-journal`
@@ -117,7 +120,7 @@ def check_caught_up(at: float, *, env: Mapping[str, str] | None = None) -> None:
     """Raise `Refused` unless the live index has read everything dated before `at`."""
     fix = "run `moxi memory ingest`, wait for it to finish, and cut again"
     try:
-        reader = index.open_read(env)
+        reader = index.open_read(env, read_only=True)
     except index.IndexMissing:
         raise Refused("there is no memory index to copy", fix) from None
     except index.IndexUnreadable as exc:
@@ -395,6 +398,8 @@ def write_records(db: Path, *, at: float, name: str, cut_list: Path) -> None:
     """Set the copy's folder records, times and snapshot keys to the moment `at`."""
     from moxi import store
 
+    from .ingest import COMPRESSED
+
     head, entries = read_cut_list(cut_list)
     found: dict[str, dict[str, str]] = {h: {} for h in head.get("harnesses") or ()}
     for e in entries:
@@ -420,6 +425,8 @@ def write_records(db: Path, *, at: float, name: str, cut_list: Path) -> None:
                 if _later(value, at):
                     index.meta_set(conn, meta_key, at)
             conn.execute("UPDATE sources SET read = ? WHERE read > ?", (at, at))
+            conn.execute("UPDATE sources SET cursor = NULL, reuse = CASE WHEN reuse = ? "
+                         "THEN reuse END", (json.dumps(COMPRESSED),))
             index.meta_set(conn, "first_read", 1)
             index.meta_set(conn, NAME_KEY, name)
             index.meta_set(conn, index.SNAPSHOT_AT_KEY, repr(float(at)))

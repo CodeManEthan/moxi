@@ -513,8 +513,9 @@ class Settled:
 
 def prepare(ask, config: Mapping[str, Any], *, env: Mapping[str, str] | None = None
             ) -> Review:
-    """Step 1's part: read the prompt and the markers, check the name against them, and
-    with a prompt run the review's index half on the live index. Writes nothing."""
+    """Before anything is cut: read the prompt and the markers, check the name against
+    them, and with a prompt run the review's index half on the live index. Writes
+    nothing."""
     prompt_text = None
     if ask.prompt_file:
         path = os.path.expanduser(ask.prompt_file)
@@ -536,7 +537,7 @@ def prepare(ask, config: Mapping[str, Any], *, env: Mapping[str, str] | None = N
     from .weigh import load_glue
 
     try:
-        reader = index.open_read(env)
+        reader = index.open_read(env, read_only=True)
     except index.IndexMissing:
         raise Refused("there is no memory index to review",
                       "run `moxi memory ingest`, wait for it to finish, and cut again") from None
@@ -577,7 +578,7 @@ def drop_marked_notes(copies: Sequence[NotesCopy], markers: Markers) -> list[str
 
 def settle(review: Review, ask, *, db: Path, copies: Sequence[NotesCopy], runs: Iterable[str],
            config: Mapping[str, Any], say=None) -> Settled:
-    """Steps 5 and 6's part, on the cut's own copies: the marker hits in the index copy
+    """The settling, on the cut's own copies: the marker hits in the index copy
     `db`, and in the transcripts when asked; the marked notes files dropped from the
     frozen `copies`; the review's notes half; then each hit and listed record settled.
     Raises `Refused`, listing what is unsettled, when any is."""

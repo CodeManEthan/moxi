@@ -426,8 +426,12 @@ class Reader:
 
 
 def open_read(env: Mapping[str, str] | None = None, *,
-              lock_wait: float = READ_LOCK_WAIT) -> Reader:
+              lock_wait: float = READ_LOCK_WAIT, read_only: bool = False) -> Reader:
     """Open the current generation to read. Use it as a context manager, or `close` it.
+
+    The connection refuses writes either way. With `read_only` it is opened with SQLite's
+    `mode=ro` as well, so its close never checkpoints a pending write-ahead log into the
+    file or removes the log, and the generation's files are left byte for byte as found.
 
     Raises `IndexMissing` when there is no pointer, or when the generation it names is
     gone at the second reading too, and `IndexUnreadable` when the file can't be read as
@@ -450,7 +454,8 @@ def open_read(env: Mapping[str, str] | None = None, *,
             continue
         path = db_path(n, env)
         try:
-            conn = store.connect(path, create=False, timeout_s=lock_wait)
+            conn = (store.connect_read_only(path, timeout_s=lock_wait) if read_only
+                    else store.connect(path, create=False, timeout_s=lock_wait))
         except store.StoreError:
             _unlock(fd)
             continue
@@ -604,8 +609,8 @@ class Writer:
     def new_generation(self, *, timeout: float = 5.0) -> tuple[int, sqlite3.Connection]:
         """Make the next generation's file, empty but for its schema, and open it to
         write. The pointer still names the current one until `switch`."""
-        if self.generation and db_path(self.generation, self.env).is_file():
-            self._open(self.generation, create=False, timeout=timeout).close()
+        if self.generation:
+            self._refuse_snapshot(self.generation, timeout=timeout)
         n = max([self.generation, *generations(self.env)]) + 1
         self._make_lock(n)
         return n, self._open(n, create=True, timeout=timeout)
@@ -707,6 +712,28 @@ class Writer:
         with files.lock(lock_path(n, self.env), timeout_s=0):
             pass
 
+    def _refuse_snapshot(self, n: int, *, timeout: float) -> None:
+        """Raise `SnapshotIndex` when generation `n` is a memory snapshot's index. It is
+        read through a read-only connection, with no schema step, so a generation that
+        isn't there, can't be read or was written by a newer memory raises nothing and
+        is left as it is."""
+        import sqlite3
+
+        from moxi import store
+
+        try:
+            conn = store.connect_read_only(db_path(n, self.env), timeout_s=timeout)
+        except (store.StoreError, sqlite3.Error):
+            return
+        try:
+            at = meta_get(conn, SNAPSHOT_AT_KEY) if _has_table(conn, "meta") else None
+        except sqlite3.Error:
+            return
+        finally:
+            conn.close()
+        if at is not None:
+            raise SnapshotIndex(_snapshot_said(db_path(n, self.env), at))
+
     def _open(self, n: int, *, create: bool, timeout: float) -> sqlite3.Connection:
         from moxi import store
 
@@ -714,8 +741,7 @@ class Writer:
         try:
             if not create and _has_table(conn, "meta") and (
                     at := meta_get(conn, SNAPSHOT_AT_KEY)) is not None:
-                raise SnapshotIndex(f"{db_path(n, self.env)} is a memory snapshot's index, "
-                                    f"cut at {_shown(at)}: nothing writes it")
+                raise SnapshotIndex(_snapshot_said(db_path(n, self.env), at))
             store.migrate(conn, SCHEMA)
             if create and meta_get(conn, REDACT_VERSION_KEY) is None:
                 from .rows import redact_version
@@ -763,6 +789,10 @@ def _remove(n: int, env) -> bool:
     except files.LockTimeout:
         return False
     return True
+
+
+def _snapshot_said(path: Path, at: str) -> str:
+    return f"{path} is a memory snapshot's index, cut at {_shown(at)}: nothing writes it"
 
 
 def _shown(at: str) -> str:

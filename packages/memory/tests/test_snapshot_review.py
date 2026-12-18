@@ -14,7 +14,7 @@ import tomllib
 import pytest
 from moxi_sessions import api
 
-from moxi_memory import cli, index, ingest, links, recalls, snapshot, state
+from moxi_memory import cli, index, ingest, links, recalls, settings, snapshot, snapshot_review, state
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
@@ -314,6 +314,30 @@ def test_settled_review_records_go_in_the_manifest_with_no_text_of_the_prompt(tm
     assert [s["session"] for s in manifest(added)["markers"]["sessions"]] == [PLAIN]
     assert found_words(added.path, ("zentrobyl",)) == []
     assert frozen_hits(added, "sprindle") == 1
+
+
+#: A writer that commits one write to the index at argv[1] and stops without closing, so
+#: the write waits in the index's write-ahead log for a checkpoint.
+PENDING_WRITER = """
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('first_read', '1')")
+os._exit(0)
+"""
+
+
+def test_the_review_reads_the_live_index_and_leaves_its_files_as_they_were(tmp_path):
+    review_sessions()
+    path = index.db_path(index.current())
+    subprocess.run([sys.executable, "-c", PENDING_WRITER, str(path)], check=True,
+                   timeout=60)
+    files = (path, path.with_name(f"{path.name}-wal"))
+    before = [f.read_bytes() for f in files]
+    assert before[1]
+    review = snapshot_review.prepare(ask(prompt_file=str(prompt_file(tmp_path))),
+                                     settings.read())
+    assert {r.session for r in review.listed} >= {PLAIN, RARE}
+    assert [f.read_bytes() if f.exists() else b"" for f in files] == before
 
 
 def test_a_cut_with_no_prompt_file_says_no_review_ran():

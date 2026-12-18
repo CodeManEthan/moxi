@@ -498,7 +498,7 @@ def _settled(cut: _Cut, settled) -> None:
 
 def _cut_list(cut: _Cut, *, exclude_sessions: Iterable[str],
               session_cuts: Mapping[str, float] | None = None) -> None:
-    """Step 7: sessions writes the cut list into the part folder."""
+    """The cut list: sessions writes it into the part folder."""
     api = sessions_api()
     made = api.make_cut_list(cut.ask.at, cut.part / CUT_LIST,
                              exclude_sessions=tuple(exclude_sessions),
@@ -530,8 +530,9 @@ def sessions_api():
 
 
 def _notes(cut: _Cut, notes_dirs: Sequence[Path], exclude: Sequence[str]) -> Path | None:
-    """Step 9: notes exports each notes folder as it stood at the moment. Returns the
-    notes root's frozen copy at its final place, or None when the snapshot holds none."""
+    """The notes copies: notes exports each notes folder as it stood at the moment.
+    Returns the notes root's frozen copy at its final place, or None when the snapshot
+    holds none."""
     from . import links
 
     link = links.load(links.NOTES, NOTES_INTERFACE)
@@ -628,7 +629,7 @@ def _set(document, key: str, value: Any) -> None:
 
 
 def _write_own_files(cut: _Cut, *, exclude_notes: Sequence[str]) -> None:
-    """Step 12: the manifest and `excluded.jsonl`."""
+    """The snapshot's own files: the manifest and `excluded.jsonl`."""
     from moxi import files
 
     from . import index
@@ -703,8 +704,8 @@ def freeze(top: Path, *, writable: Sequence[Path] = ()) -> None:
 
 
 def _rename(cut: _Cut) -> None:
-    """Step 14's end: under the snapshots lock, with the name still free, the part folder
-    becomes the snapshot."""
+    """The rename that ends the cut: under the snapshots lock, with the name still free,
+    the part folder becomes the snapshot."""
     from moxi import files
 
     snaps = cut.part.parent

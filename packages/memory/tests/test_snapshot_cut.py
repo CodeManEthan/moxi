@@ -6,6 +6,7 @@ with no word made at or after the moment left in any byte of the snapshot."""
 import json
 import os
 import stat
+import subprocess
 import sys
 import time
 import tomllib
@@ -14,7 +15,8 @@ import pytest
 from moxi.paths import Layout
 from moxi_sessions import api
 
-from moxi_memory import cli, index, ingest, links, module, recalls, roots, settings, snapshot, state
+from moxi_memory import (cli, index, ingest, links, module, recalls, roots, settings, snapshot,
+                         snapshot_index, state)
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
@@ -343,6 +345,25 @@ def plant():
     walk()
 
 
+#: A writer that commits one write to the index at argv[1] and stops without closing, so
+#: the write waits in the index's write-ahead log for a checkpoint.
+PENDING_WRITER = """
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('first_read', '1')")
+os._exit(0)
+"""
+
+
+def leave_a_pending_wal():
+    """Leave a write in the live index's write-ahead log, as a writer stopped before its
+    checkpoint does, so a connection whose close checkpoints it changes the live files."""
+    path = index.db_path(index.current())
+    subprocess.run([sys.executable, "-c", PENDING_WRITER, str(path)], check=True,
+                   timeout=60)
+    assert os.path.getsize(f"{path}-wal") > 0
+
+
 def live_files():
     n = index.current()
     return {suffix: (index.db_path(n).with_name(index.db_path(n).name + suffix).read_bytes()
@@ -353,9 +374,10 @@ def live_files():
 
 def found_words(top, words):
     """Each of `words` found whole, case folded, in the raw bytes of a file under `top`,
-    with the file. A whole word, not a part of one, since the full-text index stores its
-    terms prefix-compressed; with no test of the bytes around it, since a record's header
-    byte before its text can read as a letter."""
+    with the file. A word lies whole where it is kept as text; the full-text index keeps
+    its terms stemmed and prefix-compressed, each dropping the front it shares with the
+    term before it, so this finds only some of those. No test of the bytes around a word,
+    since a record's header byte before its text can read as a letter."""
     out = []
     for here, _dirs, names in os.walk(top):
         for name in names:
@@ -374,6 +396,7 @@ def test_no_word_made_at_or_after_the_moment_is_in_any_byte_of_the_snapshot(tmp_
     assert {w for w, _ in found_words(index.index_dir(), GONE + KEEP)} == set(GONE + KEEP)
     markers = tmp_path / "prompts.md"
     markers.write_text(MARKER + "\n")
+    leave_a_pending_wal()
     before = live_files()
     added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED,),
                              markers=(str(markers),)))
@@ -388,6 +411,28 @@ def test_no_word_made_at_or_after_the_moment_is_in_any_byte_of_the_snapshot(tmp_
         sessions = {r[0] for r in reader.conn.execute("SELECT session_id FROM rows")}
         assert sessions == {KEPT, MARKED}
         assert reader.conn.execute("SELECT max(time) FROM rows").fetchone()[0] < AT
+
+
+def test_the_marker_and_what_follows_it_leave_the_index_where_placement_cant_see_them(
+        monkeypatch, tmp_path):
+    """The time trim at a marker's moment keeps the marker and what follows it out of the
+    index copy on its own when placement against the cut list keeps the session's records,
+    as it does for a record whose index time and line time differ."""
+    plant()
+    place = snapshot_index._place
+
+    def blind(conn, key, by_path, out):
+        return True if key == ("claude", MARKED) else place(conn, key, by_path, out)
+
+    monkeypatch.setattr(snapshot_index, "_place", blind)
+    markers = tmp_path / "prompts.md"
+    markers.write_text(MARKER + "\n")
+    added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED,),
+                             markers=(str(markers),)))
+    assert found_words(added.path, ("cindertak", "morrowisk")) == []
+    with index.open_read(frozen_env(added)) as reader:
+        assert reader.conn.execute("SELECT count(*) FROM rows_fts WHERE rows_fts MATCH ?",
+                                   ("haspelune",)).fetchone()[0] == 1
 
 
 def test_the_purge_leaves_no_old_file_beside_the_index_copy_or_the_template():
@@ -415,6 +460,8 @@ def test_the_index_copy_records_the_moment_and_its_roots_answered_at_it():
         assert conn.execute("SELECT max(read) FROM sources").fetchone()[0] <= AT
         held = {r[0] for r in conn.execute("SELECT DISTINCT session_id FROM sources")}
         assert held == {KEPT, MARKED}
+        assert conn.execute("SELECT DISTINCT cursor, reuse FROM sources").fetchall() == [
+            (None, None)]
         claude = roots.read(conn, "claude")
         assert [r.path for r in claude] == [str(api.root("claude"))]
         assert all(r.answered and r.listed_whole and r.last_walk_at == AT and not r.retry
@@ -430,6 +477,37 @@ def test_the_index_copy_records_the_moment_and_its_roots_answered_at_it():
     assert sorted(sid for sid, _ in got) == [KEPT, MARKED] and all(n < AT for _, n in got)
     got = manifest(added)["index"]
     assert got["sessions"] == 2 and got["sessions_left_out"] >= 2
+
+
+def test_the_records_clear_each_sources_read_keys_but_a_compressed_rollouts_mark(tmp_path):
+    """A source's cursor and reuse keys say how far a writer read its file and how the
+    file stood then, which was after the moment; a compressed rollout's mark says neither."""
+    from moxi import store
+
+    db = tmp_path / "index-1.db"
+    conn = store.connect(db)
+    try:
+        store.migrate(conn, index.SCHEMA)
+        compressed = json.dumps("compressed")
+        conn.executemany(
+            "INSERT INTO sources (harness, source, session_id, cursor, reuse, read) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [("claude", "/a.jsonl", KEPT, json.dumps({"offset": 4640}),
+              json.dumps([4640, int((AT + 86_400) * 1e9), 1, 2]), AT + 86_400),
+             ("codex", "/b.jsonl.zst", MARKED, None, compressed, AT - 10)])
+    finally:
+        conn.close()
+    cut_list = tmp_path / "cut-list.jsonl"
+    cut_list.write_text(json.dumps({"cut_list": 1, "at": AT, "harnesses": ["claude", "codex"],
+                                    "left_out": []}) + "\n")
+    snapshot_index.write_records(db, at=AT, name="p5", cut_list=cut_list)
+    conn = store.connect_read_only(db)
+    try:
+        got = conn.execute("SELECT source, cursor, reuse, read FROM sources "
+                           "ORDER BY source").fetchall()
+    finally:
+        conn.close()
+    assert got == [("/a.jsonl", None, None, AT), ("/b.jsonl.zst", None, compressed, AT - 10)]
 
 
 def test_the_snapshots_index_refuses_a_writer():
