@@ -26,6 +26,9 @@
   `queue list` hold every matching rotation entry until that reset. An unread reset
   holds for 24 hours and says so in the notice. `moxi launcher queue release --room
   ENTRY` clears the hold early. The launcher never runs `agy usage` for this check.
+- Marked Codex queue runs now stop at `2.5x` their restart point. Their `1x` notice is
+  unchanged, and marked runs on every other harness continue to stop at `1.5x`.
+
 - An OpenCode launch with a comms name now runs comms' OpenCode wrapper
   (`moxi comms opencode`), as a Codex launch runs its wrapper: OpenCode's
   `identity` trait is `wrapper`, the composer hands the wrapper the host's
