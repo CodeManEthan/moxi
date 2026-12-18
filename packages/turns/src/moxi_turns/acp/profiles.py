@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -53,6 +53,33 @@ class Mcp:
     shell_filter: bool = False
 
 
+class HookUnplaced(Exception):
+    """Why a launch's hooks can't be placed, in words for the person."""
+
+
+@dataclass(frozen=True)
+class HookLaunch:
+    """What a hook path reads of one launch: the agent's environment, the folder the host
+    may write in, and each hook as (event, command, timeout in seconds)."""
+
+    env: Mapping[str, str]
+    directory: str
+    commands: tuple[tuple[str, str, int], ...]
+
+
+@dataclass(frozen=True)
+class HookPath:
+    """How turns' command hooks reach a harness for one launch. `place` returns the flags
+    that name them, or raises `HookUnplaced`; `systems` holds the `sys.platform` values
+    they were proved on, and `shell` the shell that runs them (`hookcmd.form_command`)."""
+
+    systems: tuple[str, ...]
+    place: Callable[[HookLaunch], tuple[str, ...]]
+    shell: str = "posix"
+    pre: bool = True
+    after: bool = False
+
+
 @dataclass(frozen=True)
 class Profile:
     """One harness's ACP command and protocol differences."""
@@ -79,6 +106,8 @@ class Profile:
     mcp: Mcp = field(default_factory=Mcp)
     #: The harness's own tool name for one tool call, or None to match `calls.acp`.
     tool_name: Callable[[Mapping[str, object]], str | None] | None = None
+    #: A call's input as the guards read it, from its tool name and the harness's input.
+    tool_input: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None
     #: The tool name a question is judged as at the ask step.
     question_tool: str | None = None
     #: What a deny answers when no `reject_once` option is offered.
@@ -89,6 +118,20 @@ class Profile:
     agents: tuple[str, ...] = ()
     #: Private methods that open interactions, keyed by method name.
     extensions: Mapping[str, object] = field(default_factory=dict)
+    #: The launcher's `session_mode` values, loosest first, each with the harness's own.
+    modes: Mapping[str, str] = field(default_factory=dict)
+    #: Whether an error means the harness took no prompt because it is still busy.
+    is_busy: Callable[[Exception], bool] | None = None
+    #: Whether an update says nothing about the agent's work (a hook's own run).
+    is_noise: Callable[[Mapping[str, object]], bool] | None = None
+    #: Why the harness refused to open a session, in plain words, or None.
+    refused: Callable[[Exception], str | None] | None = None
+    #: What each exit code of the agent means.
+    exit_codes: Mapping[int, str] = field(default_factory=dict)
+    #: What may keep MCP servers from starting, given the flags passed to the agent.
+    mcp_note: Callable[[tuple[str, ...]], str | None] | None = None
+    #: The harness's own doctor rows: (name, state, detail).
+    doctor_rows: Callable[[Mapping[str, str]], Iterable[tuple[str, str, str]]] | None = None
 
     def argv(self, settings: Mapping[str, object], env: Mapping[str, str]) -> tuple[str, ...]:
         """The profile command, with an exact settings override when present."""
@@ -111,8 +154,17 @@ def register(profile: Profile) -> None:
     _PROFILES[profile.name] = profile
 
 
+def _load() -> None:
+    """Register the profiles turns ships, once."""
+    from . import muse
+
+    for profile in (muse.PROFILE,):
+        _PROFILES.setdefault(profile.name, profile)
+
+
 def get(name: str) -> Profile:
     """The profile named ``name``."""
+    _load()
     try:
         return _PROFILES[name]
     except KeyError:
@@ -120,12 +172,14 @@ def get(name: str) -> Profile:
 
 
 def names() -> tuple[str, ...]:
+    _load()
     return tuple(sorted(_PROFILES))
 
 
 def acp_profile(name: str) -> Profile | None:
     """The profile registered for harness ``name``, or None: the lookup turns' API gives
     another module, which reads a missing profile as a target it can't launch."""
+    _load()
     return _PROFILES.get(name)
 
 
@@ -162,6 +216,9 @@ def test_profile(command: tuple[str, ...]) -> Profile:
 
 
 __all__ = [
+    "HookLaunch",
+    "HookPath",
+    "HookUnplaced",
     "Mcp",
     "McpReference",
     "Profile",

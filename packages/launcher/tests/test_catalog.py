@@ -126,7 +126,7 @@ def test_only_the_posture_rows_are_posture():
     assert posture == {("claude", "permission_mode"), ("claude", "allowed_tools"),
                        ("claude", "disallowed_tools"), ("codex", "sandbox"),
                        ("codex", "approval"), ("grok", "permission_mode"),
-                       ("grok", "sandbox_profile"), ("muse", "approval_mode"),
+                       ("grok", "sandbox_profile"), ("muse", "session_mode"), ("muse", "approval_mode"),
                        ("muse", "permission_profile"), ("muse", "disable_approval"),
                        ("muse", "disable_sandbox"), ("muse", "sandbox_network"),
                        ("antigravity", "mode"), ("antigravity", "settings"),

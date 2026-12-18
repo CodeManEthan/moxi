@@ -1,8 +1,10 @@
 # The Muse Code CLI flag catalog. One table per row, keyed by the launcher's name for it;
 # moxi_launcher.catalog documents the fields. Muse is a plain harness: the general
 # composer launches it from this file alone. Modes: interactive (muse, in a terminal or
-# slot, its first turn on the command line) and exec (muse exec --prompt-file, headless,
-# its first turn in a run file). A slot launch trusts its folder for that run, which keeps
+# slot, its first turn on the command line), exec (muse exec --prompt-file, headless,
+# its first turn in a run file) and acp (muse acp under turns' shared ACP host, composed by
+# compose/acp.py, which passes a row's own flag to Muse and session_mode to the host). A
+# slot launch trusts its folder for that run, which keeps
 # Muse's workspace-trust screen from holding it. `moxi doctor` checks the rows against
 # the installed muse --help and muse exec --help.
 
@@ -41,6 +43,20 @@ sub = "Mode"
 label = "Approval mode"
 flag = "--approval-mode"
 modes = ["interactive", "exec"]
+
+[session_mode]
+type = "enum"
+default = "on-request"
+values = ["allow-all", "ask-unmatched", "deny-unmatched", "on-request"]
+posture = true
+doc = "Over ACP, when Muse asks before a tool runs: on-request, ask-unmatched (a call no rule allows), deny-unmatched (it is refused) or allow-all, where nothing asks."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Session mode"
+flag = "--mode"
+hidden = true
+modes = ["acp"]
 
 [approval_judge]
 type = "enum"
@@ -106,13 +122,13 @@ modes = ["interactive", "exec"]
 [trust_cwd]
 type = "bool"
 default = false
-doc = "Trust the launch's folder for this launch only, so Muse loads its skills and rules. Muse saves no trust."
+doc = "Trust the launch's folder for this launch only, so Muse loads its skills and rules. Over ACP, Muse starts Moxi's MCP servers only in a trusted folder. Muse saves no trust."
 fork = "copy"
 group = "access"
 sub = "Reach"
 label = "Trust the launch folder"
 flag = "--trust-workspace"
-modes = ["interactive", "exec"]
+modes = ["interactive", "exec", "acp"]
 
 [config]
 type = "list"
@@ -135,7 +151,7 @@ fork = "copy"
 group = "tools"
 label = "No questions to a person"
 flag = "--disable-request-user-input"
-modes = ["interactive", "exec"]
+modes = ["interactive", "exec", "acp"]
 
 [emit_json]
 type = "bool"
@@ -187,6 +203,12 @@ prompt = "file"
 prompt_flag = "--prompt-file"
 compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
 
+[catalog.modes.acp]
+words = "muse acp"
+args = ["acp"]
+targets = ["acp"]
+compaction_off = { args = ["-c", "context_compaction.soft_threshold=0.99", "-c", "context_compaction.hard_threshold=1.0"] }
+
 [catalog.help.muse]
 command = ["muse", "--help"]
 modes = ["interactive"]
@@ -212,4 +234,13 @@ others = [
   "--subagent-worktree-isolation", "--user-input-auto-resolve", "--workspace",
   "--worktree", "--worktree-base", "--worktree-existing", "-h", "-w",
   "--disable-shell", "--disable-write", "--enable-shell-tool", "--yolo",
+]
+
+[catalog.help.acp]
+command = ["muse", "acp", "--help"]
+modes = ["acp"]
+others = [
+  "--config", "--contributor-mode", "--disable-sandbox", "--disable-shell",
+  "--disable-write", "--help", "--model", "--no-session-log", "--preset", "--provider",
+  "--sandbox-network", "-c", "-h",
 ]

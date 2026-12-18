@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
+  of turns' own for the launch, beside yours, and judge every tool call; a launch whose
+  calls a guard covers is refused where they can't be placed, and a turn ends when none
+  of them runs. `moxi-turns-acp-host` takes `--mode` and `--agent-arg`, sends a prompt
+  Muse refused as busy again, and says in plain words why Muse would not start.
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and

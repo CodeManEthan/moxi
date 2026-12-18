@@ -339,8 +339,9 @@ def test_a_muse_clashing_defaults_config_is_left_out_only_for_muse():
     assert muse.warnings == (
         "config is left out: the config key sandbox_workspace_write.network_access "
         "sets what the posture row disable_sandbox sets, where the posture check can't "
-        "see it; leave sandbox_workspace_write.network_access out, and set "
-        "disable_sandbox with --disable-sandbox instead, so the posture check sees it",
+        "see it; leave sandbox_workspace_write.network_access out; where disable_sandbox "
+        "is taken (muse or muse exec), set it with --disable-sandbox instead, so the "
+        "posture check sees it",
     )
 
     [warning] = problems(text)

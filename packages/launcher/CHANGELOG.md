@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Muse launches on the `acp` target. `trust_cwd` and `disable_request_user_input` reach it
+  there, and the new posture row `session_mode` sets when Muse asks before a tool runs. A
+  row a harness's `acp` mode doesn't take is refused when you chose it.
 - A queued slot run held at a screen nobody answers is now ended by its waiter after
   `queue.held_screen_end_s` (1800 seconds by default; 0 only tells, otherwise read as
   60 to 86400) and its job fails `held-screen`, naming the screen, never later than

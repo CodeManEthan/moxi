@@ -107,6 +107,18 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). For each launch it writes a
+hook file of its own and names it with `-c managed_hooks_path`, beside your hooks and the
+project's; a `managed_hooks_path` or `managed_hooks_env_vars` you set in Muse is merged in.
+Those hooks judge every tool call before it runs, a subagent's and an MCP tool's included,
+in every mode. They are proved on Linux and Windows, not on macOS. Where they can't be
+placed and a guard covers Muse's calls, the launch is refused and names the guard; a turn
+whose agent works though no hook was heard is ended. Muse's own reviewer can approve a
+call, one outside its sandbox included, without asking Moxi; the hooks still see it. Muse
+starts Moxi's MCP servers only in a trusted folder. A guard that names no Muse tool,
+question mode among them, doesn't cover Muse; the launch names each one that is on. It doesn't report its background
+shells and subagents, so a session reads idle once its turn ends.
+
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a
 clear opens. ACP takes a server's headers and environment only as literal values, so a
