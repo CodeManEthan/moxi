@@ -13,9 +13,22 @@
   moment of its own and `exclude_sessions` leaves one out.
   `find_markers(at, markers, ...)` reads the files such a list would hold for marker
   lines and gives each session's earliest hit, its time, file, record kind and writer.
-  The new `cut_list` setting names a list for `moxi doctor sessions`, whose new `cut list`
-  row counts the entries changed or gone since the cut; sessions' readers don't read
-  through it.
+  The new `cut_list` setting names a list, and while it is set past sessions are read only
+  from it, each file up to its entry's byte: `roots()` gives its folders as roots of the
+  new kind `cut`; `sources`, `corpus`, `find` and `subagents` answer from it alone, with
+  each entry's byte as its size (`Hit.size` for a hit); `locate` gives the entry with its
+  bound (`Located.size`), which `moxi sessions read` keeps; and the catalog behind `moxi
+  sessions list` and the page reads each row's head, last turn, prompt, start hooks and
+  subagents' ends only up to the byte. Every read of a source stops at its entry's byte. An
+  entry is read from its live file or else its archive copy, each archive folder tested
+  first so one that doesn't answer is refused, not waited on. One that no longer checks
+  out is refused as changed since the snapshot (`Located.refused`), and a list that can't
+  be read refuses every read. The transcript-read guard covers the list's folders beside
+  the live roots, a folder listed from an archive folder compared as written, never
+  resolved, and while the list can't be read it refuses every call it judges that names a
+  path, and `moxi doctor sessions`' `guard` row warns. `moxi sessions root` prints the list's folders. `moxi doctor sessions`' new `cut
+  list` row counts the entries changed or gone since the cut and those in an archive
+  folder that doesn't answer, testing each archive folder before it opens anything there.
 - `named_under(call, roots, *, reach=False, escapes=())`, also in interface 12, gives the
   roots a tool call reaches, read by the transcript-read guard's own path reader, with
   every file a write call touches read by turns' `touched_files` (a Codex patch's files

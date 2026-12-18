@@ -1,11 +1,14 @@
 """Reading one source's records: `records`, `records_back`, `last_request`,
 `records_since` and `window`.
 
-Every read takes a `Source` (or a listing entry, which also bounds the read at the size the
-listing saw) and returns its records with the session's `Header` from the same snapshot: a
-file read takes the size from the open handle once and reads no byte past it, and an
-OpenCode read runs in one read transaction. A read that cannot open or read its source
-raises `Unreadable`; it never stands for an empty read.
+Every read takes a `Source` (or a listing entry, a hit or a `locate` result, which also
+bounds the read at the size it carries) and returns its records with the session's `Header`
+from the same snapshot: a file read takes the size from the open handle once and reads no
+byte past it, and an OpenCode read runs in one read transaction. A read that cannot open or
+read its source raises `Unreadable`; it never stands for an empty read. While sessions'
+config names a cut list, every read stops at its entry's byte, from the file the entry
+checks out at, and one the list doesn't hold or whose entry no longer checks out raises
+`Unreadable` with why (`source.unpack`).
 
 * `records` streams every record forward, one line or one message at a time.
 * `records_back` maps the newest lines first, for a question about the end of a session.
