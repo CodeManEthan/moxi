@@ -822,13 +822,16 @@ def test_named_under_is_the_apis_and_takes_reach_by_keyword():
 
     assert api.named_under is readguard.named_under
     parameters = inspect.signature(api.named_under).parameters
-    assert list(parameters) == ["call", "roots", "reach", "escapes", "exceptions"]
+    assert list(parameters) == ["call", "roots", "reach", "escapes", "exceptions",
+                                "strict"]
     assert parameters["reach"].kind is inspect.Parameter.KEYWORD_ONLY
     assert parameters["reach"].default is False
     assert parameters["escapes"].kind is inspect.Parameter.KEYWORD_ONLY
     assert tuple(parameters["escapes"].default) == ()
     assert parameters["exceptions"].kind is inspect.Parameter.KEYWORD_ONLY
     assert parameters["exceptions"].default is None
+    assert parameters["strict"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["strict"].default is False
 
 
 def test_a_path_at_or_under_a_root_names_it_with_reach_or_without(spots):

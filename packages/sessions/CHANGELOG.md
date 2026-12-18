@@ -29,15 +29,22 @@
   path, and `moxi doctor sessions`' `guard` row warns. `moxi sessions root` prints the list's folders. `moxi doctor sessions`' new `cut
   list` row counts the entries changed or gone since the cut and those in an archive
   folder that doesn't answer, testing each archive folder before it opens anything there.
-- `named_under(call, roots, *, reach=False, escapes=(), exceptions=None)`, also in
-  interface 12, gives the roots a tool call reaches, read by the transcript-read guard's
+- `named_under(call, roots, *, reach=False, escapes=(), exceptions=None, strict=False)`,
+  also in interface 12, gives the roots a tool call reaches, read by the transcript-read guard's
   own path reader, with every file a write call touches read by turns' `touched_files` (a
   Codex patch's files included); with `reach`, also each root under a path the call
   searches and a shell command's working folder. On Windows and macOS paths are compared
   in any case. Only the `moxi` verbs the caller names in `escapes` pass. `exceptions`
   names folders under a root that don't count: a path in one, as written and as its real
-  path, doesn't reach that root, while a search from above the root still does. The
+  path, doesn't reach that root, while a search from above the root still does. `strict`
+  reads the call for a guard that must fail closed: any tool by its input, a bare word, a
+  link and a `..` after one by the real path, a brace list, a `file:` URL and a path glued
+  to an option, and an escaped command's assignments and redirects, with ValueError for a
+  call it can't read or one past its bounds (10,000 lookups, 8 Mi characters of paths,
+  256 Ki of shell text inside the command). Each path is resolved once however many roots are asked about. The
   transcript-read guard is unchanged.
+- `changed_env(call, names)`, also in interface 12, gives the first of some environment
+  variables a command in a tool call sets or unsets, or None.
 - `find_loopback(text)`, also in interface 12, gives the first loopback origin in a text,
   read as `cut_local` reads one, so a guard can refuse a call that names one.
 - Muse Code sessions are read in full: each `session.jsonl` under

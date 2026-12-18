@@ -807,7 +807,7 @@ The guard is a nudge, not a boundary. Its known gaps:
 ### The roots a call reaches
 
 Another guard can read a call's paths with the same reader. `named_under(call, roots, *,
-reach=False, escapes=(), exceptions=None)` takes turns' tool call and a list of absolute
+reach=False, escapes=(), exceptions=None, strict=False)` takes turns' tool call and a list of absolute
 roots, and gives, in the order given, each root a path the call names is at or under. Any call the
 transcript-read guard doesn't judge is read by turns' `touched_files`, so every file a
 write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`,
@@ -827,6 +827,30 @@ loopback origin in a text, read as the local-path cut reads one, or None. A Pi p
 can't place raises ValueError, so a guard that must fail closed can, and a call that needs
 turns' reader raises LookupError when turns can't be loaded. The transcript-read guard
 doesn't call it, and what it refuses is unchanged.
+
+`strict` is for a guard that must fail closed. It reads a tool neither reader knows by its
+input: a `command` or `cmd` as shell text (PowerShell's where the tool's name says so), a
+string under a key that names a path, and any other string that is wholly an absolute,
+`~` or `file:` path, or that holds a separator and no blank. Prose that mentions a path is
+not read as one. A path is compared by its real path too, worked out before any `..` is
+folded, and a shell word is one however it is spelled: a bare word, each word of a brace
+list, a `file:` URL, the rest of a short option (`-f/<path>`), and each part that `:`,
+`,`, `;`, `=`, `|` or `@` sets off. A command that passes by `escapes` passes for its own
+arguments; its leading assignments and its redirects are judged. What can't be read raises
+ValueError: a command nested too deep, a relative path with no working folder, a `~` with
+no home, a `..` after a wildcard, a brace list too long to write out that goes up a
+folder, and a write call whose file can't be read. So does a call past the reader's bounds,
+which keep one call from holding up the guard: 10,000 files and folders looked up, 8 Mi
+characters of paths, 256 Ki characters of shell text inside the command (substitutions and
+scripts; not the command's own text or a heredoc's), and input nested 64 deep. A few
+thousand paths, a long heredoc and a large JSON body are all within them. A path inside a quoted program or a heredoc's text, one built
+while the command runs, one relative to a folder the command changed to, and a link a
+wildcard finds are not read.
+
+`changed_env(call, names)` gives the first of the environment variables `names` that a
+command in the call sets or unsets (a leading assignment, `env`, `export`, `unset`,
+PowerShell's `$env:`, and the shells' other ways), or None. `env -i` changes them all. It
+raises ValueError where the command can't be read or names the variable only as it runs.
 
 ## The page
 
@@ -1454,8 +1478,8 @@ reads it loads sessions with `interface=10`. Interface 11 is interface 10 plus M
 Code's full record mapping, `muse.CHECKED_VERSIONS` and `testing.MuseSession`; a module
 that calls them loads sessions with `interface=11`. Interface 12 is interface 11 plus the
 cut list, `make_cut_list`, `CutListMade`, `find_markers`, `MarkerHits` and `MarkerHit`
-(see [The cut list](#the-cut-list)), and `named_under` (see [The roots a call
-reaches](#the-roots-a-call-reaches)); a module that calls them loads sessions with
+(see [The cut list](#the-cut-list)), and `named_under` and `changed_env` (see [The roots a
+call reaches](#the-roots-a-call-reaches)); a module that calls them loads sessions with
 `interface=12`. `HELD_IN` has a sixth kind, `cut`, which a root has only while
 `cut_list` is set (see [Reading through the list](#reading-through-the-list)). Every call
 of interface 7 behaves as it did.

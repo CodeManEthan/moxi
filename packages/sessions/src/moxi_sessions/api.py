@@ -25,8 +25,8 @@ Interface 11 is interface 10 plus Muse Code's full record mapping (interface 10'
 `muse` mapper mapped only a model completion), `muse.CHECKED_VERSIONS`, and
 `testing.MuseSession`.
 Interface 12 is interface 11 plus the cut list (`make_cut_list`, `CutListMade`,
-`find_markers`, `MarkerHits`, `MarkerHit`) and the roots a tool call reaches
-(`named_under`).
+`find_markers`, `MarkerHits`, `MarkerHit`), the roots a tool call reaches
+(`named_under`) and the variables it changes (`changed_env`).
 Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
@@ -101,15 +101,21 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
 The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
 is read):
 
-* `named_under(call, roots, *, reach=False, escapes=(), exceptions=None)`: the roots of
+* `named_under(call, roots, *, reach=False, escapes=(), exceptions=None, strict=False)`:
+  the roots of
   `roots` that turns' tool call `call` reaches, read as the transcript-read guard reads a
   call's paths, with every file a write call touches as turns' `touched_files` reads
   them: each root a path it names is at or under, through a form, as written or real,
   under none of the folders `exceptions` maps that root to; with `reach`, also each root
   at or under a path it searches below or a shell command's working folder, whatever its
-  exceptions. A shell command running a `moxi` verb named in `escapes` passes. Raises
-  ValueError for a Pi path Pi's reader can't place, and LookupError when a call needs
-  turns' reader and turns can't be loaded.
+  exceptions. A shell command running a `moxi` verb named in `escapes` passes. `strict`
+  reads the call for a guard that fails closed: every tool by its input, every spelling
+  of a path, and an escaped command's assignments and redirects. Raises ValueError for a
+  Pi path Pi's reader can't place and, with `strict`, for any call it can't read or that
+  is past its bounds (`moxi_sessions.strictread`), and
+  LookupError when a call needs turns' reader and turns can't be loaded.
+* `changed_env(call, names)`: the first variable of `names` a command in `call` sets or
+  unsets, or None. Raises ValueError when the command can't be read.
 * `find_loopback(text)`: the first loopback origin in `text`, read as `cut_local` reads
   one, or None.
 
@@ -227,6 +233,7 @@ _HOMES: dict[str, str] = {
                      "opens_with_output", "opens_with_tag"), "writer"),
     **dict.fromkeys(("cut_local", "find_loopback"), "pathcut"),
     **dict.fromkeys(("named_under",), "readguard"),
+    **dict.fromkeys(("changed_env",), "strictread"),
     **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
                      "MarkerHit"), "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),
