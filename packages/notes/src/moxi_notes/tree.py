@@ -118,8 +118,9 @@ def tree_at(at: float, source_dir, dest, *, exclude=()) -> TreeAt:
     missing source folder, a `dest` inside it or holding anything, or a git work tree
     with no commit to export, and `NotesError` when git can't be run or fails for a
     folder in a work tree, when another program keeps its lease on a file, or when
-    `source_dir` is replaced while it is copied; what was written by then stays in
-    `dest`, for the caller to remove."""
+    `source_dir` is replaced before its files are listed (replaced later, the files not
+    yet copied are left out as `changed`); what was written by then stays in `dest`, for
+    the caller to remove."""
     source_dir, dest = Path(source_dir), Path(dest)
     for path in (source_dir, dest):
         if not path.is_absolute():
