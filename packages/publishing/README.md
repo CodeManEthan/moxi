@@ -679,6 +679,9 @@ The steps the workflow runs:
 
   - by the index, when a published version admits the requirement; such a sibling comes
     from the index at both resolutions, even where the tree holds a newer version;
+  - by the package's own wheel, when the requirement names the package itself and
+    admits the version being released; the extras it names are added to the wheel's
+    install line, and each sibling they require is served the same way;
   - from the tagged tree, when the sibling is on `ready` there (check 4's reading), at a
     `project.version` the index lacks and the requirement admits: a sibling releasing
     alongside, so the extra's tests run against the code that ships with it. The sibling
