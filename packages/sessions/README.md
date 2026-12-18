@@ -660,7 +660,10 @@ the up to 4 KiB before the byte hash the same. The check covers only those 4 KiB
 append leaves an entry checking out, and so does a change further back in the file, while
 a change within them, a truncation or a delete doesn't. Name a list in sessions' config and `moxi doctor sessions` has a `cut list` row:
 `off` with none named, `ok` when every entry checks out, and `warn` counting the entries
-changed or gone since the cut, or when the file can't be read or isn't a cut list:
+changed or gone since the cut and those read from an archive folder that doesn't answer,
+or when the file can't be read or isn't a cut list. The row checks entries as a read
+through the list does, testing each archive folder for an answer before it opens anything
+there:
 
     moxi config set sessions cut_list /path/to/cut-list.jsonl
 
@@ -695,7 +698,10 @@ rather than fall back to the live roots. `moxi sessions root` prints the list's 
 
 The transcript-read guard keeps covering every live root and adds each of the list's
 folders that is none of them, so a folder the list names is guarded however the seat's
-own roots are set.
+own roots are set. A folder listed from an archive folder is compared as an archive folder
+is, by its path as written, never resolved, so judging a call touches none of them. While
+the list can't be read, the guard refuses every call it judges that names a path, naming
+the list and `moxi doctor sessions`, rather than fall back to the live roots alone.
 
 `find_markers(at, markers, *, harnesses=None)` reads every file a cut list for `at` would
 hold, each up to its byte, for marker lines, such as the prompts of a test that must not be
@@ -763,7 +769,8 @@ reads transcripts for its agents can be let through by adding its verb:
     moxi config set sessions guard.transcript_read_escapes '["sessions", "<verb>"]'
 
 A call it can't judge runs, so one fault never refuses every read; `moxi doctor sessions`
-shows the fault in its `guard` row. That row is `off` when the guard is off, `ok` when it
+shows the fault in its `guard` row. The one exception is a configured cut list that can't
+be read (above). That row is `off` when the guard is off, `ok` when it
 is on and turns is there to enforce it, and `warn` when it is on and turns is not
 installed, since then nothing enforces it.
 

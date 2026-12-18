@@ -10,13 +10,16 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import write_config
+from moxi_dev.testing import toml_string
 
 from moxi import archives as core_archives
 from moxi.config import ConfigError
-from moxi_sessions import api, archives, cli, find, locate, read, readguard, source
+from moxi_sessions import (api, archives, cli, cutlist, doctor, find, locate, read,
+                           readguard, source)
 from moxi_sessions.errors import Unreadable
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout
 from moxi_sessions.testing.claude import START
@@ -234,6 +237,87 @@ def test_an_archive_that_doesnt_answer_is_refused_within_one_wait_never_opened(
         f"offline: no answer within {WAIT_S:g} s"]
     with pytest.raises(Unreadable, match="is offline"):
         texts(source.Source("claude", str(path), SESSION_A))
+
+
+def test_the_doctor_row_tests_an_archive_before_it_opens_anything_there(roots, monkeypatch):
+    a = claude_session(roots["claude"])
+    path = a.write()
+    copy = roots["archive"] / "-work-project" / f"{SESSION_A}.jsonl"
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(path.read_bytes())
+    cut(roots)
+    configure(roots, cut=True, wait_s=WAIT_S)
+    never_answers(monkeypatch)
+    path.unlink()
+    opened: list[str] = []
+    hashed = cutlist.tail_sha256
+    monkeypatch.setattr(cutlist, "tail_sha256",
+                        lambda named, byte: opened.append(str(named)) or hashed(named, byte))
+
+    began = time.monotonic()
+    row = doctor.cut_list_row()
+    assert time.monotonic() - began < WAIT_S + SLACK_S
+    assert row.state == "warn"
+    assert "checks out" not in row.detail
+    assert (f"1 of the 1 files in {roots['list']} can't be checked or read: the file is "
+            f"gone, and the archive folder {roots['archive']} it is read from is offline: "
+            f"no answer within {WAIT_S:g} s") in row.detail
+    assert opened == []
+
+
+# --- the transcript-read guard ------------------------------------------------------------------
+
+def read_call(path) -> SimpleNamespace:
+    """Claude Code's `Read` of `path`, as turns hands the guard a call."""
+    return SimpleNamespace(harness="claude", tool="Read", input={"file_path": str(path)},
+                           cwd=str(Path(path).parent), env=dict(os.environ))
+
+
+def archive_cut(roots) -> tuple[Path, Path]:
+    """A cut list holding one live session and one listed from the archive folder, named in
+    a config that names no archive folder, as a seat's does: the two files."""
+    live = claude_session(roots["claude"]).write()
+    archived = claude_session(roots["archive"], SESSION_B).write()
+    cut(roots)
+    write_config(roots["config"], f"cut_list = {toml_string(str(roots['list']))}\n")
+    archives.forget()
+    return live, archived
+
+
+def test_a_root_listed_from_an_archive_is_guarded_as_written_never_resolved(roots,
+                                                                           monkeypatch):
+    live, archived = archive_cut(roots)
+    assert source.roots("claude") == (
+        source.HarnessRoot(roots["claude"], "cut", cut_from="live"),
+        source.HarnessRoot(roots["archive"], "cut", cut_from="archive"))
+    resolved: list[str] = []
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath",
+                        lambda p, *a, **kw: resolved.append(os.fspath(p)) or real(p, *a, **kw))
+
+    said = readguard.decide(read_call(archived))
+    assert said is not None and f"transcript root {roots['archive']}." in said
+    assert readguard.decide(read_call(live)) is not None
+    assert readguard.decide(read_call(roots["config"])) is None
+    top = os.path.normcase(str(roots["archive"]))
+    assert not [p for p in resolved if os.path.normcase(p).startswith(top)]
+    assert ("claude", str(roots["archive"])) in readguard.archive_roots()
+    assert all(root != str(roots["archive"]) for _, root in readguard.transcript_roots())
+
+
+def test_a_cut_list_that_cant_be_read_makes_the_guard_refuse_every_path(roots):
+    live, archived = archive_cut(roots)
+    roots["list"].write_text("not a cut list\n", encoding="utf-8")
+
+    for path in (archived, live, roots["config"]):
+        said = readguard.decide(read_call(path))
+        assert said is not None
+        assert f"cut list {roots['list']} (cut_list) can't be read" in said
+        assert "`moxi doctor sessions`" in said
+    shell = SimpleNamespace(harness="claude", tool="Bash",
+                            input={"command": "moxi doctor sessions"}, cwd=None,
+                            env=dict(os.environ))
+    assert readguard.decide(shell) is None
 
 
 # --- subagents and locate ---------------------------------------------------------------------

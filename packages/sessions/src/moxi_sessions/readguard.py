@@ -52,6 +52,13 @@ archive folder is compared by its path as written (normalized by its text alone,
 refused before anything resolves that path, so judging a call touches no archive folder.
 A path that reaches an archive folder through a symbolic link gets past the guard.
 
+While sessions' config names a cut list (`cut_list`), each folder its entries were
+listed under is a transcript root too: one listed from an archive folder is compared as
+an archive folder is, as written (`archive_roots`), and any other as a live root is
+(`transcript_roots`). While the list can't be read, the guard can't tell which folders
+it holds, so it refuses every call it judges that names a path, saying so and pointing
+to `moxi doctor sessions`; it never falls back to the live roots alone.
+
 While sessions' `cowork.enabled` is on, each Cowork root (`guard_cowork_roots`) is a
 transcript root too, compared by its path text alone: judging a call opens and stats no
 Desktop folder. Under a Cowork root, a session folder's `audit.jsonl` and its
@@ -91,7 +98,8 @@ unchanged.
 
 **Fail open.** Every error is logged once per kind and the call is allowed; the guard's
 `on_error` is `allow` as well, so one fault never refuses every read everywhere. sessions'
-doctor shows the fault instead.
+doctor shows the fault instead. A cut list that can't be read is the one fault that
+refuses (above).
 
 Importing this module imports only the standard library; the core and sessions' own
 modules load at the first call that needs them.
@@ -138,6 +146,15 @@ UNPLACED = (
     "reader can't place ({reason}), so the guard can't tell whether it is under a "
     "transcript root. Name the file by a plain path; read a session with `moxi sessions "
     "read <session>`."
+)
+
+
+CUT_FAULT = (
+    "Refused before it ran (sessions transcript-read guard): {what} {path}, and sessions' "
+    "cut list {cut_list} (cut_list) can't be read ({reason}), so the guard can't tell "
+    "which transcripts it holds and refuses every path until it can. `moxi doctor "
+    "sessions` shows what is wrong with it; read a session with `moxi sessions read "
+    "<session>`."
 )
 
 
@@ -195,7 +212,9 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
     errors out. `roots` is `(harness, root)` or `(harness, root, held_in)` tuples,
     `transcript_roots(env)` when None; `archives` is `(harness, folder)` pairs compared as
     written, `archive_roots()` when None; `cowork_roots` is Cowork roots compared by path
-    text alone without opening any Desktop folder, `guard_cowork_roots(env)` when None."""
+    text alone without opening any Desktop folder, `guard_cowork_roots(env)` when None.
+    When `roots` or `archives` is None and sessions' config names a cut list that can't
+    be read, every call it judges that names a path is refused (`CUT_FAULT`)."""
     tool = getattr(call, "tool", None)
     harness = getattr(call, "harness", None)
     if not isinstance(tool, str) or tool not in CALLS.get(harness, ()):
@@ -206,6 +225,7 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
     env = _env(getattr(call, "env", None))
     cwd = _absolute(getattr(call, "cwd", None))
     home = _absolute(env.get("HOME") or (env.get("USERPROFILE") if _WINDOWS else None))
+    fault = _cut_fault() if roots is None or archives is None else None
     if roots is None:
         roots = transcript_roots(env)
     if archives is None:
@@ -238,12 +258,15 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
                  if isinstance(archive_dir, str) and _isabs(archive_dir))
     cowork_kept = tuple((h, _normpath(croot)) for h, croot in extra_cowork
                         if isinstance(croot, str) and _isabs(croot))
-    if not known and not kept and not cowork_kept:
+    if not known and not kept and not cowork_kept and fault is None:
         return None
     try:
         named = list(_named(harness, tool, tool_input, cwd, home, env=env))
     except _Unplaced as exc:
         return UNPLACED.format(what=exc.what, value=exc.value, reason=exc.reason)
+    if fault is not None and named:
+        what, path, _ = named[0]
+        return CUT_FAULT.format(what=what, path=path, cut_list=fault[0], reason=fault[1])
     for what, path, reaches_below in named:
         hit = _under_written(path, kept)
         if hit is None and cowork_kept:
@@ -442,9 +465,10 @@ def _shell_named(text: object, dialect: str, cwd: str | None, home: str | None, 
 
 def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:
     """Each harness's whole-folder non-archive transcript roots as `(harness, root)`:
-    configured roots and every `live`, `cloud` or `uploaded` root from `source.roots()`
-    over `env` (this process's environment when None). Raises `moxi.config.ConfigError`
-    when the config file cannot be read."""
+    configured roots, every `live`, `cloud` or `uploaded` root from `source.roots()` over
+    `env` (this process's environment when None), and each folder of the configured cut
+    list not listed from an archive folder (a list that can't be read adds none). Raises
+    `moxi.config.ConfigError` when the config file cannot be read."""
     from .shape import HARNESSES
     from .source import ARCHIVE, COWORK, _roots_of
 
@@ -452,7 +476,7 @@ def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, s
     out: list[tuple[str, str]] = list(_configured_roots())
     for harness in HARNESSES:
         for hr in _roots_of(harness, roots_env, existing_cowork_only=False):
-            if hr.held_in not in (ARCHIVE, COWORK):
+            if ARCHIVE not in (hr.held_in, hr.cut_from) and hr.held_in != COWORK:
                 out.append((harness, str(hr.path)))
     return tuple(dict.fromkeys(out))
 
@@ -478,9 +502,43 @@ def _configured_roots() -> tuple[tuple[str, str], ...]:
 
 def archive_roots() -> tuple[tuple[str, str], ...]:
     """Each archive folder sessions' config names, as `(harness, folder)`, read again only
-    when its file changes. Raises `moxi.config.ConfigError` when the file cannot be
+    when its file changes, then each folder of the configured cut list that was listed
+    from an archive folder (a list that can't be read adds none). Raises
+    `moxi.config.ConfigError` when the config file cannot be read."""
+    from moxi.config import ConfigError
+
+    from .shape import HARNESSES
+    from .source import ARCHIVE, configured_cut
+
+    kept = _configured()[2]
+    try:
+        cut = configured_cut()
+    except ConfigError:
+        return kept                      # `decide` refuses while the list can't be read
+    if cut is None:
+        return kept
+    listed = tuple((harness, str(hr.path)) for harness in HARNESSES
+                   for hr in cut.roots(harness) if hr.cut_from == ARCHIVE)
+    return tuple(dict.fromkeys((*kept, *listed)))
+
+
+def _cut_fault() -> tuple[str, str] | None:
+    """`(the list's path, why)` while sessions' config names a cut list that can't be
+    read, else None. Raises `moxi.config.ConfigError` when the config file cannot be
     read."""
-    return _configured()[2]
+    from moxi.config import ConfigError
+
+    from .settings import cut_list
+    from .source import configured_cut
+
+    named = cut_list()
+    if named is None:
+        return None
+    try:
+        configured_cut()
+    except ConfigError as exc:
+        return str(named), exc.problem
+    return None
 
 
 def escapes() -> frozenset[str]:

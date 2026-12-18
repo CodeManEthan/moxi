@@ -953,6 +953,11 @@ def root_kind(harness: str, path: str | os.PathLike,
 
 #: How an entry that no longer checks out is refused.
 CHANGED_SINCE = "changed since the snapshot"
+#: A `CutCheck`'s kind for an entry whose archive folder doesn't answer; the other kinds
+#: are `cutlist.CHANGED` and `cutlist.GONE`.
+OFFLINE = "offline"
+#: Why a file that isn't there no longer checks out.
+_GONE_FILE = "the file is gone"
 
 
 def _cut_key(path: str | os.PathLike) -> str:
@@ -1065,11 +1070,14 @@ def configured_cut() -> ConfiguredCut | None:
 @dataclass(frozen=True)
 class CutCheck:
     """How one cut-list entry checks out: the `path` to read it from (its live file or
-    its archive copy) and that file's `stat`, or `reason`, why it is refused."""
+    its archive copy) and that file's `stat`, or `reason`, why it is refused, and its
+    `kind`: `cutlist.CHANGED` (a file is there and differs, or can't be read),
+    `cutlist.GONE` (no file is there) or `OFFLINE` (its archive folder doesn't answer)."""
 
     path: str | None = None
     stat: os.stat_result | None = None
     reason: str | None = None
+    kind: str | None = None
 
 
 def _check_file(entry: Any, path: str) -> tuple[os.stat_result | None, str | None]:
@@ -1080,7 +1088,7 @@ def _check_file(entry: Any, path: str) -> tuple[os.stat_result | None, str | Non
     try:
         st = os.stat(path)
     except (FileNotFoundError, NotADirectoryError):
-        return None, "the file is gone"
+        return None, _GONE_FILE
     except OSError as exc:
         return None, f"the file can't be read ({exc.strerror or exc})"
     signature = _signature(st)
@@ -1120,6 +1128,7 @@ def check_cut(entries: Iterable[Any]) -> dict[Any, CutCheck]:
     differs from both is refused as changed since the snapshot. Never raises for what a
     file holds; raises `moxi.config.ConfigError` when sessions' config can't be read."""
     from .archives import archive_answers
+    from .cutlist import CHANGED, GONE
 
     out: dict[Any, CutCheck] = {}
     why: dict[Any, str] = {}
@@ -1134,7 +1143,8 @@ def check_cut(entries: Iterable[Any]) -> dict[Any, CutCheck]:
         elif entry.archive is not None:
             waiting.append((entry, entry.archive, _archive_dir_of(entry, entry.archive)))
         else:
-            out[entry] = CutCheck(reason=f"{CHANGED_SINCE}: {why[entry]}")
+            out[entry] = CutCheck(reason=f"{CHANGED_SINCE}: {why[entry]}",
+                                  kind=GONE if why[entry] == _GONE_FILE else CHANGED)
     if waiting:
         said = archive_answers([archive_dir for _, _, archive_dir in waiting])
         for entry, path, archive_dir in waiting:
@@ -1143,26 +1153,66 @@ def check_cut(entries: Iterable[Any]) -> dict[Any, CutCheck]:
             if not answer.ok or answer.empty:
                 how = answer.reason if not answer.ok else "it answered empty (unmounted?)"
                 out[entry] = CutCheck(reason=(
-                    f"{first}the archive folder {archive_dir} it is read from is offline: {how}"))
+                    f"{first}the archive folder {archive_dir} it is read from is offline: {how}"),
+                    kind=OFFLINE)
                 continue
             st, last = _check_file(entry, path)
             if st is not None:
                 out[entry] = CutCheck(path, st)
             else:
                 copy = "its archive copy" if entry in why else "the file"
+                gone = last == _GONE_FILE and why.get(entry, _GONE_FILE) == _GONE_FILE
                 out[entry] = CutCheck(reason=(
-                    f"{CHANGED_SINCE}: {first}{last.replace('the file', copy, 1)}"))
+                    f"{CHANGED_SINCE}: {first}{last.replace('the file', copy, 1)}"),
+                    kind=GONE if gone else CHANGED)
     return out
 
 
-__all__ = ["HEAD_LINES", "HEAD_BYTES", "Source", "Header", "unpack", "sidecar_labels",
-           "file_header", "claude_header", "claude_head_name", "claude_named_head",
-           "codex_header", "codex_head", "opencode_header",
-           "codex_root", "opencode_root", "muse_root", "muse_header", "grok_root",
-           "antigravity_root",
-           "pi_root", "pi_session_dir", "grok_header", "pi_header", "simple_header",
-           "root",
-           "root_origin", "RootOrigin", "ROOT_KEYS", "FILE_HEADERS",
-           "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN",
-           "HarnessRoot", "roots", "root_kind", "CUT", "CHANGED_SINCE", "ConfiguredCut",
-           "CutCheck", "configured_cut", "check_cut", "plain_unpack"]
+__all__ = [
+    "ARCHIVE",
+    "CHANGED_SINCE",
+    "CLOUD",
+    "COWORK",
+    "CUT",
+    "ConfiguredCut",
+    "CutCheck",
+    "FILE_HEADERS",
+    "HEAD_BYTES",
+    "HEAD_LINES",
+    "HELD_IN",
+    "HarnessRoot",
+    "Header",
+    "LIVE",
+    "OFFLINE",
+    "ROOT_KEYS",
+    "RootOrigin",
+    "Source",
+    "UPLOADED",
+    "antigravity_root",
+    "check_cut",
+    "claude_head_name",
+    "claude_header",
+    "claude_named_head",
+    "codex_head",
+    "codex_header",
+    "codex_root",
+    "configured_cut",
+    "file_header",
+    "grok_header",
+    "grok_root",
+    "muse_header",
+    "muse_root",
+    "opencode_header",
+    "opencode_root",
+    "pi_header",
+    "pi_root",
+    "pi_session_dir",
+    "plain_unpack",
+    "root",
+    "root_kind",
+    "root_origin",
+    "roots",
+    "sidecar_labels",
+    "simple_header",
+    "unpack",
+]

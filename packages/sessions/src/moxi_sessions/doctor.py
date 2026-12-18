@@ -49,8 +49,13 @@ The `cut list` row is the cut list sessions' config names (`cut_list`,
 * `off`: `cut_list` names none.
 * `ok`: every entry checks out, its file (or its archive copy) still holding the bytes
   it was cut at.
-* `warn`: one or more entries no longer check out, counted as changed or gone; or the
-  file can't be read or isn't a cut list; or the config file can't be read.
+* `warn`: one or more entries no longer check out, counted as changed or gone, or are
+  read from an archive folder that doesn't answer; or the file can't be read or isn't a
+  cut list; or the config file can't be read.
+
+Entries are checked as reads through the list check them (`source.check_cut`): every
+archive folder they need is tested for an answer first, and nothing in one that doesn't
+answer is opened.
 
 No check changes anything.
 """
@@ -320,8 +325,9 @@ def rows() -> Iterator[Row]:
 def cut_list_row() -> Row:
     """The configured cut list: `off` with none named, `ok` when every entry checks
     out, `warn` counting the entries that don't, or when it can't be read."""
-    from .cutlist import CHANGED, BadCutList, check_entry, load
+    from .cutlist import CHANGED, GONE, BadCutList, load
     from .settings import cut_list
+    from .source import OFFLINE, check_cut
 
     try:
         path = cut_list()
@@ -339,14 +345,25 @@ def cut_list_row() -> Row:
     except BadCutList as exc:
         return Row(MODULE, "cut list", "warn",
                    f"cut_list names {path}, which is not a cut list: {exc}")
-    said = [check_entry(entry) for entry in listed.entries]
-    changed = sum(1 for check in said if check.reason == CHANGED)
-    gone = sum(1 for check in said if not check.ok) - changed
-    total = len(said)
-    if changed or gone:
+    try:
+        said = list(check_cut(listed.entries).values())
+    except ConfigError as exc:
         return Row(MODULE, "cut list", "warn",
-                   f"{changed + gone:,} of the {total:,} files in {path} no longer check "
-                   f"out ({changed:,} changed, {gone:,} gone since the cut)")
+                   f"the cut list's entries cannot be checked: the config file cannot be "
+                   f"read ({exc})", "moxi config sessions")
+    changed = sum(1 for check in said if check.kind == CHANGED)
+    gone = sum(1 for check in said if check.kind == GONE)
+    offline = [check.reason for check in said if check.kind == OFFLINE]
+    total = len(said)
+    faults = []
+    if changed or gone:
+        faults.append(f"{changed + gone:,} of the {total:,} files in {path} no longer check "
+                      f"out ({changed:,} changed, {gone:,} gone since the cut)")
+    if offline:
+        faults.append(f"{len(offline):,} of the {total:,} files in {path} can't be checked "
+                      f"or read: {offline[0]}")
+    if faults:
+        return Row(MODULE, "cut list", "warn", "; ".join(faults))
     return Row(MODULE, "cut list", "ok", f"each of the {total:,} files in {path} checks out")
 
 
