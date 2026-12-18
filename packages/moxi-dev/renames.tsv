@@ -6818,6 +6818,7 @@ turns	packages/turns/src/moxi_turns/protocol.py	sweep	name	directory	endpoint_di
 turns	packages/turns/src/moxi_turns/protocol.py	v1_hello	name	directory	endpoint_dir
 turns	packages/turns/src/moxi_turns/results.py	#: The most names one `environ` call may ask.	keep	environ	environ
 turns	packages/turns/src/moxi_turns/results.py	#: limits). `mcp-token`: the Codex host's `mcp.reload`. `environ`: the `environ` method.	keep	environ	environ
+turns	packages/turns/src/moxi_turns/results.py	"environ",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/results.py	-	name	ENVIRON_MAX_NAMES	ENV_MAX_NAMES
 turns	packages/turns/src/moxi_turns/results.py	Agents.busy	name	shells	include_shells
 turns	packages/turns/src/moxi_turns/results.py	LOST_EXPIRED = "expired"	keep	expired	expired
@@ -9109,3 +9110,6 @@ rounds	packages/rounds/tests/test_step_scratch.py	assert all(one["round"] == ROU
 rounds	packages/rounds/tests/test_step_scratch.py	assert one["round"] == ROUND and one["kind"] == "step" and one["gone"] is True	keep	round	round
 turns	packages/turns/src/moxi_turns/acp/host.py	state="closed")	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	assert item["state"] == "closed" and item["interaction"]["how"] == "answered"	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	self.closed = 0	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	self.closed += 1	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	until(lambda: found.closed == 1)	keep	closed	closed
