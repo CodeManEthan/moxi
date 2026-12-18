@@ -16,10 +16,12 @@ files' figures in lines of its own.
 * `PiSession`: a Pi session file, with `fork` for a fork's file and `research_pair`, a
   parent and its fork rebuilt with the figures of two real Pi files (their ids, times and
   usage; the prompt shortened and the folder a made-up one).
+* `MuseSession`: a Muse Code session folder (`YYYY/MM/DD/<id>/session.jsonl`) of
+  envelopes.
 * `CoworkAudit`: a Cowork `audit.jsonl` stream-json log written under a `local_*` session
   folder.
 * `today_at`: a time for a record a test means to be today that stays on today's local
-  date in the first minutes after midnight.
+  date, or a given zone's, in the first minutes after midnight.
 * `archive_tests` and `forget_archive_answers`: how sessions tests archive folders, held
   by a test for a block (never answering, a keep time, a callback as each test starts, a
   stand-in answer), and forgetting the answers this process kept.
@@ -29,6 +31,7 @@ from .claude import ClaudeRequest, ClaudeTranscript, usage
 from .codex import CodexRollout, rate_limits, spawn_meta, token_usage, write_imports
 from .cowork import CoworkAudit
 from .grok import GrokSession, grok_usage
+from .muse import MuseSession, muse_usage
 from .archives import NEVER_ANSWERS, archive_tests, forget_archive_answers
 from .opencode import OpenCodeDb
 from .pi import PiSession, fork, pi_usage, research_pair
@@ -37,6 +40,7 @@ from .today import today_at
 __all__ = ["ClaudeTranscript", "ClaudeRequest", "usage"]
 __all__ += ["CodexRollout", "token_usage", "rate_limits", "write_imports", "spawn_meta"]
 __all__ += ["GrokSession", "grok_usage"]
+__all__ += ["MuseSession", "muse_usage"]
 __all__ += ["CoworkAudit", "OpenCodeDb", "today_at"]
 __all__ += ["PiSession", "fork", "pi_usage", "research_pair"]
 __all__ += ["archive_tests", "forget_archive_answers", "NEVER_ANSWERS"]

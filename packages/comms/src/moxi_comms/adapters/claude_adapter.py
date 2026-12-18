@@ -72,8 +72,15 @@ boundary like any other.
 names every delivery the turn took, the opening one and each steered one, by ref, so each
 digest settles from its own turn:
 
-    turn ended answer                  handled: the daemon deletes its rows
+    turn ended answer                  handled: the daemon deletes its rows; a limit
+                                       hold and its episode end
     turn ended otherwise               unhandled: the daemon hands it again later
+    turn ended synthetic (no request)  unhandled, and a limit hold stands: no plain or
+                                       interrupt mail is handed in until a turn ends
+                                       answer or the hold's deadline passes (the stated
+                                       reset, else a backoff from 60 s to 30 min); the
+                                       session's directors, else the queue owner, are
+                                       told once per episode
 
 What a hand-in's own outcome does before a turn names it:
 
@@ -143,7 +150,7 @@ import time
 
 from moxi.proc import Handle, ProcId
 
-from .. import constants
+from .. import constants, teller
 from . import headless as headless_mod
 from .claude_shim import DELIVERY_BY, ClaudeShim, takes_report, takes_report_kind
 
@@ -166,6 +173,10 @@ LOOK = "look"
 RELOOK = "relook"
 #: The outcome that settles a digest `handled`.
 ANSWER = "answer"
+#: The first backoff step of a limit hold with no stated reset, in seconds.
+LIMIT_HOLD_FIRST_S = 60.0
+#: The longest backoff step of a limit hold with no stated reset, in seconds.
+LIMIT_HOLD_MAX_S = 1800.0
 #: The steer refusals that fall back to `deliver`: no turn runs to take the text, or the
 #: host has no accepted load.
 STEER_FALLBACK = ("idle", "loading")
@@ -181,6 +192,13 @@ def _hand_args(fn, ref, senders, report, report_kind=None) -> dict:
         if report_kind == "finding" and takes_report_kind(fn):
             args["report_kind"] = report_kind
     return args
+
+
+def _moment(epoch: float) -> str:
+    """A wall time as the operator reads it."""
+    from moxi import times
+
+    return times.moment(epoch)
 
 
 def _turns_api():
@@ -304,6 +322,20 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         self._threads: list[threading.Thread] = []
         self._seen = 0
         self._settled_at: float | None = None
+        #: The limit hold: its deadline on `self._clock`, its kind and words, the
+        #: episode's start (wall seconds), the next backoff step and whether its
+        #: notice was told. The episode stays open after its deadline passes.
+        self._hold_deadline: float | None = None
+        self._hold_kind: str | None = None
+        self._hold_words: str | None = None
+        self._hold_started: float | None = None
+        self._hold_step: float = LIMIT_HOLD_FIRST_S
+        self._hold_notified = False
+        self._hold_resets_at: float | None = None
+        #: The turn the standing hold was armed for, so the same turn's second
+        #: report (its delivery's `Ended` and its watch's `TurnEnded`, in either
+        #: order) does not arm it again.
+        self._hold_armed_turn_id: str | None = None
         shim.handover = self._handover
         shim.endpoint = False
         if exit_rule is not None:
@@ -665,6 +697,14 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                     boundary_named = True
                 else:
                     self.shim.settle_steered(hand.digest, handled=handled)
+            if handled:
+                self._end_limit_episode()
+            else:
+                self._set_limit_hold(
+                    synthetic=getattr(event, "synthetic", False),
+                    error_kind=getattr(event, "error_kind", None), error=error,
+                    resets_at=getattr(event, "resets_at", None), turn_id=event.turn_id,
+                    holds_mail=boundary_named or any(h is not None for h in named))
             if boundary_named:
                 # The boundary digest's own turn: it settles, and the next one goes in.
                 self.shim.on_turn_boundary(failed=not handled, answered=handled)
@@ -684,6 +724,115 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             self._record_turn_result(event.outcome, error,
                                      phase="brief" if is_brief else "later",
                                      brief_completed=brief_completed)
+
+    # ------------------------------------------------------------------ limit hold
+    @property
+    def limit_hold(self) -> bool:
+        """Whether a limit hold stands (no mail is handed in)."""
+        return self._hold_deadline is not None
+
+    def _set_limit_hold(self, *, synthetic, error_kind, error, resets_at,
+                        holds_mail: bool, turn_id=None) -> None:
+        """Arm the limit hold from a synthetic turn's end, under the lock, before
+        any boundary flush. A stated reset in the future is the deadline; a past
+        one counts as none stated, as does none, and takes the backoff step. One
+        turn arms it once: its delivery's `Ended` and its watch's `TurnEnded`
+        both report the same turn, in either order."""
+        if not synthetic:
+            return
+        if (self._hold_deadline is not None and self._hold_started is not None
+                and turn_id == self._hold_armed_turn_id):
+            return
+        self._hold_armed_turn_id = turn_id
+        now_wall = time.time()
+        if self._hold_started is None:
+            self._hold_started = now_wall
+            self._hold_step = LIMIT_HOLD_FIRST_S
+            self._hold_notified = False
+        self._hold_kind = error_kind
+        self._hold_words = error
+        self._hold_resets_at = resets_at if resets_at and resets_at > now_wall else None
+        if self._hold_resets_at is not None:
+            self._hold_deadline = self._clock() + (self._hold_resets_at - now_wall)
+        else:
+            step = min(max(self._hold_step, 0.0), LIMIT_HOLD_MAX_S)
+            self._hold_deadline = self._clock() + step
+            self._hold_step = min(step * 2 if step else LIMIT_HOLD_FIRST_S,
+                                  LIMIT_HOLD_MAX_S)
+        self.shim.delivery_hold = True
+        log.info("limit hold for %s: kind %s, %s", self.shim.identity or self.shim.name,
+                 error_kind, error)
+        if holds_mail or self.shim.queue:
+            self._notify_limit_hold()
+
+    def _end_limit_episode(self) -> None:
+        """A turn ended `answer`: the hold and its episode end, under the lock."""
+        self._hold_deadline = None
+        self._hold_started = None
+        self._hold_resets_at = None
+        self._hold_armed_turn_id = None
+        self._hold_step = LIMIT_HOLD_FIRST_S
+        self._hold_notified = False
+        self.shim.delivery_hold = False
+
+    def _notify_limit_hold(self) -> None:
+        """Tell the session's directors (else the queue owner) once per episode,
+        on a short worker thread. Never carries a message's text."""
+        if self._hold_notified or self._hold_started is None:
+            return
+        self._hold_notified = True
+        name = self.shim.identity or self.shim.name or "the session"
+        kind = self._hold_kind or "an API error"
+        words = f": {self._hold_words}" if self._hold_words else ""
+        if self._hold_resets_at is not None:
+            when = f"it resets at {_moment(self._hold_resets_at)}"
+        else:
+            deadline_wall = time.time() + max(self._hold_deadline - self._clock(), 0.0) \
+                if self._hold_deadline is not None else time.time()
+            when = (f"no reset stated; it tries again at {_moment(deadline_wall)}, "
+                    f"backing off to every {LIMIT_HOLD_MAX_S / 60:g} min")
+        text = (f"comms holds mail for {name}: its turn ended on {kind}{words} with no "  # noqa: MX7 -- `when` is already a times.moment reading
+                f"model request, and {when}. A successful request ends the hold sooner.")  # noqa: MX7 -- `when` is already a times.moment reading
+        log.info("%s", text)
+        directors = tuple(self.shim.directors or ())
+        key = ("limit-hold", str(name), str(int(self._hold_started)))
+
+        def tell() -> None:
+            try:
+                if directors:
+                    teller.tell("comms", "comms-notices", key, directors, text)
+                else:
+                    teller.tell("comms", "comms-notices", key, None, text,
+                                to_queue_owner=True)
+            except Exception:  # noqa: BLE001
+                log.exception("telling the limit hold for %s failed", name)
+
+        threading.Thread(target=tell, daemon=True, name="comms-limit-hold").start()
+
+    def _hold_expired(self) -> bool:
+        """The hold's deadline passed with no turn open: clear the hold (the
+        episode stays open) and make one probe or one release point. The probe
+        waits for the idle tick's guards (an endpoint, no open headless brief,
+        no boundary digest still waiting, no blocked shim); while one fails
+        the hold stands and the mail stays queued."""
+        if self._hold_deadline is None or self.turn_open:
+            return False
+        if self._clock() < self._hold_deadline:
+            if self.shim.queue:
+                self._notify_limit_hold()
+            return False
+        if (self.session is None or headless_mod.BRIEF_REF in self.hands
+                or self.boundary is not None or self.shim.awaiting_completion
+                or self.shim.blocked):
+            return False
+        self._hold_deadline = None
+        self._hold_armed_turn_id = None
+        self.shim.delivery_hold = False
+        if self.shim.queue:
+            self.shim.on_turn_boundary(idle=True)
+            return self.boundary is not None
+        self.shim.notify_activity(LOOK)
+        return False
 
     # ------------------------------------------------------------------ delivery
     def _handover(self, text: str, digest, *, steer: bool = False, senders=(),
@@ -790,6 +939,16 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                     handled = result.outcome == ANSWER
                     log.info("digest %s: its turn ended %s; it is %s", hand.digest,
                              result.outcome, "handled" if handled else "unhandled")
+                    if handled:
+                        self._end_limit_episode()
+                    else:
+                        self._set_limit_hold(
+                            synthetic=getattr(result, "synthetic", False),
+                            error_kind=getattr(result, "error_kind", None),
+                            error=getattr(result, "error", None),
+                            resets_at=getattr(result, "resets_at", None),
+                            turn_id=getattr(result, "turn_id", None),
+                            holds_mail=True)
                     if hand.boundary:
                         self.shim.on_turn_boundary(failed=not handled, answered=handled)
                     else:
@@ -877,6 +1036,14 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         notify carries no `kind`, so it releases nothing held."""
         with self._lock:
             shim = self.shim
+            if self._hold_deadline is not None:
+                # A limit hold hands nothing in, plain or interrupt mail alike,
+                # until its deadline passes with no turn open.
+                if not self.turn_open and self._clock() >= self._hold_deadline:
+                    return self._hold_expired()
+                if shim.queue:
+                    self._notify_limit_hold()
+                return False
             if (self.session is None or not shim.queue
                     or headless_mod.BRIEF_REF in self.hands):
                 # Nothing goes, steered mail included, while a headless brief is open.
@@ -1067,5 +1234,5 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     return 0
 
 
-__all__ = ["ClaudeAdapter", "Hand", "LOOK_INTERVAL", "UNPLACED", "WAIT_RETRY", "ended", "serve",
-           "wait_for_exit", "watch_root"]
+__all__ = ["ClaudeAdapter", "Hand", "LIMIT_HOLD_FIRST_S", "LIMIT_HOLD_MAX_S", "LOOK_INTERVAL",
+           "UNPLACED", "WAIT_RETRY", "ended", "serve", "wait_for_exit", "watch_root"]

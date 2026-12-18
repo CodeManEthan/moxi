@@ -3,8 +3,9 @@ at launch.
 
 A launch sets `tool_limit` to `none` (no limit), `read-only` or `listed`; `listed` takes
 its list from `tool_limit_list`, each entry in turns' one form (`read`, `search`, `edit`,
-`command:<words>`). `read-only` is the list turns names for it (`Column.read_only`). The
-list means the same calls on every harness, read from turns' map (`turns.tool_map`).
+`codemode`, `command:<words>`). `read-only` is the list turns names for it
+(`Column.read_only`). The list means the same calls on every harness, read from turns'
+map (`turns.tool_map`).
 
 **At resolve** (`refuse`): a `tool_limit_list` without `listed`, a `listed` with no list,
 an entry outside the form (`tool-list-entry`), one the map can't express on the launch's
@@ -16,8 +17,9 @@ what is wrong.
 `allowed_tools` the tool names the list admits, by tool name alone, so the flags never
 refuse a call the list admits and turns' tool-list guard draws the line inside a tool.
 They are permission flags, not the tool set, so a fork keeps its parent's tool
-definitions and its prompt cache. The stamp, turns' `TOOLS_ENV`, carries the list and the
-session's starting folder, and turns' guard reads it.
+definitions and its prompt cache. On Pi the limit composes its built-in `tools` row from
+the mapped names. The stamp, turns' `TOOLS_ENV`, carries the list and the session's
+starting folder, and turns' guard reads it.
 
 **A reporting child** is always allowed its report command: `with_report` adds
 `REPORT_COMMAND` to its list, a `read-only` one included, before it composes. A fork
@@ -33,8 +35,11 @@ from . import catalog
 
 LIMIT, LIST = "tool_limit", "tool_limit_list"
 #: The rows the limit composes, by harness: a launch typing one beside a limit is refused.
-COMPOSED: Mapping[str, tuple[str, ...]] = {"claude": ("permission_mode", "allowed_tools"),
-                                           "codex": ("sandbox", "approval")}
+COMPOSED: Mapping[str, tuple[str, ...]] = {
+    "claude": ("permission_mode", "allowed_tools"),
+    "codex": ("sandbox", "approval"),
+    "pi": ("tools",),
+}
 #: The permission mode a limited Claude Code launch runs in: only the allowed tools run.
 CLAUDE_MODE = "dontAsk"
 #: The entry every reporting child's list holds.
@@ -124,9 +129,9 @@ def refuse(harness: str, values: Mapping[str, object],
 def composed(harness: str, values: Mapping[str, object],
              env: Mapping[str, str] | None = None) -> dict[str, object]:
     """`values` with the rows the tool limit composes on `harness`: on Claude Code the
-    permission mode and the allowed tools. A launch with no limit is left as it is.
-    Raises `ToolListRefused` for a limited launch turns' map can't compose here, so a
-    limit never runs wider than asked."""
+    permission mode and allowed tools; on Pi its built-in tool set. A launch with no
+    limit is left as it is. Raises `ToolListRefused` for a limited launch turns' map
+    can't compose here, so a limit never runs wider than asked."""
     out = dict(values)
     if not is_limited(values):
         return out
@@ -134,6 +139,9 @@ def composed(harness: str, values: Mapping[str, object],
     if harness == "claude":
         out["permission_mode"] = CLAUDE_MODE
         out["allowed_tools"] = list(col.allowed_tools(entries(values, col) or []))
+        return out
+    if harness == "pi":
+        out["tools"] = list(col.allowed_tools(entries(values, col) or []))
         return out
     raise ToolListRefused(NOT_YET, LIMIT, f"tool limits on {harness} are not built yet",
                           f"drop the tool limit on {harness}")

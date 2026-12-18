@@ -30,6 +30,8 @@ ENTER_ALT_SCREEN = b"\x1b[?1049h"
 LEAVE_ALT_SCREEN = b"\x1b[?1049l"
 SHOW_CURSOR = b"\x1b[?25h"
 RESTORE_SCREEN = ENTER_ALT_SCREEN + LEAVE_ALT_SCREEN + SHOW_CURSOR
+#: The output mode bit that makes a Windows console read escape sequences.
+ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
 #: Windows has no job control, so there the tuple is empty.
 JOB_CONTROL_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTSTP", "SIGTTIN", "SIGTTOU")
                             if hasattr(signal, name))
@@ -101,8 +103,29 @@ class Terminal:
         self.fd = fd
         self.saved = None
         self.hung_up = False
+        self._console = None
+
+    def _console_streams(self) -> tuple:
+        """Windows' console input and output, opened once."""
+        if self._console is None:
+            conin = os.open("CONIN$", os.O_RDWR)
+            try:
+                conout = os.open("CONOUT$", os.O_RDWR)
+            except OSError:
+                os.close(conin)
+                raise
+            self._console = (conin, conout)
+        return self._console
 
     def save(self) -> None:
+        if os.name == "nt":
+            try:
+                conin, conout = self._console_streams()
+            except OSError:
+                self.saved = None
+                return
+            self.saved = (_console_mode(conin), _console_mode(conout))
+            return
         import termios  # POSIX only; the module's other names import on any system
 
         try:
@@ -113,6 +136,9 @@ class Terminal:
     def take_back(self) -> None:
         if self.hung_up:
             return
+        if os.name == "nt":
+            self._take_back_console()
+            return
         import termios
 
         try:
@@ -121,6 +147,52 @@ class Terminal:
             os.write(self.fd, RESTORE_SCREEN)
         except (OSError, termios.error) as exc:
             log.warning("could not take the terminal back: %s", exc)
+
+    def _take_back_console(self) -> None:
+        """Restore the screen and the console modes saved before the window opened."""
+        try:
+            conin, conout = self._console_streams()
+            in_mode, out_mode = self.saved or (None, None)
+            current = out_mode if out_mode is not None else _console_mode(conout) or 0
+            _set_console_mode(conout, current | ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+            os.write(conout, RESTORE_SCREEN)
+            if out_mode is not None:
+                _set_console_mode(conout, out_mode)
+            if in_mode is not None:
+                _set_console_mode(conin, in_mode)
+        except OSError as exc:
+            log.warning("could not take the console back: %s", exc)
+
+
+def _kernel32():
+    import ctypes
+
+    return ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+def _console_mode(fd) -> int | None:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    mode = wintypes.DWORD()
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except OSError:
+        return None
+    if not _kernel32().GetConsoleMode(wintypes.HANDLE(handle), ctypes.byref(mode)):
+        return None
+    return mode.value
+
+
+def _set_console_mode(fd, mode: int) -> None:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    if not _kernel32().SetConsoleMode(handle, wintypes.DWORD(mode)):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 class Window:
@@ -295,7 +367,8 @@ class WindowSession:
 
 __all__ = [
     "READY_WAIT_KEY", "READY_WAIT_S", "READY_WAIT_LEAST_S", "ready_wait_s", "TERM_GRACE",
-    "ENTER_ALT_SCREEN", "LEAVE_ALT_SCREEN", "SHOW_CURSOR",
+    "ENABLE_VIRTUAL_TERMINAL_PROCESSING", "ENTER_ALT_SCREEN", "LEAVE_ALT_SCREEN",
+    "SHOW_CURSOR",
     "RESTORE_SCREEN", "JOB_CONTROL_SIGNALS", "Terminal", "Window", "WindowSession",
     "in_terminal_foreground", "terminal_fd", "window_argv",
 ]

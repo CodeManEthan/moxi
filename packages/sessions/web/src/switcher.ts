@@ -103,7 +103,7 @@ export function switchRows(facts: SwitchFacts, when: (at: number) => string): Sw
       busy = liveRow(live).words;
       if (busy === null && live.facts !== null && !live.facts.turn_open) {
         const since = sinceOf(live);
-        busy = since !== null ? `idle since ${when(since)}` : "idle";
+        busy = since !== null ? `idle since ${when(since)}` : "idle"; // noqa: MX7 -- when is the caller's times text
       }
     }
     return {
@@ -187,7 +187,7 @@ export function askGroups(launches: readonly RunningEntry[] | null, asked: Reado
     if (id === null || one === undefined || !one.questions.length || seen.has(id)) return [];
     seen.add(id);
     return [{
-      key: `${id}|${one.qualified}|${one.since}`,
+      key: `${id}|${one.qualified}|${one.since}`, // noqa: MX7 -- a key
       session: id,
       name: entry.name,
       where: whereText(entry.where) || null,

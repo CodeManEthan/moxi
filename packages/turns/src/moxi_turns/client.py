@@ -530,15 +530,21 @@ class Session:
                             life_s: float | None = None,
                             lifetime: str = "until-report",
                             delivery: str = "while-running",
-                            late_report: str = "at-once") -> dict[str, Any]:
+                            late_report: str = "at-once",
+                            keep_open: bool = False) -> dict[str, Any]:
         """Register `invocation` for `child` in this session, as a `Fired` answer does,
-        for a firing made outside a prompt. Answers `{state, end}`. Raises
-        `TurnsError`."""
-        return self._invocation_call("invocation.register", {
+        for a firing made outside a prompt. Answers `{state, end}`. With `keep_open`, for
+        a child that lives until its report, an invocation of the same child still
+        `open` or `in-flight` is kept: nothing is registered or ended, and the answer is
+        `{state: "owed", invocation}` with that invocation's id. Raises `TurnsError`."""
+        params: dict[str, Any] = {
             "invocation": invocation, "child": child, "hold": hold, "wait_s": wait_s,
             "launch_s": launch_s, "life_s": life_s, "lifetime": lifetime,
             "delivery": delivery,
-            "late_report": late_report})
+            "late_report": late_report}
+        if keep_open:
+            params["keep_open"] = True
+        return self._invocation_call("invocation.register", params)
 
     def invocation(self, invocation: str) -> dict[str, Any]:
         """Read `invocation`'s state in this session, writing nothing. Answers `{state,
@@ -546,17 +552,28 @@ class Session:
         `TurnsError`."""
         return self._invocation_call("invocation", {"invocation": invocation})
 
-    def report(self, text: str, *, finding: bool = False) -> dict[str, Any]:
+    def report(self, text: str | None, *, finding: bool = False,
+               topic: str | None = None, topics: str | None = None,
+               done: bool = False) -> dict[str, Any]:
         """Hand this session's report to its endpoint, which keeps it for the check at
         the session's Stop. Answers `{held, reason, invocation}`: `held` true with
         `reason` the held answer (`report.HELD`, or `report.HELD_ONE_WORD` in a Claude
         Code fork), or, with `finding`, the sent answer; false with a refusal. A finding
-        is unchecked and changes no candidate, tries or invocation state. Raises
-        `TurnsError`."""
-        if not isinstance(finding, bool):
-            raise ValueError("finding is true or false")
-        raw = self._read(self._short, "report", READ_S,
-                         {"text": text, "finding": finding})
+        is unchecked and changes no candidate, tries or invocation state; it names its
+        `topic` when the duty groups findings by topic. With no `text`, `topics` names
+        the duty's topics (names separated by commas), and `topic` with `done` sends
+        that topic's done line. Raises `TurnsError`."""
+        if not isinstance(finding, bool) or not isinstance(done, bool):
+            raise ValueError("finding and done are true or false")
+        params: dict[str, Any] = {"finding": finding}
+        if text is not None:
+            params["text"] = text
+        for key, value in (("topic", topic), ("topics", topics)):
+            if value is not None:
+                params[key] = value
+        if done:
+            params["done"] = True
+        raw = self._read(self._short, "report", READ_S, params)
         if not isinstance(raw, dict) or not isinstance(raw.get("held"), bool):
             raise TurnsError(f"the endpoint at {self.address} answered report with "
                              f"{raw!r}", why="unreadable")

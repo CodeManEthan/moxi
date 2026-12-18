@@ -1,12 +1,13 @@
-"""A child session's report: its duty, its candidate, the check at its Stop, and the log.
+"""A child session's report: its duty, its candidate and its check, its Stop, and the log.
 
 A launcher that starts a session as a child of another, or for a caller, stamps it with
 `MOXI_TURNS_REPORT` (`REPORT_ENV`), one JSON object (`Duty`): the child's name, its
 target (`parent` or `caller`), the parent's session id (a `caller` target's is optional),
 the first invocation's id (`invocations`), the grant id of its granted sender, the
 report's format (`fields`, `references`, `checklist`), `tries`, the nothing-found text and
-switch, whether it streams findings (`stream_findings`), what its time limit does
-(`at_limit`) and the sender whose steer its stop awaits (`await_by`).
+switch, whether it streams findings (`stream_findings`) and groups them by topic
+(`group_by_topic`), what its time limit does (`at_limit`) and the sender whose steer its
+stop awaits (`await_by`).
 The child's endpoint then owes its target one report for that invocation, and is the one
 place it is accepted:
 
@@ -15,16 +16,43 @@ place it is accepted:
   one, and answers that it is held and checked when the agent stops (`HELD`; a Claude
   Code fork is also told to end with one word, `HELD_ONE_WORD`); nothing goes anywhere
   yet. With no invocation open the command is refused `no-report-owed`.
+- The candidate's check (`check`) starts at once, on the reporter's one check thread,
+  outside every lock. Its verdict is kept with the candidate it was made for, with how
+  long it took (`check_ms`). A newer candidate makes a running check's verdict stale: it
+  is dropped when it lands, and the thread checks the newest candidate next. When a
+  verdict lands, and when a newer candidate is held, the reporter calls the `wake` its
+  endpoint gave it, so a Stop waiting on a verdict reads the current one at once.
+- For a parent target the candidate is also written as the invocation's **held copy**
+  (`held_copy`), before the hand-in answers, and rewritten with its verdict when that
+  lands; a stale verdict writes nothing. A report a Stop accepts as it is at the time
+  limit has its cut line written into the copy before it is posted. Only the first
+  hold creates the copy; every later write replaces it only while it is there, so a
+  copy the parent removed is never written again. One lock of the reporter's own orders
+  every write of the copy. A write that fails is logged (`report.copy-failed`) and the
+  hand-in still answers `HELD`.
 - With `stream_findings` true, `moxi turns report --finding` posts one unchecked finding
   through the route's `finding` call. It changes no candidate, try or invocation state.
+- With `group_by_topic` true as well, the child first names two or three topics
+  (`--topics "A, B"`, posted as `Topics: A, B`); each finding then names one of them
+  (`--topic A`) and is posted under the line `Topic A:`, and a finished topic gets one
+  done line (`--topic A --done`, posted as `Topic A is done`). A finding before the
+  topics, with no topic or an unnamed one, or on a done topic, a second done line and a
+  second naming are refused, each naming the step it misses. `group_by_topic` is read
+  only with `stream_findings` true.
 - At each Stop of the main loop, before the `stop` listeners and the session's stop
-  handler, the endpoint checks the candidate (`check`). While refusals are left (`tries`)
-  a failing candidate refuses the stop with the reason, on a second try too. One that
-  passes is announced to the parent's endpoint (`report.accepted`); on `in-flight` it is
-  posted through the report route under the child's granted sender, and a post the route
+  handler, the endpoint takes the candidate's verdict (`judge`), waiting for a running
+  check within the Stop's own bound. While refusals are left (`tries`) a failing
+  candidate refuses the stop with the reason, on a second try too. One that passes is
+  announced to the parent's endpoint (`report.accepted`); on `in-flight` it is posted
+  through the report route under the child's granted sender, and a post the route
   refuses is told to the parent as `undeliverable`; only then does the stop pass. A
   nothing-found answer with delivery off is told as `nothing-found`, and the last try's
   failure as `failed`, each answered before the stop passes.
+- A check still running at the Stop's bound refuses it `CHECKING`, not counted when a
+  seconds run limit is stamped and counted against `tries` when none is; the Stop that
+  would end the invocation `failed` for spent tries ends it `unchecked` instead. Past
+  the run limit's seconds a Stop no longer refuses for a running check: `as-is` accepts
+  the candidate as it is, and `checked` ends the invocation `unchecked`.
 - A **checklist** (`checklist`) names headings the report must answer, each a built-in
   item by its name (`BUILT_IN_ITEMS`) or `Heading: what to check`. Under each heading the
   report has one line per item, `- <item>: <mark>`, the mark one of `MARKS`, or the single
@@ -36,19 +64,29 @@ place it is accepted:
   A Stop let through marks the turn ending before the parent is told, and every later
   steer is refused `idle`, as is every steer from another session once the turn has run
   past its run limit's seconds (`run_limit`).
-- `await_by` names a steer sender: the check refuses a held candidate, not counting,
-  until the turn has taken a steer from it (`AWAITING`); with no candidate `NOT_SENT`
-  answers first. The endpoint first waits for one within the Stop's own wait, only
-  while a candidate is held. The wait ends at the run limit's seconds, after which the
-  check runs without it.
+- `await_by` names a steer sender: the check refuses a held candidate that would
+  otherwise pass, not counting, until the turn has taken a steer from it (`AWAITING`);
+  with no candidate `NOT_SENT` answers first, and the check's own refusal of a
+  candidate comes before `AWAITING` and counts against `tries` as any refusal of the
+  check does (`at_limit`, below). The endpoint first waits for the
+  steer, only while `AWAITING` would be the Stop's sole refusal (`waits_for_reply`): up
+  to `report.await_wait_ms` past the Stop's own wait, on a harness that can steer, or
+  within the Stop's own wait when that is 0. A steer the fork has not seen ends the
+  wait at once. The wait ends at the run limit's seconds, after which the check runs
+  without it.
 - `at_limit` `as-is`: refusals before the run limit's seconds don't count against
   `tries`. Once the turn passes them, the endpoint steers `LIMIT_LINE` into it once, and
   the next Stop accepts the candidate as it is, headed by a line saying what it left
   unmarked (`cut_line`); with no candidate the Stop is refused once (`SEND_NOW`) and the
   next one ends the invocation `failed` (`NO_REPORT_BY_LIMIT`). With no seconds limit
   stamped, these refusals and the await's count against `tries` as any refusal does.
-- An invocation the child's endpoint has neither announced nor ended when its endpoint
-  ends is told to the parent as `child-gone`.
+- A candidate its Stop never decided is settled without one: when the turn ends with
+  the candidate held (`settle_held`, once its verdict is in) and when the endpoint ends
+  (`gone`, at once). A candidate that would pass (its check passed or found nothing, no
+  steer left unseen, the awaited steer taken or none awaited) is accepted as at a Stop;
+  any other is told to the parent as `unchecked`, its reason naming what held it. An
+  invocation the child's endpoint has neither announced nor ended when its endpoint ends,
+  with no candidate, is told to the parent as `child-gone`.
 - A child that lives with its parent takes each later brief as a turn of its own, handed
   in carrying that firing's invocation (`deliver` with `invocation`). The endpoint puts
   the duty line ahead of the brief, and when that turn starts the duty moves to the new
@@ -58,10 +96,12 @@ place it is accepted:
 A child reporting to its **caller** keeps its invocation itself: nothing travels. At the
 Stop an accepted report is written as the invocation's kept end, with its text, before the
 stop passes; a nothing-found answer with delivery off and the last try's failure are
-written as that end with no text, and an invocation still open when the endpoint ends as
-`child-gone`. The endpoint writes it through the `keep` it gives the `Reporter`, into
-turns' kept ends (`kept.py`) under the invocation's id, where the caller reads it with
-`turns.kept_report` and removes it with `turns.ack`.
+written as that end with no text, an `unchecked` end with the candidate headed by its
+`unchecked_line`, and an invocation still open with no candidate when the endpoint ends as
+`child-gone`. A caller's invocation keeps no held copy. The endpoint writes it through
+the `keep` it gives the `Reporter`, into turns' kept ends (`kept.py`) under the
+invocation's id, where the caller reads it with `turns.kept_report` and removes it with
+`turns.ack`.
 
 A **report route** carries an accepted report to its target. A module registers one in the
 entry point group `moxi.turns.report_routes` (`ROUTES_GROUP`), named by the route
@@ -84,8 +124,8 @@ reference) and `resolve(reference: str, cwd: str) -> bool`.
 
 Every report's outcome is logged for the child session and appended to turns' `reports`
 store (`STATE/turns/reports.jsonl`): `passed`, `nothing-found`, `failed`,
-`undeliverable`, `late`, `parent-gone` or, for a caller, `child-gone`, with the tries it
-took. `moxi turns reports`
+`undeliverable`, `unchecked`, `late`, `parent-gone` or, for a caller, `child-gone`, with
+the tries it took. `moxi turns reports`
 lists a session's children's outcomes.
 """
 
@@ -93,6 +133,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -104,7 +145,7 @@ from typing import Any
 from moxi import files
 from moxi.paths import Layout
 
-from . import invocations
+from . import held_copy, invocations
 
 log = logging.getLogger("moxi.turns.report")
 
@@ -123,12 +164,19 @@ HELD = "report held: the check runs when you stop. Stop now."
 HELD_ONE_WORD = "report held: the check runs when you stop. End with one word."
 #: The answer after a finding was posted.
 FINDING_SENT = "finding sent"
+#: The fewest and most topics a child grouping findings by topic names.
+TOPICS_MIN, TOPICS_MAX = 2, 3
+#: The most a topic's name may hold, in characters.
+TOPIC_NAME_MAX_CHARS = 80
+#: The answers after the topics were named and after a topic's done line was posted.
+TOPICS_NAMED = "topics named"
+TOPIC_DONE = "topic done"
 NO_REPORT_OWED = "no-report-owed"
 #: The refusal of a stop with no candidate.
 NOT_SENT = "no report sent: run moxi turns report"
 #: The outcomes the log records.
-OUTCOMES = ("passed", "nothing-found", "failed", "undeliverable", "late", "parent-gone",
-            "child-gone")
+OUTCOMES = ("passed", "nothing-found", "failed", "undeliverable", "unchecked", "late",
+            "parent-gone", "child-gone")
 #: The store.
 REPORTS_FILE = "reports.jsonl"
 #: The most a candidate may hold, in characters.
@@ -145,6 +193,23 @@ BUILT_IN_ITEMS = {
 #: What a stop does once the turn passes its run limit's seconds: check as before, or
 #: accept the report as it is.
 AT_LIMIT = ("checked", "as-is")
+#: How often a wait for a verdict reads the state again, past the wakes it gets.
+VERDICT_STEP_S = 0.5
+#: The refusal of a stop while the candidate's check still runs.
+CHECKING = "your report is still being checked; stop again"
+#: The reasons an invocation ends `unchecked` at a Stop: past the run limit under
+#: `checked`, and with its tries spent and no seconds limit.
+CHECK_UNFINISHED_BY_LIMIT = "its check had not finished by the time limit"
+CHECK_UNFINISHED = "its check had not finished"
+#: Why a settled candidate had no Stop decision.
+TURN_ENDED_FIRST = "its turn ended before its Stop answered"
+SESSION_ENDED = "its session ended"
+#: Why a held copy the parent placed had no Stop decision, past the child's own ends: its
+#: invocation's life bound, or its prompt hold's cap, passed first.
+LIFE_BOUND_PASSED = "its life bound passed"
+HOLD_CAP_PASSED = "its hold's cap passed"
+#: The reason an `unchecked` end the child sent ends `failed` when its held copy is gone.
+COPY_MISSING = "its report was not settled and its held copy is missing"
 #: The refusal of a stop while no steer from `await_by` has come.
 AWAITING = ("the main agent's reply has not reached you yet; keep checking the record and "
             "stop again")
@@ -181,15 +246,24 @@ class Duty:
     at_limit: str = "checked"
     await_by: str | None = None
     stream_findings: bool = False
+    group_by_topic: bool = False
+
+    @property
+    def by_topic(self) -> bool:
+        """Whether findings are grouped by topic: `group_by_topic` is read only with
+        `stream_findings` on."""
+        return self.stream_findings and self.group_by_topic
 
     def stamp(self) -> str:
         """The value of `MOXI_TURNS_REPORT` for this duty. `checklist`,
-        `stream_findings`, `at_limit` and `await_by` are left out at their defaults."""
+        `stream_findings`, `group_by_topic`, `at_limit` and `await_by` are left out at
+        their defaults."""
         raw = asdict(self)
         raw["fields"], raw["references"] = list(self.fields), list(self.references)
         raw["checklist"] = list(self.checklist)
         for key, default in (("checklist", []), ("stream_findings", False),
-                             ("at_limit", "checked"), ("await_by", None)):
+                             ("group_by_topic", False), ("at_limit", "checked"),
+                             ("await_by", None)):
             if raw[key] == default:
                 del raw[key]
         return json.dumps(raw, separators=(",", ":"))
@@ -250,11 +324,15 @@ def read_duty(env: Mapping[str, str]) -> Duty | None:
     stream_findings = data.get("stream_findings", False)
     if not isinstance(stream_findings, bool):
         raise DutyError(f"{REPORT_ENV}: stream_findings is true or false")
+    group_by_topic = data.get("group_by_topic", False)
+    if not isinstance(group_by_topic, bool):
+        raise DutyError(f"{REPORT_ENV}: group_by_topic is true or false")
     return Duty(child=text("child"), parent=parent, invocation=invocation,
                 target=target, grant=text("grant", optional=True), fields=names("fields"),
                 references=names("references"), tries=tries, nothing_found=nothing,
                 deliver_nothing_found=deliver, checklist=checklist,
-                stream_findings=stream_findings, at_limit=at_limit,
+                stream_findings=stream_findings, group_by_topic=group_by_topic,
+                at_limit=at_limit,
                 await_by=text("await_by", optional=True))
 
 
@@ -290,6 +368,15 @@ def duty_text(duty: Duty) -> str:
     if duty.stream_findings:
         parts.append("Send each finding as you get it with `moxi turns report --finding "
                      "\"<text>\"`; findings are sent at once and are not checked.")
+    if duty.by_topic:
+        parts.append("Group your findings by topic. First name your two or three topics "
+                     "with `moxi turns report --topics \"A, B, C\"`. Then send each "
+                     "finding under one of them with `moxi turns report --finding "
+                     "\"<text>\" --topic \"A\"`, and when a topic is finished send its "
+                     "one done line with `moxi turns report --topic \"A\" --done`; the "
+                     "main agent may act on a topic once it is done. A finding before "
+                     "the topics are named, with no topic or an unnamed one, or on a "
+                     "done topic is refused.")
     if duty.await_by:
         parts.append("Your stop is refused until the main agent's reply has reached you.")
     if duty.at_limit == "as-is":
@@ -421,7 +508,8 @@ def route(name: str = SESSION_ROUTE, entries: Iterable | None = None) -> Any | N
 
 @dataclass(frozen=True)
 class Verdict:
-    """`passed`, `nothing-found` or `refused`, with the refusal's reason."""
+    """`passed`, `nothing-found` or `refused`, with the refusal's reason; `checking`
+    while the candidate's check has not landed (`Reporter.judge`)."""
 
     verdict: str
     reason: str | None = None
@@ -457,18 +545,36 @@ def check(text: str | None, duty: Duty, cwd: str, known: Mapping[str, Kind]) -> 
 
 def cut_line(text: str | None, duty: Duty, verdict: Verdict, *, awaited: bool) -> str | None:
     """The line that heads a report accepted as it is at the time limit: what it left
-    unmarked, and that the awaited reply had not come. None when the report passes."""
+    unmarked, that its check had not finished, and that the awaited reply had not come.
+    None when the report passes."""
     notes = []
     unmarked = [h for h, _ in checklist_unmarked(text or "", duty.checklist)]
     if unmarked:
         notes.append("unmarked: " + ", ".join(unmarked))
     elif verdict.verdict == "refused" and verdict.reason:
         notes.append(verdict.reason)
+    if verdict.verdict == "checking":
+        notes.append(CHECK_UNFINISHED)
     if duty.await_by and not awaited:
         notes.append("the main agent's reply had not reached it")
     if not notes:
         return None
     return "[turns: cut at the time limit and accepted as it is; " + "; ".join(notes) + "]"
+
+
+def unchecked_line(child: str, reason: str | None) -> str:
+    """The line that heads a report placed without its check settled."""
+    return (f"[turns: unchecked: {child}'s report was placed without its check settled: "
+            f"{reason or CHECK_UNFINISHED}]")
+
+
+def verdict_text(verdict: str | None, reason: str | None) -> str:
+    """What a candidate's check found, as an `unchecked` reason says it."""
+    if verdict in ("passed", "nothing-found"):
+        return "its check passed"
+    if verdict == "refused":
+        return f"its check refused it: {reason}" if reason else "its check refused it"
+    return CHECK_UNFINISHED
 
 
 # -- the log ------------------------------------------------------------------------------
@@ -526,6 +632,19 @@ class _State:
     awaited: bool = False
     #: Past the limit with no candidate, the stop was refused once (`SEND_NOW`).
     asked_now: bool = False
+    #: The topics named for this invocation, as named, and those with a done line.
+    topics: tuple[str, ...] = ()
+    done: set[str] = field(default_factory=set)
+    #: The holds taken so far: the candidate's count, which its verdict carries.
+    count: int = 0
+    #: When the current candidate was held (`time.time()`).
+    held_at: float = 0.0
+    #: The current candidate's verdict and how long its check took, once it landed.
+    verdict: Verdict | None = None
+    #: A held copy was written for this invocation: later writes only replace it, so
+    #: one the parent removed is never written again.
+    copied: bool = False
+    check_ms: int | None = None
 
 
 class Reporter:
@@ -535,14 +654,16 @@ class Reporter:
     report route or None; `kinds` the reference kinds. Tests pass their own. For a
     `caller` target `keep(end, reason, text)` writes the invocation's kept end, raising
     `OSError` when it can't; the endpoint gives it, and a target with no `keep` keeps
-    nothing (logged)."""
+    nothing (logged). `wake()` is called, with none of the reporter's locks held, when a
+    verdict lands and when a newer candidate is held: the endpoint wakes what waits on
+    its condition."""
 
     def __init__(self, duty: Duty, *, cwd: str, session: Callable[[], str | None],
                  parent: Callable[[], Any] | None = None, route_obj: Any = "load",
                  known: Mapping[str, Kind] | None = None,
                  env: Mapping[str, str] | None = None,
                  keep: Callable[[str, str | None, str | None], None] | None = None,
-                 limit_s: float = 0):
+                 limit_s: float = 0, wake: Callable[[], None] | None = None):
         self.duty = duty
         #: The turn's run limit in seconds, 0 for none: `await_by`'s wait ends there, and
         #: `at_limit` acts there.
@@ -555,11 +676,25 @@ class Reporter:
             route(SESSION_ROUTE) if route_obj == "load" else route_obj
         self._known = known if known is not None else kinds()
         self._env = env
+        #: The environment the held copy's folder is read from, fixed now, so a copy's
+        #: writes all reach one folder.
+        self._copy_env = dict(os.environ) if env is None else env
         self._s = _State()
         #: A candidate's answer asks for a one-word close (`end_in_one_word`).
         self._one_word = False
         #: Serializes `move`, which the prompt and the turn's start may both ask.
         self._moving = threading.Lock()
+        self._wake = wake
+        #: Signalled under the state lock when a verdict lands, a candidate is held or
+        #: the invocation is decided.
+        self._state_cond = threading.Condition(self._s.lock)
+        #: Orders every write of the held copy; taken by those writes and nothing else,
+        #: before the state lock.
+        self._copying = threading.Lock()
+        #: The one check thread, while it runs, and the newest candidate it checks next.
+        self._checks = threading.Condition(threading.Lock())
+        self._check_thread: threading.Thread | None = None
+        self._check_next: tuple[_State, int, str, Duty] | None = None
 
     @property
     def owes(self) -> bool:
@@ -572,39 +707,149 @@ class Reporter:
 
     def hold(self, text: str) -> str:
         """Keep `text` as the open invocation's candidate, answering `HELD`, or
-        `HELD_ONE_WORD` after `end_in_one_word`. Raises `NoReportOwed`."""
+        `HELD_ONE_WORD` after `end_in_one_word`: written as the held copy first (for a
+        parent target), then its check started on the check thread. Raises
+        `NoReportOwed`."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("a report is non-empty text")
         if len(text) > TEXT_MAX:
             raise ValueError(f"a report is at most {TEXT_MAX} characters")
-        with self._s.lock:
-            if self._s.state != "open":
-                raise NoReportOwed(NO_REPORT_OWED)
-            self._s.candidate = text
-            self._s.seen.update(self._s.confirmed)
-        log.info("report.candidate session=%s invocation=%s chars=%d", self._session(),
-                 self.duty.invocation, len(text))
+        with self._copying:
+            with self._s.lock:
+                if self._s.state != "open":
+                    raise NoReportOwed(NO_REPORT_OWED)
+                held = self._s
+                held.count += 1
+                count, duty = held.count, self.duty
+                held.candidate, held.held_at = text, time.time()
+                held.verdict, held.check_ms = None, None
+                held.seen.update(held.confirmed)
+                self._state_cond.notify_all()
+            if duty.target == "parent":
+                written = self._write_copy(held_copy.entry(
+                    invocation=duty.invocation, child=duty.child, parent=duty.parent,
+                    session=self._session(), count=count, text=text,
+                    held_at=held.held_at,
+                    deliver_nothing_found=duty.deliver_nothing_found),
+                    create=not held.copied)
+                if written:
+                    held.copied = True
+        log.info("report.candidate session=%s invocation=%s chars=%d count=%d",
+                 self._session(), duty.invocation, len(text), count)
+        self._start_check(held, count, text, duty)
+        self._call_wake()
         return HELD_ONE_WORD if self._one_word else HELD
 
-    def finding(self, text: str) -> str:
+    def finding(self, text: str, *, topic: str | None = None) -> str:
         """Post one unchecked finding while this invocation is open. It changes no
-        candidate, refusal count or invocation state. Raises `NoReportOwed` or
-        `ValueError` when findings are not available."""
+        candidate, refusal count or invocation state. With findings grouped by topic it
+        names one of the named topics not yet done, and is posted under `Topic NAME:`.
+        Raises `NoReportOwed` or `ValueError` when findings are not available."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("a finding is non-empty text")
         if len(text) > TEXT_MAX:
             raise ValueError(f"a finding is at most {TEXT_MAX} characters")
-        if not self.duty.stream_findings:
-            raise ValueError("this report duty does not stream findings")
-        with self._s.lock:
-            if self._s.state != "open":
-                raise NoReportOwed(NO_REPORT_OWED)
+        self._streams()
+        if topic is not None and not self.duty.by_topic:
+            raise ValueError("this report duty does not group findings by topic; send "
+                             "the finding without --topic")
+        if self.duty.by_topic:
+            with self._s.lock:
+                self._owed()
+                name = self._open_topic(topic)
+            text = f"Topic {name}:\n{text}"
+        else:
+            with self._s.lock:
+                self._owed()
         reason = self._post(text, finding=True)
         if reason is not None:
             raise ValueError(reason)
         log.info("report.finding session=%s invocation=%s chars=%d", self._session(),
                  self.duty.invocation, len(text))
         return FINDING_SENT
+
+    def name_topics(self, names: str) -> str:
+        """Name this invocation's two or three topics, from `names` separated by
+        commas, and post them as one finding, `Topics: A, B`. Only once, and only with
+        findings grouped by topic. Raises `NoReportOwed` or `ValueError`."""
+        self._streams()
+        if not self.duty.by_topic:
+            raise ValueError("this report duty does not group findings by topic")
+        if not isinstance(names, str):
+            raise ValueError("topics are names separated by commas")
+        named = [n.strip() for n in names.split(",")]
+        if any(not n for n in named):
+            raise ValueError("a topic's name is non-empty text; separate the names with "
+                             "commas")
+        for n in named:
+            if len(n) > TOPIC_NAME_MAX_CHARS or any(not c.isprintable() for c in n):
+                raise ValueError(f"a topic's name is one line of at most "
+                                 f"{TOPIC_NAME_MAX_CHARS} characters: {n[:40]!r}")
+        if len({n.casefold() for n in named}) != len(named):
+            raise ValueError("each topic is named once: " + ", ".join(named))
+        if not TOPICS_MIN <= len(named) <= TOPICS_MAX:
+            raise ValueError(f"name two or three topics; you named {len(named)}")
+        with self._s.lock:
+            self._owed()
+            if self._s.topics:
+                raise ValueError("the topics are named already: "
+                                 + ", ".join(self._s.topics))
+            self._s.topics = tuple(named)
+        reason = self._post("Topics: " + ", ".join(named), finding=True)
+        if reason is not None:
+            with self._s.lock:
+                self._s.topics = ()
+            raise ValueError(reason)
+        log.info("report.topics session=%s invocation=%s count=%d", self._session(),
+                 self.duty.invocation, len(named))
+        return f"{TOPICS_NAMED}: " + ", ".join(named)
+
+    def topic_done(self, topic: str) -> str:
+        """Post the one done line of a named topic, `Topic NAME is done`. A second
+        done line for it is refused. Raises `NoReportOwed` or `ValueError`."""
+        self._streams()
+        if not self.duty.by_topic:
+            raise ValueError("this report duty does not group findings by topic")
+        with self._s.lock:
+            self._owed()
+            name = self._open_topic(topic, done_line=True)
+            self._s.done.add(name.casefold())
+        reason = self._post(f"Topic {name} is done", finding=True)
+        if reason is not None:
+            with self._s.lock:
+                self._s.done.discard(name.casefold())
+            raise ValueError(reason)
+        log.info("report.topic-done session=%s invocation=%s", self._session(),
+                 self.duty.invocation)
+        return f"{TOPIC_DONE}: {name}"
+
+    def _streams(self) -> None:
+        if not self.duty.stream_findings:
+            raise ValueError("this report duty does not stream findings")
+
+    def _owed(self) -> None:
+        """Under the state lock: refuse when this invocation is no longer open."""
+        if self._s.state != "open":
+            raise NoReportOwed(NO_REPORT_OWED)
+
+    def _open_topic(self, topic: str | None, *, done_line: bool = False) -> str:
+        """Under the state lock: the named topic `topic` stands for, as named, when it
+        is not done yet. Raises `ValueError` naming the step it misses."""
+        topics = self._s.topics
+        if not topics:
+            raise ValueError("name your two or three topics first with `moxi turns "
+                             "report --topics \"A, B, C\"`")
+        if topic is None or not topic.strip():
+            raise ValueError("a finding names its topic with --topic, one of: "
+                             + ", ".join(topics))
+        name = next((t for t in topics if t.casefold() == topic.strip().casefold()), None)
+        if name is None:
+            raise ValueError(f"{topic.strip()!r} is not one of your topics: "
+                             + ", ".join(topics))
+        if name.casefold() in self._s.done:
+            raise ValueError(f"topic {name} has its done line already" if done_line
+                             else f"topic {name} is done; a finding on it is refused")
+        return name
 
     def move(self, invocation: str) -> None:
         """A later invocation's turn starts (a child that lives with its parent takes each
@@ -626,6 +871,7 @@ class Reporter:
                 self.duty = replace(self.duty, invocation=invocation)
                 self._s = _State(claim=self._s.claim, claim_tried=self._s.claim_tried,
                                  lock=self._s.lock)
+                self._state_cond.notify_all()
         log.info("report.moved session=%s from=%s to=%s", self._session(), earlier,
                  invocation)
 
@@ -667,25 +913,64 @@ class Reporter:
         """Whether the stop still waits for a steer from `await_by`: only while a
         candidate is held, so a stop with no candidate is not held up."""
         with self._s.lock:
-            return (self._s.state == "open" and self._s.candidate is not None
-                    and self.duty.await_by is not None and not self._s.awaited)
+            return self._awaiting()
 
-    def at_stop(self, *, past_limit: bool = False) -> str | None:
-        """The check at a Stop of the main loop: a refusal's reason holds the stop, None
-        lets it through. Every end it decides is answered before it returns."""
+    def _awaiting(self) -> bool:
+        return (self._s.state == "open" and self._s.candidate is not None
+                and self.duty.await_by is not None and not self._s.awaited)
+
+    def waits_for_reply(self, judged: tuple[str | None, Verdict] | None) -> bool:
+        """Whether a Stop waits for the awaited steer: while `awaiting()` holds, the
+        candidate `judge` judged would pass (`passed` or `nothing-found`), and every
+        steer taken in the turn has been seen, so its only refusal would be `AWAITING`.
+        A candidate the check refuses or is still checking, or a steer to quote, is
+        answered at once."""
+        if judged is None or judged[1].verdict in ("refused", "checking"):
+            return False
+        with self._s.lock:
+            return self._awaiting() and all(i in self._s.seen for i in self._s.steers)
+
+    def at_stop(self, *, past_limit: bool = False, wait_s: float = 10.0) -> str | None:
+        """A Stop of the main loop decided here: the candidate's verdict, waited for up to
+        `wait_s` seconds while its check runs, then `decide`. A refusal's reason holds the
+        stop, None lets it through. Every end it decides is answered before it returns."""
+        self.wait_verdict(wait_s)
         reason, act = self.decide(self.judge(), past_limit=past_limit)
         if act is not None:
             act()
         return reason
 
     def judge(self) -> tuple[str | None, Verdict] | None:
-        """The check of the candidate held now, with its text; None when nothing is
-        owed. It reads files, so the endpoint runs it outside its lock."""
+        """The kept verdict of the candidate held now, with its text: the check's
+        verdict, or `checking` while it has not landed. With no candidate, `NOT_SENT`'s
+        refusal; None when nothing is owed. It reads no file."""
         with self._s.lock:
             if self._s.state != "open":
                 return None
             text = self._s.candidate
-        return text, check(text, self.duty, self.cwd, self._known)
+            if text is None:
+                return None, Verdict("refused", NOT_SENT)
+            return text, self._s.verdict or Verdict("checking")
+
+    @staticmethod
+    def checking(judged: tuple[str | None, Verdict] | None) -> bool:
+        """Whether `judge`'s answer is a candidate whose check has not landed."""
+        return judged is not None and judged[1].verdict == "checking"
+
+    def wait_verdict(self, timeout_s: float | None = None) -> bool:
+        """Wait until the current candidate's verdict is in, there is no candidate, or
+        nothing is owed, at most `timeout_s` seconds (None: no bound). True when it is
+        no longer checking."""
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        with self._state_cond:
+            while (self._s.state == "open" and self._s.candidate is not None
+                   and self._s.verdict is None):
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left <= 0:
+                    return False
+                self._state_cond.wait(VERDICT_STEP_S if left is None
+                                   else min(left, VERDICT_STEP_S))
+            return True
 
     def decide(self, judged: tuple[str | None, Verdict] | None, *,
                past_limit: bool = False) -> tuple[str | None, Callable[[], None] | None]:
@@ -693,7 +978,11 @@ class Reporter:
         the act that answers the end it decided (None when it decided none). Quick and
         local, so the endpoint takes it under the lock it admits steers under; once it
         decides an end, `owes` is false and later steers are not kept. The act tells the
-        parent, so it runs outside that lock."""
+        parent, so it runs outside that lock.
+
+        A candidate still `checking` refuses `CHECKING` before `AWAITING`; past the run
+        limit's seconds `as-is` accepts it as it is and `checked` ends the invocation
+        `unchecked`, as does the Stop that spends the last try on `CHECKING`."""
         if judged is None:
             return None, None
         text, verdict = judged
@@ -711,6 +1000,7 @@ class Reporter:
                 return reason, None
             timed = self.limit_s > 0
             awaited = self.duty.await_by is None or self._s.awaited
+            checking = verdict.verdict == "checking"
             if past_limit and timed and self.duty.at_limit == "as-is":
                 if not has_candidate:
                     if not self._s.asked_now:
@@ -726,14 +1016,19 @@ class Reporter:
                     cut_line(text, self.duty, verdict, awaited=awaited)
                 body = text if line is None else f"{line}\n{text}"
                 self._s.state = "announced"
-                return None, lambda: self._accept(body)
-            if not awaited and not past_limit and has_candidate:
+                return None, lambda: self._accept(body, cut=line)
+            if checking and past_limit and timed and has_candidate:
+                return None, self._unchecked_now(CHECK_UNFINISHED_BY_LIMIT, text)
+            if checking:
+                verdict = Verdict("refused", CHECKING)
+            if (verdict.verdict != "refused" and not awaited and not past_limit
+                    and has_candidate):
                 if timed:
                     return AWAITING, None
                 verdict = Verdict("refused", AWAITING)
             if verdict.verdict == "refused":
                 counted = not (timed and (self.duty.at_limit == "as-is"
-                                          or verdict.reason == AWAITING))
+                                          or verdict.reason in (AWAITING, CHECKING)))
                 if counted:
                     self._s.refusals += 1
                 if not counted or self._s.refusals <= self.duty.tries:
@@ -741,6 +1036,8 @@ class Reporter:
                              self._session(), self.duty.invocation, self._s.refusals,
                              verdict.reason)
                     return verdict.reason, None
+                if checking:
+                    return None, self._unchecked_now(CHECK_UNFINISHED, text)
                 log.warning("report.failed session=%s invocation=%s: %s", self._session(),
                             self.duty.invocation, verdict.reason)
                 self._s.state = "ended"
@@ -764,25 +1061,93 @@ class Reporter:
         return head + ":\n" + "\n".join(lines)
 
     def gone(self, reason: str | None) -> None:
-        """The child's endpoint ends: an invocation neither announced nor ended is told
-        to the parent, or kept for the caller, as `child-gone`."""
+        """The child's endpoint ends: a candidate held is settled at once, as `settle_held`
+        settles it but without waiting for a running check; with none, an invocation
+        neither announced nor ended is told to the parent, or kept for the caller, as
+        `child-gone`."""
         with self._s.lock:
             if self._s.state != "open":
                 return
-            self._s.state = "ended"
+            act = self._settled(SESSION_ENDED) if self._s.candidate is not None else None
+            if act is None:
+                self._s.state = "ended"
+            self._state_cond.notify_all()
+        if act is not None:
+            act()
+            return
         reason = reason or "the child session ended"
         if self.duty.target == "caller":
             self._kept("child-gone", reason, None)
             return
         self._tell("report.ended", "child-gone", reason)
 
+    def has_candidate_open(self) -> bool:
+        """Whether a candidate is held with the invocation still open: one a Stop has
+        not decided."""
+        with self._s.lock:
+            return self._s.state == "open" and self._s.candidate is not None
+
+    def settle_held(self, why: str, *, invocation: str) -> Callable[[], None] | None:
+        """Decide once, as a Stop past every wait would, the candidate a turn's end left
+        held with `invocation` open (call it once `wait_verdict` returns): the act that
+        answers the end it decided, or None when nothing is left to decide there (it was
+        decided meanwhile, or the duty moved on). A candidate that would pass is
+        accepted; any other ends `unchecked`, its reason naming what held it and `why`.
+        Quick and local, like `decide`; the act runs outside the endpoint's lock."""
+        with self._s.lock:
+            if (self._s.state != "open" or self._s.candidate is None
+                    or self.duty.invocation != invocation):
+                return None
+            act = self._settled(why)
+            self._state_cond.notify_all()
+            return act
+
+    def _settled(self, why: str) -> Callable[[], None]:
+        """Under the state lock, with a candidate held and the invocation open: the
+        settling's decision, its state set. Accepted when its verdict passed or found
+        nothing, every steer taken was seen and the awaited steer was taken or none is
+        awaited; otherwise `unchecked`."""
+        held = self._s
+        text = held.candidate or ""
+        verdict = held.verdict
+        unseen = [i for i in held.steers if i not in held.seen]
+        awaited = self.duty.await_by is None or held.awaited
+        if (verdict is not None and verdict.verdict in ("passed", "nothing-found")
+                and not unseen and awaited):
+            if verdict.verdict == "nothing-found" and not self.duty.deliver_nothing_found:
+                held.state = "ended"
+                return lambda: self._end("nothing-found", None)
+            held.state = "announced"
+            return lambda: self._accept(text)
+        parts = [verdict_text(verdict.verdict if verdict else None,
+                              verdict.reason if verdict else None)]
+        if unseen:
+            parts.append(f"it had not seen {len(unseen)} steer(s) taken into its turn")
+        if not awaited:
+            parts.append("the main agent's reply had not reached it")
+        parts.append(why)
+        return self._unchecked_now("; ".join(parts), text)
+
+    def _unchecked_now(self, reason: str, text: str | None) -> Callable[[], None]:
+        """Under the state lock: end the invocation `unchecked`; the act that tells it."""
+        self._s.state = "ended"
+        log.warning("report.unchecked session=%s invocation=%s: %s", self._session(),
+                    self.duty.invocation, reason)
+        return lambda: self._end("unchecked", reason, text=text)
+
     # -- inside -------------------------------------------------------------------------
 
-    def _end(self, end: str, reason: str | None) -> None:
+    def _end(self, end: str, reason: str | None, *, text: str | None = None) -> None:
+        """Tell the parent, or keep for the caller, the end `end`. An `unchecked` end
+        keeps the caller its candidate `text`, headed by its `unchecked_line`; a parent
+        finds it in the held copy."""
         with self._s.lock:
             self._s.state = "ended"
+            self._state_cond.notify_all()
         if self.duty.target == "caller":
-            self._kept(end, reason, None)
+            kept_text = None if end != "unchecked" or text is None else \
+                f"{unchecked_line(self.duty.child, reason)}\n{text}"
+            self._kept(end, reason, kept_text)
             return
         answer = self._tell("report.ended", end, reason)
         self._record(end if answer is not None else "parent-gone", reason)
@@ -802,12 +1167,23 @@ class Reporter:
                           end, self.duty.invocation, exc)
         self._record(end, reason)
 
-    def _accept(self, text: str) -> None:
+    def _accept(self, text: str, *, cut: str | None = None) -> None:
+        """Announce the accepted `text` and post it. A report accepted as it is at the
+        time limit (`cut`, its cut line) has the line written into its held copy first,
+        so a copy the parent places for a post that fails carries it too."""
         with self._s.lock:
             self._s.state = "announced"
         if self.duty.target == "caller":
             self._kept("passed", None, text)
             return
+        if cut is not None:
+            with self._copying:
+                try:
+                    held_copy.update(self.duty.invocation, {"cut_line": cut},
+                                     self._copy_env)
+                except OSError as exc:
+                    log.error("report.copy-failed session=%s invocation=%s: %s",
+                              self._session(), self.duty.invocation, exc)
         answer = self._tell("report.accepted")
         if answer is None:
             self._record("parent-gone", "the parent's endpoint did not answer")
@@ -824,6 +1200,92 @@ class Reporter:
             return
         self._tell("report.ended", "undeliverable", reason)
         self._record("undeliverable", reason)
+
+    def _start_check(self, held: _State, count: int, text: str, duty: Duty) -> None:
+        """Hand the candidate to the check thread, starting it when none runs; a
+        candidate it has not taken yet is replaced."""
+        with self._checks:
+            self._check_next = (held, count, text, duty)
+            if self._check_thread is None:
+                self._check_thread = threading.Thread(target=self._check_loop, daemon=True,
+                                                      name="turns-report-check")
+                self._check_thread.start()
+            self._checks.notify()
+
+    def _check_loop(self) -> None:
+        """The check thread: check the newest candidate handed to it, outside every lock,
+        until none is left. A check that never returns holds this thread alone."""
+        while True:
+            with self._checks:
+                job = self._check_next
+                if job is None:
+                    self._check_thread = None
+                    return
+                self._check_next = None
+            held, count, text, duty = job
+            started = time.monotonic()
+            try:
+                verdict = check(text, duty, self.cwd, self._known)
+            except Exception as exc:  # noqa: BLE001 - a check that fails refuses
+                log.exception("report.check-failed session=%s invocation=%s",
+                              self._session(), duty.invocation)
+                verdict = Verdict("refused", f"the check failed: {exc}")
+            self._land(held, count, duty, verdict,
+                       int((time.monotonic() - started) * 1000))
+
+    def _land(self, held: _State, count: int, duty: Duty, verdict: Verdict,
+              check_ms: int) -> None:
+        """A verdict for the candidate of `count`: written into the held copy, then kept,
+        while that candidate is still the current one; else dropped as stale. The copy
+        holds the verdict before a Stop can read it."""
+        with self._copying:
+            with self._s.lock:
+                current = held is self._s and held.count == count
+                still_open = held.state == "open"
+                text, held_at = held.candidate or "", held.held_at
+            if not current:
+                log.info("report.verdict-stale session=%s invocation=%s count=%d",
+                         self._session(), duty.invocation, count)
+                return
+            if duty.target == "parent" and still_open:
+                self._write_copy(held_copy.entry(
+                    invocation=duty.invocation, child=duty.child, parent=duty.parent,
+                    session=self._session(), count=count, text=text,
+                    held_at=held_at, deliver_nothing_found=duty.deliver_nothing_found,
+                    verdict=verdict.verdict, reason=verdict.reason, check_ms=check_ms),
+                    create=False)
+            with self._s.lock:
+                if held is not self._s:         # the duty moved on meanwhile
+                    return
+                held.verdict, held.check_ms = verdict, check_ms
+                self._state_cond.notify_all()
+        log.info("report.checked session=%s invocation=%s count=%d verdict=%s check_ms=%d",
+                 self._session(), duty.invocation, count, verdict.verdict, check_ms)
+        self._call_wake()
+
+    def _write_copy(self, copy: dict[str, Any], *, create: bool) -> bool:
+        """Under the copy lock: write the held copy, only over one that is there unless
+        `create`; whether it was written. A write that fails is logged."""
+        try:
+            written = held_copy.write(copy, self._copy_env, create=create)
+        except OSError as exc:
+            log.error("report.copy-failed session=%s invocation=%s: %s", self._session(),
+                      copy["invocation"], exc)
+            return False
+        if written is None:
+            log.info("report.copy-gone session=%s invocation=%s: the parent removed the "
+                     "held copy; it is not written again", self._session(),
+                     copy["invocation"])
+            return False
+        return True
+
+    def _call_wake(self) -> None:
+        if self._wake is None:
+            return
+        try:
+            self._wake()
+        except Exception:  # noqa: BLE001 - a wake that fails never stops a report
+            log.exception("report: waking the endpoint failed")
 
     def _post(self, text: str, *, finding: bool = False) -> str | None:
         """Post through the route; None when posted, else why not."""
@@ -889,13 +1351,19 @@ __all__ = [
     "AT_LIMIT",
     "AWAITING",
     "BUILT_IN_ITEMS",
+    "CHECKING",
+    "CHECK_UNFINISHED",
+    "CHECK_UNFINISHED_BY_LIMIT",
+    "COPY_MISSING",
     "Duty",
     "DutyError",
     "FINDING_SENT",
     "HELD",
     "HELD_ONE_WORD",
+    "HOLD_CAP_PASSED",
     "KINDS_GROUP",
     "Kind",
+    "LIFE_BOUND_PASSED",
     "LIMIT_LINE",
     "MARKS",
     "NOT_SENT",
@@ -908,8 +1376,16 @@ __all__ = [
     "ROUTES_GROUP",
     "Reporter",
     "SEND_NOW",
+    "SESSION_ENDED",
     "SESSION_ROUTE",
     "TARGETS",
+    "TOPICS_MAX",
+    "TOPICS_MIN",
+    "TOPICS_NAMED",
+    "TOPIC_DONE",
+    "TOPIC_NAME_MAX_CHARS",
+    "TURN_ENDED_FIRST",
+    "VERDICT_STEP_S",
     "Verdict",
     "check",
     "checklist_item",
@@ -923,5 +1399,7 @@ __all__ = [
     "record",
     "route",
     "store_path",
+    "unchecked_line",
+    "verdict_text",
     # keep-sorted end
 ]

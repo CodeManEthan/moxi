@@ -560,8 +560,14 @@ check whose changed paths hold a web input (a package's `web/` files, `tools/web
 root's npm lock) or a built file (under a package's `src/moxi_<name>/web/`): then its
 line says the change touched web inputs or built files, and it reads `web fail` and
 fails, since it could not check that change. Under `--full`, and under `--package`, which
-checks the named packages rather than the change, it reads `web skipped`. As a pre-commit
-hook it reads the index and
+checks the named packages rather than the change, it reads `web skipped`. Once the compare
+passes, a scoped check whose changed paths hold a web input, and a `--full` check, run
+every web workspace's Node tests with `npm test --workspaces --if-present`, the line the
+merge queue's web job runs, so a change to one page also runs the tests of every page that
+reads its sources; a failing test reads `web fail` and stops the check before the sync. A
+check whose changes hold no web input, and a `--package` check without `--full`, run no
+Node tests. The pre-check's stamps part hands the step its changed paths, so it runs the
+Node tests exactly when the check would. As a pre-commit hook it reads the index and
 checks only the pages the commit touches, so a commit that touches no page is never
 stopped by one. To install it, put this in `.git/hooks/pre-commit` and make it executable:
 

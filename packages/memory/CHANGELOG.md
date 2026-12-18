@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- A report's `[session <id>]` reference is checked through the index's indexes, so the
+  check no longer reads the whole `rows` table and stays quick on a large index. The
+  index gains two indexes for it (schema 4): sources by session id, and subagent rows by
+  `agent_id`. A generation at schema 3 gains them when memory next writes to it, which
+  reads the `rows` table once while it holds the writer lock; searches go on meanwhile.
+  Until then an id that names no main session is looked for by reading the whole table.
+  An older moxi-memory refuses to read a schema-4 generation (`written by a newer
+  version`).
+- The recall brief says how a point about a claim or an assumption is written: the
+  statement quoted in its speaker's own words, then the verdict and what is true with
+  its source, never the statement restated with the verdict in front of it, which can
+  turn its sense around.
+- memory's start line, start lists and prompt answer leave out what tells a session to
+  run a command its launch refuses it (turns' `refused_command`): a session refused
+  `moxi memory search` gets the start line's `moxi sessions read` sentence alone and
+  nothing at a prompt; one refused `moxi sessions read` gets the search sentences, no
+  start lists (its row is still written) and a prompt note without read commands; one
+  refused both gets none of them. memory needs the turns release with
+  `refused_command`.
+- A recall's first search is faster with the same hits: it walks the notes root once
+  for both parts of `project-first` (a project notes directory the walk doesn't reach,
+  outside the root or through a link, is walked on its own), scores each file without
+  case-folding it whole, and runs the parts' session searches and the notes scan at
+  once. One difference: a letter outside ASCII that case-folds to ASCII letters (a long
+  s, a sharp s, the Kelvin sign, a ligature) no longer matches an ASCII keyword.
+- `memory.recall` called with `later_ok` set in the firing's facts returns the brief
+  before its first search runs, with a line saying the hits will be steered in, and a
+  function that runs the first search and returns its block, so the launcher starts the
+  child at once. Called without it, the builder returns the whole brief as before.
 - The prompt note can replace the reminder for every session with
   `prompt_note.enabled`, or for the sessions of selected comms identities with
   `prompt_note.identities`; both are off by default. It weighs each prompt inside a

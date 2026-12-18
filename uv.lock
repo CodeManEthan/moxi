@@ -1308,6 +1308,9 @@ repo = [
 secrets = [
     { name = "moxi-secrets" },
 ]
+turns = [
+    { name = "moxi-turns" },
+]
 ui = [
     { name = "moxi-ui" },
 ]
@@ -1326,10 +1329,11 @@ requires-dist = [
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-repo", marker = "extra == 'repo'", editable = "packages/repo" },
     { name = "moxi-secrets", marker = "extra == 'secrets'", editable = "packages/secrets" },
+    { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "pyyaml", specifier = ">=6.0,<7" },
 ]
-provides-extras = ["projects", "repo", "secrets", "ui"]
+provides-extras = ["projects", "turns", "repo", "secrets", "ui"]
 
 [package.metadata.requires-dev]
 dev = [

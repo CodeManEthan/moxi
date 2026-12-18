@@ -238,6 +238,10 @@ REPORT_REPLIES_KEPT = 128
 #: One long context ask waits this many milliseconds per HTTP request. Claude Code caps
 #: one mod HTTP request at 30 seconds, so the runner polls before that cap.
 CONTEXT_WAIT_MS = 20_000
+#: The longest a Stop can take on the runner's path: the runner asks `/ask/stop` in one
+#: mod HTTP request under the same 30 second cap, so the Stop bound and the runner's 1 s
+#: margin stay 4 s under it.
+STOP_CEILING_S = 25.0
 #: The prompt of the turn a held steer opens. Claude Code sends the held note with the
 #: session's next request, beside this prompt, so the prompt does not repeat its text.
 HELD_PROMPT = ("A note came in as your last turn ended, after its last request, so it "
@@ -298,6 +302,7 @@ class ClaudeHarness(Harness):
                      "reply-text",
                      "environ", "fork", "keep", "stale-agents"})
     live_wait_s = LIVE_WAIT_S
+    stop_ceiling_s = STOP_CEILING_S
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
@@ -388,7 +393,7 @@ class ClaudeHarness(Harness):
         table, health = load_table(self.guards)
         return self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
-            "stop_wait_ms": int(ep.stop_wait_s * 1000),
+            "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(),
@@ -763,7 +768,11 @@ class ClaudeHarness(Harness):
             # A turn with no final text ends with no answer (None), as on Codex.
             answer = body.get("answer")
             ep.turn_ended(_opt_str(body, "turn_id"), _outcome(body),
-                          answer=answer if isinstance(answer, str) and answer else None)
+                          answer=answer if isinstance(answer, str) and answer else None,
+                          error=_opt_str(body, "error"),
+                          synthetic=_opt_bool(body, "synthetic") or False,
+                          error_kind=_opt_str(body, "error_kind"),
+                          resets_at=_resets_at(body))
         elif kind == leg.R_TURN_UNCARRIED:
             turn_id = _opt_str(body, "turn_id")
             if turn_id is None or not ep.end_carried(
@@ -1363,6 +1372,23 @@ def _outcome(body: dict[str, Any]) -> str:
         return "aborted"
     reason = body.get("reason")
     return reason if reason in OUTCOMES else "error"
+
+
+def _resets_at(body: dict[str, Any]) -> float | None:
+    """A report's `resets_at`: ISO 8601 or Unix seconds, as Unix seconds."""
+    value = body.get("resets_at")
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value:
+        try:
+            from datetime import datetime
+
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
 
 
 def _stop_facts(body: dict[str, Any]) -> StopFacts:

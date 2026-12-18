@@ -385,6 +385,15 @@ def test_a_claude_launch_resolves_by_its_minted_id(conn):
     assert row.session_id == CLAUDE_ID and row.newest_session_id == CLAUDE_ID
 
 
+def test_a_pi_launch_needs_its_minted_id_and_resolves_by_it(conn):
+    with pytest.raises(ValueError, match="a pi launch needs the session id minted"):
+        claude(conn, harness="pi", session_id=None)
+    claude(conn, harness="pi", argv=["pi", "--session-id", CLAUDE_ID])
+    row = store.resolve(conn, CLAUDE_ID)
+    assert row.request_id == "r1" and row.harness == "pi"
+    assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
+
+
 def test_a_cleared_session_resolves_from_either_id_to_the_newest(conn):
     claude(conn, at="2026-10-30T10:00:00.000000Z")
     assert store.learn_session(conn, "r1", CLAUDE_ID, "startup") is False

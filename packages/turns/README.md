@@ -77,8 +77,15 @@ one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
 `opencode attach` in its terminal unless it runs with `--no-window`. With no window it
 answers every permission ask of its session and its subagents' at once, `reject`
 (`once` with `--auto-approve`), as `opencode run` does, so a run nobody watches never
-waits on one; with a window the person answers them. It needs Unix sockets, which some
-Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can start.
+waits on one; with a window the person answers them. `moxi_turns.opencode_host_available()`
+says whether it can start: an `opencode` binary resolves. At each main-loop idle it
+asks the stop handler and posts a non-empty answer into the idle session as one
+prompt of the same turn, it puts the `prompt` listeners' context before each
+delivery it posts, and the listeners' start context before the first one, and with a
+window it follows the window's new session. It judges and tells its own session's tool
+calls and its subagents' through turns' plugin (below, "Under turns' OpenCode host").
+`moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
+object the host lays into its server.
 
 ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
 session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
@@ -282,9 +289,12 @@ example `moxi config set turns guards.removal true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. A listed `moxi turns report` command also admits one single-quoted argument,
-  or one double-quoted argument with its shell-active characters backslash-escaped; the
-  second form carries apostrophes. No command may follow it. Claude Code exposes this
+  <tool>`. A listed `moxi turns report` command also admits one text argument,
+  single-quoted or double-quoted with its shell-active characters backslash-escaped (the
+  second form carries apostrophes), and its finding words: `--finding`, `--done`, and
+  `--topic` or `--topics` with a quoted argument or a plain name. A quoted argument may
+  not start with a dash, unless a space follows it or it is a negative number, so a
+  quoted `--file` or a prefix of it is refused like a plain one. No command may follow it. Claude Code exposes this
   shell call as Bash, including Git Bash on Windows; a Windows host with no Bash refuses
   command entries at launch. A refused shell call also names the plain-pipeline rule and
   every admitted shell form, or says that there are none. It fails closed: a broken
@@ -311,6 +321,14 @@ example `moxi config set turns guards.removal true`:
   refusals run on Claude Code and Pi only, the harnesses with a live `tool_map` column;
   Codex and the plain harnesses (Grok Build, Muse Code, Antigravity, OpenCode) are not
   judged, and the launcher refuses `parent_refuse` on them `not-yet`.
+  `moxi_turns.refused_command(env, words)` answers a module that is about to tell a
+  session to run a command: the name of the child whose `command:<words>` entry in the
+  session's stamp starts the command's words (`command:moxi memory` covers `moxi memory
+  search`), or None when no entry does, the session has no stamp, or its stamp does not
+  read. It reads the words by the guard's own rules (a first word by its executable
+  name, so `command:moxi.exe memory` or a full path to `moxi` covers `moxi memory
+  search`; known launchers and option words as above), so it answers refused exactly
+  when the guard would refuse that command run plainly.
 
 - **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code or Pi
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
@@ -511,6 +529,27 @@ The plugin uses only the runtime's own modules. It is one default export with th
 its `setup`, so an OpenCode 2 run is guarded as an OpenCode 1 run is; turns' OpenCode
 host itself starts OpenCode 1 only.
 
+Under turns' OpenCode host. The host serves a hook server and names it in its server's
+environment (`MOXI_TURNS_OPENCODE_HOST`). With that variable set, the plugin runs the
+ping without `--guards-only`, with `--point pre` before each call and `--point after`
+after it (OpenCode 1's `tool.execute.after`). The ping asks the host, which judges the
+call by its own guard table before it runs and asks the `after-tool` rows after; the
+plugin appends their text to the tool's output after a blank line, so the model reads
+it. The host answers only for its own session and that session's child sessions: an
+`opencode` run started inside a hosted session's shell inherits the variable, and its
+calls are judged as the guards-only ping judges them. When the host doesn't answer, the
+ping judges the call itself and an after call adds nothing. Without the variable the
+plugin is the guards-only plugin above. OpenCode 2's `setup` registers the before hook
+only.
+
+The host's tool points are read from the placed plugin: `moxi_turns.opencode_points(env)`
+gives `{"pre", "after", "reason"}`, both true only when the plugin in that environment's
+plugin folder is byte for byte this turns' own and its settings name this environment's
+ping. A missing copy, one from an older turns, or one another environment placed reads
+false, with the reason; `moxi install turns` places it again. The host logs the read at
+each server start, and `OpenCodeHarness.tool_points()` gives it for the process's own
+environment.
+
 `moxi install turns` places that plugin and its settings file in your OpenCode plugin
 folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
 (`%USERPROFILE%\.config\opencode\plugins` on Windows), so every OpenCode run on the
@@ -546,17 +585,38 @@ and sends the report itself:
     moxi turns report "Found: ..."
     moxi turns report --file report.md
     moxi turns report --finding "Found so far: ..."
+    moxi turns report --topics "Deploy history, Config"
+    moxi turns report --finding "Found so far: ..." --topic "Config"
+    moxi turns report --topic "Config" --done
 
 The command hands the text to the session's own endpoint, which holds it for the check
 and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
+The check starts at once, on the endpoint's one check thread, and a newer report replaces
+the one it checks next. For a child reporting to its parent the endpoint first writes the
+text as the invocation's held copy, a file in turns' state folder (`held/`, private to
+its owner), so the report outlives the child's process.
 A Claude Code fork is told `End with one word.` in place of `Stop now.`, so its closing
 reply is as short as it can be.
 With `stream_findings` in the stamp, `--finding` posts one unchecked finding at once
 without changing the held final report, its tries or the invocation's state. A report
-route without a finding post refuses it.
-At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
-and the references that must point to something real (`path`: a backticked path, relative
-to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).
+route without a finding post refuses it. With `group_by_topic` in the stamp as well, the
+child names two or three topics first with `--topics` (names separated by commas,
+posted as `Topics: A, B`), each finding names one of them with `--topic` and is posted
+under the line `Topic A:`, and a finished topic gets one done line with `--topic A
+--done`, posted as `Topic A is done`. A finding before the topics are named, with no
+topic or one not named, or on a done topic is refused, as are a second done line for a
+topic, a second naming and any count but two or three; each refusal names the step it
+misses. Topic names match with case ignored. Without `stream_findings`,
+`group_by_topic` is not read.
+The check reads the fields the report must hold (lines starting `<field>:`) and the
+references that must point to something real (`path`: a backticked path, relative to the
+child's folder; a module can register more kinds in `moxi.turns.reference_kinds`). Each
+Stop takes its verdict, waiting for a check still running within the Stop's own bound;
+while it still runs the stop is refused `your report is still being checked; stop
+again`, not counting against `tries` with a seconds run limit. A check that never
+finishes still lets the report through: past the run limit under `at_limit = "checked"`,
+or with its tries spent and no seconds limit, the invocation ends `unchecked` and the
+parent places the held copy, marked (below).
 A failing report refuses the stop with the reason, up to `tries` times; after that the
 stop goes through and the report fails, loudly. A passing one is announced to the
 parent's endpoint and, once it answers, posted through the report route a module
@@ -570,15 +630,19 @@ by its name (`assumptions`: each assumption the main agent's replies and asks ma
 own `Heading: what to check`: the report needs each `Heading:` line with one item line
 under it per item, `- <item>: true`, `false`, `no record` or `not applicable` (case
 ignored), or the single line `- none`, and the check names the first heading or line it
-lacks. `await_by`, a steer sender: while a report is held, the stop is refused, not
-counting against `tries`, until a steer from that sender has reached the turn, and the
-endpoint waits for one within `stop_handler.wait_ms` first; a stop with no report gets the
-not-sent refusal first, as without `await_by`. `at_limit = "as-is"`: refusals before the run
-limit's seconds don't count; once the turn passes them, turns steers in one line asking
-for the final report now, and the next stop accepts the report as it is, headed by a line
-naming what it left unmarked; a stop with no report is refused once and the next ends it
-`failed`. With no seconds limit stamped, those refusals count as any other. The await
-ends at the run limit under either value.
+lacks. `await_by`, a steer sender: while a report is held that would otherwise pass, the
+stop is refused, not counting against `tries` with a seconds run limit, until a steer from
+that sender has reached the turn. The endpoint first waits for one inside the stop, up to
+`report.await_wait_ms` (on a harness that can steer; capped at the run limit and at the
+harness's own hook limit), so a child ready before the reply does not stop again every few
+seconds; any other steer it has not seen ends the wait at once and is quoted. A stop with
+no report gets the not-sent refusal first, and a report the check refuses gets that
+refusal first, counted against `tries` as any of the check's refusals is; neither waits.
+`at_limit = "as-is"`: refusals before the run limit's seconds don't count; once the turn
+passes them, turns steers in one line asking for the final report now, and the next stop
+accepts the report as it is, headed by a line naming what it left unmarked; a stop with
+no report is refused once and the next ends it `failed`. With no seconds limit stamped,
+those refusals count as any other. The await ends at the run limit under either value.
 
 While a child owes its report, the endpoint decides its stop and admits steers from other
 sessions under one lock. A steer the child has not seen (taken after its report was
@@ -597,15 +661,17 @@ A child may report to its caller instead (the stamp's target `caller`, with no p
 needed): a module that launched it with no session of its own. Then nothing travels: the
 child's endpoint keeps the invocation itself and, before the stop goes through, writes its
 end to turns' state folder under the invocation's id: `passed` with the report's text,
-`nothing-found` or `failed` with none, and `child-gone` when the endpoint ends owing it.
+`nothing-found` or `failed` with none, `unchecked` with the report's text headed by the
+unchecked line (below), and `child-gone` when the endpoint ends owing it with no report
+held.
 The caller reads it with `turns.kept_report(invocation, session_id=...)`, after the
 session has ended too, and removes it with `turns.ack(invocation, session_id=...)`.
 
     moxi turns reports [SESSION] [--json]
 
 lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
-`undeliverable`, `late`, `parent-gone`, and `child-gone` for a caller's), with the stops
-each took.
+`undeliverable`, `unchecked`, `late`, `parent-gone`, and `child-gone` for a caller's),
+with the stops each took.
 
 A prompt may hold for a child it fired in three ways (`Fired`'s `hold`): `none`, the
 prompt goes on at once; `timed`, it waits up to its seconds and a later report is
@@ -626,6 +692,47 @@ running turn as it arrives. `Fired.life_s`, and `Session.register_invocation(lif
 bound only the invocation's open state from its `launched` word; an accepted report
 keeps its existing flight bound. A nothing-found answer a child delivers
 (`deliver_nothing_found`) travels like any report; with it off, it is only logged.
+
+A report handed in always reaches the main agent, whatever ends the child, except under
+`late_report = "log"`. A report its Stop never settled is settled when the child's turn
+ends with no Stop decision (the harness let the Stop pass) and when the child's endpoint
+ends: accepted when it would pass (its check passed or found nothing, it saw every steer
+taken into its turn, and the reply it awaits came), otherwise told to the parent as the
+end `unchecked`, naming what held it. A child killed outright runs none of this; its
+parent's watch sees its endpoint go and ends the invocation `child-gone`. Then the
+parent places the held copy: `child-gone`, `unchecked` or `capped` reaching an `open`
+invocation that has one ends it `unchecked`, the copy placed as its report headed by
+
+    [turns: unchecked: NAME's report was placed without its check settled: REASON]
+
+REASON saying what its check found (`its check passed`, `its check refused it: ...`,
+`its check had not finished`) and why no Stop settled it. An `undeliverable` reaching an
+invocation in flight (its post failed, or never came within `report.flight_s`) places
+the copy its Stop accepted and ends `passed`: as it is when its check passed it, headed
+by the cut line the Stop wrote into the copy when it accepted it as it is at the time
+limit, and otherwise headed by the unchecked line. With no copy, those ends are taken as before, and a child's `unchecked` ends `failed`. The end
+and the placement are one step under the lock a report's placement takes, so nothing is
+placed twice: a report posted after its copy was placed goes nowhere. The copy goes
+where the registration sends a report with no prompt waiting for it, under `Report from
+NAME:`: into a prompt's hold open on the invocation; for `with-prompt`, by its
+`late_report`, kept for the next prompt, kept for a wake, or, under `log`, logged only,
+with nothing reaching the main agent, as that setting keeps every late report from it;
+and for `while-running`, `with-prompt` with `at-once`, or no registration kept, handed
+in by the parent's endpoint as a delivery of its own, steered into the running turn or
+a turn of its own when none runs. If that step fails before the end is taken, the invocation still
+ends, `failed`, with the error as its reason; once the end is taken it is told whatever
+fails after it. The parent's endpoint removes a copy when the
+invocation ends and, at its own end, the copies of every invocation it still holds;
+every endpoint, when it opens, removes copies older than a day. A child writes over its
+copy only while it is there, under a lock its parent's removal takes too, so a copy the
+parent removed never comes back.
+
+A newer firing of a child that lives until its report ends an earlier `open` invocation
+of the same child `superseded`. `Session.register_invocation(keep_open=True)` asks the
+endpoint to keep the earlier one instead: while an invocation of the same child is
+`open` or `in-flight`, it registers nothing, ends nothing, and answers
+`{"state": "owed", "invocation": ID}` with that invocation's id, so the caller can send
+its work to the running child. A `with-parent` registration ignores `keep_open`.
 
 A child may run as a subagent in its parent's session: the fork request takes a
 `name` for the agent list and may start fresh, with no context; a fresh fork may
@@ -693,7 +800,17 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   environment's `moxi-turns-endpoint`.
 - `stop_handler.wait_ms`: how long a Stop waits for the session's stop handler, in
   milliseconds. Default 2000. A reporting child's check, `stop` listeners and the
-  handler share this bound, in that order.
+  handler share this bound, in that order; after the check's own wait for an awaited
+  reply (`report.await_wait_ms`), the listeners and handler get it counted from that
+  wait's end.
+- `report.await_wait_ms`: the most a reporting child's Stop waits for the main agent's
+  awaited reply (its duty's `await_by`) before it refuses once, in milliseconds. Default
+  60000. The run limit ends the wait sooner. Only such a child, on a harness that can
+  steer, gets the longer Stop bound; every other session's Stop waits
+  `stop_handler.wait_ms` as before. Each harness's Stop hook or call waits past the
+  bound, which is held under the harness's own limit: 25 s in all on the Claude Code
+  plugin's path (one HTTP request of the plugin's is capped at 30 s), 600 s on Codex.
+  0 waits only within `stop_handler.wait_ms`.
 - `report.flight_s`: the most a child's accepted report may take, once announced, to
   reach the session that fired the child, in seconds. Default 10. Past it the report is
   undeliverable and the firing ends so.
@@ -722,6 +839,15 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   and has a silent entry shares its room evenly across the entries that answered, where
   before the entry right after the silent one got the extra; a session where every answer
   fits reads what it read before.
+  A module's start row may answer kept text (`moxi_turns.KeptText`), alone or in a list
+  beside plain text: each kept text takes its whole length, with the separator before
+  it, off the total first, in list order, and the rest is split over the plain answers
+  as above. An entry's kept text goes ahead of its plain text, and the separator between
+  them comes out of the plain share. Kept text is cut, in list order, only when the kept
+  texts together pass the total; then the other entries are cut or dropped by what is
+  left. `moxi_turns.start_plan(harness, kept_chars={entry: length})` reads the shares a
+  caller's kept lengths would leave, and `moxi_turns.SMALLEST_START_CHARS` is the
+  smallest total turns gives any harness.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
 - `guards.removal`, `guards.no_nested_agents`, `guards.question_mode`: the switches of

@@ -22,9 +22,23 @@ The endpoint's own ends:
 - `no-word` at the launch bound the registration names, when neither `launched`, nor
   `report.accepted`, nor an end came in time;
 - `superseded`, for an earlier `open` invocation of the same child, when a newer firing
-  of a child that lives until its report is registered;
+  of a child that lives until its report is registered without `keep_open` (with it, the
+  registration finds the earlier invocation `owed`, registers nothing and ends nothing);
 - `child-gone`, once `launched` names the child's session: the endpoint finds the child's
   endpoint and watches it, and its `gone` ends the invocation.
+
+A child sends `unchecked` when its report was handed in but no Stop settled it (its turn
+or its session ended first, or its check never finished by the time its Stop could refuse
+no longer): the report is in the invocation's held copy (`held_copy`).
+
+An end that may place that copy (`COPY_ENDS` reaching an `open` invocation, and
+`undeliverable` reaching one in flight) is not taken where it arises when the endpoint
+gives `on_copy_end`: `ended` hands it there and answers what it answers, whoever sent it
+(the watch, `report.ended`, the life bound or the flight bound). The endpoint decides the
+end in one step of its own and takes it with `ended(..., settling=True)`. The timer marks
+such an invocation `ending`, so its later passes skip it, and calls `ended` for it once its
+lock is released. An `on_copy_end` that raises still ends the invocation: `failed`, with
+the error as its reason.
 
 Each end is logged for the session (`invocation.ended`, with the id, the end, the reason,
 who sent it and whether it went in flight) and handed to the endpoint's `on_end`, which
@@ -47,10 +61,13 @@ from .results import Gone
 log = logging.getLogger("moxi.turns.invocations")
 
 #: Every end an invocation may have.
-ENDS = ("passed", "nothing-found", "failed", "undeliverable", "declined", "launch-failed",
-        "child-gone", "capped", "superseded", "no-word")
+ENDS = ("passed", "nothing-found", "failed", "undeliverable", "unchecked", "declined",
+        "launch-failed", "child-gone", "capped", "superseded", "no-word")
 #: The ends that may end an invocation in flight.
 FLIGHT_ENDS = ("passed", "undeliverable")
+#: The ends that may place an `open` invocation's held copy; `undeliverable` may place an
+#: in-flight one's.
+COPY_ENDS = ("child-gone", "unchecked", "capped")
 #: The states.
 OPEN, IN_FLIGHT, ENDED = "open", "in-flight", "ended"
 #: The state of an id the endpoint does not hold, as an answer gives it.
@@ -59,6 +76,9 @@ UNKNOWN = "unknown"
 PARENT_GONE = "parent-gone"
 #: The lifetime whose newer firing supersedes an earlier open invocation of its child.
 UNTIL_REPORT = "until-report"
+#: The answer's state for a registration with `keep_open` that found an invocation of the
+#: same child still owing its report (`open` or `in-flight`): nothing was registered.
+OWED = "owed"
 #: The longest invocation id, in characters.
 ID_MAX = 128
 #: A finished invocation is kept this long, so a late end or a late acceptance is still
@@ -91,6 +111,8 @@ class Invocation:
     flight_by: float | None = None
     #: True once `launched`, `report.accepted` or an end came.
     word: bool = False
+    #: True while the timer has handed its bound's end to `on_copy_end`.
+    ending: bool = False
     launch: str | None = None
     child_session: str | None = None
     ended_at: float | None = None
@@ -114,16 +136,21 @@ class Invocations:
     """The invocations of one session, kept by its endpoint.
 
     `session()` names the session for the log. `on_end(invocation)` is called once per
-    end, outside any lock. `find(session_id)` returns a turns `Session` for the child's
-    endpoint, or None (tests pass their own); the default is `client.find`.
+    end, outside any lock. `on_copy_end(invocation, end, reason, by)`, when given, takes
+    every end that may place the invocation's held copy (`may_place_copy`), outside this
+    lock, and answers as `ended` does. `find(session_id)` returns a turns `Session` for the
+    child's endpoint, or None (tests pass their own); the default is `client.find`.
     """
 
     def __init__(self, *, flight_s: float, on_end: Callable[[Invocation], None],
+                 on_copy_end: Callable[[str, str, str | None, str | None],
+                                       dict[str, Any]] | None = None,
                  session: Callable[[], str | None] = lambda: None,
                  find: Callable[[str], Any] | None = None,
                  clock: Callable[[], float] = time.monotonic):
         self.flight_s = max(0.0, float(flight_s))
         self._on_end = on_end
+        self._on_copy_end = on_copy_end
         self._session = session
         self._find = find
         self._clock = clock
@@ -150,10 +177,13 @@ class Invocations:
 
     def register(self, invocation: str, child: str, *, launch_s: float,
                  life_s: float | None = None,
-                 lifetime: str = UNTIL_REPORT) -> bool:
+                 lifetime: str = UNTIL_REPORT, keep_open: bool = False) -> bool | str:
         """Register a firing. Under `until-report` an earlier `open` invocation of the
-        same child ends `superseded`; one in flight is left to its flight. False, logged,
-        for an id already held or an endpoint that has ended."""
+        same child ends `superseded`; one in flight is left to its flight. With
+        `keep_open`, under `until-report`, while an invocation of the same child is
+        `open` or `in-flight` nothing is registered and nothing ends: the answer is that
+        invocation's id, the newest such. True once registered; False, logged, for an id
+        already held or an endpoint that has ended."""
         check_id(invocation)
         ended: list[Invocation] = []
         with self._lock:
@@ -166,6 +196,14 @@ class Invocations:
                          "twice; the second changes nothing", self._session(), invocation)
                 return False
             now = self._clock()
+            if keep_open and lifetime == UNTIL_REPORT:
+                owed = [held for held in self._held.values()
+                        if held.child == child and held.state in (OPEN, IN_FLIGHT)]
+                if owed:
+                    log.info("invocation.owed session=%s invocation=%s child=%s owed=%s: "
+                             "kept open; nothing registered", self._session(),
+                             invocation, child, owed[-1].id)
+                    return owed[-1].id
             if lifetime == UNTIL_REPORT:
                 for earlier in self._held.values():
                     if earlier.child == child and earlier.state == OPEN:
@@ -207,14 +245,20 @@ class Invocations:
             return inv.answer()
 
     def ended(self, invocation: str, end: str, reason: str | None = None, *,
-              by: str | None = None, tell: bool = True) -> dict[str, Any]:
+              by: str | None = None, tell: bool = True,
+              settling: bool = False) -> dict[str, Any]:
         """An end reaching the endpoint. Answers `{taken, state, end}`: `taken` true when
         this end is the invocation's end. With `tell` false an end taken is not handed to
         `on_end` here: the caller decides it inside a step of its own (under its own
-        lock) and calls `tell_end` once that step is done. Raises `ValueError` for an end
-        not in `ENDS`."""
+        lock) and calls `tell_end` once that step is done. An end that may place the held
+        copy goes to `on_copy_end`, which tells it itself, unless `settling` is true: the
+        end `on_copy_end` decided, taken here. Raises `ValueError` for an end not in
+        `ENDS`."""
         if end not in ENDS:
             raise ValueError(f"{end!r} is not an end; use {', '.join(ENDS)}")
+        if not settling and self._on_copy_end is not None \
+                and self.may_place_copy(invocation, end):
+            return self._copy_end(invocation, end, reason, by)
         with self._lock:
             inv = self._held.get(invocation)
             if inv is None:
@@ -232,6 +276,35 @@ class Invocations:
         if tell:
             self._tell([inv])
         return {"taken": True, **inv.answer()}
+
+    def may_place_copy(self, invocation: str, end: str) -> bool:
+        """Whether `end` reaching `invocation` now may place its held copy: one of
+        `COPY_ENDS` for an `open` invocation, `undeliverable` for one in flight."""
+        with self._lock:
+            inv = self._held.get(invocation)
+            if inv is None or self._closed:
+                return False
+            return (inv.state == OPEN and end in COPY_ENDS) \
+                or (inv.state == IN_FLIGHT and end == "undeliverable")
+
+    def _copy_end(self, invocation: str, end: str, reason: str | None,
+                  by: str | None) -> dict[str, Any]:
+        """Hand an end that may place the held copy to `on_copy_end`. One that raises
+        still ends the invocation, `failed` with the error as its reason."""
+        try:
+            return self._on_copy_end(invocation, end, reason, by)
+        except Exception as exc:                    # a fault there never keeps it open
+            log.exception("invocation.copy-end-failed session=%s invocation=%s end=%s",
+                          self._session(), invocation, end)
+            failed = f"placing its held copy failed: {exc}"
+            with self._lock:
+                inv = self._held.get(invocation)
+                if inv is None or inv.state == ENDED:
+                    return {"taken": False, "state": UNKNOWN if inv is None else inv.state,
+                            "end": None if inv is None else inv.end}
+                self._end(inv, "failed", failed, "endpoint")
+            self._tell([inv])
+            return {"taken": True, **inv.answer()}
 
     def tell_end(self, invocation: str) -> None:
         """Hand an end taken with `tell` false to `on_end`, outside this lock."""
@@ -274,15 +347,18 @@ class Invocations:
                              name="turns-invocation-watch").start()
         return {"taken": True, **inv.answer()}
 
-    def close(self, reason: str | None = None) -> None:
+    def close(self, reason: str | None = None) -> list[str]:
         """The endpoint ends: every invocation open or in flight is logged
-        `parent-gone`, the watches close and the timer stops. No `on_end` is called."""
+        `parent-gone`, the watches close and the timer stops. No `on_end` is called.
+        Answers the ids it logged `parent-gone`; none once closed."""
+        gone: list[str] = []
         with self._lock:
             if self._closed:
-                return
+                return gone
             self._closed = True
             for inv in self._held.values():
                 if inv.state != ENDED:
+                    gone.append(inv.id)
                     inv.state, inv.end, inv.by = ENDED, PARENT_GONE, "endpoint"
                     inv.reason = reason
                     inv.ended_at = self._clock()
@@ -291,6 +367,7 @@ class Invocations:
             self._cond.notify_all()
         for watch in watches:
             _close(watch)
+        return gone
 
     def wait(self, invocation: str, timeout: float | None) -> dict[str, Any]:
         """Wait until the invocation is ended or `timeout` passes; its state then."""
@@ -312,6 +389,7 @@ class Invocations:
         """Under the lock: give `inv` its one end."""
         inv.state, inv.end, inv.reason, inv.by = ENDED, end, reason, by
         inv.flight_by = None
+        inv.ending = False
         inv.ended_at = self._clock()
         self._log_end(inv)
         watch = self._watches.pop(inv.id, None)
@@ -342,17 +420,21 @@ class Invocations:
     def _run_timer(self) -> None:
         while True:
             ended: list[Invocation] = []
+            # Bound ends that may place the held copy, handed on once the lock is released.
+            copying: list[tuple[Invocation, str, str]] = []
             with self._lock:
                 if self._closed:
                     return
                 now = self._clock()
                 nearest = None
                 for inv in list(self._held.values()):
+                    if inv.ending:
+                        continue
                     if inv.state == IN_FLIGHT and inv.flight_by is not None:
                         if now >= inv.flight_by:
-                            self._end(inv, "undeliverable", "no hand-in within the flight "
-                                      f"bound of {self.flight_s:g} s", "endpoint")
-                            ended.append(inv)
+                            self._bound_end(inv, "undeliverable", "no hand-in within the "
+                                            f"flight bound of {self.flight_s:g} s", ended,
+                                            copying)
                             continue
                         nearest = _soonest(nearest, inv.flight_by)
                     elif inv.state == OPEN and not inv.word:
@@ -364,9 +446,9 @@ class Invocations:
                         nearest = _soonest(nearest, inv.launch_by)
                     elif inv.state == OPEN and inv.life_by is not None:
                         if now >= inv.life_by:
-                            self._end(inv, "capped", "the life bound of "
-                                      f"{inv.life_s:g} s from launch passed", "endpoint")
-                            ended.append(inv)
+                            self._bound_end(inv, "capped", "the life bound of "
+                                            f"{inv.life_s:g} s from launch passed", ended,
+                                            copying)
                             continue
                         nearest = _soonest(nearest, inv.life_by)
                     elif inv.state == ENDED and inv.ended_at is not None:
@@ -374,9 +456,27 @@ class Invocations:
                             del self._held[inv.id]
                         else:
                             nearest = _soonest(nearest, inv.ended_at + KEEP_ENDED_S)
-                if not ended:
+                if not ended and not copying:
                     self._cond.wait(None if nearest is None else max(0.0, nearest - now))
             self._tell(ended)
+            for inv, end, reason in copying:
+                try:
+                    self.ended(inv.id, end, reason, by="endpoint")
+                finally:
+                    with self._lock:
+                        inv.ending = False      # not ended: its bounds count again
+
+    def _bound_end(self, inv: Invocation, end: str, reason: str,
+                   ended: list[Invocation],
+                   copying: list[tuple[Invocation, str, str]]) -> None:
+        """Under the lock: the timer's end at a bound, taken now, or marked `ending` and
+        left for `on_copy_end` when the endpoint gives one."""
+        if self._on_copy_end is None:
+            self._end(inv, end, reason, "endpoint")
+            ended.append(inv)
+            return
+        inv.ending = True
+        copying.append((inv, end, reason))
 
     def _watch(self, inv: Invocation, session_id: str) -> None:
         """Find the child's endpoint and watch it; its `gone` ends the invocation
@@ -447,5 +547,5 @@ def _close(thing: Any) -> None:
         log.debug("closing %r failed: %s", thing, exc)
 
 
-__all__ = ["ENDS", "FLIGHT_ENDS", "OPEN", "IN_FLIGHT", "ENDED", "UNKNOWN", "PARENT_GONE",
-           "UNTIL_REPORT", "ID_MAX", "Invocation", "Invocations", "check_id"]
+__all__ = ["COPY_ENDS", "ENDS", "FLIGHT_ENDS", "OPEN", "IN_FLIGHT", "ENDED", "UNKNOWN",
+           "OWED", "PARENT_GONE", "UNTIL_REPORT", "ID_MAX", "Invocation", "Invocations", "check_id"]

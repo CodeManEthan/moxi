@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A round's own step gets a scratch folder at `<cache dir>/step-scratch/<project>/<slug>/<step>`,
+  with a `.rounds-step` marker naming the round, step, host and time. The read API gains
+  `make_step_scratch(name, step)` at interface 8, its one writing call, which makes the
+  folder at the first ask; a claim of the step makes it too and prints its line before
+  the act line. The sweep removes an ended round's step folders through the trash, each
+  with a fresh trash entry, and a marked temporary folder beside a step's place that is
+  older than an hour.
+
 - `show` and a round's note read a finished stage with an open install step as
   `landed, not installed yet: N3 (how: update this environment from /opt/app)`, with
   the step's id and how, until the step closes. A finished stage with any other open
@@ -16,6 +24,11 @@
   record is `done`, and the notices timer does that on each pass. `mark N<n> --done`
   on an install step refuses while the record does not carry the landing, and names
   the record's commit. `--record PTR` marks a landing installed elsewhere.
+- A Questions row on Home: the new `questions` component (`home_as: "row"`, `order` 150)
+  reports how many questions wait on the operator, with `needs` 20, the figure `open
+  questions` and one item that names the first two questions and their rounds, each
+  round by its slug, or as `<project>/<slug>` once the open rounds and the questions'
+  holders are of more than one project. It reports nothing when no question is open, and nothing on the phone.
 - `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` runs a
   project's new `projects.<key>.render.command` at a build's tip, in its worktree, under
   the machine's check lock and `render.timeout_s`, to take the screenshots the render

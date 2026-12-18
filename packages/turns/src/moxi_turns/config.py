@@ -39,6 +39,8 @@ COMMANDS_ENV = "MOXI_TURNS_COMMANDS"
 BOUND = ":"
 #: The stop handler's wait.
 STOP_WAIT = "stop_handler.wait_ms"
+#: The most a reporting child's Stop waits for its awaited reply, in milliseconds.
+AWAIT_WAIT = "report.await_wait_ms"
 #: The most an invocation stays in flight, in seconds.
 FLIGHT = "report.flight_s"
 #: The prompt origins that count as the person's own: a `prompt` event's `own`.

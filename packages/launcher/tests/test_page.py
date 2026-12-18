@@ -29,7 +29,8 @@ from moxi_dev.testing import time_settings
 
 from moxi_dev.testing import toml_string
 
-from moxi_launcher import catalog, children, first, names, page, pagehandlers, presets, slots, store, targets
+from moxi_launcher import (catalog, children, first, listing, names, page, pagehandlers, presets,
+                           slots, store, targets)
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -267,7 +268,7 @@ def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
                                            catalog.load("codex"), catalog.load("grok"),
                                            catalog.load("muse"), catalog.load("antigravity"),
-                                           catalog.load("opencode"))
+                                           catalog.load("opencode"), catalog.load("pi"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
     assert {"model_auto_compact_token_limit", "model_context_window", "resume",
@@ -291,11 +292,29 @@ def catalog_answer() -> dict[str, list[dict]]:
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity", "opencode"]
+    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
     assert "search" in answer["codex"] and "search" not in answer["claude"]
+
+
+def test_the_catalog_offers_pi_with_its_rows():
+    status, said, _ = get("/api/catalog")
+    assert status == 200 and list(said["harness_names"]) == list(catalog.HARNESSES)
+    assert said["harness_names"]["pi"] == "Pi"
+    pi = next(harness for harness in said["harnesses"] if harness["name"] == "pi")
+    fields = {field["name"]: field for field in pi["fields"]}
+    own = [row.name for row in catalog.load("pi") if row.settable]
+    assert own == ["model", "thinking", "tools", "exclude_tools", "context_files",
+                   "skill_discovery", "prompt_templates", "mcp", "session_dir", "trust_cwd"]
+    assert list(fields)[-len(own):] == own
+    assert fields["thinking"]["values"] == [
+        "off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    assert (fields["tools"]["flag"], fields["exclude_tools"]["flag"]) == (
+        "--tools", "--exclude-tools")
+    for name in ("context_files", "skill_discovery", "prompt_templates", "mcp"):
+        assert fields[name]["type"] == "bool" and fields[name]["default"] == "true"
 
 
 def catalog_children() -> dict[str, dict | None]:
@@ -345,6 +364,8 @@ def test_the_catalog_sends_the_keys_a_child_takes_whatever_harness_runs_no_child
     assert "assumptions and claims" in reports["checklist"]["doc"]
     assert "parent replies are fed" in reports["checklist"]["doc"]
     assert reports["stream_findings"]["default"] == "false"
+    assert reports["group_by_topic"]["default"] == "false"
+    assert "stream_findings" in reports["group_by_topic"]["doc"]
     assert reports["at_limit"]["values"] == ["checked", "as-is"]
 
 
@@ -353,7 +374,7 @@ def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
     assert claude["harness"]["values"] == [
-        "claude", "codex", "grok", "muse", "antigravity", "opencode"]
+        "claude", "codex", "grok", "muse", "antigravity", "opencode", "pi"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -675,6 +696,8 @@ def test_the_forms_modes_are_for_the_harness_it_is_drawn_for():
         "terminal": "interactive", "headless": None, "slot": "interactive"}
     assert form_modes("harness=opencode") == {
         "terminal": "interactive", "headless": "run", "slot": "interactive"}
+    assert form_modes("harness=pi") == {
+        "terminal": "interactive", "headless": "print", "slot": "interactive"}
 
 
 def test_the_forms_modes_carry_target_fixed_values():
@@ -763,6 +786,45 @@ def test_a_launch_carries_its_name_model_and_effort_as_the_running_launches_do(c
     assert (rows["r4"]["harness_name"], rows["r5"]["harness_name"]) == ("Codex", "Claude Code")
     assert said["launches"][0]["harness_name"] == "Codex"
     assert not hasattr(pagehandlers, "_recorded")
+
+
+def test_each_launch_carries_its_run_as_the_launch_log_reads_it(conn):
+    """A live agent launch and a live command launch read `running`; an ended one,
+    `ended`; one whose process is gone with no end written, `gone`; and a row whose run
+    can't be read, null."""
+    me = proc.identity(os.getpid())
+    store.set_state(conn, "r1", "started", pid=me.pid, pid_started=me.started)
+    store.set_state(conn, "r2", "started", pid=me.pid, pid_started=1.0)
+    store.set_state(conn, "r3", "started", pid=me.pid, pid_started=1.0)
+    store.add_event(conn, "ended", {"status": 0}, request_id="r3")
+    store.insert(conn, request_id="c1", by="ann", harness="command", target="headless",
+                 cwd="/work", values={}, argv=["make", "check"], env={}, posture="operator",
+                 at="2026-01-04T00:00:00.000000Z")
+    store.set_state(conn, "c1", "started", pid=me.pid, pid_started=me.started)
+    _, said, _ = get("/api/launches")
+    runs = {row["request_id"]: row["run"] for row in said["launches"]}
+    assert runs == {"r1": "running", "r2": "gone", "r3": "ended", "c1": "running"}
+    # As `moxi launcher log` reads it.
+    assert runs == {row.request_id: listing.run_state(conn, row)[0]
+                    for row in store.log(conn)}
+    # One launch asked by its id carries it too.
+    assert get("/api/launches", "request=c1")[1]["launches"][0]["run"] == "running"
+
+
+def test_a_launch_whose_run_cant_be_read_carries_null_and_the_others_stand(conn, monkeypatch):
+    real = listing.run_state
+
+    def broken(conn_, row):
+        if row.request_id == "r2":
+            raise RuntimeError("/home/someone/private")
+        return real(conn_, row)
+
+    monkeypatch.setattr(listing, "run_state", broken)
+    status, said, raw = get("/api/launches")
+    assert status == 200 and said["state"] == "up"
+    runs = {row["request_id"]: row["run"] for row in said["launches"]}
+    assert runs["r2"] is None and runs["r1"] is not None and runs["r3"] is not None
+    assert b"someone" not in raw
 
 
 def test_each_queue_job_names_its_harness_as_a_person_knows_it(conn, monkeypatch):

@@ -378,6 +378,9 @@ class TurnEnded(_Notification):
     command: str | None = None
     error: str | None = None
     stop_reason: str | None = None
+    synthetic: bool = False
+    error_kind: str | None = None
+    resets_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -554,6 +557,9 @@ class Ended(_Value):
     ref: str | None = None
     answer: str | None = None
     error: str | None = None
+    synthetic: bool = False
+    error_kind: str | None = None
+    resets_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -744,6 +750,16 @@ class Fired:
     life_s: float | None = None
 
 
+@dataclass(frozen=True)
+class KeptText:
+    """A `start` listener's answer for text the start context keeps whole, in place of
+    plain text (or in a list beside it): turns takes every kept text's length off the
+    start total first, in list order, and shares what is left over the entries' plain
+    texts. A kept text is cut only when the kept texts together pass the total."""
+
+    text: str
+
+
 _KINDS: dict[str, type[_Value]] = {
     cls.KIND: cls for cls in (Facts, Agents, Started, Refused, Lost, Ended, Ran, Failed,
                               Passed, StopFacts)}
@@ -792,4 +808,4 @@ __all__ = ["CAPABILITIES", "ENV_MAX_NAMES", "MCP_SETTLE_S", "OUTCOMES",
            "InteractionClosed", "InteractionOpened",
            "TurnStarted", "TurnSteered", "TurnEnded", "Gone", "Facts", "Agents", "Started",
            "Refused", "Lost", "Ended", "Ran", "Failed", "Passed", "StopFacts",
-           "SessionEvent", "HOLDS", "Fired", "from_wire", "from_notification"]
+           "SessionEvent", "HOLDS", "Fired", "KeptText", "from_wire", "from_notification"]

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1545,6 +1546,27 @@ def test_with_no_handoff_given_and_none_fresh_waiting_the_call_is_refused(
     nothing_written(conn, slots_api)
 
 
+@pytest.mark.parametrize("entries, named", [
+    (["command:moxi sessions read"], False),
+    (["command:moxi memory search"], True),
+])
+def test_the_refusals_hint_leaves_out_sessions_read_for_a_caller_refused_it(
+        conn, tmp_path, monkeypatch, entries, named):
+    real = pytest.importorskip("moxi_turns")
+    if not hasattr(real, "refused_command"):
+        pytest.skip("this turns has no refused_command")
+    monkeypatch.setattr(relaunch.parent_refuse, "_api", lambda: real)
+    monkeypatch.setenv(real.REFUSE_ENV, real.refuse_stamp([("helper", entries)]))
+    waiting_in(monkeypatch, tmp_path)
+    available = relaunch.modules.available
+    monkeypatch.setattr(relaunch.modules, "available",
+                        lambda name: True if name == "sessions" else available(name))
+    with pytest.raises(relaunch.Refused) as caught:
+        call(conn, handoff=None, slots_api=FakeSlots())
+    assert caught.value.code == "handoff"
+    assert ("moxi sessions read" in caught.value.hint) is named
+
+
 def test_a_waiting_handoff_already_given_is_not_used_again(conn, tmp_path, monkeypatch):
     handoff_dir = waiting_in(monkeypatch, tmp_path)
     given = handoff(handoff_dir, name="2026-11-24-planner.md")
@@ -1621,6 +1643,31 @@ def test_an_outside_relaunch_writes_a_checked_pointer_handoff(conn, tmp_path,
     text = chosen.read_text(encoding="utf-8")
     assert f"newest earlier handoff is {earlier}" in text
     assert f"`moxi sessions read {SID}`" in text
+
+
+def test_an_outside_pointer_leaves_out_sessions_read_when_the_launch_refuses_it(
+        conn, tmp_path, monkeypatch):
+    real = pytest.importorskip("moxi_turns")
+    if not hasattr(real, "refused_command"):
+        pytest.skip("this turns has no refused_command")
+    monkeypatch.setattr(relaunch.parent_refuse, "_api", lambda: real)
+    handoff_dir = waiting_in(monkeypatch, tmp_path)
+    available = relaunch.modules.available
+    monkeypatch.setattr(relaunch.modules, "available",
+                        lambda name: True if name == "sessions" else available(name))
+    row = store.get(conn, "r1")
+    refusing = replace(row, values_json=json.dumps(
+        {**row.values,
+         "children": [{"preset": "helper", "parent_refuse": ["command:moxi sessions read"]}]}))
+    monkeypatch.setattr(relaunch, "check_handoff", lambda path, *_args, **_kw: Path(path))
+
+    chosen = relaunch.prepare_outside_handoff(
+        conn, refusing, SID, stopped_at="2026-12-12T17:30:00Z", sessions=None)
+
+    assert chosen.parent == handoff_dir
+    text = chosen.read_text(encoding="utf-8")
+    assert "moxi sessions read" not in text
+    assert f"session {SID} stopped taking input" in text
 
 
 def test_an_outside_relaunch_with_no_handoff_dir_leaves_the_job_to_hold(

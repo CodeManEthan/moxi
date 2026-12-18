@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi-dev check`'s web step runs every web workspace's Node tests (`npm test
+  --workspaces --if-present`, the merge queue's web job's line) after a passing `npm run
+  check`, in a scoped check whose changed paths hold a web input and in a `--full` check.
+  A failing test reads `web fail` and stops the check before the sync; a change with no
+  web input, and a `--package` check without `--full`, run no Node tests. The pre-check's
+  stamps part hands the step its changed paths, so it runs the same tests the check
+  would, and, like the check, fails a web change where Node can't run.
 - Rounds' Windows and macOS jobs run three legs (`first`, `second`, `rest`): the old
   first leg's files are split between the first two by hosted-scaled time, so each leg
   stays well inside its hour on a hosted runner; `rest` still runs every other file.

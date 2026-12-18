@@ -724,7 +724,7 @@ def cold_leads(leads: set[str], *, cache: Any, turns: Any, comms: Any,
                 return out
             for item in launches:
                 row = store.get(conn, item.request_id)
-                if row is None or not item.session_id or catalog.plain(row.harness):
+                if row is None or not item.session_id or catalog.traits(row.harness).turns == "none":
                     continue
                 lead = is_lead(row.identity, row.scope, leads)
                 if lead is None:

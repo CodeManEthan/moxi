@@ -20,6 +20,8 @@ lists what a session of the harness would see from its folder, read at launch:
   above it, up to its Git repository's top folder when it is in one. A skill is named by
   its `SKILL.md`'s `name`, else by its folder; a row keeps
   it by either.
+- OpenCode: the row's names go straight to `permission.skill`, with every other name
+  denied. The launcher does not need to list OpenCode's skill folders first.
 
 Claude Code switches a skill off by its name under `skillOverrides` in a settings file
 (`claude_settings`), and takes no such switch for a plugin's skill: those stay listed,
@@ -30,7 +32,8 @@ its `SKILL.md`'s path in a `skills.config` override (`codex_config`).
 named by the SHA-256 of its bytes under the launcher's state folder (`settings_file`),
 so every session of a role with the same installed skills passes the same bytes. The
 digest is recorded with the launch and shown by its preview; for Codex it is the digest
-of the override's text. A changed skill set changes the digest.
+of the override's text. OpenCode uses the digest of its whole sorted config object and
+gives turns' host the matching hash-named file. A changed skill set changes the digest.
 """
 
 from __future__ import annotations
@@ -48,7 +51,7 @@ from moxi import paths
 from . import catalog
 
 #: The harnesses whose launches carry a `skills` row.
-HARNESSES = ("claude", "codex")
+HARNESSES = ("claude", "codex", "opencode")
 #: The row's name, and the name a launch records the digest under.
 ROW = "skills"
 DIGEST = "skills_hash"

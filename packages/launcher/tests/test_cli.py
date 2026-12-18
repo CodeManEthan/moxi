@@ -237,7 +237,10 @@ def test_run_help_says_where_a_slot_launch_goes(capsys):
     assert done.value.code == 0
     said = " ".join(capsys.readouterr().out.split())
     assert "--target slot --slot N runs the session in slot N" in said
-    assert "making its session again when it is missing" in said
+    # A missing slot is refused, not made: the help names what makes it.
+    assert "when it is missing" not in said
+    assert "A slot N that does not exist is refused (moxi slots create N makes it)" in said
+    assert "a slot whose session is gone has that session made again" in said
     assert "park's reservation among them, is refused" in said
 
 
@@ -962,7 +965,7 @@ def test_catalog_lists_every_group_with_its_rows(capsys):
     out = capsys.readouterr().out
     groups = [line for line in out.splitlines() if not line.startswith(" ")]
     assert groups == ["launcher", "claude", "codex", "grok", "muse", "antigravity",
-                      "opencode"]
+                      "opencode", "pi"]
     assert "--permission-mode" in out
     assert "set by the launcher" in out
 

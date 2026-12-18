@@ -18,6 +18,7 @@ import pytest
 from playwright.sync_api import expect
 
 from browser_seed import AGENT, SESSION, THREAD, TURNS, seed, shell_options
+from test_browser_list import in_zone
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -32,6 +33,8 @@ def ui_shell_options(tmp_path_factory) -> dict:
 
 @pytest.fixture(scope="module")
 def seeded(ui_shell) -> dict[str, str]:
+    # Times are shown in the zone the shell's time setting names.
+    in_zone(ui_shell)
     return seed(ui_shell.env)
 
 
@@ -47,14 +50,17 @@ def texts(block, role: str):
     ({"harness": "codex", "session": THREAD},
      f"/m/sessions/api/subagents?harness=codex&session={THREAD}"),
 ])
-def test_the_block_keeps_the_contract(seeded, ui_page, ui_component_check, attrs, route):
-    check = ui_component_check(ui_page, "sessions", "window", attrs)
+def test_the_block_keeps_the_contract(seeded, ui_contexts, ui_times, ui_component_check, attrs, route):
+    page = ui_times.context().pages[0]
+    check = ui_component_check(page, "sessions", "window", attrs)
     assert check.element == "moxi-sessions-window"
     assert any(url.endswith(route) for url in check.requests), check.requests
+    ui_times.check(page)
 
 
-def test_the_block_shows_the_sessions_last_turns(seeded, ui_page, ui_component_check):
-    block = ui_component_check(ui_page, "sessions", "window",
+def test_the_block_shows_the_sessions_last_turns(seeded, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = ui_component_check(page, "sessions", "window",
                                {"harness": "claude", "session": SESSION}, keep=True).locator
     view = block.locator('section[data-part="window"]')
     expect(view).to_have_attribute("data-state", "up")
@@ -62,55 +68,66 @@ def test_the_block_shows_the_sessions_last_turns(seeded, ui_page, ui_component_c
     expect(texts(block, "user")).to_have_text([f"turn {n}" for n in range(TURNS - 5, TURNS)])
     expect(block.locator('section[data-part="subagents"]')).to_have_attribute("data-state",
                                                                             "listed")
+    ui_times.check(page)
 
 
-def test_a_subagent_opens_in_the_block_and_back_returns(seeded, ui_page, ui_component_check):
-    block = ui_component_check(ui_page, "sessions", "window",
+def test_a_subagent_opens_in_the_block_and_back_returns(seeded, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = ui_component_check(page, "sessions", "window",
                                {"harness": "claude", "session": SESSION}, keep=True).locator
-    url = ui_page.url
+    url = page.url
     block.locator(f'li[data-agent="{AGENT}"]').get_by_role("button",
                                                            name="general-purpose").click()
     view = block.locator('section[data-part="window"]')
     expect(view.locator('[data-field="agent"]')).to_have_text(AGENT)
     expect(texts(block, "user")).to_have_text(["look into it"])
-    assert ui_page.url == url
+    assert page.url == url
     block.get_by_role("button", name="Back").click()
     expect(view.locator("h2")).to_have_text("fix the tests")
     expect(block.get_by_role("button", name="Back")).to_have_count(0)
+    ui_times.check(page)
 
 
-def test_the_agent_attribute_opens_a_claude_subagent(seeded, ui_page, ui_component_check):
-    block = ui_component_check(ui_page, "sessions", "window",
+def test_the_agent_attribute_opens_a_claude_subagent(seeded, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = ui_component_check(page, "sessions", "window",
                                {"harness": "claude", "session": SESSION, "agent": AGENT},
                                keep=True).locator
     expect(texts(block, "user")).to_have_text(["look into it"])
     expect(block.locator('section[data-part="subagents"]')).to_have_count(0)
+    ui_times.check(page)
 
 
-def test_a_session_the_page_server_cannot_find_shows_why(seeded, ui_page, ui_component_check):
-    block = ui_component_check(ui_page, "sessions", "window",
+def test_a_session_the_page_server_cannot_find_shows_why(seeded, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = ui_component_check(page, "sessions", "window",
                                {"harness": "codex", "session": "nosuch"}, keep=True).locator
     view = block.locator('section[data-part="window"]')
     expect(view).to_have_attribute("data-state", "refused")
     expect(view.locator('[data-line="refused"]')).to_contain_text("no codex session nosuch")
+    ui_times.check(page)
 
 
-def test_the_link_opens_the_sessions_page_at_the_route(seeded, ui_page, ui_component_check):
-    block = ui_component_check(ui_page, "sessions", "window",
+def test_the_link_opens_the_sessions_page_at_the_route(seeded, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    block = ui_component_check(page, "sessions", "window",
                                {"harness": "claude", "session": SESSION, "agent": AGENT},
                                keep=True).locator
     link = block.get_by_role("link", name="Open in Sessions")
     expect(link).to_have_attribute("href", f"/m/sessions/claude/{SESSION}/{AGENT}")
     link.click()
-    expect(ui_page).to_have_url(re.compile(re.escape(f"/m/sessions/claude/{SESSION}/{AGENT}")
+    expect(page).to_have_url(re.compile(re.escape(f"/m/sessions/claude/{SESSION}/{AGENT}")
                                            + "$"))
-    panel = ui_page.locator("#moxi-panel > moxi-sessions-page")
+    panel = page.locator("#moxi-panel > moxi-sessions-page")
     expect(panel.locator('[data-field="agent"]')).to_have_text(AGENT)
+    ui_times.check(page)
 
 
-def test_the_block_fits_a_phone(seeded, ui_page, ui_width_check):
-    ui_width_check(ui_page, module="sessions", name="window",
+def test_the_block_fits_a_phone(seeded, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context().pages[0]
+    ui_width_check(page, module="sessions", name="window",
                    attrs={"harness": "claude", "session": SESSION})
-    block = ui_page.locator("#moxi-panel moxi-sessions-window").last
+    block = page.locator("#moxi-panel moxi-sessions-window").last
     expect(block.locator('section[data-part="window"]')).to_have_attribute("data-state", "up")
-    ui_width_check(ui_page)
+    ui_width_check(page)
+    ui_times.check(page)

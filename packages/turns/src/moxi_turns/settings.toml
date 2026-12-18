@@ -90,6 +90,15 @@ label = "The most a guard may take"
 group = "Waits"
 unit = "ms"
 
+[report.await_wait_ms]
+type = "int"
+default = 60000
+doc = "The most a reporting child's Stop waits for the main agent's awaited reply before it refuses once, in milliseconds; the run limit ends the wait sooner; 0 waits only within stop_handler.wait_ms."
+read = "start"
+label = "For a child's awaited reply"
+group = "Waits"
+unit = "ms"
+
 [report.flight_s]
 type = "int"
 default = 10

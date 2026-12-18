@@ -327,7 +327,11 @@ _BY = {"list": "guards.run", "switch": "its switch", "sessions": "its sessions f
 def _tool_points() -> dict[str, dict[str, bool]]:
     """Each harness's `tool_points`, read off its adapter's class; an adapter that does
     not import reads as having neither point. A harness in `GUARD_PLUGINS` has a pre-tool
-    point while turns' plugin for it is in place, and none otherwise."""
+    point while turns' plugin for it is in place, and none otherwise: a placed copy of
+    any age judges its calls guards-only. So OpenCode's `pre` comes from
+    `opencode_plugin.is_placed`, and its `after` from the class's read
+    (`OpenCodeHarness.tool_points`, this turns' own plugin naming this environment's
+    ping)."""
     out = {}
     for harness, target in HARNESS_CLASSES.items():
         module_name, _, attr = target.partition(":")

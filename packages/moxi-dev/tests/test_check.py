@@ -1768,11 +1768,14 @@ def test_with_node_and_node_modules_the_built_files_are_compared(repo, monkeypat
     runs = Runs()
     result = run_check(repo, runs, full=True, env={"PATH": _tools(tmp_path, "node", "npm")})
     assert result.code == 0 and "| web pass |" in result.line()
-    lock, web, sync, *_ = runs.calls
-    # The npm `which` found, so Windows's npm.cmd starts too.
+    lock, web, node_tests, sync, *_ = runs.calls
+    # The npm `which` found, so Windows's npm.cmd starts too; --full runs every
+    # workspace's Node tests after the compare.
     npm = program_path(tmp_path / "bin", "npm")
     assert [os.path.normcase(web[0][0]), *web[0][1:]] == [
         os.path.normcase(npm), "run", "check"] and web[1] == repo
+    assert [os.path.normcase(node_tests[0][0]), *node_tests[0][1:]] == [
+        os.path.normcase(npm), *check.NODE_TESTS] and node_tests[1] == repo
 
 
 def test_a_built_file_that_differs_fails_before_the_sync(repo, monkeypatch, tmp_path):
@@ -1870,7 +1873,23 @@ def test_full_without_node_leaves_the_compare_out_whatever_changed(
             "no node on PATH\n") in err and WEB_TOUCHED not in err
 
 
-def test_a_scoped_check_that_changed_a_web_input_compares_with_node(
+def _npm_calls(runs, tmp_path):
+    """The arguments of each npm command the check ran, each started by the npm `which`
+    found."""
+    npm = os.path.normcase(program_path(tmp_path / "bin", "npm"))
+    found = [cmd for cmd, _, _ in runs.calls if Path(cmd[0]).stem == "npm"]
+    assert all(os.path.normcase(cmd[0]) == npm for cmd in found)
+    return [cmd[1:] for cmd in found]
+
+
+NODE_TESTS = ["test", "--workspaces", "--if-present"]
+
+
+def test_the_node_tests_are_the_batch_s_web_line():
+    assert check.NODE_TESTS == tuple(NODE_TESTS)
+
+
+def test_a_scoped_check_that_changed_a_web_input_compares_then_runs_every_node_test(
         repo, monkeypatch, tmp_path, capsys):
     commit_file(repo, "packages/sessions/web/src/page.ts")
     _with_page(repo, monkeypatch)
@@ -1878,10 +1897,63 @@ def test_a_scoped_check_that_changed_a_web_input_compares_with_node(
     runs = Runs()
     result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
     assert result.code == 0 and "| web pass |" in result.line()
-    npm = program_path(tmp_path / "bin", "npm")
-    assert [[os.path.normcase(cmd[0]), *cmd[1:]] for cmd, _, _ in runs.calls
-            if Path(cmd[0]).stem == "npm"] == [[os.path.normcase(npm), "run", "check"]]
+    assert _npm_calls(runs, tmp_path) == [["run", "check"], NODE_TESTS]
     assert "were not compared" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("rel", ["tools/web/build.mjs", "package-lock.json"])
+def test_a_root_web_input_runs_the_node_tests_too(repo, monkeypatch, tmp_path, rel):
+    commit_file(repo, rel)
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs()
+    run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert _npm_calls(runs, tmp_path) == [["run", "check"], NODE_TESTS]
+
+
+def test_a_failing_node_test_fails_the_web_step_before_the_sync(repo, monkeypatch, tmp_path):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs({lambda cmd, cwd: Path(cmd[0]).stem == "npm" and cmd[1] == "test": 1})
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 1 and runs.suites() == []
+    assert "| web fail | sync not run |" in result.line()
+    assert not any(cmd[:2] == ["uv", "sync"] for cmd, _, _ in runs.calls)
+
+
+def test_a_failed_compare_runs_no_node_test(repo, monkeypatch, tmp_path):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs({lambda cmd, cwd: Path(cmd[0]).stem == "npm" and cmd[1] == "run": 1})
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 1 and "| web fail | sync not run |" in result.line()
+    assert _npm_calls(runs, tmp_path) == [["run", "check"]]
+
+
+@pytest.mark.parametrize("rel", ["packages/sessions/x.py",
+                                 "packages/sessions/src/moxi_sessions/web/page.js"])
+def test_a_change_with_no_web_input_compares_but_runs_no_node_test(
+        repo, monkeypatch, tmp_path, rel):
+    commit_file(repo, rel)
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs()
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 0 and "| web pass |" in result.line()
+    assert _npm_calls(runs, tmp_path) == [["run", "check"]]
+
+
+def test_a_package_check_compares_but_runs_no_node_test(repo, monkeypatch, tmp_path):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs()
+    result = run_check(repo, runs, with_dependents=False, named=["sessions"],
+                       env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 0 and "| web pass |" in result.line()
+    assert _npm_calls(runs, tmp_path) == [["run", "check"]]
 
 
 def test_no_page_picked_runs_no_compare(repo, monkeypatch, tmp_path):

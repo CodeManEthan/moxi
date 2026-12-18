@@ -1738,6 +1738,7 @@ launcher	packages/launcher/tests/test_compose_env.py	-	name	test_the_childs_envi
 launcher	packages/launcher/tests/test_compose_env.py	-	name	test_the_scrub_leaves_the_callers_environment_alone	test_the_scrub_leaves_the_callers_env_alone
 launcher	packages/launcher/tests/test_doctor.py	-	name	test_a_system_that_cannot_read_an_environment_is_off	test_a_system_that_cannot_read_an_env_is_off
 launcher	packages/launcher/tests/test_doctor.py	cache.ask	name	environ	env
+launcher	packages/launcher/tests/test_doctor.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_exits.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	draft	draft
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	stale	stale
@@ -1925,6 +1926,9 @@ launcher	packages/launcher/tests/test_resume.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_resume.py	rig	name	directory	slots_dir
 launcher	packages/launcher/tests/test_resume.py	store.insert(conn, request_id="r2", actor="alice", harness="claude", target="slot",	use	actor=	by=
 launcher	packages/launcher/tests/test_resume.py	test_two_resumes_of_one_session_at_once_launch_it_once.one	name	error	exc
+launcher	packages/launcher/tests/test_rotation.py	assert cli.main(["presets", "set", "rotation", "codex", "preset=project.codex-queue",	keep	set	set
+launcher	packages/launcher/tests/test_rotation.py	assert cli.main(["presets", "set", "rotation", "codex", "target=slot", "--unset",	keep	set	set
+launcher	packages/launcher/tests/test_rotation.py	assert cli.main(["presets", "set", "rotation", "codex", "max_running=40"]) != 0	keep	set	set
 launcher	packages/launcher/tests/test_resume_store.py	-	name	test_the_base_environment_is_recorded_and_holds_no_credential	test_the_base_env_is_recorded_and_holds_no_credential
 launcher	packages/launcher/tests/test_resume_store.py	assert base == {"HOME": "/h", "PATH": "/bin", "LC_ALL": "C",	keep	HOME	HOME
 launcher	packages/launcher/tests/test_resume_store.py	child = {"HOME": "/h", "PATH": "/bin", "LC_ALL": "C", "XDG_RUNTIME_DIR": "/run/u",	keep	HOME	HOME
@@ -2111,7 +2115,7 @@ loadout	packages/loadout/src/moxi_loadout/planner.py	folder (`moxi_loadout.copyb
 loadout	packages/loadout/src/moxi_loadout/planner.py	#: (copy-back copied the edit into the source, or both were edited alike): `stale`,	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/planner.py	return ("stale", f"{step.target} was edited, and holds what its source holds; "	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/planner.py	#: The `project_folders` setting as `settings` reads it: per harness, `{skills,	keep	project_folders	project_folders
-loadout	packages/loadout/src/moxi_loadout/planner.py	harnesses=list(rows), project_dirs=dict(machine.project_dirs))	keep	project_dirs	project_dirs
+loadout	packages/loadout/src/moxi_loadout/planner.py	harnesses=every, project_dirs=dict(machine.project_dirs))	keep	project_dirs	project_dirs
 loadout	packages/loadout/src/moxi_loadout/repo_link.py	"""Register the pieces in the work tree holding `folder` while `on`, or remove them	use	folder	loadout_dir
 loadout	packages/loadout/src/moxi_loadout/repo_link.py	"""Whether `folder` is an existing folder inside a git work tree: it, or a folder	use	`folder`	`loadout_dir`
 loadout	packages/loadout/src/moxi_loadout/repo_link.py	"""loadout's pieces registered in the repo holding `folder`, by id, each as repo's	use	folder	loadout_dir
@@ -6773,13 +6777,15 @@ turns	packages/turns/src/moxi_turns/opencode.py	outcome_of	kwonly	errored	errore
 turns	packages/turns/src/moxi_turns/opencode.py	self._changed = threading.Condition(self._lock)	keep	_changed	_changed
 turns	packages/turns/src/moxi_turns/opencode.py	self._changed.notify_all()	keep	_changed	_changed
 turns	packages/turns/src/moxi_turns/opencode.py	self._changed.wait(WAIT_STEP)	keep	_changed	_changed
+turns	packages/turns/src/moxi_turns/opencode.py	self._stop.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, "busy-turn")	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, "gone")	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, "unsupported")     # the server turned the post down	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, reason)	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(delivery.id, "unsupported")	use	refused	on_refused
+turns	packages/turns/src/moxi_turns/opencode.py	self.started.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/opencode.py	threading.Thread(target=self.endpoint.gone, args=(reason,), daemon=True,	use	gone	on_gone
-turns	packages/turns/src/moxi_turns/opencode.py	can = frozenset({"deliver", "only-if-idle", "compact", "agents", "environ", "keep"})	keep	environ	environ
+turns	packages/turns/src/moxi_turns/opencode.py	can = frozenset({"deliver", "only-if-idle", "compact", "agents", "environ", "keep",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/opencode_server.py	EventStream._read	name	e	exc
 turns	packages/turns/src/moxi_turns/opencode_server.py	EventStream.start	name	e	exc
 turns	packages/turns/src/moxi_turns/opencode_server.py	Http.connect	name	e	exc
@@ -7029,9 +7035,10 @@ turns	packages/turns/tests/test_opencode_host.py	assert s.command("compact", tim
 turns	packages/turns/tests/test_opencode_host.py	assert s.command("compact", timeout=10) == Refused("rate")	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_opencode_host.py	assert s.command("compact", timeout=10) == Refused("unsupported")	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_opencode_host.py	host.make	kwonly	auto	auto
+turns	packages/turns/tests/test_opencode_host.py	release.set()	keep	set	set
 turns	packages/turns/tests/test_opencode_host.py	result = s.command("compact", timeout=10)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_opencode_host.py	world.fake.compacted(h.session_id)	keep	compacted	compacted
-turns	packages/turns/tests/test_opencode_host.py	"environ", "keep"})	keep	environ	environ
+turns	packages/turns/tests/test_opencode_host.py	"environ", "keep", "stop-handler"})	keep	environ	environ
 turns	packages/turns/tests/test_shipped_guards.py	assert REMOVAL.calls == {"claude": ("Bash",)} and REMOVAL.who == "any"	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	assert verdict(removal.judge(call_for(command))) == ("pass" if "R" in text else "T")	keep	R	R
 turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",)}, "any", ("prompts",), "deny", "guards.question_mode")	keep	any	any
@@ -8920,6 +8927,7 @@ cloud	packages/cloud/src/moxi_cloud/repos.py	if op != "set" and not file.exists(
 cloud	packages/cloud/src/moxi_cloud/repos.py	if op == "set":	keep	set	set
 cloud	packages/cloud/tests/test_doctor.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
 cloud	packages/cloud/tests/test_doctor.py	config.change_table("cloud", "repos.acme/web", "set",	keep	set	set
+cloud	packages/cloud/tests/test_fire.py	_Handler.leave.set()	keep	set	set
 cloud	packages/cloud/tests/test_script.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
 cloud	packages/cloud/tests/test_script.py	env = {"PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "HOME": str(home)}	keep	HOME	HOME
 cloud	packages/cloud/tests/test_settings.py	config.change_table("cloud", 'repos.acme/api', "set",	keep	set	set
@@ -9088,3 +9096,14 @@ turns	packages/turns/src/moxi_turns/pi_endpoint.py	__all__ = ["NAME", "EXTENSION
 turns	packages/turns/tests/test_pi_endpoint.py	status, _ = post(runner.mod_sock, leg.PATH_HOLD, {"hold": "any"})	keep	any	any
 turns	packages/turns/tests/test_pi_extension.py	JUDGE = {"id": "t.judge", "calls": ["bash"], "who": "any", "match": {"command": "danger"},	keep	any	any
 turns	packages/turns/tests/test_pi_extension.py	NO_WRITES = {"id": "t.nowrite", "calls": ["write"], "who": "any", "match": None,	keep	any	any
+rounds	packages/rounds/src/moxi_rounds/step_scratch.py	return {"round": self.name, "step": self.step, "state": self.state,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_scratch.py	return FOREIGN, f"its marker names {marker.round} {marker.step}, not this step"	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/sweeping.py	return {"round": self.name, "step": str(self.commissioned.get("step"))}	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/sweeping.py	of = f"the {called} of {names['round']} {names['step']}"	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert first["state"] == "open" and first["round"] == ROUND	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert step_left[0].candidate.names() == {"round": ROUND, "step": "verify-design"}	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/places.py	_STEP_FIELDS = ("round", "step", "host", "at")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/places.py	"""What a step marker names: the `round`, its `step`, the `host` it was made on and	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/removal.py	return Kept(place, "A4", f"its marker names {marker.round} {marker.step}, "	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert all(one["round"] == ROUND and one["kind"] == "step" for one in renamed)	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert one["round"] == ROUND and one["kind"] == "step" and one["gone"] is True	keep	round	round
