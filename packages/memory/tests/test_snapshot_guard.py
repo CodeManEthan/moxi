@@ -278,7 +278,7 @@ def test_a_live_path_written_in_full_is_refused_in_every_spelling(seat):
 
 
 def test_a_call_that_cant_be_read_is_refused(seat):
-    no_home = {k: v for k, v in seat.env.items() if k != "HOME"}
+    no_home = {**seat.env, "HOME": ""}
 
     def refused(tool, tool_input, *, env=seat.env, cwd=seat.work):
         got = snapshot_guard.judge(turns.ToolCall(

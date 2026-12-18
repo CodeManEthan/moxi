@@ -138,8 +138,8 @@ class Simple(NamedTuple):
 # --- the bounds -------------------------------------------------------------------------
 
 class _Budget:
-    """What is left of one reading's bounds. Each `take_` raises ValueError once its bound
-    is passed."""
+    """What is left of one reading's bounds. Taking from it raises ValueError once a
+    bound is passed."""
 
     def __init__(self):
         self.lookups, self.text, self.shell = LOOKUPS, TEXT_CHARS, SHELL_CHARS
@@ -168,10 +168,10 @@ def _check_nested(depth: int) -> None:
 
 # --- the paths a call names ------------------------------------------------------------
 
-def named(call, *, reach: bool, escapes: frozenset[str]) -> list[Named]:
-    """Each path `call` names, with its forms worked out once; with `reach`, a shell
-    command's working folder too. Raises ValueError for a call it can't read."""
-    reading = _Reading(call)
+def named(call, *, home: str | None, reach: bool, escapes: frozenset[str]) -> list[Named]:
+    """Each path `call` names, with its forms worked out once, `~` taken from `home`; with
+    `reach`, a shell command's working folder too. Raises ValueError for a call it can't read."""
+    reading = _Reading(call, home)
     reading.read(reach=reach, escapes=escapes)
     return reading.resolved()
 
@@ -179,7 +179,7 @@ def named(call, *, reach: bool, escapes: frozenset[str]) -> list[Named]:
 class _Reading:
     """The paths of one call, kept as absolute text not yet normalized."""
 
-    def __init__(self, call):
+    def __init__(self, call, home: str | None):
         self.call = call
         self.harness = getattr(call, "harness", None)
         self.tool = getattr(call, "tool", None)
@@ -189,9 +189,7 @@ class _Reading:
         self.env = readguard._env(getattr(call, "env", None))
         cwd = getattr(call, "cwd", None)
         self.cwd = cwd if isinstance(cwd, str) and readguard._isabs(cwd) else None
-        self.home = readguard._absolute(
-            self.env.get("HOME")
-            or (self.env.get("USERPROFILE") if readguard._WINDOWS else None))
+        self.home = home
         self.found: dict[str, bool] = {}
         #: Whether the words being read are a Unix shell's, where a bare `/c` is a drive.
         self.unix_words = False
@@ -380,7 +378,7 @@ class _Reading:
         from moxi.paths import pi_path
 
         if below and not given:
-            return self.folder(self.cwd)
+            return self.search_below(self.cwd)
         if not isinstance(given, str) or not given:
             raise ValueError("it names no path that can be read")
         try:
@@ -395,7 +393,7 @@ class _Reading:
                              f"({exc})") from None
         self.exact(path, self.cwd, below=below)
 
-    def folder(self, at: str | None) -> None:
+    def search_below(self, at: str | None) -> None:
         """The folder a pathless search reads."""
         if at is None:
             raise ValueError("it searches its working directory and the call has none")
@@ -409,12 +407,12 @@ class _Reading:
             base = self.place(path, self.cwd)
         if self.tool == "Grep":
             if not path:
-                self.folder(base)
+                self.search_below(base)
             return
         if pattern is not None and not isinstance(pattern, str):
             raise ValueError("its pattern can't be read")
         if not pattern:
-            return self.folder(base)
+            return self.search_below(base)
         plain = [pattern]
         if "\\" in pattern and not readguard._WINDOWS:
             plain.append(re.sub(r"\\(.)", r"\1", pattern))

@@ -461,7 +461,7 @@ search`, and names no snapshot.
 A path is judged as written and by its real path, so a link into a live place, a bare
 word that is one and a `..` after one are followed. The guard reads a call's paths with
 sessions' reader, the one its transcript-read guard uses, in its strict reading (see
-[sessions' README](https://github.com/CodeManEthan/moxi/blob/main/packages/sessions/README.md#the-roots-a-call-reaches)).
+[sessions' README](https://github.com/CodeManEthan/moxi/blob/moxi-memory-v0.1.1/packages/sessions/README.md#the-roots-a-call-reaches)).
 A shell command running `moxi sessions` passes whatever paths its own arguments name,
 since in a seat sessions reads only through the cut list; its assignments and redirects
 are judged like any command's.

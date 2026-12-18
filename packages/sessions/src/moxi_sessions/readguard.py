@@ -313,19 +313,20 @@ def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False
     for a Pi path its reader can't place, since where it points can't be told, and
     LookupError when a call the guard doesn't read needs turns and turns can't be
     loaded."""
+    env = _env(getattr(call, "env", None))
+    home = _absolute(env.get("HOME") or (env.get("USERPROFILE") if _WINDOWS else None))
     if strict:
         from .strictread import named as strict_named
 
-        return _reached(strict_named(call, reach=reach, escapes=frozenset(escapes)), roots,
-                        exceptions, reach=reach)
+        return _reached(strict_named(call, home=home, reach=reach,
+                                     escapes=frozenset(escapes)),
+                        roots, exceptions, reach=reach)
     tool = getattr(call, "tool", None)
     harness = getattr(call, "harness", None)
     tool_input = getattr(call, "input", None)
     if not isinstance(tool, str) or not isinstance(tool_input, Mapping):
         return ()
-    env = _env(getattr(call, "env", None))
     cwd = _absolute(getattr(call, "cwd", None))
-    home = _absolute(env.get("HOME") or (env.get("USERPROFILE") if _WINDOWS else None))
     named: list[tuple[str, bool]] = []
     if tool in CALLS.get(harness, ()):
         try:

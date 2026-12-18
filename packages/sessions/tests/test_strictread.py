@@ -86,7 +86,7 @@ def test_a_tool_no_reader_knows_is_read_by_its_input(spots, harness, tool, form)
                      strict=False)
 
 
-def test_a_home_path_a_relative_path_and_a_folder_above_count_in_any_tool(spots):
+def test_a_home_path_a_relative_path_and_one_above_count_in_any_tool(spots):
     for path in ("~/kept/x.md", "$HOME/kept", "../kept/x.md", "sub/../../kept", "~", "..",
                  str(spots["home"])):
         assert reads(spots, "mcp__files__read", {"path": path}), path
@@ -337,7 +337,7 @@ def test_powershells_ways_to_change_a_variable_are_told():
         assert changes(command, tool="PowerShell") is None, command
 
 
-def test_a_tools_own_environment_input_is_told_and_a_file_tools_text_is_not():
+def test_a_tools_own_env_input_is_told_and_a_file_tools_text_is_not():
     def told(tool, tool_input):
         return api.changed_env(turns.ToolCall(harness="claude", session_id="s",
                                               agent_id=None, tool=tool, input=tool_input),
