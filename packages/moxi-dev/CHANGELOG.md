@@ -11,7 +11,7 @@
   moxi-secrets installed there is no list: one file's check (`check_text`) finds no
   private name, and the machine-text step stops with exit 2. The two fence tests that
   need moxi-launcher and moxi-memory, which only the dev group installs, skip without
-  them.
+  them, and the one that imports every workspace plugin skips without moxi-ui too.
 - `moxi-dev check`'s web step runs every web workspace's Node tests (`npm test
   --workspaces --if-present`, the merge queue's web job's line) after a passing `npm run
   check`, in a scoped check whose changed paths hold a web input and in a `--full` check.
