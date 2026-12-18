@@ -954,8 +954,12 @@ the reason changes.
 immediately when there is no running or queued firing; otherwise it queues the prompt,
 then steers it into the running child's turn under its own heading. A prompt that waits
 past the earlier child's end starts a new child; a reply never starts one. The child's
-first turn says that later prompts, replies and asks may arrive this way. A child harness
-turns cannot steer is refused `not-yet`. `refire` has no effect with
+first turn says that later prompts, replies and asks may arrive this way. A prompt
+steered in starts the child's `run_limit_s` again from that moment, and ends with a line
+saying it is a new question to search for and cover in the final report; replies and asks
+do neither. That needs a turns that offers interface 8: with an older one the prompt is
+steered in without the line, the limit runs on, and the feeder's log says so.
+A child harness turns cannot steer is refused `not-yet`. `refire` has no effect with
 `lifetime = "with-parent"`, whose later firings already become later turns;
 `presets check` warns about that pairing.
 

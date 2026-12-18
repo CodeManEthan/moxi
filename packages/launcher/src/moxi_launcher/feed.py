@@ -18,6 +18,12 @@ A firing whose brief comes in two parts appends the later part as a `brief` entr
 (`append_brief`), bound to its invocation: it is appended only while that invocation is
 the feed's current one, steered only into it, and dropped, never fired, once another
 invocation or none is current.
+
+A prompt steered into a running child starts the child's time limit again: the feeder
+passes turns' `restart_limit` with it, and the entry ends with `NEW_QUESTION`. No other
+kind does either, and neither does a prompt when the installed turns is older than
+`RESTART_LIMIT_INTERFACE`. A prompt that starts a new child is that child's own task and
+has no such line.
 """
 
 from __future__ import annotations
@@ -34,7 +40,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from moxi import files, paths, proc, times
+from moxi import files, modules, paths, proc, times
 from moxi.paths import Layout
 
 from . import children
@@ -61,6 +67,12 @@ FEED_NOTICE = ("Later prompts from the person, replies from the main agent, and 
                "the main agent will be steered into this turn under their headings.")
 ASK_NOTICE = ("Asks from the main agent will be steered into this turn under the heading "
               f"\"{HEADINGS[ASK]}\".")
+#: The line a prompt steered into a running child ends with.
+NEW_QUESTION = ("This is a new question: search for what it needs and cover it in your "
+                "final report. If your report is already held, do that search and send a "
+                "new report.")
+#: The first turns interface whose `Session.steer` takes `restart_limit`.
+RESTART_LIMIT_INTERFACE = 8
 STEP_S = 1.0
 STEER_WAIT_S = 5.0
 
@@ -312,12 +324,23 @@ def reset_current(parent: str, child: str, invocation: str, *,
             _write(state, whole)
 
 
-def format_entry(entry: Mapping[str, Any]) -> str:
-    """An entry as the child sees it: its exact heading, text and formatted sent time."""
+def format_entry(entry: Mapping[str, Any], *, restart_limit: bool = False) -> str:
+    """An entry as the child sees it: its exact heading, text and formatted sent time,
+    then `NEW_QUESTION` when it is steered with `restart_limit`."""
     kind = str(entry.get("kind") or "")
     heading = HEADINGS[kind]
-    return f"{heading}\n{entry.get('text') or ''}\n\nSent: " \
+    text = f"{heading}\n{entry.get('text') or ''}\n\nSent: " \
            f"{times.moment(float(entry.get('at') or 0), show_seconds=True)}"
+    return f"{text}\n\n{NEW_QUESTION}" if restart_limit else text
+
+
+def _takes_restart_limit(parent: str, child: str) -> bool:
+    """Whether the installed turns' `steer` takes `restart_limit`; logs why when not."""
+    found = modules.load("turns", interface=RESTART_LIMIT_INTERFACE)
+    if not found.ok:
+        log.info("child.feed-limit-kept parent=%s child=%s: prompts don't start the "
+                 "child's time limit again: %s", parent, child, found.reason)
+    return found.ok
 
 
 def _invocation(turns: Any, parent: str, invocation: str) -> tuple[str, dict | None]:
@@ -364,13 +387,17 @@ def _session_of(row: Any, turns: Any):
     return turns.find(session_id=session_id) if session_id else None
 
 
-def _steer(entry: Mapping[str, Any], row: Any, turns: Any) -> str:
+def _steer(entry: Mapping[str, Any], row: Any, turns: Any, *,
+           restart_limit: bool = False) -> str:
     session_obj = None
+    # An older turns' `steer` has no such parameter, so it is named only when it is on.
+    options = {"restart_limit": True} if restart_limit else {}
     try:
         session_obj = _session_of(row, turns)
         if session_obj is None:
             return "refused"
-        delivery = session_obj.steer(format_entry(entry), by=BY[str(entry["kind"])])
+        delivery = session_obj.steer(format_entry(entry, restart_limit=restart_limit),
+                                     by=BY[str(entry["kind"])], **options)
         while True:
             try:
                 result = delivery.wait_started(STEER_WAIT_S)
@@ -507,6 +534,7 @@ def run(parent: str, child: str, *, turns: Any = None,
         claim.__exit__(None, None, None)
         log.error("child.feed-no-turns parent=%s child=%s", parent, child)
         return 1
+    takes_restart: bool | None = None  # asked once, at the first prompt steered
     try:
         while True:
             with files.lock(lock_path(parent, child, whole)):
@@ -536,7 +564,13 @@ def run(parent: str, child: str, *, turns: Any = None,
             state_name, _answer = _invocation(turns, parent, str(current))
             if state_name == "open":
                 row = _child_row(parent, parent_request, child, str(current), turns)
-                if row is not None and _steer(entry, row, turns) == "started":
+                restart_limit = False
+                if row is not None and entry.get("kind") == PROMPT:
+                    if takes_restart is None:
+                        takes_restart = _takes_restart_limit(parent, child)
+                    restart_limit = takes_restart
+                if row is not None and _steer(entry, row, turns,
+                                              restart_limit=restart_limit) == "started":
                     _remove_front(parent, child, entry, whole)
                     log.info("child.feed-steered parent=%s child=%s invocation=%s kind=%s",
                              parent, child, current, entry.get("kind"))
@@ -571,8 +605,10 @@ __all__ = [
     "FEED_NOTICE",
     "HEADINGS",
     "KINDS",
+    "NEW_QUESTION",
     "PROMPT",
     "REPLY",
+    "RESTART_LIMIT_INTERFACE",
     "append_brief",
     "append_reply",
     "claim",

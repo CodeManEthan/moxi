@@ -2150,7 +2150,7 @@ class AskSession:
     def launched(self, invocation, launch, *, session_id=None):
         return {"taken": True, **self.turns.registry.state(invocation)}
 
-    def steer(self, text, *, by):
+    def steer(self, text, *, by, **_options):
         self.turns.steered.append((text, by))
         return SimpleNamespace(wait_started=lambda _wait_s: SimpleNamespace(KIND="started"))
 
