@@ -3,3 +3,5 @@
 # that no longer matches one. One line per site: <path> <enclosing scope> <call>.
 # search_memory's in-memory FTS5 tables (`:memory:`): no file is written.
 src/moxi_memory/connector/walk.py _Probe.__init__ sqlite3.connect
+# The memory snapshot review's in-memory FTS5 tables (`:memory:`): no file is written.
+src/moxi_memory/snapshot_review.py _in_memory sqlite3.connect

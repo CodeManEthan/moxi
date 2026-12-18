@@ -43,12 +43,13 @@ moxi doctor memory
 | `moxi memory status [--json]` | print the index's state (below) |
 | `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
 | `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
+| `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]...` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
 
 Exit codes: 0 a search that ran, with or without a hit, an ingest or rebuild asked for, a
 status with an index, and an export or import done; 1 no index, or one that can't be read,
 an export or import refused, an export whose commit or push failed, and an ingest or
 reindex while the index came from an export; 2 bad arguments or a setting
-memory can't use.
+memory can't use; 3 a snapshot cut refused.
 
 ### Search
 
@@ -342,6 +343,74 @@ turns ingest back on; `moxi memory reindex` then builds the index from the machi
 transcripts.
 
 Export and import run where memory runs, Linux and macOS.
+
+### Memory snapshots
+
+A memory snapshot is a frozen copy of what recall reads, as it stood just before a moment:
+for a hand test whose prompt the sessions after that moment have already seen, a
+snapshot cut before the prompt was first planned lets a test session find the answer
+only by digging back on its own. It is cut once per prompt and read by any number of
+runs.
+
+```sh
+moxi memory snapshot add p5 --at "2026-12-09 14:02" --prompt-file ~/tests/p5.md \
+    --keep-session 0190b000-0000-7000-8000-00000000a001
+```
+
+Everything dated before `--at` is kept and everything at or after it left out. Set it at
+or before the first record you know of that planned or discussed the test, not at the
+prompt's own time. The snapshot is a folder in the `snapshots` folder of memory's data
+folder, named by a random id; its name is kept in its manifest. It holds:
+
+- a trimmed copy of the index: the rows and tool-result tails dated before the moment,
+  of the sessions the snapshot keeps, with the text the trims took out purged from the
+  file, so no byte of it holds that text;
+- a list of the transcript files as they stood (sessions' cut list), each with the byte
+  it is read to: Claude Code, Codex and Pi only, since their sessions are append-only
+  files with a time on each record. A record dated before the moment that sits after a
+  later-dated line is left out, from the list and the index alike;
+- the session table and the recall log as they stood, with the queues emptied;
+- each notes folder as it stood: from the last commit before the moment for a folder in
+  a git work tree, else the files last changed before it. The notes root always; another
+  folder only when `--notes-dir` or `snapshot.notes_dirs` names it;
+- copies of memory's, sessions' and notes' config, pointed at the frozen parts;
+- `snapshot.toml`, the manifest, and `excluded.jsonl`, what was left out and why. Neither
+  holds any record's text.
+
+The cut runs no ingest and writes nothing in the live index, state, notes or config. It
+refuses until the live index has read everything before the moment: each folder answered
+by a walk that started after it, nothing to read again and nothing waiting. Run
+`moxi memory ingest`, wait, and cut again. A cut that fails or is stopped leaves only a
+part folder, which a later cut removes. Every session that ran in a snapshot seat is left
+out of every later snapshot.
+
+**Markers** keep test material out. Each line of a file in `snapshot.marker_files` or
+named by `--markers` is a marker, and so is the prompt file's first twelve words; a line
+of fewer than `snapshot.marker_min_words` words stops the cut, naming its file and line,
+so a heading can't sweep away most sessions (blank lines are skipped). A session whose
+records before the moment hold a marker is cut just before the first one, keeping its
+lead-up; a notes file that holds one is left out. The index is searched by default; it
+holds only the end of each tool result, so `--sweep-transcripts` also reads every
+transcript file up to the moment, which takes minutes on a large machine. A marker in a
+message you typed (or one whose harness doesn't say who wrote it) is not cut alone, since
+it may be where you first said it: the cut refuses until you cut that session just before
+it (`--cut-session ID`), keep it to the moment with the marker not applied
+(`--keep-session ID`), or leave it out (`--exclude-session ID`).
+
+**The review** runs with `--prompt-file`. It reads the live index and the frozen notes
+over the `snapshot.review_days` before the moment and lists, oldest first, every record
+holding the prompt's opening and the `snapshot.review_shown` records that share most of
+its subject: each word of the prompt, glue words dropped, weighs more the fewer records
+hold it, and a record scores the weights of the words it holds. Each line shows the
+session or notes file, the time, who wrote it, the words it shares and a snippet. Until
+each listed record is settled, the cut refuses and prints them. Settle a session by
+leaving it out or keeping it as unrelated (`--exclude-session`, `--keep-session`), a notes
+file by `--exclude-notes PATH` or `--keep-notes PATH`, or move `--at` earlier. The review
+is an aid, not a proof: a plan that shares few of the prompt's words can go unlisted.
+The manifest keeps how each listed record was settled and a SHA-256 of the prompt, never
+its text.
+
+Memory runs on Linux and macOS, so snapshots do.
 
 ## What each session gets
 
@@ -852,6 +921,12 @@ effect at the next read.
 | `recall.chat.enabled` | `false` | whether the connector's `recall` tool starts recalls for a chat in the Claude apps; each recall spends tokens |
 | `recall.chat.running_max` | `2` | the most chat recalls of one conversation running at once, 1 to 5; past it a call starts none (`busy`) |
 | `recall.chat.drop_after_s` | `900` | how long a chat recall's piece waits to be handed over before it is dropped, in seconds, 60 to 86400 |
+| `snapshot.exclude_notes` | `[]` | globs under each notes folder that every memory snapshot leaves out: the folders that hold hand-test sets |
+| `snapshot.notes_dirs` | `[]` | notes folders outside the notes root that every snapshot also freezes; absolute or starting with `~` |
+| `snapshot.marker_files` | `[]` | files of marker lines, such as the prompts of each hand-test set; absolute or starting with `~` |
+| `snapshot.marker_min_words` | `8` | the fewest words a marker line may hold; at least 1 |
+| `snapshot.review_days` | `7` | how many days before a snapshot's moment the review reads; at least 1 |
+| `snapshot.review_shown` | `30` | how many of the records sharing most of the prompt's words the review lists; at least 1 |
 
 A config that still sets a retired key is refused, with what to set instead:
 
@@ -873,8 +948,10 @@ lists off, take `memory` off turns' `start.order`.
 memory reads no environment variable of its own. Its folders move with the core's, like
 every module's: the session table, the writer lock and the rebuild lock in its state
 folder (`~/.local/state/moxi/memory` by default), with the recall folder, `subconscious/`
-(the chat recall's state and the old log), there, and the index in the `index` folder
-of its cache folder (`~/.cache/moxi/memory/index`). `moxi paths memory` prints both.
+(the chat recall's state and the old log), there, the index in the `index` folder
+of its cache folder (`~/.cache/moxi/memory/index`), and the memory snapshots in the
+`snapshots` folder of its data folder (`~/.local/share/moxi/memory/snapshots`).
+`moxi paths memory` prints them.
 
 ## A recall child of your own
 

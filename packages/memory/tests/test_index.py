@@ -281,6 +281,42 @@ def test_a_generation_written_by_a_newer_memory_is_unreadable():
         index.open_read()
 
 
+def test_the_writer_refuses_a_snapshots_generation_and_writes_nothing_in_it():
+    ingest_once("frozen text")
+    with index.writer() as w:
+        conn = w.connect()
+        index.meta_set(conn, index.SNAPSHOT_AT_KEY, 1_700_000_000.0)
+        conn.close()
+    before = index.db_path(1).read_bytes()
+    with index.writer() as w:
+        with pytest.raises(index.SnapshotIndex, match="snapshot"):
+            w.connect()
+        with pytest.raises(index.SnapshotIndex, match="snapshot"):
+            w.new_generation()
+    assert index.db_path(1).read_bytes() == before
+    assert index.generations() == [1]
+    with index.open_read() as reader:  # a reader still reads it
+        assert reader.conn.execute("SELECT text FROM rows").fetchall() == [("frozen text",)]
+
+
+@pytest.mark.parametrize("left", ["newer", "damaged"])
+def test_a_new_generation_is_made_over_one_a_newer_memory_wrote_or_damaged(left):
+    ingest_once()
+    if left == "newer":
+        with index.writer() as w:
+            conn = w.connect()
+            conn.execute("PRAGMA user_version = 99")
+            conn.close()
+    else:
+        index.db_path(1).write_bytes(b"this is not a database at all" * 100)
+    before = index.db_path(1).read_bytes()
+    with index.writer() as w:
+        n, conn = w.new_generation()
+        conn.close()
+    assert n == 2 and index.generations() == [1, 2]
+    assert index.db_path(1).read_bytes() == before
+
+
 def test_a_pointer_to_nothing_is_replaced_by_a_new_generation():
     ingest_once()
     index.db_path(1).unlink()
