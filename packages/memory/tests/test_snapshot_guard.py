@@ -4,6 +4,7 @@ notes passes, a write anywhere in the snapshot is refused, a loopback address is
 and a call it can't judge is refused. Outside a seat it never acts. Calls are turns' own
 `ToolCall`; turns' guard loader reads the installed entry points."""
 
+import importlib
 import json
 import os
 import sys
@@ -14,11 +15,11 @@ import pytest
 from moxi import modules
 from moxi.paths import Layout, claude_home
 from moxi_sessions import api as sessions
-from moxi_sessions import readguard
 
 from moxi_memory import index, links, module, snapshot, snapshot_guard, snapshot_seat
 
 turns = modules.load("turns").api
+readguard = importlib.import_module("moxi_sessions.readguard")
 
 SESSION = "0190b000-0000-7000-8000-00000000b002"
 AT = float(int(time.time()) - 3600)
@@ -259,7 +260,7 @@ def test_the_refusal_points_to_the_frozen_notes_and_sessions_and_names_no_snapsh
 # -- the registration ------------------------------------------------------------------
 
 def test_turns_loads_the_guard_from_memorys_entry_point():
-    from moxi_turns import guards
+    guards = importlib.import_module("moxi_turns.guards")
 
     loaded = guards.load(on=[snapshot_guard.GUARD_ID])
     found = {f.id: f for f in (*loaded.on, *loaded.off)}
