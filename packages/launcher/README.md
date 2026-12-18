@@ -2444,9 +2444,12 @@ turns can't reach. Its wall-clock bound ends it either way, and a kept-open run 
 file-access card or any other question card) is marked held in `queue list` and told to
 its notify name once per showing. A general agy card's notice quotes its question; the
 file-access card keeps its screen-name notice. The waiter presses nothing and ends
-nothing. Agy's quota card is different: the waiter reads its `Resets in` duration,
-records that the run's harness and account have no room until then, sends one notice and
-ends the run. A duration it cannot parse holds room for 24 hours and says so in the
+nothing. Agy's quota card is different: the waiter reads its reset — a `Resets in`
+duration on the 1.5.x card, or a clock time such as `Resets 10:47 PM.` on agy 1.6.0's
+card, read as that time's next occurrence in the machine's local zone — records that
+the run's harness and account have no room until then, sends one notice quoting the
+card's own first sentence and ends the run, pressing nothing in 1.6.0's picker below
+the input box. A reset it cannot parse holds room for 24 hours and says so in the
 notice. The tick applies that hold to every rotation entry for the same harness and
 account before it asks usage, and `queue list` prints when room is expected. No agy
 usage command runs.

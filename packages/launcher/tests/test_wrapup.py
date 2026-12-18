@@ -33,6 +33,7 @@ TICK_SETTINGS = tick._settings
 WRAP_RULE = ('\n[rotation.a1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n'
              'wrap_marks = [{ window = "5h", percent = 80 }]\n')
 QUOTA_CAPTURE = Path(__file__).parent / "fixtures" / "agy-1.5.32-quota-card.txt"
+QUOTA_CAPTURE_160 = Path(__file__).parent / "fixtures" / "agy-1.6.0-quota-card.txt"
 
 
 @pytest.fixture(autouse=True)
@@ -1070,10 +1071,7 @@ def test_an_agy_quota_card_records_tells_and_exits_once(tmp_path, monkeypatch):
 
     [event] = events(job, "quota-card")
     assert event.detail == {
-        "card": (
-            "⚠ Individual quota reached. Please upgrade your subscription to increase "
-            "your limits."
-        ),
+        "card": "Individual quota reached.",
         "entry": "a1",
         "harness": "antigravity",
         "request_id": job.request_id,
@@ -1085,6 +1083,62 @@ def test_an_agy_quota_card_records_tells_and_exits_once(tmp_path, monkeypatch):
     quota_notices = [event for event in events(job, "notice")
                      if "stopped at agy's quota card" in event.detail.get("text", "")]
     assert len(quota_notices) == 1
+    assert exits == [job.request_id]
+    assert api.keys == []
+
+
+def test_an_agy_1_6_0_quota_card_with_picker_open_records_tells_and_exits_once(
+        tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    job = running(tmp_path, rule="")
+    seen_at = "2026-12-17T03:45:00Z"
+    monkeypatch.setattr(store, "now", lambda: seen_at)
+    api = HeldApi(
+        name="AGY_QUOTA",
+        rows=QUOTA_CAPTURE_160.read_text().splitlines(),
+    )
+    clock = Clock()
+    exits = []
+    conn = store.connect()
+    try:
+        fresh = queue_store.find(conn, job.job_id)
+        assert fresh is not None
+        run = {**fresh.last_run, "usage_account": "neon"}
+        queue_store.update(conn, fresh.seq, runs=[run])
+        watch = held_watch(
+            conn,
+            job,
+            api,
+            clock,
+            exit_session=lambda request_id: exits.append(request_id) or SimpleNamespace(
+                exit_code=0, data={"outcome": "exited"}),
+        )
+        row = held_row(conn, job)
+        watch(row)
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+    finally:
+        conn.close()
+
+    moment = datetime(2026, 12, 17, 3, 45, tzinfo=timezone.utc)
+    local = datetime.fromtimestamp(moment.timestamp()).astimezone()  # noqa: MX7 -- the machine zone the parse must use
+    naive = datetime(local.date().year, local.date().month, local.date().day, 22, 47)
+    want = naive.astimezone(timezone.utc)  # noqa: MX7 -- the machine zone the parse must use
+    if want.timestamp() <= moment.timestamp():
+        day = local.date() + timedelta(days=1)
+        naive = datetime(day.year, day.month, day.day, 22, 47)
+        want = naive.astimezone(timezone.utc)  # noqa: MX7 -- the machine zone the parse must use
+    [event] = events(job, "quota-card")
+    assert event.detail["card"] == "You've reached your Google AI Pro quota limit."
+    assert event.detail["room_at"] == want.timestamp()
+    assert event.detail["harness"] == "antigravity"
+    assert event.detail["usage_account"] == "neon"
+    quota_notices = [event for event in events(job, "notice")
+                     if "stopped at agy's quota card" in event.detail.get("text", "")]
+    assert len(quota_notices) == 1
+    assert "\"You've reached your Google AI Pro quota limit.\"" \
+        in quota_notices[0].detail["text"]
     assert exits == [job.request_id]
     assert api.keys == []
 

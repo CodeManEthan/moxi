@@ -2,14 +2,14 @@
       ▄▀▀▄        Antigravity CLI 1.5.32
      ▀▀▀▀▀▀       {account email} (Google AI Pro)
     ▀▀▀▀▀▀▀▀      Gemini 4 Neon (High)
-   ▄▀▀    ▀▀▄     ~/tmp/he-b24-live-2/green
+   ▄▀▀    ▀▀▄     /scratch/green
   ▄▀▀      ▀▀▄
 
 ────────────────────────────────────────────────────────────
 > Brief from launcher, launched by {user}
 
   When you stop before the work is done, write your hand-off to
-  ~/tmp/he-b24-live-2/home-green/state/launcher/queue/b24-green/1.md
+  /scratch/home-green/state/launcher/queue/b24-green/1.md
   .
   Its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
 
@@ -19,7 +19,7 @@
 
 ⚠ Individual quota reached. Please upgrade your subscription to increase your
 limits. Resets in 41h26m2s.
-Error ID: 6a288fe5-1e76-43d7-b7bb-6988c58f2000-1
+Error ID: 00000000-0000-0000-0000-000000000000-1
 
 ────────────────────────────────────────────────────────────────────────────────
 > Auto mode: edits & safe commands auto-approved (shift+tab to cycle)

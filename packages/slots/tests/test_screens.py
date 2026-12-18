@@ -246,7 +246,14 @@ def test_agy_file_access_wins_before_the_general_card():
 LIVE_CARD = (
     "⚠ Individual quota reached. Please upgrade your subscription to increase your",
     "limits. Resets in 41h26m2s.",
-    "Error ID: 6a288fe5-1e76-43d7-b7bb-6988c58f2000-1",
+    "Error ID: 00000000-0000-0000-0000-000000000000-1",
+)
+
+LIVE_CARD_160 = (
+    "⚠ You've reached your Google AI Pro quota limit. Resets 10:47 PM.",
+    "Upgrade to AI Ultra:",
+    "https://antigravity.google/g1-upgrade?utm_campaign=argon_cli_limit",
+    "Error ID: 00000000-0000-0000-0000-000000000000-1",
 )
 
 
@@ -338,6 +345,69 @@ def test_agy_quota_reads_no_card_whose_reset_wraps_away_from_resets_in():
     held = match(AGY_QUOTA, foot_pane(block), 80)
     assert not held.present and not held.full
     assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_matches_the_live_1_6_0_card_with_the_picker_open():
+    text = (Path(__file__).parent / "fixtures" / "agy-1.6.0-quota-card.txt").read_text()
+    held = match(AGY_QUOTA, text, 80)
+    assert held.present and held.full, held.why
+    assert held.rows == LIVE_CARD_160
+    assert find(SCREENS, text, 80).screen is AGY_QUOTA
+
+
+def test_agy_quota_matches_a_1_6_0_card_whose_reset_text_is_free():
+    block = ("⚠ You've reached your Google AI Pro quota limit. Resets Dec 18, 10:47 PM.",
+             "Upgrade to AI Ultra:", LIVE_CARD_160[2], LIVE_CARD_160[3])
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert held.present and held.full, held.why
+    assert held.rows == block
+
+
+def test_agy_quota_reads_no_1_6_0_card_whose_clock_reset_wraps():
+    block = ("⚠ You've reached your Google AI Pro quota limit. Resets 10:47",
+             "PM.", "Upgrade to AI Ultra:", LIVE_CARD_160[3])
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_1_6_0_card_whose_first_row_wraps_before_quota_limit():
+    block = ("⚠ You've reached your Google AI Pro",
+             "quota limit. Resets 10:47 PM.", "Upgrade to AI Ultra:", LIVE_CARD_160[3])
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_mixed_form_card():
+    block = ("⚠ You've reached your Google AI Pro quota limit.",
+             "limits. Resets in 41h26m2s.", LIVE_CARD_160[3])
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+    block_15 = (LIVE_CARD[0], "limits. Resets 10:47 PM.", LIVE_CARD[2])
+    held = match(AGY_QUOTA, foot_pane(block_15), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_the_1_6_0_picker_alone_below_the_box_reads_neither_quota_nor_card():
+    rule = "─" * 80
+    text = "\n".join([
+        "working", "", rule,
+        "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+        rule, "Antigravity CLI  quota limit reached",
+        "Quota limit reached  (Google AI Pro)", "", "> Upgrade to AI Ultra",
+        "  Higher rate limits and faster quota refreshes", "  Add AI credits",
+        "  Purchase top-up credits in your browser", "  Switch model",
+        "  Continue with another available model (/model)", "  Not now",
+        "  Wait until quota resets 10:47 PM", "",
+        "Keyboard: ↑/↓ Navigate  enter Select  esc Close", "",
+        "                                                     auto · Gemini 4 Neon · high",
+        ""])
+    assert not match(AGY_QUOTA, text, 80).present
+    assert not match(AGY_CARD, text, 80).present
+    assert find(SCREENS, text, 80) is None
 
 
 def test_agy_card_counts_markers_only_on_numbered_option_rows():

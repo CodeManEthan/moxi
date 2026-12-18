@@ -63,6 +63,7 @@ _ESC = re.compile(r"\x1b[@-Z\\-_]")
 _INDEX = re.compile(r"\d+\.\s+")
 _CARD_INDEX = re.compile(r"(\d+)\.\s+")
 _FOOT_RESET = re.compile(r"\bResets in\s+((?:\d+[dhms])+)\b")
+_FOOT_CLOCK = re.compile(r"\bResets\s+(?!in\s)\S.*\.\s*$")
 
 
 @dataclass(frozen=True)
@@ -211,7 +212,7 @@ AGY_FILE_ACCESS = Screen(
 #: never answers it.
 AGY_QUOTA = Screen(
     name="AGY_QUOTA",
-    phrases=("Individual quota reached", "Resets in"),
+    phrases=("⚠", "Resets", "Error ID:"),
     option=None, move=False, then=GONE, marker=">", ruled=False,
     answerable=False, foot=True)
 
@@ -285,11 +286,14 @@ def foot_block(text: str, width: int) -> tuple[str, ...] | None:
 
 
 def _is_foot_card(block: tuple[str, ...]) -> bool:
-    if not block[0].strip().startswith("⚠ Individual quota reached"):
+    if not block[-1].strip().startswith("Error ID:"):
         return False
-    if not any(_FOOT_RESET.search(row) for row in block):
-        return False
-    return block[-1].strip().startswith("Error ID:")
+    first = block[0].strip()
+    if first.startswith("⚠ Individual quota reached"):
+        return any(_FOOT_RESET.search(row) for row in block)
+    if first.startswith("⚠ You've reached your") and "quota limit" in first:
+        return any(_FOOT_CLOCK.search(row.strip()) for row in block)
+    return False
 
 
 def bare(row: str, marker: str = MARKER) -> str:

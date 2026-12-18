@@ -3816,8 +3816,12 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
     assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20)"
 
 
+@pytest.mark.parametrize("card_text", [
+    "Individual quota reached.",
+    "You've reached your Google AI Pro quota limit.",
+])
 def test_a_quota_card_holds_every_entry_on_its_account_and_listing_shows_it(
-        brief, tmp_path):
+        brief, tmp_path, card_text):
     from moxi_launcher import room
 
     class AccountUsage(Usage):
@@ -3890,11 +3894,12 @@ usage_account = "other"
                 seen_at=store.stamp(at),
                 slot="3",
                 request_id="r-old",
-                card_text="Individual quota reached",
+                card_text=card_text,
             ),
         )
     finally:
         conn.close()
+    add(brief, tmp_path, "--id", "k")
 
     usage = AccountUsage()
     launcher = Launcher()
@@ -3910,9 +3915,13 @@ usage_account = "other"
     lines = "\n".join(tick.listing(room_api=usage).lines)
     for entry in ("neon-one", "neon-two"):
         assert (f"{entry}  antigravity, in rotation, running 0 of 1, no room: "
-                f"agy's quota card: Individual quota reached, room expected {expected}") \
+                f"agy's quota card: {card_text}, room expected {expected}") \
             in lines
     assert "other  antigravity, in rotation, running 1 of 1, room" in lines
+    waiting = find("k")
+    assert waiting.state == "waiting", (waiting.state, waiting.reason)
+    assert f"agy's quota card: {card_text} (room expected {expected})" \
+        in waiting.reason
 
 
 # -- queue remove --end and a waiter settling meanwhile --------------------------------------

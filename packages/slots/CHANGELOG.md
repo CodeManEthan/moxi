@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- `AGY_QUOTA` recognizes Antigravity CLI's quota card at the transcript's foot.
+- `AGY_QUOTA` recognizes Antigravity CLI's quota card at the transcript's foot, in
+  both its 1.5.x form (`Individual quota reached`, `Resets in`) and agy 1.6.0's form
+  (`You've reached your ... quota limit`, a `Resets` clock time), each whole.
   `read_screen` can report it, while `answer_screen` refuses it because the card is read
   only.
 - The exit dialog's background-work table is read when Claude Code pads it and wraps it

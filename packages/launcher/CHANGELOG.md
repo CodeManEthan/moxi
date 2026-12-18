@@ -3,7 +3,11 @@
 ## Unreleased
 
 - A queued Antigravity slot run now reads the quota card's reset, records no room for
-  that harness and account, tells the run's notify name and ends the run. The tick and
+  that harness and account, tells the run's notify name and ends the run. Both card
+  forms are read: the 1.5.x `Resets in` duration and agy 1.6.0's clock time (for
+  example `Resets 10:47 PM.`), which holds to that time's next occurrence in the
+  machine's local zone. The notice, the event and the no-room line quote the card's
+  own first sentence. The tick and
   `queue list` hold every matching rotation entry until that reset. An unread reset
   holds for 24 hours and says so in the notice. `moxi launcher queue release --room
   ENTRY` clears the hold early. The launcher never runs `agy usage` for this check.
