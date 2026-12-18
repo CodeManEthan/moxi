@@ -813,38 +813,49 @@ class AcpHost(Harness):
 
     def _update(self, update: dict, *, session_id: object = None) -> None:
         kind = update.get("sessionUpdate")
-        chat_item = None
-        if not self._replaying or self._recording_replay:
-            chat_item = self._chat_update(update, session_id=session_id)
         if kind == "config_option_update":
             self._remember_options(update)
+        queued, turn_id = self._route_update(update, session_id=session_id)
+        if not queued and (not self._replaying or self._recording_replay):
+            self._chat_update(update, session_id=session_id, turn_id=turn_id)
+
+    def _route_update(self, update: dict, *, session_id: object = None,
+                      ) -> tuple[bool, str | None]:
+        """Route one update to turns; return whether it was queued, and its turn.
+
+        A self-started turn opens here, before the chat item is made, so the item's
+        first change already carries the turn id. An update queued while the session
+        opens is projected when it is routed again.
+        """
+        kind = update.get("sessionUpdate")
         with self._lock:
+            turn_id = self._turn_id
             if self._replaying:
-                return
+                return False, turn_id
             if kind == "subagent_update":
                 child = update.get("sessionId") or update.get("subagentId") \
                     or update.get("id") or session_id
                 if isinstance(child, str) and child and child != self.session_id \
                         and child not in self._own_session_ids:
                     self._register_child(child, update)
-                return
+                return False, turn_id
             if isinstance(session_id, str):
                 if self._opening_updates is not None:
                     if session_id in self._own_session_ids:
-                        return
+                        return False, turn_id
                     self._opening_updates.append((update, session_id))
-                    return
+                    return True, turn_id
                 if session_id != self.session_id:
                     if session_id in self._own_session_ids:
-                        return
+                        return False, turn_id
                     if self.session_id is not None or self._own_session_ids:
                         self._register_child(session_id, update)
-                        return
+                        return False, turn_id
             if kind == "tool_call":
                 call_id = update.get("toolCallId") or update.get("id")
                 if isinstance(call_id, str) and call_id:
                     if call_id in self._seen_tool_calls:
-                        return
+                        return False, turn_id
                     self._seen_tool_calls.add(call_id)
             open_turn = self._turn_id is not None
             since = None if self._last_closed_at is None \
@@ -856,8 +867,6 @@ class AcpHost(Harness):
                     self._turn_self_started = True
                     self._answer = []
                     self.endpoint.turn_started(turn_id)
-                    if chat_item is not None:
-                        self._chat.change(chat_item, turn_id=turn_id)
                 else:
                     self.late_pieces += 1
             if kind == "agent_message_chunk" and (open_turn or self._turn_id is not None):
@@ -865,14 +874,13 @@ class AcpHost(Harness):
                 text = content.get("text") if isinstance(content, dict) else None
                 if isinstance(text, str):
                     self._answer.append(text)
+            turn_id = self._turn_id
             if self._turn_self_started and self.profile.idle_signal == kind:
-                turn_id = self._turn_id
                 self._turn_id = None
                 self._turn_self_started = False
                 self._last_closed_at = time.monotonic()
                 self.endpoint.turn_ended(turn_id, "answer")
-        if kind in METADATA_UPDATES:
-            return
+        return False, turn_id
 
     # -- chat and options -------------------------------------------------------
 
@@ -881,11 +889,11 @@ class AcpHost(Harness):
         if endpoint is not None:
             endpoint.chat_items(items, cursor)
 
-    def _chat_update(self, update: dict, *, session_id: object = None) -> str | None:
+    def _chat_update(self, update: dict, *, session_id: object = None,
+                     turn_id: str | None = None) -> str | None:
         kind = update.get("sessionUpdate")
         sid = session_id if isinstance(session_id, str) else self.session_id
         agent_id = sid if sid and sid != self.session_id else None
-        turn_id = self._turn_id
         group = f"{sid}:{turn_id}:{kind}"
         if kind == "user_message_chunk" and not self._recording_replay:
             return None
