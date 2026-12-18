@@ -699,7 +699,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         _check_declaration(declaration, declared_check, env)
     resolved = _named(request, resolved, env)
 
-    ids = _with_ids(request, resolved.harness)
+    ids = _with_ids(request, resolved.harness, _target_of(resolved))
     child, base = _child_base(request, caller)
     composition = compose.build(ids, resolved, env=env, child_env=child,
                                 create=True, fork_of_name=_parent_name(reuse_parent))
@@ -832,8 +832,8 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     if getattr(request, "replay", False):
         caller = dict(os.environ if env is None else env)
         child, _ = _child_base(request, caller)
-        composition = compose.build(_with_ids(request, resolved.harness), resolved,
-                                    env=env, child_env=child)
+        ids = _with_ids(request, resolved.harness, _target_of(resolved))
+        composition = compose.build(ids, resolved, env=env, child_env=child)
     else:
         composition = compose.build(request, resolved, env=env,
                                     fork_of_name=_parent_name(reuse_parent))
@@ -1698,9 +1698,14 @@ def _comms_api():
     return presets.comms_api()
 
 
-def _with_ids(request, harness: str):
+def _target_of(resolved) -> str:
+    return str(resolved.values.get("target") or getattr(resolved, "target", "") or "")
+
+
+def _with_ids(request, harness: str, target: str = ""):
     """`request` with its request id, and the session id of a launch whose harness the
-    launcher mints it for (`store.MINTED`), minted when it gives none. A resume's session
+    launcher mints it for (`store.MINTED`), minted when it gives none. A launch on the
+    `acp` target is never minted one: the ACP adapter mints it. A resume's session
     id is the one it resumes, never minted; a replay that has none to resume is
     refused."""
     if getattr(request, "replay", False):
@@ -1711,7 +1716,7 @@ def _with_ids(request, harness: str):
                 raise Refusal("resume", f"launch {request.row.request_id} has no session id "
                                         "to resume", "a Codex launch made without turns' "
                                                      "host has none: use codex resume")
-        elif harness in store.MINTED and not session_id:
+        elif harness in store.MINTED and not session_id and target != "acp":
             session_id = str(uuid.uuid4())
         return dataclasses.replace(request,
                                    request_id=request.request_id or str(uuid.uuid4()),
@@ -1726,7 +1731,7 @@ def _with_ids(request, harness: str):
     reuse = getattr(request, "reuse", None)
     if reuse is not None and reuse.kind == "resume":
         session_id = reuse.session_id
-    if harness in store.MINTED and not session_id:
+    if harness in store.MINTED and not session_id and target != "acp":
         session_id = str(uuid.uuid4())
     return SimpleNamespace(**given, request_id=request_id, session_id=session_id)
 
