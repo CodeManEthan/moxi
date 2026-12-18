@@ -80,7 +80,7 @@ def test_card_parses_each_duration_part(duration, seconds):
 
 
 def test_card_reads_the_live_wrapped_1_5_32_capture():
-    found = quota.card(QUOTA_CAPTURE.read_text().splitlines(), seen_at=NOW)
+    found = quota.card(QUOTA_CAPTURE.read_text(encoding="utf-8").splitlines(), seen_at=NOW)
     assert found.parsed
     assert found.text == "Individual quota reached."
     assert found.room_at == (NOW + timedelta(hours=41, minutes=26, seconds=2)).timestamp()
@@ -144,7 +144,7 @@ def test_a_clock_reset_that_does_not_parse_holds_for_24_hours(reset):
 
 def test_card_reads_the_live_1_6_0_capture():
     seen_at = _chicago(2026, 12, 17, 21, 45)
-    found = quota.card(QUOTA_CAPTURE_160.read_text().splitlines(),
+    found = quota.card(QUOTA_CAPTURE_160.read_text(encoding="utf-8").splitlines(),
                        seen_at=seen_at, zone=CHICAGO)
     assert found.parsed
     assert found.text == "You've reached your Google AI Pro quota limit."
