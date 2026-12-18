@@ -15,7 +15,7 @@ import pytest
 
 from moxi import modules, paths as core_paths
 from moxi.config import Schema
-from moxi_cache import api, claude, clock, module, timer
+from moxi_cache import api, claude, clock, module, opencode, timer
 from moxi_sessions import api as sessions_api
 
 from conftest import claude_config, write_cache_config
@@ -49,6 +49,16 @@ def test_interface_1_holds_its_names():
     assert "subagents-unreadable" in api.CODES
     assert api.KINDS == ("warm", "cold", "fresh", "no-cache", "unknown")
     assert repr(api.MISSING) == "MISSING"
+
+
+@pytest.mark.parametrize("public_module", [api, opencode])
+def test_touched_export_lists_are_sorted_one_entry_per_line(public_module):
+    source = Path(public_module.__file__).read_text(encoding="utf-8")
+    match = re.search(r"^__all__ = \[\n(?P<body>.*?)^\]$", source, re.MULTILINE | re.DOTALL)
+    assert match is not None
+    assert match.group("body").splitlines() == [
+        f'    "{name}",' for name in sorted(public_module.__all__)
+    ]
 
 
 def test_the_last_requests_signature_is_fixed():

@@ -6,12 +6,13 @@ Every read here is against tmp paths, through sessions' own transcript builder.
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
 from conftest import assistant_line, deny_reading, transcript, user_line
 
-from moxi_cache import api
+from moxi_cache import api, opencode
 
 SESS = "aaaaaaaa-1111-4111-8111-111111111111"
 AGENT_A = "a0190b0000000001"
@@ -228,6 +229,30 @@ def test_an_opencode_session_with_no_children_or_requests(tmp_path):
     s = oc_db(tmp_path, model=("openai", "gpt-5.6-sol"))
     got = api.last_requests("opencode", s.id, cache_source=str(s.db.write()), now=NOW)
     assert (got.kind, got.main_at, got.subagents) == ("read", None, ())
+
+
+def test_an_opencode_main_session_with_a_pending_revert_is_unknown(tmp_path):
+    from test_opencode_clock import NOW, oc_db, request
+
+    pair = ("openai", "gpt-5.6-sol")
+    revert = json.dumps({"messageID": "msg_000000000000000TestRevert"},
+                        separators=(",", ":"))
+    s = oc_db(tmp_path, request(NOW - 60, *pair), model=pair, revert=revert)
+    got = api.last_requests("opencode", s.id, cache_source=str(s.db.write()), now=NOW)
+    assert (got.kind, got.code, got.reason) == ("unknown", "revert", opencode.REVERT)
+
+
+def test_an_opencode_child_session_with_a_pending_revert_is_unknown(tmp_path):
+    from test_opencode_clock import NOW, oc_db, request
+
+    pair = ("openai", "gpt-5.6-sol")
+    revert = json.dumps({"messageID": "msg_000000000000000TestRevert"},
+                        separators=(",", ":"))
+    s = oc_db(tmp_path, request(NOW - 120, *pair), model=pair)
+    child = s.child(model=pair, revert=revert)
+    request(NOW - 60, *pair)(child)
+    got = api.last_requests("opencode", s.id, cache_source=str(s.db.write()), now=NOW)
+    assert (got.kind, got.code, got.reason) == ("unknown", "revert", opencode.REVERT)
 
 
 @pytest.mark.parametrize("case, code", [("no-source", "no-source"),

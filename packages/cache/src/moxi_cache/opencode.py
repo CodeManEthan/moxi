@@ -291,7 +291,9 @@ def _newest_at(cache_source, session_id, now) -> float | None:
     Raises Unread."""
     session = _Session(cache_source, session_id)
     try:
-        last = _last_request(session.messages())
+        messages = session.messages()
+        session.no_revert()
+        last = _last_request(messages)
     finally:
         session.close()
     if last is None:
@@ -394,4 +396,10 @@ def _no_request(row, session_records, turned) -> Clock:
     return Clock(FRESH)
 
 
-__all__ = ["HARNESS", "read", "next_pair", "Unread", "last_requests"]
+__all__ = [
+    "HARNESS",
+    "Unread",
+    "last_requests",
+    "next_pair",
+    "read",
+]
