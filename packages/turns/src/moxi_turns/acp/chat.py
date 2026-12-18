@@ -11,8 +11,8 @@ from typing import Any, Callable
 class Chat:
     """Latest chat items plus a cursor-ordered change log."""
 
-    def __init__(self, changed: Callable[[list[dict[str, Any]], int], None]):
-        self._changed = changed
+    def __init__(self, publish: Callable[[list[dict[str, Any]], int], None]):
+        self._publish = publish
         self._lock = threading.RLock()
         self._items: dict[str, dict[str, Any]] = {}
         self._changes: list[dict[str, Any]] = []
@@ -40,7 +40,7 @@ class Chat:
             item = {"id": item_id, "kind": kind, "at": time.time(), **fields}
             self._items[item_id] = item
             changed, cursor = self._record(item)
-        self._changed([changed], cursor)
+        self._publish([changed], cursor)
         return item_id
 
     def change(self, item_id: str, **fields: Any) -> bool:
@@ -50,7 +50,7 @@ class Chat:
                 return False
             item.update(fields)
             changed, cursor = self._record(item)
-        self._changed([changed], cursor)
+        self._publish([changed], cursor)
         return True
 
     def append(self, kind: str, text: str, *, group: str, **fields: Any) -> str:
@@ -69,7 +69,7 @@ class Chat:
                 item["text"] = str(item.get("text") or "") + text
                 item.update(fields)
             changed, cursor = self._record(item)
-        self._changed([changed], cursor)
+        self._publish([changed], cursor)
         return str(item["id"])
 
     def _record(self, item: dict[str, Any]) -> tuple[dict[str, Any], int]:

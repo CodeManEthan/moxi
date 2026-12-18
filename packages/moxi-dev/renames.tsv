@@ -9107,3 +9107,5 @@ rounds	packages/rounds/src/moxi_rounds/places.py	"""What a step marker names: th
 rounds	packages/rounds/src/moxi_rounds/removal.py	return Kept(place, "A4", f"its marker names {marker.round} {marker.step}, "	keep	round	round
 rounds	packages/rounds/tests/test_step_scratch.py	assert all(one["round"] == ROUND and one["kind"] == "step" for one in renamed)	keep	round	round
 rounds	packages/rounds/tests/test_step_scratch.py	assert one["round"] == ROUND and one["kind"] == "step" and one["gone"] is True	keep	round	round
+turns	packages/turns/src/moxi_turns/acp/host.py	state="closed")	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	assert item["state"] == "closed" and item["interaction"]["how"] == "answered"	keep	closed	closed
