@@ -387,6 +387,67 @@ def test_limits_interrupted_read_is_not_stored(installed_reader, monkeypatch):
     assert stored["tried_at"] == NOW
 
 
+def test_limits_store_error_from_command_read_becomes_a_reason(
+        installed_reader, monkeypatch):
+    def boom(*a, **kw):
+        raise RuntimeError("store boom")
+
+    monkeypatch.setattr(readings, "command_read", boom)
+    result = limits_mod.limits(harness="grok", now=NOW)
+    row = next(r for r in result.rows if r.harness == "grok")
+    assert row.state == "unavailable" and "does not read" in row.reason
+
+
+def test_limits_store_error_from_claim_becomes_a_reason(
+        installed_reader, monkeypatch):
+    def boom(*a, **kw):
+        raise RuntimeError("store boom")
+
+    monkeypatch.setattr(readings, "claim_command_read", boom)
+    result = limits_mod.limits(harness="grok", now=NOW)
+    row = next(r for r in result.rows if r.harness == "grok")
+    assert row.state == "unavailable" and "does not read" in row.reason
+
+
+def test_limits_process_root_error_becomes_a_reason(
+        installed_reader, monkeypatch):
+    def boom(*a, **kw):
+        raise RuntimeError("root boom")
+
+    monkeypatch.setattr(limits_mod, "_is_process_root", boom)
+    result = limits_mod.limits(harness="grok", now=NOW)
+    row = next(r for r in result.rows if r.harness == "grok")
+    assert row.state == "unavailable" and "does not read" in row.reason
+
+
+def test_limits_store_error_from_note_becomes_a_reason(
+        installed_reader, monkeypatch):
+    def boom(*a, **kw):
+        raise RuntimeError("store boom")
+
+    monkeypatch.setattr(readings, "note_command_read", boom)
+    result = limits_mod.limits(harness="grok", now=NOW)
+    row = next(r for r in result.rows if r.harness == "grok")
+    assert row.used_percent == 42.0
+    assert row.note is not None and "does not read" in row.note
+
+
+def test_run_due_shuts_the_pool_down_when_a_job_raises():
+    done = threading.Event()
+
+    def bad(on_start, on_done):
+        raise RuntimeError("job boom")
+
+    def slow(on_start, on_done):
+        time.sleep(0.3)
+        done.set()
+        return "slow"
+
+    with pytest.raises(RuntimeError, match="job boom"):
+        limit_commands.run_due([bad, slow])
+    assert done.is_set()
+
+
 def test_limits_name_column_is_as_wide_as_the_longest_name():
     rows = (
         Row(harness="claude", limit_id="plan", label="7d", state="unavailable",

@@ -440,9 +440,9 @@ def run_due(jobs: Sequence[Callable[..., Any]]) -> list[Any]:
             running = list(active.values())
         for started in running:
             _end_one_process(started)
-        pool.shutdown(wait=True)
         raise
-    pool.shutdown(wait=True)
+    finally:
+        pool.shutdown(wait=True)
     return results
 
 

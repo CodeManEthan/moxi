@@ -950,6 +950,15 @@ def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: f
     outcomes: dict[tuple[str, str], Any] = {}
     jobs: list[Any] = []
     job_keys: list[tuple[str, str]] = []
+
+    def store_failed(reader: Any) -> Any:
+        log.warning("usage command read failed: %s %s", reader.harness,
+                    limit_commands.UNSUPPORTED)
+        return limit_commands.CommandRead(
+            harness=reader.harness, outcome=limit_commands.UNSUPPORTED,
+            reason=limit_commands.reason_for(reader, limit_commands.UNSUPPORTED,
+                                             env=env))
+
     for account in targets:
         reader = limit_commands.reader_for(account.harness)
         if reader is None:
@@ -961,7 +970,12 @@ def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: f
                 reason=limit_commands.reason_for(reader, limit_commands.TURNED_OFF,
                                                  env=env))
             continue
-        if not _is_process_root(account, env):
+        try:
+            is_root = _is_process_root(account, env)
+        except Exception:  # noqa: BLE001 - limits() never raises for a reader
+            outcomes[key] = store_failed(reader)
+            continue
+        if not is_root:
             outcomes[key] = limit_commands.CommandRead(
                 harness=reader.harness, outcome=limit_commands.OTHER_ACCOUNT,
                 reason=limit_commands.reason_for(reader, limit_commands.OTHER_ACCOUNT,
@@ -975,8 +989,12 @@ def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: f
             (account.id, account.harness)).fetchone()[0]
         if newest is not None and now - newest < after:
             continue
-        last = store.command_read(conn, usage_account_id=account.id,
-                                  harness=account.harness)
+        try:
+            last = store.command_read(conn, usage_account_id=account.id,
+                                      harness=account.harness)
+        except Exception:  # noqa: BLE001 - limits() never raises for a reader
+            outcomes[key] = store_failed(reader)
+            continue
         last_attempt = None
         if last is not None:
             times = [value for value in (last["claimed_at"], last["tried_at"])
@@ -992,8 +1010,14 @@ def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: f
                     exit_code=last["exit_code"], version=last["version"],
                     version_ok=last["version_ok"])
             continue
-        if not store.claim_command_read(conn, usage_account_id=account.id,
-                                       harness=account.harness, now=now, after_s=after):
+        try:
+            claimed = store.claim_command_read(
+                conn, usage_account_id=account.id, harness=account.harness,
+                now=now, after_s=after)
+        except Exception:  # noqa: BLE001 - limits() never raises for a reader
+            outcomes[key] = store_failed(reader)
+            continue
+        if not claimed:
             continue
 
         def job(on_start: Any, on_done: Any, *, _reader: Any = reader,
@@ -1004,14 +1028,23 @@ def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: f
                 on_start=on_start, on_done=on_done)
             if result.outcome == limit_commands.INTERRUPTED:
                 return (_account.id, _account.harness), result
-            noted = store.open_store(env)
             try:
-                store.note_command_read(
-                    noted, usage_account_id=_account.id, harness=_reader.harness,
-                    tried_at=now, outcome=result.outcome, exit_code=result.exit_code,
-                    version=result.version, version_ok=result.version_ok)
-            finally:
-                noted.close()
+                noted = store.open_store(env)
+                try:
+                    store.note_command_read(
+                        noted, usage_account_id=_account.id,
+                        harness=_reader.harness, tried_at=now,
+                        outcome=result.outcome, exit_code=result.exit_code,
+                        version=result.version, version_ok=result.version_ok)
+                finally:
+                    noted.close()
+            except Exception:  # noqa: BLE001 - limits() never raises for a reader
+                log.warning("usage command read failed: %s %s", _reader.harness,
+                            limit_commands.UNSUPPORTED)
+                return (_account.id, _account.harness), limit_commands.CommandRead(
+                    harness=_reader.harness, outcome=limit_commands.UNSUPPORTED,
+                    reason=limit_commands.reason_for(
+                        _reader, limit_commands.UNSUPPORTED, env=env))
             return (_account.id, _account.harness), result
 
         jobs.append(job)
