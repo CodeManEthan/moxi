@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
+
+import pytest
 
 from moxi_sessions.find import find, sources
 from moxi_sessions.read import records, records_back, records_since, window
@@ -197,6 +200,8 @@ def test_retention_on_windows_applies_no_setting(tmp_path, monkeypatch):
     assert "Unix only" in muse_item.lines[0] and "Windows" in muse_item.lines[0]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Muse Code applies "
+                    "session_retention_days on Unix only; the Windows test below covers it")
 def test_retention_reads_session_retention_days(tmp_path):
     settings = tmp_path / "cfg" / "muse" / "settings.json"
     settings.parent.mkdir(parents=True)
@@ -207,3 +212,15 @@ def test_retention_reads_session_retention_days(tmp_path):
     env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "none")}
     muse_item = next(item for item in retention(env) if item.harness == MUSE)
     assert muse_item.value is None and not muse_item.warn
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only; the Unix test above "
+                    "reads session_retention_days")
+def test_retention_on_windows_answers_no_retention_with_the_setting_written(tmp_path):
+    settings = tmp_path / "cfg" / "muse" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"session_retention_days": 45}))
+    env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+    muse_item = next(item for item in retention(env) if item.harness == MUSE)
+    assert muse_item.brief == "Muse Code: no retention on Windows"
+    assert muse_item.value is None and muse_item.key is None and not muse_item.warn
