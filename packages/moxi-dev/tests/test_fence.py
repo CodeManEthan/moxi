@@ -37,6 +37,11 @@ COPIED_NO_CONFTEST = Path(__file__).parent / "fixtures" / "copied-no-conftest"
 DEV_MEMBERS = pytest.mark.skipif(
     find_spec("moxi_launcher") is None or find_spec("moxi_memory") is None,
     reason="needs moxi-launcher and moxi-memory, which only the dev group installs")
+#: The tests that import every pytest plugin in the workspace, moxi-ui's among them, which
+#: neither moxi-dev's requirements nor its dev group install.
+UI_PLUGIN = pytest.mark.skipif(
+    find_spec("moxi_ui") is None,
+    reason="needs moxi-ui, whose test plugin is one of the workspace's plugins")
 
 
 def real_home() -> Path:
@@ -1240,6 +1245,7 @@ def _workspace_plugins() -> list[object]:
 
 
 @DEV_MEMBERS
+@UI_PLUGIN
 def test_every_module_s_session_variables_are_cleared_and_no_plugin_keeps_one():
     from moxi import modules
 
@@ -1730,3 +1736,23 @@ def test_what_other_packages_tests_take_from_moxi_dev_imports_without_its_requir
     done = subprocess.run([sys.executable, "-c", WITHOUT_REQUIREMENTS], env=dict(os.environ),
                           capture_output=True, text=True, timeout=60)
     assert (done.returncode, done.stdout) == (0, "imported\n"), done.stderr
+
+
+#: A child pytest run of the session variables test with moxi-ui made unimportable and its
+#: plugin not loaded, as a venv with moxi-dev's dev group and no moxi-ui leaves it.
+WITHOUT_UI = """\
+import sys
+sys.modules["moxi_ui"] = None
+import pytest
+sys.exit(pytest.main(["-p", "no:moxi_ui", "-p", "no:cacheprovider", "-q", "-rs",
+                      sys.argv[1] + "::test_every_module_s_session_variables_are_cleared"
+                      "_and_no_plugin_keeps_one"]))
+"""
+
+
+def test_the_session_variables_test_skips_without_moxi_ui():
+    done = subprocess.run([sys.executable, "-c", WITHOUT_UI, __file__], env=dict(os.environ),
+                          cwd=Path(__file__).parents[1], capture_output=True, text=True,
+                          timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "1 skipped" in done.stdout, done.stdout
