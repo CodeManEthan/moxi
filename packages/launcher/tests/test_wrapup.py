@@ -1044,7 +1044,7 @@ def test_an_agy_quota_card_records_tells_and_exits_once(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "now", lambda: seen_at)
     api = HeldApi(
         name="AGY_QUOTA",
-        rows=QUOTA_CAPTURE.read_text().splitlines(),
+        rows=QUOTA_CAPTURE.read_text(encoding="utf-8").splitlines(),
     )
     clock = Clock()
     exits = []
@@ -1096,7 +1096,7 @@ def test_an_agy_1_6_0_quota_card_with_picker_open_records_tells_and_exits_once(
     monkeypatch.setattr(store, "now", lambda: seen_at)
     api = HeldApi(
         name="AGY_QUOTA",
-        rows=QUOTA_CAPTURE_160.read_text().splitlines(),
+        rows=QUOTA_CAPTURE_160.read_text(encoding="utf-8").splitlines(),
     )
     clock = Clock()
     exits = []
