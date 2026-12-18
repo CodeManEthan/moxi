@@ -106,6 +106,50 @@ def test_prose_code_and_web_addresses_in_a_tool_are_no_paths(spots):
         assert not reads(spots, tool, tool_input), tool
 
 
+@pytest.mark.parametrize("between", ["\n", "\r\n", "\t", " ", "  \n ", "\0", ","],
+                         ids=["line", "crlf", "tab", "blank", "blanks", "nul", "comma"])
+def test_every_path_of_a_list_in_one_string_is_read(spots, between):
+    kept, mine = word(spots["kept"] / "x.md"), word(spots["work"] / "a.md")
+    for live in (kept, "~/kept/x.md", "../kept/x.md", (spots["kept"] / "x.md").as_uri()):
+        for tool_input in ({"files": f"{mine}{between}{live}"},
+                           {"files": f"{mine}{between}{live}{between}{mine}"},
+                           {"opts": {"paths": [f"a.md{between}{live}"]}},
+                           {"path": f"https://example.org/a{between}{live}"}):
+            if between == "," and tool_input.get("path"):
+                continue                          # one web address
+            assert reads(spots, "mcp__files__read", tool_input), tool_input
+        assert reads(spots, "mcp__x__y", {"target": f"{mine}{between}{live}"}), live
+    for tool_input in ({"files": f"{mine}{between}b.md{between}~/work/c.md"},
+                       {"target": f"{mine}{between}~/work/c.md"}):
+        assert not reads(spots, "mcp__files__read", tool_input), tool_input
+
+
+def test_each_line_under_a_path_key_is_a_path(spots):
+    make_link(spots["work"] / "nl", spots["kept"])
+    assert reads(spots, "mcp__files__read", {"files": "a.md\nnl/x.md"})
+    assert reads(spots, "mcp__files__read", {"files": "a.md\r\nnl"})
+    assert not reads(spots, "mcp__files__read", {"files": "a.md\nsub/x.md"})
+    with pytest.raises(ValueError, match="no working directory"):
+        reads(spots, "mcp__files__read", {"files": "/w/a.md\nb.md"}, cwd=None)
+
+
+def test_a_path_with_a_blank_in_its_name_is_read_whole(spots):
+    (spots["home"] / "my kept").mkdir()
+    make_link(spots["work"] / "my link", spots["kept"])
+    assert reads(spots, "mcp__files__read", {"path": "my link/x.md"})
+    assert reads(spots, "mcp__files__read", {"path": word(spots["work"] / "my link")})
+    assert not reads(spots, "mcp__files__read",
+                     {"path": word(spots["home"] / "my kept" / "x.md")})
+
+
+def test_prose_that_opens_with_a_path_is_still_prose(spots):
+    kept, mine = word(spots["kept"]), word(spots["work"] / "a.md")
+    for tool_input in ({"prompt": f"{mine} repeats {kept}/x.md"},
+                       {"prompt": f"{mine}\nrepeats {kept}/x.md"},
+                       {"script": f"/* reads\n{kept} */"}):
+        assert not reads(spots, "Agent", tool_input), tool_input
+
+
 # --- links and `..` ----------------------------------------------------------------------
 
 def test_a_bare_word_that_is_a_link_reaches_what_it_names(spots):

@@ -835,9 +835,10 @@ doesn't call it, and what it refuses is unchanged.
 
 `strict` is for a guard that must fail closed. It reads a tool neither reader knows by its
 input: a `command` or `cmd` as shell text (PowerShell's where the tool's name says so), a
-string under a key that names a path, and any other string that is wholly an absolute,
-`~` or `file:` path, or that holds a separator and no blank. Prose that mentions a path is
-not read as one. A path is compared by its real path too, worked out before any `..` is
+string under a key that names a path (each line of it, and each piece between blanks that
+starts as a path does, as well as the whole), and any other string that is wholly an
+absolute, `~` or `file:` path or a list of them, or that holds a separator and no blank.
+Prose that mentions a path is not read as one. A path is compared by its real path too, worked out before any `..` is
 folded, and a shell word is one however it is spelled: a bare word, each word of a brace
 list, a `file:` URL, the rest of a short option (`-f/<path>`), and each part that `:`,
 `,`, `;`, `=`, `|` or `@` sets off; on Windows Git Bash's `/c/<path>` is `C:\<path>`. A command that passes by `escapes` passes for its own

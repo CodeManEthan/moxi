@@ -8,10 +8,11 @@ transcript-read guard asks for neither, so this module changes nothing it refuse
 and `powershell`, and each harness's write tools are read by their own fields. Any other
 tool is read by its input, whatever its name: a `command` or `cmd` (`COMMAND_KEYS`) is
 shell text, in PowerShell's dialect when the tool's name says PowerShell; a string under a
-key that names a path (`path`, `filePath`, `cwd`, ...) is one; and any other string, at
-any depth, a mapping's keys included, is one when the whole of it is an absolute, `~` or
-`file://` path, or a blankless one that a separator divides. Prose that mentions a path is
-not read as one.
+key that names a path (`path`, `filePath`, `cwd`, ...) is one, and so are each line of it
+and each blank-separated piece of it that starts as a path does, so a list of paths is read
+whole; and any other string, at any depth, a mapping's keys included, is one when the whole
+of it is an absolute, `~` or `file://` path, a list of such paths, or a blankless one that a
+separator divides. Prose that mentions a path is not read as one.
 
 **Every form of a path.** A path is compared as written with its `..` folded, by its real
 path, and by the real path of what was written before any `..` is folded, so a `..` after
@@ -91,6 +92,8 @@ _UP = re.compile(r"(?<![^/(|{,])\.\.(?![^/)|},])")
 _UP_WINDOWS = re.compile(r"(?<![^/\\(|{,])\.\.(?![^/\\)|},])")
 _NO_RANGE = re.compile(r"[{},/\\\s]")
 _BLANK = re.compile(r"\s")
+#: What divides a list of paths in one string.
+_BLANKS = re.compile(r"[\s\0]+")
 #: What divides a word into parts that may each be a path (a URL's `://` doesn't).
 _DIVIDER = re.compile(r"[,;=|@]|:(?!//)")
 _DRIVE = re.compile(r"[A-Za-z]:[\\/]")
@@ -451,21 +454,27 @@ class _Reading:
     def any_text(self, text: str, *, names_path: bool) -> None:
         if not text:
             return
-        if _WEB_URL.match(text) and not _IS_FILE_URL.match(text):
+        pieces = _BLANKS.split(text)
+        opens = [piece for piece in pieces if _opens_path(piece)]
+        if names_path:
+            lines = [line.strip() for line in text.splitlines()]
+            for each in dict.fromkeys((text, *lines, *opens)):
+                if each and not _is_web(each):
+                    self.word(each, self.cwd, names_path=True)
             return
-        rooted = _rooted(text) or _IS_FILE_URL.match(text) is not None
-        blank = _BLANK.search(text) is not None
-        if not (rooted or names_path
-                or (not blank and (text in (".", "..") or readguard._divided(text)))):
+        if _is_web(text):
             return
-        if text.startswith("/*") and blank:
-            return                                # a comment that opens a piece of code
-        first = text.split("\n", 1)[0]
-        if rooted or names_path:
-            self.word(first, self.cwd, must=names_path, names_path=names_path)
+        if _rooted(text) or _IS_FILE_URL.match(text):
+            if len(opens) == len(pieces):
+                for each in dict.fromkeys(opens):
+                    self.word(each, self.cwd, must=False)
+            elif not text.startswith("/*"):       # a comment that opens a piece of code
+                self.word(text.splitlines()[0], self.cwd, must=False)
+            return
+        if len(pieces) > 1 or not (text in (".", "..") or readguard._divided(text)):
             return
         try:
-            self.word(first, self.cwd, must=False)
+            self.word(text, self.cwd, must=False)
         except ValueError:
             return                                # blankless text that is no path
 
@@ -489,6 +498,15 @@ def _rooted(text: str) -> bool:
     return (readguard._isabs(text) or text[:1] in tuple(readguard._SEPS)
             or any(_starts(text, prefix) for prefix in readguard._HOME_PREFIXES)
             or (text[:1] == "~" and _divided_after_user(text)))
+
+
+def _opens_path(text: str) -> bool:
+    """Whether `text` starts as a path does: a root, a home, `.`, `..` or a `file:` URL."""
+    return _rooted(text) or _climbs(text) or _IS_FILE_URL.match(text) is not None
+
+
+def _is_web(text: str) -> bool:
+    return _WEB_URL.match(text) is not None and _IS_FILE_URL.match(text) is None
 
 
 def _divided_after_user(text: str) -> bool:
