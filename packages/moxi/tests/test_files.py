@@ -14,6 +14,7 @@ import textwrap
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -632,21 +633,25 @@ def test_another_thread_of_a_standalone_caller_waits_its_turn(core):
 
 
 def test_gate_waits_again_when_a_timed_acquire_returns_early(core, monkeypatch):
+    """The gate's first timed acquire gives up with half its budget left; the lock asks
+    again for what is left and times out only at its deadline. The clock is the test's
+    own, so no sleep's precision decides it."""
+    now_s = [100.0]
     timeouts = []
 
     class EarlyGate:
         def acquire(self, *, timeout):
             timeouts.append(timeout)
-            time.sleep(timeout / 2)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
             return False
 
+    monkeypatch.setattr(files, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
     monkeypatch.setitem(files._gates, os.path.abspath(core), EarlyGate())
-    started = time.monotonic()
     with pytest.raises(files.LockTimeout):
         with files.lock(core, nested=True, timeout_s=0.2):
             pass
-    assert time.monotonic() - started >= 0.2
-    assert len(timeouts) > 1
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
 
 
 def test_a_thread_still_waiting_to_take_the_lock_covers_no_other(core, holder):

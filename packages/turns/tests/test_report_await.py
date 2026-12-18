@@ -18,6 +18,10 @@ from moxi_turns.run_limit import RUN_LIMIT_ENV, run_limit_stamp
 #: The test config: a short stop handler wait and an await bound well past it.
 SHORT = "[stop_handler]\nwait_ms = 300\n[report]\nawait_wait_ms = {await_ms}\n"
 LIST = ("assumptions", "claims")
+#: One tick of the coarsest clock the tests run on: Windows reads the monotonic clock in
+#: steps of about 15.6 ms, so a wait a timer ends can read up to that much short of
+#: the timer's delay.
+TICK_S = 0.02
 
 
 def fork(make_endpoint, turns_env, *, await_ms=1500, config=None, limit_s=0,
@@ -55,7 +59,7 @@ def test_a_passing_report_waits_past_the_stop_wait_until_the_reply_comes(
     timer = later(0.8, lambda: ep.steer("The main agent's reply: done", by="reply"))
     reason, took_s = timed_stop(ep, started)
     timer.join()
-    assert took_s >= 0.8 > ep.stop_wait_s
+    assert took_s >= 0.8 - TICK_S > ep.stop_wait_s
     assert "The main agent's reply: done" in reason
     assert ep.on_stop(StopFacts(turn_id="t1")) is None
 
@@ -105,7 +109,7 @@ def test_a_copy_of_the_next_prompt_ends_the_wait_at_once_before_or_during_it(
     reason, took_s = timed_stop(ep, started)
     timer.join()
     assert "The person's next prompt: two" in reason
-    assert 0.3 <= took_s < 1.2
+    assert 0.3 - TICK_S <= took_s < 1.2
 
 
 def test_a_report_the_check_refuses_gets_its_refusal_at_once_not_the_wait(
