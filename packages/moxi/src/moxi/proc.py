@@ -207,8 +207,9 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     waits `grace_s` (`KILL_GRACE` when None), then sends SIGKILL if it is still running.
     On Windows it terminates that process only. An interrupt ends that process at once.
     Whatever the command started is always left alone, including after a normal exit.
-    The process still starts in a new session on POSIX and a new process group on
-    Windows, but Windows makes no Job Object. `leave_tree` takes no `stdin_data`,
+    The process still starts in a new session on POSIX. On Windows it starts with
+    `CREATE_NEW_PROCESS_GROUP` and `CREATE_NO_WINDOW`, and makes no Job Object.
+    `leave_tree` takes no `stdin_data`,
     `capture=False`, `output`, `end_tree`, `end_leftovers`, `cap` or `terminal`.
 
     On timeout `subprocess.TimeoutExpired` is raised, carrying what was captured. Any
@@ -342,7 +343,8 @@ def _run_leaving_tree(argv: Argv, *, timeout_s: float, env, cwd, first_signal: s
 
     options: dict = {}
     if _WINDOWS:
-        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        options["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
+                                    | subprocess.CREATE_NO_WINDOW)
     else:
         options["start_new_session"] = True
     child_env = _lifeline_env(env, None)
