@@ -163,7 +163,7 @@ def test_every_spelling_of_a_path_in_a_word_is_read(spots):
                     f"cat {{{','.join(str(n) for n in range(90))},{kept}/x.md}}",
                     "cat " + "{a,b}" * 12 + f" {{{kept},b}}" + "{a,b}" * 12,
                     f"curl file://{kept}/x.md", f"curl -sfile://{kept}/x.md",
-                    f"curl --url=FILE://localhost{kept}/x.md",
+                    f"curl --url=FILE://localhost/{kept.lstrip('/')}/x.md",
                     f"curl file://{home}/%6bept/x.md", f"git clone git+file://{kept} c",
                     f"sqlite3 sqlite:///{kept}/x.db",
                     f"grep -f{kept}/x.md a", f"tar -C{kept} -cf - .", "grep -f../kept/x a",
@@ -449,23 +449,26 @@ def test_a_long_ordinary_command_is_read_whole(spots):
 
 
 def test_a_call_past_a_bound_cant_be_read(spots, monkeypatch):
-    monkeypatch.setattr(strictread, "LOOKUPS", 200)
-    monkeypatch.setattr(strictread, "TEXT_CHARS", 60_000)
-    monkeypatch.setattr(strictread, "SHELL_CHARS", 500)
     nested: object = "x"
     for _ in range(strictread.NESTED + 1):
         nested = [nested]
     few, many = " ".join(f"f{i}" for i in range(50)), " ".join(f"f{i}" for i in range(250))
-    assert not sh(spots, f"ls {few}") and not sh(spots, "echo $(echo a; echo b)")
-    for tool, tool_input, says in (
-            ("Bash", {"command": f"ls {many}"}, "more paths"),
-            ("Bash", {"command": "echo " + ",".join(["/a/b"] * 200)}, "too long"),
-            ("Bash", {"command": "echo " + "$(echo " * 30 + "x" + ")" * 30}, "more text"),
-            ("mcp__x__y", {"a": nested}, "nested too deep")):
-        with pytest.raises(ValueError, match=says):
-            reads(spots, tool, tool_input)
+    subs = "echo " + "$(echo " * 30 + "x" + ")" * 30
+    for name, most, command, says in (
+            ("LOOKUPS", 200, f"ls {many}", "more paths"),
+            ("TEXT_CHARS", 60_000, "echo " + ",".join(["/a/b"] * 200), "too long"),
+            ("SHELL_CHARS", 500, subs, "more text")):
+        assert not sh(spots, command)
+        with monkeypatch.context() as patched:
+            patched.setattr(strictread, name, most)
+            assert not sh(spots, f"ls {few[:40]}; echo $(echo a; echo b)")
+            with pytest.raises(ValueError, match=says):
+                sh(spots, command)
+    with pytest.raises(ValueError, match="nested too deep"):
+        reads(spots, "mcp__x__y", {"a": nested})
+    monkeypatch.setattr(strictread, "SHELL_CHARS", 500)
     with pytest.raises(ValueError, match="more text"):
-        changes("echo " + "$(echo " * 30 + "x" + ")" * 30)
+        changes(subs)
     got = turns.ToolCall(harness="claude", session_id="s", agent_id=None, tool="mcp__x__y",
                          input={"a": nested})
     with pytest.raises(ValueError, match="nested too deep"):

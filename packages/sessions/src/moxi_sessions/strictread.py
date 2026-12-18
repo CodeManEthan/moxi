@@ -15,7 +15,8 @@ not read as one.
 
 **Every form of a path.** A path is compared as written with its `..` folded, by its real
 path, and by the real path of what was written before any `..` is folded, so a `..` after
-a link is followed as the system follows it. A file tool's path is taken letter for
+a link is taken from the link's target (a Windows program may fold it first, which the path
+as written covers). A file tool's path is taken letter for
 letter; a shell word or a `Glob` pattern is also read up to its first wildcard.
 
 **Every spelling in a shell word** (`spellings`): the bare word; each word a brace list
@@ -51,6 +52,7 @@ import fnmatch
 import itertools
 import ntpath
 import os
+import posixpath
 import re
 from collections.abc import Iterable, Iterator, Mapping
 from typing import NamedTuple
@@ -203,8 +205,22 @@ class _Reading:
         written = readguard._normpath(text)
         out = {written, self.real(written)}
         if ".." in re.split(r"[/\\]" if readguard._WINDOWS else "/", text):
-            out.add(self.real(text))
+            out.add(self.followed(text))
         return frozenset(out)
+
+    def followed(self, path: str) -> str:
+        """The real path of `path`, each `..` taken from the real path before it, on
+        Windows too, where `os.path.realpath` folds it first."""
+        windows = readguard._WINDOWS
+        first, *rest = re.split(r"[/\\]+\.\.(?=[/\\]|\Z)" if windows
+                                else r"/+\.\.(?=/|\Z)", path)
+        at = first
+        for piece in rest:
+            self.budget.take_text(len(at))
+            real = self.real(at if readguard._isabs(at) else at + readguard._SEP)
+            above = (ntpath if windows else posixpath).dirname(real)
+            at = above.rstrip(readguard._SEPS) + piece
+        return self.real(at if readguard._isabs(at) else at + readguard._SEP)
 
     def real(self, path: str) -> str:
         """The real path of `path`, as `os.path.realpath` gives it: each folder is looked
