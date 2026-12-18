@@ -93,8 +93,8 @@ from . import readings as store
 from .readings import CLAUDE, CODEX, FIVE_HOUR, GROK, SEVEN_DAY, Reading
 # The row states, labels and main limits live in `windows`, which the status line segment
 # loads alone; they are imported back here so callers find them where they always have.
-from .windows import (DISABLED, FRESH, LABELS, MAIN_LIMIT, NO_PERCENT, RESET,
-                      ROW_STATES, UNAVAILABLE, label, row_state, windows)
+from .windows import (CHOSEN_LENGTH, DISABLED, FRESH, LABELS, MAIN_LIMIT, NO_PERCENT,
+                      RESET, ROW_STATES, UNAVAILABLE, label, row_state, windows)
 
 if TYPE_CHECKING:
     import sqlite3
@@ -640,8 +640,10 @@ def _line(basis: str, start: float, start_percent: float, winner: Reading, *,
 def harness_rows(harness: str, found: list[Reading], *, now: float, days: float,
                  projection_minutes: float, usage_account_id: str | None = None,
                  source_root: str | None = None) -> list[Row]:
-    """One harness's rows from its stored readings: one per window, the main limit's 5h
-    and 7d always among them, ordered by limit (the main one first) then duration."""
+    """One harness's rows from its stored readings: one per window, the 5h and 7d of its
+    reader's `windows()` always among them, ordered by limit (the main one first) then
+    duration. A harness in `CHOSEN_LENGTH` gets one shorter row (`_one_shorter`)."""
+    found = _one_shorter(harness, found)
     by_window: dict[tuple, list[Reading]] = {}
     for reading in found:
         by_window.setdefault(reading.window, []).append(reading)
@@ -664,6 +666,24 @@ def harness_rows(harness: str, found: list[Reading], *, now: float, days: float,
     rows.sort(key=lambda r: (r.limit_id != main, r.limit_id, r.window_minutes is UNKNOWN,
                              0 if r.window_minutes is UNKNOWN else r.window_minutes))
     return rows
+
+
+def _one_shorter(harness: str, found: list[Reading]) -> list[Reading]:
+    """`found` with one shorter window, for a harness in `CHOSEN_LENGTH`.
+
+    Of the main limit's readings that aren't 7 days, it keeps those of the length of the
+    one reported last (`_reported_at`), or those of no length when that one gives none.
+    The others stay in the store, untouched until the history cap prunes them, and give
+    no row. Any other harness's readings come back as they are."""
+    if harness not in CHOSEN_LENGTH:
+        return found
+    main = MAIN_LIMIT[harness]
+    shorter = [r for r in found if r.limit_id == main and r.window_minutes != SEVEN_DAY]
+    if not shorter:
+        return found
+    keep = max(shorter, key=lambda r: (_reported_at(r), r.observed_at)).window_minutes
+    return [r for r in found
+            if r.limit_id != main or r.window_minutes in (SEVEN_DAY, keep)]
 
 
 def window_row(harness: str, found: list[Reading], *, now: float,
