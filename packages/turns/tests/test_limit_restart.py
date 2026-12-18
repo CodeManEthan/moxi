@@ -173,22 +173,23 @@ def lost(ep, d):
 
 def expired(ep, d):
     ep._expire(time.monotonic() + ep.pending_ttl_s + 1)
-    assert isinstance(d.started, Lost) and d.started.reason.startswith("expired")
+    assert isinstance(d.started, Lost)
+    assert d.started.reason.startswith(endpoint_mod.EXPIRED)
 
 
 def held(ep, d):
     ep.on_steer_held(d.id)
 
 
-@pytest.mark.parametrize("settle", [refused, expired_word, lost, expired, held])
+@pytest.mark.parametrize("turn_away", [refused, expired_word, lost, expired, held])
 def test_a_restarting_steer_not_taken_brings_the_earlier_start_back(make_endpoint, clock,
-                                                                    settle):
+                                                                    turn_away):
     ep, _ = child(make_endpoint, harness=FakeHarness(auto_steer=False))
     began = clock.now
     clock.now = began + 100
     d = ep.steer("a new question", by="launcher", restart_limit=True)
     assert ep.limit_started_at() == began + 100
-    settle(ep, d)
+    turn_away(ep, d)
     assert ep.limit_started_at() is None
     clock.now = began + LIMIT_S
     assert ep._past_limit() is True

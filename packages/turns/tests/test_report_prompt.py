@@ -129,10 +129,10 @@ def test_the_answers_hold_where_the_time_limit_does_not_start_again(fork, kw):
 
 
 @pytest.mark.parametrize("renews", [True, False])
-@pytest.mark.parametrize("settle", [refused, expired_word, lost, expired, held])
-def test_a_prompt_the_harness_did_not_take_is_quoted_as_any_steer(fork, settle, renews):
+@pytest.mark.parametrize("turn_away", [refused, expired_word, lost, expired, held])
+def test_a_prompt_the_harness_did_not_take_is_quoted_as_any_steer(fork, turn_away, renews):
     ep = fork(renews=renews)
-    settle(ep, prompt(ep, taken=False))
+    turn_away(ep, prompt(ep, taken=False))
     assert hand_in(ep) == rp.HELD
     assert stop(ep).endswith(f"- from launcher: {PROMPT}")
 
