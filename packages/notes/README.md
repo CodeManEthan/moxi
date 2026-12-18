@@ -604,17 +604,22 @@ that the copy lacks is listed with why.
   committed later, and the work tree and its history are only read. Notes written after
   that commit and before the moment are missing; the result says how long that gap is
   (`lag_s`), and `in_commit` is false when the commit holds nothing at the folder's
-  place. Files git doesn't track are left out as `untracked`, or `ignored` when a git
-  ignore rule covers them. A work tree with no such commit is refused, and so is a
-  folder in a work tree where git can't be run or fails: it is never copied as a plain
-  folder.
+  place. Files git holds at the folder's place that the commit lacks are left out as
+  `committed-later` when `HEAD` holds them (committed after that commit), or
+  `uncommitted` when only the index does (staged, never committed). Files git doesn't
+  track are left out as `untracked`, or `ignored` when a git ignore rule covers them. A
+  work tree with no such commit is refused, and so is a folder in a work tree where git
+  can't be run or fails: it is never copied as a plain folder.
 - **A folder in no git work tree** is copied file by file. A file is copied only when every
   time the system keeps for it is before the moment: its modification time, its ctime
   (the last change of any kind on Linux and macOS, which a copy or a move into the folder
-  sets; the creation time on Windows, which a copy sets) and its creation time where the
-  system keeps one. Any other file is left out as `changed`, since its earlier text is
-  unknown. On Windows a file moved in from elsewhere on the same drive keeps its older
-  times, so it is copied.
+  sets; the creation time on Windows, which a copy sets but a move keeps) and its
+  creation time where the system keeps one. Any other file is left out as `changed`,
+  since its earlier text is unknown. Two routes still copy a file put in the folder
+  after the moment, because all its times are older: a file moved in from elsewhere on
+  the same drive on Windows, and a whole folder moved in on any system, which changes
+  the moved folder's times but not its files'. Such a file's bytes date from before the
+  moment; only its place in the folder is later.
 
 `exclude` takes globs under the folder, as an export row's `exclude` does. Excluded files,
 symbolic links, anything that isn't a plain file (a submodule, a pipe) and names this

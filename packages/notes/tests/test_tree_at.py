@@ -83,7 +83,8 @@ def test_a_git_dir_is_exported_from_the_last_commit_before_the_moment(tmp_path):
     assert made.committed_at == BEFORE
     assert made.lag_s == AT - BEFORE
     assert made.files == 2
-    assert made.left_out == (("draft.md", "untracked"),)
+    assert sorted(made.left_out) == [("draft.md", "untracked"),
+                                     ("late.md", "committed-later")]
     assert made.in_commit is True
     assert tree(dest) == {"plan.md": "before\n", "work/api/design.md": "design one\n"}
     assert not (dest / ".git").exists()
@@ -333,6 +334,52 @@ def test_untracked_and_ignored_files_are_listed_and_an_ignored_dir_says_so(tmp_p
 
     assert sorted(alone.left_out) == [("a.md", "ignored"), ("deep/b.md", "ignored")]
     assert (alone.commit, alone.files, alone.in_commit) == (before, 0, False)
+
+
+def test_a_file_staged_and_never_committed_is_listed_as_uncommitted(tmp_path):
+    root = tmp_path / "notes"
+    root.mkdir()
+    git("init", "-q", str(root))
+    write(root, {"plan.md": "plan\n", "work/a.md": "a\n"})
+    commit_at(root, BEFORE, "notes")
+    write(root, {"staged.md": "added, never committed\n", "work/new.md": "added too\n",
+                 "plan.md": "changed and staged\n"})
+    git("add", "staged.md", "work/new.md", "plan.md", cwd=root)
+
+    made = api.tree_at(AT, root, tmp_path / "out")
+
+    assert sorted(made.left_out) == [("staged.md", "uncommitted"),
+                                     ("work/new.md", "uncommitted")]
+    assert tree(tmp_path / "out") == {"plan.md": "plan\n", "work/a.md": "a\n"}
+
+    alone = api.tree_at(AT, root / "work", tmp_path / "work-out")
+
+    assert alone.left_out == (("new.md", "uncommitted"),)
+
+
+def test_a_file_committed_after_the_commit_taken_is_listed_as_committed_later(tmp_path):
+    root = tmp_path / "notes"
+    root.mkdir()
+    git("init", "-q", str(root))
+    write(root, {"plan.md": "plan\n"})
+    before = commit_at(root, BEFORE, "notes")
+    write(root, {"later.md": "committed after\n", "work/later.md": "a new folder\n",
+                 "dropped.md": "committed, then taken out of the index\n"})
+    commit_at(root, AFTER, "after")
+    git("rm", "-q", "--cached", "dropped.md", cwd=root)
+
+    made = api.tree_at(AT, root, tmp_path / "out")
+
+    assert made.commit == before
+    assert sorted(made.left_out) == [("dropped.md", "committed-later"),
+                                     ("later.md", "committed-later"),
+                                     ("work/later.md", "committed-later")]
+    assert tree(tmp_path / "out") == {"plan.md": "plan\n"}
+
+    alone = api.tree_at(AT, root / "work", tmp_path / "work-out")
+
+    assert (alone.files, alone.in_commit) == (0, False)
+    assert alone.left_out == (("later.md", "committed-later"),)
 
 
 # -- the commit taken -------------------------------------------------------------------

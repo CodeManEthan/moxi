@@ -15,18 +15,24 @@ file the folder holds that the copy lacks is listed in `left_out` with why.
   the work tree, its index and its history are only read. What was written in the
   folder after that commit and before `at` is missing; `lag_s` says how long that gap
   is. A folder that commit doesn't hold exports empty, and `in_commit` is False. A file
-  in the folder that git doesn't track is left out as `untracked`, or `ignored` when a
-  git ignore rule covers it. A work tree with no such commit is refused, and so is a
-  folder in a work tree where git can't be run or fails: a work tree is never copied as
-  a plain folder.
+  git holds at the folder's place that the commit lacks is left out as
+  `committed-later` when `HEAD` holds it, so it was committed after that commit, and as
+  `uncommitted` when only the index holds it, so it was staged and never committed. A
+  file in the folder that git doesn't track is left out as `untracked`, or `ignored`
+  when a git ignore rule covers it. A work tree with no such commit is refused, and so
+  is a folder in a work tree where git can't be run or fails: a work tree is never
+  copied as a plain folder.
 - **A folder in no git work tree** is copied file by file: a file is copied when every
   time this system keeps for it is before `at`, and left out as `changed` otherwise,
   since its text at `at` is unknown. Those times are its last change of text (mtime),
   its ctime and its creation time where the system keeps one. On Linux and macOS the
   ctime is the last change of any kind, which a copy into the folder sets and a move
   sets too on the common file systems; macOS keeps a creation time as well. On Windows
-  the ctime is the creation time, which a copy sets but a move within one drive keeps,
-  so a file moved there from elsewhere on the drive with older times is copied. A
+  the ctime is the creation time, which a copy sets but a move keeps. So a file whose
+  times all predate the moment is copied though it was put in the folder after it, by
+  two routes: a file moved in within one drive on Windows, and a whole folder moved in
+  on any system, which changes the moved folder's times but not its files'. Such a
+  file's bytes date from before the moment; only its place in the folder is later. A
   `.git` entry is never copied.
 
 Either way, a path one of the `exclude` globs matches is left out as `excluded` (globs
@@ -56,8 +62,17 @@ GIT_TIMEOUT_S = 600.0
 #: How much file text one git call reads into memory, in MiB; a larger file is read alone.
 BATCH_MIB = 64
 #: Why a file is left out, one of these.
-REASONS = ("changed", "excluded", "ignored", "special", "symlink", "untracked",
-           "unwritable-name")
+REASONS = (
+    "changed",
+    "committed-later",
+    "excluded",
+    "ignored",
+    "special",
+    "symlink",
+    "uncommitted",
+    "untracked",
+    "unwritable-name",
+)
 
 
 @dataclass(frozen=True)
@@ -107,13 +122,13 @@ def tree_at(at: float, source_dir, dest, *, exclude=()) -> TreeAt:
         found = TreeAt(None, None, None, written.files, tuple(written.left_out))
     else:
         run, prefix = work
-        commit, committed_at = _commit_before(run, at, source_dir)
+        commit, committed_at, head = _commit_before(run, at, source_dir)
         dest.mkdir(parents=True, exist_ok=True)
         written = _Written(dest, globs)
-        in_commit = _write_tree(run, f"{commit}:{prefix}", written)
-        _leave_uncommitted(run, prefix, written)
+        held = _write_tree(run, f"{commit}:{prefix}", written)
+        _leave_uncommitted(run, prefix, head, held or set(), written)
         found = TreeAt(commit, committed_at, at - committed_at, written.files,
-                       tuple(written.left_out), in_commit=in_commit)
+                       tuple(written.left_out), in_commit=held is not None)
     _make_read_only(dest)
     return found
 
@@ -158,9 +173,10 @@ def _under_git(source_dir: Path) -> bool:
     return any((place / ".git").exists() for place in (source_dir, *source_dir.parents))
 
 
-def _commit_before(run, at: float, source_dir: Path) -> tuple[str, float]:
+def _commit_before(run, at: float, source_dir: Path) -> tuple[str, float, str]:
     """The newest commit on `HEAD`'s first-parent chain beneath which no commit, itself
-    included, has a committer or author time at or after `at`, with its committer time."""
+    included, has a committer or author time at or after `at`, with its committer time
+    and the commit `HEAD` named when it was read."""
     from moxi import times
 
     done = run("log", "--topo-order", "--reverse", "--format=%H %ct %at %P", "HEAD", "--")
@@ -176,7 +192,7 @@ def _commit_before(run, at: float, source_dir: Path) -> tuple[str, float]:
         first_parent[sha] = parents[0] if parents else None
         committed[sha] = float(commit_s)
     # `HEAD` is the only commit with no child among them, so it comes last.
-    sha = rows[-1][0] if done.returncode == 0 and rows else None
+    head = sha = rows[-1][0] if done.returncode == 0 and rows else None
     while sha in late:
         sha = first_parent[sha]
     if sha is None or sha not in committed:
@@ -184,18 +200,20 @@ def _commit_before(run, at: float, source_dir: Path) -> tuple[str, float]:
                       f"{times.moment(at, show_seconds=True)} with every commit beneath "
                       "it before it too",
                       "give a later moment, or export a folder that was committed by then")
-    return sha, committed[sha]
+    return sha, committed[sha], head
 
 
-def _write_tree(run, treeish: str, written: _Written) -> bool:
-    """Write the files of `treeish` into `written` from git's objects, byte for byte;
-    False, writing nothing, when the commit holds no folder at its path."""
+def _write_tree(run, treeish: str, written: _Written) -> set[str] | None:
+    """Write the files of `treeish` into `written` from git's objects, byte for byte,
+    and return the path of every entry it holds, written or not; None, writing nothing,
+    when the commit holds no folder at its path."""
     if run("cat-file", "-t", treeish).stdout.strip() != "tree":
-        return False
+        return None
     done = run("ls-tree", "-r", "-z", "-l", treeish)
     if done.returncode != 0:
         raise NotesError(f"git ls-tree of {treeish} failed: "
                          f"{done.stderr.strip() or done.returncode}")
+    held: set[str] = set()
     batch: list[tuple[str, str, bool]] = []
     batch_bytes = 0
     for entry in done.stdout.split("\0"):
@@ -203,6 +221,7 @@ def _write_tree(run, treeish: str, written: _Written) -> bool:
             continue
         meta, _, rel = entry.partition("\t")
         mode, kind, oid, size = meta.split()
+        held.add(rel)
         if written.excluded(rel):
             continue
         if mode == "120000":
@@ -218,7 +237,7 @@ def _write_tree(run, treeish: str, written: _Written) -> bool:
         batch_bytes += int(size)
     if batch:
         _write_blobs(run, batch, written)
-    return True
+    return held
 
 
 def _write_blobs(run, batch: list[tuple[str, str, bool]], written: _Written) -> None:
@@ -240,17 +259,33 @@ def _write_blobs(run, batch: list[tuple[str, str, bool]], written: _Written) -> 
         position = stop + 1
 
 
-def _leave_uncommitted(run, prefix: str, written: _Written) -> None:
-    """List each file under the folder that git doesn't track, as `untracked`, or as
-    `ignored` when a git ignore rule covers it."""
+def _leave_uncommitted(run, prefix: str, head: str, held: set[str],
+                       written: _Written) -> None:
+    """List each file under the folder that the chosen commit's tree, whose paths are
+    `held`, lacks: as `committed-later` when `head`'s tree holds it, `uncommitted` when
+    only the index does, and, for a file git doesn't track, `untracked`, or `ignored`
+    when a git ignore rule covers it."""
     spec = ["--", f":(literal){prefix}"] if prefix else []
-    for why, extra in (("untracked", ()), ("ignored", ("--ignored",))):
-        done = run("ls-files", "-z", "--others", *extra, "--exclude-standard", *spec)
+    where = prefix or "the work tree"
+    listed = set(held)
+
+    def paths(*args: str) -> list[str]:
+        done = run(*args, *spec)
         if done.returncode != 0:
-            raise NotesError(f"git ls-files for {prefix or 'the work tree'} failed: "
+            raise NotesError(f"git {args[0]} for {where} failed: "
                              f"{done.stderr.strip() or done.returncode}")
-        for path in done.stdout.split("\0"):
-            rel = path.removeprefix(prefix).rstrip("/")
+        return [path.removeprefix(prefix).rstrip("/")
+                for path in done.stdout.split("\0") if path]
+
+    committed = set(paths("ls-tree", "-r", "-z", "--name-only", "--full-tree", head))
+    staged = set(paths("ls-files", "-z", "--cached"))
+    for why, found in (("committed-later", committed), ("uncommitted", staged - committed),
+                       ("untracked", paths("ls-files", "-z", "--others",
+                                           "--exclude-standard")),
+                       ("ignored", paths("ls-files", "-z", "--others", "--ignored",
+                                         "--exclude-standard"))):
+        for rel in sorted(set(found) - listed):
+            listed.add(rel)
             if rel and not written.excluded(rel):
                 written.leave(rel, why)
 
