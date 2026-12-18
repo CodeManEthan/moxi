@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The retired standalone OpenCode server and window are gone. The OpenCode home check
+  starts its own bare server, while hosted sessions and their cross-platform console
+  handling live in turns.
 - The unused standalone OpenCode adapter and the tests that launched it are gone.
   OpenCode bindings use the hosted adapter on turns' host.
 - Operator reply debts now use the configured operator name shown on the message. A
