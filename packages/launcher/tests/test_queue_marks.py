@@ -606,8 +606,9 @@ def test_the_slice_words_ask_for_the_whole_slice_or_nothing():
     assert "Commit once means once in this run" in words
     assert "make a new commit on top of it" in words
     assert "never amend or rebase a commit an earlier run made" in words
-    assert "If the job's work is finished, write `state: done` and return." in words
-    assert "with work left, write `state: left`" in words
+    assert "If this job's own brief is carried out, write `state: done` and return" in words
+    assert "a check is done once its report is written, whatever it found" in words
+    assert "with work this job's own brief still asks of it left, write `state: left`" in words
     assert "only for work that remains" in words
     assert "relaunch" not in words
 
