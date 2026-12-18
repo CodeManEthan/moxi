@@ -4,6 +4,10 @@
 
 ## 0.1.5 (2026-12-18)
 
+- Known problem: with turns' `codex` extra installed, a Codex launch on Windows fails in a
+  terminal or with a comms name, because turns' Codex host can't start there yet. A
+  headless launch with a comms name can still say it started and exit 0; the error is in
+  its run log.
 - A queued slot run held at a screen nobody answers is now ended by its waiter after
   `queue.held_screen_end_s` (1800 seconds by default; 0 only tells, otherwise read as
   60 to 86400) and its job fails `held-screen`, naming the screen, never later than

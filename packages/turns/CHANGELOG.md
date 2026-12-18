@@ -4,6 +4,9 @@
 
 ## 0.2.11 (2026-12-18)
 
+- Known problem: the Codex host doesn't start on Windows yet. It reaches Codex's
+  app-server by a Unix socket, which Python doesn't have there, so it ends with "module
+  'socket' has no attribute 'AF_UNIX'". `codex_host_available()` still answers True.
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and
