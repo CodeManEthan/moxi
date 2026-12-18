@@ -6,7 +6,6 @@ src/moxi_comms/adapters/claude_shim.py _serve_inject_file.injector .open
 src/moxi_comms/adapters/hosted_wrapper.py _open_log os.open
 src/moxi_comms/adapters/hosted_wrapper.py adapter_stdio os.fdopen
 src/moxi_comms/adapters/hosted_wrapper.py adapter_stdio os.fdopen
-src/moxi_comms/adapters/opencode.py OpenCodeAdapter.write_layer_one .write_text
 src/moxi_comms/adapters/opencode_server.py Server._drain .open
 src/moxi_comms/adapters/shim_roster.py write_state os.fdopen
 src/moxi_comms/adapters/shim_roster.py write_state os.replace

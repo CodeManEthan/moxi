@@ -7,7 +7,7 @@ every adapter: the daemon binding and its liveness, the queue and the replay hol
 one flush path, supervision and the daemon notifications. That is this class. What is a
 harness's own -- how a digest gets into its session, which outcomes put a batch back,
 and how the harness says a turn finished -- is the port, a subclass that fills in the
-hooks below. `adapters/codex` and `adapters/opencode` are the ports today.
+hooks below. `adapters/codex` and `adapters/opencode_hosted` are the ports today.
 
 The class runs in exactly the order the adapters ran before it existed, and each place
 where they differed is a flag or a hook here, so moving onto it changed no behavior.
