@@ -46,9 +46,13 @@ def test_the_flags_give_launchs_keywords(tmp_path):
                                    "permission": {"bash": "ask"}}))
     words = tmp_path / "instructions.md"
     words.write_text("Answer in one line.")
+    extra = [str(tmp_path / "one.md"), str(tmp_path / "two.md")]
     got = _args(tmp_path, "--options-file", str(options), "--model", "p/flag",
-                "--instructions-file", str(words), "--resume", "ses_1")
+                "--instructions-file", str(words),
+                "--instruction-file", extra[0], "--instruction-file", extra[1],
+                "--resume", "ses_1")
     assert got == {"cwd": str(tmp_path), "instructions": "Answer in one line.",
+                   "instruction_files": extra,
                    "options": {"model": "p/flag", "default_agent": "plan",
                                "permission": {"bash": "ask"}},
                    "resume": "ses_1", "fork": None, "window": True, "asks": None}
@@ -169,6 +173,8 @@ def test_opencode_launch_config_is_public():
     assert opencode.launch_config({"model": "p/m"}, None) == {"model": "p/m"}
     given = _Path("/x/instructions.md")
     assert opencode.launch_config({}, given) == {"instructions": [str(given)]}
+    assert opencode.launch_config({}, given, ["/x/one.md", "/x/two.md"]) == {
+        "instructions": [str(given), "/x/one.md", "/x/two.md"]}
 
 
 # -- the window, in process ------------------------------------------------------------------

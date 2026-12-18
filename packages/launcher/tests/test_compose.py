@@ -598,7 +598,7 @@ def test_a_codex_launch_with_an_identity_passes_no_extra_flags_on(tail):
                       ctx(session_id=None, modules=frozenset({"turns", "comms"}),
                           host=HOST, comms_codex=True, brief="b"))
     assert raised.value.exit_code == 3 and raised.value.row == "extra_flags"
-    assert "comms' Codex wrapper (moxi comms codex) takes no other flags" in \
+    assert "comms' codex wrapper (moxi comms codex) takes no other flags" in \
         raised.value.hint
 
 

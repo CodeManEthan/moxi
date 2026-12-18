@@ -1,16 +1,19 @@
-"""OpenCode's entry as a plain harness: its catalog file, read by the general composer;
-each row composed in the modes it names and refused in the others; the flags a launch
-never passes on; and the environment names a launch takes out of the child's."""
+"""OpenCode's catalog and its own composer: each flag row composed in the modes it
+names and refused in the others, each config row present in the one config object,
+the `config` row's refused keys, the flags a launch never passes on, and the
+environment names a launch takes out of the child's."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 import pytest
 
-from moxi_launcher import catalog, compose, presets, store
-from moxi_launcher.compose import Context, common, plain
+from moxi import modules
+from moxi_launcher import catalog, compose, presets, skills, store
+from moxi_launcher.compose import Context, common, opencode
 from moxi_launcher.presets import Request
 
 from test_presets import NONE, write
@@ -20,9 +23,21 @@ HARNESS = "opencode"
 TARGET = {"interactive": "terminal", "run": "headless"}
 #: The OpenCode names a caller's copy of which would set what a row, the permission
 #: posture or the plugin load owns: a whole config object, more config files, more
-#: permission keys, or no plugin at all.
-OWNED_ENV = ("OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
-             "OPENCODE_PERMISSION", "OPENCODE_PURE")
+#: permission keys, or no plugin at all, and the names that would contradict the
+#: read_claude_code row.
+OWNED_ENV = (
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_DISABLE_AUTOCOMPACT",
+    "OPENCODE_DISABLE_CLAUDE_CODE",
+    "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
+    "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
+    "OPENCODE_PERMISSION",
+    "OPENCODE_PURE",
+    "OPENCODE_SERVER_PASSWORD",
+    "OPENCODE_SERVER_USERNAME",
+)
 #: The option lists of OpenCode 1.19.5's two `--help` commands the catalog is checked
 #: against, as it prints them.
 HELP = """\
@@ -92,18 +107,43 @@ def work(tmp_path) -> Path:
 
 
 def composed(work: Path, brief: str | None = None, *, extra=(), resume: bool = False,
-             fork_of: str | None = None, **typed):
+             fork_of: str | None = None, compaction_enabled: bool = True, **typed):
     found = presets.read(write(""))
     resolved = presets.resolve(
         Request(typed={"harness": HARNESS, **typed}, cwd=str(work), off_posture=True,
                 extra=tuple(extra)), presets=found, available=NONE)
-    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief=brief,
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs",
+                  skills_dir="/state/skills", brief=brief,
                   mode=resolved.mode, chosen=frozenset(resolved.chosen), resume=resume,
-                  fork_of=fork_of)
+                  fork_of=fork_of, compaction_enabled=compaction_enabled)
+    return compose.compose(resolved.values, ctx)
+
+
+HOST_BIN = "/bin/moxi-turns-opencode-host"
+
+
+def hosted(work: Path, brief: str | None = None, *, target: str = "terminal",
+           extra=(), resume: bool = False, fork_of: str | None = None,
+           session_id: str | None = None, instructions: str | None = None,
+           runs_dir: str = "/state/runs", compaction_enabled: bool = True,
+           **typed):
+    found = presets.read(write(""))
+    resolved = presets.resolve(
+        Request(typed={"harness": HARNESS, "target": target, **typed},
+                cwd=str(work), off_posture=True, extra=tuple(extra)),
+        presets=found, available=NONE)
+    ctx = Context(request_id="r1", actor="ann", runs_dir=runs_dir,
+                  skills_dir=str(Path(runs_dir).parent / "skills"), brief=brief,
+                  mode="host", chosen=frozenset(resolved.chosen), resume=resume,
+                  fork_of=fork_of, session_id=session_id, host=HOST_BIN,
+                  modules=frozenset({"turns"}), instructions=instructions,
+                  compaction_enabled=compaction_enabled)
     return compose.compose(resolved.values, ctx)
 
 
 def in_mode(work: Path, mode: str, **typed):
+    if mode == "host":
+        return hosted(work, brief="hi", target="slot", **typed)
     return composed(work, brief="hi" if mode == "run" else None, target=TARGET[mode],
                     **typed)
 
@@ -160,23 +200,44 @@ def sample(row: catalog.Row) -> object:
         return next(value for value in row.values if value != row.default)
     if row.type == "int":
         return 3
+    if row.type == "list":
+        return {"permission": ["edit=deny"], "config": ["tool_output.max_lines=2000"],
+                "mcp_off": ["srv"], "instruction_files": ["/inst.md"]}[row.name]
     return f"{row.name}-value"
+
+
+def config_of(got) -> dict:
+    """The config object a composition hands OpenCode, as data."""
+    if got.mode == "host":
+        assert got.options_file is not None
+        return json.loads(got.options_file.text)
+    return json.loads(got.env[opencode.CONFIG_ENV])
+
+
+def at_path(obj: dict, parts) -> object:
+    """The value at a dotted path's parts in a composed config object."""
+    for part in parts:
+        obj = obj[part]
+    return obj
 
 
 # -- the file -----------------------------------------------------------------------------
 
-def test_opencode_is_a_plain_harness_in_the_three_lists():
+def test_opencode_has_a_composer_of_its_own_in_the_three_lists():
     assert HARNESS in catalog.HARNESSES and HARNESS in store.HARNESSES
     assert HARNESS in catalog.launcher()["harness"].values
+    assert HARNESS in skills.HARNESSES
     cat = catalog.load(HARNESS)
-    assert catalog.plain(HARNESS) and cat.command == "opencode"
+    assert not catalog.plain(HARNESS) and cat.composer is None and cat.command is None
+    assert "opencode" in compose.COMPOSERS
     assert cat.links is None and cat.passthrough and cat.signin is None
     assert not hasattr(cat, "launched_by")
-    assert list(cat.modes) == ["interactive", "run"]
-    assert cat.modes["interactive"].targets == ("terminal", "slot")
-    assert cat.modes["interactive"].prompt is None and cat.modes["interactive"].args == ()
-    assert cat.modes["run"].targets == ("headless",)
-    assert cat.modes["run"].prompt == "argv" and cat.modes["run"].args == ("run",)
+    assert list(cat.modes) == ["interactive", "run", "host"]
+    assert cat.modes["interactive"].words == "opencode"
+    assert cat.modes["run"].words == "opencode run"
+    assert cat.modes["host"].words == "turns' OpenCode host"
+    assert cat.traits == catalog.Traits(fork=True, identity="wrapper", resume=True,
+                                        turns="host")
     assert [help_.name for help_ in cat.helps] == ["opencode", "run"]
 
 
@@ -199,12 +260,16 @@ def test_the_catalog_matches_opencodes_help():
 
 # -- rows and modes -------------------------------------------------------------------------
 
-ROW_MODES = [(row.name, mode) for row in catalog.load(HARNESS)
-             for mode in catalog.MODES[HARNESS]]
+FLAG_ROWS = [row for row in catalog.load(HARNESS)
+             if any(spelling.flag for spelling in row.modes.values())
+             and row.name not in ("cwd", "variant")]
+ROW_MODES = [(row.name, mode) for row in FLAG_ROWS
+             for mode in ("interactive", "run")]
 
 
 @pytest.mark.parametrize(("name", "mode"), ROW_MODES)
-def test_every_row_composes_in_its_modes_and_is_refused_in_the_others(work, name, mode):
+def test_every_flag_row_composes_in_its_modes_and_is_refused_in_the_others(
+        work, name, mode):
     row = catalog.row(HARNESS, name)
     value = sample(row)
     if mode in row.modes:
@@ -218,9 +283,353 @@ def test_every_row_composes_in_its_modes_and_is_refused_in_the_others(work, name
         assert caught.value.row == name and caught.value.mode == mode
 
 
-def test_a_bare_launch_runs_opencode_alone(work):
-    assert list(composed(work, target="terminal").argv) == ["opencode"]
-    assert list(composed(work, target="slot").argv) == ["opencode"]
+def expected_at(row: catalog.Row, agent: str = "build") -> tuple[tuple[str, ...], object]:
+    """The config-object path and value a config row's sample composes."""
+    parts = tuple(agent if part == "<agent>" else part
+                  for part in row.config_path.split("."))
+    value = sample(row)
+    if "<item>" in parts:
+        return tuple("srv" if part == "<item>" else part for part in parts), False
+    if row.name == "permission":
+        return parts, {"edit": "deny"}
+    return parts, value
+
+
+CONFIG_ROWS = [row for row in catalog.load(HARNESS) if row.config_path]
+
+
+@pytest.mark.parametrize("row", CONFIG_ROWS, ids=[row.name for row in CONFIG_ROWS])
+@pytest.mark.parametrize("mode", [*TARGET, "host"])
+def test_every_config_row_is_present_in_the_object_in_each_mode(work, row, mode):
+    got = in_mode(work, mode, agent="build", **{row.name: sample(row)})
+    parts, want = expected_at(row)
+    if row.name == "variant" and mode == "run":
+        assert "--variant" in got.argv and "agent" not in config_of(got)
+    elif row.name == "instruction_files" and mode == "host":
+        assert "instructions" not in config_of(got)
+        assert list(got.argv)[-2:] == ["--instruction-file", "/inst.md"]
+    else:
+        assert at_path(config_of(got), parts) == want
+
+
+def test_a_row_wins_over_the_config_rows_own_path(work):
+    got = in_mode(work, "interactive", agent="build", variant="high",
+                  config=['agent={build={temperature=0.5}}',
+                          "tool_output.max_lines=2000"])
+    obj = config_of(got)
+    assert obj["agent"] == {"build": {"variant": "high", "temperature": 0.5}}
+    assert obj["tool_output"] == {"max_lines": 2000}
+
+
+@pytest.mark.parametrize(("pattern", "owner"), catalog.config_refusals(HARNESS),
+                         ids=[".".join(p) for p, _ in catalog.config_refusals(HARNESS)])
+def test_every_refused_config_path_is_refused_naming_its_owner(work, pattern, owner):
+    key = ".".join("build" if part == "*" else part for part in pattern)
+    with pytest.raises(catalog.ConfigKey) as caught:
+        in_mode(work, "run", config=[f"{key}=1"])
+    assert owner in caught.value.problem
+
+
+def _concrete(pattern) -> list[str]:
+    """A refused pattern's parts with each `*` as one concrete name."""
+    return ["build" if part == "*" else part for part in pattern]
+
+
+def _refused_forms(pattern) -> list[str]:
+    """The three items that set a refused path: its exact key, a key under it,
+    and a shorter key whose table value holds it."""
+    parts = _concrete(pattern)
+    exact = ".".join(parts)
+    forms = [f"{exact}=1", f"{exact}.under=1"]
+    if len(parts) == 1:
+        forms.append(f"{exact}={{inner=1}}")
+    else:
+        last = "bash" if pattern[-1] == "*" else parts[-1]
+        forms.append(f"{'.'.join(parts[:-1])}={{{last}=1}}")
+    return forms
+
+
+@pytest.mark.parametrize(("pattern", "owner"), catalog.config_refusals(HARNESS),
+                         ids=[".".join(p) for p, _ in catalog.config_refusals(HARNESS)])
+def test_a_refused_config_path_is_refused_in_every_form(work, pattern, owner):
+    del owner  # naming is the exact-key test's; overlapping paths may name either
+    for item in _refused_forms(pattern):
+        with pytest.raises(catalog.ConfigKey):
+            in_mode(work, "run", config=[item])
+
+
+@pytest.mark.parametrize("item", [
+    'agent.build.permission.bash=allow',
+    'agent.build={permission={bash="allow"}}',
+    "compaction.auto=false",
+    "server.port=4096",
+    "mcp.foo={enabled=true}",
+    'agent.build={model="a/b"}',
+])
+def test_the_named_refused_config_items_are_refused(work, item):
+    with pytest.raises(catalog.ConfigKey):
+        in_mode(work, "run", config=[item])
+
+
+@pytest.mark.parametrize("item", [
+    'agent.build={prompt="be brief"}', "mcp.foo={other=true}",
+    "compactionx.auto=false",
+])
+def test_a_table_or_key_outside_the_refused_paths_passes(work, item):
+    got = in_mode(work, "run", config=[item])
+    assert got.mode == "run"
+
+
+@pytest.mark.parametrize("item", [
+    "small_model=a/b", "plugin=x", "agent.build.permission.bash=allow",
+    "server.port=4096", 'agent.build={model="a/b"}',
+])
+def test_a_preset_config_key_a_row_posture_or_owner_sets_is_refused_at_check(item):
+    problems = presets.check(
+        write(f"[seat.checker]\nharness = \"opencode\"\nconfig = ['{item}']\n"),
+        available=NONE)
+    assert [(p.key, p.code) for p in problems if p.key == "config"] == [
+        ("config", "config-key")]
+
+
+@pytest.mark.parametrize("item", ["agent.build.prompt=be brief",
+                                  "experimental.continue_loop_on_deny=true",
+                                  "share=manual", "tool_output.max_lines=2000"])
+def test_a_config_key_no_row_posture_or_owner_sets_passes(work, item):
+    got = in_mode(work, "run", config=[item])
+    parts, value = catalog.parse_setting(item)
+    assert at_path(config_of(got), parts) == value
+
+
+@pytest.mark.parametrize("name", ["steps", "variant"])
+def test_an_agent_row_refuses_its_config_row_without_an_agent(work, name):
+    with pytest.raises(opencode.NeedsAgent) as caught:
+        in_mode(work, "interactive", **{name: sample(catalog.row(HARNESS, name))})
+    assert caught.value.code == "needs-agent" and caught.value.row == name
+
+
+def test_variant_in_run_needs_no_agent(work):
+    got = in_mode(work, "run", variant="high")
+    assert list(got.argv[-2:]) == ["--variant", "high"]
+
+
+@pytest.mark.parametrize("bad", ["no-equals", "bad key=1", "a..b=1"])
+def test_a_setting_item_that_does_not_parse_is_refused_naming_the_item(bad):
+    with pytest.raises(catalog.BadValue) as caught:
+        catalog.row(HARNESS, "config").check([bad])
+    assert caught.value.code == "bad-value" and bad in caught.value.problem
+
+
+def test_a_permission_item_takes_only_allow_ask_or_deny():
+    row = catalog.row(HARNESS, "permission")
+    assert row.check(["edit=deny", 'bash."*"=ask']) == ["edit=deny", 'bash."*"=ask']
+    with pytest.raises(catalog.BadValue):
+        row.check(["edit=maybe"])
+    with pytest.raises(catalog.BadValue):
+        catalog.parse(["--permission", "edit=maybe"], HARNESS, available=NONE)
+
+
+def test_setting_items_are_checked_where_a_launch_reads_them(work):
+    del work
+    problems = presets.check(
+        write('[seat.checker]\nharness = "opencode"\npermission = ["edit=maybe"]\n'),
+        available=NONE)
+    assert [(p.key, p.code) for p in problems if p.key == "permission"] == [
+        ("permission", "bad-value")]
+
+
+def test_every_env_names_owner_is_in_env_remove(work):
+    assert opencode.DISABLE_AUTOCOMPACT_ENV in catalog.load(HARNESS).env_remove
+    assert opencode.DISABLE_CLAUDE_CODE_ENV in catalog.load(HARNESS).env_remove
+    assert opencode.CONFIG_ENV in catalog.load(HARNESS).env_remove
+    got = in_mode(work, "interactive", read_claude_code=False)
+    assert got.env[opencode.DISABLE_CLAUDE_CODE_ENV] == "1"
+    got = in_mode(work, "interactive")
+    assert opencode.DISABLE_CLAUDE_CODE_ENV not in got.env
+    assert opencode.DISABLE_CLAUDE_CODE_ENV in got.unset_env
+
+
+@pytest.mark.parametrize("mode", [*TARGET, "host"])
+@pytest.mark.parametrize("compaction_enabled", [False, True], ids=["off", "on"])
+def test_every_mode_takes_the_one_compaction_setting(work, mode, compaction_enabled):
+    got = in_mode(work, mode, compaction_enabled=compaction_enabled)
+    control = catalog.load(HARNESS).modes[mode].compaction_off
+    assert control is not None
+    assert dict(control.env) == {opencode.DISABLE_AUTOCOMPACT_ENV: "1"}
+    assert "model_context_window" not in config_of(got)
+    assert "model_auto_compact_token_limit" not in config_of(got)
+    if compaction_enabled:
+        assert opencode.DISABLE_AUTOCOMPACT_ENV not in got.env
+        assert "compaction" not in config_of(got)
+        assert opencode.DISABLE_AUTOCOMPACT_ENV in got.unset_env
+        assert not got.compaction_controlled
+    else:
+        assert got.env[opencode.DISABLE_AUTOCOMPACT_ENV] == "1"
+        assert config_of(got)["compaction"] == {"auto": False}
+        assert opencode.DISABLE_AUTOCOMPACT_ENV not in got.unset_env
+        assert got.compaction_controlled
+
+
+def test_mode_of_is_opencodes_own():
+    assert opencode.mode_of("terminal") == ("interactive", False, [])
+    assert opencode.mode_of("headless") == ("run", False, [])
+    assert opencode.mode_of("terminal", turns=True) == (
+        "interactive", False, [opencode.HOST_WARNING])
+    assert opencode.mode_of("terminal", turns=True, host_available=True) == (
+        "host", True, [])
+    assert opencode.mode_of("headless", turns=True, host_available=True) == (
+        "host", True, [])
+    assert opencode.mode_of("terminal", identity="name") == ("host", True, [])
+    assert opencode.mode_of("headless", identity="name") == ("host", True, [])
+    assert presets.mode_of(HARNESS, "headless", available=NONE) == ("run", False, [])
+
+
+def named(work: Path, brief: str | None = None, *, target: str = "terminal",
+          comms_wrapper: bool = True, comms_headless: bool = True,
+          host: str | None = HOST_BIN, resume: bool = False,
+          fork_of: str | None = None, session_id: str | None = None, **typed):
+    """A launch with a comms name, composed straight at the composer: comms and
+    turns linked, comms offering its OpenCode wrapper."""
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs",
+                  skills_dir="/state/skills", brief=brief, host=host,
+                  modules=frozenset({"turns", "comms"}),
+                  comms_wrapper=comms_wrapper, comms_headless=comms_headless,
+                  resume=resume, fork_of=fork_of, session_id=session_id)
+    values = {"harness": HARNESS, "cwd": str(work), "target": target,
+              "identity": "ann", **typed}
+    return opencode.compose(values, ctx)
+
+
+def test_a_launch_with_a_name_runs_comms_opencode_wrapper(work):
+    got = named(work, brief="hi", scope="proj", director=["lead"], model="prov/m")
+    assert got.mode == "host"
+    argv = list(got.argv)
+    assert argv[:4] == ["moxi", "comms", "opencode", "--name"]
+    assert argv[4] == "ann"
+    assert argv[5:9] == ["--scope", "proj", "--director", "lead"]
+    assert "--model" in argv and argv[argv.index("--model") + 1] == "prov/m"
+    assert "--cwd" not in argv
+    assert "--options-file" in argv and "--instructions-file" in argv
+    assert got.options_file is not None and got.instructions_file is not None
+    assert got.first is not None and got.prompt is None
+
+
+def test_a_headless_launch_with_a_name_gives_the_wrapper_its_flags(work):
+    got = named(work, brief="do it", target="headless", headless_exit=["done"])
+    argv = list(got.argv)
+    assert argv[:4] == ["moxi", "comms", "opencode", "--name"]
+    assert "--no-window" not in argv
+    assert argv[argv.index("--headless") + 1:argv.index("--headless") + 4] == \
+        ["--exit", "done", "--brief"]
+    assert argv[argv.index("--brief") + 1] == got.prompt
+    assert got.first is None and got.prompt is not None
+
+
+def test_a_named_launch_resume_and_fork_go_through_the_wrapper(work):
+    resumed = named(work, brief="hi", resume=True, session_id="ses_1")
+    assert list(resumed.argv)[-2:] == ["--resume", "ses_1"]
+    forked = named(work, brief="hi", fork_of="ses_1")
+    assert list(forked.argv)[-2:] == ["--fork", "ses_1"]
+
+
+def test_a_named_launch_is_refused_where_comms_or_the_host_cant_take_it(work):
+    with pytest.raises(common.NotYet) as caught:
+        named(work, brief="hi", comms_wrapper=False)
+    assert "moxi-comms" in caught.value.hint
+    with pytest.raises(common.NotYet, match="OpenCode host"):
+        named(work, brief="hi", host=None)
+    with pytest.raises(common.NotYet, match="headless"):
+        named(work, brief="hi", target="headless", comms_headless=False)
+
+
+def test_a_named_launch_passes_no_extra_flags_on(work):
+    with pytest.raises(catalog.WrapperFlags) as caught:
+        named(work, brief="hi", **{catalog.EXTRA: ["--mini"]})
+    assert caught.value.harness == "opencode"
+    assert "moxi comms opencode" in caught.value.hint
+
+
+def test_a_name_without_comms_is_ignored_with_one_warning(work):
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs",
+                  skills_dir="/state/skills", modules=frozenset({"turns"}),
+                  host=HOST_BIN)
+    got = opencode.compose({"harness": HARNESS, "cwd": str(work),
+                            "target": "terminal", "identity": "ann"}, ctx)
+    assert got.argv[0] == HOST_BIN
+    assert any("identity ann is ignored" in line for line in got.warnings)
+
+
+def test_mode_of_a_named_launch_refuses_what_it_needs(monkeypatch):
+    monkeypatch.setattr(presets, "_opencode_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "comms_wrapper", lambda harness, api=None: True)
+    monkeypatch.setattr(presets, "comms_headless",
+                        lambda api: frozenset({"opencode"}))
+    assert presets.mode_of(HARNESS, "terminal", identity="ann",
+                           available=lambda name: True) == ("host", True, [])
+    monkeypatch.setattr(presets, "comms_wrapper", lambda harness, api=None: False)
+    with pytest.raises(presets.NotYet, match="OpenCode wrapper"):
+        presets.mode_of(HARNESS, "terminal", identity="ann",
+                        available=lambda name: True)
+
+
+def test_a_launch_with_unhosted_instructions_is_refused(work):
+    found = presets.read(write(""))
+    resolved = presets.resolve(
+        Request(typed={"harness": HARNESS}, cwd=str(work), off_posture=True),
+        presets=found, available=NONE)
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs",
+                  mode=resolved.mode, chosen=frozenset(resolved.chosen),
+                  instructions="stand here")
+    with pytest.raises(opencode.NotCarried):
+        compose.compose(resolved.values, ctx)
+
+
+def test_a_bare_launch_starts_opencode_at_its_cwd(work):
+    assert list(composed(work, target="terminal").argv) == ["opencode", str(work)]
+    assert list(composed(work, target="slot").argv) == ["opencode", str(work)]
+    assert config_of(composed(work, target="terminal")) == {}
+
+
+@pytest.mark.parametrize("mode", ["interactive", "run", "host"])
+def test_skills_keep_list_maps_to_permission_and_hashes_the_whole_object(work, mode):
+    got = in_mode(work, mode, skills=["review", "commit"],
+                  config=["tool_output.max_lines=2000"])
+    obj = config_of(got)
+    assert obj["permission"]["skill"] == {
+        "*": "deny", "commit": "allow", "review": "allow"}
+    text = json.dumps(obj, sort_keys=True)
+    assert got.skills_hash == skills.digest(text)
+    assert got.values[skills.DIGEST] == got.skills_hash
+
+
+def test_a_bare_launch_hashes_its_empty_config_object(work):
+    got = composed(work, target="terminal")
+    assert got.skills_hash == skills.digest("{}")
+    assert got.values[skills.DIGEST] == got.skills_hash
+
+
+def test_two_hosted_sessions_of_one_role_share_one_hash_and_file(work):
+    first = hosted(work, "hi", target="slot", session_id="s1", instructions="one",
+                   skills=["review"])
+    second = hosted(work, "hi", target="slot", session_id="s2", instructions="two",
+                    skills=["review"])
+    assert first.skills_hash == second.skills_hash
+    assert first.options_file is not None and second.options_file is not None
+    assert first.options_file.path == second.options_file.path
+    assert first.options_file.text == second.options_file.text
+
+
+@pytest.mark.parametrize("permission", [
+    "skill.review=deny",
+    "skill.foo=allow",
+    "skill=ask",
+])
+def test_permission_skill_and_skills_keep_list_are_refused_together(work, permission):
+    with pytest.raises(catalog.Refused) as caught:
+        composed(work, permission=[permission], skills=["review"])
+    assert caught.value.row == "skills"
+    assert caught.value.problem == (
+        "the skills row and the permission row both set permission.skill")
 
 
 def test_a_headless_launch_takes_its_first_turn_as_the_message(work):
@@ -228,21 +637,15 @@ def test_a_headless_launch_takes_its_first_turn_as_the_message(work):
                    agent="build", variant="high", output_format="json")
     text = common.first_turn("ann", brief="hi")
     assert got.mode == "run" and got.prompt == text and got.brief_file is None
-    assert list(got.argv) == ["opencode", "run", text, "-m", "opencode/big-pickle",
-                              "--variant", "high", "--agent", "build", "--format", "json"]
+    assert list(got.argv) == ["opencode", "run", text, "--dir", str(work),
+                              "-m", "opencode/big-pickle", "--variant", "high",
+                              "--agent", "build", "--format", "json"]
 
 
-@pytest.mark.parametrize("kind", ["brief", "handoff"])
-def test_the_tui_takes_no_first_turn(work, kind):
-    typed = {}
-    if kind == "handoff":
-        handoff = work / "handoff.md"
-        handoff.write_text("continue")
-        typed["handoff"] = str(handoff)
-    with pytest.raises(plain.NoFirstTurn) as caught:
-        composed(work, brief="do it" if kind == "brief" else None, target="terminal",
-                 **typed)
-    assert caught.value.code == "no-first-turn"
+def test_the_tui_takes_its_first_turn_on_prompt(work):
+    got = composed(work, brief="do it", target="terminal")
+    text = common.first_turn("ann", brief="do it")
+    assert list(got.argv) == ["opencode", str(work), "--prompt", text]
 
 
 def test_a_headless_launch_needs_a_first_turn(work):
@@ -250,10 +653,10 @@ def test_a_headless_launch_needs_a_first_turn(work):
         composed(work, target="headless")
 
 
-def test_auto_approve_is_the_posture_and_needs_off_posture(work):
+def test_the_posture_rows_need_off_posture(work):
     rows = catalog.load(HARNESS)
-    assert [row.name for row in rows if row.posture] == ["auto_approve"]
-    assert not any(row.owned for row in rows)
+    assert [row.name for row in rows if row.posture] == ["auto_approve", "permission"]
+    assert [row.name for row in rows if row.owned] == ["cwd"]
     found = presets.read(write(""))
     with pytest.raises(presets.OffPosture):
         presets.resolve(Request(typed={"harness": HARNESS, "auto_approve": True},
@@ -263,9 +666,9 @@ def test_auto_approve_is_the_posture_and_needs_off_posture(work):
 @pytest.mark.parametrize(("act", "kw"), [("resume", {"resume": True}),
                                          ("fork", {"fork_of": "ses_1"})])
 def test_a_resume_or_a_fork_is_refused_naming_the_act(work, act, kw):
-    with pytest.raises(catalog.PlainHarness) as caught:
+    with pytest.raises(common.NotYet) as caught:
         composed(work, target="terminal", **kw)
-    assert caught.value.code == "plain-harness" and caught.value.act == act
+    assert caught.value.code == "not-yet" and caught.value.row == act
 
 
 # -- flags a launch never passes on ------------------------------------------------------------
@@ -309,7 +712,7 @@ REFUSED_KEYS = [
     *(("posture", flag, catalog.PostureFlag) for flag in catalog.POSTURE_FLAGS[HARNESS]),
     *(("owned", spelling.flag, catalog.Owned)
       for row in catalog.load(HARNESS) if row.owned or row.posture
-      for spelling in row.modes.values()),
+      for spelling in row.modes.values() if spelling.flag),
 ]
 REFUSED_EXPANSIONS = [
     (kind, flag, form, token, error)
@@ -355,7 +758,7 @@ def test_a_harness_whose_command_reads_no_camelcase_compares_flags_as_spelled():
 
 def test_another_flag_passes_on_last(work):
     got = composed(work, target="terminal", extra=["--mini"])
-    assert list(got.argv) == ["opencode", "--mini"]
+    assert list(got.argv) == ["opencode", str(work), "--mini"]
 
 
 # -- words a launch never passes on ----------------------------------------------------------
@@ -382,7 +785,7 @@ def test_a_project_word_is_refused_in_the_tui_naming_why_dir_is_held(work, extra
     assert caught.value.token == word and caught.value.code == "owned"
     assert caught.value.problem == (f"{word} would be the project folder OpenCode starts "
                                     "in, which a launch does not pass on")
-    assert caught.value.hint == catalog.HELD_FLAGS[HARNESS]["--dir"]
+    assert caught.value.hint == WORDS.project
 
 
 @pytest.mark.parametrize("group", ["-m5", "-vm5", "-m1e5"])
@@ -427,12 +830,12 @@ def test_a_command_after_a_known_switch_is_still_refused(work, spelled):
 def test_a_flags_value_another_command_or_a_word_after_a_dash_dash_passes_on_in_the_tui(
         work, extra):
     got = composed(work, target="terminal", extra=extra)
-    assert list(got.argv) == ["opencode", *extra]
+    assert list(got.argv) == ["opencode", str(work), *extra]
 
 
 def test_a_held_flag_after_dash_dash_sets_no_yargs_key_and_passes_on(work):
     got = composed(work, target="terminal", extra=["--", "--yolo"])
-    assert list(got.argv) == ["opencode", "--", "--yolo"]
+    assert list(got.argv) == ["opencode", str(work), "--", "--yolo"]
 
 
 @pytest.mark.parametrize("word", ["/some/other", "serve", "web", "attach"])
@@ -453,12 +856,182 @@ def test_the_held_and_passed_commands_are_the_ones_opencodes_help_lists():
 @pytest.mark.parametrize("windows", [False, True])
 def test_a_callers_owned_opencode_names_never_reach_the_child(work, mode, windows):
     got = in_mode(work, mode)
-    assert set(OWNED_ENV) <= set(got.unset_env)
-    assert got.unset_env == catalog.load(HARNESS).env_remove
+    assert set(catalog.load(HARNESS).env_remove) == set(OWNED_ENV)
+    assert set(got.unset_env) == set(OWNED_ENV) - {opencode.CONFIG_ENV}
     caller = {"PATH": "/bin", **{name: "x" for name in OWNED_ENV}}
     if windows:
         caller = {name.lower() if name != "PATH" else name: value
                   for name, value in caller.items()}
     env = common.child_env(caller, got, is_windows=windows)
     assert env["PATH"] == "/bin"
-    assert not {name.upper() for name in env} & set(OWNED_ENV)
+    assert not {name.upper() for name in env} & (set(OWNED_ENV) - {opencode.CONFIG_ENV})
+    assert env[opencode.CONFIG_ENV] == got.env[opencode.CONFIG_ENV] != "x"
+
+
+# -- host mode -----------------------------------------------------------------------------
+
+HOST_FLAG_ROWS = [row for row in catalog.load(HARNESS)
+                  if "host" in row.modes and row.modes["host"].flag
+                  and row.name != "cwd"]
+HOST_REFUSED_ROWS = [row for row in catalog.load(HARNESS)
+                     if any(spelling.flag for spelling in row.modes.values())
+                     and "host" not in row.modes]
+
+
+@pytest.mark.parametrize("row", HOST_FLAG_ROWS, ids=[row.name for row in HOST_FLAG_ROWS])
+def test_every_host_flag_row_composes_its_host_spelling(work, row):
+    got = hosted(work, target="slot", **{row.name: sample(row)})
+    tokens = row.tokens("host", sample(row), cwd=str(work))
+    argv = list(got.argv)
+    assert got.mode == "host" and argv[0] == HOST_BIN
+    start = argv.index(tokens[0])
+    assert argv[start:start + len(tokens)] == list(tokens)
+
+
+@pytest.mark.parametrize("row", HOST_FLAG_ROWS, ids=[row.name for row in HOST_FLAG_ROWS])
+def test_every_host_spelling_parses(row):
+    value = sample(row)
+    tokens = row.tokens("host", value, cwd="/work")
+    parsed = catalog.parse(tokens, HARNESS, available=NONE)
+    assert parsed.values[row.name] == value
+
+
+@pytest.mark.parametrize("row", HOST_REFUSED_ROWS,
+                         ids=[row.name for row in HOST_REFUSED_ROWS])
+def test_every_row_the_host_refuses_is_refused(work, row):
+    with pytest.raises(catalog.NotTaken) as caught:
+        hosted(work, target="slot", **{row.name: sample(row)})
+    assert caught.value.row == row.name and caught.value.mode == "host"
+
+
+def test_a_host_launch_spells_its_cwd_as_the_host_cwd(work):
+    got = hosted(work, target="slot")
+    argv = list(got.argv)
+    assert argv[argv.index("--cwd") + 1] == str(work)
+
+
+def test_a_host_launch_hands_its_config_object_in_a_sorted_private_file(work):
+    got = hosted(work, target="slot", agent="build", steps=3,
+                 config=["tool_output.max_lines=2000"])
+    assert got.prompt is None and got.options_file is not None
+    assert opencode.CONFIG_ENV not in got.env
+    obj = config_of(got)
+    assert obj == {"agent": {"build": {"steps": 3}},
+                   "tool_output": {"max_lines": 2000}}
+    assert got.options_file.text == json.dumps(obj, sort_keys=True)
+    assert got.options_file.path == str(
+        Path("/state/skills") / f"{got.skills_hash}.json")
+    assert "--options-file" in got.argv
+
+
+def test_a_host_launch_writes_identity_instructions_and_posture_to_its_file(work):
+    got = hosted(work, target="slot", instructions="stand here")
+    assert got.instructions_file is not None
+    assert got.instructions_file.path == str(Path("/state/runs") / "r1.opencode.md")
+    assert "stand here" in got.instructions_file.text
+    assert str(work) in got.instructions_file.text
+    argv = list(got.argv)
+    assert argv[argv.index("--instructions-file") + 1] == got.instructions_file.path
+
+
+def test_host_instruction_files_follow_turns_own_file(work, tmp_path):
+    found = modules.load("turns", interface=compose.TURNS_INTERFACE)
+    if not found.ok:
+        pytest.skip("needs a turns that offers the interface the launcher calls")
+
+    extra = [str(tmp_path / "one.md"), str(tmp_path / "two.md")]
+    runs_dir = tmp_path / "runs"
+    got = hosted(work, target="slot", instruction_files=extra,
+                 runs_dir=str(runs_dir))
+    assert got.options_file is not None and got.instructions_file is not None
+    common.write_prompt(got.options_file)
+    common.write_prompt(got.instructions_file)
+    parsed = found.api.opencode.launch_args(got.argv[1:])
+    assert "instructions" not in parsed["options"]
+    assert parsed["instruction_files"] == extra
+
+
+def test_a_host_launch_takes_its_first_turn_through_turns(work):
+    got = hosted(work, brief="do it", target="slot")
+    text = common.first_turn("ann", brief="do it")
+    assert got.first == text and got.prompt is None
+    assert text not in got.argv
+
+
+def test_a_windowless_host_launch_ends_with_its_first_turn(work):
+    from moxi_launcher import first, store as launch_store
+
+    got = hosted(work, brief="do it", target="headless")
+    assert list(got.argv)[-1] == "--no-window"
+    row = launch_store.LaunchRow(
+        **{**dict.fromkeys(launch_store.COLUMNS), "request_id": "r1",
+           "harness": HARNESS, "target": "headless",
+           "values_json": json.dumps(got.values), "argv_json": json.dumps(got.argv)})
+    assert first.ends_with_its_turn(row)
+
+
+def test_a_host_launch_with_no_first_turn_in_a_window_owes_none(work):
+    got = hosted(work, target="terminal")
+    assert got.first is None and "--no-window" not in got.argv
+
+
+def test_a_headless_host_launch_needs_a_first_turn(work):
+    with pytest.raises(common.NoBrief):
+        hosted(work, target="headless")
+
+
+def test_a_host_resume_and_fork_go_through_the_host(work):
+    resumed = hosted(work, target="slot", resume=True, session_id="ses_1")
+    assert list(resumed.argv)[-2:] == ["--resume", "ses_1"]
+    forked = hosted(work, target="slot", fork_of="ses_1")
+    assert list(forked.argv)[-2:] == ["--fork", "ses_1"]
+
+
+def test_a_host_launch_refuses_flags_passed_on(work):
+    with pytest.raises(opencode.NotCarried) as caught:
+        hosted(work, target="slot", extra=["--mini"])
+    assert caught.value.code == "not-carried"
+
+
+def test_a_host_launch_falls_back_with_one_warning_when_the_host_cant_start(work):
+    assert opencode.mode_of("terminal", turns=True, host_available=False) == (
+        "interactive", False, [opencode.HOST_WARNING])
+    got = composed(work, target="terminal")
+    assert got.mode == "interactive"
+
+
+def test_every_b3_env_name_is_in_env_remove():
+    for name in ("OPENCODE_SERVER_PASSWORD", "OPENCODE_SERVER_USERNAME"):
+        assert name in catalog.load(HARNESS).env_remove
+
+
+def test_the_tick_learns_a_run_launchs_session_id_from_its_json_log(tmp_path):
+    from moxi_launcher import store as launch_store, tick
+
+    log = tmp_path / "run.log"
+    log.write_text('not json\n{"type":"step_start","sessionID":"ses_42"}\n',
+                   encoding="utf-8")
+    assert tick.opencode_run_session_id(log) == "ses_42"
+    log.write_text('{"type":"x","properties":{"sessionID":"ses_43"}}\n',
+                   encoding="utf-8")
+    assert tick.opencode_run_session_id(log) == "ses_43"
+    assert tick.opencode_run_session_id(tmp_path / "missing.log") is None
+    conn = launch_store.connect(tmp_path / "launcher.db")
+    try:
+        launch_store.insert(
+            conn, request_id="r9", by="ann", harness="opencode", target="headless",
+            cwd="/work", values={"mode": "run", "output_format": "json"},
+            argv=["opencode", "run", "hi"], env={}, posture="")
+        row = launch_store.get(conn, "r9")
+        # Point the run log read at the file just written.
+        import moxi_launcher.tick as tick_mod
+
+        original = tick_mod._run_log
+        tick_mod._run_log = lambda rid, env=None: str(log)
+        try:
+            tick._learn_opencode_run_session(conn, row, env={})
+        finally:
+            tick_mod._run_log = original
+        assert launch_store.get(conn, "r9").session_id == "ses_43"
+    finally:
+        conn.close()

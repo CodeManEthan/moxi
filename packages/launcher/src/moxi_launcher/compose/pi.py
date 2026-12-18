@@ -1,8 +1,14 @@
 """The Pi composer: a launch's values in, its argv and stamped environment out.
 
 The mode follows from the target: `interactive` (`pi`, its TUI) in this terminal or a
-slot, `print` (`pi -p`) headless. A Pi launch takes no comms name (`presets.mode_of`
-refuses one).
+slot, `print` (`pi -p`) headless. With comms and an identity, comms' Pi wrapper runs
+`pi`, with the `pi` argv after `--`:
+
+    moxi comms pi --name N [--scope S] [--director D ...] [--no-policy-directors]
+      --session-id <U> [--headless [--exit W ...] --brief <first turn>] -- [pi flags]
+
+The wrapper asks turns for its additions itself, so the `pi` argv then carries
+neither `--session-id` nor them.
 
     pi [-p] --session-id <U> --append-system-prompt <F> [--model M] [--thinking T]
       [--tools A,B] [--exclude-tools C] [--no-context-files] [--no-skills]
@@ -11,8 +17,15 @@ refuses one).
 
 **The session id** is minted before the start and passed as `--session-id`, so the
 launch is found by it from the first moment. A resume (`Context.resume`) passes
-`--session <U>` in its place, which opens the session it names. A fork is not built yet
-and is refused (`NotYet`).
+`--session <U>` in its place, which opens the session it names. A fork
+(`Context.fork_of`) passes `--fork <parent file> --session-id <U>`: the parent's absolute
+session file as its ready recorded it (`Context.pi_fork_file`), never its id; with none
+recorded it is refused `no-record-file`.
+
+**Folder trust** is settled on the argv (`Context.pi_trust`, `codex_trust.settle_pi`):
+`--approve` with `trust_cwd` on or no saved decision for the folder, nothing when Pi's
+`trust.json` saves one. The case and what was passed are recorded as the launch's `trust`
+value. The launcher never writes `trust.json`.
 
 **The first turn** (`common.first_turn`, its header line first) goes in a run file,
 `<runs>/<request id>.brief.md`, passed as its own `@<file>` word after `--` on every
@@ -51,6 +64,13 @@ from .common import Composition, Context, NoBrief, NotYet, PromptFile
 HARNESS = "pi"
 #: The flag that opens a session by id: a resume's, in the place of `--session-id`.
 RESUME_FLAG = "--session"
+#: The flag that starts a session from a copy of the parent's session file.
+FORK_FLAG = "--fork"
+#: The flag that trusts the project's own files for this run.
+APPROVE_FLAG = "--approve"
+#: The row a launch turns folder trust on with, and the value its trust is recorded as.
+TRUST_ROW = "trust_cwd"
+TRUST = "trust"
 #: The flag that gives Pi the seat's system prompt file.
 PROMPT_FLAG = "--append-system-prompt"
 #: The word that ends Pi's flags; the first turn follows it.
@@ -87,13 +107,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     values = tool_limit.composed(HARNESS, values)
     if not ctx.session_id:
         raise ValueError("a Pi launch needs its session id")
-    if ctx.fork_of:
-        raise NotYet("fork", "a fork of a Pi session is not built yet",
-                     "resume the session, or launch a new one")
-    if values.get("identity") and "comms" in ctx.modules:
-        raise NotYet("identity", "a Pi launch with an identity needs comms' Pi wrapper "
-                     "(moxi comms pi), which this comms does not offer",
-                     "launch without an identity")
+    fork = bool(ctx.fork_of) and not ctx.resume
+    if fork and not ctx.pi_fork_file:
+        raise catalog.Refused("fork", f"session {ctx.fork_of} has recorded no Pi session "
+                              "file to fork (no-record-file)",
+                              "the parent has not started a Pi session yet")
+    identity = str(values["identity"]) if values.get("identity") and "comms" in ctx.modules else None
+    scope = (str(values.get("scope") or "") or None) if identity else None
     if values.get("skills"):
         raise NotYet("skills", "a Pi launch keeps no skills by name",
                      "leave skills out, or set skill_discovery off")
@@ -102,7 +122,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if mode_ == "print" and turns and ctx.pi_leg is False:
         raise NotYet("target", UNSERVED, UNSERVED_HINT)
     warnings = []
-    if values.get("identity"):
+    if values.get("identity") and not identity:
         warnings.append(f"identity {values['identity']} is ignored: comms is not installed")
     cwd = common.cwd_of(values)
 
@@ -133,21 +153,49 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     fit = catalog.fit(HARNESS, mode_, {**values, **owned}, ctx.chosen)
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(HARNESS, extra, mode_)
-    additions = ctx.additions if turns else None
+    additions = ctx.additions if (turns and not identity) else None
 
     rows = catalog.load(HARNESS).rows
     flags: list[str] = [RESUME_FLAG, ctx.session_id] if ctx.resume else []
+    if fork:
+        flags += [FORK_FLAG, str(ctx.pi_fork_file)]
     for name in ORDER:
         if name in fit.applied:
             flags += rows[name].tokens(mode_, fit.applied[name], cwd=cwd)
     flags += [PROMPT_FLAG, prompt_file.path]
+    trust = ctx.pi_trust
+    if trust is not None and trust.level is not None:
+        flags.append(APPROVE_FLAG)
     if additions is not None:
         flags += list(additions.argv)
-    argv = [HARNESS] + (["-p"] if mode_ == "print" else []) + flags + extra
     brief_file = (PromptFile(plain.brief_path(ctx.runs_dir, ctx.request_id), text)
                   if text is not None else None)
-    if brief_file is not None:
-        argv += [END, FIRST_TURN_LINE, f"@{brief_file.path}"]
+    if identity:
+        tail = []
+        skip = False
+        for token in flags:
+            if skip:
+                skip = False
+                continue
+            if token == "--session-id":
+                skip = True
+                continue
+            tail.append(token)
+        tail += extra
+        if brief_file is not None and mode_ != "print":
+            tail += [END, FIRST_TURN_LINE, f"@{brief_file.path}"]
+        argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
+        if scope:
+            argv += ["--scope", scope]
+        argv += common.director_words(values, ctx)
+        argv += ["--session-id", ctx.session_id]
+        if mode_ == "print":
+            argv += common.headless_words(values, text or "")
+        argv += ["--", *tail]
+    else:
+        argv = [HARNESS] + (["-p"] if mode_ == "print" else []) + flags + extra
+        if brief_file is not None:
+            argv += [END, FIRST_TURN_LINE, f"@{brief_file.path}"]
 
     if additions is not None:
         warnings += list(additions.notes)
@@ -161,10 +209,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         control = catalog.load(HARNESS).modes[mode_].compaction_off
         if control is not None:
             env.update(control.env)
-            controlled = additions is not None and EXTENSION_FLAG in additions.argv
+            controlled = bool(identity) or (additions is not None and EXTENSION_FLAG in additions.argv)
     env.update(tool_limit.stamps(HARNESS, values, cwd))
     env.update(run_limit.stamps(values))
     recorded = common.recorded(HARNESS, asked, mode_, fit.not_applied)
+    if trust is not None:
+        recorded[TRUST] = trust.recorded()
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=text,
                        is_windows=ctx.windows)
     return Composition(harness=HARNESS, mode=mode_,
@@ -175,5 +225,6 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        warnings=tuple(warnings), compaction_controlled=controlled)
 
 
-__all__ = ["END", "EXTENSION_FLAG", "FIRST_TURN_LINE", "HARNESS", "ORDER", "PROMPT_FLAG",
-           "RESUME_FLAG", "UNSERVED", "UNSERVED_HINT", "compose", "mode"]
+__all__ = ["APPROVE_FLAG", "END", "EXTENSION_FLAG", "FIRST_TURN_LINE", "FORK_FLAG",
+           "HARNESS", "ORDER", "PROMPT_FLAG", "RESUME_FLAG", "TRUST", "TRUST_ROW", "UNSERVED",
+           "UNSERVED_HINT", "compose", "mode"]

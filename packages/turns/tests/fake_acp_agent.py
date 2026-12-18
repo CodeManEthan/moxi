@@ -21,6 +21,28 @@ pending_prompt = None
 pending_client = None
 pending_interaction = None
 pending_session = None
+loads = 0
+news = 0
+
+CONFIG_OPTIONS = [{"id": "model", "name": "Model", "category": "model", "type": "select",
+                   "currentValue": "fast",
+                   "options": [{"value": "fast", "name": "Fast"},
+                               {"value": "deep", "name": "Deep"}]}]
+LEGACY_MODES = {"currentModeId": "ask",
+                "availableModes": [{"id": "ask", "name": "Ask"},
+                                   {"id": "code", "name": "Code"}]}
+
+
+def opened(value: dict, kind: str | None = None) -> dict:
+    """A session/new or session/load result, with the options its kind names."""
+    if kind is None:
+        kind = os.environ.get("FAKE_ACP_OPTIONS")
+    if kind in ("config", "both"):
+        value["configOptions"] = CONFIG_OPTIONS
+    if kind in ("legacy", "both"):
+        value["modes"] = LEGACY_MODES
+    return value
+
 
 for line in sys.stdin:
     frame = json.loads(line)
@@ -60,20 +82,32 @@ for line in sys.stdin:
             },
         })
     elif method == "session/new":
+        news += 1
         session_id = str(uuid.uuid4())
-        result(request_id, {"sessionId": session_id})
+        clear_kind = os.environ.get("FAKE_ACP_CLEAR_OPTIONS") if news > 1 else None
+        result(request_id, opened({"sessionId": session_id}, clear_kind))
         if os.environ.get("FAKE_ACP_UPDATE_ON_NEW"):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": session_id,
                 "update": {"sessionUpdate": "available_commands_update", "availableCommands": []},
             }})
     elif method in ("session/load", "session/resume"):
+        if method == "session/load":
+            loads += 1
+            if str(loads) == os.environ.get("FAKE_ACP_FAIL_LOAD"):
+                send({"jsonrpc": "2.0", "id": request_id,
+                      "error": {"code": -32603, "message": "the load failed"}})
+                continue
         if os.environ.get("FAKE_ACP_REPLAY"):
-            send({"jsonrpc": "2.0", "method": "session/update", "params": {
-                "sessionId": params.get("sessionId"),
-                "update": {"sessionUpdate": "agent_message_chunk", "content": {
-                    "type": "text", "text": "replayed"}},
-            }})
+            for kind, text in (("user_message_chunk", "asked"),
+                               ("agent_message_chunk", "replayed")):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params.get("sessionId"),
+                    "update": {"sessionUpdate": kind, "content": {
+                        "type": "text", "text": text}},
+                }})
+        result(request_id, opened({}))
+    elif method in ("session/set_config_option", "session/set_mode"):
         result(request_id, {})
     elif method == "session/prompt":
         text = "".join(part.get("text", "") for part in params.get("prompt", []))

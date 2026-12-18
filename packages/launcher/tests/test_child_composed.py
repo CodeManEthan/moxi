@@ -32,6 +32,7 @@ README = Path(__file__).resolve().parents[1] / "README.md"
 PARENT_SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 RECALL = ["command:moxi memory search", "command:moxi sessions read"]
 ASK = 'moxi launcher child helper "<what>"'
+REMIND = "Recall is the helper's: ask it."
 
 #: The helper as a presets file holds it, turned on for one seat.
 PRESETS = f"""
@@ -49,6 +50,8 @@ refire = "feed"
 parent_replies = "feed-and-wait"
 parent_refuse = {json.dumps(RECALL)}
 parent_instructions = "Answer at once. To recall anything, ask with {ASK.replace('"', '\\"')}."
+parent_reminder = "{REMIND}"
+parent_reminder_calls = 8
 brief = "Recall and connect what the session needs; read and search only."
 tool_limit = "listed"
 tool_limit_list = ["read", "search", "command:moxi memory search",
@@ -216,6 +219,7 @@ def test_the_launch_records_every_composed_key(helper):
             helper["delivery"], helper["late_report"], helper["report_grace_s"]) == (
         "feed", "feed-and-wait", "none", "with-prompt", "wake", 60)
     assert helper["parent_refuse"] == RECALL and ASK in helper["parent_instructions"]
+    assert (helper["parent_reminder"], helper["parent_reminder_calls"]) == (REMIND, 8)
     assert helper["rows"]["run_limit_s"] == 180 and helper["rows"]["run_limit_calls"] == 0
     report = helper["report"]
     assert (report["stream_findings"], report["group_by_topic"], report["at_limit"],
@@ -223,13 +227,13 @@ def test_the_launch_records_every_composed_key(helper):
 
 
 def test_the_parent_is_told_how_to_ask_at_its_start(launched, fired):
-    told = listen_children.start(Event("start", session_env()))
-    assert told is not None and ASK in told
+    [told] = listen_children.start(Event("start", session_env()))
+    assert isinstance(told, turns.KeptText) and ASK in told.text
 
 
 def test_a_prompt_fires_the_helper_unheld_with_its_life_bound(launched, fired):
     out = listen_children.prompt(prompt("Why did the deploy fail?"))
-    assert len(out) == 1 and isinstance(out[0], turns.Fired)
+    assert len(out) == 2 and isinstance(out[0], turns.Fired) and out[1] == REMIND
     got = out[0]
     assert (got.child, got.hold, got.wait_s, got.delivery, got.late_report,
             got.life_s) == ("helper", "none", 0.0, "with-prompt", "wake", 240)
@@ -277,7 +281,7 @@ def test_later_prompts_asks_and_replies_feed_the_running_helper(
     listen_children.prompt(prompt("Why did the deploy fail?"))
     listen_children.after_tool(Event("after-tool", session_env(), own=True,
                                      reply_text="It looks like a timeout."))
-    assert listen_children.prompt(prompt("And the one before?")) is None
+    assert listen_children.prompt(prompt("And the one before?")) == [REMIND]
     session_obj = SimpleNamespace(session_id=PARENT_SID, close=lambda: None)
     monkeypatch.setattr(firing, "_turns", lambda _given: SimpleNamespace(
         find=lambda **_kw: session_obj, report_flight_s=lambda _env: 10))
@@ -288,6 +292,16 @@ def test_later_prompts_asks_and_replies_feed_the_running_helper(
     # The stand-in feeder holds no feeder lock, so each queued entry asks for one.
     assert [argv[1:] for argv in fired["feeders"]] == \
         [["launcher", "feed-child", PARENT_SID, "helper"]] * 3
+
+
+def test_the_parent_is_reminded_on_every_eighth_tool_call_of_a_turn(launched, fired):
+    listen_children._calls.clear()  # noqa: SLF001 -- listener process state
+    call = Event("after-tool", session_env(), own=True)
+    got = [listen_children.remind_after_tool(call) for _ in range(16)]
+    assert [i + 1 for i, text in enumerate(got) if text == REMIND] == [8, 16]
+    listen_children.turn(Event("turn", session_env(), own=True))
+    assert listen_children.remind_after_tool(call) is None
+    assert listen_children.remind_floor(Event("ready", session_env())) == 0
 
 
 def test_the_parents_recall_is_refused_while_the_fork_runs_its_own(launched):

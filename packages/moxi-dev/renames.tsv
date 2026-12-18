@@ -2416,6 +2416,7 @@ memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("reindex", he
 memory	packages/memory/src/moxi_memory/cli.py	help="also derive each session's project label again from its folder")	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("status", help="print the index's state",	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	help="search sessions launched as forks of another session too")	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("name", metavar="NAME",	keep	NAME	NAME
 memory	packages/memory/src/moxi_memory/clock.py	Every time memory prints for a person goes through `show`, never formatted inline, so the	keep	show	show
 memory	packages/memory/src/moxi_memory/clock.py	__all__ = ["show"]	keep	show	show
 memory	packages/memory/src/moxi_memory/connector/__init__.py	return api.Provider(tools=tools, start=self.start, stop=self.stop,	keep	start	start
@@ -6777,13 +6778,15 @@ turns	packages/turns/src/moxi_turns/opencode.py	outcome_of	kwonly	errored	errore
 turns	packages/turns/src/moxi_turns/opencode.py	self._changed = threading.Condition(self._lock)	keep	_changed	_changed
 turns	packages/turns/src/moxi_turns/opencode.py	self._changed.notify_all()	keep	_changed	_changed
 turns	packages/turns/src/moxi_turns/opencode.py	self._changed.wait(WAIT_STEP)	keep	_changed	_changed
+turns	packages/turns/src/moxi_turns/opencode.py	self._stop.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, "busy-turn")	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, "gone")	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, "unsupported")     # the server turned the post down	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, reason)	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(delivery.id, "unsupported")	use	refused	on_refused
+turns	packages/turns/src/moxi_turns/opencode.py	self.started.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/opencode.py	threading.Thread(target=self.endpoint.gone, args=(reason,), daemon=True,	use	gone	on_gone
-turns	packages/turns/src/moxi_turns/opencode.py	can = frozenset({"deliver", "only-if-idle", "compact", "agents", "environ", "keep",	keep	environ	environ
+turns	packages/turns/src/moxi_turns/opencode.py	"environ",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/opencode_server.py	EventStream._read	name	e	exc
 turns	packages/turns/src/moxi_turns/opencode_server.py	EventStream.start	name	e	exc
 turns	packages/turns/src/moxi_turns/opencode_server.py	Http.connect	name	e	exc
@@ -6816,6 +6819,7 @@ turns	packages/turns/src/moxi_turns/protocol.py	sweep	name	directory	endpoint_di
 turns	packages/turns/src/moxi_turns/protocol.py	v1_hello	name	directory	endpoint_dir
 turns	packages/turns/src/moxi_turns/results.py	#: The most names one `environ` call may ask.	keep	environ	environ
 turns	packages/turns/src/moxi_turns/results.py	#: limits). `mcp-token`: the Codex host's `mcp.reload`. `environ`: the `environ` method.	keep	environ	environ
+turns	packages/turns/src/moxi_turns/results.py	"environ",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/results.py	-	name	ENVIRON_MAX_NAMES	ENV_MAX_NAMES
 turns	packages/turns/src/moxi_turns/results.py	Agents.busy	name	shells	include_shells
 turns	packages/turns/src/moxi_turns/results.py	LOST_EXPIRED = "expired"	keep	expired	expired
@@ -7033,9 +7037,10 @@ turns	packages/turns/tests/test_opencode_host.py	assert s.command("compact", tim
 turns	packages/turns/tests/test_opencode_host.py	assert s.command("compact", timeout=10) == Refused("rate")	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_opencode_host.py	assert s.command("compact", timeout=10) == Refused("unsupported")	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_opencode_host.py	host.make	kwonly	auto	auto
+turns	packages/turns/tests/test_opencode_host.py	release.set()	keep	set	set
 turns	packages/turns/tests/test_opencode_host.py	result = s.command("compact", timeout=10)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_opencode_host.py	world.fake.compacted(h.session_id)	keep	compacted	compacted
-turns	packages/turns/tests/test_opencode_host.py	"environ", "keep", "stop-handler"})	keep	environ	environ
+turns	packages/turns/tests/test_opencode_host.py	"environ",	keep	environ	environ
 turns	packages/turns/tests/test_shipped_guards.py	assert REMOVAL.calls == {"claude": ("Bash",)} and REMOVAL.who == "any"	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	assert verdict(removal.judge(call_for(command))) == ("pass" if "R" in text else "T")	keep	R	R
 turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",)}, "any", ("prompts",), "deny", "guards.question_mode")	keep	any	any
@@ -8924,6 +8929,7 @@ cloud	packages/cloud/src/moxi_cloud/repos.py	if op != "set" and not file.exists(
 cloud	packages/cloud/src/moxi_cloud/repos.py	if op == "set":	keep	set	set
 cloud	packages/cloud/tests/test_doctor.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
 cloud	packages/cloud/tests/test_doctor.py	config.change_table("cloud", "repos.acme/web", "set",	keep	set	set
+cloud	packages/cloud/tests/test_fire.py	_Handler.leave.set()	keep	set	set
 cloud	packages/cloud/tests/test_script.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
 cloud	packages/cloud/tests/test_script.py	env = {"PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "HOME": str(home)}	keep	HOME	HOME
 cloud	packages/cloud/tests/test_settings.py	config.change_table("cloud", 'repos.acme/api', "set",	keep	set	set
@@ -9103,3 +9109,8 @@ rounds	packages/rounds/src/moxi_rounds/places.py	"""What a step marker names: th
 rounds	packages/rounds/src/moxi_rounds/removal.py	return Kept(place, "A4", f"its marker names {marker.round} {marker.step}, "	keep	round	round
 rounds	packages/rounds/tests/test_step_scratch.py	assert all(one["round"] == ROUND and one["kind"] == "step" for one in renamed)	keep	round	round
 rounds	packages/rounds/tests/test_step_scratch.py	assert one["round"] == ROUND and one["kind"] == "step" and one["gone"] is True	keep	round	round
+turns	packages/turns/src/moxi_turns/acp/host.py	state="closed")	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	assert item["state"] == "closed" and item["interaction"]["how"] == "answered"	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	self.closed = 0	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	self.closed += 1	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	until(lambda: found.closed == 1)	keep	closed	closed

@@ -89,7 +89,12 @@ SHELLS_WAIT_S = 3600.0
 BRIEF_REF = "brief"
 #: The harnesses whose comms wrapper takes --headless, --exit and --brief: the ones a
 #: rule may be parsed for. comms' API publishes it.
-HEADLESS = frozenset({"claude", "codex"})
+HEADLESS = frozenset({
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+})
 #: The rule with no `--exit`.
 DEFAULT_EXIT = ("done",)
 

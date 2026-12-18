@@ -439,6 +439,7 @@ def test_a_replay_composes_the_argv_a_fresh_launch_of_its_values_does(work, harn
 def test_a_replay_env_holds_no_variable_of_the_replaying_shell(work, harness, no_exec,
                                                               monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/config/then")
+    then_dir = str(Path(os.path.abspath("/config/then")))
     api.launch(request(work))
     stored_path = row("r1").base_env["PATH"]
     located = {k: v for k, v in os.environ.items() if common.locator(k)}
@@ -460,7 +461,7 @@ def test_a_replay_env_holds_no_variable_of_the_replaying_shell(work, harness, no
     assert env["MOXI_LAUNCHER_REQUEST"] == "r2"
     assert env["API_TOKEN"] == "s3cr3t-value"
     # The launch's own configuration, not the replaying process's.
-    assert env["CLAUDE_CONFIG_DIR"] == "/config/then"
+    assert env["CLAUDE_CONFIG_DIR"] == then_dir
     # The test fence's own home for the modules, as the launch recorded it.
     assert located and all(env[k] == v for k, v in located.items())
     assert env["PATH"] == stored_path
@@ -608,6 +609,7 @@ def test_a_token_seat_records_that_it_had_a_token_and_never_the_token(work, harn
 def test_a_director_relaunch_takes_only_the_directors_listed_names(work, harness,
                                                                    no_exec, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/config/seat")
+    seat_dir = str(Path(os.path.abspath("/config/seat")))
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "seat-token")
     api.launch(request(work))
     # The director's own shell.
@@ -620,7 +622,7 @@ def test_a_director_relaunch_takes_only_the_directors_listed_names(work, harness
     got = api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2",
                                    actor="boss", director=True))
     env = no_exec[-1]["env"]
-    assert env["CLAUDE_CONFIG_DIR"] == "/config/seat"
+    assert env["CLAUDE_CONFIG_DIR"] == seat_dir
     assert env["FOR_TARGET"] == "d"
     assert "SELF_ONLY" not in env and "CLAUDE_CODE_OAUTH_TOKEN" not in env
     # A name was passed on purpose: the replay doesn't second-guess it.

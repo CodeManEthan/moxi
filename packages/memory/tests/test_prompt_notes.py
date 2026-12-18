@@ -1,6 +1,7 @@
 """The prompt-note switch, listener record, retention and status summary."""
 
 from contextlib import contextmanager
+import os
 import sys
 import time
 from types import SimpleNamespace
@@ -18,9 +19,16 @@ def write_config(text):
     path.write_text(text)
 
 
-def event(*, sid="s1", text="the capybara queue", own=True, delivery_by=None):
+def event(*, sid="s1", text="the capybara queue", own=True, delivery_by=None, env=None):
     return turns.SessionEvent("prompt", "claude", sid, text=text, own=own,
-                              delivery_by=delivery_by)
+                              delivery_by=delivery_by, env=dict(env or {}))
+
+
+def refusing(*entries):
+    """This process's environment, as a session's whose launch refuses `entries` for a
+    child `helper`: memory reads its config through the session's environment."""
+    return {**os.environ,
+            turns.REFUSE_ENV: turns.refuse_stamp([("helper", list(entries))])}
 
 
 def result(*, parts=1, partial=False):
@@ -187,6 +195,47 @@ def test_a_fallback_sends_nothing_when_the_reminder_is_off(monkeypatch):
 
     assert listener.prompt(event()) is None
     assert recorded["shown"] == "none" and recorded["why"] == "no-index"
+
+
+def weighed_with_closest():
+    return weigh.Weighing(
+        parts=[weigh.Part(text="capybara", sessions=3, last_at=None)], new=[], common=0,
+        common_at_least=50, uncounted=0, partial=False,
+        closest=(weigh.Closest(session_id="past", harness="claude", around=None,
+                               read_command="moxi sessions read past"),),
+        weighed_tokens=2, elapsed_ms=5, notes=())
+
+
+def test_the_note_drops_its_read_lines_when_sessions_read_is_refused(monkeypatch):
+    write_config("[prompt_note]\nenabled = true\n")
+    assert listeners.prompt_wait_ms({}) == 1300
+    monkeypatch.setattr(weigh, "weigh", lambda *args, **kwargs: weighed_with_closest())
+    recorded = []
+    monkeypatch.setattr(listener, "_record_prompt",
+                        lambda *args, **kwargs: recorded.append(kwargs))
+
+    whole = listener.prompt(event())
+    assert "moxi sessions read past" in whole
+    assert recorded[-1]["closest"] == "past"
+
+    cut = listener.prompt(event(env=refusing("command:moxi sessions read")))
+    assert cut == "\n".join(line for line in whole.splitlines()
+                            if "moxi sessions read" not in line)
+    assert cut.startswith(listener.REMINDER)
+    assert recorded[-1]["shown"] == "note" and recorded[-1]["closest"] == ""
+
+
+def test_a_session_refused_memory_search_gets_no_note_and_weighs_nothing(monkeypatch):
+    write_config("[prompt_note]\nenabled = true\n")
+    assert listeners.prompt_wait_ms({}) == 1300
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a refused session was weighed or recorded")
+
+    monkeypatch.setattr(weigh, "weigh", refuse)
+    monkeypatch.setattr(listener, "_record_prompt", refuse)
+
+    assert listener.prompt(event(env=refusing("command:moxi memory search"))) is None
 
 
 def record(at, *, shown="note", why="weighed", elapsed_ms=10):

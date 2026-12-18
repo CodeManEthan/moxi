@@ -7,7 +7,8 @@ supervisor for the unit's start time only when it needs one. The row is, in this
 1. `fail` when `records.watching` says the watcher is not reading Claude's sessions
    (`not-reading`) or has stopped (`stopped`), worded as `moxi cache doctor` words its
    watcher line; the not-reading fix names the unit's log and, for a system where Claude
-   Code isn't used, how to stop the watcher or turn it off;
+   Code isn't used, how to stop the watcher or turn it off and that either one also stops
+   keep-warm and recycle on expiry for OpenCode launches;
 2. `warn` when there is no reading and no record (`no-reading`) and the unit has been
    active for more than `FIRST_READING_S`; a watcher that just started has written none
    yet, and one whose start time can't be read is not judged;
@@ -15,7 +16,11 @@ supervisor for the unit's start time only when it needs one. The row is, in this
    process started at least `OLD_S` ago, when none has a clock: `fail` for two or more,
    `warn` for one, since one idle session that never sent a request is normal. A record
    has a clock when it holds a `last_request` and a `ttl`, the timer's own test; without
-   one the timer starts no ask about that session;
+   one the timer starts no ask about that session. A record whose verdict is the model's
+   or the host's, not the watcher's, takes no part (`judged`): a `no-cache` one (a model
+   with no lifetime, or a free one) and an OpenCode one that reads `unknown` (its host
+   reported no database or model, or the database couldn't be read). `moxi cache read`
+   still shows each one's code;
 4. `ok` otherwise, with the count of live records and of clocks.
 
 `watcher_line` is the words of the first case and of `moxi cache doctor`'s watcher line,
@@ -48,7 +53,8 @@ RESTART = ("moxi services restart cache/watch, or without services stop moxi cac
 #: Claude Code it never can, so the row fails until the watcher stops.
 NO_CLAUDE_CODE = ("where Claude Code isn't used the watcher has nothing to list: stop it "
                   "with moxi services stop cache/watch until the next login, or turn it "
-                  "off for good with moxi uninstall cache")
+                  "off for good with moxi uninstall cache; either one also stops "
+                  "keep-warm and recycle on expiry for OpenCode launches")
 
 
 def load_records(records_dir: Path | None = None) -> list[dict]:
@@ -132,6 +138,14 @@ def has_clock(record: Mapping) -> bool:
                and not isinstance(record.get(name), bool) for name in ("last_request", "ttl"))
 
 
+def judged(record: Mapping) -> bool:
+    """Whether a record's lack of a clock would be the watcher's fault: not for a
+    `no-cache` record, nor an OpenCode record that reads `unknown`."""
+    kind = record.get("kind")
+    return kind != "no-cache" and not (record.get("harness") == "opencode"
+                                       and kind == "unknown")
+
+
 def _live(record: Mapping, now: float) -> bool:
     found = records.thresholds(record)
     return found is not None and now - record["seen_at"] <= found[1]
@@ -198,7 +212,7 @@ def check(now: float | None = None) -> Row:
                    "reading yet")
     live = [r for r in found if _live(r, now)]
     clocks = sum(1 for r in live if has_clock(r))
-    old = [r for r in live if _old(r, now)]
+    old = [r for r in live if _old(r, now) and judged(r)]
     if old and not any(has_clock(r) for r in old):
         codes = sorted({r["code"] or r["kind"] for r in old})
         sessions = ", ".join(sorted(r["session"] for r in old))
@@ -221,6 +235,7 @@ __all__ = [
     "WATCHER",
     "check",
     "has_clock",
+    "judged",
     "load_records",
     "watcher_line",
 ]

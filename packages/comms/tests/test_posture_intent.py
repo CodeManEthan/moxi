@@ -24,7 +24,7 @@ from conftest import (no_cold_at, queued, wait_for_payload, wait_for_queue, wait
                       write_config, write_transcript)
 
 from moxi_comms import cli, config, constants, context, glossary, machine_line, owed
-from moxi_comms.adapters import claude_shim, codex, opencode, shim_roster
+from moxi_comms.adapters import claude_shim, codex, shim_roster
 from moxi_comms.adapters.claude_shim import frame_line
 from moxi_comms.daemon import Daemon
 from moxi_comms.record import RecordError
@@ -1237,20 +1237,6 @@ def test_codexs_layer_one_and_hash_carry_the_director_sentence():
     stand_in = SimpleNamespace(agent=SimpleNamespace(directors=["lead"]))
     assert codex.CodexAdapter._directors(stand_in) == ("lead",)
 
-
-def test_opencodes_file_carries_the_director_sentence(tmp_path):
-    for directors, present in ((["lead"], True), ([], False)):
-        path = tmp_path / f"layer-{present}.md"
-        stand_in = SimpleNamespace(agent=SimpleNamespace(directors=directors),
-                                   layer_one_path=lambda p=path: p,
-                                   socket_path=tmp_path / "no-daemon.sock",
-                                   comms_path="comms")
-        opencode.OpenCodeAdapter.write_layer_one(stand_in)
-        assert (DIRECTOR in path.read_text()) is present
-        assert path.read_text().startswith(BLOCK)
-
-
-# ----------------------------------------------------------------- the glossary, help
 
 def test_the_glossary_entries_are_exact():
     owed_text = glossary.lookup("owed").text

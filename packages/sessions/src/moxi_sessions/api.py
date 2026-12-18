@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 10, the module other Moxi modules import
+"""sessions' interfaces 2 to 12, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -21,6 +21,12 @@ source again. Interface 9 is interface 8 plus `turn_end` and `TurnEnd`
 Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`), which an Antigravity
 read gives for every record it doesn't map, where interface 9 gave `other`: a caller
 whose `kinds` names `other` gets none of them, and one that names `unmapped` gets them.
+Interface 11 is interface 10 plus Muse Code's full record mapping (interface 10's
+`muse` mapper mapped only a model completion), `muse.CHECKED_VERSIONS`, and
+`testing.MuseSession`.
+Interface 12 is interface 11 plus the cut list (`make_cut_list`, `CutListMade`,
+`find_markers`, `MarkerHits`, `MarkerHit`) and the roots a tool call reaches
+(`named_under`).
 Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
@@ -80,6 +86,29 @@ Archive folders (interface 6; `moxi_sessions.archives` says how a folder answers
 
 sessions never writes, moves, deletes or locks anything in an archive folder.
 
+The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
+
+* `make_cut_list(at, dest, *, exclude_sessions=(), session_cuts=None, harnesses=None)`:
+  write the list of the Claude Code, Codex and Pi transcript files as they stood at the
+  moment `at`, each with the byte it is read to and the hash of the bytes before it, to
+  `dest` (`CutListMade`: the counts, the harnesses left out and what could not be read).
+  `session_cuts` maps a session to an earlier moment it is cut at instead.
+* `find_markers(at, markers, *, harnesses=None)`: for each session, its earliest record
+  before `at` whose text holds one of the `markers` lines, read from every file such a
+  list would hold (`MarkerHits`, `MarkerHit`: the time, the marker, the file, and the
+  record's kind and writer).
+
+The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
+is read):
+
+* `named_under(call, roots, *, reach=False, escapes=())`: the roots of `roots` that
+  turns' tool call `call` reaches, read as the transcript-read guard reads a call's paths,
+  with every file a write call touches as turns' `touched_files` reads them: each root a
+  path it names is at or under; with `reach`, also each root at or under a path it
+  searches below or a shell command's working folder. A shell command running a `moxi`
+  verb named in `escapes` passes. Raises ValueError for a Pi path Pi's reader can't place,
+  and LookupError when a call needs turns' reader and turns can't be loaded.
+
 Each harness's transcript retention (interface 3):
 
 * `retention(env=None)`: how long each harness keeps its transcripts, as set: Claude
@@ -121,7 +150,7 @@ Writing records for tests:
 
 * `testing`: the builders other modules' tests write harness records with
   (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`, `CoworkAudit`, and, in interface 8,
-  `GrokSession`), and `archive_tests` and
+  `GrokSession`, and, in interface 11, `MuseSession`), and `archive_tests` and
   `forget_archive_answers`, which hold how sessions tests archive folders for a test's
   block (see `moxi_sessions.testing`). A test reaches them through this module, as it
   reaches every other name sessions offers.
@@ -158,6 +187,8 @@ Each harness's mapping, and the line reads under the records:
   the mapping was checked against (`CHECKED_VERSIONS`) and the session row's totals
   (`TOTALS`).
 * `grok` (interface 8): Grok Build's JSONL mapper.
+* `muse` (interface 11): Muse Code's session-file mapper, with the versions the
+  mapping was checked against (`CHECKED_VERSIONS`).
 * `pi` (interface 8): Pi's session-file reader, which reads a file it is handed
   (`conversation`, `head`, `Mapper`, `request_api`, `is_carried`) and lists nothing.
 * `read_back(path, *, block, limit, read_head=False)`: a record read backwards, its lines
@@ -191,6 +222,9 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
     **dict.fromkeys(("cut_local",), "pathcut"),
+    **dict.fromkeys(("named_under",), "readguard"),
+    **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
+                     "MarkerHit"), "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),

@@ -81,7 +81,10 @@ dev = ["moxi-dev"]
 # concluded success in that run before a tag releases: every job of a whole run of
 # check-workflow but its pick job and check-job, on Linux, Windows and macOS. The jobs a
 # whole run schedules come from tools/ci/pick.py's table, and moxi-dev's tests hold this
-# list equal to it.
+# list equal to it. excusable-systems names the systems, from linux, macos and windows,
+# on which a tag may excuse a full-jobs job that did not pass. Left out, as here, it is
+# none, and every full-jobs job must pass. Never excused, whatever it says: check-job, a
+# job still running, and a job missing from the run (a rerun that runs it is the way).
 [tool.moxi-publishing]
 not-ready = [
     "moxi",

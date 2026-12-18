@@ -22,8 +22,8 @@ from moxi import exit as codes, modules
 from moxi_dev.testing import time_settings
 
 from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
-                           queue, queue_store, rotation, round_step, store, targets, tick,
-                           usage_client, waiter)
+                           queue, queue_store, quota, rotation, round_step, store, targets,
+                           tick, usage_client, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
 CLAUDE_SUPPORT = tick.claude_stable_prefix_supported
@@ -1045,17 +1045,99 @@ def test_a_harness_without_reach_is_not_read_for_a_scratch_dir(
     assert calls == []
 
 
-def test_a_rounds_own_step_is_not_read_for_a_scratch_dir(
+def _step_job(job, cwd, *, step="verify-design"):
+    settings = {**job.settings, "cwd": str(cwd),
+                round_step.ROUND_STEP: {"round": "p/r", "stage": None, "step": step,
+                                        "role": None}}
+    return dataclasses.replace(job, settings=settings)
+
+
+def _step_api(monkeypatch, made, calls):
+    def make_step_scratch(round_name, step):
+        calls.append((round_name, step))
+        if isinstance(made, BaseException):
+            raise made
+        return made
+
+    monkeypatch.setattr(round_step, "step_scratch_api",
+                        lambda: SimpleNamespace(make_step_scratch=make_step_scratch))
+
+
+def test_a_rounds_own_step_in_its_round_dir_passes_its_scratch_dir(
         usage, brief, tmp_path, monkeypatch):
     write_rotation(("agy", "antigravity", 1))
-    job = _round_job(add(brief, tmp_path, "--id", "j"), tmp_path, stage=None)
+    round_dir = tmp_path / "round"
+    step_dir = tmp_path / "step-scratch"
+    round_dir.mkdir()
+    step_dir.mkdir()
+    job = _step_job(add(brief, tmp_path, "--id", "j"), round_dir)
+    calls, built = [], []
+    _step_api(monkeypatch, {"round": "p/r", "step": "verify-design", "state": "open",
+                            "why": "made", "round_dir": str(round_dir),
+                            "scratch": str(step_dir)}, calls)
+    _stage_api(monkeypatch, RuntimeError("not asked"), built)
+    request = tick.launch_request(
+        job, rotation.entry("agy", {"harness": "antigravity"}), "r", first=True)
+    assert request.queue_dirs == (str(step_dir),)
+    assert request.queue_dirs_line is None
+    assert calls == [("p/r", "verify-design")]
+    assert built == []
+
+
+@pytest.mark.parametrize("case,words", [
+    ("no-rounds", "p/r verify-design: rounds with interface 8 is not available"),
+    ("raises", "p/r verify-design: rounds could not make its folder"),
+    ("ended", "p/r verify-design: rounds reads it round ended: p/r has ended"),
+    ("foreign", "p/r verify-design: rounds reads it foreign"),
+    ("elsewhere", "not the round's folder"),
+    ("missing", "is not a folder"),
+    ("no-step", "no scratch folder for p/r: its mark names no step"),
+])
+def test_a_rounds_own_step_passes_no_scratch_dir_with_its_line(
+        case, words, usage, brief, tmp_path, monkeypatch):
+    write_rotation(("agy", "antigravity", 1))
+    round_dir = tmp_path / "round"
+    step_dir = tmp_path / "step-scratch"
+    round_dir.mkdir()
+    if case != "missing":
+        step_dir.mkdir()
+    cwd = round_dir
+    if case == "elsewhere":
+        cwd = tmp_path / "elsewhere"
+        cwd.mkdir()
+    job = _step_job(add(brief, tmp_path, "--id", "j"), cwd,
+                    step=None if case == "no-step" else "verify-design")
+    made = {"round": "p/r", "step": "verify-design", "state": "open", "why": "made",
+            "round_dir": str(round_dir), "scratch": str(step_dir)}
+    if case == "ended":
+        made = {**made, "state": "round ended", "why": "p/r has ended",
+                "scratch": None}
+    if case == "foreign":
+        made = {**made, "state": "foreign", "why": None, "scratch": None}
     calls = []
-    monkeypatch.setattr(round_step, "stage_build_api",
-                        lambda: calls.append(1) or None)
+    if case == "no-rounds":
+        monkeypatch.setattr(round_step, "step_scratch_api", lambda: None)
+    else:
+        _step_api(monkeypatch, RuntimeError("boom") if case == "raises" else made,
+                  calls)
     request = tick.launch_request(
         job, rotation.entry("agy", {"harness": "antigravity"}), "r", first=True)
     assert request.queue_dirs == ()
-    assert "a round's own step has no stage" in request.queue_dirs_line
+    assert request.queue_dirs_line is not None and words in request.queue_dirs_line
+    if case == "no-step":
+        assert calls == []
+
+
+def test_a_harness_without_reach_is_not_asked_for_a_steps_scratch_dir(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = _step_job(add(brief, tmp_path, "--id", "j"), tmp_path)
+    calls = []
+    monkeypatch.setattr(round_step, "step_scratch_api",
+                        lambda: calls.append(1) or None)
+    request = tick.launch_request(
+        job, rotation.entry("a1", {"harness": HARNESS_A}), "r", first=True)
+    assert request.queue_dirs == () and request.queue_dirs_line is None
     assert calls == []
 
 
@@ -1208,6 +1290,33 @@ def launched(usage, brief, tmp_path, *argv: str) -> queue_store.Job:
     return job
 
 
+def test_reap_learns_an_opencode_run_session_from_its_log(
+        usage, brief, tmp_path):
+    write_rotation(("o1", "opencode", 1))
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage, Launcher(argv=("opencode", "run", "hi")))
+    job = find("j")
+    assert job.state == "running"
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = ?",
+                     (json.dumps({"mode": "run", "output_format": "json"}),
+                      job.request_id))
+        conn.commit()
+    finally:
+        conn.close()
+    write_run_log(job.request_id,
+                  '{"type":"step_start","sessionID":"ses_from_reap"}\n')
+
+    run_tick(usage)
+
+    conn = store.connect()
+    try:
+        assert store.get(conn, job.request_id).session_id == "ses_from_reap"
+    finally:
+        conn.close()
+
+
 def test_a_run_ending_zero_is_done_and_its_chain_told(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 0)
@@ -1344,6 +1453,44 @@ def test_the_room_check_asks_with_the_rotation_usage_account_when_no_core_row(
     assert job.state != "running"
     assert usage.asked_accounts == ["max"]
     assert "usage-error" not in (job.reason or "")
+
+
+def test_a_cross_plan_rooms_on_the_plan_account_but_launches_on_the_lane_account(
+        brief, tmp_path):
+    class CrossPlanUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+        JobStart = SimpleNamespace
+
+        def account_home(self, harness, account, *, env=None):
+            assert (harness, account) == ("opencode", "lane")
+            return SimpleNamespace(
+                usage_account_id="lane", harness=harness,
+                variable="OPENCODE_CONFIG_DIR", value="/accounts/lane",
+                source_root="/accounts/lane")
+
+        def begin_job(self, run_id, entry, harness, account, work, model, started_at,
+                      *, env=None):
+            values = dict(run_id=run_id, usage_account_id=account, harness=harness,
+                          source_root="/accounts/lane", started_at=started_at)
+            return SimpleNamespace(as_dict=lambda: values)
+
+    usage = CrossPlanUsage()
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[rotation.open]\nharness = "opencode"\nusage_account = "lane"\n'
+        '[rotation.open.limit]\nplan = "codex"\n'
+        'marks = [{ window = "5h", percent = 90 }]\n')
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+
+    job = find("j")
+    assert job.state == "running", (job.state, job.reason)
+    assert job.last_run["usage_account"] == "lane"
+    assert usage.asked_accounts == [None]
+    assert launcher.requests[0].account_choice.id == "lane"
+    assert launcher.requests[0].stamps == {"MOXI_USAGE_ACCOUNT": "lane"}
 
 
 def test_an_unlisted_queue_launch_applies_the_rule_over_no_readings(brief, tmp_path):
@@ -2037,6 +2184,39 @@ def test_an_unidentified_non_zero_end_at_the_limit_is_a_cut_off(
     run_tick(usage, launcher=Launcher())
     job = find("j")
     assert job.runs[0]["end"]["outcome"] == "cut-off"
+
+
+def test_a_cross_plan_run_ending_at_the_plan_limit_is_a_cut_off(brief, tmp_path):
+    class PlanUsage(Usage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.windows_asked: list[str] = []
+
+        def windows(self, harness):
+            self.windows_asked.append(harness)
+            return super().windows(harness)
+
+    usage = PlanUsage()
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[rotation.open]\nharness = "opencode"\n'
+        '[rotation.open.limit]\nplan = "codex"\n'
+        'marks = [{ window = "5h", percent = 90 }]\n')
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.state == "running", (job.state, job.reason)
+    usage.windows_asked.clear()
+    usage.asked_accounts.clear()
+    usage.at_limit = {"codex"}
+    end_row(job.request_id, 1)
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.runs[0]["end"]["outcome"] == "cut-off"
+    assert usage.windows_asked == ["codex"]
+    assert usage.asked_accounts and set(usage.asked_accounts) == {None}
 
 
 def test_a_rate_limited_brief_retries_after_backoff_then_completes(
@@ -3005,6 +3185,201 @@ def test_a_run_at_its_bound_whose_hand_off_says_done_is_done(usage, brief, tmp_p
     assert tick.handoff_result(job, job.runs[0]).state == "left"
 
 
+def test_a_quota_card_end_wins_over_a_left_hand_off_and_wall_clock(
+        usage, brief, tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage)
+    job = find("j")
+    handoff = tick.handoff_path(job, job.runs[0])
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    handoff.write_text("state: left\n\nContinue later.\n")
+    at = datetime.now(timezone.utc)
+    conn = store.connect()
+    try:
+        queue_store.add_event(
+            conn,
+            job,
+            quota.EVENT,
+            quota.detail(
+                harness=HARNESS_A,
+                usage_account=job.runs[0].get("usage_account"),
+                entry="a1",
+                room_at=(at + timedelta(hours=1)).timestamp(),
+                seen_at=store.stamp(at),
+                slot="3",
+                request_id=job.request_id,
+                card_text="Individual quota reached",
+            ),
+        )
+    finally:
+        conn.close()
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    ended = find("j")
+    assert (ended.state, ended.reason, ended.runs[0]["end"]["outcome"],
+            ended.runs[0]["end"]["reason"]) == (
+                "failed", "quota-card", "quota-card", "quota-card")
+    assert launcher.requests == []
+
+
+def _add_held_end(job, *, screen="AGY_FILE_ACCESS") -> None:
+    conn = store.connect()
+    try:
+        queue_store.add_event(
+            conn, job, "held-screen-ended",
+            {"screen": screen, "slot": "3", "request_id": job.request_id,
+             "held_since": "2026-01-01T00:00:00Z", "bound_s": 1800,
+             "at": store.now()},
+            once_key=f"held-screen-ended:{job.request_id}")
+    finally:
+        conn.close()
+
+
+def test_settle_held_screen_end_fails_job(usage, brief, tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage)
+    job = find("j")
+    handoff = tick.handoff_path(job, job.runs[0])
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    handoff.write_text("state: done\nall of it\n")
+    _add_held_end(job)
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    ended = find("j")
+    assert (ended.state, ended.reason, ended.runs[0]["end"]["outcome"],
+            ended.runs[0]["end"]["reason"],
+            ended.runs[0]["end"]["screen"]) == (
+                "failed", "held-screen", "held-screen", "held-screen",
+                "AGY_FILE_ACCESS")
+    assert launcher.requests == []
+    ended_line = next(line for line in tick.listing().lines if line.startswith("  j  "))
+    assert "failed, any harness (held-screen) at AGY_FILE_ACCESS at " in ended_line
+
+
+def test_settle_removed_by_hand_wins_over_held_end(usage, brief, tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage)
+    job = find("j")
+    _add_held_end(job)
+    conn = store.connect()
+    try:
+        fresh = queue_store.find(conn, "j")
+        runs = [dict(r) for r in fresh.runs]
+        runs[-1]["ended_by_hand"] = True
+        queue_store.update(conn, fresh.seq, runs=runs)
+    finally:
+        conn.close()
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    run_tick(usage, Launcher())
+    ended = find("j")
+    assert (ended.state, ended.reason, ended.runs[0]["end"]["outcome"]) == (
+        "removed", "removed by hand", "removed")
+    ended_line = next(line for line in tick.listing().lines if line.startswith("  j  "))
+    assert "removed, any harness (removed by hand) at " in ended_line
+    assert "AGY_FILE_ACCESS" not in ended_line
+
+
+def test_held_screen_end_setting_bounds():
+    assert tick.held_screen_end_s({"queue.held_screen_end_s": -5}) == 0
+    assert tick.held_screen_end_s({"queue.held_screen_end_s": 0}) == 0
+    assert tick.held_screen_end_s({"queue.held_screen_end_s": 30}) == 60
+    assert tick.held_screen_end_s({"queue.held_screen_end_s": 90000}) == 86400
+    assert tick.held_screen_end_s({"queue.held_screen_end_s": "soon"}) == 1800
+    assert tick.held_screen_end_s({}) == 1800
+
+
+def test_listing_held_row_names_end_time(usage, brief, tmp_path):
+    write_bounded(14400)
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage)
+    job = find("j")
+    conn = store.connect()
+    try:
+        queue_store.add_event(
+            conn, job, "held-screen",
+            {"screen": "AGY_FILE_ACCESS", "slot": "3",
+             "request_id": job.request_id, "at": store.now()})
+    finally:
+        conn.close()
+    lines = "\n".join(tick.listing().lines)
+    assert "held at AGY_FILE_ACCESS since" in lines
+    assert ", ends " in lines
+
+
+def test_listing_unread_held_bound_names_no_end_and_reads_once(
+        usage, brief, tmp_path, monkeypatch):
+    from moxi_launcher import settings
+
+    write_rotation(("a1", HARNESS_A, 2))
+    add(brief, tmp_path, "--id", "j1")
+    add(brief, tmp_path, "--id", "j2")
+    run_tick(usage)
+    jobs = [find("j1"), find("j2")]
+    conn = store.connect()
+    try:
+        for job in jobs:
+            queue_store.add_event(
+                conn, job, "held-screen",
+                {"screen": "AGY_FILE_ACCESS", "slot": "3",
+                 "request_id": job.request_id, "at": store.now()})
+    finally:
+        conn.close()
+    reads = []
+
+    def unread():
+        reads.append(True)
+        raise OSError("settings unavailable")
+
+    monkeypatch.setattr(settings, "current", unread)
+    running_lines = [line for line in tick.listing().lines
+                     if "held at AGY_FILE_ACCESS since" in line]
+    assert len(running_lines) == 2
+    assert all(line.count(", ends ") == 1 and ", ends by " in line
+               for line in running_lines)
+    assert reads == [True]
+
+
+def test_listing_reads_held_end_events_only_for_shown_rows(
+        brief, tmp_path, monkeypatch):
+    jobs = []
+    conn = store.connect()
+    try:
+        for number in range(tick.LIST_ENDED + 1):
+            job = queue_store.add(
+                conn, job_id=f"j{number}", by="test", work="draft",
+                harness=HARNESS_A, chain=f"j{number}", notify=None,
+                cwd=str(tmp_path), brief=str(brief), settings={},
+                at=f"2026-01-01T00:00:{number:02d}Z")
+            job = queue_store.update(
+                conn, job.seq, state="failed", reason="held-screen",
+                at=f"2026-01-01T00:01:{number:02d}Z")
+            queue_store.add_event(
+                conn, job, "held-screen-ended",
+                {"screen": "AGY_FILE_ACCESS", "request_id": job.request_id})
+            jobs.append(job)
+    finally:
+        conn.close()
+    real_events = queue_store.events
+    read_seqs = []
+
+    def read_events(conn, seq):
+        read_seqs.append(seq)
+        return real_events(conn, seq)
+
+    monkeypatch.setattr(queue_store, "events", read_events)
+    tick.listing()
+    assert len(read_seqs) == tick.LIST_ENDED
+    assert jobs[0].seq not in read_seqs
+
+
 def sleeper() -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
                             start_new_session=os.name != "nt")
@@ -3594,6 +3969,114 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
     write_rotation(("a1", HARNESS_A, 3))
     run_tick(epoch, Launcher())
     assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20)"
+
+
+@pytest.mark.parametrize("card_text", [
+    "Individual quota reached.",
+    "You've reached your Google AI Pro quota limit.",
+])
+def test_a_quota_card_holds_every_entry_on_its_account_and_listing_shows_it(
+        brief, tmp_path, card_text):
+    from moxi_launcher import room
+
+    class AccountUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+        JobStart = SimpleNamespace
+
+        def __init__(self):
+            super().__init__()
+            self.accounts = []
+            self.begun = []
+
+        def account_home(self, harness, account, *, env=None):
+            self.accounts.append((harness, account))
+            root = f"/accounts/{account}"
+            return SimpleNamespace(
+                usage_account_id=account,
+                harness=harness,
+                variable="AGY_CONFIG_HOME",
+                value=root,
+                source_root=f"{root}/projects",
+            )
+
+        def state_home(self, *, env=None):
+            return "/state/usage"
+
+        def begin_job(self, run_id, entry, harness, account, work, model, started_at,
+                      *, env=None):
+            self.begun.append((entry, account))
+            values = {
+                "run_id": run_id,
+                "usage_account_id": account,
+                "harness": harness,
+                "source_root": f"/accounts/{account}/projects",
+                "started_at": started_at,
+            }
+            return SimpleNamespace(as_dict=lambda: values)
+
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("""\
+[rotation.neon-one]
+harness = "antigravity"
+target = "slot"
+usage_account = "neon"
+
+[rotation.neon-two]
+harness = "antigravity"
+target = "slot"
+usage_account = "neon"
+
+[rotation.other]
+harness = "antigravity"
+target = "slot"
+usage_account = "other"
+""")
+    job = add(brief, tmp_path, "--id", "j")
+    at = datetime.now(timezone.utc)
+    room_at = at + timedelta(hours=2)
+    conn = store.connect()
+    try:
+        queue_store.add_event(
+            conn,
+            job,
+            quota.EVENT,
+            quota.detail(
+                harness="antigravity",
+                usage_account="neon",
+                entry="neon-one",
+                room_at=room_at.timestamp(),
+                seen_at=store.stamp(at),
+                slot="3",
+                request_id="r-old",
+                card_text=card_text,
+            ),
+        )
+    finally:
+        conn.close()
+    add(brief, tmp_path, "--id", "k")
+
+    usage = AccountUsage()
+    launcher = Launcher()
+    run_tick(usage, launcher, at=at)
+    current = find("j")
+    assert current.state == "running" and current.entry == "other", (
+        current.state, current.reason, usage.asked_accounts)
+    assert {account for _, account in usage.accounts} == {"neon", "other"}
+    assert usage.begun == [("other", "other")]
+    expected = room.expected(room_at.timestamp())
+    assert current.runs[0]["usage_account"] == "other"
+    assert len(launcher.requests) == 1
+    lines = "\n".join(tick.listing(room_api=usage).lines)
+    for entry in ("neon-one", "neon-two"):
+        assert (f"{entry}  antigravity, in rotation, running 0 of 1, no room: "
+                f"agy's quota card: {card_text}, room expected {expected}") \
+            in lines
+    assert "other  antigravity, in rotation, running 1 of 1, room" in lines
+    waiting = find("k")
+    assert waiting.state == "waiting", (waiting.state, waiting.reason)
+    assert f"agy's quota card: {card_text} (room expected {expected})" \
+        in waiting.reason
 
 
 # -- queue remove --end and a waiter settling meanwhile --------------------------------------

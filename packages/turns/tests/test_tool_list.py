@@ -41,7 +41,8 @@ def parent_call(tool, tool_input=None, *, rules=None, refuse_stamp=None, admit=N
                     input=tool_input or {}, cwd=None, env=env)
 
 
-def shell_refusal(entries=LISTED) -> str:
+def shell_refusal(entries=LISTED, *causes) -> str:
+    """A shell refusal naming `causes`, then the shell forms `entries` admit."""
     forms = []
     for entry in entries:
         if entry == "read":
@@ -50,11 +51,13 @@ def shell_refusal(entries=LISTED) -> str:
             forms.append("search (grep, ls)")
         elif entry.startswith("command:"):
             forms.append(entry.removeprefix("command:"))
-    rule = ("plain pipelines only: start each command with the bare words shown, not "
-            "an executable path; use only '|' between commands, never ';', with no "
-            "redirection, substitution, comment, or background operator")
-    return f"not in this session's tool list: Bash; admitted shell forms ({rule}): " \
-        + ("; ".join(forms) if forms else "none")
+    return "not in this session's tool list: Bash; " + "".join(f"{c}; " for c in causes) \
+        + "admitted shell forms: " + ("; ".join(forms) if forms else "none")
+
+
+def unadmitted(word) -> str:
+    return (f"{word} is not an admitted command; start each command with the bare words "
+            "shown, not an executable path")
 
 
 # -- the form ----------------------------------------------------------------------------
@@ -130,12 +133,12 @@ def test_a_copied_list_with_the_report_form_admits_the_report_command():
     copied = ["read", "command:git status"]
     command = 'moxi turns report "Found: the fork\'s result"'
     assert denied(call("Bash", {"command": command}, entries=copied)) == \
-        shell_refusal(copied)
+        shell_refusal(copied, unadmitted("moxi"))
     entries = [*copied, "command:moxi turns report"]
     assert denied(call("Bash", {"command": command}, entries=entries)) is None
     assert denied(call("Bash", {"command": "git status"}, entries=entries)) is None
     assert denied(call("Bash", {"command": "git push"}, entries=entries)) == \
-        shell_refusal(entries)
+        shell_refusal(entries, unadmitted("git"))
 
 
 @pytest.mark.parametrize("command", [
@@ -233,7 +236,9 @@ def test_a_quoted_flag_or_a_second_text_in_the_report_command_is_refused(command
     "",
 ])
 def test_anything_else_in_the_shell_is_refused(command):
-    assert denied(call("Bash", {"command": command})) == shell_refusal()
+    reason = denied(call("Bash", {"command": command}))
+    assert reason is not None and reason.endswith(shell_refusal().split("; ", 1)[1])
+    assert reason.startswith("not in this session's tool list: Bash; ")
 
 
 def test_a_background_or_timed_shell_call_is_refused():
@@ -244,9 +249,9 @@ def test_a_background_or_timed_shell_call_is_refused():
 
 def test_read_and_search_admit_their_own_commands_only():
     assert denied(call("Bash", {"command": "grep x y"}, entries=["read"])) == \
-        shell_refusal(["read"])
+        shell_refusal(["read"], unadmitted("grep"))
     assert denied(call("Bash", {"command": "cat y"}, entries=["search"])) == \
-        shell_refusal(["search"])
+        shell_refusal(["search"], unadmitted("cat"))
     assert denied(call("Bash", {"command": "cat y"}, entries=["read"])) is None
 
 
@@ -254,10 +259,9 @@ def test_a_shell_refusal_names_every_admitted_command_form():
     entries = ["read", "command:moxi sessions read", "command:moxi turns report"]
     reason = denied(call("Bash", {"command": "/opt/moxi turns report 'found'"},
                          entries=entries))
-    assert reason == shell_refusal(entries)
-    assert "plain pipelines only" in reason and "not an executable path" in reason
-    assert "no redirection" in reason and "use only '|'" in reason
-    assert "never ';'" in reason
+    assert reason == shell_refusal(entries, unadmitted("/opt/moxi"))
+    assert reason.endswith("admitted shell forms: read (cat, head, tail, wc, cut); "
+                           "moxi sessions read; moxi turns report")
 
 
 def test_the_admitted_forms_expand_each_kind_in_list_order_as_bare_words():
@@ -269,7 +273,7 @@ def test_the_admitted_forms_expand_each_kind_in_list_order_as_bare_words():
 
 def test_a_shell_refusal_with_no_shell_entry_says_none_are_admitted():
     assert denied(call("Bash", {"command": "pwd"}, entries=["edit"])) == \
-        shell_refusal(["edit"])
+        shell_refusal(["edit"], unadmitted("pwd"))
 
 
 # -- the judge ---------------------------------------------------------------------------
@@ -403,6 +407,80 @@ def test_a_parent_refusal_stamp_that_does_not_read_fails_closed():
     for value in ("not json", "[]", '{"children":[]}',
                   '{"children":[{"name":"recall","list":[]}]}'):
         assert denied(parent_call("Read", refuse_stamp=value)) == tl.BAD_REFUSE_STAMP
+
+
+# -- whether a command is refused --------------------------------------------------------
+
+REFUSING = {tl.REFUSE_ENV: tl.refuse_stamp([
+    ("recall", ["tool:mcp__memory__search", "command:moxi memory"]),
+    ("history", ["command:moxi sessions read"]),
+])}
+
+
+def test_refused_command_is_exported_from_turns():
+    import moxi_turns
+
+    assert moxi_turns.refused_command is tl.refused_command
+    assert "refused_command" in moxi_turns.__all__
+
+
+@pytest.mark.parametrize("env", [None, {}, {tl.REFUSE_ENV: ""}, {tl.REFUSE_ENV: "  "}])
+def test_a_session_with_no_refuse_stamp_is_refused_nothing(env):
+    assert tl.refused_command(env, "moxi memory search") is None
+
+
+@pytest.mark.parametrize("value", ["not json", "[]", '{"children":[]}',
+                                   '{"children":[{"name":"recall","list":[]}]}',
+                                   '{"children":[{"name":"recall","list":["read"]}]}'])
+def test_a_refuse_stamp_that_does_not_read_refuses_nothing(value):
+    assert tl.refused_command({tl.REFUSE_ENV: value}, "moxi memory search") is None
+
+
+@pytest.mark.parametrize("words", ["moxi memory search", ("moxi", "memory", "search"),
+                                   ["moxi", "memory", "search", "--project", "shop"],
+                                   "moxi memory"])
+def test_an_entry_covers_a_command_it_starts(words):
+    assert tl.refused_command(REFUSING, words) == "recall"
+
+
+def test_an_entry_covers_the_exact_command():
+    assert tl.refused_command(REFUSING, "moxi sessions read") == "history"
+    assert tl.refused_command(REFUSING, "  moxi  sessions\tread  ") == "history"
+
+
+@pytest.mark.parametrize("words", ["moxi sessions", "moxi sessions list", "moxi", "",
+                                   (), "moxi memorys search", "memory search",
+                                   "mcp__memory__search", "moxi sessions show read"])
+def test_other_words_are_not_refused(words):
+    assert tl.refused_command(REFUSING, words) is None
+
+
+@pytest.mark.parametrize("first", ["moxi.exe", "moxi.EXE", "/usr/local/bin/moxi",
+                                   "C:\\Tools\\moxi.exe", "./moxi"])
+def test_an_entry_naming_the_program_by_path_or_exe_covers_the_plain_command(first):
+    env = {tl.REFUSE_ENV: tl.refuse_stamp([("recall", [f"command:{first} memory"])])}
+    assert tl.refused_command(env, "moxi memory search") == "recall"
+    assert tl.refused_command(env, ["/opt/bin/moxi.exe", "memory", "search"]) == "recall"
+    assert tl.refused_command(env, "moxi sessions read") is None
+
+
+@pytest.mark.parametrize("words", ["moxi memory search", "moxi.exe memory search x",
+                                   "/usr/local/bin/moxi memory", "uv run moxi memory search",
+                                   "python -m moxi memory search", "moxi --quiet memory",
+                                   "moxi sessions read", "moxi notes find",
+                                   "uvx moxi sessions read s1"])
+def test_the_helper_answers_as_the_guard_judges_the_plain_command(words):
+    entries = ["command:moxi.exe memory", "command:/usr/bin/moxi sessions read"]
+    call_ = parent_call("Bash", {"command": words}, rules=[("recall", entries)])
+    env = {tl.REFUSE_ENV: tl.refuse_stamp([("recall", entries)])}
+    assert (tl.refused_command(env, words) == "recall") == (denied(call_) is not None)
+
+
+def test_the_first_child_whose_entry_covers_the_command_is_named():
+    env = {tl.REFUSE_ENV: tl.refuse_stamp([("one", ["command:moxi memory search"]),
+                                           ("two", ["command:moxi memory"])])}
+    assert tl.refused_command(env, "moxi memory search") == "one"
+    assert tl.refused_command(env, "moxi memory status") == "two"
 
 
 # -- the guard and its stand-in ----------------------------------------------------------
@@ -573,7 +651,7 @@ def test_a_stamped_pi_session_admits_its_readers_under_read_only():
         assert denied(pi(tool, {"path": "a"})) == f"not in this session's tool list: {tool}"
     # read and search reach no shell on Pi: its own tools do their work.
     refused = denied(pi("bash", {"command": "cat notes.md"}))
-    assert refused is not None and refused.endswith("): none")
+    assert refused is not None and refused.endswith("admitted shell forms: none")
 
 
 def test_pis_shell_is_reached_by_a_command_entry_only():
@@ -581,7 +659,7 @@ def test_pis_shell_is_reached_by_a_command_entry_only():
     assert denied(pi("bash", {"command": "moxi turns report 'done'"},
                      entries=entries)) is None
     refused = denied(pi("bash", {"command": "cat notes.md"}, entries=entries))
-    assert refused is not None and refused.endswith("): moxi turns report")
+    assert refused is not None and refused.endswith("admitted shell forms: moxi turns report")
     assert denied(pi("bash", {"command": "moxi turns report done; rm x"},
                      entries=entries)) == tl.REPORT_REFUSAL
     assert denied(pi("powershell", {"command": "moxi turns report 'done'"},
