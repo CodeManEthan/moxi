@@ -507,7 +507,8 @@ class Session:
                 or isinstance(cursor, bool) or not isinstance(cursor, int)):
             raise TurnsError(f"the endpoint at {self.address} answered chat with "
                              "something turns cannot read")
-        return {"items": [dict(item) for item in items], "cursor": cursor}
+        return {"items": [dict(item) for item in items], "cursor": cursor,
+                "turn_self_started": answer.get("turn_self_started") is True}
 
     def options(self) -> list[dict[str, Any]]:
         """The agent's mode, model and thought-level pickers, as it gave them."""
