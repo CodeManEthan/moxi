@@ -15,7 +15,10 @@ the assistant message parented to it, its final update sent twice), `session.sta
 question (`ask_question`) is sent as `permission.asked` or `question.asked`, waits in
 `GET /permission` or `GET /question` until `POST /permission/:id/reply` or
 `POST /question/:id/reject` answers it, and each answer is kept in `answers`; with
-`ask_routes = False` those are unknown routes. An unknown route gets
+`ask_routes = False` those are unknown routes. A prompt with `noReply` is stored as its
+user message and runs no loop. `POST /tui/select-session` keeps each session it is asked
+to show in `selected` and answers `true`, or the next of `select_answers`; with
+`select_route = False` it is an unknown route. An unknown route gets
 `missing_route_answer`: by default 1.18.34's, a 200 `text/html` web page, never a 404.
 Every id here is synthetic.
 
@@ -108,6 +111,12 @@ class FakeOpenCode:
         self.missing_route_answer = WEB_PAGE
         #: (status, body) to answer the next summarize posts with, in place of running.
         self.summarize_answers: list = []
+        #: False: the server has no `/tui/select-session` route.
+        self.select_route = True
+        #: (status, body) to answer the next select-session asks with.
+        self.select_answers: list = []
+        #: Every session a select-session ask named, in order.
+        self.selected: list = []
         #: False: the server has no ask routes.
         self.ask_routes = True
         #: The open asks by request id, each `(kind, properties)`.
@@ -215,6 +224,14 @@ class FakeOpenCode:
                 busy = {sid: {"type": s["status"]} for sid, s in self.sessions.items()
                         if s["status"] != "idle"}
             return self.reply(handler, 200, busy)
+        if method == "POST" and path == "/tui/select-session" and self.select_route:
+            with self.lock:
+                answer = self.select_answers.pop(0) if self.select_answers else None
+                if answer is None:
+                    self.selected.append((body or {}).get("sessionID"))
+            if answer is not None:
+                return self.reply(handler, answer[0], answer[1])
+            return self.reply(handler, 200, body=True)
         if method == "POST" and path == "/session":
             return self.reply(handler, 200, self.create_session((body or {}).get("title")))
         parts = path.strip("/").split("/")
@@ -256,7 +273,10 @@ class FakeOpenCode:
                 if not mid or not str(mid).startswith("msg"):
                     return self.reply(handler, 400, {"name": "BadRequest", "data": {
                         "message": "Expected a string starting with \"msg\""}})
-                self.prompt(sid, mid, body)
+                if (body or {}).get("noReply") is True:
+                    self.note(sid, mid, body)
+                else:
+                    self.prompt(sid, mid, body)
                 return self.reply(handler, 204)
             if method == "POST" and parts[2:] == ["summarize"] and self.summarize_route:
                 with self.lock:
@@ -412,6 +432,17 @@ class FakeOpenCode:
             self.sessions[sid]["status"] = status
             self._save()
         self.emit("session.status", {"sessionID": sid, "status": {"type": status}})
+
+    def note(self, sid, mid, body):
+        """A prompt with `noReply`: its user message, with its parts as posted; no loop
+        runs."""
+        now = int(time.time() * 1000)
+        info = {"id": mid, "role": "user", "sessionID": sid, "time": {"created": now}}
+        with self.lock:
+            self.sessions[sid]["messages"].append(
+                {"info": dict(info), "parts": list((body or {}).get("parts") or [])})
+            self._save()
+        self.emit("message.updated", {"sessionID": sid, "info": info})
 
     def prompt(self, sid, mid, body=None, *, text=None):
         """Admit a prompt: its user message, busy, and an assistant message parented to

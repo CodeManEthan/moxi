@@ -52,6 +52,20 @@ def test_find_by_session_id_and_by_pid(make_endpoint):
     assert [x.dir for x in turns.sessions()] == [ep.dir]
 
 
+def test_the_session_answer_carries_the_cache_report_keys_that_are_set(make_endpoint):
+    ep, fake = make_endpoint()
+    assert "cache_source" not in ep.session() and "agent_model" not in ep.session()
+    fake.cache_source = "/data/opencode.db"
+    fake.agent_model = None
+    s = turns.find(session_id="s-1")
+    answer = ep.session()
+    assert answer["cache_source"] == "/data/opencode.db" and "agent_model" not in answer
+    fake.agent_model = {"agent": "build", "model": "prov/m"}
+    s.refresh()
+    assert (s.cache_source, s.agent_model) == ("/data/opencode.db",
+                                               {"agent": "build", "model": "prov/m"})
+
+
 def test_find_by_pid_walks_up_from_a_process_under_the_harness(make_endpoint):
     class Tree:
         def ancestry(self, pid):

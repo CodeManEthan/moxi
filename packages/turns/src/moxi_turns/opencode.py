@@ -35,7 +35,21 @@ the turn: an idle read in between ends nothing.
 **Following `/new`.** While a window runs, a top-level session the window starts is
 followed: an open turn ends `aborted`, a delivery posted into the old session and not
 yet tied reads `Lost`, the host's session names the new session, `Ready(clear)` names
-it, and the host's session tree is rooted at the new session from then on.
+it, and the host's session tree is rooted at the new session from then on. A session
+the host created itself is never followed this way.
+
+**Clear.** `clear` runs on a thread of its own, as `compact` does: the ledger re-check,
+then the status read, and a busy session refuses it `busy-turn`. The host marks its
+own create in flight, creates a session (`POST /session`) and, with a window, asks
+the window to show it (`POST /tui/select-session`); while the mark stands, a top-level
+`session.created` is noted, not followed. Once the server took that ask (a 2xx), or
+with no window, the host follows the new session as above, raises one `Ready(clear)`
+with its id and settles `ran` with it; a noted session another than its own (a
+window's `/new` during the create) is followed after. A create that fails settles
+`failed`. An ask the server refused or left unanswered settles `failed` naming the
+window: the host stays on the old session, which the window still shows, and sends
+nothing further to either session; the new, empty session stays in OpenCode's
+database.
 
 **Compaction.** `compact` posts `POST /session/:id/summarize` with the model of the
 session's last assistant message, or the launch's `model` option; with neither it fails
@@ -46,7 +60,7 @@ page (a 2xx whose body is not JSON), an older one with a plain 404. A 404 whose 
 is OpenCode's `NotFoundError` is the session gone, not the route: the command fails and
 the endpoint ends, as when the session's messages read 404. The server's
 `session.compacted` raises
-`Ready(compact)`, which settles it in the core. OpenCode has no `clear`, `exit` or
+`Ready(compact)`, which settles it in the core. OpenCode has no `exit` and no
 background shells to stop.
 
 **The tie.** A turn is one run of the session's loop, from its busy status to its idle.
@@ -91,8 +105,23 @@ the placed plugin (`opencode_plugin.points`), and logged at each server start. A
 whose hook server can't be served runs on, logged, with the plugin guards-only.
 
 **Start context.** The listeners' context at `Ready(startup)` goes before the first
-delivery the host posts, separated by a blank line, once; at any other `Ready` OpenCode
-has no channel for it, so the host drops a non-empty answer and logs that it did.
+delivery the host posts, separated by a blank line, once. At any other `Ready` (a
+clear, a followed `/new`, a compaction) a non-empty answer goes into the session at
+once, when it is idle: one prompt with `noReply` and one `synthetic` text part, under a
+message id the host mints and keeps as its own, so no loop runs, no turn opens and no
+turn takes the id. A busy session, or a post that fails, keeps the answer as start
+context for the next delivery.
+
+**The report.** After each server start the host asks OpenCode, under the server's
+environment and in its directory, where its database is (`opencode db path`) and its
+merged config (`opencode debug config`), each within `READ_TIMEOUT_S`. `cache_source`
+is the path and `agent_model` the default agent's model (`default_agent_model`); the
+`session` answer carries each that was read, and a read that failed leaves its key out.
+
+**The prompt box.** OpenCode has no route that reads a window's prompt, so `live()`
+reports the box unread (`box` None) and `draft` True while a window is open: turns
+then holds every command and every delivery that refuses a draft. With no window there
+is no box, and `draft` is False.
 
 **The session.** A launch creates a session, or with `resume` loads the one it names
 (`GET /session/:id`), or with `fork` forks the one it names (`POST /session/:id/fork`)
@@ -144,7 +173,7 @@ from .doctor import MODULE
 from .endpoint import EXPIRED, Endpoint
 from .harness import CommandRequest, Delivery, Harness, Live
 from .opencode_server import EventStream, Http, NoAnswer, Server, Unreachable
-from .results import Agent, Agents, Failed, Refused, StopFacts
+from .results import Agent, Agents, Failed, Ran, Refused, StopFacts
 
 log = logging.getLogger("moxi.turns.opencode")
 
@@ -215,6 +244,14 @@ WAIT_STEP = 1.0
 #: How long the host waits for `summarize` to answer, in seconds: the server may answer
 #: only once the compaction has run. The core's own bound settles a command first.
 SUMMARIZE_WAIT = 330.0
+#: Seconds each of the host's report reads (`opencode db path`, `opencode debug config`)
+#: may take.
+READ_TIMEOUT_S = 30.0
+#: OpenCode's built-in agents: whether each is a primary agent a prompt with no agent
+#: can run on (OpenCode 1.18.34).
+BUILTIN_AGENTS = {"build": "primary", "plan": "primary", "general": "subagent",
+                  "explore": "subagent", "compaction": "hidden", "title": "hidden",
+                  "summary": "hidden"}
 #: What a refusal a retry cannot fix means, by status (comms' wording).
 MEANINGS = {400: "a request the server refuses", 401: "the server password did not match",
             403: "forbidden", 404: "this launch's session is gone"}
@@ -297,6 +334,70 @@ def model_option(options: Mapping) -> tuple[str, str] | None:
     return (provider, model) if provider and model else None
 
 
+def default_agent_model(config) -> dict | None:
+    """`{"agent": name, "model": "provider/model" or None}` for the agent OpenCode runs
+    a prompt that names none on, from the merged config `opencode debug config`
+    prints, or None when it cannot be named from that config.
+
+    `default_agent` when the config sets it; else `build`, unless the config disables,
+    hides, renames or demotes it. In any other case OpenCode takes the first visible
+    primary agent of a list the config does not print, so this answers None."""
+    if not isinstance(config, dict):
+        return None
+    agents = config.get("agent") if isinstance(config.get("agent"), dict) else {}
+    modes = config.get("mode") if isinstance(config.get("mode"), dict) else {}
+
+    def entry(name):
+        a, m = agents.get(name, {}), modes.get(name)
+        if not isinstance(a, dict) or (m is not None and not isinstance(m, dict)):
+            return None
+        merged = dict(a)
+        if m is not None:
+            merged.update(m)
+            merged["mode"] = "primary"
+        return merged
+
+    def usable(name, merged) -> bool:
+        if merged is None:
+            return False
+        if merged.get("disable") is True or merged.get("hidden") is True:
+            return False
+        if merged.get("name") not in (None, name):
+            return False
+        mode = merged.get("mode")
+        if mode is None:
+            if name not in agents and name not in modes:
+                return BUILTIN_AGENTS.get(name) == "primary"
+            mode = {"primary": "primary"}.get(BUILTIN_AGENTS.get(name), "all")
+        return mode in ("primary", "all")
+
+    default = config.get("default_agent")
+    name = default if default is not None else "build"
+    if not isinstance(name, str) or not name:
+        return None
+    merged = entry(name)
+    if not usable(name, merged):
+        return None
+    model = merged.get("model")
+    if model is not None and (not isinstance(model, str) or "/" not in model):
+        return None
+    return {"agent": name, "model": model}
+
+
+def run_opencode(binary: str, args: Sequence[str], *, env: Mapping, cwd: str
+                 ) -> tuple[int, str]:
+    """`binary args` with `env` in `cwd`, within `READ_TIMEOUT_S`: its exit code and
+    stdout, or `(-1, "")` when it could not be run."""
+    try:
+        done = subprocess.run([binary, *args], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", env=dict(env), cwd=cwd,
+                              timeout=READ_TIMEOUT_S, stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("opencode %s could not be run: %s", " ".join(args), exc)
+        return -1, ""
+    return done.returncode, done.stdout or ""
+
+
 def resolve_binary(path: str | None = None) -> str | None:
     """`opencode` on PATH, else the installer's directory, as an absolute path."""
     found = shutil.which(BINARY, path=path)
@@ -346,8 +447,16 @@ class _Post:
 
 class OpenCodeHarness(Harness):
     name = "opencode"
-    can = frozenset({"deliver", "only-if-idle", "compact", "agents", "environ", "keep",
-                     "stop-handler"})
+    can = frozenset({
+        "agents",
+        "clear",
+        "compact",
+        "deliver",
+        "environ",
+        "keep",
+        "only-if-idle",
+        "stop-handler",
+    })
     mod_version = None
 
     def __init__(self, cwd, *, instructions: str | None = None,
@@ -355,7 +464,7 @@ class OpenCodeHarness(Harness):
                  binary: str | None = None, server_factory=None, backoff_factory=None,
                  silence: float | None = None, resume: str | None = None,
                  fork: str | None = None, asks: str | None = None,
-                 watched: bool = False):
+                 watched: bool = False, reader=None):
         if resume is not None and fork is not None:
             raise ValueError("a launch resumes a session or forks one, not both")
         for flag, value in (("resume", resume), ("fork", fork)):
@@ -398,6 +507,14 @@ class OpenCodeHarness(Harness):
         self._server_factory = server_factory or Server
         self._backoff_factory = backoff_factory or backoff_delays
         self._silence = silence
+        #: Runs `opencode` for the report's reads, `run_opencode`'s form.
+        self._reader = reader or run_opencode
+        #: OpenCode's database path, as the last server start's read found it; None
+        #: when that read failed.
+        self.cache_source: str | None = None
+        #: The default agent and its model (`default_agent_model`), as the last server
+        #: start's read found it; None when that read failed or named no agent.
+        self.agent_model: dict | None = None
 
         self.server: Server | None = None
         self.http: Http | None = None
@@ -455,6 +572,13 @@ class OpenCodeHarness(Harness):
         self._stop_asking = False
         #: Message ids of held posts, which belong to the turn they hold.
         self._held_mids: set[str] = set()
+        #: Message ids of the start text the host posted with no reply: no turn's.
+        self._own_mids: set[str] = set()
+        #: While the host's own clear creates a session: the top-level sessions created
+        #: meanwhile, noted instead of followed. None when no create is in flight.
+        self._created_noted: list[str] | None = None
+        #: Sessions the host's own clear created, which the window-follow path skips.
+        self._own_sessions: set[str] = set()
 
     # -- life ----------------------------------------------------------------------------
 
@@ -554,6 +678,29 @@ class OpenCodeHarness(Harness):
             raise OpenCodeOffline(f"the opencode server never said where it listens "
                                   f"(exit {server.returncode})")
         self.http = Http(url, self.password)
+        self._read_report(binary)
+
+    def _read_report(self, binary: str) -> None:
+        """Ask OpenCode, under the server's environment, for the database path and the
+        merged config; keep what each read gave, None for a read that failed."""
+        env = self.server_env()
+        code, out = self._reader(binary, ["db", "path"], env=env, cwd=self.cwd)
+        lines = out.strip().splitlines() if code == 0 else []
+        source = lines[-1].strip() if lines else None
+        code, out = self._reader(binary, ["debug", "config"], env=env, cwd=self.cwd)
+        named = None
+        if code == 0:
+            try:
+                named = default_agent_model(json.loads(out))
+            except ValueError:
+                named = None
+        with self._lock:
+            self.cache_source = source or None
+            self.agent_model = named
+        if source is None or named is None:
+            log.info("the OpenCode report read %s", ", ".join(
+                f"no {what}" for what, got in (("cache source", source),
+                                                ("agent model", named)) if got is None))
 
     def _load_session(self) -> None:
         """The session this launch hosts: a new one, the one `resume` names, or a fork of
@@ -886,8 +1033,11 @@ class OpenCodeHarness(Harness):
                         parent == sid or parent in self._children):
                     self._children.add(child)
                 elif (isinstance(child, str) and child and parent is None
-                        and child != sid and self.window is not None):
-                    follow = (child, self._follow_locked(child))
+                        and child != sid and child not in self._own_sessions):
+                    if self._created_noted is not None:
+                        self._created_noted.append(child)
+                    elif self.window is not None:
+                        follow = (child, self._follow_locked(child))
             elif kind == "session.updated":
                 info = props.get("info") or {}
                 parent, child = info.get("parentID"), info.get("id")
@@ -1024,26 +1174,77 @@ class OpenCodeHarness(Harness):
         with self._lock:
             return self._context
 
-    def _ready_event(self, source: str, sid: str | None) -> None:
+    def _ready_event(self, source: str, sid: str | None, *,
+                     on_raised=None) -> None:
         """`Ready`. The listeners' context at `startup` waits for the first delivery
-        (`_prompted`); at any other source OpenCode has no channel for it, so the host
-        drops a non-empty answer and logs that it did. The guard table is read again at
-        each ready but the start's, which `_serve_hooks` read."""
+        (`_prompted`); at any other source it goes into the session at once
+        (`_give_context`). `on_raised` runs once the listeners answered and their
+        context was posted or kept. The guard table is read again at each ready but the
+        start's, which `_serve_hooks` read."""
         if source != "startup" and self.guards is not None:
             self.guards.reload()
         context = self.endpoint.ready(source, sid)
         if context and source == "startup":
             with self._lock:
                 self._start_context = context
+        elif context:
+            self._give_context(source, context)
+        if on_raised is not None:
+            on_raised()
+
+    def _give_context(self, source: str, context: str) -> None:
+        """Post the listeners' context at `source` into the idle session as one prompt
+        with no reply and one synthetic text part, under a message id the host keeps as
+        its own. A busy session, or a post that fails, keeps it for the next delivery."""
+        with self._lock:
+            sid, http, ready = self.session_id, self.http, self._ready
+        posted = False
+        if ready and http is not None and sid:
+            posted = self._post_no_reply(http, sid, context)
+        if posted:
+            log.info("the listeners' context at %s (%d characters) went into session %s "
+                     "with no reply", source, len(context), sid)
             return
-        if context:
-            log.info("the listeners' context at %s (%d characters) was dropped: the "
-                     "OpenCode host has no channel for it", source, len(context))
+        with self._lock:
+            self._start_context = (context if self._start_context is None else
+                                   f"{self._start_context}\n\n{context}")
+        log.info("the listeners' context at %s (%d characters) waits for the next "
+                 "delivery", source, len(context))
+
+    def _post_no_reply(self, http: Http, sid: str, text: str) -> bool:
+        """One status read and a no-reply post into an idle `sid`; whether the server
+        took it."""
+        try:
+            status, body = http.json("GET", "/session/status")
+        except (Unreachable, NoAnswer) as exc:
+            log.warning("the session's status could not be read before the start "
+                        "text: %s", exc)
+            return False
+        mid = mint_message_id()
+        with self._lock:
+            if (not idle_from_status(status, body, sid) or self._turn_id is not None
+                    or self._busy or self._post is not None or sid != self.session_id):
+                return False
+            self._own_mids.add(mid)
+        try:
+            code, _answer = http.request(
+                "POST", f"/session/{sid}/prompt_async",
+                {"messageID": mid, "noReply": True,
+                 "parts": [{"type": "text", "text": text, "synthetic": True}]})
+        except (Unreachable, NoAnswer) as exc:
+            log.warning("the start text's post had no answer: %s", exc)
+            return False
+        if 200 <= code < 300:
+            return True
+        log.warning("the start text's post answered %s", code)
+        return False
 
     def _on_message(self, info: dict) -> None:
         mid = info.get("id")
         post = self._post
         if info.get("role") == "user":
+            if mid is not None and mid in self._own_mids:
+                return                  # the host's own start text: no turn's
             if mid is not None and mid in self._held_mids:
                 if mid == self._hold_mid:
                     self._settle_hold_locked()
@@ -1249,9 +1450,10 @@ class OpenCodeHarness(Harness):
     # -- the core's calls ----------------------------------------------------------------
 
     def live(self) -> Live:
-        """The count derived from `agents()`. The host has no window and no prompt box, so
-        `draft` is False."""
-        return Live.of(self.agents())
+        """The count derived from `agents()`. A window's prompt box can't be read, so
+        `box` is None and `draft` is True while a window is open; with none there is no
+        box, and `draft` is False."""
+        return Live.of(self.agents(), draft=self.window is not None)
 
     def agents(self) -> Agents:
         """Subagents are the session's child sessions, read now: `running` while the
@@ -1290,11 +1492,98 @@ class OpenCodeHarness(Harness):
         self.endpoint.on_refused(delivery.id, "unsupported")
 
     def command(self, request: CommandRequest) -> None:
-        if request.name != "compact":
+        if request.name not in ("clear", "compact"):
             self.endpoint.command_settled(request.id, Failed("unsupported"))
             return
-        threading.Thread(target=self._compact, args=(request,), daemon=True,
-                         name="turns-opencode-compact").start()
+        target = self._clear if request.name == "clear" else self._compact
+        threading.Thread(target=target, args=(request,), daemon=True,
+                         name=f"turns-opencode-{request.name}").start()
+
+    def _clear(self, request: CommandRequest) -> None:
+        """Create a session, show it in a window, and follow it with one
+        `Ready(clear)`; settle every road."""
+        with self._lock:
+            sid, http, ready = self.session_id, self.http, self._ready
+        if not ready or http is None or not sid:
+            self.endpoint.command_settled(request.id, Refused("loading"))
+            return
+        if self.endpoint.command_entering(request.id) is not None:
+            return
+        try:
+            status, body = http.json("GET", "/session/status")
+        except (Unreachable, NoAnswer) as exc:
+            log.warning("the session's status could not be read before /clear: %s", exc)
+            self.endpoint.command_settled(request.id, Refused("loading"))
+            return
+        with self._lock:
+            busy = self._turn_id is not None or self._busy or self._post is not None
+            if not busy and idle_from_status(status, body, sid):
+                self._created_noted = []
+        if busy or not idle_from_status(status, body, sid):
+            self.endpoint.command_settled(request.id, Refused("busy-turn"))
+            return
+        new_id, failed = None, None
+        try:
+            code, made = http.json("POST", "/session", {})
+        except (Unreachable, NoAnswer) as exc:
+            failed = f"creating the new session: {exc}"
+        else:
+            if code == 200 and isinstance(made, dict) and isinstance(made.get("id"), str) \
+                    and made["id"]:
+                new_id = made["id"]
+            else:
+                failed = f"creating the new session answered {code}"
+        if new_id is not None:
+            with self._lock:
+                self._own_sessions.add(new_id)
+            failed = self._select(http, new_id)
+        if failed is not None:
+            noted = self._end_create()
+            self.endpoint.command_settled(request.id, Failed(failed))
+            self._follow_noted(noted)
+            return
+        with self._lock:
+            lost_id = self._follow_locked(new_id)
+        if lost_id is not None:
+            self.endpoint.lost(lost_id, "moved")
+        noted = self._end_create()
+        self._ready_event("clear", new_id, on_raised=lambda: self.endpoint.command_settled(
+            request.id, Ran(new_id)))
+        self._follow_noted(noted)
+
+    def _select(self, http: Http, new_id: str) -> str | None:
+        """Ask a window to show `new_id`: None once the server took the ask, or with no
+        window; else why the window was not moved."""
+        if self.window is None:
+            return None
+        try:
+            code, answer = http.request("POST", "/tui/select-session",
+                                        {"sessionID": new_id})
+        except (Unreachable, NoAnswer) as exc:
+            return (f"the OpenCode window was not asked to show the new session {new_id} "
+                    f"({exc}); it stays on the old one")
+        if 200 <= code < 300:
+            return None
+        detail = str(answer or "").strip()[:300] or "(no body)"
+        return (f"the OpenCode window was not moved to the new session {new_id} (the "
+                f"server answered {code}: {detail}); it stays on the old one")
+
+    def _end_create(self) -> list[str]:
+        """The host's own create is over: the sessions noted meanwhile."""
+        with self._lock:
+            noted, self._created_noted = self._created_noted or [], None
+            return [n for n in noted if n not in self._own_sessions]
+
+    def _follow_noted(self, noted: Sequence[str]) -> None:
+        """Follow, in order, the window's new sessions noted during a create."""
+        for child in noted:
+            with self._lock:
+                if self.window is None or child == self.session_id:
+                    continue
+                lost_id = self._follow_locked(child)
+            if lost_id is not None:
+                self.endpoint.lost(lost_id, "moved")
+            self._ready_event("clear", child)
 
     def _compact(self, request: CommandRequest) -> None:
         """Post `summarize` into an idle session; settle every road but the one where

@@ -82,7 +82,15 @@ says whether it can start: an `opencode` binary resolves. At each main-loop idle
 asks the stop handler and posts a non-empty answer into the idle session as one
 prompt of the same turn, it puts the `prompt` listeners' context before each
 delivery it posts, and the listeners' start context before the first one, and with a
-window it follows the window's new session. It judges and tells its own session's tool
+window it follows the window's new session. At a clear, a followed new session or a
+compaction it posts the listeners' context into the idle session at once, as a prompt
+with no reply and one synthetic text part, or keeps it for the next delivery when the
+session is busy. It offers `clear` (a new session, which a window is asked to show
+first) and `compact`. A window's prompt box can't be read, so while a window is open
+the host reports a draft and turns holds every command there. After each server start
+it reads OpenCode's database path and the default agent's model under the server's
+environment, and its `session` answer carries them as `cache_source` and
+`agent_model` when the reads succeeded. It judges and tells its own session's tool
 calls and its subagents' through turns' plugin (below, "Under turns' OpenCode host").
 `moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
 object the host lays into its server.
