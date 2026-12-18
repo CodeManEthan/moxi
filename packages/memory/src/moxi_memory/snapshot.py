@@ -576,7 +576,7 @@ def _tree(cut: _Cut, api, source_dir: Path, copy: str, exclude: Sequence[str]) -
 
 #: The keys each config copy sets, by module, over the operator's own.
 CONFIG_KEYS = {
-    "memory": {"ingest.timer.enabled": False},
+    "memory": {"guard.snapshot_read": True, "ingest.timer.enabled": False},
     "notes": {"export.after_snapshot": False, "snapshot.session_end": False,
               "snapshot.timer": False},
     "sessions": {"claude.account_dirs": [], "claude.archives": [], "codex.archives": [],

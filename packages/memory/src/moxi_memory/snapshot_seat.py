@@ -1,0 +1,610 @@
+"""A snapshot seat: a launch that runs memory, sessions and notes on a memory snapshot.
+
+The launcher asks memory two things about a seat. `snapshot_plan` reads: it checks the
+snapshot and gives the variables the seat's session runs with, the run folder's path and
+the seat's working folder, making nothing, so a preview or a check of a launch writes
+nowhere. `make_snapshot_run` writes: it makes the run folder, copies the snapshot's state
+template into it, writes the run's protected paths and takes the run's lock. The launcher
+calls it once, where a launch starts its child.
+
+**The variables** (`SnapshotPlan.env`), each naming a place the module already reads:
+
+- memory's cache root, the snapshot's `cache/`, so search, prompt notes and the recall
+  brief read the frozen index;
+- memory's state, data and runtime roots, the run's `state/`, `data/` and `runtime/`: the
+  session table and the earlier recalls' log as they stood at the moment, and a place
+  for the run's own writes, which stay in the run;
+- memory's, sessions' and notes' config roots, the snapshot's `config/`, the copies made
+  at the cut (`moxi_memory.snapshot.CONFIG_KEYS`), so sessions reads past sessions only
+  from the snapshot's cut list and notes takes the frozen notes root;
+- Claude Code's auto memory off (`moxi_memory.setup.AUTO_MEMORY_ENV`);
+- `SNAPSHOT_ENV`, the run folder's absolute path, which marks the process as in a seat.
+
+**The run folder** is `runs/<launch id>/` in the snapshot's folder. It holds `state/`,
+`data/`, `runtime/`, the protected paths (`PROTECTED`) and the run's lock (`RUN_LOCK`).
+The snapshot itself is never written, so any number of runs, at once or later, see the
+same thing.
+
+**A nested launch.** Inside a seat memory's places point into the snapshot, so a launch
+made from inside one finds its snapshot through the caller's run folder, which
+`SNAPSHOT_ENV` names: `snapshot_plan` and `make_snapshot_run` take that folder in place of
+a name. Inside a seat a name other than the seat's own snapshot is refused, so every
+child of a seat runs on the seat's snapshot. A nested run copies the caller's protected
+paths, which were worked out in the launcher's live environment.
+
+**The protected paths** (`PROTECTED`, read with `load_protected`) are the live places on
+disk an agent in the seat must not reach, each with its kind, worked out at a top-level
+launch in the launcher's live environment:
+
+- `notes`: each live notes folder the snapshot froze, and the launch's own live notes
+  folder;
+- `module`: the live data, state, cache and runtime folders of every installed Moxi
+  module, the core's own folders left out; memory's data folder, which holds the
+  snapshots, carries the snapshot's frozen `notes/` as an exception;
+- `transcripts`: each transcript root, account root and archive folder sessions reads in
+  the live environment, and each folder the snapshot's cut list was listed under or
+  reads an archive copy from;
+- `history`: the harness history files (`HISTORY`).
+
+A path lies in a protected entry when it is at or under the entry and at or under none of
+its exceptions. Each entry and exception is kept as written and as its real path at
+launch.
+
+Memory takes `fcntl` locks and runs only on Linux and macOS, so seats exist there; this
+module's locks go through `moxi.files`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import stat
+from collections.abc import Iterable, Mapping
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import settings, snapshot
+from .snapshot import Refused
+
+#: The variable that names a seat's run folder; set, the process runs in a snapshot seat.
+SNAPSHOT_ENV = "MOXI_MEMORY_SNAPSHOT"
+#: A run folder's parts.
+RUN_STATE_DIR = "state"
+RUN_DATA_DIR = "data"
+RUN_RUNTIME_DIR = "runtime"
+#: The run's protected paths, written at launch.
+PROTECTED = "protected.json"
+#: The lock a run holds while it runs.
+RUN_LOCK = "run.lock"
+#: The protected paths file's format version.
+PROTECTED_FORMAT = 1
+#: The kinds of protected entry.
+KIND_HISTORY = "history"
+KIND_MODULE = "module"
+KIND_NOTES = "notes"
+KIND_TRANSCRIPTS = "transcripts"
+KINDS = (KIND_HISTORY, KIND_MODULE, KIND_NOTES, KIND_TRANSCRIPTS)
+#: The harness history files, by harness, under the harness's own folder
+#: (`moxi.harnesses.own_dir`): the prompts typed in every session, and Claude Code's
+#: copies of the files its sessions edited.
+HISTORY = {"claude": ("file-history", "history.jsonl"), "codex": ("history.jsonl",)}
+#: The modules whose config the seat reads from the snapshot's copies.
+CONFIG_MODULES = ("memory", "notes", "sessions")
+#: The notes interface a seat speaks: `notes_dir`.
+NOTES_INTERFACE = 1
+
+_LAUNCH_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+@dataclass(frozen=True)
+class SnapshotPlan:
+    """What a seat on a snapshot runs with, as `snapshot_plan` read it.
+
+    * `name`, `snapshot_id`, `snapshot_dir`, `at`: the snapshot, its folder and its moment.
+    * `launch_id`, `run_dir`: the launch and the run folder `make_snapshot_run` makes.
+    * `work_dir`: the seat's working folder.
+    * `env`: the variables the seat's session runs with, `SNAPSHOT_ENV` among them.
+    * `notes`: each live notes folder the snapshot froze, to its frozen copy.
+    * `caller_run_dir`: the caller's run folder, for a launch made from inside a seat.
+    """
+
+    name: str
+    snapshot_id: str
+    snapshot_dir: Path
+    at: float
+    launch_id: str
+    run_dir: Path
+    work_dir: Path
+    env: Mapping[str, str]
+    notes: Mapping[str, Path] = field(default_factory=dict)
+    caller_run_dir: Path | None = None
+
+
+@dataclass(frozen=True)
+class ProtectedPath:
+    """One protected entry: its kind, the path as written and its real path at launch,
+    and its exceptions, each as `(written, real)`."""
+
+    kind: str
+    path: str
+    real: str
+    exceptions: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class Protected:
+    """A run's protected paths, as `load_protected` read them."""
+
+    snapshot_dir: str
+    run_dir: str
+    entries: tuple[ProtectedPath, ...]
+
+
+class SnapshotRun:
+    """A run `make_snapshot_run` made: its plan, its folder, its protected paths file, and
+    the run's lock, held by this process until `release` or until it exits. Use it as a
+    context manager to release the lock at the block's end."""
+
+    def __init__(self, plan: SnapshotPlan, hold: ExitStack):
+        self.plan = plan
+        self.run_dir = plan.run_dir
+        self.protected = plan.run_dir / PROTECTED
+        self.lock_path = plan.run_dir / RUN_LOCK
+        self._hold = hold
+
+    @property
+    def env(self) -> Mapping[str, str]:
+        return self.plan.env
+
+    def release(self) -> None:
+        """Let the run's lock go. A second call does nothing."""
+        self._hold.close()
+
+    def __enter__(self) -> SnapshotRun:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+
+# -- reading ----------------------------------------------------------------------------
+
+def snapshot_plan(name: str | os.PathLike, *, launch_id: str, work_dir: str | os.PathLike,
+                  env: Mapping[str, str] | None = None) -> SnapshotPlan:
+    """The plan of a seat on the snapshot `name`, or, for a launch made from inside a
+    seat, on the snapshot of the caller's run folder `name` (an absolute path), for the
+    launch `launch_id` working in `work_dir`. Reads, and makes nothing. `env` is the
+    launching process's environment (`os.environ` when None).
+
+    Raises `Refused`, with the fix, when the snapshot isn't there, was cut by a memory
+    newer than this one, lacks a part a seat reads, or holds a cut list that can't be
+    read, when sessions can't read through a cut list, or when inside a seat `name`
+    names another snapshot."""
+    env = os.environ if env is None else env
+    _check_launch_id(launch_id)
+    work = Path(work_dir)
+    if not work.is_absolute():
+        raise Refused(f"the working folder {work} is not an absolute path",
+                      "give the launch's working folder as an absolute path")
+    caller = _caller_run_dir(name, env)
+    if caller is not None:
+        snapshot_dir = caller.parent.parent
+    else:
+        snapshot_dir = _snapshot_dir(str(name), env)
+    found = _read_manifest(snapshot_dir)
+    _check_parts(snapshot_dir)
+    snapshot.sessions_api()
+    run_dir = snapshot_dir / snapshot.RUNS_DIR / launch_id
+    return SnapshotPlan(
+        name=found["name"], snapshot_id=snapshot_dir.name, snapshot_dir=snapshot_dir,
+        at=float(found["at"]), launch_id=launch_id, run_dir=run_dir, work_dir=work,
+        env=_variables(snapshot_dir, run_dir), notes=_frozen_notes(snapshot_dir, found),
+        caller_run_dir=caller)
+
+
+def _check_launch_id(launch_id: str) -> None:
+    if (not isinstance(launch_id, str) or not _LAUNCH_ID.fullmatch(launch_id)
+            or launch_id.endswith(".")):
+        raise Refused(f"{launch_id!r} can't name a run folder",
+                      "give the launch's id: letters, digits, '.', '_' and '-'")
+
+
+def _caller_run_dir(name: str | os.PathLike, env: Mapping[str, str]) -> Path | None:
+    """The caller's run folder when `name` is one, or when the launching process runs in
+    a seat; None for a launch from outside a seat that names a snapshot."""
+    own = env.get(SNAPSHOT_ENV) or None
+    given = os.fspath(name)
+    if os.path.isabs(given):
+        run_dir = Path(given)
+    elif own is None:
+        return None
+    else:
+        run_dir = Path(own)
+        found = _read_manifest(run_dir.parent.parent, missing=False)
+        if found.get("name") != given:
+            raise Refused(f"this seat runs on its own memory snapshot, not {given}",
+                          "launch from outside the seat to run on another snapshot")
+    if (run_dir.parent.name != snapshot.RUNS_DIR
+            or not (run_dir.parent.parent / snapshot.MANIFEST).is_file()):
+        raise Refused(f"{run_dir} is not a memory snapshot seat's run folder",
+                      f"name a snapshot, or the run folder {SNAPSHOT_ENV} names")
+    return run_dir
+
+
+def _snapshot_dir(name: str, env: Mapping[str, str]) -> Path:
+    snapshot.check_name(name)
+    snapshot_id = snapshot.names(env).get(name)
+    if snapshot_id is None:
+        raise Refused(f"there is no memory snapshot named {name}",
+                      f"cut it with moxi memory snapshot add {name} --at TIME")
+    return snapshot.snapshots_dir(env) / snapshot_id
+
+
+def _read_manifest(snapshot_dir: Path, *, missing: bool = True) -> dict[str, Any]:
+    import tomllib
+
+    from . import index
+
+    path = snapshot_dir / snapshot.MANIFEST
+    try:
+        with open(path, "rb") as fh:
+            found = tomllib.load(fh)
+    except (OSError, ValueError) as exc:
+        if not missing:
+            return {}
+        raise Refused(f"the memory snapshot's manifest {path} can't be read ({exc})",
+                      "cut the snapshot again") from None
+    fmt, schema = found.get("format"), found.get("schema")
+    if not isinstance(fmt, int) or fmt > snapshot.FORMAT:
+        raise Refused(f"the memory snapshot in {snapshot_dir} was cut by a newer memory "
+                      f"(format {fmt})", "upgrade moxi-memory, or cut the snapshot again")
+    if not isinstance(schema, int) or not 1 <= schema <= len(index.SCHEMA):
+        raise Refused(f"the memory snapshot {found.get('name')} was cut under index schema "
+                      f"{schema}, which this memory can't read (it reads 1 to "
+                      f"{len(index.SCHEMA)})",
+                      "cut the snapshot again with moxi memory snapshot add")
+    if not isinstance(found.get("name"), str) or not isinstance(found.get("at"), int | float):
+        raise Refused(f"the memory snapshot's manifest {path} names no snapshot or moment",
+                      "cut the snapshot again")
+    return found
+
+
+def _check_parts(snapshot_dir: Path) -> None:
+    """Refuse a snapshot that lacks a part a seat reads, or whose cut list can't be read:
+    a seat on it would find no index, or a transcript guard that refuses every path."""
+    from . import index
+    from .state import STATE_DB
+
+    needed = [snapshot_dir / snapshot.CACHE_DIR / settings.MODULE / index.INDEX_DIR
+              / index.POINTER,
+              snapshot_dir / snapshot.STATE_TEMPLATE_DIR / STATE_DB,
+              *(snapshot_dir / snapshot.CONFIG_DIR / m / "config.toml"
+                for m in CONFIG_MODULES)]
+    for path in needed:
+        if not path.is_file():
+            raise Refused(f"the memory snapshot in {snapshot_dir} lacks {path.name} "
+                          f"({path})", "cut the snapshot again")
+    cut_list_roots(snapshot_dir / snapshot.CUT_LIST)
+
+
+def cut_list_roots(path: Path) -> tuple[str, ...]:
+    """The folders the cut list at `path` reads from: each entry's root, and the archive
+    folder of each entry that names an archive copy. Raises `Refused` when the list can't
+    be read as one."""
+    out: dict[str, None] = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = [raw for raw in fh.read().split("\n") if raw.strip()]
+        head = json.loads(lines[0]) if lines else None
+        if not isinstance(head, dict) or not isinstance(head.get("cut_list"), int):
+            raise ValueError("it doesn't open with a cut list's head")
+        for raw in lines[1:]:
+            entry = json.loads(raw)
+            root, rel_path = entry["root"], entry["rel_path"]
+            if not isinstance(root, str) or not isinstance(rel_path, str) or not root:
+                raise ValueError("an entry names no root")
+            out[root] = None
+            archive = entry.get("archive")
+            if isinstance(archive, str) and archive:
+                out[_archive_dir(archive, rel_path)] = None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refused(f"the memory snapshot's cut list {path} can't be read ({exc}), so "
+                      "a seat on it would be refused every path", "cut the snapshot again"
+                      ) from None
+    return tuple(out)
+
+
+def _archive_dir(archive: str, rel_path: str) -> str:
+    """The archive folder an entry's archive copy lies in: the copy's path less the
+    entry's path under its root, else the copy's own folder."""
+    parts = Path(archive).parts
+    tail = tuple(p for p in rel_path.split("/") if p)
+    if tail and len(parts) > len(tail) and parts[-len(tail):] == tail:
+        return str(Path(*parts[:-len(tail)]))
+    return os.path.dirname(archive)
+
+
+def _variables(snapshot_dir: Path, run_dir: Path) -> dict[str, str]:
+    from moxi import names
+
+    from .setup import AUTO_MEMORY_ENV
+
+    own = names.env_prefix(settings.MODULE)
+    out = {
+        f"{own}CACHE_HOME": str(snapshot_dir / snapshot.CACHE_DIR),
+        f"{own}STATE_HOME": str(run_dir / RUN_STATE_DIR),
+        f"{own}DATA_HOME": str(run_dir / RUN_DATA_DIR),
+        f"{own}RUNTIME_DIR": str(run_dir / RUN_RUNTIME_DIR),
+        AUTO_MEMORY_ENV: "1",
+        SNAPSHOT_ENV: str(run_dir),
+    }
+    for module in CONFIG_MODULES:
+        out[f"{names.env_prefix(module)}CONFIG_HOME"] = str(snapshot_dir / snapshot.CONFIG_DIR)
+    return dict(sorted(out.items()))
+
+
+def _frozen_notes(snapshot_dir: Path, found: Mapping[str, Any]) -> dict[str, Path]:
+    notes = found.get("notes")
+    if not isinstance(notes, Mapping):
+        return {}
+    out = {}
+    for held in notes.get("folders") or ():
+        if isinstance(held, Mapping) and isinstance(held.get("live"), str) \
+                and isinstance(held.get("copy"), str):
+            out[held["live"]] = snapshot_dir / held["copy"]
+    return out
+
+
+# -- writing ----------------------------------------------------------------------------
+
+def make_snapshot_run(name: str | os.PathLike, *, launch_id: str,
+                      work_dir: str | os.PathLike, notes_dir: str | os.PathLike | None = None,
+                      env: Mapping[str, str] | None = None) -> SnapshotRun:
+    """Make the run folder of a seat on the snapshot `name` (or the caller's run folder,
+    as `snapshot_plan` takes it) for the launch `launch_id` working in `work_dir`: the
+    state template copied in, the run's `data/` and `runtime/`, the protected paths, and
+    the run's lock, held by this process (`SnapshotRun.release`). `notes_dir` is the
+    launch's notes folder as the launch names it, if it names one. `env` is the
+    launching process's environment (`os.environ` when None).
+
+    Raises `Refused` as `snapshot_plan` does, and when the run folder is already there or
+    the protected paths can't be worked out; a run that fails leaves no folder."""
+    from moxi import files
+
+    env = os.environ if env is None else env
+    plan = snapshot_plan(name, launch_id=launch_id, work_dir=work_dir, env=env)
+    run_dir = plan.run_dir
+    try:
+        run_dir.mkdir(mode=0o700)
+    except FileExistsError:
+        raise Refused(f"the run folder {run_dir} is already there",
+                      "launch with a new launch id") from None
+    hold = ExitStack()
+    try:
+        hold.enter_context(files.lock(run_dir / RUN_LOCK, timeout_s=0))
+        _copy_state(plan.snapshot_dir / snapshot.STATE_TEMPLATE_DIR,
+                    run_dir / RUN_STATE_DIR / settings.MODULE)
+        for part in (RUN_DATA_DIR, RUN_RUNTIME_DIR):
+            files.private_dir(run_dir / part)
+        if plan.caller_run_dir is not None:
+            entries = _moved(load_protected(plan.caller_run_dir).entries,
+                             plan.caller_run_dir, run_dir)
+        else:
+            entries = protected_paths(plan, notes_dir=notes_dir, env=env)
+        write_protected(run_dir, Protected(str(plan.snapshot_dir), str(run_dir),
+                                           tuple(entries)))
+    except BaseException:
+        hold.close()
+        snapshot.remove_tree(run_dir)
+        raise
+    return SnapshotRun(plan, hold)
+
+
+def _copy_state(template_dir: Path, dest_dir: Path) -> None:
+    """Copy the state template into `dest_dir`, every file the run's own to write."""
+    from moxi import files
+
+    files.private_dir(dest_dir)
+    for here, dirs, names_ in os.walk(template_dir):
+        rel = os.path.relpath(here, template_dir)
+        target = dest_dir if rel == "." else dest_dir / rel
+        for name in dirs:
+            files.private_dir(target / name)
+        for name in names_:
+            shutil.copyfile(os.path.join(here, name), target / name)
+            os.chmod(target / name, stat.S_IRUSR | stat.S_IWUSR)
+
+
+def protected_paths(plan: SnapshotPlan, *, notes_dir: str | os.PathLike | None = None,
+                    env: Mapping[str, str] | None = None) -> list[ProtectedPath]:
+    """The live places an agent in the seat must not reach, each with its kind, worked
+    out in the launching process's environment `env` (`os.environ` when None). Raises
+    `Refused` when sessions' or a module's places can't be read."""
+    env = os.environ if env is None else env
+    out: dict[tuple[str, str], ProtectedPath] = {}
+
+    def add(kind: str, path: str | os.PathLike, exceptions: Iterable[str] = ()) -> None:
+        written = os.path.normpath(os.path.abspath(os.fspath(path)))
+        key = (kind, written)
+        if key not in out:
+            out[key] = ProtectedPath(kind, written, _real(written),
+                                     tuple((e, _real(e)) for e in exceptions))
+
+    for live in plan.notes:
+        add(KIND_NOTES, live)
+    own_notes = _launch_notes_dir(plan.work_dir, notes_dir)
+    if own_notes is not None:
+        add(KIND_NOTES, own_notes)
+    memory_data = os.path.normpath(os.path.abspath(settings.data_dir(env)))
+    for module_dir in _module_dirs(env):
+        exceptions = ((str(plan.snapshot_dir / snapshot.NOTES_DIR),)
+                      if module_dir == memory_data else ())
+        add(KIND_MODULE, module_dir, exceptions)
+    for root in (*_transcript_roots(env),
+                 *cut_list_roots(plan.snapshot_dir / snapshot.CUT_LIST)):
+        add(KIND_TRANSCRIPTS, root)
+    for path in _history_files(env):
+        add(KIND_HISTORY, path)
+    return list(out.values())
+
+
+def _real(path: str) -> str:
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return path
+
+
+def _launch_notes_dir(work_dir: Path, notes_dir) -> str | None:
+    """The launch's own live notes folder: the one it names, else the one notes resolves
+    for its working folder, as notes reads either; None without notes or when it
+    resolves none."""
+    from . import links
+
+    link = links.load(links.NOTES, NOTES_INTERFACE)
+    if not link.ready:
+        return os.path.expanduser(os.fspath(notes_dir)) if notes_dir else None
+    try:
+        found = link.api.notes_dir(str(work_dir), override=notes_dir or None)
+    except Exception as exc:  # noqa: BLE001 -- notes' refusal or config error, named in the refusal
+        raise Refused(f"notes can't say the notes folder for {work_dir} ({exc})",
+                      "name the launch's notes folder with --notes-dir") from None
+    return None if found.dir is None else os.fspath(found.dir)
+
+
+def _module_dirs(env: Mapping[str, str]) -> list[str]:
+    """The live data, state, cache and runtime folders of every installed module but the
+    core."""
+    from moxi import modules, names
+    from moxi.paths import Layout
+
+    out: dict[str, None] = {}
+    for entry in modules.installed():
+        if entry.name == names.HARNESS or not names.is_module_name(entry.name):
+            continue
+        layout = Layout(entry.name)
+        for place in (layout.data_dir, layout.state_dir, layout.cache_dir,
+                      layout.runtime_dir):
+            out[os.path.normpath(os.path.abspath(place(env)))] = None
+    return list(out)
+
+
+def _transcript_roots(env: Mapping[str, str]) -> list[str]:
+    """Every root sessions reads a harness from in `env`: live roots, account roots,
+    Cowork roots and archive folders."""
+    from moxi import harnesses
+    from moxi.config import ConfigError
+
+    api = snapshot.sessions_api()
+    out: list[str] = []
+    for harness in sorted(harnesses.known(env)):
+        try:
+            found = api.roots(harness, env)
+        except ValueError:
+            continue
+        except (ConfigError, LookupError) as exc:
+            raise Refused(f"sessions can't name {harness}'s transcript roots ({exc}), so "
+                          "the seat's protected paths can't be written",
+                          "fix sessions' config, or the variable that places the home "
+                          "folder") from None
+        out.extend(str(item.path) for item in found)
+    return out
+
+
+def _history_files(env: Mapping[str, str]) -> list[str]:
+    from moxi import harnesses
+
+    out = []
+    for harness, found in sorted(HISTORY.items()):
+        try:
+            own = harnesses.own_dir(harness, env)
+        except LookupError:
+            continue
+        if own is not None:
+            out.extend(str(own / name) for name in found)
+    return out
+
+
+def _moved(entries: Iterable[ProtectedPath], old: Path, new: Path) -> list[ProtectedPath]:
+    """`entries` with each path under the run folder `old` moved under `new`."""
+    def move(path: str) -> str:
+        rel = os.path.relpath(path, old)
+        return path if rel == os.pardir or rel.startswith(os.pardir + os.sep) \
+            else os.path.normpath(os.path.join(new, rel))
+
+    return [ProtectedPath(e.kind, move(e.path), move(e.real),
+                          tuple((move(w), move(r)) for w, r in e.exceptions))
+            for e in entries]
+
+
+def write_protected(run_dir: Path, protected: Protected) -> None:
+    """Write the run's protected paths file, read-only."""
+    from moxi import files
+
+    data = {"protected": PROTECTED_FORMAT, "snapshot": protected.snapshot_dir,
+            "run": protected.run_dir,
+            "entries": [{"kind": e.kind, "path": e.path, "real": e.real,
+                         "exceptions": [{"path": w, "real": r} for w, r in e.exceptions]}
+                        for e in protected.entries]}
+    path = run_dir / PROTECTED
+    files.atomic_write(path, json.dumps(data, indent=1, sort_keys=True) + "\n", mode=0o400)
+
+
+def load_protected(run_dir: str | os.PathLike) -> Protected:
+    """The protected paths of the run folder `run_dir`. Raises `OSError` when the file
+    can't be read and `ValueError` when it isn't one."""
+    with open(Path(run_dir) / PROTECTED, encoding="utf-8") as fh:
+        data = json.load(fh)
+    try:
+        if data["protected"] != PROTECTED_FORMAT:
+            raise ValueError(f"format {data['protected']!r}, not {PROTECTED_FORMAT}")
+        entries = tuple(
+            ProtectedPath(_text(e["kind"]), _text(e["path"]), _text(e["real"]),
+                          tuple((_text(x["path"]), _text(x["real"]))
+                                for x in e["exceptions"]))
+            for e in data["entries"])
+        return Protected(_text(data["snapshot"]), _text(data["run"]), entries)
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"{run_dir}'s {PROTECTED} is not a protected paths file "
+                         f"({exc})") from None
+
+
+def _text(value: Any) -> str:
+    if not isinstance(value, str) or not value:
+        raise TypeError(f"{value!r} is not a path or kind")
+    return value
+
+
+__all__ = [
+    # keep-sorted start
+    "CONFIG_MODULES",
+    "HISTORY",
+    "KINDS",
+    "KIND_HISTORY",
+    "KIND_MODULE",
+    "KIND_NOTES",
+    "KIND_TRANSCRIPTS",
+    "NOTES_INTERFACE",
+    "PROTECTED",
+    "PROTECTED_FORMAT",
+    "Protected",
+    "ProtectedPath",
+    "RUN_DATA_DIR",
+    "RUN_LOCK",
+    "RUN_RUNTIME_DIR",
+    "RUN_STATE_DIR",
+    "SNAPSHOT_ENV",
+    "SnapshotPlan",
+    "SnapshotRun",
+    "cut_list_roots",
+    "load_protected",
+    "make_snapshot_run",
+    "protected_paths",
+    "snapshot_plan",
+    "write_protected",
+    # keep-sorted end
+]

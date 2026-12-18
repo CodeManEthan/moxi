@@ -50,6 +50,7 @@ def test_every_key_has_its_default():
     assert read["prompt_note.wait_ms"] == 800
     assert read["reminder.enabled"] is True
     assert read["ingest.timer.enabled"] is False
+    assert read["guard.snapshot_read"] is True
     assert read["recall.scope"] == "project-first"
     assert read["recall.max_points"] == 5
     assert read["recall.prefetch_hits"] == 8
@@ -68,6 +69,7 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
     assert {key.name for key in live} == {
         "export.dirs",
         "export.sets",
+        "guard.snapshot_read",
         "harnesses",
         "import.from",
         "index.include_subagents",
