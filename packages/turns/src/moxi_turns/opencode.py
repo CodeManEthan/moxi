@@ -1178,20 +1178,19 @@ class OpenCodeHarness(Harness):
                      on_raised=None) -> None:
         """`Ready`. The listeners' context at `startup` waits for the first delivery
         (`_prompted`); at any other source it goes into the session at once
-        (`_give_context`). `on_raised` runs once the listeners answered, before the
-        context goes in. The guard table is read again at each ready but the start's,
-        which `_serve_hooks` read."""
+        (`_give_context`). `on_raised` runs once the listeners answered and their
+        context was posted or kept. The guard table is read again at each ready but the
+        start's, which `_serve_hooks` read."""
         if source != "startup" and self.guards is not None:
             self.guards.reload()
         context = self.endpoint.ready(source, sid)
-        if on_raised is not None:
-            on_raised()
         if context and source == "startup":
             with self._lock:
                 self._start_context = context
-            return
-        if context:
+        elif context:
             self._give_context(source, context)
+        if on_raised is not None:
+            on_raised()
 
     def _give_context(self, source: str, context: str) -> None:
         """Post the listeners' context at `source` into the idle session as one prompt

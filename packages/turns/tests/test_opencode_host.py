@@ -1804,6 +1804,30 @@ def test_clear_without_a_window_moves_to_a_new_session_with_its_start_text(
     assert s.deliver("two", only_if_idle=True).wait_ended(5).outcome == "answer"
 
 
+@pytest.mark.parametrize("post_answer", [None, (500, {"name": "UnknownError"})])
+def test_clear_settles_after_its_start_text_is_posted_or_kept(
+        host, monkeypatch, post_answer):
+    s, h, world = _clearing(host, monkeypatch)
+    assert isinstance(s.deliver("hello").wait_ended(5), Ended)
+    if post_answer is not None:
+        world.fake.post_answers.append(post_answer)
+    settled = []
+
+    def settle(request_id, result):
+        posted = post_answer is None and any(
+            p["parts"][0]["text"] == "ctx-clear" for p in world.posts())
+        kept = h._start_context == "ctx-clear"
+        settled.append((request_id, result, posted or kept))
+
+    from moxi_turns.harness import CommandRequest
+    monkeypatch.setattr(h.endpoint, "command_settled", settle)
+    h._clear(CommandRequest("t-c1", "clear"))
+    result = settled[0]
+    assert result[:2] == ("t-c1", Ran(h.session_id))
+    assert result[2] is True
+    assert h._start_context == (None if post_answer is None else "ctx-clear")
+
+
 def _clear_request(h, monkeypatch):
     from moxi_turns.harness import CommandRequest
 
