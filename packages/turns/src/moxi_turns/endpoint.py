@@ -2595,9 +2595,12 @@ class Endpoint:
 
     def _fork_ended(self, delivery_id: str, answer: str | None, outcome: str,
                     rows: list[dict[str, Any]], *, defer_retry: bool) -> str:
-        """`fork_ended`'s decision, the outcome rows it owes added to `rows`."""
+        """`fork_ended`'s decision, the outcome rows it owes added to `rows`. A report
+        the check placed as a delivery of its own is handed in once the lock is released
+        (`_steer_else_deliver`), before the rounds are settled."""
         settled: list[Handed] = []
         final_answer = answer
+        handed: str | None = None
         with self._publishing_wake_floor():
             with self._lock:
                 d = self._deliveries.get(delivery_id)
@@ -2608,7 +2611,7 @@ class Endpoint:
                     self._settle(d, started=Started(None) if d.started is None else None,
                                  ended=Ended(None, outcome, answer=answer))
                     return "accepted"
-                verdict = self._check_fork_answer(d, answer, rows)
+                verdict, handed = self._check_fork_answer(d, answer, rows)
                 if verdict == "retry":
                     agent = d.agent
                     retry = self._new("fork", self._fork_retry_text(d), d.ref, keep=d.keep,
@@ -2635,11 +2638,13 @@ class Endpoint:
                 settled = chain
                 if verdict in ("failed", "retired"):
                     final_answer = None
-        for handed in settled:
+        if handed is not None:
+            self._steer_else_deliver(handed, by="turns")
+        for round_ in settled:
             with self._lock:
-                if handed.state != _DONE:
-                    self._settle(handed,
-                                 started=Started(None) if handed.started is None else None,
+                if round_.state != _DONE:
+                    self._settle(round_,
+                                 started=Started(None) if round_.started is None else None,
                                  ended=Ended(None, outcome if verdict != "failed" else "error",
                                              answer=final_answer))
         return verdict
@@ -2657,9 +2662,10 @@ class Endpoint:
     # -- a child fork's report check ---------------------------------------------------
 
     def _check_fork_answer(self, d: Handed, answer: str | None,
-                           rows: list[dict[str, Any]]) -> str:
+                           rows: list[dict[str, Any]]) -> tuple[str, str | None]:
         """Under the lock: check a child fork round's answer. Return the adapter's
-        decision and place an accepted report by its invocation before returning. The
+        decision and the text to hand in as a delivery of its own once the lock is
+        released (or None), placing an accepted report by its invocation first. The
         outcome row of an end the table took, or of a report that came after the end, is
         added to `rows`, which the caller writes once the lock is released; an end the
         table did not take adds none, since the end it holds has its row."""
@@ -2683,7 +2689,7 @@ class Endpoint:
                 log.info("report.refused session=%s invocation=%s try=%d: %s",
                          self.ledger.session_id, invocation, self._fork_tries[key],
                          verdict.reason)
-                return "retry"
+                return "retry", None
             log.warning("report.failed session=%s invocation=%s: %s",
                         self.ledger.session_id, invocation, verdict.reason)
             self._fork_rows.add(invocation)
@@ -2695,7 +2701,7 @@ class Endpoint:
                              "by": "endpoint"})
             else:
                 self._fork_rows.discard(invocation)
-            return "failed"
+            return "failed", None
         if verdict.verdict == "nothing-found" and not duty.deliver_nothing_found:
             self._fork_rows.add(invocation)
             if self.invocations.ended(invocation, "nothing-found", None,
@@ -2705,40 +2711,41 @@ class Endpoint:
                              "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
             else:
                 self._fork_rows.discard(invocation)
-            return "nothing-found"
-        if not self._place_child_report(invocation, answer or "", child):
+            return "nothing-found", None
+        placed, handed = self._place_child_report(invocation, answer or "", child)
+        if not placed:
             rows.append({"parent": self.ledger.session_id, "child": child,
                          "invocation": invocation, "outcome": "late",
                          "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
-            return "retired"
+            return "retired", None
         rows.append({"parent": self.ledger.session_id, "child": child,
                      "invocation": invocation,
                      "outcome": "nothing-found" if verdict.verdict == "nothing-found"
                      else "passed",
                      "tries": self._fork_tries.get(key, 0) + 1, "by": "endpoint"})
-        return "nothing-found" if verdict.verdict == "nothing-found" else "accepted"
+        return ("nothing-found" if verdict.verdict == "nothing-found" else "accepted",
+                handed)
 
     def _fork_retry_text(self, d: Handed) -> str:
         reason = self._fork_reason.get(d.agent or d.id, "it did not pass")
         return (f"Your previous answer was refused by the report check: {reason}. "
                 "Answer again with a report that passes it.")
 
-    def _place_child_report(self, invocation: str, text: str, child: str) -> bool:
-        """Place a subagent child's accepted report by its invocation: into its open
-        hold, kept for the next prompt, hidden for a wake, logged, or handed in while
-        running; then end the invocation `passed`."""
+    def _place_child_report(self, invocation: str, text: str,
+                            child: str) -> tuple[bool, str | None]:
+        """Under the lock: end a subagent child's invocation `passed` and place its
+        accepted report where `_placement` says: into its open hold, kept for the next
+        prompt, hidden for a wake or logged. Answers whether the end was taken, and the
+        text the caller hands in as a delivery of its own once the lock is released
+        (`_steer_else_deliver`), or None."""
         taken = self.invocations.ended(
             invocation, "passed", "the subagent's report was placed", by="endpoint")
         if not taken["taken"]:
             log.info("report.nowhere session=%s invocation=%s child=%s: the invocation "
                      "is %s; its text goes nowhere (%d characters)",
                      self.ledger.session_id, invocation, child, taken["state"], len(text))
-            return False
-        with self._lock:
-            handed = self._place_where_registered(invocation, child, text)
-        if handed is not None:
-            self._steer_else_deliver(handed, by="turns")
-        return True
+            return False, None
+        return True, self._place_where_registered(invocation, child, text)
 
     def _placement(self, invocation: str) -> str:
         """Under the endpoint lock: where a report for `invocation` handed in with its

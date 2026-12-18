@@ -103,9 +103,16 @@ def copy_placed(ep, monkeypatch):
 
 
 def child_report(ep, monkeypatch):
-    """A subagent child's accepted report, handed in as a delivery of its own."""
+    """A subagent child's report its fork's check accepts as the fork ends, handed in as
+    a delivery of its own."""
+    ep.harness.can = ep.harness.can | {"fork"}
     ep.register_child("s1", "sub")
-    return lambda: ep._place_child_report("s1", "Found: it", "sub"), REPORT
+    d = ep.fork("do it", by="launcher", name="sub",
+                report={"invocation": "s1", "child": "sub", "fields": [], "tries": 1})
+    ep.invocations.launched("s1", d.id)
+    until(lambda: ep.harness.forked)
+    ep.fork_started(d.id, "a1")
+    return lambda: ep.fork_ended(d.id, "Found: it"), REPORT
 
 
 CALLERS = [placed_released, lost_released, lost_quiet_close, lost_ended, copy_placed,
@@ -257,49 +264,57 @@ def test_a_fallback_is_logged_with_both_deliveries(parent, monkeypatch, caplog):
 
 # -- no lock -------------------------------------------------------------------------------
 
-def lock_free_on_deliver(ep, monkeypatch):
-    """Each `deliver` call notes whether another thread could take the endpoint's lock
-    as it ran."""
-    free: list[bool] = []
-    deliver = ep.deliver
+def lock_free_at(ep, monkeypatch, *names):
+    """Each call of the endpoint's methods `names` notes, under its name, whether another
+    thread could take the endpoint's lock as it ran."""
+    free: list[tuple[str, bool]] = []
 
-    def probing(*args, **kwargs):
-        box: list[bool] = []
+    def probing(name, method):
+        def probe_then_call(*args, **kwargs):
+            box: list[bool] = []
 
-        def probe():
-            got = ep._lock.acquire(blocking=False)
-            box.append(got)
-            if got:
-                ep._lock.release()
+            def probe():
+                got = ep._lock.acquire(blocking=False)
+                box.append(got)
+                if got:
+                    ep._lock.release()
 
-        thread = threading.Thread(target=probe)
-        thread.start()
-        thread.join(PROC_WAIT_S)
-        free.extend(box)
-        return deliver(*args, **kwargs)
+            thread = threading.Thread(target=probe)
+            thread.start()
+            thread.join(PROC_WAIT_S)
+            free.extend((name, got) for got in box)
+            return method(*args, **kwargs)
 
-    monkeypatch.setattr(ep, "deliver", probing)
+        return probe_then_call
+
+    for name in names:
+        monkeypatch.setattr(ep, name, probing(name, getattr(ep, name)))
     return free
 
 
-def test_the_fallback_for_a_steer_refused_at_once_runs_with_the_lock_free(
-        parent, monkeypatch):
-    act, text = lost_ended(parent, monkeypatch)
-    free = lock_free_on_deliver(parent, monkeypatch)
+@pytest.mark.parametrize("caller", CALLERS)
+def test_the_steer_and_its_fallback_for_a_refusal_at_once_run_with_the_lock_free(
+        parent, monkeypatch, caller):
+    act, text = caller(parent, monkeypatch)
     parent.harness.start_turn()
     ending_before_steer(parent, monkeypatch)
+    free = lock_free_at(parent, monkeypatch, "steer", "deliver")
     act()
-    assert free == [True]
+    parent.harness.end_turn()
+    assert free == [("steer", True), ("deliver", True)]
+    assert handed_once(parent, text)
 
 
-def test_the_fallback_for_a_steer_the_adapter_refuses_runs_with_the_lock_free(
-        parent, monkeypatch):
-    act, text = lost_ended(parent, monkeypatch)
+@pytest.mark.parametrize("caller", CALLERS)
+def test_the_steer_and_its_fallback_for_an_adapter_refusal_run_with_the_lock_free(
+        parent, monkeypatch, caller):
+    act, text = caller(parent, monkeypatch)
     harness = parent.harness
-    free = lock_free_on_deliver(parent, monkeypatch)
+    free = lock_free_at(parent, monkeypatch, "steer", "deliver")
     harness.start_turn()
     act()
     until(lambda: harness.appended)
     harness.end_turn()
     parent.on_refused(harness.appended[0].id, "idle")
-    assert free == [True]
+    assert free == [("steer", True), ("deliver", True)]
+    assert handed_once(parent, text)
