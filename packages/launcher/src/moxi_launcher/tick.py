@@ -2588,11 +2588,11 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         state, reason = "continuing", "context-stop"
         marks = run.get("marks")
         stop_at = marks.get(catalog.STOP_AT) if isinstance(marks, Mapping) else None
-        stopped_at = (f"its {stop_at} context mark"
+        stopped_at = (f"its {stop_at} context mark"  # noqa: MX7 -- a context mark, not a time
                       if isinstance(stop_at, str) and stop_at else "its queue stop")
         looped, tell = _settle_context_handoff(
             job, runs, fired, commits,
-            f"was stopped at {stopped_at} with no hand-off; it continues")
+            f"was stopped at {stopped_at} with no hand-off; it continues")  # noqa: MX7 -- a context mark, not a time
         if looped:
             state, reason, outcome = ("failed", "context-handoff-loop",
                                       "context-handoff-loop")
