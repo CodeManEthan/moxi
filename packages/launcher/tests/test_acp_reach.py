@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from moxi import proc
-from moxi_launcher import catalog, exits, presets, resume, store, waits, wrapup
+from moxi_launcher import catalog, exits, presets, resume, store, target, waits, wrapup
 
 SID = "acp-session-0001"
 #: A harness turns reaches by no endpoint of its own: plain, turns `none`, no resume.
@@ -113,3 +113,10 @@ def test_a_session_turns_found_works_by_its_open_turn_whatever_the_traits():
     facts = SimpleNamespace(turn_open=True)
     assert waits.works(facts, PLAIN) is False
     assert waits.works(facts, PLAIN, reached=True) is True
+
+
+def test_an_acp_claude_launch_is_never_replaced_by_parent(conn):
+    row = acp_row(conn, harness="claude")
+    store.set_facts(conn, "a1", pid=os.getppid())
+    row = store.get(conn, "a1")
+    assert target.replaces(row, proc.identity(os.getpid())) is False

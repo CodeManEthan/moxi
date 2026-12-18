@@ -111,3 +111,25 @@ def test_the_acp_target_needs_turns_a_profile_and_the_host(monkeypatch):
     monkeypatch.setattr(presets, "acp_host", lambda: HOST)
     assert presets.mode_of("claude", "acp", available=lambda _name: True) == (
         "acp", True, [])
+
+
+@pytest.mark.parametrize("kind", ["resume_of", "relaunch_of"])
+def test_a_replay_keeps_the_rows_values_target_and_off_posture(monkeypatch, kind):
+    from moxi_launcher import store
+
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(presets, "acp_host", lambda: HOST)
+    conn = store.connect()
+    try:
+        row = store.insert(conn, request_id="r1", by="ann", harness="claude", target="acp",
+                           cwd="/work", values={"mode": "acp", "posture": "go",
+                                                "off_posture": True, "keep_warm": "on"},
+                           argv=[HOST, "--harness", "claude"], env={}, posture="go",
+                           session_id=SID).row
+    finally:
+        conn.close()
+    replayed = api._replayed(api.ReplayRequest(row, request_id="r2", session_id=SID,
+                                               actor="ann", **{kind: "r1"}))
+    assert (replayed.target, replayed.mode, replayed.off_posture) == ("acp", "acp", True)
+    assert replayed.values["keep_warm"] == "on"
+    assert replayed.posture == "go"

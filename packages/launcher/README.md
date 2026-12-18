@@ -381,6 +381,23 @@ then fails included, records a
 slots' `max_slots` cap is reached, slots refuses the new slot and the launch ends
 `failed`, `no-free-slot`, exit 3, with slots' words naming the setting.
 
+**The ACP target.** `--target acp` is one more way in, beside the terminal, headless and
+slot launches, which stay as they are. It starts turns' ACP host
+(`moxi-turns-acp-host`) detached, under a waiter as a headless launch is, and the host
+runs the agent turns' ACP profile names for the harness and serves the session's
+endpoint. It needs turns, and a turns that has an ACP profile for the harness; a profile
+with no command, or a harness turns' settings move to ACP v2, is refused before the
+launch's row is written. The seat's identity block, its instructions and its start
+posture go in the host's instructions file; the brief or handoff is sent as the first
+turn once the session is ready, and a launch that is not ready in time is ended and its
+row fails. The agent names the session id, so the launch learns it at ready (source
+`acp`) rather than minting one, and turns finds the session by the host's process for
+any harness. Resume, exit, steer and the wrap-up reach such a launch whatever the
+harness's own traits say; a resume passes the stored id to the host, and is refused
+only when the profile offers neither resume nor load. A model, flags passed on, a fork
+and a comms name are refused on this target for now, never dropped: the host takes no
+flag for them yet.
+
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in
 `bypassPermissions` the bypass-permissions warning. A Claude slot launch watches for every
