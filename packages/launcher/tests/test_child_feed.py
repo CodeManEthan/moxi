@@ -207,6 +207,11 @@ def steer_queued(env, monkeypatch, *entries, refusals=0):
     return session_obj.steers
 
 
+def typed(queued):
+    """A prompt entry marked as one the person typed."""
+    return {**queued, "own": True}
+
+
 def limit_notes(caplog):
     return [line for line in caplog.messages if line.startswith("child.feed-limit-kept ")]
 
@@ -215,7 +220,7 @@ def test_a_steered_prompt_restarts_the_childs_limit_and_ends_with_the_new_questi
         feed_env, monkeypatch, caplog):
     caplog.set_level("INFO", logger="moxi.launcher.feed")
     turns_speaking(monkeypatch, 8)
-    [(text, options)] = steer_queued(feed_env, monkeypatch, entry())
+    [(text, options)] = steer_queued(feed_env, monkeypatch, typed(entry()))
     assert options == {"by": feed.BY[feed.PROMPT], "restart_limit": True}
     before, _, last = text.rpartition("\n\n")
     assert before == "The person's next prompt:\nnext\n\nSent: moment-22"
@@ -229,10 +234,21 @@ def test_an_older_turns_takes_prompts_as_before_and_the_feeder_logs_it_once(
         feed_env, monkeypatch, caplog):
     caplog.set_level("INFO", logger="moxi.launcher.feed")
     turns_speaking(monkeypatch, 7)
-    steers = steer_queued(feed_env, monkeypatch, entry(), entry(), refusals=2)
+    steers = steer_queued(feed_env, monkeypatch, typed(entry()), typed(entry()),
+                          refusals=2)
     assert steers == [("The person's next prompt:\nnext\n\nSent: moment-22",
                        {"by": feed.BY[feed.PROMPT]})] * 4
     assert len(limit_notes(caplog)) == 1
+
+
+def test_a_prompt_entry_without_the_mark_is_steered_as_before(feed_env, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="moxi.launcher.feed")
+    turns_speaking(monkeypatch, 8)
+    unmarked = entry()
+    unmarked.pop("own", None)  # as a launcher without the mark queued it
+    assert steer_queued(feed_env, monkeypatch, unmarked) == [
+        ("The person's next prompt:\nnext\n\nSent: moment-22", {"by": feed.BY[feed.PROMPT]})]
+    assert limit_notes(caplog) == []
 
 
 @pytest.mark.parametrize("kind", [feed.ASK, feed.REPLY, feed.BRIEF])
@@ -249,7 +265,7 @@ def test_only_a_prompt_restarts_the_childs_limit(feed_env, monkeypatch, caplog, 
 def test_a_prompt_that_starts_a_new_child_is_its_task_without_the_new_question_line(
         feed_env, monkeypatch):
     turns_speaking(monkeypatch, 8)
-    queued_state(feed_env, entry(), current=None)
+    queued_state(feed_env, typed(entry()), current=None)
     started = []
     monkeypatch.setattr(firing, "start", lambda next_job, *, env: started.append(next_job))
     monkeypatch.setattr(firing, "note_fired", lambda *_args, **_kw: None)

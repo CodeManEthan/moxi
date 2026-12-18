@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- A prompt steered into a running child (`refire = "feed"`) now starts the child's time
-  limit again: the feeder passes turns' `restart_limit` with it, and the prompt ends with
-  a line telling the child it is a new question to search for and cover in its final
-  report, sending a new report if one is already held. Replies, asks and the rest of a
-  brief do neither, and a prompt that starts a new child has no such line. With a turns
+- A prompt you typed, steered into a running child (`refire = "feed"`), now starts the
+  child's time limit again: the feeder passes turns' `restart_limit` with it, and the
+  prompt ends with a line telling the child it is a new question to search for and cover
+  in its final report, sending a new report if one is already held. Replies, asks, the
+  rest of a brief and the deliveries `own-and-deliveries` admits do neither, and a prompt
+  that starts a new child has no such line. With a turns
   older than interface 8 prompts are steered as before, and the feeder's log says so once
   a run.
 
