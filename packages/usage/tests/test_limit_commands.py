@@ -27,6 +27,17 @@ from moxi_usage.readings import Reading
 NOW = 1793400000.0
 
 
+class _Flag:
+    def __init__(self):
+        self.on = False
+
+    def is_set(self):
+        return self.on
+
+    def mark(self):
+        self.on = True
+
+
 def decode(stdout, *, observed_at, usage_account_id, source_root):
     text = stdout.decode() if isinstance(stdout, bytes) else stdout
     if "empty" in text:
@@ -311,8 +322,8 @@ def test_disabled_window_reason():
 
 
 def test_read_one_stopped_before_version_starts_nothing(fake_run):
-    stopped = threading.Event()
-    stopped.set()
+    stopped = _Flag()
+    stopped.mark()
     result = limit_commands.read_one(
         reader(), usage_account_id="grok", source_root="/example/grok",
         now=NOW, days=8, env=fake_run["env"], stopped=stopped)
@@ -322,7 +333,7 @@ def test_read_one_stopped_before_version_starts_nothing(fake_run):
 
 def test_read_one_stopped_between_version_and_usage_starts_no_usage(
         fake_run, monkeypatch):
-    stopped = threading.Event()
+    stopped = _Flag()
     calls = fake_run["calls"]
     fixture_run = limit_commands.proc.run
 
@@ -331,7 +342,7 @@ def test_read_one_stopped_between_version_and_usage_starts_no_usage(
         out = fixture_run(argv, timeout_s=timeout_s, env=env, cwd=cwd,
                           leave_tree=leave_tree, on_start=on_start)
         if argv[1] == "--version":
-            stopped.set()
+            stopped.mark()
         return out
 
     monkeypatch.setattr(limit_commands.proc, "run", wrapping)
@@ -441,19 +452,19 @@ def test_limits_store_error_from_note_becomes_a_reason(
 
 
 def test_run_due_shuts_the_pool_down_when_a_job_raises():
-    done = threading.Event()
+    done = _Flag()
 
     def bad(on_start, on_done):
         raise RuntimeError("job boom")
 
     def slow(on_start, on_done):
         time.sleep(0.3)
-        done.set()
+        done.mark()
         return "slow"
 
     with pytest.raises(RuntimeError, match="job boom"):
         limit_commands.run_due([bad, slow])
-    assert done.is_set()
+    assert done.on
 
 
 def test_limits_name_column_is_as_wide_as_the_longest_name():
