@@ -867,7 +867,8 @@ may, as written or as its brace lists make it, whatever the command: `NAME=x`, `
 `$env:NAME` where nothing is assigned to it. `env -i` changes them all. It raises ValueError
 where the command can't be read or names the variable only as it runs (`unset $x`). It
 doesn't see a script written and then run, a name put together as the command runs or
-spelled with an escape, a change another program makes, or one made by a heredoc's text.
+spelled with an escape, a change another program makes, one made by a heredoc's text, or a
+redirect that keeps its descriptor's number in the variable (`exec {NAME}>file`).
 
 ## The page
 

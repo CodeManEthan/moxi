@@ -483,8 +483,9 @@ it: a path built while a command runs (`python -c` joining strings, a variable, 
 substitution); one inside a quoted program or message, or in a heredoc's text; one
 relative to a folder the command changed to; a link that a wildcard finds; prose that
 mentions a path, such as a subagent's prompt; and a change to one of the seat's variables
-made by a script written and then run, through a name put together as the command runs, or
-by another program.
+made by a script written and then run, through a name put together as the command runs, by
+a redirect that keeps its descriptor's number in it (`exec {NAME}>file`), or by another
+program.
 
 **The runs ledger.** In a seat memory's listener writes the session's id to
 `snapshots/runs.jsonl` in memory's live data folder, at its start and at each turn's

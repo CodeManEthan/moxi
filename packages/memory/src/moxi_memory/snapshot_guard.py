@@ -54,7 +54,8 @@ while a command runs (`python -c` joining strings, a variable, a substitution), 
 inside a quoted program or message or a heredoc's text, one relative to a folder the
 command changed to, a link a wildcard finds, and prose that mentions a path, such as a
 subagent's prompt; and a change to a seat's variable made by a script written and then run,
-through a name put together as the command runs, or by another program.
+through a name put together as the command runs, by a redirect that keeps its descriptor's
+number in it (`exec {NAME}>file`), or by another program.
 
 Importing this module imports only the standard library; memory, sessions and turns load
 at the first call that needs them.

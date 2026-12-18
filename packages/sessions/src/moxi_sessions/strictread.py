@@ -1035,7 +1035,8 @@ def changed_env(call, names: Iterable[str]) -> str | None:
 
     Not seen: a script written and then run, a name put together as the command runs
     (`eval "$a$b=x"`) or spelled with an escape (`$'\\x41'`), a change another program makes
-    (python's `os.environ`), and one a heredoc's text makes as bash expands it."""
+    (python's `os.environ`), one a heredoc's text makes as bash expands it, and a redirect
+    that keeps its descriptor's number in the variable (`exec {NAME}>file`)."""
     wanted = tuple(names)
     tool, given = getattr(call, "tool", None), getattr(call, "input", None)
     if not wanted or not isinstance(tool, str) or not isinstance(given, Mapping):
