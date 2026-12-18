@@ -838,6 +838,66 @@ def test_a_claude_session_gets_no_codex_instructions(conn, endpoint):
     assert listen_codex.answer(start("claude", CLAUDE_ID, "r1")) is None
 
 
+
+ACP_ID = "acp-session-0001"
+
+
+def launch_acp(conn, harness="claude", request_id="a1", values=None, **overrides):
+    args = {"request_id": request_id, "by": "someone", "harness": harness,
+            "target": "acp", "cwd": "/work", "values": {"mode": "acp", **(values or {})},
+            "argv": ["moxi-turns-acp-host", "--harness", harness], "env": stamp(request_id),
+            "posture": "go", "preset_kind": "seat", "preset_name": "builder"}
+    args.update(overrides)
+    return store.insert(conn, **args).row
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_an_acp_startup_ready_learns_its_id_with_source_acp(conn, endpoint, harness):
+    launch_acp(conn, harness)
+    listen_ready.observe(ready(harness, ACP_ID, "a1"))
+    row = store.get(conn, "a1")
+    assert (row.endpoint, row.state, row.session_id) == (PARENT, "ready", ACP_ID)
+    assert store.session_ids(conn, "a1") == [(ACP_ID, "acp")]
+
+
+def test_an_acp_clear_keeps_its_own_source(conn, endpoint):
+    launch_acp(conn)
+    listen_ready.observe(ready("claude", ACP_ID, "a1"))
+    listen_ready.observe(ready("claude", CLEARED_ID, "a1", source="clear"))
+    assert store.session_ids(conn, "a1") == [(ACP_ID, "acp"), (CLEARED_ID, "clear")]
+
+
+def test_an_acp_startup_ready_without_an_id_only_moves_the_state(conn, endpoint):
+    launch_acp(conn)
+    listen_ready.observe(ready("claude", None, "a1"))
+    row = store.get(conn, "a1")
+    assert (row.endpoint, row.state, row.session_id) == (PARENT, "ready", None)
+    assert store.session_ids(conn, "a1") == []
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_an_acp_seat_gets_only_its_session_id_at_start(conn, endpoint, harness):
+    launch_acp(conn, harness, values={"instructions": "Build what the brief says."},
+               project_key="moxi")
+    text = listen_codex.answer(start(harness, ACP_ID, "a1"))
+    # The identity block, the instructions and the posture are in the host's
+    # instructions file already.
+    assert text == "\n".join(["--- THIS LAUNCH (new at each launch) ---",
+                              f"session id:    {ACP_ID}"])
+
+
+def test_an_acp_seat_before_its_id_gets_no_start_text(conn, endpoint):
+    launch_acp(conn)
+    assert listen_codex.answer(start("claude", None, "a1")) is None
+    assert store.get(conn, "a1").endpoint == PARENT
+
+
+def test_a_nested_session_under_an_acp_launch_gets_no_start_text(conn, endpoint):
+    launch_acp(conn)
+    listen_ready.observe(ready("claude", ACP_ID, "a1"))
+    endpoint(NESTED)
+    assert listen_codex.answer(start("claude", NESTED_ID, "a1")) is None
+
 # -- the handoff pointer -------------------------------------------------------------------
 
 
