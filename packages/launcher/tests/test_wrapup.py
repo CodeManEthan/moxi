@@ -1019,11 +1019,23 @@ def held_row(conn, job):
                                harness="antigravity", target="slot", slot="3")
 
 
-def held_watch(conn, job, api, clock, *, slot=True, exit_session=None):
-    return wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=slot,
-                        keep_open=False, turns=Turns(),
-                        settings=lambda: {"queue.enabled": True},
-                        exit_session=exit_session, slots_api=api, clock=clock)
+class WallClock:
+    def __init__(self, start: float) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def held_watch(conn, job, api, clock, *, slot=True, exit_session=None,
+               settings=None, wall_clock=None):
+    return wrapup.Watch(
+        conn, job.request_id, lock=tick.lock_path(), slot=slot,
+        keep_open=False, turns=Turns(),
+        settings=settings or (lambda: {"queue.enabled": True}),
+        exit_session=exit_session, slots_api=api, clock=clock,
+        wall_clock=wall_clock or WallClock(
+            datetime.now(timezone.utc).timestamp()))
 
 
 def test_startup_held_skips_a_name_an_older_slots_lacks():
@@ -1205,6 +1217,309 @@ def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):
         assert len(events(job, "held-screen")) == 2
         assert len([e for e in events(job, "notice")
                     if "is held at" in e.detail.get("text", "")]) == 2
+    finally:
+        conn.close()
+
+
+def _held_bound_watch(conn, job, api, clock, wall, exits, *, bound=60, row=None):
+    settings = lambda: {"queue.enabled": True,  # noqa: E731
+                        "queue.held_screen_end_s": bound}
+    watch = held_watch(
+        conn, job, api, clock, settings=settings, wall_clock=wall,
+        exit_session=lambda rid: exits.append(rid) or SimpleNamespace(
+            exit_code=0, data={"outcome": "exited"}))
+    return watch, (row if row is not None else held_row(conn, job))
+
+
+def _held_at(job) -> float:
+    return store.parse_time(events(job, "held-screen")[-1].detail["at"]).timestamp()
+
+
+def test_held_screen_unanswered_past_bound_ends_run(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits)
+        watch(row)
+        wall.now = _held_at(job) + 59
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == [] and exits == []
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        [event] = events(job, "held-screen-ended")
+        assert event.detail["screen"] == "AGY_FILE_ACCESS"
+        assert event.detail["bound_s"] == 60
+        assert event.detail["held_since"] == events(job, "held-screen")[0].detail["at"]
+        assert event.detail["request_id"] == job.request_id
+        notices = [e for e in events(job, "notice")
+                   if "sat at AGY_FILE_ACCESS" in e.detail.get("text", "")]
+        assert len(notices) == 1
+        assert "failed, held-screen (queue.held_screen_end_s = 60)" \
+            in notices[0].detail["text"]
+        assert "Its worktree is left as it is." in notices[0].detail["text"]
+        assert exits == [job.request_id]
+        assert any("held screen: ended after 1 min at AGY_FILE_ACCESS" in line
+                   for line in watch.lines)
+    finally:
+        conn.close()
+
+
+def test_held_screen_bound_zero_only_tells(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits, bound=0)
+        watch(row)
+        wall.now = _held_at(job) + 7200
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == [] and exits == []
+        assert len(events(job, "held-screen")) == 1
+    finally:
+        conn.close()
+
+
+def test_held_screen_cleared_and_back_has_its_own_bound(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits)
+        watch(row)
+        api.showing = False
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen-cleared")) == 1
+        api.showing = True
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen")) == 2
+        wall.now = _held_at(job) + 59
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == []
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen-ended")) == 1
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+
+
+def test_held_screen_card_change_is_one_showing(tmp_path):
+    job = running(tmp_path, rule="")
+    rows = (
+        "Run this command?",
+        "> 1. Yes, run command",
+        "  2. No, cancel",
+        "  ↑/↓ Navigate",
+        "esc to cancel                         auto · Gemini 4 Neon · high",
+    )
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits)
+        watch(row)
+        api.screen_obj = api.card_screen_obj
+        api.rows = rows
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen")) == 1
+        [event] = events(job, "held-screen-ended")
+        assert event.detail["screen"] == "AGY_CARD"
+        assert event.detail["question"] == "Run this command?"
+        assert event.detail["held_since"] == events(job, "held-screen")[0].detail["at"]
+    finally:
+        conn.close()
+
+
+def test_held_screen_wall_clock_comes_first(tmp_path):
+    import dataclasses
+    import json
+
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        base = held_row(conn, job)
+        row = dataclasses.replace(
+            base, values_json=json.dumps({waiter.BOUND: 30}),
+            pid_started=wall.now)
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits, row=row)
+        watch(row)
+        notices = [e for e in events(job, "notice")
+                   if "is held at" in e.detail.get("text", "")]
+        assert "If nobody answers it by" not in notices[0].detail["text"]
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == [] and exits == []
+    finally:
+        conn.close()
+
+
+def test_held_screen_bound_unread_ends_nothing(tmp_path):
+    job = running(tmp_path, rule="")
+
+    def bad_settings():
+        raise RuntimeError("settings gone")
+
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch = held_watch(
+            conn, job, api, clock, settings=bad_settings, wall_clock=wall,
+            exit_session=lambda rid: exits.append(rid) or SimpleNamespace(
+                exit_code=0, data={"outcome": "exited"}))
+        row = held_row(conn, job)
+        watch(row)
+        wall.now = _held_at(job) + 3600
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == [] and exits == []
+        assert sum("held screen bound unread" in line for line in watch.lines) == 1
+    finally:
+        conn.close()
+
+
+def test_held_screen_end_exit_refused_tries_again(tmp_path):
+    from moxi_launcher import catalog
+
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    tries: list = []
+
+    def exit_session(rid):
+        tries.append(rid)
+        if len(tries) == 1:
+            raise catalog.Refused(None, "a person is typing", "try later")
+        return SimpleNamespace(exit_code=0, data={"outcome": "exited"})
+
+    conn = store.connect()
+    try:
+        settings = lambda: {"queue.enabled": True,  # noqa: E731
+                            "queue.held_screen_end_s": 60}
+        watch = held_watch(conn, job, api, clock, settings=settings,
+                           wall_clock=wall, exit_session=exit_session)
+        row = held_row(conn, job)
+        watch(row)
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen-ended")) == 1 and len(tries) == 1
+        api.showing = False
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(tries) == 2
+        assert len(events(job, "held-screen-ended")) == 1
+        assert events(job, "held-screen-cleared") == []
+    finally:
+        conn.close()
+
+
+def test_held_screen_end_lock_busy_tries_next_read(tmp_path, monkeypatch):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits)
+        watch(row)
+        busy = busy_lock(monkeypatch)
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == [] and exits == []
+        busy.clear()
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen-ended")) == 1
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+
+
+def test_held_screen_notice_names_end_time(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits)
+        watch(row)
+        [notice] = [e for e in events(job, "notice")
+                    if "is held at" in e.detail.get("text", "")]
+        assert "If nobody answers it by" in notice.detail["text"]
+        assert "the queue ends the job failed (held-screen)." \
+            in notice.detail["text"]
+    finally:
+        conn.close()
+
+
+def test_held_screen_notice_with_zero_names_no_end_time(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits, bound=0)
+        watch(row)
+        [notice] = [e for e in events(job, "notice")
+                    if "is held at" in e.detail.get("text", "")]
+        assert "If nobody answers it by" not in notice.detail["text"]
+        assert "the queue ends the job failed (held-screen)." \
+            not in notice.detail["text"]
+    finally:
+        conn.close()
+
+
+def test_quota_card_opens_no_bound(tmp_path):
+    job = running(tmp_path, rule="")
+    api = HeldApi(name="AGY_QUOTA",
+                  rows=QUOTA_CAPTURE.read_text().splitlines())
+    clock = Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        settings = lambda: {"queue.enabled": True,  # noqa: E731
+                            "queue.held_screen_end_s": 60}
+        watch = held_watch(
+            conn, job, api, clock, settings=settings, wall_clock=wall,
+            exit_session=lambda rid: exits.append(rid) or SimpleNamespace(
+                exit_code=0, data={"outcome": "exited"}))
+        row = held_row(conn, job)
+        watch(row)
+        wall.now += 7200
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == []
+        assert events(job, "held-screen") == []
+        assert len(events(job, "quota-card")) == 1
     finally:
         conn.close()
 

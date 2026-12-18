@@ -51,7 +51,9 @@ written stands as asked.
 - a slot run's held screens: every `SWITCH_POLL_S` on its own due time, it reads the
   pane for its harness's held screens and, on a full match, writes a `held-screen`
   event and tells the job's notify name and those behind it once per showing; the next
-  read with no match writes `held-screen-cleared`. It presses nothing and ends nothing.
+  read with no match writes `held-screen-cleared`. It presses nothing. While a showing
+  stays unanswered past `queue.held_screen_end_s` (0: no bound) and before its wall
+  clock, it ends the run and the job fails `held-screen`, naming the screen.
 
 A watch never raises into its waiter: whatever fails is left, and the waiter goes on
 following its run. Each thing it does or fails to do is a line in the waiter's output, the
@@ -67,6 +69,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -98,6 +101,7 @@ EVENT = "wrap"
 #: The queue events a held screen writes.
 HELD_EVENT = "held-screen"
 HELD_CLEARED_EVENT = "held-screen-cleared"
+HELD_ENDED_EVENT = "held-screen-ended"
 #: Why each ask is made, for the steer and the event.
 SWITCH_OFF = "the queue was switched off"
 #: The outcome a run's ask holds from its claim until the steer's outcome is written.
@@ -352,9 +356,11 @@ class Watch:
                  exit_session: Callable[[str], Any] | None = None,
                  slots_api: Any = None,
                  clock: Callable[[], float] = time.monotonic,
+                 wall_clock: Callable[[], float] = time.time,
                  out: TextIO | None = None) -> None:
         self.conn, self.request_id, self.lock = conn, request_id, lock
         self.turns, self.clock = turns, clock
+        self.wall_clock = wall_clock
         self.sessions = sessions
         self.settings = settings or _settings
         self.exit_session = exit_session or _exit_session
@@ -368,6 +374,10 @@ class Watch:
         self.lines: list[str] = []
         #: The settings read errors already said, each said once.
         self.read_errors: set[str] = set()
+        #: The held-screen bound read errors already said, each said once.
+        self.held_read_errors: set[str] = set()
+        #: Whether this watch already ended its held run.
+        self.held_exit_done = False
         #: A plain run's record session, once one is found, and the last record of
         #: its previous ended read.
         self.plain_session: str | None = None
@@ -591,17 +601,24 @@ class Watch:
             return
         self._exit_once()
 
-    def _exit_once(self, *, line: str | None = None) -> None:
+    def _exit_once(self, *, line: str | None = None) -> bool:
         try:
             result = self.exit_session(self.request_id)
         except catalog.Refused as exc:
             # Nothing to try again: the run goes on until someone ends it or its bound.
             self.exit_due = None
-            self._say(f"first-turn exit refused: {exc}")
-            return
+            self._say(f"{line}: refused: {exc}" if line
+                      else f"first-turn exit refused: {exc}")
+            return False
         if getattr(result, "exit_code", None) == 0:
             self.exit_due = None
-        self._say(line or f"first-turn exit: {getattr(result, 'data', {}).get('outcome')}")
+            self._say(line or
+                      f"first-turn exit: {getattr(result, 'data', {}).get('outcome')}")
+            return True
+        self._say(f"{line}: exit-session answered "
+                  f"{getattr(result, 'exit_code', None)}" if line else
+                  f"first-turn exit: {getattr(result, 'data', {}).get('outcome')}")
+        return False
 
     def _plain_say(self, why: str) -> None:
         if why not in self.plain_whys:
@@ -627,6 +644,117 @@ class Watch:
         line = (f"first-turn exit: {row.harness}'s record {self.plain_session} shows "
                 f"its turn ended at {when}")
         self._exit_once(line=line)
+
+    def _held_bound_s(self) -> int | None:
+        """The held-screen bound in seconds, or None when its read failed (said once
+        per distinct error): an unread bound ends nothing."""
+        from . import tick
+
+        try:
+            found = self.settings()
+        except Exception as exc:  # noqa: BLE001 -- a failed read ends nothing
+            words = _why(exc)
+            if words not in self.held_read_errors:
+                self.held_read_errors.add(words)
+                self._say(f"held screen bound unread: {words}")
+            return None
+        return tick.held_screen_end_s(found)
+
+    def _wall_clock_end(self, row: store.LaunchRow) -> float | None:
+        from . import waiter
+
+        bound = waiter.bound_of(row)
+        if bound is None or row.pid_started is None:
+            return None
+        return float(row.pid_started) + bound
+
+    def _retry_held_exit(self, job: queue_store.Job, name: str) -> bool:
+        """Retry the session exit after this run's held-screen end event.
+
+        True means the event exists, including while the exit is still refused.
+        """
+        ended = [e for e in queue_store.events(self.conn, job.seq)
+                 if e.kind == HELD_ENDED_EVENT
+                 and e.detail.get("request_id") == self.request_id]
+        if not ended:
+            return False
+        if self.held_exit_done:
+            return True
+        bound_s = int(ended[-1].detail.get("bound_s") or 0)
+        screen = str(ended[-1].detail.get("screen") or name)
+        if self._exit_once(
+                line=f"held screen: ended after {bound_s / 60:g} min at {screen}"):
+            self.held_exit_done = True
+        return True
+
+    def _held_end(self, row: store.LaunchRow, opening: Any, seen: Any,
+                  name: str) -> None:
+        """End a showing past its bound: write its event and notice under the lock,
+        then exit its session, trying again at each later held read."""
+        from . import tick, waiter
+
+        job = _running_job(self.conn, self.request_id)
+        if job is None:
+            return
+        held_since = str(opening.detail.get("at", ""))
+        if self._retry_held_exit(job, name):
+            return
+        bound_s = self._held_bound_s()
+        if not bound_s:
+            return
+        try:
+            since = store.parse_time(held_since)
+        except (TypeError, ValueError):
+            return
+        due_s = since.timestamp() + bound_s
+        if self.wall_clock() < due_s:
+            return
+        if waiter.past_bound(row, now=self.wall_clock()):
+            return
+        question = _card_question(seen) if name == "AGY_CARD" else None
+        if question is None and name == "AGY_CARD":
+            question = opening.detail.get("question")
+            question = str(question) if question is not None else None
+        at = store.stamp(datetime.fromtimestamp(self.wall_clock(), timezone.utc))
+        minutes = bound_s / 60
+        text = (f"{job.job_id} sat at {name} in slot {row.slot} since "
+                f"{times.moment(held_since, show_seconds=True)}, unanswered for "
+                f"{minutes:g} minutes, so the queue ended it: failed, held-screen "
+                f"(queue.held_screen_end_s = {bound_s}). Its worktree is left as "
+                f"it is. {tick._held_behind_words(self.conn, job)}")
+        detail: dict[str, Any] = {"screen": name, "slot": row.slot,
+                                  "request_id": self.request_id,
+                                  "held_since": held_since, "bound_s": bound_s,
+                                  "at": at}
+        if question is not None:
+            detail["question"] = question
+
+        def write() -> bool:
+            fresh = _running_job(self.conn, self.request_id)
+            if fresh is None:
+                return False
+            if any(e.kind == HELD_ENDED_EVENT
+                   and e.detail.get("request_id") == self.request_id
+                   for e in queue_store.events(self.conn, fresh.seq)):
+                return False
+            if not queue_store.add_event(self.conn, fresh, HELD_ENDED_EVENT, detail,
+                                         once_key=f"{HELD_ENDED_EVENT}:"
+                                                  f"{self.request_id}"):
+                return False
+            for event in tick.notices(self.conn, fresh, text,
+                                      f"{HELD_ENDED_EVENT}:notice:{self.request_id}",
+                                      behind=True):
+                queue_store.add_event(self.conn, fresh, event.kind, event.detail,
+                                      once_key=event.once_key)
+            return True
+
+        try:
+            wrote = _locked(self.lock, LOCK_WAIT_S, write)
+        except files.LockTimeout:
+            return
+        if wrote and self._exit_once(
+                line=f"held screen: ended after {minutes:g} min at {name}"):
+            self.held_exit_done = True
 
     def _held_screen(self, row: store.LaunchRow | None) -> None:
         if row is None or self.held_due is None or self.clock() < self.held_due:
@@ -661,9 +789,14 @@ class Watch:
             screen = seen.screen
             name = str(getattr(screen, "name", screen))
             if name == "AGY_QUOTA":
+                if showing:
+                    opening_name = str(held_events[-1].detail.get("screen", ""))
+                    if self._retry_held_exit(job, opening_name):
+                        return
                 self._quota_card(row, seen, job)
                 return
             if showing:
+                self._held_end(row, held_events[-1], seen, name)
                 return
             question = _card_question(seen) if name == "AGY_CARD" else None
             count = 1 + sum(1 for e in held_events
@@ -673,11 +806,20 @@ class Watch:
 
             held_screen = (f'agy\'s card "{question}"' if question is not None
                            else f"{row.harness}'s {name}")
+            bound_s = self._held_bound_s()
+            end_words = ""
+            if bound_s:
+                due = store.parse_time(at).timestamp() + bound_s
+                wall_end = self._wall_clock_end(row)
+                if wall_end is None or due < wall_end:
+                    end_words = (f" If nobody answers it by "
+                                 f"{times.moment(store.stamp(datetime.fromtimestamp(due, timezone.utc)), show_seconds=True)}"
+                                 f", the queue ends the job failed (held-screen).")
             text = (f"{job.job_id} is held at {held_screen} in slot "
                     f"{row.slot} since {times.moment(at, show_seconds=True)}, and "
                     "nobody answers it there: attach to the slot and answer it, or "
                     f"end the job with moxi launcher queue remove --end {job.job_id}. "
-                    f"{tick._held_behind_words(self.conn, job)}")
+                    f"{tick._held_behind_words(self.conn, job)}{end_words}")
             key = f"{HELD_EVENT}:{self.request_id}:{name}:{count}"
 
             def write() -> bool:
@@ -708,6 +850,8 @@ class Watch:
         if showing:
             at = store.now()
             name = str(held_events[-1].detail.get("screen", ""))
+            if self._retry_held_exit(job, name):
+                return
 
             def clear() -> bool:
                 fresh = _running_job(self.conn, self.request_id)
@@ -871,6 +1015,7 @@ __all__ = [
     "FOLLOW_LOCK_WAIT_S",
     "FOLLOW_RETRY_S",
     "HELD_CLEARED_EVENT",
+    "HELD_ENDED_EVENT",
     "HELD_EVENT",
     "LOCK_BUSY",
     "LOCK_WAIT_S",

@@ -111,7 +111,9 @@ sweep removes the folders of the jobs it deletes. Only the file's first line is 
 
 For an agent job the outcomes, first match wins: off its branch or with its history
 rewritten, `failed`
-`off-branch`; ended by `queue remove --end`, `removed`; ended with no end written, the
+`off-branch`; ended by `queue remove --end`, `removed`; a run its waiter ended at a
+held screen past `queue.held_screen_end_s`, `failed` `held-screen`, naming the screen;
+ended with no end written, the
 first time `continuing` `lost`, the second `failed` `lost`; a hand-off that reads
 `state: blocked`, `failed` `blocked`; ended at its wall-clock bound, `done` when its
 hand-off reads `state: done`, else `continuing` as a cut-off, reason
@@ -271,6 +273,9 @@ WALL_CLOCK_CUTOFFS_DEFAULT = 3
 #: The bounds and default of `queue.context_handoffs`.
 CONTEXT_HANDOFFS = (1, 20)
 CONTEXT_HANDOFFS_DEFAULT = 3
+#: The bounds and default of `queue.held_screen_end_s` above zero.
+HELD_SCREEN_END = (60, 86400)
+HELD_SCREEN_END_DEFAULT = 1800
 #: The bounds and defaults for command-job concurrency and wall-clock time.
 COMMANDS_MAX = (1, 32)
 COMMANDS_MAX_DEFAULT = 4
@@ -414,6 +419,31 @@ def _clamp(value: object, bounds: tuple[int, int], default: int) -> int:
     except (TypeError, ValueError):
         return default
     return max(bounds[0], min(bounds[1], number))
+
+
+def held_screen_end_s(found: Mapping[str, Any] | None = None) -> int:
+    """`queue.held_screen_end_s` from settings `found` (read here when not given):
+    0 ends none, a value below 0 reads as 0, any other value reads 60 to 86400,
+    and an unreadable value reads the default."""
+    source = _settings() if found is None else found
+    try:
+        number = int(_get(source, "queue.held_screen_end_s",  # type: ignore[arg-type]
+                          HELD_SCREEN_END_DEFAULT))
+    except (TypeError, ValueError):
+        return HELD_SCREEN_END_DEFAULT
+    if number <= 0:
+        return 0
+    return max(HELD_SCREEN_END[0], min(HELD_SCREEN_END[1], number))
+
+
+def _listing_held_screen_end_s() -> int | None:
+    """The held-screen bound for one queue listing, or None when settings fail."""
+    from . import settings
+
+    try:
+        return held_screen_end_s(settings.current())
+    except Exception:  # noqa: BLE001 -- an unread bound must not advertise an end
+        return None
 
 
 def _settings() -> Mapping[str, Any]:
@@ -2497,6 +2527,14 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     commits = run_commits(run) if run and not job.is_command and not moved else {}
     handoff = HandoffResult(None) if job.is_command else handoff_result(job, run, env)
     quota_event = quota.for_request(conn, str(request_id)) if request_id else None
+    from . import wrapup
+
+    held_end_event = None
+    if request_id:
+        for event in queue_store.events_log(conn, kinds=(wrapup.HELD_ENDED_EVENT,)):
+            if event.detail.get("request_id") == request_id:
+                held_end_event = event
+                break
     fired = (marks_fired(row, end)
              if not job.is_command and handoff.state in ("left", None) else MarksFired())
     turn_result = None
@@ -2531,6 +2569,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         state, reason, outcome = "removed", "removed by hand", "removed"
     elif quota_event is not None:
         state, reason, outcome = "failed", quota.REASON, quota.REASON
+    elif held_end_event is not None:
+        state, reason, outcome = "failed", "held-screen", "held-screen"
     elif job.is_command and end.get("lost"):
         state, reason, outcome = "failed", "lost", "lost"
         tell, behind = "failed (lost: its waiter ended without writing an end).", True
@@ -2679,6 +2719,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
         if quota_event is not None:
             run["end"]["reason"] = quota.REASON
+        if held_end_event is not None:
+            run["end"]["reason"] = "held-screen"
+            run["end"]["screen"] = str(held_end_event.detail.get("screen", ""))
         if end.get("cause") in (jobcap.MEMORY, jobcap.WAITER_GONE):
             run["end"]["cause"] = end["cause"]
         if limit_refused:
@@ -3740,6 +3783,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
 
     checker = room.rule_checker(room_api)
     held_by_seq: dict[int, tuple[str, str]] = {}
+    held_ends_by_seq: dict[int, str] = {}
+    held_screen_by_seq: dict[int, str] = {}
     wrap_by_seq: dict[int, str] = {}
     conn = None
     try:
@@ -3750,6 +3795,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
                 raise
             conn = None
         jobs = [] if conn is None else queue_store.jobs(conn)
+        ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
+                       reverse=True)[:LIST_ENDED]
         for item in items:
             checked = (rotation.check_entry(item, found, check_rule=checker)
                        if found is not None else [])
@@ -3794,6 +3841,7 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
             lines.append("  none: agent jobs need a rotation entry; command jobs need none")
         running = [j for j in jobs if j.state in ("launching", "running")]
         running_data = [_running_facts(conn, j) for j in running]
+        held_bound_s = _listing_held_screen_end_s()
         for j in running:
             relevant = [e for e in queue_store.events(conn, j.seq)
                         if e.kind in ("held-screen", "held-screen-cleared")
@@ -3802,9 +3850,31 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
                 detail = relevant[-1].detail
                 held_by_seq[j.seq] = (str(detail.get("screen", "")),
                                       str(detail.get("at", "")))
+                if held_bound_s:
+                    try:
+                        due = store.parse_time(str(detail.get("at", ""))) \
+                            + timedelta(seconds=held_bound_s)
+                    except (TypeError, ValueError):
+                        due = None
+                    ends_by = (j.last_run or {}).get("ends_by")
+                    wall_first = False
+                    if due is not None and ends_by:
+                        try:
+                            wall_first = due >= store.parse_time(str(ends_by))
+                        except (TypeError, ValueError):
+                            wall_first = False
+                    if due is not None and not wall_first:
+                        held_ends_by_seq[j.seq] = store.stamp(due)
             words = wrapup.warning(j)
             if words:
                 wrap_by_seq[j.seq] = words
+        for j in ended:
+            if j.reason != "held-screen":
+                continue
+            for e in queue_store.events(conn, j.seq):
+                if e.kind == wrapup.HELD_ENDED_EVENT \
+                        and e.detail.get("request_id") == j.request_id:
+                    held_screen_by_seq[j.seq] = str(e.detail.get("screen", ""))
     finally:
         if conn is not None:
             conn.close()
@@ -3816,8 +3886,6 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
                 and (j.settings.get("held_from") or "waiting") == group)),
             key=queue_store.walk_key)
     pos = queue_store.positions(jobs)
-    ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
-                   reverse=True)[:LIST_ENDED]
     lines.append("running:")
     lines += [f"  {j.job_id}  on {j.entry}, {_job_kind(j)}, folder {j.cwd}, "
               f"since {times.moment(j.updated_at, show_seconds=True)}"
@@ -3826,6 +3894,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
               + (f", held at {held_by_seq[j.seq][0]} since "
                  f"{times.moment(held_by_seq[j.seq][1], show_seconds=True)}"
                  if j.seq in held_by_seq else "")
+              + (f", ends {times.moment(held_ends_by_seq[j.seq], show_seconds=True)}"
+                 if j.seq in held_ends_by_seq else "")
               + (f", {wrap_by_seq[j.seq]}" if j.seq in wrap_by_seq else "")
               for j in running] or ["  none"]
     lines.append("waiting:")
@@ -3839,6 +3909,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
     lines.append("ended:")
     lines += [f"  {j.job_id}  {j.state}, {_job_kind(j)}"
               + (f" ({j.reason})" if j.reason else "")
+              + (f" at {held_screen_by_seq[j.seq]}"
+                 if j.seq in held_screen_by_seq else "")
               + (f" at {times.moment(j.ended_at, show_seconds=True)}" if j.ended_at else "")
               for j in ended] or ["  none"]
     data = {"outcome": "listed", "entries": entries_data, "presets_error": presets_error,
@@ -3871,7 +3943,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
-           "CONTEXT_HANDOFFS_DEFAULT", "ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME",
+           "CONTEXT_HANDOFFS_DEFAULT", "ENDED_WITHOUT_POST", "HELD_SCREEN_END",
+           "HELD_SCREEN_END_DEFAULT", "HOLDS", "LOCK_NAME",
            "NOT_STALLS",
            "NO_ENTRY",
            "NO_ENTRY_EVERY_MINUTES",
@@ -3896,6 +3969,7 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "Ticked", "bound_for", "cause",
            "clear_handoff", "context_handoffs", "end_at_bound",
            "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
+           "held_screen_end_s",
            "job_commits",
            "job_place", "launch_request", "listing", "lock_path", "main",
            "mark_choice",
