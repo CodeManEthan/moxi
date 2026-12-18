@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- For module authors: every test shell puts a failing stand-in for every core harness
+  program ahead of the machine's programs on `PATH`. A fake harness a test put first in
+  its temporary files still wins. Page servers and commands they start can no longer
+  reach a real harness merely because it is installed on the machine running the tests.
 - A shell opened on a phone whose page another worker of the gateway controls
   now waits for the gateway's `/sw.js` to take the page before it loads anything, so the
   takeover's load of the page no longer cuts what the shell had started. While the

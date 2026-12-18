@@ -8,6 +8,7 @@ import base64
 import importlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from moxi_dev.testing import short_dir, wait_for
+from moxi_dev.testing import console_script, short_dir, wait_for
 from moxi_ui.session import LIMIT
 from moxi_ui.testing import LANDING_PATH, WAIT_S
 from moxi_ui.testing.shell import Session
@@ -267,13 +268,56 @@ def test_a_shell_and_what_it_starts_carry_the_test_kits_run_name(tmp_path, monke
 def test_a_shells_env_cant_move_it_out_of_its_home(tmp_path):
     from moxi_ui.testing.shell import TestShell, shell_env
 
-    assert shell_env(tmp_path, extra={"PATH": "/opt/bin"})["PATH"] == "/opt/bin"
+    assert shell_env(tmp_path, extra={"PATH": "/opt/bin"})["PATH"] == os.pathsep.join(
+        (str(tmp_path / "bin"), "/opt/bin"))
     for key in ("HOME", "MOXI_HOME", "XDG_STATE_HOME", "TMPDIR", "PYTHONPATH",
                 "MOXI_ANCHOR_HOME"):
         with pytest.raises(ValueError, match=key):
             TestShell(tmp_path, env={key: str(tmp_path / "elsewhere")})
     with pytest.raises(ValueError, match="strings"):
         TestShell(tmp_path, env={"GIT_CONFIG_NOSYSTEM": 1})
+
+
+def test_a_shell_cannot_reach_harness_programs_on_the_outer_path(
+        tmp_path_factory, monkeypatch):
+    from moxi import harnesses, proc
+    from moxi_ui.testing.shell import shell_env, write_stand_ins
+
+    home = tmp_path_factory.mktemp("stand-in-shell")
+    programs = tuple(dict.fromkeys(
+        program for facts in harnesses.built_in().values() for program in facts.programs))
+    with short_dir("outer-harnesses-") as outer:
+        called = outer / "called"
+        for program in programs:
+            console_script(outer, program,
+                           f"open({str(called)!r}, 'a').write({program!r} + '\\n')\n")
+        monkeypatch.setenv("PATH", os.pathsep.join((str(outer), os.environ["PATH"])))
+        write_stand_ins(home)
+        env = shell_env(home)
+        found = [shutil.which(program, path=env["PATH"]) for program in programs]
+        assert all(path is not None and Path(path).parent == home / "bin" for path in found)
+        if os.name == "nt":
+            for program in programs:
+                done = subprocess.run([env["COMSPEC"], "/d", "/c", program], env=env,
+                                      capture_output=True, text=True, timeout=30)
+                assert done.returncode == 1
+        else:
+            for program in programs:
+                assert proc.run([program], env=env, timeout_s=30).returncode == 1
+        assert not called.exists()
+
+
+def test_a_shell_keeps_a_tests_fake_harness_ahead_of_its_stand_in(
+        tmp_path_factory, monkeypatch):
+    from moxi_ui.testing.shell import shell_env, write_stand_ins
+
+    home = tmp_path_factory.mktemp("fake-first-shell")
+    fake_dir = tmp_path_factory.mktemp("fake-harness")
+    fake = console_script(fake_dir, "claude", "print('the test fake')\n")
+    monkeypatch.setenv("PATH", os.pathsep.join((str(fake_dir), os.environ["PATH"])))
+    write_stand_ins(home)
+    env = shell_env(home)
+    assert os.path.samefile(shutil.which("claude", path=env["PATH"]), fake)
 
 
 def test_a_shell_given_a_home_keeps_its_files_there(ui_shells, fixture_site):

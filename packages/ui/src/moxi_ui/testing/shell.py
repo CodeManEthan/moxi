@@ -3,12 +3,14 @@
 `TestShell(home, ...)` starts `python -P -m moxi_ui.testing.run` with an environment of
 its own: `HOME`, the XDG homes, `XDG_RUNTIME_DIR`, `TMPDIR` and `MOXI_HOME` all under
 `home`, `PYTHONPATH` the `site` directories given (and nothing of this process's), and
-`PATH` and the locale kept, with any `env` a test adds. So the shell, its page servers and
-the `moxi` commands it runs keep every file under `home`, and this process's own
-environment never reaches them. `MOXI_TEST_RUN_PID`, the test kit's name for its pytest
-run, is passed on from this process when set, so the core's agent test answers in the
-shell and everything it starts as it does in the test (no harness inside a run the kit
-names). `MOXI_ANCHOR_HOME`, the test kits' stand-in for the
+the locale kept, with any `env` a test adds. `PATH` keeps temporary programs a test put
+beside the shell's home first, then stand-ins for every harness program the core knows,
+then the rest of the given path. Thus a test's fake harness still runs, but neither the
+shell, its page servers nor a command they start can reach a real harness program. They
+also keep every file under `home`, and this process's own environment never reaches them.
+`MOXI_TEST_RUN_PID`, the test kit's name for its pytest run, is passed on from this
+process when set, so the core's agent test stops its process walk at the test run, as it
+does in the test process. `MOXI_ANCHOR_HOME`, the test kits' stand-in for the
 account's own folder, which places the core's record of the terminal's environment, is
 passed on from this process (the test kit's fence sets it to the test's home), else set
 under `home`: so the shell reads the record a test wrote with the kit's
@@ -37,8 +39,9 @@ runtime directory, as they do for a user. On Windows, where the roots come from 
 folders and not from those variables, platformdirs' `WIN_PD_OVERRIDE_APPDATA` and
 `WIN_PD_OVERRIDE_LOCAL_APPDATA` point them under `home`. Two guards keep that environment
 off the user's own system: `PYTEST_CURRENT_TEST` is set, so the core refuses every real
-`systemctl`, `launchctl` or `schtasks` call a process under the shell asks for, and stand-ins
-for `tailscale` and `cloudflared` come first on `PATH`, so no tunnel provider runs.
+`systemctl`, `launchctl` or `schtasks` call a process under the shell asks for, and the
+same stand-in directory also holds `tailscale` and `cloudflared`, so no tunnel provider
+runs.
 `moxi_ui.testing.phone` reaches such a shell's gateway from a browser.
 """
 
@@ -77,8 +80,8 @@ SESSION_CHECK = "/m/ui/api/modules"
 
 #: The variables passed on from this process, when set. `MOXI_ANCHOR_HOME` is the test
 #: kit's stand-in for the account's folder, so the shell reads the test's record;
-#: `MOXI_TEST_RUN_PID` names the kit's pytest run, where the core's agent test names no
-#: harness.
+#: `MOXI_TEST_RUN_PID` names the kit's pytest run, where the core's agent test stops its
+#: process walk.
 _KEPT = ("PATH", "LANG", "LANGUAGE", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
          ANCHOR_HOME_ENV, TEST_RUN_PID_ENV)
 #: The variables that keep a test shell under its home; a test's `env` can't set them.
@@ -90,8 +93,8 @@ _OWNED = frozenset({"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"
 #: A Moxi locator variable: `MOXI_HOME`, `MOXI_<M>_HOME`, `MOXI_<M>_<KIND>_HOME` or
 #: `MOXI_<M>_RUNTIME_DIR`. Gateway mode sets none.
 _LOCATOR = re.compile(r"MOXI_(?:HOME|[A-Z0-9_]+_(?:HOME|RUNTIME_DIR))")
-#: The tunnel providers gateway mode puts stand-ins for, first on `PATH`.
-STAND_INS = ("tailscale", "cloudflared")
+#: The tunnel providers added to the harness stand-ins in gateway mode.
+_GATEWAY_STAND_INS = ("tailscale", "cloudflared")
 _BROWSER = (("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "cors"),
             ("Sec-Fetch-Dest", "empty"))
 
@@ -148,20 +151,52 @@ def shell_env(home: str | os.PathLike, site: Sequence[str | os.PathLike] = (),
     if site:
         env["PYTHONPATH"] = os.pathsep.join(str(Path(path)) for path in site)
     env.update(extra)
+    env["PATH"] = _stand_in_path(home, env.get("PATH", ""))
     if gateway:
         env["PYTEST_CURRENT_TEST"] = os.environ.get("PYTEST_CURRENT_TEST") or "moxi_ui.testing"
-        env["PATH"] = os.pathsep.join(filter(None, (str(home / "bin"), env.get("PATH"))))
     return env
 
 
-def write_stand_ins(home: str | os.PathLike) -> Path:
-    """Write gateway mode's stand-ins for the tunnel providers into `<home>/bin`: each
-    says on stderr that no real provider runs under the test kit, and exits 1."""
+def _stand_in_path(home: Path, path: str) -> str:
+    """`path` with `<home>/bin` after its leading paths under the test's temp root.
+
+    Test fakes made beside a shell's home stay first. Everything else follows the
+    stand-ins, so an installed harness program cannot win merely by being on the PATH
+    pytest inherited.
+    """
+    where = str(home / "bin")
+    parts = path.split(os.pathsep) if path else []
+    root = os.path.normcase(os.path.realpath(home.parent))
+    before = 0
+    for part in parts:
+        if not part:
+            break
+        try:
+            common = os.path.commonpath((root, os.path.normcase(os.path.realpath(part))))
+        except ValueError:
+            break
+        if os.path.normcase(common) != root:
+            break
+        before += 1
+    return os.pathsep.join([*parts[:before], where, *parts[before:]])
+
+
+def _stand_in_names(*, gateway: bool) -> tuple[str, ...]:
+    """The core harness programs, with the tunnel providers in gateway mode."""
+    from moxi.harnesses import built_in
+
+    programs = (program for facts in built_in().values() for program in facts.programs)
+    return tuple(dict.fromkeys([*programs, *(_GATEWAY_STAND_INS if gateway else ())]))
+
+
+def write_stand_ins(home: str | os.PathLike, *, gateway: bool = False) -> Path:
+    """Write the shell's harness stand-ins into `<home>/bin`, plus tunnel-provider
+    stand-ins in gateway mode. Each says what it stands in for on stderr and exits 1."""
     from moxi import files
 
     where = Path(home) / "bin"
-    for name in STAND_INS:
-        said = f"{name}: a stand-in; no real {name} runs under the test kit"
+    for name in _stand_in_names(gateway=gateway):
+        said = f"{name}: a stand-in; no real {name} runs under the test shell"
         if sys.platform == "win32":
             files.atomic_write(where / f"{name}.cmd", f"@echo {said} 1>&2\r\n@exit /b 1\r\n")
         else:
@@ -243,8 +278,7 @@ class TestShell:
         for sub in ("tmp", "run"):
             (self.home / sub).mkdir(parents=True, exist_ok=True)
         os.chmod(self.home / "run", 0o700)
-        if self.gateway:
-            write_stand_ins(self.home)
+        write_stand_ins(self.home, gateway=self.gateway)
         cwd = Layout("ui").runtime_dir(self.env, create=True)
         given: dict[str, Any] = {"child_args": list(self.child_args),
                                  "leave_out": list(self.leave_out), "port": self.bind_port,
