@@ -1142,6 +1142,7 @@ def test_the_core_s_stores_in_a_module_s_state_dir(d):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+@pytest.mark.skipif(not modules.available("comms"), reason="comms is not installed")
 def test_comms_world_readable_record_warns_with_its_chmod(monkeypatch, tmp_path):
     """comms' own STORES line: a record others can read is a warn row with its fix."""
     monkeypatch.setenv("MOXI_COMMS_STATE_HOME", str(tmp_path / "state"))
@@ -1155,6 +1156,7 @@ def test_comms_world_readable_record_warns_with_its_chmod(monkeypatch, tmp_path)
     assert (row.state, row.fix) == ("warn", f"chmod 600 {record}")
 
 
+@pytest.mark.skipif(not modules.available("cache"), reason="cache is not installed")
 def test_cache_has_no_separate_doctor_rows():
     found = modules.load("cache")
     assert found.ok and found.doctor is None

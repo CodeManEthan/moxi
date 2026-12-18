@@ -790,6 +790,25 @@ def _make_scratch(place: Path, marker: places.Marker, again: str) -> None:
     _mark(place / places.SCRATCH_MARKER, marker, again)
 
 
+def _restore_scratch(commissioned: dict, place: Path, *, name: str, stage: str,
+                     repo: str, branch: str, again: str) -> str:
+    """Recreate a recorded scratch folder that is wholly absent, through the same
+    maker as `commission`, and return the line that tells the worker what happened.
+    Leave an unrecorded path, an existing non-folder and an invalid build record for
+    the caller to refuse."""
+    build_id = commissioned.get("build")
+    if (not commissioned.get("scratch") or place.is_dir() or os.path.lexists(place)
+            or not places.is_build_id(build_id)):
+        return ""
+    _make_scratch(
+        place,
+        places.marker(build_id, round=name, stage=stage, repo=repo, branch=branch),
+        again,
+    )
+    return (f"the scratch folder {place} of {stage} was missing; made it again, empty. "
+            f"{places.SCRATCH_RULE}")
+
+
 def _is_own_scratch(place: Path, build_id: str, names: dict) -> bool:
     """Whether `place` is a scratch folder whose marker names this build."""
     marker = places.read_marker(place / places.SCRATCH_MARKER)

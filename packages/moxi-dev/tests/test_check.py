@@ -25,7 +25,7 @@ import pytest
 from moxi import exit as codes
 from moxi import proc
 
-from moxi_dev import check, stamp, temp, testing
+from moxi_dev import check, release, stamp, tags, temp, testing
 from moxi_dev.testing import can_symlink, need_symlinks, wait_for
 from test_release import METADATA, release_files
 
@@ -1268,7 +1268,7 @@ def _no_whole_tree_step(monkeypatch):
     """Make every whole-tree step fail loudly if it runs."""
     def ran(*args, **kw):
         raise AssertionError("a whole-tree step ran")
-    for module in (check.tags, check.refs, check.naming, check.ruff_check,
+    for module in (tags, check.refs, check.naming, check.ruff_check,
                    check.pronouns, check.machine_text, check.reads):
         monkeypatch.setattr(module, "scan", ran)
     monkeypatch.setattr(check, "_stamps", ran)
@@ -2180,9 +2180,9 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     monkeypatch.setattr(check, "worker_args", lambda *a: pytest.fail("read workers"))
     monkeypatch.setattr(check.stamp, "check_stamps", lambda *a, **kw: pytest.fail("stamps"))
     scanned = []
-    for module, function in ((check.tags, "scan"), (check.refs, "scan"),
+    for module, function in ((tags, "scan"), (check.refs, "scan"),
                              (check.naming, "scan"), (check.ruff_check, "scan"),
-                             (check.release, "audit"), (check.pronouns, "scan"),
+                             (release, "audit"), (check.pronouns, "scan"),
                              (check.machine_text, "scan"), (check.times, "scan"),
                              (check.reads, "scan")):
         real = getattr(module, function)
@@ -2369,9 +2369,9 @@ def test_a_leave_out_that_leaves_nothing_checks_as_an_empty_pick(repo):
 @pytest.mark.parametrize("given", [{"named": ["cache"]}, {"left_out": ["cache"]}])
 def test_the_static_steps_run_whatever_the_selection(repo, monkeypatch, given):
     scanned = []
-    for module, step in ((check.tags, "scan"), (check.refs, "scan"),
+    for module, step in ((tags, "scan"), (check.refs, "scan"),
                          (check.naming, "scan"), (check.ruff_check, "scan"),
-                         (check.release, "audit"), (check.pronouns, "scan"),
+                         (release, "audit"), (check.pronouns, "scan"),
                          (check.machine_text, "scan")):
         real = getattr(module, step)
         monkeypatch.setattr(
@@ -2396,7 +2396,7 @@ def test_a_name_naming_no_package_stops_the_check_before_any_step(repo, monkeypa
                                                                   capsys, option, args):
     runs = Runs()
     monkeypatch.setattr(check, "_run", runs)
-    monkeypatch.setattr(check.tags, "scan", lambda root: pytest.fail("a step ran"))
+    monkeypatch.setattr(tags, "scan", lambda root: pytest.fail("a step ran"))
     monkeypatch.chdir(repo)
     assert check.main(["--full", *args]) == 2
     out, err = capsys.readouterr()
@@ -2510,7 +2510,7 @@ def test_a_file_naming_no_test_file_stops_the_check_before_any_step(repo, monkey
                                                                     capsys, option, given):
     runs = Runs()
     monkeypatch.setattr(check, "_run", runs)
-    monkeypatch.setattr(check.tags, "scan", lambda root: pytest.fail("a step ran"))
+    monkeypatch.setattr(tags, "scan", lambda root: pytest.fail("a step ran"))
     monkeypatch.chdir(repo)
     args = [one for name in given for one in (option, name)]
     assert check.main(["--full", "--package", "cache", *args]) == 2

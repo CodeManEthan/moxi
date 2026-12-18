@@ -35,7 +35,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .release import prose_lines
+from .prose import prose_lines
 
 #: Where each fix points.
 FIX = "see CONTRIBUTING.md, Lists that changes add to"

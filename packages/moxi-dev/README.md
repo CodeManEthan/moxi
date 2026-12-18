@@ -224,7 +224,7 @@ A file under a package is a test when a directory below the package is named `te
   line prints the root alone (`home folder /home/`), and a segment of a file's path
   that holds one prints as `<private name>`. An empty list finds nothing; a
   list secrets can't read stops the check with exit 2 (`moxi config secrets check`
-  says why).
+  says why), and so does a moxi-dev installed without moxi-secrets, which reads the list.
 - a package-manager command in any file: apt-get, apt, aptitude, dnf, yum, zypper,
   pacman, apk, brew, port, snap, flatpak, choco, winget or scoop, by its name or called
   from a folder (`/usr/bin/apt-get`), followed by a verb such as install, remove,
@@ -482,7 +482,7 @@ holds them:
   comma where the other entries have one, a blank or less-indented line, and a block
   left open, ended without a start or started inside another. It also refuses a heading
   in the package's `README.md` that starts with a number, outside code fences, which it
-  reads with `release.prose_lines`, as the release step reads links.
+  reads with `prose.prose_lines`, as the release step reads links.
 - `unguarded(repo_root)` names each package under `packages/` that holds a marked block
   and no `tests/test_keep_sorted.py`.
 - `check(package_dir)` is both.

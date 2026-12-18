@@ -56,6 +56,9 @@ STEP_MARKER = ".rounds-step"
 #: The marker's name in a worktree's own git folder.
 WORKTREE_MARKER = "rounds-build"
 
+#: The worker-facing rule for a build's scratch folder.
+SCRATCH_RULE = "rounds removes it when the build ends; never remove it yourself"
+
 #: A build id: 16 hex digits.
 _BUILD_ID = re.compile(r"[0-9a-f]{16}")
 #: The fields a marker holds, in the order written.
@@ -284,7 +287,8 @@ def worktree_marker(place: Path) -> Marker | None:
     return None if git_dir is None else read_marker(git_dir / WORKTREE_MARKER)
 
 
-__all__ = ["SCRATCH_DIR", "SCRATCH_MARKER", "STEP_MARKER", "STEP_SCRATCH_DIR",
+__all__ = ["SCRATCH_DIR", "SCRATCH_MARKER", "SCRATCH_RULE", "STEP_MARKER",
+           "STEP_SCRATCH_DIR",
            "WORKTREE_MARKER", "Marker", "StepMarker", "encode",
            "new_build_id", "is_build_id", "host", "expand_home", "contract_home",
            "worktree_dir", "scratch_root", "step_scratch_place", "step_scratch_root",
