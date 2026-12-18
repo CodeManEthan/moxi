@@ -81,6 +81,13 @@ def texts(items):
     return [d.text for d in items]
 
 
+def recorded(ep):
+    """The text of every delivery and steer the endpoint has recorded, in order: those
+    handed to the harness and those still waiting behind them."""
+    with ep._lock:
+        return [d.spec.text for d in ep._deliveries.values()]
+
+
 # -- a killed endpoint ----------------------------------------------------------------------
 
 
@@ -113,7 +120,7 @@ def test_a_killed_endpoint_with_a_held_report_has_its_copy_placed_unchecked(
     assert inv.reason == "its check had not finished; its session ended"
     (handed,) = harness.handed(1)
     assert handed.text == f"Report from sub:\n{gone_line()}\nFound: it [ref one]"
-    assert held_copy.read("i1") is None
+    until(lambda: held_copy.read("i1") is None)
 
 
 # -- where the copy goes, by registration ---------------------------------------------------
@@ -152,7 +159,24 @@ def test_an_until_report_hold_s_cap_places_the_copy_into_its_prompt(parent):
     inv = parent.invocations.get("h2")
     assert (inv.end, inv.by, inv.reason) == ("unchecked", "hold", reason)
     assert parent.harness.submitted == [] and parent.harness.appended == []
-    assert held_copy.read("h2") is None
+    until(lambda: held_copy.read("h2") is None)
+
+
+def test_a_copy_placed_into_a_later_hold_let_go_unasked_is_handed_in_marked(parent):
+    """A copy placed unchecked into a `hold_later` hold no `hold_wait` asked for reaches
+    the main agent, with its unchecked line, once the hold is let go: a turn of its own,
+    since none runs."""
+    FIRED.append(Fired("h7", "sub", "until-report", wait_s=20, launch_s=30,
+                       delivery="with-prompt"))
+    _, later = parent.prompt("hi", "composer", hold_later=True)
+    write_copy("h7")
+    child_gone(parent, "h7")
+    assert parent.invocations.get("h7").end == "unchecked"
+    assert recorded(parent) == []
+    assert parent.hold_release(later.id, "never-asked")
+    assert recorded(parent) == [PLACED]
+    assert parent.hold_wait(later.id) == []
+    assert recorded(parent) == [PLACED]
 
 
 def test_with_prompt_next_prompt_carries_the_copy_on_the_next_prompt(parent):
@@ -205,7 +229,7 @@ def test_a_report_s_own_delivery_is_steered_into_a_running_turn(parent, kind):
     assert texts(parent.harness.appended) == [PLACED]
     assert parent.harness.submitted == []
     assert parent.invocations.get("o1").end == "unchecked"
-    assert held_copy.read("o1") is None
+    until(lambda: held_copy.read("o1") is None)
 
 
 @pytest.mark.parametrize("kind", ["while-running", "at-once", "no-registration"])
@@ -215,7 +239,7 @@ def test_a_report_s_own_delivery_is_a_turn_of_its_own_when_none_runs(parent, kin
     child_gone(parent, "o2")
     assert texts(parent.harness.handed(1)) == [PLACED]
     assert parent.harness.appended == []
-    assert held_copy.read("o2") is None
+    until(lambda: held_copy.read("o2") is None)
 
 
 def test_capped_by_the_life_bound_places_the_copy_naming_the_bound(parent):
@@ -248,8 +272,12 @@ def test_ends_with_no_copy_are_taken_as_today_and_a_child_s_unchecked_fails(pare
     answer = parent.invocations.ended("x2", "unchecked", "its session ended", by="child")
     assert answer["end"] == "failed"
     assert parent.invocations.get("x2").reason == rp.COPY_MISSING
-    (line,) = parent.harness.handed(1)
-    assert line.text == f"[child sub failed to report: {rp.COPY_MISSING}]"
+    gone = "[child sub's report did not arrive (child-gone): the child's endpoint went away]"
+    failed = f"[child sub failed to report: {rp.COPY_MISSING}]"
+    assert texts(parent.harness.handed(1)) == [gone]
+    # This harness opens no turn on its own, so the second line waits behind the first,
+    # in flight, as any delivery made while one is in flight does.
+    until(lambda: recorded(parent) == [gone, failed])
 
 
 def test_a_nothing_found_copy_the_duty_does_not_deliver_places_nothing(parent):

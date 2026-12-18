@@ -16,6 +16,8 @@ the copy before the report is posted; null otherwise.
 Only the parent's endpoint removes a copy: when the invocation ends, whatever the end, and
 at its own `stop` for every invocation it still holds. Every turns endpoint, when it opens,
 removes copies older than `HELD_KEEP_S`, which covers a parent that ended with no `stop`.
+`moxi doctor` lists a copy held more than `OLD_S` ago whose parent session has no live
+endpoint (`records`).
 A child writes over its copy only while it is there (`write(..., create=False)`,
 `update`), so a copy the parent removed never comes back. Every write and removal takes
 the folder's lock (`LOCK`), shared by the child's and the parent's processes, so a
@@ -51,6 +53,9 @@ HELD_KEEP_S = 86400.0
 LOCK = ".lock"
 #: How long a write or removal waits for the folder's lock, in seconds.
 LOCK_WAIT_S = 10.0
+#: A copy held longer ago than this, in seconds, whose parent session has no live
+#: endpoint, is listed by `moxi doctor`: no endpoint will place it.
+OLD_S = 3600.0
 
 #: This process's threads queue here for the folder's lock, which a process takes once.
 _gate = threading.Lock()
@@ -135,6 +140,34 @@ def read(invocation: str, env: Mapping[str, str] | None = None) -> dict[str, Any
     return copy
 
 
+def records(env: Mapping[str, str] | None = None) -> list[tuple[Path, dict[str, Any]]]:
+    """Every held copy that reads, oldest first by `held_at`. A file is named by a hash
+    of its invocation id, so the id is the record's own. A file that does not read as a
+    copy is logged and left alone."""
+    try:
+        paths = sorted(held_dir(env).glob("*.json"))
+    except OSError:
+        return []
+    out = []
+    for target in paths:
+        try:
+            copy = json.loads(target.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as exc:
+            log.info("the held copy %s does not read: %s", target, exc)
+            continue
+        if isinstance(copy, dict) and isinstance(copy.get("invocation"), str) \
+                and isinstance(copy.get("text"), str):
+            out.append((target, copy))
+    out.sort(key=lambda item: _number(item[1].get("held_at")))
+    return out
+
+
+def _number(value: Any) -> float:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
 def remove(invocation: str, env: Mapping[str, str] | None = None) -> bool:
     """Remove `invocation`'s held copy. True when one was removed; a removal that fails is
     logged."""
@@ -180,10 +213,12 @@ __all__ = [
     "HELD_KEEP_S",
     "LOCK",
     "LOCK_WAIT_S",
+    "OLD_S",
     "entry",
     "held_dir",
     "path",
     "read",
+    "records",
     "remove",
     "remove_old",
     "update",
