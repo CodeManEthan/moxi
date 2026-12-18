@@ -1428,10 +1428,12 @@ def test_held_screen_end_exit_refused_tries_again(tmp_path):
         clock.now += wrapup.SWITCH_POLL_S
         watch(row)
         assert len(events(job, "held-screen-ended")) == 1 and len(tries) == 1
+        api.showing = False
         clock.now += wrapup.SWITCH_POLL_S
         watch(row)
         assert len(tries) == 2
         assert len(events(job, "held-screen-ended")) == 1
+        assert events(job, "held-screen-cleared") == []
     finally:
         conn.close()
 
@@ -1473,6 +1475,24 @@ def test_held_screen_notice_names_end_time(tmp_path):
         assert "If nobody answers it by" in notice.detail["text"]
         assert "the queue ends the job failed (held-screen)." \
             in notice.detail["text"]
+    finally:
+        conn.close()
+
+
+def test_held_screen_notice_with_zero_names_no_end_time(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits, bound=0)
+        watch(row)
+        [notice] = [e for e in events(job, "notice")
+                    if "is held at" in e.detail.get("text", "")]
+        assert "If nobody answers it by" not in notice.detail["text"]
+        assert "the queue ends the job failed (held-screen)." \
+            not in notice.detail["text"]
     finally:
         conn.close()
 

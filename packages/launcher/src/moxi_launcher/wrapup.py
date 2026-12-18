@@ -668,6 +668,25 @@ class Watch:
             return None
         return float(row.pid_started) + bound
 
+    def _retry_held_exit(self, job: queue_store.Job, name: str) -> bool:
+        """Retry the session exit after this run's held-screen end event.
+
+        True means the event exists, including while the exit is still refused.
+        """
+        ended = [e for e in queue_store.events(self.conn, job.seq)
+                 if e.kind == HELD_ENDED_EVENT
+                 and e.detail.get("request_id") == self.request_id]
+        if not ended:
+            return False
+        if self.held_exit_done:
+            return True
+        bound_s = int(ended[-1].detail.get("bound_s") or 0)
+        screen = str(ended[-1].detail.get("screen") or name)
+        if self._exit_once(
+                line=f"held screen: ended after {bound_s / 60:g} min at {screen}"):
+            self.held_exit_done = True
+        return True
+
     def _held_end(self, row: store.LaunchRow, opening: Any, seen: Any,
                   name: str) -> None:
         """End a showing past its bound: write its event and notice under the lock,
@@ -677,18 +696,8 @@ class Watch:
         job = _running_job(self.conn, self.request_id)
         if job is None:
             return
-        ended = [e for e in queue_store.events(self.conn, job.seq)
-                 if e.kind == HELD_ENDED_EVENT
-                 and e.detail.get("request_id") == self.request_id]
         held_since = str(opening.detail.get("at", ""))
-        if ended:
-            if self.held_exit_done:
-                return
-            bound_s = int(ended[-1].detail.get("bound_s") or 0)
-            screen = str(ended[-1].detail.get("screen") or name)
-            if self._exit_once(
-                    line=f"held screen: ended after {bound_s / 60:g} min at {screen}"):
-                self.held_exit_done = True
+        if self._retry_held_exit(job, name):
             return
         bound_s = self._held_bound_s()
         if not bound_s:
@@ -780,6 +789,10 @@ class Watch:
             screen = seen.screen
             name = str(getattr(screen, "name", screen))
             if name == "AGY_QUOTA":
+                if showing:
+                    opening_name = str(held_events[-1].detail.get("screen", ""))
+                    if self._retry_held_exit(job, opening_name):
+                        return
                 self._quota_card(row, seen, job)
                 return
             if showing:
@@ -837,6 +850,8 @@ class Watch:
         if showing:
             at = store.now()
             name = str(held_events[-1].detail.get("screen", ""))
+            if self._retry_held_exit(job, name):
+                return
 
             def clear() -> bool:
                 fresh = _running_job(self.conn, self.request_id)

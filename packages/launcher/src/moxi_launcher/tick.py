@@ -436,6 +436,16 @@ def held_screen_end_s(found: Mapping[str, Any] | None = None) -> int:
     return max(HELD_SCREEN_END[0], min(HELD_SCREEN_END[1], number))
 
 
+def _listing_held_screen_end_s() -> int | None:
+    """The held-screen bound for one queue listing, or None when settings fail."""
+    from . import settings
+
+    try:
+        return held_screen_end_s(settings.current())
+    except Exception:  # noqa: BLE001 -- an unread bound must not advertise an end
+        return None
+
+
 def _settings() -> Mapping[str, Any]:
     from . import settings
 
@@ -3785,6 +3795,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
                 raise
             conn = None
         jobs = [] if conn is None else queue_store.jobs(conn)
+        ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
+                       reverse=True)[:LIST_ENDED]
         for item in items:
             checked = (rotation.check_entry(item, found, check_rule=checker)
                        if found is not None else [])
@@ -3829,6 +3841,7 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
             lines.append("  none: agent jobs need a rotation entry; command jobs need none")
         running = [j for j in jobs if j.state in ("launching", "running")]
         running_data = [_running_facts(conn, j) for j in running]
+        held_bound_s = _listing_held_screen_end_s()
         for j in running:
             relevant = [e for e in queue_store.events(conn, j.seq)
                         if e.kind in ("held-screen", "held-screen-cleared")
@@ -3837,11 +3850,10 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
                 detail = relevant[-1].detail
                 held_by_seq[j.seq] = (str(detail.get("screen", "")),
                                       str(detail.get("at", "")))
-                bound_s = held_screen_end_s()
-                if bound_s:
+                if held_bound_s:
                     try:
                         due = store.parse_time(str(detail.get("at", ""))) \
-                            + timedelta(seconds=bound_s)
+                            + timedelta(seconds=held_bound_s)
                     except (TypeError, ValueError):
                         due = None
                     ends_by = (j.last_run or {}).get("ends_by")
@@ -3856,8 +3868,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
             words = wrapup.warning(j)
             if words:
                 wrap_by_seq[j.seq] = words
-        for j in jobs:
-            if not j.ended:
+        for j in ended:
+            if j.reason != "held-screen":
                 continue
             for e in queue_store.events(conn, j.seq):
                 if e.kind == wrapup.HELD_ENDED_EVENT \
@@ -3874,8 +3886,6 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
                 and (j.settings.get("held_from") or "waiting") == group)),
             key=queue_store.walk_key)
     pos = queue_store.positions(jobs)
-    ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
-                   reverse=True)[:LIST_ENDED]
     lines.append("running:")
     lines += [f"  {j.job_id}  on {j.entry}, {_job_kind(j)}, folder {j.cwd}, "
               f"since {times.moment(j.updated_at, show_seconds=True)}"

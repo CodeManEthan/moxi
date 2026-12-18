@@ -3258,7 +3258,8 @@ def test_settle_held_screen_end_fails_job(usage, brief, tmp_path):
                 "failed", "held-screen", "held-screen", "held-screen",
                 "AGY_FILE_ACCESS")
     assert launcher.requests == []
-    assert "held-screen" in "\n".join(tick.listing().lines)
+    ended_line = next(line for line in tick.listing().lines if line.startswith("  j  "))
+    assert "failed, any harness (held-screen) at AGY_FILE_ACCESS at " in ended_line
 
 
 def test_settle_removed_by_hand_wins_over_held_end(usage, brief, tmp_path):
@@ -3281,6 +3282,9 @@ def test_settle_removed_by_hand_wins_over_held_end(usage, brief, tmp_path):
     ended = find("j")
     assert (ended.state, ended.reason, ended.runs[0]["end"]["outcome"]) == (
         "removed", "removed by hand", "removed")
+    ended_line = next(line for line in tick.listing().lines if line.startswith("  j  "))
+    assert "removed, any harness (removed by hand) at " in ended_line
+    assert "AGY_FILE_ACCESS" not in ended_line
 
 
 def test_held_screen_end_setting_bounds():
@@ -3308,6 +3312,72 @@ def test_listing_held_row_names_end_time(usage, brief, tmp_path):
     lines = "\n".join(tick.listing().lines)
     assert "held at AGY_FILE_ACCESS since" in lines
     assert ", ends " in lines
+
+
+def test_listing_unread_held_bound_names_no_end_and_reads_once(
+        usage, brief, tmp_path, monkeypatch):
+    from moxi_launcher import settings
+
+    write_rotation(("a1", HARNESS_A, 2))
+    add(brief, tmp_path, "--id", "j1")
+    add(brief, tmp_path, "--id", "j2")
+    run_tick(usage)
+    jobs = [find("j1"), find("j2")]
+    conn = store.connect()
+    try:
+        for job in jobs:
+            queue_store.add_event(
+                conn, job, "held-screen",
+                {"screen": "AGY_FILE_ACCESS", "slot": "3",
+                 "request_id": job.request_id, "at": store.now()})
+    finally:
+        conn.close()
+    reads = []
+
+    def unread():
+        reads.append(True)
+        raise OSError("settings unavailable")
+
+    monkeypatch.setattr(settings, "current", unread)
+    running_lines = [line for line in tick.listing().lines
+                     if "held at AGY_FILE_ACCESS since" in line]
+    assert len(running_lines) == 2
+    assert all(line.count(", ends ") == 1 and ", ends by " in line
+               for line in running_lines)
+    assert reads == [True]
+
+
+def test_listing_reads_held_end_events_only_for_shown_rows(
+        brief, tmp_path, monkeypatch):
+    jobs = []
+    conn = store.connect()
+    try:
+        for number in range(tick.LIST_ENDED + 1):
+            job = queue_store.add(
+                conn, job_id=f"j{number}", by="test", work="draft",
+                harness=HARNESS_A, chain=f"j{number}", notify=None,
+                cwd=str(tmp_path), brief=str(brief), settings={},
+                at=f"2026-01-01T00:00:{number:02d}Z")
+            job = queue_store.update(
+                conn, job.seq, state="failed", reason="held-screen",
+                at=f"2026-01-01T00:01:{number:02d}Z")
+            queue_store.add_event(
+                conn, job, "held-screen-ended",
+                {"screen": "AGY_FILE_ACCESS", "request_id": job.request_id})
+            jobs.append(job)
+    finally:
+        conn.close()
+    real_events = queue_store.events
+    read_seqs = []
+
+    def read_events(conn, seq):
+        read_seqs.append(seq)
+        return real_events(conn, seq)
+
+    monkeypatch.setattr(queue_store, "events", read_events)
+    tick.listing()
+    assert len(read_seqs) == tick.LIST_ENDED
+    assert jobs[0].seq not in read_seqs
 
 
 def sleeper() -> subprocess.Popen:
