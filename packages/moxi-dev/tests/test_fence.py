@@ -17,6 +17,7 @@ import threading
 import uuid
 import warnings
 from importlib import metadata
+from importlib.util import find_spec
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
@@ -31,6 +32,11 @@ from moxi_dev.testing import FenceError
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="the password database, Unix sockets and /tmp are POSIX")
 COPIED_NO_CONFTEST = Path(__file__).parent / "fixtures" / "copied-no-conftest"
+#: The tests that need launcher and memory, which only moxi-dev's dev group installs: a
+#: release test, which installs no workspace member of that group, skips them.
+DEV_MEMBERS = pytest.mark.skipif(
+    find_spec("moxi_launcher") is None or find_spec("moxi_memory") is None,
+    reason="needs moxi-launcher and moxi-memory, which only the dev group installs")
 
 
 def real_home() -> Path:
@@ -384,6 +390,7 @@ def test_swallows_the_real_place_refusal():
     assert _tree_bytes(stand_in) == before
 
 
+@DEV_MEMBERS
 def test_a_copied_test_dir_without_a_conftest_is_fenced_or_refused(
         pytester, tmp_path):
     shutil.copytree(COPIED_NO_CONFTEST, pytester.path, dirs_exist_ok=True)
@@ -1232,6 +1239,7 @@ def _workspace_plugins() -> list[object]:
     return found
 
 
+@DEV_MEMBERS
 def test_every_module_s_session_variables_are_cleared_and_no_plugin_keeps_one():
     from moxi import modules
 
@@ -1699,3 +1707,26 @@ def test_a_live_probe_runs_with_the_word(probes, monkeypatch):
     result = probes.runpytest_subprocess("-p", "no:cacheprovider", "-k", "live")
     result.assert_outcomes(failed=1, passed=1, deselected=6)
     assert "test_live_still_fences_files" in result.stdout.str()
+
+
+#: A child that imports what other packages' tests take from moxi-dev with each of its
+#: requirements that neither the core nor the test tools bring made unimportable, as a
+#: release test's fence (moxi-dev installed without its requirements) leaves them, and runs
+#: the parts those tests run.
+WITHOUT_REQUIREMENTS = """\
+import sys
+for name in ("deptry", "importlinter", "moxi_publishing", "moxi_secrets", "ruff"):
+    sys.modules[name] = None
+from moxi_dev import keep_sorted, machine_text, pronouns, testing
+from moxi_dev.check import cpu_count
+assert [hit.line for hit in keep_sorted.headings("README.md", "# 1. a\\n```\\n# 2. b\\n```\\n")] == [1]
+assert machine_text.check_text("a.md", "plain text\\n") == []
+assert cpu_count() >= 1
+print("imported")
+"""
+
+
+def test_what_other_packages_tests_take_from_moxi_dev_imports_without_its_requirements():
+    done = subprocess.run([sys.executable, "-c", WITHOUT_REQUIREMENTS], env=dict(os.environ),
+                          capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout) == (0, "imported\n"), done.stderr

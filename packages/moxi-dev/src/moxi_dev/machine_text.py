@@ -22,7 +22,8 @@ machine only:
   names it: the private-name line names no text, on a line that holds one the
   home-folder line names the root alone, and a segment of a file's path that holds one
   prints as `<private name>`. A list secrets can't read raises
-  `moxi_secrets.SetUnavailable`; an empty one finds nothing.
+  `moxi_secrets.SetUnavailable`; an empty one finds nothing, and so does a missing one
+  where moxi-secrets is not installed.
 - a package-manager command: one of `MANAGERS`, called by its name or from a folder
   (`/usr/bin/apt-get`, `C:\\...\\choco.exe`), followed by one of `VERBS` (options allowed
   between, with their values: `-o K=V`, `-t <release>`, `--setopt=x`), or pacman with
@@ -67,10 +68,8 @@ from __future__ import annotations
 import re
 import subprocess
 from dataclasses import dataclass, field, replace
+from importlib.util import find_spec
 from pathlib import Path
-
-from moxi_secrets import SetUnavailable
-from moxi_secrets import scan as secrets_scan
 
 from .contract import CORE
 from .contract import VENDORED as _CORE_VENDORED
@@ -329,7 +328,13 @@ def manager_commands(line: str) -> list[str]:
 
 def private_spans(text: str, path: str) -> list[tuple[int, int]]:
     """Where `text`, at `path`, holds a name from the contributor's private-names list, as
-    start and end offsets. Tests replace it with a made-up list."""
+    start and end offsets. Tests replace it with a made-up list. Where moxi-secrets is not
+    installed, as in a release test's fence (moxi-dev installed without its requirements),
+    there is no list to read, and it finds nothing."""
+    if find_spec("moxi_secrets") is None:
+        return []
+    from moxi_secrets import scan as secrets_scan
+
     return [(hit.start, hit.end) for hit in secrets_scan(text, (NAMES_SET,), path=path)]
 
 
@@ -396,6 +401,17 @@ def scan(root: Path | str) -> list[Hit]:
             continue
         hits += check_text(path, text)
     return sorted(hits)
+
+
+def __getattr__(name: str) -> type[Exception]:
+    """`SetUnavailable`, secrets' error for a private-names list it can't read, imported
+    when it is first asked for, so a release test's fence imports this module without
+    moxi-secrets."""
+    if name == "SetUnavailable":
+        from moxi_secrets import SetUnavailable
+
+        return SetUnavailable
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = ["ARGV", "CODE", "COMMAND", "HIDDEN", "HOME_FIX", "HOME_ROOT", "Hit", "MANAGERS",
