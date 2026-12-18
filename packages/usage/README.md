@@ -151,6 +151,19 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   started if the deadline passes or the wait is interrupted. A failed read
   keeps the stored readings and says why; `--no-pull` runs no harness's usage
   command.
+- **Grok** shows its weekly percent and reset only on the `/usage` screen of its own
+  dashboard, so its reader is not a quiet usage command. Once every
+  `limits.grok_pull_after_s` seconds (3600, at least 900), usage starts Grok's whole
+  interactive dashboard (`grok dashboard`) in the background, off-screen, on a private
+  terminal, with Grok's self-update turned off. It types `/usage`, reads the weekly
+  percent and reset, closes the window and quits Grok. It sends no prompt and starts no
+  session. It first runs `grok leader list` and skips the read while any Grok background
+  service runs. The read needs Grok 1.0.92 or later, and a pseudo-terminal (on Windows,
+  Windows 10 1809 or later). Only the percent and reset are kept; nothing else on the
+  screen is stored or logged. A Grok update that redraws the screen can stop the read
+  until Moxi is changed, and the row then says why instead of showing a number. To turn
+  it off, switch off "Read Grok's limits" on the Settings page, or set
+  `limits.pull_grok = false`. Grok's log reader stays on either way.
 
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,

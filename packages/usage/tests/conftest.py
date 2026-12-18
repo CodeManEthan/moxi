@@ -187,3 +187,12 @@ def doc(models: dict | None = None, *, date: str = "2026-10-01", prefixes: dict 
             "variants": variants or {}, "prefixes": prefixes or {},
             "models": {key: {**row, "provenance": {"source": "litellm", "key": key}}
                        for key, row in (models or {}).items()}}
+
+
+@pytest.fixture(autouse=True)
+def _no_real_readers(monkeypatch):
+    """No test starts a real harness for its limits: the reader table is empty unless a
+    test sets its own rows."""
+    from moxi_usage import limit_commands
+
+    monkeypatch.setattr(limit_commands, "READERS", ())

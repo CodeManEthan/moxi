@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Usage reads Grok's weekly limit off the `/usage` screen of Grok's dashboard. Once an
+  hour (`limits.grok_pull_after_s`, 3600, at least 900) it starts `grok dashboard` in
+  the background, off-screen, on a private terminal with Grok's self-update off. It types
+  `/usage`, reads the weekly percent and reset, and quits Grok. It sends no prompt and
+  starts no session, and it skips the read while `grok leader list` shows a Grok
+  background service. The reading is stored with source `grok-screen` beside the log
+  reader's. It is on by default; turn it off with "Read Grok's limits" on the Settings
+  page or `limits.pull_grok = false`. A reader row may now give its own words for any
+  outcome, and a row with `terminal` set reads a screen in place of a command.
+
 - A harness that chooses its shorter window's length gets one shorter row in
   `moxi usage limits` and on the Usage page: the length of its newest reading,
   or `window` when that reading gives none. Readings of another length stay in
@@ -14,8 +24,7 @@
   readings store with a 10-second deadline, readers claimed in the store so
   two callers never run one twice in its period, due readers run side by side,
   and fixed outcome words when a read cannot be had. `moxi usage limits` makes
-  its name column as wide as the longest name it prints. No harness reader is
-  added yet, so no new command runs.
+  its name column as wide as the longest name it prints.
 
 - A limit rule may set `plan` to the harness whose plan readings it reads. Without it,
   the rule reads the entry harness as before. A cross-plan OpenCode rule can therefore

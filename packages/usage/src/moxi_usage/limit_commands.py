@@ -8,7 +8,15 @@ reader is one row of `READERS`: its harness, the command's arguments after the
 program, the first version known to have the command, the settings that say how
 often it runs and that turn it off, any extra environment variables and flags,
 the environment variables it drops, its decoder, and the refusals it knows by
-name in the command's stderr.
+name in the command's stderr. A row may give its own words for any outcome
+(`reasons`), naming `{program}`, `{name}`, `{version}`, `{min}`, `{terminal}` and
+`{detail}`.
+
+A row with `terminal` set reads a screen in place of a command: the runner first asks
+the core whether a private terminal can be opened (`NO_TERMINAL` when not, with no
+process started), runs the version check, then calls `terminal` with the program, the
+child environment, the `commands/` folder and a captured-run callable for any check it
+runs before its screen. Grok's row is the one such row (`moxi_usage.grok_screen`).
 
 An outcome is a short word; `reason` gives its fixed words. No text a harness
 prints goes into a reason, a log line or the store, beyond the version and exit
@@ -66,6 +74,7 @@ FAILED = "failed"
 UNSUPPORTED = "unsupported"
 OTHER_ACCOUNT = "other-account"
 INTERRUPTED = "interrupted"
+NO_TERMINAL = "no-terminal"
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -94,7 +103,8 @@ Decoder = Callable[..., Decoded]
 class Reader:
     """One harness's reader row (the module doc names each field). `program`
     names the executable when it is not the first program of the harness's row
-    in the core harness table. `decode` reads the usage command's stdout."""
+    in the core harness table. `decode` reads the usage command's stdout; a row with
+    `terminal` reads a screen instead (module doc), and its `args` are unused."""
 
     harness: str
     args: tuple[str, ...]
@@ -109,10 +119,8 @@ class Reader:
     drop_env: tuple[str, ...] = ()
     refusals: tuple[Refusal, ...] = ()
     refusal_reasons: Mapping[str, str] = field(default_factory=dict)
-
-
-#: The readers, one per harness. A harness reader adds its row here.
-READERS: tuple[Reader, ...] = ()
+    reasons: Mapping[str, str] = field(default_factory=dict)
+    terminal: Callable[..., Any] | None = None
 
 
 def reader_for(harness: str, readers: Sequence[Reader] | None = None) -> Reader | None:
@@ -161,10 +169,16 @@ def program_name(reader: Reader, env: Mapping[str, str] | None) -> str:
 
 
 def reason_for(reader: Reader, outcome: str, *, env: Mapping[str, str] | None,
-               version: str | None = None, exit_code: int | None = None) -> str:
+               version: str | None = None, exit_code: int | None = None,
+               detail: str = "") -> str:
     """The fixed words of `outcome` for `reader`. No harness text goes in."""
     name = display_name(reader.harness, env)
     program = program_name(reader, env)
+    if outcome in reader.reasons:
+        minimum = ".".join(str(part) for part in reader.min_version)
+        return reader.reasons[outcome].format(
+            program=program, name=name, version=version, min=minimum, detail=detail,
+            terminal=proc.terminal_here() or "")
     if outcome in reader.refusal_reasons:
         return reader.refusal_reasons[outcome]
     if outcome == TURNED_OFF:
@@ -292,7 +306,9 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
             harness=reader.harness, outcome=outcome,
             reason=reason_for(reader, outcome, env=env,
                               version=kw.get("version"),
-                              exit_code=kw.get("exit_code")),
+                              exit_code=kw.get("exit_code"),
+                              detail=kw.get("detail", "")),
+            notes=kw.get("notes", ()),
             exit_code=kw.get("exit_code"), version=kw.get("version"),
             version_ok=kw.get("version_ok")))
 
@@ -301,6 +317,8 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
         found = _resolve(reader, env)
         if found is None:
             return failed(NOT_INSTALLED)
+        if reader.terminal is not None and proc.terminal_here() is not None:
+            return failed(NO_TERMINAL)
         child_env = _child_env(reader, env)
         cwd = commands_dir(env)
         if is_stopped():
@@ -323,6 +341,12 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
             return failed(TOO_OLD, version=version, version_ok=False)
         if is_stopped():
             return interrupted()
+        if reader.terminal is not None:
+            return _read_screen(reader, found, env=env, child_env=child_env, cwd=cwd,
+                                now=now, days=days, usage_account_id=usage_account_id,
+                                source_root=source_root, on_start=guarded_on_start,
+                                is_stopped=is_stopped, done=done, failed=failed,
+                                interrupted=interrupted, version=version)
         argv = [found, *reader.args, *reader.extra_flags]
         try:
             run = _run(argv, timeout_s=COMMAND_TIMEOUT_S, env=child_env, cwd=cwd,
@@ -371,6 +395,38 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
             return interrupted()
         log.warning("usage command read failed: %s %s", reader.harness, UNSUPPORTED)
         return failed(UNSUPPORTED)
+
+
+def _read_screen(reader: Reader, found: str, *, env: Mapping[str, str] | None,
+                 child_env: Mapping[str, str], cwd: Path, now: float, days: float,
+                 usage_account_id: str, source_root: str,
+                 on_start: Callable[[Any], None], is_stopped: Callable[[], bool],
+                 done: Callable[[CommandRead], CommandRead],
+                 failed: Callable[..., CommandRead],
+                 interrupted: Callable[[], CommandRead], version: str) -> CommandRead:
+    """Run a terminal row's screen read and store its reading. The exit code of a
+    screen is not kept."""
+
+    def captured(argv: list[str], timeout_s: float) -> subprocess.CompletedProcess:
+        return _run(argv, timeout_s=timeout_s, env=child_env, cwd=cwd, on_start=on_start)
+
+    assert reader.terminal is not None
+    answer = reader.terminal(found, env=dict(child_env), cwd=cwd, now=now,
+                             captured=captured, on_start=on_start, is_stopped=is_stopped)
+    if is_stopped() or answer.outcome == INTERRUPTED:
+        return interrupted()
+    if answer.outcome != OK or answer.reading is None:
+        return failed(answer.outcome, version=version, version_ok=True,
+                      detail=answer.detail, notes=answer.notes)
+    reading = answer.reading._replace(source_root=source_root,
+                                      usage_account_id=usage_account_id)
+    conn = store.open_store(env)
+    try:
+        added = store.store(conn, [reading], now=now, days=days, env=env)
+    finally:
+        conn.close()
+    return done(CommandRead(harness=reader.harness, outcome=OK, version=version,
+                            version_ok=True, added=added, notes=answer.notes))
 
 
 def _refused(reader: Reader, stderr: str, *, env: Mapping[str, str] | None,
@@ -446,6 +502,52 @@ def run_due(jobs: Sequence[Callable[..., Any]]) -> list[Any]:
     return results
 
 
+def _no_decode(stdout: Any, **_: Any) -> Decoded:  # noqa: ARG001 - a screen row decodes no stdout
+    return Decoded()
+
+
+def _grok_screen(program: str, **kw: Any) -> Any:
+    from . import grok_screen
+
+    return grok_screen.read(program, **kw)
+
+
+#: Grok's words for its screen read's outcomes.
+_GROK_REASONS = {
+    "exited": "{program} dashboard exited before Moxi read its usage screen",
+    "grok-service": ("a Grok background service is running ({program} leader list); Moxi "
+                     "opens Grok's usage screen only while none runs, and tries again at "
+                     "the next read"),
+    "no-terminal": "reading Grok's usage screen needs a private terminal: {terminal}",
+    "no-weekly": "Grok's usage screen shows no weekly limit",
+    "not-ready": ("{program} dashboard did not show its dispatch box within 20 seconds; is "
+                  "Grok signed in, and is its dashboard on?"),
+    "not-started": "{program} dashboard could not be started",
+    "other-account": "{program} dashboard reads only the account Moxi runs as",
+    "screen-changed": ("Grok's usage screen did not look as Moxi expects{detail}; a Grok "
+                       "update may have changed it"),
+    "service-unknown": ("Moxi could not tell from {program} leader list whether a Grok "
+                        "background service is running, so it did not open Grok's usage "
+                        "screen"),
+    "too-old": ("{program} {version} is older than {min}, the first known to show its "
+                "usage screen; update Grok"),
+    "unread": ("Moxi could not read the weekly percent and reset on Grok's usage screen; a "
+               "Grok update may have changed it"),
+    "unsupported": "Moxi could not read Grok's usage screen",
+}
+
+#: Grok's row: its weekly limit read off `grok dashboard`'s `/usage` window.
+GROK_READER = Reader(
+    harness="grok", args=("dashboard",), min_version=(1, 0, 92),
+    pull_after_key="limits.grok_pull_after_s", switch_key="limits.pull_grok",
+    source="grok-screen", decode=_no_decode,
+    extra_env={"GROK_DISABLE_AUTOUPDATER": "1", "TERM": "xterm-256color"},
+    reasons=_GROK_REASONS, terminal=_grok_screen)
+
+#: The readers, one per harness. A harness reader adds its row here.
+READERS: tuple[Reader, ...] = (GROK_READER,)
+
+
 def outcome_reason(reader: Reader, outcome: str, *, env: Mapping[str, str] | None,
                    version: str | None = None, exit_code: int | None = None) -> str:
     return reason_for(reader, outcome, env=env, version=version, exit_code=exit_code)
@@ -457,9 +559,11 @@ __all__ = [
     "CommandRead",
     "Decoded",
     "FAILED",
+    "GROK_READER",
     "INTERRUPTED",
     "NOT_INSTALLED",
     "NOT_STARTED",
+    "NO_TERMINAL",
     "OK",
     "OTHER_ACCOUNT",
     "READERS",
