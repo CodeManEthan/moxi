@@ -1195,6 +1195,17 @@ def traits(harness: object) -> Traits:
     return load(str(harness)).traits if harness in HARNESSES else UNSHIPPED_TRAITS
 
 
+#: The target whose launches run under turns' shared ACP host, whatever their harness.
+ACP_TARGET = "acp"
+
+
+def turns_by(harness: object, target: object = None) -> str:
+    """How turns finds a launch's session: `host` for any launch on the `acp` target,
+    whose session turns' ACP host serves and is found by that host's process whatever
+    the harness's traits say; otherwise the harness's `traits().turns`."""
+    return "host" if target == ACP_TARGET else traits(harness).turns
+
+
 def linked(harness: object) -> tuple[str, ...] | None:
     """The Moxi modules a `harness` launch uses, when its catalog names them (`links`);
     None when it uses every one, or names no shipped harness."""

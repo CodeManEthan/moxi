@@ -1,0 +1,126 @@
+"""The `acp` target: turns' ACP host checked before the row is written, started
+detached, always waited on for ready, its first turn sent once ready."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from moxi_launcher import catalog, first, presets, store, targets
+
+SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
+
+
+class _Profile:
+    name = "claude"
+
+    def __init__(self, command=("claude-agent-acp",)):
+        self.command = command
+
+    def argv(self, settings, env):
+        override = (settings.get("acp.commands") or {}).get(self.name)
+        return tuple(override) if override else self.command
+
+
+def _settings(monkeypatch, **values):
+    from moxi_turns import config as turns_config
+
+    monkeypatch.setattr(turns_config, "load", lambda _env=None: dict(values))
+
+
+def test_the_profile_command_is_read_with_turns_settings(monkeypatch):
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: _Profile())
+    _settings(monkeypatch, **{"acp.commands": {"claude": ["/opt/acp", "--x"]}})
+    assert presets.acp_command("claude", {}) == ("/opt/acp", "--x")
+
+
+@pytest.mark.parametrize("profile, settings", [
+    (None, {}),
+    (_Profile(), {"acp.v2_harnesses": ["claude"]}),
+    (_Profile(command=()), {}),
+])
+def test_a_launch_the_host_would_refuse_is_refused_before_its_row(monkeypatch, profile,
+                                                                   settings):
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: profile)
+    _settings(monkeypatch, **settings)
+    with pytest.raises(presets.NotYet) as caught:
+        presets.acp_command("claude", {})
+    assert caught.value.row == "target"
+
+
+def test_turns_finds_any_acp_launch_by_its_host():
+    assert catalog.turns_by("grok", "acp") == "host"
+    assert catalog.turns_by("claude", "acp") == "host"
+    assert catalog.turns_by("claude", "slot") == catalog.traits("claude").turns
+
+
+@pytest.fixture
+def conn():
+    conn = store.connect()
+    yield conn
+    conn.close()
+
+
+def _launch(conn, *, brief=None):
+    store.insert(conn, request_id="r-1", by="ada", harness="claude", target="acp",
+                 cwd="/work", values={"mode": "acp"}, argv=["moxi-turns-acp-host"], env={},
+                 posture="go", brief=brief)
+    composition = SimpleNamespace(first="go" if brief else None, harness="claude",
+                                  target="acp")
+    return targets.Launch(conn=conn, request_id="r-1", composition=composition,
+                          argv=("moxi-turns-acp-host",), command="moxi-turns-acp-host",
+                          env={}, cwd="/work")
+
+
+@pytest.fixture
+def started(monkeypatch, conn):
+    """The host 'started' under its waiter as pid 4242; every SIGTERM recorded."""
+    ended = []
+
+    def under_waiter(launch, _argv, _output):
+        store.set_state(launch.conn, launch.request_id, "started", pid=4242)
+        return 4242
+
+    monkeypatch.setattr(targets, "_under_waiter", under_waiter)
+    monkeypatch.setattr(targets, "_end_process", ended.append)
+    monkeypatch.setattr(targets, "_settings", lambda: None)
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: object())
+    return ended
+
+
+def test_a_launch_with_no_first_turn_still_waits_for_ready_and_learns_the_id(
+        monkeypatch, conn, started):
+    def ready(c, row, *, turns, pid, timeout):
+        store.learn_session(c, row.request_id, SID, first.learned_by(row))
+        return SimpleNamespace(session_id=SID)
+
+    monkeypatch.setattr(first, "wait_ready", ready)
+    got = targets.get("acp").start(_launch(conn))
+    assert (got.state, got.pid) == ("started", 4242) and started == []
+    assert store.get(conn, "r-1").session_id == SID
+    assert store.session_ids(conn, "r-1") == [(SID, "acp")]
+
+
+def test_a_host_never_ready_is_ended_and_the_row_failed(monkeypatch, conn, started):
+    monkeypatch.setattr(first, "wait_ready", lambda *_a, **_kw: "not ready within 1 s")
+    got = targets.get("acp").start(_launch(conn))
+    assert (got.state, got.reason) == ("failed", first.NO_READY) and started == [4242]
+
+
+def test_an_owed_first_turn_is_sent_once_ready(monkeypatch, conn, started):
+    sent = []
+
+    def send(c, rid, *, pid, turns, ready_wait_s, first_wait_s):
+        sent.append((rid, pid))
+        return first.Outcome(rid, "sent", "first-sent", session_id=SID)
+
+    monkeypatch.setattr(first, "send", send)
+    got = targets.get("acp").start(_launch(conn, brief="fix it"))
+    assert sent == [("r-1", 4242)] and got.outcome.outcome == "sent" and started == []
+
+
+def test_without_turns_the_host_is_ended(monkeypatch, conn, started):
+    monkeypatch.setattr(first, "turns_api", lambda **_kw: None)
+    got = targets.get("acp").start(_launch(conn))
+    assert (got.state, got.reason) == ("failed", first.NO_TURNS) and started == [4242]

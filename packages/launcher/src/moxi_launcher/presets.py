@@ -3389,6 +3389,32 @@ def acp_profile(harness: str):
         return None
 
 
+def acp_command(harness: str, env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The command turns' ACP host would start for `harness`, with turns' `acp.commands`
+    override read as the host reads it, so a launch is refused before its row is written
+    rather than when the host starts. Refuses a harness with no profile, one the
+    settings ask ACP v2 of, and an empty command."""
+    profile = acp_profile(harness)
+    if profile is None:
+        raise NotYet("target", f"turns has no ACP profile for {harness}",
+                     "launch with another target, or install a turns version that "
+                     f"supports {harness} over ACP")
+    from moxi_turns import config as turns_config
+
+    env = dict(os.environ if env is None else env)
+    settings = turns_config.load(env)
+    v2 = settings["acp.v2_harnesses"] if "acp.v2_harnesses" in settings else []
+    if isinstance(v2, (list, tuple)) and harness in v2:
+        raise NotYet("target", f"the turns settings ask ACP v2 of {harness}, but turns has "
+                               "only a v1 layer",
+                     f"take {harness} out of turns' acp.v2_harnesses")
+    argv = tuple(profile.argv(settings, env))
+    if not argv:
+        raise NotYet("target", f"the {harness} ACP command is empty",
+                     f"set a command for {harness} in turns' acp.commands")
+    return argv
+
+
 def _host_installed() -> bool:
     return codex_host() is not None
 

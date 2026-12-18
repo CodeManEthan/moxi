@@ -222,8 +222,11 @@ def context(values: Mapping[str, object], *, request_id: str,
             harness, cwd=values.get("cwd") or None, env=launch_env)
     host = (host_script() if harness == "codex"
             else opencode_host_script() if harness == "opencode" else None)
+    acp_launch = values.get("target") == acp.TARGET
+    if acp_launch:
+        presets.acp_command(harness, launch_env)
     additions = None
-    if harness in ADDITIONS and "turns" in links and not comms:
+    if harness in ADDITIONS and "turns" in links and not comms and not acp_launch:
         granted = common.commands(values)
         base = {**scrub(launch_env, moxi_modules.session_env()),
                 **stamps(request_id, turns=True, granted=granted)}
@@ -251,8 +254,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    skills=listing,
                    skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
                    moxi=moxi_command(), host=host,
-                   acp_host=(presets.acp_host() if values.get("target") == acp.TARGET
-                             else None),
+                   acp_host=presets.acp_host() if acp_launch else None,
                    comms_wrapper=comms and presets.comms_wrapper(harness, comms_api),
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
