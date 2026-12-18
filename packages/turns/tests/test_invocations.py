@@ -146,6 +146,41 @@ def test_the_life_bound_starts_at_launched_and_caps_only_an_open_invocation(made
     assert invs.state("i2")["state"] == IN_FLIGHT
 
 
+def test_a_renewed_life_bound_counts_its_whole_length_from_then(made):
+    now = [100.0]
+    invs, told = made(clock=lambda: now[0])
+    invs.register("i1", "sub", launch_s=30, life_s=240)
+    assert invs.renew_life("i1") == {"taken": False, "state": OPEN, "end": None}
+    assert invs.get("i1").life_by is None           # not launched yet
+    invs.launched("i1", "launch-1")
+    now[0] = 270.0
+    assert invs.renew_life("i1", check_only=True)["taken"] is False
+    assert invs.get("i1").life_by == 340.0
+    assert invs.renew_life("i1") == {"taken": True, "state": OPEN, "end": None}
+    assert invs.get("i1").life_by == 510.0
+    now[0] = 510.0
+    with invs._lock:
+        invs._cond.notify_all()
+    assert _until(lambda: told)
+    assert told[0].end == "capped" and "counted again" in told[0].reason
+
+
+def test_renewing_changes_nothing_for_an_invocation_with_no_bound_to_move(made):
+    invs, _ = made()
+    assert invs.renew_life("i0") == {"taken": False, "state": UNKNOWN, "end": None}
+    invs.register("i1", "sub", launch_s=30)
+    invs.launched("i1", "launch-1")
+    assert invs.renew_life("i1")["taken"] is False and invs.get("i1").life_by is None
+    invs.register("i2", "other", launch_s=30, life_s=240)
+    invs.launched("i2", "launch-2")
+    bound = invs.get("i2").life_by
+    invs.accepted("i2")
+    assert invs.renew_life("i2") == {"taken": False, "state": IN_FLIGHT, "end": None}
+    invs.ended("i2", "passed")
+    assert invs.renew_life("i2") == {"taken": False, "state": ENDED, "end": "passed"}
+    assert invs.get("i2").life_by == bound
+
+
 def test_a_newer_firing_supersedes_an_open_one_of_the_same_child(made):
     invs, told = made()
     invs.register("i1", "sub", launch_s=30)

@@ -616,6 +616,18 @@ class Session:
         return self._invocation_call("launched", {
             "invocation": invocation, "launch": launch, "session_id": session_id})
 
+    def renew_life(self, invocation: str, *, check_only: bool = False) -> dict[str, Any]:
+        """Tell this session, the one that fired `invocation`, that the child's time limit
+        started again: the life bound of the open, launched invocation counts its whole
+        length again from now. Answers `{taken, state, end}`; `taken` false when there was
+        no bound to move (in flight, ended, unknown, not launched, no bound). With
+        `check_only` nothing moves: the answer alone says the endpoint takes this call.
+        Raises `TurnsError`, with code -32601 from an endpoint older than the call."""
+        params: dict[str, Any] = {"invocation": invocation}
+        if check_only:
+            params["check_only"] = True
+        return self._invocation_call("invocation.renew_life", params)
+
     def register_invocation(self, invocation: str, child: str, *, hold: str = "none",
                             wait_s: float = 0.0, launch_s: float | None = None,
                             life_s: float | None = None,

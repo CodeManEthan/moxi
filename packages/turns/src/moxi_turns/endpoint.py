@@ -139,6 +139,11 @@ OPEN_WAIT_S = 10.0
 #: `command`) to answer before it closes the server. They answer at once then, since
 #: every delivery and command has settled.
 ANSWER_WAIT_S = 1.0
+#: How long a reporting child's endpoint goes on asking, at its start, whether its
+#: parent's endpoint can count its life bound again, and telling it once a steer started
+#: the run limit again, while no answer comes; and how often it asks.
+RENEW_FOR_S = 5.0
+RENEW_STEP_S = 0.5
 #: How often a `hold_wait` looks whether its holds were released while it waits.
 HOLD_STEP_S = 0.2
 #: What a reporting child's Stop keeps of `stop_handler.wait_ms` after its wait for an
@@ -599,6 +604,9 @@ class Endpoint:
         self._write_hello()
         threading.Thread(target=self._expiry_loop, daemon=True,
                          name="turns-endpoint-expiry").start()
+        if self._may_restart_limit():
+            threading.Thread(target=self._learn_parent, daemon=True,
+                             name="turns-endpoint-parent").start()
         try:
             turns_held_copy.remove_old(self.env)
         except Exception:  # noqa: BLE001 - a sweep that fails never stops an open
@@ -1880,8 +1888,9 @@ class Endpoint:
         """The harness took a steer into the running turn (Claude: `$.session.append`
         resolved without a deny; Codex: `turn/steer` answered). The delivery reads
         `Started` on the turn it was recorded against, the turn lists it, and watchers get
-        `turn.steered`. A word on a steer that has settled meanwhile (expired, the endpoint
-        ending) changes nothing."""
+        `turn.steered`. A steer that started the run limit again is told to the parent
+        from here (`_renew_at_parent`). A word on a steer that has settled meanwhile
+        (expired, the endpoint ending) changes nothing."""
         with self._lock:
             d = self._deliveries.get(delivery_id)
             if d is None or d.state != _STEERING or d.turn is None:
@@ -1906,6 +1915,7 @@ class Endpoint:
                                             answer=turn.answer))
             self._cond.notify_all()
             self._chat_delivery(d, "steered")
+        self._renew_at_parent(d)
 
     def on_steer_held(self, delivery_id: str) -> None:
         """The harness took a steer, but the turn it went into ended before any request
@@ -1950,6 +1960,7 @@ class Endpoint:
             self._queue.appendleft(d.id)
             self._cond.notify_all()
             self._chat_delivery(d, "held")
+        self._renew_at_parent(d)        # its own turn has the whole limit from its start
         self._pump()
 
     def on_steer_carried(self, delivery_id: str) -> bool:
@@ -2126,18 +2137,69 @@ class Endpoint:
             return False
         return time.time() - (turn.limit_started_at or turn.started_at) >= limit_s
 
+    def _may_restart_limit(self) -> bool:
+        """Whether a steer can start this session's run limit again, as far as the session
+        itself goes: a child session that reports to its parent, with a seconds limit, on a
+        harness whose guards read the restart."""
+        reporter = self.reporter
+        return bool(reporter is not None and reporter.limit_s
+                    and reporter.duty.target == "parent" and self.harness.guards_read_restarts)
+
+    def _learn_parent(self) -> None:
+        """On a thread of its own, from the endpoint's start: learn whether the parent's
+        endpoint can count this child's life bound again (`parent_renews_life`). No answer
+        within `RENEW_FOR_S`, or an endpoint too old for the call, leaves it False."""
+        answer = self._until_answered(self.reporter.parent_renews_life)
+        self.parent_renews_life = answer is True
+        if answer is not True:
+            log.info("run-limit.no-restarts session=%s parent=%s: %s; a steer will not start "
+                     "the run limit again", self.ledger.session_id, self.reporter.duty.parent,
+                     "its endpoint did not answer" if answer is None
+                     else "its turns is too old to move the life bound")
+
+    def _renew_at_parent(self, d: Handed) -> None:
+        """Outside the lock, once the harness took steer `d`: when it started the run limit
+        again, tell the parent on a thread of its own, so the child's life bound there
+        counts again too. The old bound lies past the old limit, by the time the parent
+        gives a report to arrive, so the tries before an answer are covered."""
+        reporter = self.reporter
+        if not d.limit_restarted or reporter is None or not reporter.owes:
+            return
+        invocation = reporter.duty.invocation
+
+        def tell() -> None:
+            answer = self._until_answered(lambda: reporter.renew_life(invocation))
+            if answer is None:
+                log.warning("run-limit.parent-untold session=%s invocation=%s: the parent was "
+                            "not told that the time limit started again; its older life bound "
+                            "stands", self.ledger.session_id, invocation)
+            elif answer.get("end") is not None and reporter.owes:
+                log.warning("run-limit.parent-ended session=%s invocation=%s: the invocation "
+                            "had ended %s before the parent was told that the time limit "
+                            "started again", self.ledger.session_id, invocation,
+                            answer.get("end"))
+
+        threading.Thread(target=tell, daemon=True, name="turns-endpoint-renew").start()
+
+    def _until_answered(self, ask: Callable[[], Any]) -> Any:
+        """`ask()` again every `RENEW_STEP_S` while it answers None, for `RENEW_FOR_S` at
+        most and while the endpoint serves; its answer, or None."""
+        deadline = time.monotonic() + RENEW_FOR_S
+        while True:
+            answer = ask()
+            if answer is not None or time.monotonic() >= deadline \
+                    or self._stopping.wait(RENEW_STEP_S):
+                return answer
+
     def _restart_limit(self, d: Handed, turn: Turn) -> None:
         """Under the lock: steer `d`, asked with `restart_limit` and admitted into `turn`,
         starts the run limit's seconds again, and its text gains the line that says so
         (left out once the turn's calls are spent, when time alone admits none). Only in a
-        child session that owes its parent a report and has a seconds limit, where the
-        guards read the restart and the parent can move its own bound; anywhere else
-        nothing moves."""
+        session that may restart it (`_may_restart_limit`), still owes its report, and
+        whose parent can move its own bound; anywhere else nothing moves."""
         reporter = self.reporter
-        d.limit_restarted = bool(
-            reporter is not None and reporter.owes and reporter.limit_s
-            and reporter.duty.target == "parent" and self.harness.guards_read_restarts
-            and self.parent_renews_life)
+        d.limit_restarted = (self._may_restart_limit() and reporter.owes
+                             and self.parent_renews_life)
         if not d.limit_restarted:
             return
         turn.limit_restarts[d.id] = time.time()

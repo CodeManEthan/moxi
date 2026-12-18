@@ -202,6 +202,8 @@ BY_CHILD = "child"
 CHILD_ROW_ENDS = ("failed", "nothing-found", "undeliverable")
 #: The most a candidate may hold, in characters.
 TEXT_MAX = 200_000
+#: The JSON-RPC code a parent's endpoint too old for a call answers it with.
+METHOD_NOT_FOUND = -32601
 #: The default refusals a stop may make before the report fails.
 DEFAULT_TRIES = 3
 #: The marks a checklist item line takes, case ignored.
@@ -1392,23 +1394,60 @@ class Reporter:
 
     def _tell(self, method: str, end: str | None = None,
               reason: str | None = None) -> dict[str, Any] | None:
-        """A call to the parent's endpoint; its answer, or None (logged) when none came."""
+        """An acceptance or an end told to the parent's endpoint; its answer, or None
+        (logged) when none came."""
+        def call(parent):
+            if method == "report.accepted":
+                return parent.report_accepted(self.duty.invocation)
+            return parent.report_ended(self.duty.invocation, end, reason, by=BY_CHILD)
+
+        try:
+            return self._ask_parent(f"{method} {end or ''}", call)
+        except Exception as exc:
+            log.info("report: %s to the parent failed: %s", method, exc)
+            return None
+
+    def parent_renews_life(self) -> bool | None:
+        """Whether the parent's endpoint takes the word that this child's life bound
+        counts again, asked with the call's check-only form, which changes nothing: False
+        from an endpoint too old to have it, None (logged) when no answer came."""
+        try:
+            answer = self._ask_parent(
+                "invocation.renew_life",
+                lambda parent: parent.renew_life(self.duty.invocation, check_only=True))
+        except Exception as exc:
+            if getattr(exc, "code", None) == METHOD_NOT_FOUND:
+                return False
+            log.info("report: asking the parent about the life bound failed: %s", exc)
+            return None
+        return None if answer is None else True
+
+    def renew_life(self, invocation: str) -> dict[str, Any] | None:
+        """Tell the parent's endpoint that the time limit of `invocation`, this child's,
+        started again, so its life bound counts again; its answer, or None (logged) when
+        none came."""
+        try:
+            return self._ask_parent("invocation.renew_life",
+                                    lambda parent: parent.renew_life(invocation))
+        except Exception as exc:
+            log.info("report: invocation.renew_life to the parent failed: %s", exc)
+            return None
+
+    def _ask_parent(self, what: str, call: Callable[[Any], dict[str, Any]]) \
+            -> dict[str, Any] | None:
+        """What `call` answers on a connection to the parent's endpoint, closed after it;
+        None (logged) when the parent has none. Raises what `call` raises."""
         try:
             parent = self._parent()
         except Exception as exc:
             parent = None
             log.info("finding the parent session %s failed: %s", self.duty.parent, exc)
         if parent is None:
-            log.info("report: the parent session %s has no endpoint; %s %s goes nowhere",
-                     self.duty.parent, method, end or "")
+            log.info("report: the parent session %s has no endpoint; %s goes nowhere",
+                     self.duty.parent, what)
             return None
         try:
-            if method == "report.accepted":
-                return parent.report_accepted(self.duty.invocation)
-            return parent.report_ended(self.duty.invocation, end, reason, by=BY_CHILD)
-        except Exception as exc:
-            log.info("report: %s to the parent failed: %s", method, exc)
-            return None
+            return call(parent)
         finally:
             close = getattr(parent, "close", None)
             if close is not None:

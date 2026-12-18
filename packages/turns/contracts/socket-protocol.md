@@ -447,6 +447,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
 | `invocation` | `{invocation}` | `{state, end}` |
 | `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?, keep_open?, lost_notice?}` | `{state, end}`, or `{state, invocation}` when owed |
+| `invocation.renew_life` | `{invocation, check_only?}` | `{taken, state, end}` |
 | `report` | `{text}` | `{held, reason, invocation}` |
 | `interactions` | `{}` | `{interactions}` |
 | `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
@@ -461,6 +462,7 @@ or null.
 
 **No loop handler waits on the harness.** `session`, `shells`, `deliver`, `steer`, `fork`,
 `fork.continue`, `environ`, `report.accepted`, `report.ended`, `launched`, `invocation`,
+`invocation.renew_life`,
 `report`, `options`, `interactions`, `interaction.answer`, `turn.end` and a `wait` with
 `timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its record
 and turns' state folder. `facts` and `agents` answer within the harness's live bound
@@ -860,7 +862,7 @@ joins it; one that comes later waits for it and then for one more settle, which 
 until then joins. So a call answers within 10 s, or within 20 s when it waited; a caller's
 request timeout is above 20 s (the library's `Session.mcp_reload` uses 22 s).
 
-### `report.accepted`, `report.ended`, `launched`, `invocation` and `invocation.register`
+### `report.accepted`, `report.ended`, `launched`, `invocation`, `invocation.register` and `invocation.renew_life`
 
 The calls between endpoints that keep a child's invocation. A session that fires a child
 (a launcher's child preset at a prompt) holds an **invocation** for each firing: an id
@@ -914,6 +916,14 @@ removed is never written again.
   registration ignores it. `lost_notice`, a string, empty when absent, is the line the
   session is told in place of turns' own when the invocation ends with no report placed
   (below); a value that is not a string is invalid params.
+- `invocation.renew_life {invocation, check_only?}`: the child's time limit started again
+  (`steer` with `restart_limit`), so the life bound of its `open`, launched invocation
+  counts its whole length again from now, as `launched` first set it. The child's endpoint
+  sends it once the harness took the steer, again for a few seconds while no answer comes.
+  `taken` is false, and nothing changes, for an invocation in flight, ended or unknown, and
+  for one not launched yet or with no life bound. With `check_only` true nothing changes
+  whatever the state: the child's endpoint asks it so at its start, and an endpoint older
+  than this call answers method not found, so the child's limit never starts again there.
 
 The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
 flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an
