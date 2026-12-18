@@ -263,6 +263,90 @@ def test_the_turn_row_only_starts_a_child(monkeypatch):
     assert not cache.exists() or list(cache.iterdir()) == []
 
 
+# -- a snapshot seat -----------------------------------------------------------------------
+
+def seat_run(name="0123456789ab", launch_id="l1"):
+    """A seat's run folder where a snapshot keeps its runs, beside the live runs ledger."""
+    from moxi_memory import snapshot
+
+    run_dir = snapshot.snapshots_dir() / name / snapshot.RUNS_DIR / launch_id
+    run_dir.mkdir(parents=True)
+    return run_dir
+
+
+def seat_event(kind, run_dir, sid="s1", harness="claude"):
+    return event(kind, harness=harness, sid=sid, env={"MOXI_MEMORY_SNAPSHOT": str(run_dir)})
+
+
+def ledger_lines():
+    import json
+
+    from moxi_memory import snapshot
+
+    path = snapshot.ledger_path()
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_in_a_snapshot_seat_a_turn_starts_no_ingest_and_the_session_is_recorded(
+        monkeypatch):
+    from moxi_memory import snapshot
+
+    spawned = []
+    monkeypatch.setattr(start, "spawn", lambda args: spawned.append(args) or 4242)
+    run_dir = seat_run()
+    before = time.time()
+    assert listener.fire(seat_event("turn", run_dir)) is None
+    assert listener.fire(seat_event("gone", run_dir)) is None
+    assert spawned == []
+    [line] = ledger_lines()
+    assert line["session"] == "s1" and line["harness"] == "claude"
+    assert line["snapshot"] == "0123456789ab" and line["run"] == "l1"
+    assert before <= line["at"] <= time.time()
+    assert snapshot.ledger_sessions() == ("s1",)
+    assert snapshot.ledger_path().stat().st_mode & 0o777 == 0o600
+
+
+def test_a_seat_start_records_the_session_once_and_still_answers(monkeypatch, shop):
+    monkeypatch.setattr(start, "spawn", lambda args: 4242)
+    run_dir = seat_run()
+    started = event("start", sid="s1", cwd=shop,
+                    env={"MOXI_MEMORY_SNAPSHOT": str(run_dir)})
+    assert listener.start(started) == LINE_WITH_LABEL
+    assert listener.start(started) == LINE_WITH_LABEL
+    listener.fire(seat_event("turn", run_dir))
+    # A clear gives the seat a new session id, which is recorded too.
+    listener.start(seat_event("start", run_dir, sid="s2", harness="codex"))
+    assert [(line["session"], line["harness"]) for line in ledger_lines()] == [
+        ("s1", "claude"), ("s2", "codex")]
+
+
+def test_every_seat_of_every_snapshot_writes_the_one_ledger(monkeypatch):
+    monkeypatch.setattr(start, "spawn", lambda args: 4242)
+    listener.fire(seat_event("turn", seat_run("aaaaaaaaaaaa", "x"), sid="a"))
+    listener.fire(seat_event("turn", seat_run("bbbbbbbbbbbb", "y"), sid="b"))
+    assert [(line["snapshot"], line["run"]) for line in ledger_lines()] == [
+        ("aaaaaaaaaaaa", "x"), ("bbbbbbbbbbbb", "y")]
+
+
+def test_outside_a_seat_nothing_is_recorded(monkeypatch, shop):
+    spawned = []
+    monkeypatch.setattr(start, "spawn", lambda args: spawned.append(args) or 4242)
+    listener.start(event("start", cwd=shop))
+    listener.fire(event("turn", sid="s1"))
+    assert spawned == [["--turn", "claude", "s1"]]
+    assert ledger_lines() == []
+
+
+def test_a_seat_whose_run_dir_is_no_run_starts_no_ingest_and_breaks_nothing(
+        monkeypatch, tmp_path, caplog):
+    spawned = []
+    monkeypatch.setattr(start, "spawn", lambda args: spawned.append(args) or 4242)
+    with caplog.at_level("WARNING", logger="moxi.memory"):
+        assert listener.fire(seat_event("turn", tmp_path / "elsewhere")) is None
+    assert spawned == [] and ledger_lines() == []
+    assert "runs ledger" in caplog.text
+
+
 # -- the lists ------------------------------------------------------------------------------
 
 def test_with_comms_both_lists_show_five_each_and_the_second_leaves_out_the_first(

@@ -208,8 +208,13 @@ def names(env: Mapping[str, str] | None = None) -> dict[str, str]:
 def ledger_sessions(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """Every session the runs ledger names: each line's `session`. A line that doesn't
     read as one is skipped."""
+    return sessions_in_ledger(ledger_path(env))
+
+
+def sessions_in_ledger(ledger: Path) -> tuple[str, ...]:
+    """Every session the runs ledger at `ledger` names, as `ledger_sessions` reads them."""
     try:
-        text = ledger_path(env).read_text(encoding="utf-8")
+        text = ledger.read_text(encoding="utf-8")
     except (FileNotFoundError, NotADirectoryError):
         return ()
     out: dict[str, None] = {}
@@ -751,6 +756,7 @@ __all__ = [
     "remove_stale_parts",
     "remove_tree",
     "sessions_api",
+    "sessions_in_ledger",
     "snapshots_dir",
     "write_config_copies",
     "write_toml",

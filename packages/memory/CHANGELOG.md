@@ -25,6 +25,22 @@
   likely to carry the prompt or its plan (its opening, and the records sharing most of
   its words, rarer words weighing more), listed for the person to settle before the cut
   runs. The manifest keeps a SHA-256 of the prompt, never its text.
+- A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
+  variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
+  the snapshot (the session table and recall log copied in, the run's lock, and the
+  run's protected paths: live notes folders, every installed module's folders but the
+  core's, transcript and archive folders and harness history files, each with its kind,
+  memory's data folder with the snapshot's frozen notes as its exception). A launch from
+  inside a seat runs on its snapshot. A snapshot whose cut list can't be read is refused.
+- The snapshot-read guard, `memory.snapshot-read`, registered with turns: in a session
+  whose launch set `MOXI_MEMORY_SNAPSHOT` (now in memory's `SESSION_ENV`), while the new
+  setting `guard.snapshot_read` is on (by default, and in every snapshot's config copy), it
+  refuses a call that names or searches above a protected place, a write anywhere in the
+  snapshot, and a loopback address outside the file tools, and refuses a call it can't
+  judge. memory now needs moxi-sessions 0.2.11, with `named_under`'s `exceptions` and
+  `find_loopback` from its interface 12.
+- In a seat memory's listener records the session in `snapshots/runs.jsonl`, which every
+  later snapshot leaves out, and starts no ingest.
 - New settings `snapshot.exclude_notes`, `snapshot.notes_dirs`, `snapshot.marker_files`,
   `snapshot.marker_min_words` (8), `snapshot.review_days` (7) and
   `snapshot.review_shown` (30). memory needs moxi-sessions with interface 12 and

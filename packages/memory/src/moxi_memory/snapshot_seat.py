@@ -572,6 +572,34 @@ def load_protected(run_dir: str | os.PathLike) -> Protected:
                          f"({exc})") from None
 
 
+def record_session(run_dir: str | os.PathLike, harness: str, session_id: str, *,
+                   at: float | None = None) -> bool:
+    """Write the session that runs in the seat of the run folder `run_dir` to the runs
+    ledger beside the snapshots (`snapshot.RUNS_LEDGER`), unless the ledger names it
+    already: one line, `session`, `harness`, `snapshot` (the snapshot's folder name), `run`
+    (the launch id) and `at`, appended in one write so seats writing at once don't mix
+    their lines; the ledger never rolls over. Returns whether it wrote. Raises ValueError when `run_dir` is not a run
+    folder of a snapshot and `OSError` when the ledger can't be written."""
+    import time
+
+    run = Path(run_dir)
+    if not run.is_absolute() or run.parent.name != snapshot.RUNS_DIR:
+        raise ValueError(f"{run} is not a snapshot's run folder")
+    snapshot_dir = run.parent.parent
+    ledger = snapshot_dir.parent / snapshot.RUNS_LEDGER
+    if not snapshot_dir.is_dir():
+        raise ValueError(f"{run} is not a snapshot's run folder")
+    if session_id in snapshot.sessions_in_ledger(ledger):
+        return False
+    from moxi import files
+
+    files.append_record(ledger, {"session": session_id, "harness": harness,
+                                 "snapshot": snapshot_dir.name, "run": run.name,
+                                 "at": time.time() if at is None else at},
+                        max_bytes=None, durable=True)
+    return True
+
+
 def _text(value: Any) -> str:
     if not isinstance(value, str) or not value:
         raise TypeError(f"{value!r} is not a path or kind")
@@ -603,6 +631,7 @@ __all__ = [
     "load_protected",
     "make_snapshot_run",
     "protected_paths",
+    "record_session",
     "snapshot_plan",
     "write_protected",
     # keep-sorted end
