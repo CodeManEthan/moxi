@@ -837,7 +837,7 @@ LIGHT = ("moxi_comms.daemon", "moxi_comms.cli", "moxi_comms.client",
          "moxi_comms.listeners", "moxi_comms.listener", "moxi_comms.reserved",
          "moxi_comms.module", "moxi_comms.mcp", "moxi_comms.mcp.tokens",
          "moxi_comms.adapters.session", "moxi_comms.adapters.claude_shim",
-         "moxi_comms.adapters.codex", "moxi_comms.adapters.opencode",
+         "moxi_comms.adapters.codex", "moxi_comms.adapters.opencode_hosted",
          "moxi_comms.api")
 
 

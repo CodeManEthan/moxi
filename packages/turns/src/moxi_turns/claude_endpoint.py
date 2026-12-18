@@ -238,6 +238,10 @@ REPORT_REPLIES_KEPT = 128
 #: One long context ask waits this many milliseconds per HTTP request. Claude Code caps
 #: one mod HTTP request at 30 seconds, so the runner polls before that cap.
 CONTEXT_WAIT_MS = 20_000
+#: The longest a Stop can take on the runner's path: the runner asks `/ask/stop` in one
+#: mod HTTP request under the same 30 second cap, so the Stop bound and the runner's 1 s
+#: margin stay 4 s under it.
+STOP_CEILING_S = 25.0
 #: The prompt of the turn a held steer opens. Claude Code sends the held note with the
 #: session's next request, beside this prompt, so the prompt does not repeat its text.
 HELD_PROMPT = ("A note came in as your last turn ended, after its last request, so it "
@@ -298,6 +302,7 @@ class ClaudeHarness(Harness):
                      "reply-text",
                      "environ", "fork", "keep", "stale-agents"})
     live_wait_s = LIVE_WAIT_S
+    stop_ceiling_s = STOP_CEILING_S
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
@@ -388,7 +393,7 @@ class ClaudeHarness(Harness):
         table, health = load_table(self.guards)
         return self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
-            "stop_wait_ms": int(ep.stop_wait_s * 1000),
+            "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(),

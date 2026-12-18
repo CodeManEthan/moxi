@@ -15,7 +15,9 @@ non-synthetic request, read forward once and held in memory per (session, agent)
 Context is a request's input tokens, cache reads and writes included. The agent's source
 is built from the call: on Codex the call's `record_path` is the agent's own rollout;
 elsewhere it is the session's `subagents()` entry for the agent, found from the session's
-own file.
+own file (on OpenCode its database, the agent a child session). An OpenCode call is read
+by the allowlist under OpenCode's own tool names (`moxi_usage.allowlist.view`), and its
+record once per tool call, request and marker (`moxi_usage.stop.Rereads`).
 
 **Bands.** The return tools (`ceiling.return_tools`) are allowed before any measurement.
 At or above `warn_tokens` of growth, the call that creates the agent's warn marker gets
@@ -241,9 +243,10 @@ class _Agent:
 
     __slots__ = ("source", "baseline", "latched", "warned", "cursor", "fold",
                  "open_ids", "context_window", "provider", "prompt", "scope",
-                 "scope_checked", "handoff_root", "history_start", "commits", "lock")
+                 "scope_checked", "handoff_root", "history_start", "commits", "rereads",
+                 "lock")
 
-    def __init__(self):
+    def __init__(self, harness: str | None = None):
         self.source = None
         self.baseline: int | None = None
         self.latched: tuple[int, int] | None = None     # (hard, growth)
@@ -261,6 +264,9 @@ class _Agent:
         self.handoff_root: str | None = None
         self.history_start: int | None = None
         self.commits = None
+        from .stop import Rereads
+
+        self.rereads = Rereads(harness)
         self.lock = _thread.allocate_lock()
 
 
@@ -273,7 +279,7 @@ def _agent(harness: str, session_id: str, agent_id: str) -> _Agent:
     with _lock:
         found = _agents.get(key)
         if found is None:
-            found = _agents[key] = _Agent()
+            found = _agents[key] = _Agent(harness)
         return found
 
 
@@ -356,13 +362,15 @@ def decide(call, *, now: float | None = None, env=None):
 def _wrap_up(call, r: Rules, growth: int, current: int | None, *, scope: Scope | None = None,
              handoff_root: str | None = None):
     """Past the hard mark: the allowlist's yes lets the call run; else the deny text."""
-    from .allowlist import allowed
+    from .allowlist import allowed, view
 
     env = getattr(call, "env", None)
     home = env.get("HOME") if isinstance(env, dict) else None
     handoff_roots = r.handoff_roots + ((handoff_root,) if handoff_root else ())
     commands = scope.allow_commands if scope is not None else r.allow_commands
-    ok, why = allowed(getattr(call, "tool", None), getattr(call, "input", None),
+    tool, tool_input = view(getattr(call, "harness", None), getattr(call, "tool", None),
+                            getattr(call, "input", None))
+    ok, why = allowed(tool, tool_input,
                       getattr(call, "cwd", None), handoff_roots=handoff_roots,
                       work_roots=r.work_roots, commands=commands, home=home)
     if ok:
@@ -434,6 +442,7 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
         agent.scope_checked = False
         agent.handoff_root = None
         agent.history_start = None
+        agent.rereads.clear()
         if agent.commits is not None:
             agent.commits.restart()
     hard_crossed = False
@@ -447,6 +456,8 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
         return point
 
     for record in batch.records:
+        if agent.rereads.again(record):
+            continue
         if (record.kind == "marker" and record.marker == "session_meta"
                 and _first_line(record)):
             # Only line 1 is this thread's own; a later session_meta is carried from
@@ -641,6 +652,8 @@ def _agent_source(sessions, call, harness: str, session_id: str, agent_id: str):
         main, _held_by, _why = find_session(sessions, session_id, harness)
         if main is None:
             return None
+    if harness == "opencode" and getattr(main, "agent_id", None) == agent_id:
+        return main
     entry, _why = find_agent(sessions, main, agent_id)
     return entry.source if entry is not None else None
 

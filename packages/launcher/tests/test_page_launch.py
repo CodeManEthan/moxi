@@ -573,6 +573,8 @@ def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
     if row.name == catalog.EXTRA:
         return ["--verbose"], {}
     if row.type == "list" or row.repeatable:
+        if row.items == "setting" or row.name == "config":
+            return ["edit=deny"] if row.name == "permission" else ["x.y=1"], {}
         return [str(work), str(work / "b")], {}
     if row.type == "path":
         return str(work), {}
@@ -600,9 +602,10 @@ EVERY_ROW = [(harness, name, layer)
              if _has_other_value(harness, name)
              for layer in ("defaults", "seat")
              if not (layer == "defaults" and name in presets.PER_SEAT)
-             # A plain harness's seat keeping skills is refused at check.
-             if not (layer == "seat" and catalog.plain(harness)
-                     and name in presets.REFUSED_UNCARRIED)]
+             # A plain harness's seat keeping skills is refused at check, and so
+             # is an OpenCode seat's.
+             if not (layer == "seat" and name in presets.REFUSED_UNCARRIED
+                     and (catalog.plain(harness) or harness == "opencode"))]
 
 
 def _resolved(request) -> tuple:

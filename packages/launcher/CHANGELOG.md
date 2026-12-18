@@ -7,6 +7,165 @@
   `queue list` hold every matching rotation entry until that reset. An unread reset
   holds for 24 hours and says so in the notice. `moxi launcher queue release --room
   ENTRY` clears the hold early. The launcher never runs `agy usage` for this check.
+- An OpenCode launch with a comms name now runs comms' OpenCode wrapper
+  (`moxi comms opencode`), as a Codex launch runs its wrapper: OpenCode's
+  `identity` trait is `wrapper`, the composer hands the wrapper the host's
+  flags with the options and instructions files, and a headless launch gives
+  it the headless flags. Extra flags on a named launch are refused by the
+  trait for every wrapper harness, and the brief reader reads a headless
+  comms launch of any catalog harness as wrapped.
+
+- OpenCode now takes the `skills` keep-list through `permission.skill`, denying every
+  name and allowing the kept names. Every OpenCode launch hashes its full sorted config
+  object and records that hash as `skills_hash`; turns' host reads the object from the
+  matching hash-named private JSON file.
+- A queued OpenCode build gets the queue's `1x` notice and `1.5x` stop only when turns'
+  OpenCode host can start and turns reports both tool points for the run's resolved
+  profile environment. An unmarked run records the reason and points to `moxi install
+  turns`. A lost launch retried with its request id keeps the mark choice stored when the
+  run was picked, even if the placed plugin changed meanwhile.
+- Pi sessions now run child presets. A Pi fork child waits for its parent's recorded
+  session file to hold the prompt it copies, including at the first prompt; it is refused
+  before launch on the OpenAI Responses and Codex APIs, and a provider whose fork cache
+  read has not been measured adds one warning line to the parent. Tool limits compose
+  Pi's `--tools` set through turns' map, keep `bash` for a reporting command, and admit
+  `codemode` only when the list names it.
+- Child keys `parent_reminder` (text, default empty) and `parent_reminder_calls` (a
+  count, default 0). While the child is on, the text is added to each prompt you type
+  in the parent, whether or not the child fires, and with a count N above 0 after every
+  Nth main-loop tool call of a turn; subagent calls are not counted. The new after-tool
+  row's floor keeps turns from asking it on a launch with no such child. `presets
+  check` refuses a negative count (`child-key`) and warns about a count with no text. A
+  fork child whose preset sets `parent_instructions` or `parent_reminder` ends its first
+  turn with a line telling it that it is that child: `You are NAME. Don't call NAME; do
+  that work yourself.`
+- Child key `fork_notice` (text, default empty): the line a fork child's first turn ends
+  with, as written, in place of the general one. A fork that sets it gets the line even
+  when its parent is told nothing about it.
+- The relaunch handoff's line, the pointer handoff and the director's `handoff` refusal
+  leave out `moxi sessions read` for a session its children refuse that command, as
+  turns' `refused_command` answers; a turns without that helper refuses nothing.
+- An ask by name, `moxi launcher child NAME "<what>"`, no longer ends a running
+  `until-report` child. Under `refire = "replace"`, the default, it used to start a new
+  firing at once that ended the running one; now every ask of an `until-report` child
+  goes through the child's feed whatever `refire` says: it fires only when no child runs
+  and nothing waits, and otherwise is queued and steered into the running child's turn
+  under `The main agent asks:`. `refire` now decides only what a prompt's firing does.
+  The ask and every firing the feed makes register with turns' `keep_open`: while the
+  parent's endpoint holds an invocation of the child `open` or `in-flight`, nothing is
+  registered or ended and the ask is queued for that child. Under `replace` each
+  prompt's firing is the one later asks go to, a failed start frees the feed under
+  either value, and a prompt that can't write the feed's state still fires. A child that
+  can take a steer (a `session`-route child on a harness turns steers) is told on its
+  first turn that asks arrive in its turn; under `feed` the existing line now has the
+  same condition. `moxi launcher child --wait` prints `queued for its running fork` for
+  a queued ask and does not wait on it. Reply feeds (`parent_replies`) still need
+  `refire = "feed"`.
+- A child preset's new `brief_add` key adds its own text to the brief its one brief way
+  gives (`brief`, `brief_file` or `brief_from`): below that brief after a blank line,
+  ahead of the text that fired the child, and in the first text of a brief in two parts.
+  It is not a brief way of its own; `presets check` refuses a `brief_add` with no brief
+  (`child-key`).
+- A Pi launch with a comms identity now runs through comms' Pi wrapper (`moxi comms pi --name ... --session-id ... -- <pi flags>`); a named headless launch gives the wrapper its headless flags and brief.
+
+- OpenCode launches take the launcher's one compaction setting in every mode. With
+  compaction off, the default, each launch sets `OPENCODE_DISABLE_AUTOCOMPACT=1` and
+  `compaction.auto = false` in its composed config object; with it on, OpenCode keeps
+  its own config. A caller's copy of the environment switch is always removed.
+- The launcher page's Launches list reads each launch's run from its row: `/api/launches`
+  and the `launches` topic carry a `run` field, read as `moxi launcher log` reads it
+  (`running`, `ended`, `gone` or `-`, null when it can't be read). A started launch no
+  longer reads "ended" while the live launches' states are still loading or failed, a
+  running command launch reads "running", and `moxi launcher run --help` says a launch
+  into a slot that does not exist is refused, naming `moxi slots create N`.
+- `moxi launcher fork` forks a Pi session: the fork runs `pi --fork PARENT_FILE
+  --session-id NEW`, naming the parent by the session file its newest ready recorded
+  (kept as a `record-path` launch event), and waits up to 30 seconds for that file to
+  hold a whole message. It is refused `no-record-file` when the parent recorded no file
+  and `no-parent-file` when the file holds no conversation in time. With no model on its
+  row it runs the parent file's newest model as `provider/model`.
+- A Pi launch settles its folder's trust on the command line, as a Codex launch does:
+  the new `trust_cwd` row passes `--approve`; with it off, Pi's own `trust.json` decides
+  when it saves a decision for the folder or one above it, and with none the launch
+  passes `--approve` for this launch only. The launch records the case as its `trust`
+  value and never writes `trust.json`.
+- Pi has a sign-in check, `pi auth check --no-refresh --model <model>`. A
+  `[catalog.signin]` table may name a `model_flag`, which passes the launch's model to the
+  status command; a read with no model is `unknown`.
+- An OpenCode launch with turns now runs under turns' OpenCode host
+  (`moxi-turns-opencode-host`): with a window in a terminal or a slot, and
+  without one headless, where the deliverer ends the host when the turn that
+  took its first turn ends. The launch's config object goes in the host's
+  private options file, its identity block, instructions and posture in the
+  host's instructions file, and its first turn through turns. Resume and fork
+  go through the host (`--resume`, `--fork`). Without the host a launch falls
+  back to `opencode` or `opencode run` with one warning line. Flags passed on
+  are refused under the host, which takes only its own flags. The tick learns
+  an `opencode run --format json` launch's session id from its run log.
+- A child with `refire = "feed"` and `lifetime = "until-report"` that starts a new
+  launch no longer waits for a slow brief. Its `brief_from` builder is called with
+  `later_ok` set and may return the brief's first text with a function that builds the
+  rest; the child starts on the first text, and the firing steers the rest into its turn
+  under "The rest of your brief:" through the feed, as a new `brief` entry bound to that
+  firing. A rest that fails, overruns the brief bound or gives nothing sends one line
+  saying so. A builder that returns text alone, and every other child, waits for the
+  whole brief as before.
+- A child's `parent_instructions` reach the parent whole. The `start` row gives them to
+  turns as kept text, taken off the start total before the other start entries share
+  it, and cut only when they pass the whole total; the lines for children that start
+  only when asked stay plain text. `presets check` warns (`child-warning`) when one
+  child's instructions pass the smallest start total turns gives any harness, and when a
+  seat's children's instructions together pass its harness's start total or take more
+  than half of it. `preview` of such a launch prints the start context's shares with
+  the instructions kept, and the same seat warnings (`start_plan` in `--json`). With a
+  turns too old to keep text whole, the instructions go as plain start text as before,
+  and `presets check` and `preview` say so once in place of the shares.
+- OpenCode launches now compose with OpenCode's own composer instead of the
+  general plain one. In a terminal or a slot a launch starts as
+  `opencode <folder>` with its first turn on `--prompt`; headless it runs
+  `opencode run` with the first turn as the message words and `--dir <folder>`.
+  New rows set one composed config object, handed over in
+  `OPENCODE_CONFIG_CONTENT` and never written to OpenCode's config files:
+  `small_model`, `steps` and `variant` (per agent, refused `needs-agent` with no
+  `agent` row; `variant` stays `--variant` headless), `permission` (a posture
+  row of `<tool>[.<pattern>]=allow|ask|deny` settings), `mcp_off`,
+  `instruction_files`, `subagent_depth`, and `config` (repeatable
+  `<dotted key>=<value>` settings under the rows; a key a row, the posture or an
+  owner sets is refused `config-key`, naming it). `--no-read-claude-code`
+  keeps a launch from reading Claude Code's folders. A launch takes no comms
+  name, standing instructions or skills keep-list in these modes
+  (`not-carried`); resume and fork now refuse it `harness-not-reached` in place
+  of `plain-harness`. `--dir` is no longer a held OpenCode flag: the launch's
+  folder is the `cwd` row's.
+- A wrap-up turns can't confirm (`unconfirmed`) or can't hand to the run
+  (`unreachable`) is no longer silent: the job's notify name is told once, `queue list`'s
+  running row and the waiter's line say the run may go on to its wall clock, with the
+  time, and each names `moxi launcher queue remove --end <job>`. The waiter holds one
+  wait on an unconfirmed steer's delivery while the run lives, keeps a late start until
+  its record is written, and reads it once more at the run's end before `ended`. The
+  second `wrap` event (`started`, detail `late`) clears the warning.
+  `queue list --json` gives each running job's `wrap` record.
+- A rotation limit rule may set `plan` to the harness whose plan readings it reads;
+  without it, the entry harness is used as before. A cross-plan entry warns that Moxi
+  cannot inspect the lane's sign-in. The queue checks room against the plan harness's
+  compatible account while launching on the entry's own account.
+- A harness's catalog says in `[catalog.traits]` what the launcher does with its launched
+  session: whether turns reads it and how it is found (`turns`), whether a directed wait
+  reads its agents list (`agents`), whether the launcher resumes, parks and relaunches
+  it (`resume`) and forks it (`fork`), whether it reads its prompt cache (`cache`),
+  whether its launches carry a comms name (`identity`), and whether its first turn may
+  ride a Windows batch file's command line (`batch_prompt`). Exit, the directed waits,
+  the first turn's sender, the screens loop, the batch-file check, resume, fork, park,
+  relaunch, keep-warm, recycle, cache and transcript reads, identity defaults and
+  sequences, and a queued run's wrap-up (its steer, its first-turn check and its entry's
+  `wrap_marks` notes) read these traits (`catalog.traits`) in place of the harness's name
+  or its being plain; Claude's and Codex's files declare the answers they had, so neither
+  changes, and a plain harness's file takes no table. An act a harness's traits don't
+  allow is refused `harness-not-reached`, or `plain-harness` as before for a plain
+  harness.
+  `catalog.refuse_plain` is removed: `catalog.not_reached` gives the refusal.
+- Home marks Pi's five-minute default cache lifetime as estimated, since no launch
+  request chose that lifetime.
 - A queued round job for a round's own step (`--round` and `--step` with no `--stage`,
   such as a design re-check or a retro) on Antigravity now adds its step's scratch
   folder to agy's reach, after the hand-off folder, as a staged job adds its stage's.

@@ -147,6 +147,20 @@ def test_usage_checks_the_rule_and_its_absence_is_a_warning():
     assert wrap_only.has_rule
 
 
+def test_a_cross_harness_plan_is_accepted_with_an_account_warning():
+    write(FILE)
+    found = presets.read()
+    item = rotation.entry("opencode", {
+        "limit": {"plan": "codex", "marks": [{"window": "5h", "percent": 90}]},
+    })
+    [problem] = rotation.check_entry(item, found, check_rule=lambda harness, rule: [])
+    assert (problem.key, problem.code, problem.level) == (
+        "limit.plan", "plan-account-unchecked", "warning")
+    assert "same account's plan" in problem.problem
+    assert "Moxi cannot inspect OpenCode's sign-in" in problem.problem
+    assert "another account, an API key or another provider" in problem.hint
+
+
 def test_usage_checks_an_entrys_account_even_without_a_limit_rule():
     write(FILE)
     found = presets.read()
@@ -201,22 +215,25 @@ def test_presets_set_and_remove_rotation_keep_every_other_byte(capsys):
     write(FILE)
     assert cli.main(["presets", "set", "rotation", "codex", "preset=project.codex-queue",
                      "off_posture=true", "max_running=2", "accepts=check,trial",
+                     "limit.plan=codex",
                      "limit.marks=[{ window = \"5h\", percent = 90 }]",
                      "limit.when_unknown=go"]) == 0
     assert "rotation.codex: made" in capsys.readouterr().out
     text = presets.path().read_text()
     assert text.startswith(FILE)
-    assert 'limit = {marks = [{window = "5h", percent = 90}], when_unknown = "go"}' in text \
-        or "limit = { marks" in text, text
+    assert ('limit = {plan = "codex", marks = [{window = "5h", percent = 90}], '
+            'when_unknown = "go"}') in text or "limit = { plan" in text, text
     [item] = rotation.entries(presets.read())
     assert (item.preset, item.off_posture, item.max_running, item.accepts) == (
         "project.codex-queue", True, 2, ("check", "trial"))
-    assert dict(item.limit) == {"marks": [{"window": "5h", "percent": 90}],
+    assert dict(item.limit) == {"plan": "codex",
+                                "marks": [{"window": "5h", "percent": 90}],
                                 "when_unknown": "go"}
     assert cli.main(["presets", "set", "rotation", "codex", "target=slot", "--unset",
                      "limit.when_unknown"]) == 0
     [item] = rotation.entries(presets.read())
-    assert dict(item.limit) == {"marks": [{"window": "5h", "percent": 90}]}
+    assert dict(item.limit) == {"plan": "codex",
+                                "marks": [{"window": "5h", "percent": 90}]}
     assert item.target == "slot"
     capsys.readouterr()
     assert cli.main(["presets", "list"]) == 0

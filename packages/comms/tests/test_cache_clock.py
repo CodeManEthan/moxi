@@ -720,11 +720,11 @@ def test_a_rejected_or_unreadable_record_is_held_and_said_once(rig, adapters, tm
 
 from types import SimpleNamespace  # noqa: E402
 
-from moxi_comms.adapters import opencode as oc  # noqa: E402
+from moxi_comms.adapters import opencode_record  # noqa: E402
 from moxi_comms.adapters import opencode_roster  # noqa: E402
 from moxi_comms.adapters.codex import CodexAdapter  # noqa: E402
 from moxi_comms.adapters.codex_roster import CodexAgent  # noqa: E402
-from fake_opencode import FakeOpenCode, install  # noqa: E402
+from opencode_host_kit import hosted_adapter  # noqa: E402
 from fake_turns import FakeSession, fake_find  # noqa: E402
 
 
@@ -874,73 +874,43 @@ def test_a_reregister_inside_a_launch_reports_the_held_thread(
     ("not an object", None),
 ])
 def test_the_default_agent_is_named_only_by_opencodes_rule(config, expected):
-    assert oc.default_agent_model(config) == expected
+    assert opencode_record.default_agent_model(config) == expected
 
 
 @pytest.fixture
-def oc_wrapper(rig, tmp_path, monkeypatch):
-    fake = FakeOpenCode(password="pw", default_model="opencode/minimax-m3.1-flash-free",
-                        heartbeat=0.5).start()
-    stub = install(tmp_path / "bin")
-    monkeypatch.setenv("FAKE_OPENCODE_DIR", str(tmp_path / "fake-events"))
+def oc_wrapper(rig, tmp_path):
     made = []
+    numbers = __import__("itertools").count(1)
 
-    class Handle:
-        alive, returncode = True, None
-
-        def wait_listening(self, timeout=None):
-            return fake.url
-
-        def stop(self):
-            pass
-
-    def build(*, start=True):
-        agent = opencode_roster.OpenCodeAgent(
-            qualified=CODER_Q, name="coder", scope="proj-a",
-            cwd=str(tmp_path / "work"), session_file=opencode_roster.session_path(CODER_Q),
-            models=["opencode/minimax-m3.1-flash-free"])
-        (tmp_path / "work").mkdir(exist_ok=True)
-        adapter = oc.OpenCodeAdapter(agent, binary=str(stub), spawn=False, server=Handle(),
-                                     password="pw", autoreconnect=False,
-                                     backoff=__import__("itertools").repeat(0.05), clock=rig.clock,
-                                     status_sink=lambda text: None, layer_one=False)
+    def build(*, start=True, db_path="opencode.db", agent_model=None, fail_reads=False):
+        if agent_model is None and not fail_reads:
+            agent_model = {"agent": "build", "model": "anthropic/claude-x"}
+        adapter, _session = hosted_adapter(
+            rig, tmp_path, qualified=CODER_Q, session_id=f"ses-{next(numbers)}",
+            db_path=db_path, agent_model=agent_model, fail_reads=fail_reads,
+            autoreconnect=False, backoff=__import__("itertools").repeat(0.05),
+            status_sink=lambda text: None)
         adapter.reports = watch_reports(adapter)
-        fake.on_log = adapter.on_log_line
         made.append(adapter)
         if start:
             adapter.start()
         return adapter
 
-    build.fake = fake
-    build.events = lambda: [json.loads(x) for x in
-                            (tmp_path / "fake-events" / "events.jsonl").read_text()
-                            .splitlines()] if (tmp_path / "fake-events" /
-                                               "events.jsonl").exists() else []
-    build.cwd = str(tmp_path / "work")
     yield build
     for adapter in made:
         adapter.stop()
-    fake.stop()
 
 
-def test_register_carries_the_db_and_the_agent_model_from_the_servers_env(
-        rig, oc_wrapper, monkeypatch, tmp_path):
-    monkeypatch.setenv("FAKE_OPENCODE_DB", str(tmp_path / "data" / "opencode.db"))
-    monkeypatch.setenv("FAKE_OPENCODE_CONFIG",
-                       json.dumps({"agent": {"build": {"model": "anthropic/claude-x"}}}))
-    oc_wrapper()
+def test_register_carries_the_db_and_the_agent_model(rig, oc_wrapper, tmp_path):
+    db = tmp_path / "data" / "opencode.db"
+    oc_wrapper(db_path=str(db))
     b = binding(rig)
-    assert b.cache_source == str(tmp_path / "data" / "opencode.db")
+    assert b.cache_source == str(db)
     assert b.agent_model == {"agent": "build", "model": "anthropic/claude-x"}
-    runs = [e for e in oc_wrapper.events() if e["event"] in ("db path", "debug config")]
-    assert runs and all(e["password"] and e["cwd"] == oc_wrapper.cwd for e in runs), \
-        "both ran under the server's environment, in the agent's working directory"
 
 
-def test_commands_that_fail_report_nothing(rig, oc_wrapper, monkeypatch):
-    monkeypatch.delenv("FAKE_OPENCODE_DB", raising=False)
-    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", "fail")
-    adapter = oc_wrapper()
+def test_commands_that_fail_report_nothing(rig, oc_wrapper):
+    adapter = oc_wrapper(fail_reads=True)
     b = binding(rig)
     assert b.cache_source is None and b.agent_model is cache.MISSING
     assert [r for reg, r in adapter.reports if reg][0] == {"agent_model": None,
@@ -949,27 +919,25 @@ def test_commands_that_fail_report_nothing(rig, oc_wrapper, monkeypatch):
 
 def test_a_new_session_then_its_first_turn(rig, oc_wrapper):
     adapter = oc_wrapper()
-    sid = adapter.session_id
+    sid = adapter.thread_id
     ready = [r for reg, r in adapter.reports if not reg]
     assert ready[0]["session_id"] == sid and ready[0]["turned"] is False
     assert binding(rig).turned is False
-    oc_wrapper.fake.prompt(sid, oc.mint_message_id(), text="typed", source="tui")
-    oc_wrapper.fake.finish(sid)
+    adapter.fake.start_turn()
+    adapter.fake.end_turn("answer")
     wait_until(lambda: binding(rig).turned)
     assert [r for reg, r in adapter.reports if not reg][-1]["turned"] is True
 
 
 def test_every_launch_registers_a_new_session(rig, oc_wrapper):
-    """A second launch, and one over an unreadable file, each register
-    `new_session: true`, read no session file, and start their session unturned."""
     first = oc_wrapper()
-    sid = first.session_id
+    sid = first.thread_id
     first.stop()
     wait_until(lambda: CODER_Q not in rig.daemon.bindings)
     second = oc_wrapper()
     reg = [r for reg, r in second.reports if reg][0]
     assert reg["new_session"] is True and "session_id" not in reg
-    assert second.session_id != sid
+    assert second.thread_id != sid
     assert [r for reg, r in second.reports if not reg][0]["turned"] is False
     second.stop()
     wait_until(lambda: CODER_Q not in rig.daemon.bindings)
@@ -977,96 +945,35 @@ def test_every_launch_registers_a_new_session(rig, oc_wrapper):
     third = oc_wrapper()
     assert [r for reg, r in third.reports if reg][0]["new_session"] is True
     assert [r for reg, r in third.reports if not reg][0]["turned"] is False
-    assert third.session_id not in (sid, second.session_id)
+    assert third.thread_id not in (sid, second.thread_id)
 
 
 def test_a_re_register_inside_a_launch_reports_the_held_session(rig, oc_wrapper):
     adapter = oc_wrapper()
-    sid = adapter.session_id
+    sid = adapter.thread_id
     adapter.reregister()
     reg = [r for reg, r in adapter.reports if reg][-1]
     assert (reg["new_session"], reg["session_id"], reg["turned"]) == (False, sid, False)
-    oc_wrapper.fake.prompt(sid, oc.mint_message_id(), text="typed", source="tui")
-    oc_wrapper.fake.finish(sid)                      # the launch's first turn
+    adapter.fake.start_turn()
+    adapter.fake.end_turn("answer")
     assert wait_until(lambda: binding(rig).turned)
     adapter.reregister()
     reg = [r for reg, r in adapter.reports if reg][-1]
     assert (reg["new_session"], reg["session_id"], reg["turned"]) == (False, sid, True)
 
 
-def restart_oc_server(adapter, oc_wrapper, monkeypatch) -> None:
-    """The launch's server dies and `supervise_port` starts it again on the same fake,
-    which keeps its sessions as OpenCode's database would."""
-
-    class Restarted:
-        alive, returncode = True, None
-
-        def start(self):
-            pass
-
-        def wait_listening(self, timeout=None):
-            return oc_wrapper.fake.url
-
-        def stop(self):
-            pass
-
-    monkeypatch.setattr(adapter, "_new_server", lambda model: Restarted())
-    adapter.spawn = True
-    adapter.server.alive = False                      # the server died
-    assert adapter.supervise_port()                   # a server restart
-
-
-def test_a_server_restart_after_the_first_turn_keeps_the_session_turned(
-        rig, oc_wrapper, monkeypatch):
-    """No restart inside a launch makes its session fresh again: after the first turn
-    ends, the reports a server restart sends, and a `register` after it, still say
-    `turned: true`."""
-    adapter = oc_wrapper()
-    sid = adapter.session_id
-    idles = []
-    real_idle = adapter._on_idle
-    adapter._on_idle = lambda: (real_idle(), idles.append(sid))
-    oc_wrapper.fake.auto = False                     # the test ends the turn itself
-    oc_wrapper.fake.prompt(sid, oc.mint_message_id(), text="typed", source="tui")
-    oc_wrapper.fake.finish(sid)                      # the launch's first turn
-    # The turn's end is two events (`session.status` idle, then `session.idle`); both
-    # are handled before the restart, so no late idle raises `turned` after it.
-    assert wait_until(lambda: len(idles) == 2)
-    assert adapter._turned(sid) and wait_until(lambda: binding(rig).turned)
-    first = adapter.generation
-    mark = len(adapter.reports)
-    restart_oc_server(adapter, oc_wrapper, monkeypatch)
-    assert adapter.generation is not first and adapter.session_id == sid
-    adapter.reregister()
-    after = adapter.reports[mark:]
-    assert len(after) >= 3, "the restart reported, and so did the register"
-    assert [(r["session_id"], r["turned"]) for _reg, r in after] == [(sid, True)] * len(
-        after)
-    assert after[-1][0] and after[-1][1]["new_session"] is False
-    assert [r[:2] for r in oc_wrapper.fake.requests].count(("POST", "/session")) == 1
-
-
 def test_an_opencode_launch_never_reads_the_session_file_for_an_id(
         rig, oc_wrapper, monkeypatch):
-    """Start, a first turn, a server restart and a window reopen, with every record
-    read patched to raise."""
-    from moxi_comms.adapters.opencode_window import OpenCodeWindow
+    from moxi_comms.adapters.opencode_hosted import OpenCodeHostedAdapter
 
-    never_read(monkeypatch, oc.OpenCodeAdapter, oc, "read_outcome")
-    oc.update_record(opencode_roster.session_path(CODER_Q),
-                     session_id="ses_ef0000000000000000000000000")
+    never_read(monkeypatch, OpenCodeHostedAdapter, opencode_record, "read_outcome")
+    opencode_record.update_record(opencode_roster.session_path(CODER_Q),
+                                  session_id="ses_ef0000000000000000000000000")
     adapter = oc_wrapper()
-    sid = adapter.session_id
-    assert sid != "ses_ef0000000000000000000000000"
-    oc_wrapper.fake.prompt(sid, oc.mint_message_id(), text="typed", source="tui")
-    oc_wrapper.fake.finish(sid)                      # a first turn
+    assert adapter.thread_id != "ses_ef0000000000000000000000000"
+    adapter.fake.start_turn()
+    adapter.fake.end_turn("answer")
     wait_until(lambda: binding(rig).turned)
-    first = adapter.generation
-    restart_oc_server(adapter, oc_wrapper, monkeypatch)
-    assert adapter.generation is not first and adapter.session_id == sid
-    argv = OpenCodeWindow.argv(SimpleNamespace(binary="/b/oc"), adapter.generation)
-    assert argv[-2:] == ["-s", sid], "the reopened window attaches the launch's session"
-    assert [r[:2] for r in oc_wrapper.fake.requests].count(("POST", "/session")) == 1
 
 
 def test_new_session_comes_from_register_only_and_clears_with_an_id(rig, adapters,

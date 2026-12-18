@@ -97,10 +97,17 @@ def test_a_resume_with_a_brief_sends_it_as_the_message():
     assert got.brief_file is not None and got.brief_file.text.endswith("carry on")
 
 
-def test_a_fork_is_refused_until_it_is_built():
-    with pytest.raises(NotYet) as refused:
+def test_a_fork_names_its_parent_by_its_recorded_file_beside_its_new_id():
+    parent = str(Path("/agent/sessions/--work--/2026_parent.jsonl"))
+    got = compose.compose(values(), ctx(fork_of="parent-session", pi_fork_file=parent))
+    assert list(got.argv) == ["pi", "--fork", parent, *HEAD, *SEAT]
+
+
+def test_a_fork_with_no_recorded_file_is_refused():
+    with pytest.raises(catalog.Refused) as refused:
         compose.compose(values(), ctx(fork_of="parent-session"))
-    assert refused.value.problem == "a fork of a Pi session is not built yet"
+    assert "no-record-file" in refused.value.problem
+    assert refused.value.hint == "the parent has not started a Pi session yet"
 
 
 ROWS = [
@@ -128,7 +135,7 @@ def test_each_pi_row_in_both_modes(row, flags, target):
 def test_the_order_covers_every_row_pi_s_catalog_spells():
     spelled = {name for name, row in catalog.load("pi").rows.items()
                if name not in catalog.launcher() and not row.retired}
-    assert spelled == set(pi.ORDER)
+    assert spelled == {*pi.ORDER, pi.TRUST_ROW}
 
 
 def test_extra_flags_go_after_the_rows_and_before_the_message():
@@ -233,3 +240,42 @@ def test_the_build_mints_a_pi_session_id(monkeypatch):
     minted = got.argv[got.argv.index("--session-id") + 1]
     assert len(minted) == 36
     assert "session_id" not in got.values
+
+
+def test_a_named_launch_runs_through_comms_pi_wrapper():
+    got = compose.compose(values(identity="worker", scope="proj"),
+                          ctx(modules=frozenset({"comms", "turns"}), additions=TURNS))
+    assert list(got.argv) == ["moxi", "comms", "pi", "--name", "worker",
+                              "--scope", "proj", "--session-id", SID,
+                              "--", *SEAT]
+    assert "MOXI_TURNS_ENDPOINT" not in got.env
+    assert not got.warnings
+
+
+def test_a_named_launch_without_comms_warns_that_the_identity_is_ignored():
+    got = compose.compose(values(identity="worker"), ctx(modules=frozenset({"turns"}),
+                                                       additions=TURNS))
+    assert got.warnings == ("identity worker is ignored: comms is not installed",)
+    assert list(got.argv[:2]) == ["pi", "--session-id"]
+
+
+def test_a_named_fork_keeps_its_fork_word_for_the_wrapper():
+    parent = str(Path("/agent/sessions/--work--/2026_parent.jsonl"))
+    got = compose.compose(values(identity="worker"),
+                          ctx(modules=frozenset({"comms", "turns"}), additions=TURNS,
+                              fork_of="parent-session", pi_fork_file=parent))
+    tail = got.argv[got.argv.index("--") + 1:]
+    assert "--fork" in tail and parent in tail
+    assert "--session-id" not in tail
+
+
+def test_a_named_headless_launch_gives_the_wrapper_its_headless_flags():
+    got = compose.compose(values(target="headless", identity="worker"),
+                          ctx(brief="fix it", modules=frozenset({"comms", "turns"}),
+                              additions=TURNS, pi_leg=True))
+    assert got.mode == "print"
+    assert list(got.argv[:5]) == ["moxi", "comms", "pi", "--name", "worker"]
+    assert "--headless" in got.argv and "--brief" in got.argv
+    assert got.argv[got.argv.index("--") + 1] == "--append-system-prompt"
+    assert "-p" not in got.argv
+    assert got.argv[got.argv.index("--brief") + 1].endswith("fix it")

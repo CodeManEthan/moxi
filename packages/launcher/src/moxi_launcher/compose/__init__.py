@@ -1,7 +1,7 @@
 """The composers: one launch's resolved values in, its argv and environment out.
 
 `compose(values, ctx)` is pure. It picks the harness's composer (`compose.claude`,
-`compose.codex`, `compose.pi`, or `compose.plain` for every plain harness, `catalog.plain`), which
+`compose.codex`, `compose.pi`, `compose.opencode`, or `compose.plain` for every plain harness, `catalog.plain`), which
 works out the launch's mode, applies the modes rule, spells every row the mode takes in
 its fixed order, places the opening prompt before every flag, stamps the environment and
 refuses what is past a size limit. `values` are the launch's
@@ -11,11 +11,12 @@ holds everything else a composer reads.
 `context(...)` gathers that `ctx` for one launch: the installed modules, the texts the
 launch names (its brief, handoff and instructions files are read here, and the settings
 its own `--settings` gives when the launcher merges per-run settings), a Codex
-launch's folder trust (`codex_trust`, which reads Codex's config, or `folder_trust`,
-which reads a plain harness's saved JSON) and full model window
+or Pi launch's folder trust (`codex_trust`, which reads Codex's config or Pi's
+`trust.json`, or `folder_trust`, which reads a plain harness's saved JSON), a Pi fork's
+parent session file (`fork.recorded_file`) and full model window
 from its models cache, the skills a launch with a `skills` row would see
 (`skills.installed`), the handoff
-folder, turns' Codex host, for a Claude launch without comms and for a Pi launch,
+folder, turns' Codex host and OpenCode host, for a Claude launch without comms and for a Pi launch,
 turns' launch additions, which write nothing, and for a headless Pi launch with turns,
 whether turns can serve its endpoint here (`pi_leg`).
 
@@ -41,7 +42,7 @@ from moxi.paths import Layout
 
 from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, presets,
                 settings, skills, slots, store)
-from . import claude, codex, common, pi, plain
+from . import claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
                      identity_block, scrub, stamps, write_prompt)
@@ -54,9 +55,11 @@ LINKS = ("turns", "comms", "slots", "projects", "notes", "usage")
 TURNS_INTERFACE = 2
 #: turns' Codex host, its own process.
 HOST = presets.CODEX_HOST
+#: turns' OpenCode host, its own process.
+OPENCODE_HOST = presets.OPENCODE_HOST
 #: The harnesses a launch asks turns' launch additions for, without comms.
 ADDITIONS = ("claude", "pi")
-COMPOSERS = {"claude": claude, "codex": codex, "pi": pi}
+COMPOSERS = {"claude": claude, "codex": codex, "opencode": opencode, "pi": pi}
 
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
@@ -97,6 +100,12 @@ def moxi_command() -> str:
 def host_script() -> str | None:
     """turns' Codex host, or None when it can't start here (`presets.codex_host`)."""
     return presets.codex_host()
+
+
+def opencode_host_script() -> str | None:
+    """turns' OpenCode host, or None when it can't start here
+    (`presets.opencode_host`)."""
+    return presets.opencode_host()
 
 
 def context(values: Mapping[str, object], *, request_id: str,
@@ -175,6 +184,17 @@ def context(values: Mapping[str, object], *, request_id: str,
         trust = codex_trust.settle(
             str(values["cwd"]), launch_env,
             trust_cwd=bool(defaults.get("trust_cwd")))
+    pi_trust = None
+    pi_fork_file = None
+    if harness == "pi":
+        if values.get("cwd"):
+            pi_trust = codex_trust.settle_pi(str(values["cwd"]), launch_env,
+                                             trust_cwd=bool(defaults.get("trust_cwd")))
+        fork_of = (replay or {}).get("fork_of")
+        if fork_of and not (replay or {}).get("resume"):
+            from ..fork import recorded_file
+
+            pi_fork_file = recorded_file(str(fork_of))
     codex_context_window = None
     if harness == "codex" and not compaction_enabled:
         codex_context_window = codex.context_window(values.get("model"), launch_env)
@@ -197,7 +217,8 @@ def context(values: Mapping[str, object], *, request_id: str,
     if values.get("agent"):
         role_found = str(values["agent"]) in presets.roles(
             harness, cwd=values.get("cwd") or None, env=launch_env)
-    host = host_script() if harness == "codex" else None
+    host = (host_script() if harness == "codex"
+            else opencode_host_script() if harness == "opencode" else None)
     additions = None
     if harness in ADDITIONS and "turns" in links and not comms:
         granted = common.commands(values)
@@ -219,6 +240,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    user_settings=user_settings, compaction_enabled=compaction_enabled,
                    codex_context_window=codex_context_window, codex_trust=trust,
+                   pi_trust=pi_trust, pi_fork_file=pi_fork_file,
                    plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,
                    saved_settings=saved_settings, git_dirs=git_dirs,
                    git_line=git_line,
@@ -226,6 +248,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    skills=listing,
                    skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
                    moxi=moxi_command(), host=host,
+                   comms_wrapper=comms and presets.comms_wrapper(harness, comms_api),
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
                                        and presets.comms_codex_resume()),
@@ -403,10 +426,10 @@ def _read(row: str, name: object) -> str | None:
                          f"fix the path, or leave {row} out") from exc
 
 
-__all__ = ["ADDITIONS", "COMPOSERS", "HOST", "LINKS", "TURNS_INTERFACE", "Additions", "Composition",
+__all__ = ["ADDITIONS", "COMPOSERS", "HOST", "LINKS", "OPENCODE_HOST", "TURNS_INTERFACE", "Additions", "Composition",
            "Context", "NoBrief", "NotYet", "PromptFile", "SettingsFile", "TooLong",
            "TurnsAdditions", "Unreadable",
            "build", "compose", "context", "child_env", "first_turn", "host_script",
-           "identity_block", "installed", "launch_additions", "moxi_command",
+           "identity_block", "installed", "launch_additions", "moxi_command", "opencode_host_script",
            "pi_leg_available", "scrub", "stamps",
            "write_prompt"]

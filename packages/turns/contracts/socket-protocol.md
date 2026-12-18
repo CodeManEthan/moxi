@@ -446,7 +446,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `report.ended` | `{invocation, end, reason?, by?}` | `{taken, state, end}` |
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
 | `invocation` | `{invocation}` | `{state, end}` |
-| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?}` | `{state, end}` |
+| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?, keep_open?, lost_notice?}` | `{state, end}`, or `{state, invocation}` when owed |
 | `report` | `{text}` | `{held, reason, invocation}` |
 | `interactions` | `{}` | `{interactions}` |
 | `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
@@ -767,18 +767,23 @@ caller hangs up to stop watching.
 `stops.handle {}` makes this connection the session's one stop handler. Result `{}`, or the
 `stop-handler-taken` error when another connection handles stops. Needs `stop-handler`.
 
-At each Stop the endpoint first checks a reporting child's report, then asks every
-registered `stop` listener. A listener gets a `SessionEvent` whose `turn_id` is the
-Stop's turn and may answer with text to hold the Stop for that reason. Only then, while
-the connection lives, the Stop sends the notification
-`stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
+At each Stop the endpoint first takes a reporting child's report's verdict (its check ran
+when the report was handed in), then asks every registered `stop` listener. A listener gets
+a `SessionEvent` whose `turn_id` is the Stop's turn and may answer with text to hold the
+Stop for that reason. Only then, while the connection lives, the Stop sends the
+notification `stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
 `stops.answer {ask, reason}`, where `reason` is a string or null: a string holds the turn
 open with that text, null lets it end. Result `{taken: bool}`. `taken` is false for a late
 answer, past `stop_handler.wait_ms` (turns config, default 2000), which let the turn end,
-or for an unknown `ask`. The report check, listeners and handler share that one bound.
-On a second Stop whose `stop_hook_active` is true, listeners are told but their answers
-are ignored, so a listener holds a Stop once; the report check and the handler act on
-it as on any Stop. Closing the connection gives the handler up.
+or for an unknown `ask`. The report check, listeners and handler share that one bound, the
+check waiting there for a verdict still being checked, but for one case: a reporting child
+that awaits the main agent's reply (its duty's `await_by`), on a harness that can steer,
+first waits in the check for its verdict and that reply, up to `report.await_wait_ms`
+(default 60000), ended sooner by the run limit and held under the harness's own Stop hook
+limit; the listeners and handler then count `stop_handler.wait_ms` from that wait's end. On
+a second Stop whose `stop_hook_active` is true, listeners are told but their answers are
+ignored, so a listener holds a Stop once; the report check and the handler act on it as on
+any Stop. Closing the connection gives the handler up.
 
 ### `environ`
 
@@ -846,11 +851,20 @@ null.
 
 An invocation is `open` from its firing, `in-flight` from the answer to its
 `report.accepted` until its report is placed or its flight fails, then ended with one end:
-`passed`, `nothing-found`, `failed`, `undeliverable`, `declined`, `launch-failed`,
-`child-gone`, `capped`, `superseded` or `no-word`. The first end that reaches an `open`
-invocation is its end. One in flight ends only `passed` or `undeliverable`. Every other
-end, an end for an invocation already ended, and one for an unknown id is logged and
-changes nothing.
+`passed`, `nothing-found`, `failed`, `undeliverable`, `unchecked`, `declined`,
+`launch-failed`, `child-gone`, `capped`, `superseded` or `no-word`. The first end that
+reaches an `open` invocation is its end. One in flight ends only `passed` or
+`undeliverable`. Every other end, an end for an invocation already ended, and one for an
+unknown id is logged and changes nothing. A child sends `unchecked` when it handed in a
+report that no Stop settled: its turn or its session ended first, with the report's
+check refusing it or not finished, or its check had not finished when its Stop could
+refuse no longer. Its `reason` names what its check found and why it was not settled;
+the report's text is in the invocation's held copy in turns' state folder
+(`STATE/turns/held/`), which the parent's endpoint removes when the invocation ends,
+and at its own end for every invocation it still holds. The child creates the copy at
+its first hand-in and afterwards only writes over it while it is there, under the
+folder's lock (`held/.lock`) that the parent's removal takes too, so a copy the parent
+removed is never written again.
 
 - `report.accepted {invocation}`: the child's report passed its check. An `open`
   invocation goes in flight and answers `in-flight`, and the child may post its report;
@@ -867,31 +881,98 @@ changes nothing.
 - `invocation {invocation}`: reads the invocation's `state` and `end` and writes nothing,
   so the process firing a newer child can wait for an earlier one's flight to end.
 - `invocation.register {invocation, child, hold?, wait_s?, launch_s?, lifetime?,
-  delivery?, late_report?}`: registers an invocation for a firing made outside a
-  prompt, as a prompt row's `Fired` answer does, with its delivery and late report.
+  delivery?, late_report?, keep_open?, lost_notice?}`: registers an invocation for a
+  firing made outside a prompt, as a prompt row's `Fired` answer does, with its delivery,
+  late report and lost notice. With `keep_open` true, for a child that lives until its
+  report, while an invocation of the same child is `open` or `in-flight` the endpoint
+  registers nothing and ends nothing, and answers `{state: "owed", invocation}` with that
+  invocation's id (the newest such). `keep_open` is false when absent; a `with-parent`
+  registration ignores it. `lost_notice`, a string, empty when absent, is the line the
+  session is told in place of turns' own when the invocation ends with no report placed
+  (below); a value that is not a string is invalid params.
 
 The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
 flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an
 `open` invocation gets no `launched`, no `report.accepted` and no end within the launch
 bound its firing named. `superseded` comes when a newer firing of the same child that
-lives until its report is registered while the earlier one is `open`. Each end is logged
-for the session and told to its listeners as an `invocation` event. When the endpoint
-ends, every invocation still open or in flight is logged `parent-gone`. An invocation
-that ends `failed` with no hold of a prompt open on it is told to the session: the line
-`[child NAME failed to report: REASON]` is steered into the running turn, or handed in as
-a turn of its own when none runs.
+lives until its report is registered, without `keep_open`, while the earlier one is
+`open`. Each end is logged for the session and told to its listeners as an `invocation`
+event. When the endpoint ends, every invocation still open or in flight is logged
+`parent-gone`.
+
+An end that leaves no report placed, `failed`, `undeliverable`, `child-gone`, `capped`,
+`no-word` or `launch-failed`, is told to the session in one line, unless a prompt's hold
+is open on the invocation (the hold's own line then names the end; a hold let go with no
+line tells the end in this one line instead). The line is the
+registration's `lost_notice` followed by ` (END: REASON)` when one is set; otherwise
+`[child NAME failed to report: REASON]` for `failed` and `[child NAME's report did not
+arrive (END): REASON]` for the rest, `: REASON` left out when the end has no reason. It
+is steered into the running turn, or handed in as a turn of its own when none runs.
+`passed`, `unchecked` (the report itself is placed, or logged as its registration chose),
+`nothing-found`, `declined` and `superseded` are told in no line.
+
+Every end of an invocation is written once to turns' reports store
+(`STATE/turns/reports.jsonl`, read by `moxi turns reports`), each row naming who sent the
+end (`by`), which need not be the row's writer (the parent writes a child-sent `unchecked`
+with `by` the child), and, when a check finished, how long it took (`check_ms`). The
+parent's endpoint
+writes the row of every end it takes, except a `passed` taken at a hand-in and an end a
+child sent that was taken as sent (`failed`, `nothing-found`, `undeliverable`): the child
+writes those, and its own `late` and `parent-gone`, and writes a row for an end it sent
+only when `report.ended` answered it taken with that end. A store holds at most one
+`passed` row for an invocation: a second is logged and not written.
+
+An end that may place the invocation's held copy is decided by the parent in one step,
+whoever sends it (`report.ended`, the watch, the life bound, a prompt hold's cap or the
+flight bound): `child-gone`, `unchecked` or `capped` reaching an `open` invocation, and
+`undeliverable` reaching one in flight. The endpoint reads the held copy, then, under the
+same lock a report's placement takes, takes the end and places the copy, so a report and
+its copy are never both placed and `report.ended` answers the end taken:
+
+- `child-gone`, `unchecked` or `capped`, with a held copy: the invocation ends
+  `unchecked` and the copy is placed as its report, headed by the line
+  `[turns: unchecked: NAME's report was placed without its check settled: REASON]`.
+  REASON is the `reason` of a child's `unchecked`; otherwise what the copy's check found
+  (`its check passed`, `its check refused it: ...`, `its check had not finished`) and why
+  no Stop settled it (`its session ended`, `its life bound passed`, `its hold's cap
+  passed`). A copy whose check found nothing, for a duty that does not deliver a
+  nothing-found answer, places nothing and ends `nothing-found`.
+- the same ends with no held copy: taken as they came, except a child's `unchecked`,
+  which ends `failed`, reason `its report was not settled and its held copy is missing`.
+- `undeliverable` in flight, with a held copy: the invocation ends `passed`, reason
+  `placed from the held copy: ` and why the post failed, and the copy its Stop accepted
+  is placed: as it is when its check passed it; headed by the copy's `cut_line` when the
+  Stop accepted it as it is at the time limit (`[turns: cut at the time limit and
+  accepted as it is; ...]`); otherwise headed by the unchecked line, REASON what its
+  check found and `it was not delivered: ` with why. With none, `undeliverable` as
+  before.
+
+The copy goes where the registration sends a report handed in with no hold waiting for
+it, under `Report from NAME:`: into a prompt's hold open on the invocation; for a
+`with-prompt` registration, with its `late_report`, kept for the next prompt
+(`next-prompt`), kept hidden for a tool result or its wake (`wake`), or logged only
+(`log`), the end's reason then ending `logged only (late_report log)`, and nothing
+reaches the session; and for every other registration (`while-running`, `with-prompt`
+with `at-once`, or none kept for the id) handed in by the endpoint as a delivery of its
+own, `by` `turns`, steered into the running turn or a turn of its own when none runs. A
+step that fails before the end is taken still ends the invocation, `failed`, with the
+error as its reason; once the end is taken, it is told whatever fails after it.
 
 ### `report`
 
 `report {text}` hands a child session's report to its own endpoint, which keeps it as the
-candidate of the invocation it owes a report for, replacing an earlier one, for the check
-at the session's next Stop. It answers `{held: true, reason, invocation}`, with `reason`
+candidate of the invocation it owes a report for, replacing an earlier one. Its check
+starts at once, on the endpoint's one check thread, and the session's next Stop takes the
+verdict; a Stop that comes while the check runs waits for it within its own bound, then
+refuses with `"your report is still being checked; stop again"`. For a child reporting to
+its parent the endpoint first writes the text as the invocation's held copy, so the report
+outlives the child's process. It answers `{held: true, reason, invocation}`, with `reason`
 `"report held: the check runs when you stop. Stop now."`, or, in a Claude Code fork,
-`"report held: the check runs when you stop. End with one word."`. It answers
-`{held: false, reason: "no-report-owed", invocation}` when the session owes no report now
-(no `MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is
-sent anywhere by this call. `text` is non-empty and at most 200000 characters. The
-`moxi turns report` command calls it.
+`"report held: the check runs when you stop. End with one word."`. It answers `{held:
+false, reason: "no-report-owed", invocation}` when the session owes no report now (no
+`MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is sent
+anywhere by this call. `text` is non-empty and at most 200000 characters. The `moxi turns
+report` command calls it.
 
 ### `interactions` and `interaction.answer`
 

@@ -96,6 +96,8 @@ PLACE_ROWS = tuple(key for key in PLACE if key != HOME)
 CODEX_START_CEILING = 4500
 #: turns' Codex host, which a Codex launch with turns runs under.
 CODEX_HOST = "moxi-turns-codex-host"
+#: turns' OpenCode host, which an OpenCode launch with turns runs under.
+OPENCODE_HOST = "moxi-turns-opencode-host"
 #: The comms interface whose names the launcher calls: `identity_state`, and the Codex
 #: wrapper `moxi comms codex` that ships with it. An older comms offers neither.
 COMMS_INTERFACE = 2
@@ -480,11 +482,13 @@ def _all_problems(found: Presets, env: Mapping[str, str] | None, avail, *,
     for preset in found.all():
         problems += _preset_problems(preset, defaults, base_harness, avail, env,
                                      left_out=left_out)
-    return problems + _child_problems(found, base_harness, avail, per_where=per_where)
+    return problems + _child_problems(found, base_harness, avail, per_where=per_where,
+                                      env=env)
 
 
 def _child_problems(found: Presets, base_harness: str, avail, *,
-                    per_where: bool = False) -> list[Problem]:
+                    per_where: bool = False,
+                    env: Mapping[str, str] | None = None) -> list[Problem]:
     """The file's child definitions and attachments checked in their launch contexts.
 
     A definition attached under defaults is checked for the defaults harness and every
@@ -496,9 +500,12 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     children (`[child.A.child.B]`) are checked with it, as the launch that turns it on
     checks them. A definition
     that reports to its caller, and its `[defaults]` attachment, are checked as
-    `launch_child` checks them; that attachment turns it on for no preset. In per-where
-    form a refusal is kept once per where, child, code and problem, however many
-    harness contexts reach the definition that holds it."""
+    `launch_child` checks them; that attachment turns it on for no preset. The children
+    each context turns on are warned of when their `parent_instructions` together pass
+    the start total of its harness in `env`, or take more than half of it
+    (`children.start_warnings`), or, once, when turns is too old to keep them whole. In
+    per-where form a refusal is kept once per where, child, code and problem, however
+    many harness contexts reach the definition that holds it."""
     from . import children
 
     if not (found.children or found.default_children
@@ -532,6 +539,24 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             seen.add(mark)
             out.append(Problem(where, None, problem, children.warning_hint(problem),
                                code="child-warning", level=WARNING, child=child.preset))
+
+    plans: dict[tuple[str, int], tuple[str, ...]] = {}
+
+    def seat_warn(where: str, harness: str, kids: list) -> None:
+        kept = len(children.parent_instructions(kid.settings for kid in kids))
+        if not kept:
+            return
+        if (harness, kept) not in plans:
+            plans[harness, kept] = children.seat_start(harness, kids, env=env)[1]
+        for problem in plans[harness, kept]:
+            mark = (where, "child-warning", problem)
+            if problem == children.TURNS_TOO_OLD:
+                mark = ("child-warning", problem)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            out.append(Problem(where, None, problem, children.warning_hint(problem),
+                               code="child-warning", level=WARNING))
 
     def collect(where: str, name: str, values, harness: str, origin: str, *,
                 caller: bool = False):
@@ -664,6 +689,7 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                     f"{child.name!r}", "give one of them another name"))
             else:
                 run_as[child.name] = child.preset
+        seat_warn(where, harness, passed)
     return out
 
 
@@ -925,8 +951,9 @@ def _passed_on_problem(where: str, key: str, value: object,
                        harnesses: Sequence[str]) -> Problem | None:
     """The refusal every launch of one of `harnesses` would meet at compose for `value`
     of `key`: flags passed on (`extra_flags`) that spell an owned or a posture row, or
-    stand in for one, and config overrides (`config`) keyed as a posture row or with a
-    key the harness holds (`catalog.HELD_KEYS`)."""
+    stand in for one, and config overrides (`config`) keyed as a posture row, with a
+    key the harness holds (`catalog.HELD_KEYS`), or at a path a row, the posture or
+    an owner sets in the config object (`catalog.refuse_config_keys`)."""
     for harness in harnesses:
         try:
             if key == catalog.EXTRA:
@@ -934,9 +961,10 @@ def _passed_on_problem(where: str, key: str, value: object,
             elif key == CONFIG:
                 catalog.refuse_held_keys(harness, value)
                 catalog.refuse_posture_keys(harness, value)
+                catalog.refuse_config_keys(harness, value)
             elif key == "settings":
                 catalog.refuse_posture_settings(harness, str(value))
-        except (Owned, catalog.NoPassthrough) as exc:
+        except (Owned, catalog.NoPassthrough, catalog.ConfigKey) as exc:
             return Problem.of(where, key, exc)
     return None
 
@@ -950,15 +978,16 @@ def _not_carried_problem(where: str, key: str, value: object,
                          harness: str) -> Problem | None:
     """The refusal every launch of a plain `harness` would meet at compose for a preset's
     `value` of a `REFUSED_UNCARRIED` row it can't carry (`compose.plain.NOT_CARRIED`)."""
-    if (key not in REFUSED_UNCARRIED or not catalog.plain(harness)
-            or not catalog.is_set(value)):
+    if key not in REFUSED_UNCARRIED or not catalog.is_set(value):
         return None
-    from .compose import plain
+    if catalog.plain(harness):
+        from .compose import plain
 
-    try:
-        plain.refuse_not_carried(harness, {key: value})
-    except plain.NotCarried as exc:
-        return Problem.of(where, key, exc)
+        try:
+            plain.refuse_not_carried(harness, {key: value})
+        except plain.NotCarried as exc:
+            return Problem.of(where, key, exc)
+        return None
     return None
 
 
@@ -2869,13 +2898,13 @@ def _settle_identity_and_mode(
     With `draw_name` False and no `sequence_identity` no name is drawn or filled: the
     mode is computed, and the key returned, as for the name the launch will draw, and
     the last value, True only then, tells the caller to decide as for a named launch.
-    A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
+    A harness whose `catalog.traits` identity is `none` takes no name.
     When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
     headless wrapper doesn't take), no name is filled and a warning says why."""
     from . import agent_names
 
-    if (identity is None and not catalog.plain(harness) and preset is not None
+    if (identity is None and catalog.traits(harness).identity != "none" and preset is not None
             and agent_names.has_sequence(preset)
             and sources.get("identity") != LEFT_OUT and available("comms")):
         scope = str(values.get("scope") or "") or None
@@ -3103,7 +3132,7 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     """The command a launch composes, whether it goes with turns, and any warning line.
 
     Claude and Pi: `interactive` in a terminal or slot, `print` headless; a Pi launch
-    with an identity is refused (`NotYet`), naming comms' Pi wrapper. Codex: `host` with
+    with an identity runs comms' Pi wrapper. Codex: `host` with
     turns, in a terminal, a slot or headless (with no window); without turns
     `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
     installed, or headless where Python has no Unix sockets (Windows), runs as one without
@@ -3111,15 +3140,42 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
-    for a harness comms' `HEADLESS` doesn't name (`comms_headless`). A plain harness
+    for a harness comms' `HEADLESS` doesn't name (`comms_headless`). OpenCode: its own
+    composer's `mode_of` (`compose.opencode`): `host` with turns when turns'
+    OpenCode host can start (with a window in a terminal or a slot, without one
+    headless), else `interactive` or `run` with one warning line. An OpenCode launch
+    with an identity runs comms' OpenCode wrapper, which execs turns' host, so it is
+    `host` and refused where comms offers no such wrapper or the host can't start. A plain harness
     (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
-    `compose.plain.NoMode` when none does."""
+    `compose.plain.NoMode` when none does. A harness with no composer of its own and
+    not plain raises `ValueError`, as `compose.compose` does."""
     if catalog.plain(harness):
         from .compose import plain
 
         return plain.mode_of(harness, target).name, False, []
     avail = _avail(available)
     turns = avail("turns")
+    if harness == "opencode":
+        from .compose import opencode
+
+        if identity:
+            if target == "headless" and harness not in comms_headless(comms_api()):
+                raise NotYet("identity", "a headless OpenCode launch with an identity "
+                             "needs comms' headless wrapper flags, which this comms "
+                             "does not take yet", "leave the identity out, or launch "
+                             "in a terminal or slot")
+            if not comms_wrapper(harness):
+                raise NotYet("identity", "an OpenCode launch with an identity needs "
+                             "comms' OpenCode wrapper (moxi comms opencode), which "
+                             "this comms does not offer",
+                             f"install {needed('comms')}, or launch without an identity")
+            if not turns or not _opencode_host_installed():
+                raise NotYet("identity", "an OpenCode launch with an identity runs "
+                             "under turns' OpenCode host, which can't start here",
+                             "install moxi-turns with its OpenCode host, or launch "
+                             "without an identity")
+        return opencode.mode_of(target, identity=identity, turns=turns,
+                                host_available=_opencode_host_installed())
     headless = target == "headless"
     if identity and headless and harness not in comms_headless(comms_api()):
         raise NotYet("identity", "a headless launch with an identity is not taken yet",
@@ -3128,11 +3184,9 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     if harness == "claude":
         return ("print" if headless else "interactive"), turns, []
     if harness == "pi":
-        if identity:
-            raise NotYet("identity", "a Pi launch with an identity needs comms' Pi wrapper "
-                         "(moxi comms pi), which this comms does not offer",
-                         "launch without an identity")
         return ("print" if headless else "interactive"), turns, []
+    if harness != "codex":
+        raise ValueError(f"no composer for harness {harness!r}")
     if identity:
         if not comms_codex():
             raise NotYet("identity", "a Codex launch with an identity needs comms' Codex "
@@ -3167,6 +3221,24 @@ def comms_api() -> object | None:
         return None
     found = modules.load("comms", interface=COMMS_INTERFACE)
     return found.api if found.ok else None
+
+
+def comms_wrapper(harness: str, api: object | None = None) -> bool:
+    """Whether comms offers its wrapper for `harness`, `moxi comms <harness>`: its API
+    names the harnesses in `WRAPPERS`. A comms older than that name offers only its
+    Codex wrapper, which every comms that speaks the launcher's interface has. False
+    with no comms. `api` is comms' API when the caller has read it, else it is read."""
+    if api is None:
+        api = comms_api()
+    if api is None:
+        return False
+    value = getattr(api, "WRAPPERS", None)
+    if value is None or isinstance(value, str):
+        return harness == "codex"
+    try:
+        return harness in frozenset(str(name) for name in value)
+    except TypeError:
+        return harness == "codex"
 
 
 def comms_codex() -> bool:
@@ -3250,8 +3322,33 @@ def codex_host() -> str | None:
     return str(script)
 
 
+def opencode_host() -> str | None:
+    """turns' OpenCode host, when it can start here, else None: its script is
+    installed in this environment, and turns says the host can start
+    (`opencode_host_available()`, true once an `opencode` binary resolves).
+    A turns that can't be reached at the interface the launcher calls has no
+    host to offer."""
+    from moxi import paths
+
+    from . import first
+
+    try:
+        script = paths.script(OPENCODE_HOST)
+    except FileNotFoundError:
+        return None
+    api = first.turns_api(quiet=True)
+    available = getattr(api, "opencode_host_available", None) if api is not None else None
+    if available is None or not available():
+        return None
+    return str(script)
+
+
 def _host_installed() -> bool:
     return codex_host() is not None
+
+
+def _opencode_host_installed() -> bool:
+    return opencode_host() is not None
 
 
 def unix_sockets() -> bool:
@@ -3478,6 +3575,7 @@ __all__ = [
     "comms_ends_on_bind_timeout",
     "comms_has_policy",
     "comms_headless",
+    "comms_wrapper",
     "defaults_problems",
     "harness_of",
     "inbox_dir",

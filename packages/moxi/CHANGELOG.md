@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi.proc.run` takes `leave_tree=True` for a command whose own process is the only
+  one the run may end. It waits on that process through temporary output files, leaving
+  every process the command started alone after an exit, timeout or interrupt.
 - `moxi.files.shared_lock` holds a lock file shared: readers don't block each other, and
   `lock` and readers exclude each other, on Windows, macOS and Linux.
   `moxi.files.lock_held` says whether a process holds a lock file through `lock`, and

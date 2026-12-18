@@ -1290,6 +1290,33 @@ def launched(usage, brief, tmp_path, *argv: str) -> queue_store.Job:
     return job
 
 
+def test_reap_learns_an_opencode_run_session_from_its_log(
+        usage, brief, tmp_path):
+    write_rotation(("o1", "opencode", 1))
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage, Launcher(argv=("opencode", "run", "hi")))
+    job = find("j")
+    assert job.state == "running"
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = ?",
+                     (json.dumps({"mode": "run", "output_format": "json"}),
+                      job.request_id))
+        conn.commit()
+    finally:
+        conn.close()
+    write_run_log(job.request_id,
+                  '{"type":"step_start","sessionID":"ses_from_reap"}\n')
+
+    run_tick(usage)
+
+    conn = store.connect()
+    try:
+        assert store.get(conn, job.request_id).session_id == "ses_from_reap"
+    finally:
+        conn.close()
+
+
 def test_a_run_ending_zero_is_done_and_its_chain_told(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 0)
@@ -1426,6 +1453,44 @@ def test_the_room_check_asks_with_the_rotation_usage_account_when_no_core_row(
     assert job.state != "running"
     assert usage.asked_accounts == ["max"]
     assert "usage-error" not in (job.reason or "")
+
+
+def test_a_cross_plan_rooms_on_the_plan_account_but_launches_on_the_lane_account(
+        brief, tmp_path):
+    class CrossPlanUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+        JobStart = SimpleNamespace
+
+        def account_home(self, harness, account, *, env=None):
+            assert (harness, account) == ("opencode", "lane")
+            return SimpleNamespace(
+                usage_account_id="lane", harness=harness,
+                variable="OPENCODE_CONFIG_DIR", value="/accounts/lane",
+                source_root="/accounts/lane")
+
+        def begin_job(self, run_id, entry, harness, account, work, model, started_at,
+                      *, env=None):
+            values = dict(run_id=run_id, usage_account_id=account, harness=harness,
+                          source_root="/accounts/lane", started_at=started_at)
+            return SimpleNamespace(as_dict=lambda: values)
+
+    usage = CrossPlanUsage()
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[rotation.open]\nharness = "opencode"\nusage_account = "lane"\n'
+        '[rotation.open.limit]\nplan = "codex"\n'
+        'marks = [{ window = "5h", percent = 90 }]\n')
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+
+    job = find("j")
+    assert job.state == "running", (job.state, job.reason)
+    assert job.last_run["usage_account"] == "lane"
+    assert usage.asked_accounts == [None]
+    assert launcher.requests[0].account_choice.id == "lane"
+    assert launcher.requests[0].stamps == {"MOXI_USAGE_ACCOUNT": "lane"}
 
 
 def test_an_unlisted_queue_launch_applies_the_rule_over_no_readings(brief, tmp_path):
@@ -2119,6 +2184,39 @@ def test_an_unidentified_non_zero_end_at_the_limit_is_a_cut_off(
     run_tick(usage, launcher=Launcher())
     job = find("j")
     assert job.runs[0]["end"]["outcome"] == "cut-off"
+
+
+def test_a_cross_plan_run_ending_at_the_plan_limit_is_a_cut_off(brief, tmp_path):
+    class PlanUsage(Usage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.windows_asked: list[str] = []
+
+        def windows(self, harness):
+            self.windows_asked.append(harness)
+            return super().windows(harness)
+
+    usage = PlanUsage()
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[rotation.open]\nharness = "opencode"\n'
+        '[rotation.open.limit]\nplan = "codex"\n'
+        'marks = [{ window = "5h", percent = 90 }]\n')
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.state == "running", (job.state, job.reason)
+    usage.windows_asked.clear()
+    usage.asked_accounts.clear()
+    usage.at_limit = {"codex"}
+    end_row(job.request_id, 1)
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.runs[0]["end"]["outcome"] == "cut-off"
+    assert usage.windows_asked == ["codex"]
+    assert usage.asked_accounts and set(usage.asked_accounts) == {None}
 
 
 def test_a_rate_limited_brief_retries_after_backoff_then_completes(

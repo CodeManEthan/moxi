@@ -196,7 +196,7 @@ class PiHarness(Harness):
         return self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "harness": NAME,
             "mod_sock": str(self.server.path),
-            "stop_wait_ms": int(ep.stop_wait_s * 1000),
+            "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(), "guards": table,

@@ -169,6 +169,7 @@ def launchd_plist(tmp_path, monkeypatch, variables):
     monkeypatch.setattr(units, "backend", lambda: "launchd")
     monkeypatch.setattr(units, "ids", lambda module, name, kind: (label,))
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what `~` reads on Windows
     return label
 
 

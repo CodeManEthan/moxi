@@ -1,7 +1,8 @@
 """`moxi-turns-opencode-host`: a hosted OpenCode session as a process of its own.
 
     moxi-turns-opencode-host --cwd DIR [--model M] [--agent A] [--options-file F]
-                             [--instructions-file F] [--auto-approve]
+                             [--instructions-file F] [--instruction-file F]...
+                             [--auto-approve]
                              [--resume SESSION | --fork SESSION] [--no-window]
 
 An internal entry, spawned and never typed: a launcher spawns it, or execs it in a
@@ -15,7 +16,8 @@ from the one named with the server's fork route.
 `--options-file` holds OpenCode's config object, one JSON object, which the host lays
 into its server's `OPENCODE_CONFIG_CONTENT`; `--model` sets its `model` and `--agent`
 its `default_agent`, each replacing the file's. A key turns owns (`instructions`) is
-refused before anything starts; `--instructions-file` is the way to give instructions.
+refused before anything starts; `--instructions-file` gives turns' own instructions,
+and each `--instruction-file` appends one OpenCode instruction path after it.
 
 **The window.** Without `--no-window` the host runs `opencode attach <url> --session
 <id>` in its own terminal (`OpenCodeWindow`), with the server's password in its
@@ -89,6 +91,8 @@ def _parser():
                         help="a JSON object of OpenCode config")
     parser.add_argument("--instructions-file", metavar="F",
                         help="the session's instructions")
+    parser.add_argument("--instruction-file", action="append", default=[], metavar="F",
+                        help="an extra OpenCode instruction file")
     parser.add_argument("--auto-approve", action="store_true",
                         help="with no window, answer every permission ask once")
     session = parser.add_mutually_exclusive_group()
@@ -103,8 +107,9 @@ def _parser():
 
 def launch_args(argv) -> dict:
     """The keywords of `turns.opencode.launch()` from the host's flags: `cwd`,
-    `options`, `instructions`, `resume`, `fork`, `window` and `asks`. Reads the options
-    and instructions files. Raises `UsageError` for any flag the host refuses."""
+    `options`, `instructions`, `instruction_files`, `resume`, `fork`, `window` and
+    `asks`. Reads the options and turns instructions files. Raises `UsageError` for any
+    flag the host refuses."""
     from .codex_host import UsageError, _options_file, _why
     from .opencode import OWNED_OPTIONS
 
@@ -140,6 +145,7 @@ def launch_args(argv) -> dict:
     else:
         asks = "reject"
     return {"cwd": str(cwd), "options": options, "instructions": instructions,
+            "instruction_files": args.instruction_file,
             "resume": args.resume, "fork": args.fork, "window": args.window,
             "asks": asks}
 
@@ -168,11 +174,13 @@ class OpenCodeWindow:
         self.fd = terminal_fd() if fd is None else fd
         if self.fd is None:
             raise RuntimeError("an OpenCode window needs a controlling terminal")
-        self.terminal = Terminal(self.fd) if os.name != "nt" else None
+        self.terminal = Terminal(self.fd)
         self.proc: subprocess.Popen | None = None
         self.opened = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._take_back_lock = threading.Lock()
+        self._taken_back = False
 
     def start(self) -> "OpenCodeWindow":
         self._thread = threading.Thread(target=self.run, daemon=True,
@@ -182,14 +190,18 @@ class OpenCodeWindow:
 
     def stop(self) -> None:
         self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            from moxi import proc as moxi_proc
+
+            from .procs import TERM_GRACE
+
+            timeout_s = WINDOW_POLL + TERM_GRACE + TERM_GRACE + moxi_proc.KILL_GRACE
+            thread.join(timeout=timeout_s)
         proc = self.proc
         if proc is not None:
             self._end(proc)
-        thread = self._thread
-        if thread is not None and thread is not threading.current_thread():
-            from .procs import TERM_GRACE
-
-            thread.join(timeout=TERM_GRACE * 2)
+            self._take_back()
 
     def run(self) -> None:
         while not self._stop.is_set():
@@ -210,9 +222,10 @@ class OpenCodeWindow:
                     self._end(proc)
                     break
                 self._stop.wait(WINDOW_POLL)
-            self._take_back()
             if self._stop.is_set():
                 self._end(proc)
+            self._take_back()
+            if self._stop.is_set():
                 return
             if self._replaced(url) or not self._answers(url):
                 log.info("the window on %s exited as its server went; it opens again "
@@ -259,11 +272,13 @@ class OpenCodeWindow:
         if binary is None:
             raise OSError("no opencode binary resolves for the window")
         argv = window_argv(binary, url, harness.session_id)
+        with self._take_back_lock:
+            self._taken_back = False
+        self.terminal.save()
         out = None
-        if self.terminal is not None:
+        if os.name != "nt":
             from .procs import with_stdin
 
-            self.terminal.save()
             out = self.fd
             if self.fd != 0:
                 # The window inherits the host's stdin, which is not this terminal.
@@ -294,8 +309,11 @@ class OpenCodeWindow:
         _wait_exit(proc, TERM_GRACE + moxi_proc.KILL_GRACE)
 
     def _take_back(self) -> None:
-        if self.terminal is not None:
+        with self._take_back_lock:
+            if self._taken_back:
+                return
             self.terminal.take_back()
+            self._taken_back = True
 
 
 def _exited(proc: subprocess.Popen) -> bool:

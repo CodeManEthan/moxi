@@ -190,9 +190,9 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
     row = recycle.resolved(conn, session_id, turns)
     if isinstance(row, Verdict):
         return row
-    if catalog.plain(row.harness):
-        plain = catalog.PlainHarness(row.harness, "keep warm")
-        return Verdict(None, plain.code, plain.problem)
+    if not catalog.traits(row.harness).cache:
+        unreached = catalog.not_reached(row.harness, "keep warm")
+        return Verdict(None, unreached.code, unreached.problem)
     if not on(conn, row, session_id):
         return Verdict(None, "off", f"launch {row.request_id} does not keep warm")
     api = slots.api() if slots_api is LOOK else slots_api

@@ -149,17 +149,20 @@ def test_inherited_copies_of_the_hosts_variables_are_dropped(tmp_path, monkeypat
     assert "OPENCODE_CONFIG_CONTENT" not in h.env and h.env["EXTRA"] == "1"
 
 
-def test_options_are_laid_unread_with_turns_instructions_at_every_server_start(host):
+def test_options_are_laid_unread_with_turns_instructions_at_every_server_start(
+        host, tmp_path):
     options = {"model": "prov/free-one", "small_model": "prov/free-one",
                "permission": {"external_directory": "allow", "doom_loop": "deny"},
                "future_key": {"nested": [1, 2]}}
-    s, h, world = host(instructions="Layer one text.", options=options)
+    extra = [str(tmp_path / "one.md"), str(tmp_path / "two.md")]
+    s, h, world = host(instructions="Layer one text.", instruction_files=extra,
+                       options=options)
     path = h.instructions_path
     assert path.parent == h.endpoint.dir
     assert path.read_text() == "Layer one text."
     if sys.platform != "win32":                  # mode bits mean nothing on Windows
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert world.configs == [{**options, "instructions": [str(path)]}]
+    assert world.configs == [{**options, "instructions": [str(path), *extra]}]
     world.servers[-1].kill()
     assert until(lambda: len(world.configs) == 2 and h._ready)
     assert world.configs[1] == world.configs[0]
@@ -443,13 +446,19 @@ def test_compact_needs_consent_and_an_idle_session(host):
     assert summaries(world) == []
 
 
-def test_listeners_context_the_host_cannot_carry_is_logged_as_dropped(host, monkeypatch,
-                                                                     caplog):
+def test_the_start_context_goes_before_the_first_post_once_and_later_ones_are_dropped(
+        host, monkeypatch, caplog):
     from moxi_turns.endpoint import Endpoint
     ready = Endpoint.ready
-    monkeypatch.setattr(Endpoint, "ready", lambda self, *a: ready(self, *a) or "ctx")
+    monkeypatch.setattr(Endpoint, "ready",
+                        lambda self, source, *a, **kw: ready(self, source, *a, **kw)
+                        or f"ctx-{source}")
     caplog.set_level("INFO", logger="moxi.turns.opencode")
     s, h, world = host()
+    assert isinstance(s.deliver("hello").wait_ended(5), Ended)
+    assert isinstance(s.deliver("two").wait_ended(5), Ended)
+    assert until(lambda: len(world.posts()) == 2)
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["ctx-startup\n\nhello", "two"]
     events = watching(s)
     world.fake.compacted(h.session_id)
     assert events.get(timeout=5).source == "compact"
@@ -459,10 +468,72 @@ def test_listeners_context_the_host_cannot_carry_is_logged_as_dropped(host, monk
 
     # The host's event thread logs the drop after `Ready` has gone out, so the line can
     # land after the event reaches the test: wait for it, then assert on what was logged.
-    until(lambda: len(dropped()) >= 2)
-    assert [m.split(" (")[0] for m in dropped()] == [
-        "the listeners' context at startup", "the listeners' context at compact"]
+    until(lambda: len(dropped()) >= 1)
+    assert [m.split(" (")[0] for m in dropped()] == ["the listeners' context at compact"]
     assert all("ctx" not in m for m in dropped())
+
+
+def test_a_start_context_whose_delivery_is_refused_waits_for_the_next(host, monkeypatch):
+    from moxi_turns.endpoint import Endpoint
+    ready = Endpoint.ready
+    monkeypatch.setattr(Endpoint, "ready",
+                        lambda self, source, *a, **kw: ready(self, source, *a, **kw)
+                        or f"ctx-{source}")
+    s, h, world = host()
+    world.fake.type(h.session_id)
+    assert until(lambda: s.facts().turn_open)
+    assert bare(s.deliver("x", only_if_idle=True).wait_started(5)) == Refused("busy-turn")
+    assert world.posts() == []
+    world.fake.finish(h.session_id)
+    assert until(lambda: not s.facts().turn_open)
+    assert isinstance(s.deliver("y").wait_started(5), Started)
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["ctx-startup\n\ny"]
+
+
+def test_a_delivery_handed_during_startup_ready_waits_for_its_context(
+        turns_env, tmp_path, monkeypatch):
+    import queue
+    import threading
+
+    from moxi_turns.endpoint import Endpoint
+
+    ready = Endpoint.ready
+    in_ready, release = queue.Queue(), queue.Queue()
+
+    def held_ready(self, source, *args, **kwargs):
+        context = ready(self, source, *args, **kwargs)
+        if source == "startup":
+            in_ready.put(None)
+            release.get(timeout=PROC_WAIT_S)
+            return "ctx-startup"
+        return context
+
+    monkeypatch.setattr(Endpoint, "ready", held_ready)
+    world = World(tmp_path)
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory,
+                                 backoff_factory=lambda: itertools.repeat(0.05))
+    endpoint = Endpoint(h, env=h.env).open()
+    starter = threading.Thread(target=h.start, daemon=True)
+    try:
+        starter.start()
+        in_ready.get(timeout=PROC_WAIT_S)
+        session = opencode.turns_client.find(session_id=h.session_id)
+        assert session is not None
+        delivery = session.deliver("hello")
+        with pytest.raises(TimeoutError):
+            delivery.wait_started(0.2)
+        assert world.posts() == []
+        release.put(None)
+        starter.join(PROC_WAIT_S)
+        assert not starter.is_alive()
+        assert isinstance(delivery.wait_ended(PROC_WAIT_S), Ended)
+        assert [p["parts"][0]["text"] for p in world.posts()] == [
+            "ctx-startup\n\nhello"]
+    finally:
+        release.put(None)
+        starter.join(PROC_WAIT_S)
+        end_endpoint(endpoint)
 
 
 def test_running_child_sessions_are_subagents(host):
@@ -783,6 +854,41 @@ def test_a_dead_hosts_dir_is_swept_with_its_instructions(turns_env):
 
 # -- the stop handler, the prompt context and following /new -------------------------------
 
+def test_a_stop_listener_holds_opencode_once_inside_the_same_turn(
+        host, monkeypatch):
+    import types
+
+    import listener_targets
+    from moxi_turns import listeners
+
+    class Row:
+        name = "sample"
+
+        def load(self):
+            return types.SimpleNamespace(
+                LISTENERS=[("stop", "listener_targets:comms")])
+
+    registry = listeners.load([Row()], order=(), limit=0)
+    monkeypatch.setattr(listeners, "load", lambda *a, **kw: registry)
+    listener_targets.CALLS.clear()
+
+    s, h, world = host()
+    d = s.deliver("hello", only_if_idle=True)
+    assert d.wait_ended(5).outcome == "answer"
+    turn_id = d.wait_started(1).turn_id
+
+    assert [p["parts"][0]["text"] for p in world.posts()] == [
+        "hello",
+        "comms at stop",
+    ]
+    assert listener_targets.CALLS == [
+        ("comms", "stop", h.session_id, None),
+        ("comms", "stop", h.session_id, None),
+    ]
+    assert s.facts().turn_number == 1 and not s.facts().turn_open
+    assert turn_id == d.wait_ended(1).turn_id
+
+
 def test_a_stop_answer_holds_the_turn_once_and_the_next_idle_is_asked_again(host):
     s, h, world = host()
     seen = []
@@ -799,7 +905,7 @@ def test_a_stop_answer_holds_the_turn_once_and_the_next_idle_is_asked_again(host
         handler.close()
     assert [f.stop_hook_active for f in seen] == [False, True]
     assert all(f.turn_id == d.wait_started(1).turn_id for f in seen)
-    assert all(f.task_types is None and f.crons is None for f in seen)
+    assert all(f.task_types == () and f.crons == 0 for f in seen)
     assert [p["parts"][0]["text"] for p in world.posts()] == ["hello", "hold text"]
     assert s.facts().turn_number == 1 and not s.facts().turn_open
 
@@ -859,6 +965,8 @@ def test_the_stop_walk_by_answer_and_idle_kind(host, answer, idle_kind):
             assert until(lambda: not s.facts().turn_open)
         assert [f.stop_hook_active for f in seen] == (
             [False] if answer is None else [False, True])
+        assert [(f.task_types, f.crons) for f in seen] == (
+            [((), 0)] if answer is None else [((), 0), ((), 0)])
     finally:
         handler.close()
 
@@ -1170,14 +1278,9 @@ def test_the_session_tree_is_rooted_at_the_new_session_after_a_follow(host):
     new_child = world.fake.create_session(parent=new_id)["id"]
     time.sleep(0.2)
 
-    def part(owner, call):
-        return {"type": "tool", "state": {"status": "completed"},
-                "sessionID": owner, "callID": call, "tool": "bash"}
-
-    assert h._tool_part(part(new_id, "c-new"), new_id) is not None
-    assert h._tool_part(part(new_child, "c-child"), new_id) is not None
-    assert h._tool_part(part(old, "c-old"), new_id) is None
-    assert h._tool_part(part(old_child, "c-oldchild"), new_id) is None
+    assert h.owns_session(new_id) and h.owns_session(new_child)
+    assert not h.owns_session(old) and not h.owns_session(old_child)
+    assert _hook(h, "PostToolUse", old, "oc_old")["foreign"] is True
 
 
 # -- a real child --------------------------------------------------------------------------
@@ -1289,7 +1392,17 @@ def test_the_version_comes_from_opencode_itself(monkeypatch, tmp_path):
     assert opencode.rows()[0].state == "warn"
 
 
-# -- after a tool: observe only ------------------------------------------------------------
+# -- at a tool call: the plugin's pings ----------------------------------------------------
+
+def _hook(h, event, session, tool, call="call_1", tool_input=None):
+    """What the host's hook server answers the ping for one call."""
+    given = {"session_id": session, "tool_name": tool, "tool_use_id": call}
+    if session != h.session_id:
+        given["agent_id"] = session
+    if tool_input is not None:
+        given["tool_input"] = tool_input
+    return h.hook_server.answer({"event": event, "input": given})
+
 
 @pytest.fixture
 def after_rows(monkeypatch):
@@ -1353,8 +1466,7 @@ def test_the_floor_gates_only_the_sessions_own_calls_by_its_last_reading(
     time.sleep(0.2)
 
     def asked(tool):
-        world.fake.tool_part(owner[tool], tool, tool, "completed")
-        time.sleep(0.3)
+        _hook(h, "PostToolUse", owner[tool], tool)
         return bool(_after_calls(floored_rows, tool))
 
     owner = {}
@@ -1387,62 +1499,68 @@ def test_the_floor_gates_only_the_sessions_own_calls_by_its_last_reading(
     assert asked("oc_e")
 
 
-def test_the_host_has_no_tool_points():
+def test_the_hosts_tool_points_are_the_placed_plugins(monkeypatch):
+    from moxi_turns import opencode_plugin
+
     h = opencode.OpenCodeHarness
+    # No plugin is placed in the tests' own config folder.
     assert h.tool_points() == {"pre": False, "after": False}
     assert opencode.OpenCodeHarness("/").after_tool_point() is None
+    monkeypatch.setattr(opencode_plugin, "points",
+                        lambda env=None: {"pre": True, "after": True, "reason": ""})
+    assert h.tool_points() == {"pre": True, "after": True}
+    assert opencode.OpenCodeHarness("/").after_tool_point() == "after"
 
 
-def test_a_finished_tool_part_tells_the_after_tool_rows_once_and_drops_the_text(
-        host, after_rows, caplog):
-    caplog.set_level("INFO", logger="moxi.turns.opencode")
+def test_the_server_is_started_naming_the_hosts_hook_server(host, monkeypatch):
+    from moxi_turns import codex_hooks
+    from moxi_turns.opencode_plugin import HOST_ENV
+
+    monkeypatch.setenv(HOST_ENV, "an-outer-host")
+    s, h, world = host()
+    assert h.hooks == codex_hooks.hooks_name(h.endpoint.name)
+    assert h.server_env()[HOST_ENV] == h.hooks
+
+
+def test_a_call_after_it_ran_asks_the_rows_and_answers_their_text(host, after_rows):
     s, h, world = host()
     sid = h.session_id
-    part = world.fake.tool_part(sid, "call_1", "oc_echo", "pending")
-    world.fake.tool_part(sid, "call_1", "oc_echo", "running", part_id=part)
-    time.sleep(0.2)
-    assert _after_calls(after_rows, "oc_echo") == []        # not finished yet
-    world.fake.tool_part(sid, "call_1", "oc_echo", "completed", part_id=part)
-    world.fake.tool_part(sid, "call_1", "oc_echo", "completed", part_id=part)  # sent again
-    world.fake.tool_part(sid, "call_2", "oc_fail", "error")
-    assert until(lambda: _after_calls(after_rows, "oc_echo")
-                 and _after_calls(after_rows, "oc_fail"))
-    time.sleep(0.2)
-    # (tool, agent_id, is_error, point, record_path, cwd): the session's own calls.
+    answer = _hook(h, "PostToolUse", sid, "oc_echo")
+    assert answer["ok"] and "foreign" not in answer
+    assert json.loads(answer["line"]) == {"context": "after oc_echo"}
+    # (tool, agent_id, is_error, point, record_path, cwd): the session's own call.
     assert _after_calls(after_rows, "oc_echo") == [
-        ("after", "oc_echo", None, False, "after", None, h.cwd)]
-    assert _after_calls(after_rows, "oc_fail") == [
-        ("after", "oc_fail", None, True, "after", None, h.cwd)]
-
-    def dropped():
-        return [r.getMessage() for r in caplog.records
-                if "after-tool rows' text" in r.getMessage()]
-
-    # The host logs the drop after the rows have answered, so the line can land after
-    # their call is seen: wait for it, then assert on what was logged.
-    assert until(dropped)
-    assert len(dropped()) == 1 and "after oc_" not in dropped()[0]
+        ("after", "oc_echo", None, None, "after", None, h.cwd)]
 
 
-def test_a_subagents_tool_part_carries_its_session_and_a_strangers_is_not_told(
+def test_a_finished_tool_part_in_the_stream_asks_no_row(host, after_rows):
+    s, h, world = host()
+    world.fake.tool_part(h.session_id, "call_1", "oc_echo", "completed")
+    world.fake.tool_part(h.session_id, "call_2", "oc_fail", "error")
+    time.sleep(0.3)
+    assert _after_calls(after_rows, "oc_echo") == []
+    assert _after_calls(after_rows, "oc_fail") == []
+
+
+def test_a_subagents_call_carries_its_session_and_a_strangers_is_left_to_the_ping(
         host, after_rows):
     s, h, world = host()
     child = world.fake.create_session("look", parent=h.session_id)["id"]
     grandchild = world.fake.create_session("deeper", parent=child)["id"]
     stranger = world.fake.create_session("someone else's")["id"]
-    time.sleep(0.2)
-    world.fake.tool_part(stranger, "call_s", "oc_stranger", "completed")
-    world.fake.tool_part(child, "call_c", "oc_child", "completed")
-    world.fake.tool_part(grandchild, "call_g", "oc_grand", "completed")
-    assert until(lambda: _after_calls(after_rows, "oc_grand"))
-    assert until(lambda: _after_calls(after_rows, "oc_child"))
-    time.sleep(0.2)
+    assert until(lambda: h.owns_session(grandchild))
+    assert _hook(h, "PostToolUse", stranger, "oc_stranger") == {
+        "ok": True, "line": None, "block": False, "foreign": True}
+    assert _hook(h, "PreToolUse", stranger, "bash", tool_input={"command": "ls"})[
+        "foreign"] is True
+    _hook(h, "PostToolUse", child, "oc_child")
+    _hook(h, "PostToolUse", grandchild, "oc_grand")
     assert _after_calls(after_rows, "oc_child")[0][2] == child
     assert _after_calls(after_rows, "oc_grand")[0][2] == grandchild
     assert _after_calls(after_rows, "oc_stranger") == []
 
 
-def test_with_no_after_tool_row_a_finished_part_asks_nothing(host, monkeypatch):
+def test_with_no_after_tool_row_a_call_asks_nothing(host, monkeypatch):
     from moxi_turns import listeners
     from moxi_turns.endpoint import Endpoint
 
@@ -1451,9 +1569,59 @@ def test_with_no_after_tool_row_a_finished_part_asks_nothing(host, monkeypatch):
     empty = listeners.load([], order=(), limit=0)   # whatever the workspace installs
     monkeypatch.setattr(listeners, "load", lambda *a, **kw: empty)
     s, h, world = host()
-    world.fake.tool_part(h.session_id, "call_1", "oc_echo", "completed")
-    time.sleep(0.3)
+    assert json.loads(_hook(h, "PostToolUse", h.session_id, "oc_echo")["line"]) == {}
     assert asked == []
+
+
+def test_a_call_before_it_runs_is_judged_by_the_hosts_table(host, monkeypatch):
+    from moxi_turns.guards import run as guards_run
+    from moxi_turns.guards.run import Decision
+
+    s, h, world = host()
+    monkeypatch.setattr(guards_run, "decide",
+                        lambda entries, tool, agent_id, given:
+                        Decision(deny=f"no {tool}") if tool == "bash" else Decision())
+    assert json.loads(_hook(h, "PreToolUse", h.session_id, "bash",
+                            tool_input={"command": "x"})["line"]) == {"deny": "no bash"}
+    assert json.loads(_hook(h, "PreToolUse", h.session_id, "read")["line"]) == {}
+
+
+def test_a_ping_from_a_session_outside_the_tree_gets_the_guards_only_answer(host):
+    """The plugin's ping, run in a hosted session's shell by another OpenCode run: the
+    host leaves the call to the ping, which judges it as the guards-only ping does."""
+    import io
+
+    from moxi_turns import guards_ping
+    from moxi_turns.opencode_plugin import HOST_ENV
+
+    s, h, world = host()
+    stranger = world.fake.create_session("someone else's")["id"]
+
+    class Guards:
+        entries = ()
+        config_ok = False
+        judged = []
+
+        def reload(self):
+            Guards.judged.append("reload")
+            return []
+
+        def close(self):
+            pass
+
+    def ping(session, point):
+        out = io.StringIO()
+        call = {"tool_name": "bash", "tool_input": {"command": "ls"}, "session_id": session,
+                "tool_use_id": "c1"}
+        guards_ping.run("opencode", stream=io.StringIO(json.dumps(call)), out=out,
+                        env={**os.environ, HOST_ENV: h.hooks}, guards=Guards(),
+                        point=point, host=True)
+        return out.getvalue().strip()
+
+    assert ping(stranger, "pre") == "{}" and Guards.judged == ["reload"]
+    assert ping(stranger, "after") == "{}" and Guards.judged == ["reload"]
+    # The host's own session: the host answers, and the ping judges nothing.
+    assert ping(h.session_id, "pre") == "{}" and Guards.judged == ["reload"]
 
 
 # -- the tests' own isolation ----------------------------------------------------------------

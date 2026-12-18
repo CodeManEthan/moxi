@@ -29,7 +29,7 @@ modes = ["interactive", "print"]
 type = "list"
 default = []
 variadic = true
-doc = "The tools the session has, by name or pattern, joined with commas."
+doc = "The tools the session has, by name or pattern, joined with commas. A tool limit composes this row from turns' tool map."
 fork = "copy"
 group = "tools"
 sub = "Built-in"
@@ -122,9 +122,39 @@ fork = "own"
 flag = "--session-id"
 modes = ["interactive", "print"]
 
+# The launcher settles Pi's folder trust on the argv (codex_trust.settle_pi): on, or
+# off with no saved decision in Pi's trust.json, passes --approve for this launch only.
+[trust_cwd]
+type = "bool"
+default = false
+doc = "Trust the launch's folder for this launch only. Off: your Pi trust file decides; with no decision there, the folder runs approved for this launch. The launcher never writes Pi's trust file."
+fork = "copy"
+group = "access"
+sub = "Reach"
+label = "Trust the launch folder"
+flag = "--approve"
+modes = ["interactive", "print"]
+
 [catalog]
 harness = "pi"
 checked = "1.9.0"
+
+# How its sign-in is read: `pi auth check --no-refresh --model <provider/id>` exits 0
+# ready, 1 not ready, 2 invalid, and spends no model request. It needs the launch's model
+# (model_flag); Pi judges a provider's key in the environment itself, so none is named.
+[catalog.signin]
+status = ["auth", "check", "--no-refresh"]
+login = "pi auth login <provider>"
+model_flag = "--model"
+
+# What the launcher does with a Pi launch's session: turns finds it by the session id
+# the launcher mints; the launcher resumes and forks it, and reads its prompt cache
+# and transcript.
+[catalog.traits]
+cache = true
+fork = true
+resume = true
+turns = "session-id"
 
 [catalog.modes.interactive]
 words = "pi"

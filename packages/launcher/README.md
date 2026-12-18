@@ -73,7 +73,8 @@ Codex presets can switch off an account MCP server with a `config` item such as
 host modes. Codex profiles remain available only in interactive and exec modes: turns'
 host has no profile flag, so a chosen profile there is refused rather than ignored.
 
-A Claude or Codex preset can keep a set of skills: `skills = ["commit", "handoff"]`
+A Claude, Codex or OpenCode preset can keep a set of skills:
+`skills = ["commit", "handoff"]`
 switches off, for that launch only, every other skill the session would see, a skill
 installed later too. The launcher lists them at launch from the harness's folders: for
 Claude, the account's skills folder, the `.claude/skills` folder of the launch's folder
@@ -91,7 +92,10 @@ Codex skill is kept by the `name` in its file or by its folder. Every session of
 with the same installed skills gets the same file, so `preview` shows the hash (`skills
 kept: <sha>`) and the launch records it as `skills_hash`. The files are kept in the
 launcher's state for `runs.keep_days` after the last launch that passed one, as run files
-are. Every other harness refuses the row, and `presets check` refuses it in that harness's
+are. OpenCode sets `permission.skill` to deny every name and allow each kept name. It
+hashes the whole sorted config object, with or without a keep-list, records that hash as
+`skills_hash`, and gives a hosted launch the hash-named JSON file under the same launcher
+state folder. Every other harness refuses the row, and `presets check` refuses it in that harness's
 presets and warns of a `[defaults]` `skills`, which every launch of it is refused for, at
 `[defaults]` and at each of its seat or project presets that doesn't set `skills = []`.
 The page can't set an empty list: write it with `moxi launcher presets set seat NAME
@@ -117,7 +121,10 @@ window and warns. Muse has no true off switch either: each launch passes
 `-c context_compaction.soft_threshold=0.99 -c context_compaction.hard_threshold=1.0`,
 which moves both of its thresholds to the window's edge, and refuses a `config` item, a
 passed-on `-c` or a passed-on `--context-compaction-soft-threshold` or
-`--context-compaction-hard-threshold` flag that sets either key. A harness with no per-run control Moxi knows (Grok
+`--context-compaction-hard-threshold` flag that sets either key. OpenCode has a true off
+switch: in every mode each launch sets `OPENCODE_DISABLE_AUTOCOMPACT=1` in its
+environment and `compaction.auto = false` in its composed config object, and removes a
+caller's own copy of that environment switch. A harness with no per-run control Moxi knows (Grok
 and Antigravity today) still launches and warns.
 
 A plain harness's catalog names its control per mode, as `compaction_off` in the mode's
@@ -139,8 +146,9 @@ connects MCP servers. With turns installed, the launch loads turns' Pi extension
 extension reads the launcher's compaction control and cancels Pi's automatic compaction.
 On Windows, where turns cannot serve Pi's endpoint, a headless launch is refused before
 it starts because it would run unguarded. Terminal and slot launches still start and Pi's
-extension reports that turns is unavailable. Pi forks and comms identities are not built
-yet; the launcher refuses them instead of starting a different kind of session.
+extension reports that turns is unavailable. `moxi launcher fork` forks a Pi session
+(see Fork, below). A Pi launch with a comms identity runs through `moxi comms pi`, so
+mail and child reports reach the session through turns.
 
 Set `moxi config set launcher compaction.enabled true` to keep every harness's own
 compaction default. While compaction is off, a launch cannot set
@@ -190,7 +198,8 @@ launcher writes a private pointer handoff. The pointer names the stopped session
 seat's newest earlier handoff, and names `moxi sessions read SESSION_ID` when sessions is
 installed. The replacement's first turn says that the old session stopped taking input
 and the launcher closed and relaunched it. It includes the same sessions-read hint when
-available.
+available. Neither names the command when the launch's children refuse its session
+`moxi sessions read` (`parent_refuse`, under Child presets).
 
 Every harness catalog also needs a row in the core harness table with at least one
 program or tool mark, so Moxi's agent test can distinguish that harness's shells from
@@ -312,6 +321,35 @@ passes none, the launch's `reach` line says why, and the launch goes on as befor
 harness with no `reach` row is not asked, so a Claude or Codex run's folder is made by
 its own `moxi rounds claim`.
 
+**OpenCode.** OpenCode has a composer of its own. In a terminal or a slot it starts
+as `opencode <folder>` with its first turn on `--prompt`; headless it runs
+`opencode run` with the first turn as the message words and `--dir <folder>`.
+Each launch composes one config object from its rows and hands it to OpenCode in
+`OPENCODE_CONFIG_CONTENT`, never writing OpenCode's own config files: `model`
+(`-m`), `agent` (`--agent`), `variant` (its effort: `--variant` headless, else
+the agent's `variant` setting, which needs `--agent`), `small_model`, `steps`
+(the agent's step cap, which needs `--agent`), `permission` (repeatable
+`<tool>[.<pattern>]=allow|ask|deny`, a posture row), `mcp_off` (servers turned
+off for the launch), `instruction_files`, `subagent_depth`, and `config`
+(repeatable `<dotted key>=<value>`: a key a row, the posture or an owner sets is
+refused, naming it). `--no-read-claude-code` keeps the launch from reading
+Claude Code's prompt and skills folders. A `skills` keep-list sets
+`permission.skill` to deny every skill name except the names it keeps. The launch
+records the hash of the full sorted config object as `skills_hash`; turns' host reads
+that object from the matching hash-named private JSON file. `auto_approve` (`--auto`) is a posture
+row; its hidden spellings `--yolo` and `--dangerously-skip-permissions` are
+refused as it. A launch with a comms name runs comms' OpenCode wrapper
+(`moxi comms opencode --name N`), which binds the name and execs turns' OpenCode
+host with the host's flags; the options file and instructions file go to the
+wrapper, and a headless launch gives it `--headless`, one `--exit` per exit-rule
+value and the first turn on `--brief`. Extra flags on such a launch are refused,
+as for Codex. Standing instructions are
+carried by the host and refused in the other modes (`not-carried`); resume and fork refuse it
+(`harness-not-reached`) until a launch can run under turns' OpenCode host, and
+with turns installed a launch still runs as above and says so in a warning line.
+Sign in with `opencode providers login`; the launcher reads no OpenCode sign-in
+status.
+
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
 `--target headless` starts the harness's non-interactive mode (`claude -p`, `codex exec`)
@@ -393,6 +431,16 @@ folder runs `trusted` for this launch only, written nowhere. A folder you want u
 needs one `trust_level = "untrusted"` entry there. `preview` prints which case applied,
 and the launch records it as its `trust` value. The launcher never writes Codex's config.
 
+**Pi folder trust.** A Pi launch settles its folder's trust on the command line, so a
+launch in a fresh folder never waits at Pi's trust question. With the `trust_cwd` row on
+it passes `--approve`, which trusts the folder for this launch only. With it off, your Pi
+trust file (`trust.json` in Pi's agent folder) decides when it saves `true` or `false` for
+the folder or the nearest folder above it, matched as Pi matches paths (without case on
+Windows), and the launcher passes nothing; with no decision there, or a file that can't
+be read, the launch passes `--approve` for this launch only. `preview` prints which case
+applied, and the launch records it as its `trust` value. The launcher never writes Pi's
+trust file.
+
 **Antigravity folder trust.** Every Antigravity slot launch trusts its own folder for
 that launch through one inline settings object, so agy's folder-trust question no longer
 appears there. The object keeps the person's `settings` row object and trusted workspaces,
@@ -449,7 +497,10 @@ default, there is no line.
 
 `moxi launcher preview` takes the same words as `run` and prints the command, the
 resolved comms identity (when the launch binds one) and the environment variables the
-launch would set, starting nothing.
+launch would set, starting nothing. For a launch whose children set
+`parent_instructions`, it also prints the session's start context as turns would share
+it: the total for the harness, then each start entry's room, the launcher's kept
+instructions first (`start_plan` in `--json`).
 
 ### The session's name
 
@@ -708,16 +759,19 @@ the tools the list allows, over whatever the launch's rows set, and stamps the l
 turns' tool-list guard, which refuses every call the list does not allow and fails
 closed. They are permission flags, not the tool set, so a fork keeps its parent's tool
 definitions and prompt cache. The launch records the rows as asked, so a fork or a replay
-composes the limit again. A limit needs turns. On Codex both forms are refused
-`not-yet` for now.
+composes the limit again. On Pi a limit composes `--tools` from the names turns maps:
+`read-only` gets `tool_search`, `read`, `grep`, `find` and `ls`; a command entry adds
+`bash`; and only a list that names `codemode` admits it. `codemode` scripts can make
+model and image calls that no guard sees, so naming it grants those calls too. A limit
+needs turns. On Codex both forms are refused `not-yet` for now.
 
 A launch is refused at check with nothing written for an entry outside the form
 (`tool-list-entry`), an entry the map can't express on the launch's harness
 (`tool-list-unmapped`, such as a command on a Claude Code with no Bash), a
 `tool_limit_list` without `listed`, a `listed` with no list, and a limit typed beside a
-row it composes (`--permission-mode` or `--allowed-tools` on Claude Code). A child that
-owes a report always has `command:moxi turns report` added to its list, so a limit never
-stops it reporting.
+row it composes (`--permission-mode` or `--allowed-tools` on Claude Code, `--tools` on
+Pi). A child that owes a report always has `command:moxi turns report` added to its list,
+so a Pi child's composed set keeps `bash` and a limit never stops it reporting.
 
 ### Run limits
 
@@ -853,6 +907,18 @@ seconds; one that raises or runs past that launches nothing and is logged. A `br
 naming no registered builder is refused at check. A session child is named
 `<name>-<parent's session name>`.
 
+`brief_add` is text a preset adds to the brief its one way gives, so a preset can keep a
+module builder's brief and add lines of its own. It goes below that brief after a blank
+line, ahead of the text that fired the child, and when the brief comes in two parts it
+goes with the first. It is not a fourth way: one of the three still sets the brief, and a
+`brief_add` with none of them is refused at check (`child-key`).
+
+```toml
+[child.helper]
+brief_from = "memory.recall"
+brief_add = "Quote each claim you check in the words it was made in."
+```
+
 A child with `trigger = "prompt-submit"` fires at each prompt of its parent that its
 `trigger_prompts` admits: `own`, the prompts you type, or `own-and-deliveries`, those and
 turns deliveries such as comms mail, less mail whose every sender is one of this launch's
@@ -866,15 +932,49 @@ comms name for a report, or slots don't run here) launches nothing and adds one 
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
 
-`refire` says what another firing does to an `until-report` child. `replace` (the
-default) ends the earlier firing and launches the next one. `feed` fires immediately when
-there is no running or queued firing; otherwise it queues the prompt or a named
-`moxi launcher child NAME "<what>"` ask, then steers it into the running child's turn
-under its own heading. A prompt or ask that waits past the earlier child's end starts a
-new child; a reply never starts one. The child's first turn says that later prompts,
-replies and asks may arrive this way. A child harness turns cannot steer is refused
-`not-yet`. `refire` has no effect with `lifetime = "with-parent"`, whose later firings
-already become later turns; `presets check` warns about that pairing.
+`refire` says what a prompt's firing does to an `until-report` child that still runs.
+`replace` (the default) ends the earlier firing and launches the next one. `feed` fires
+immediately when there is no running or queued firing; otherwise it queues the prompt,
+then steers it into the running child's turn under its own heading. A prompt that waits
+past the earlier child's end starts a new child; a reply never starts one. The child's
+first turn says that later prompts, replies and asks may arrive this way. A child harness
+turns cannot steer is refused `not-yet`. `refire` has no effect with
+`lifetime = "with-parent"`, whose later firings already become later turns;
+`presets check` warns about that pairing.
+
+Such a child (`refire = "feed"` with `lifetime = "until-report"`) starting a new launch
+need not wait for a slow brief. Its builder is called with `later_ok` set in the facts
+and may return a pair: the brief's first text, which the child starts on at once, and a
+function of no arguments that builds the rest. The first text takes the child's
+`brief_add` and the text that fired it. Once the parent has the launch, the
+firing runs that function within the same bound as the builder and steers what it
+returns into the child's open turn under "The rest of your brief:", waiting for the
+child's first turn when it isn't up yet. A rest that fails, runs past the bound or gives
+no text sends one line saying it found nothing, so the child never waits on it. The rest
+goes only to the firing it was built for: once another firing or none is current, it is
+dropped. A builder called without `later_ok` returns the whole brief, as always; a pair
+there launches nothing.
+
+An ask by name, `moxi launcher child NAME "<what>"`, never ends a running `until-report`
+child, whatever `refire` says. With no child running and nothing queued it fires a new
+one, and the command prints `child NAME fired: ID`. Otherwise it queues the ask, prints
+`child NAME queued for its running fork`, and the ask is steered into the running
+child's turn under `The main agent asks:`; it starts a new child only once that one has
+ended. The ask and every firing the feed makes register with turns' `keep_open`, so the
+parent's endpoint decides it: while it holds an invocation of the child that is `open`
+or `in-flight`, it registers nothing and ends nothing, and the ask is queued for that
+child even when the feed had lost track of it. A turns without `keep_open` registers as
+it did before. Under `replace` each prompt's firing becomes the one asks go to, and asks
+still queued when a prompt replaces the child go to the new one; an ask already steered
+into the replaced child goes with it. A prompt under `replace` that can't write the
+feed's state is logged and fires all the same.
+
+A child under `replace` is told on its first turn that asks arrive this way, and one
+under `feed` that prompts, replies and asks do, only when it can take a steer: a
+`session`-route child on a harness turns can steer. A subagent-route child, or a child
+harness turns cannot steer, gets no such line, since there an ask waits for the running
+child to end and then starts a new one. A child that cannot take a steer and has no life
+bound (`run_limit_s = 0`) holds an ask until it reports or its session ends.
 
 `parent_replies` is `none` (the default), `feed`, or `feed-and-wait`. The latter two feed
 the not-yet-fed part of the parent's visible reply from the person's own turn into an
@@ -903,7 +1003,40 @@ it stands once the child's seconds run limit is reached.
 `parent_instructions` is text added to the parent session's start context while the
 child is on, and added again after the parent clears its context. It can tell the parent
 when and how to use `moxi launcher child NAME "<what>"`; the launcher otherwise treats
-the text as written.
+the text as written. It reaches the parent whole: the launcher gives turns the
+instructions of every child on for the launch, one after another, as kept text, which
+turns takes off the start context's total before it shares the rest among the other
+start entries, so a long instruction leaves those entries less room rather than being
+cut. turns cuts kept text only when it passes the whole total. `presets check` and
+`preview` warn, as `child-warning`, when one child's instructions pass the smallest start
+total turns gives any harness, and when the instructions of the children one seat turns
+on together pass its harness's start total (`start.limit_chars` included) or take more
+than half of it; each warning names the characters over, or the room left. With a turns
+too old to keep text whole, the instructions go to the start context as plain text, as
+any other entry's, and `presets check` and `preview` say so in place of those figures.
+
+`parent_reminder` is text added to each prompt you type in the parent session while the
+child is on, whatever the child's trigger and whether or not the prompt fires it. With
+`parent_reminder_calls` set to N above 0 (the default is 0), it is also added after
+every Nth tool call of the parent's main loop in a turn, any turn, the count starting
+again with each turn; a subagent's calls are not counted. Two children with reminders
+give both, in the order the launch lists them. A count with no text has no effect, and
+`presets check` warns about it; a negative count is refused `child-key`. A launch with
+no child that reminds on tool calls is not asked anything on them. The text is yours,
+as written: what the parent should keep in mind, such as when to ask the child.
+
+A fork child whose preset sets `parent_instructions` or `parent_reminder` reads, in its
+copy of the parent's conversation, what the parent was told about it. Its first turn
+ends with one line telling it that it is that child, so it does what the parent was
+told to ask it for. `fork_notice` is that line, as written; left empty (the default),
+the line is `You are NAME. Don't call NAME; do that work yourself.`, with the child's
+name. A fork that sets `fork_notice` ends its first turn with it whether or not the
+parent is told about it. A fresh child, and a later turn of a running child, get no
+such line.
+
+The launcher's own texts that name `moxi sessions read` (the relaunch handoff's line and
+hints, below) leave the command out for a session its children refuse it, as turns'
+`refused_command` answers; with a turns that has no such helper, nothing is refused.
 
 A session child runs in the first place of its `target` list that can run here: `slot`
 where slots run, `headless` on every system, so `["slot", "headless"]` is a slot you can
@@ -925,7 +1058,9 @@ subagent child left at `with-parent`, the default, is refused `not-yet`. An agen
 a line apiece, with the command that starts it. `moxi launcher child --wait [--wait-s
 SECONDS]` waits until the newest firing of each child the session fired that way has
 reported or ended, at most SECONDS (300 by default), and prints one line per child with
-its state: `fired` (no launch yet), `running`, `reported` or `ended`. It exits 1 when the
+its state: `fired` (no launch yet), `running`, `reported` or `ended`. It waits only on
+firings: an ask by name that was queued for a child already running reads `queued for its
+running fork`, which the wait does not wait on and is no failure. It exits 1 when the
 bound passed first.
 
 A child preset with `status = "parent-tools"` puts a status line on its parent's tool
@@ -948,8 +1083,10 @@ Every fired child's first turn holds the text that fired it. A `brief` or `brief
 brief gets it below, after a blank line and the line `The text that fired you:`; a
 `brief_from` builder's brief gets it there unless the builder quoted it word for word on
 lines of its own (met inside a line, or with its spacing changed, it gets it a second
-time); a fresh child whose `context` is `prompt` or `recent-turns` already has it ahead
-of its brief and gets nothing more. An empty text adds nothing.
+time; a `brief_add` that quotes it does not count); a fresh child whose `context` is
+`prompt` or `recent-turns` already has it ahead of its brief and gets nothing more. An
+empty text adds nothing. A child's `brief_add` goes between the brief and that line, and
+stays when the text is left out.
 
 A child preset may turn on children of its own, as a seat preset does:
 
@@ -973,6 +1110,16 @@ fires, whether the session or a caller fires it, and the firing fails `launch-fa
 naming them when none is; a list is given
 in the presets file, since the presets page takes `slot` as one value.
 
+On Pi, a fork child names the absolute parent session file its ready event recorded and
+waits for that file to hold a complete conversation before it starts `pi --fork`. This
+also covers a fresh parent's first prompt: turns answers with a later hold, Pi writes the
+prompt to its file, and the child starts inside that hold before the first model request.
+The prompt event's request API stands in until the file has an assistant request. A fork
+on `openai-responses` or `openai-codex-responses` is refused before its comms grant or
+launch because it is known or likely to miss the parent's prompt cache. Anthropic's
+`anthropic-messages` runs without a warning; another API runs with one line in the
+parent saying its fork cache read has not been measured.
+
 On the session route, a fork child runs from its parent's session and a fresh child runs
 as a separate child launch. Neither takes the parent's children. A child that reports to its parent is first granted
 its sender by comms (`<parent's local name>-<name>@<domain>`) for the new launch,
@@ -980,8 +1127,9 @@ unclaimed at most the firing's launch bound, and turns' report duty
 (`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
 grant comms refuses, or a launch that fails, ends the firing `launch-failed` with the
 reason, and a grant already made is revoked. A fork made by hand (`moxi launcher fork`)
-keeps the children its session's launch turned on; a child's fork takes none, so a child
-never fires children. Child presets
+keeps the children its session's launch turned on; a child's fork takes the children its
+own preset turns on, so it can fire one more level and receive that child's report.
+Child presets
 are refused on Codex. A subagent child's tool limit is enforced on the subagent by turns'
 tool-list guard, keyed by the fork's agent id; a fresh subagent may set `model`, which its spawn runs on, and a subagent child is
 refused when it sets another catalog row, which a subagent has no launch of its own
@@ -1020,6 +1168,8 @@ parent_refuse = ["command:moxi memory search", "command:moxi sessions read"]
 parent_instructions = """Answer at once from what you know. To recall anything from \
 memory or past sessions, ask: moxi launcher child helper "<what>". Tell the person \
 what its findings add. You may act on a topic once it is done."""
+parent_reminder = "Recall is the helper's: ask it with moxi launcher child helper \"<what>\"."
+parent_reminder_calls = 8         # and after every 8th tool call of a turn
 brief = "Recall and connect what this session needs. Read and search only."
 tool_limit = "listed"
 tool_limit_list = ["read", "search", "command:moxi memory search",
@@ -1042,8 +1192,10 @@ or a `moxi launcher child helper "<what>"` ask that comes while it runs is steer
 its turn; one that comes once it is ending, or after it has ended, starts the next fork.
 The parent's visible reply is fed in as it appears, and the fork's final report waits
 for the first one. The parent's own memory search and sessions read are refused while
-the child is on, so it asks the fork. Code and file search stay its own, and the fork
-runs both recall commands itself. The fork names its two or three topics first, sends
+the child is on, so it asks the fork, and each prompt you type and every 8th tool call of
+a turn remind it so. Code and file search stay its own, and the fork
+runs both recall commands itself: its first turn says that what the parent was told
+about the helper is about the fork. The fork names its two or three topics first, sends
 each finding under one with `moxi turns report --finding "<text>" --topic "<name>"` and
 closes a topic with `--topic "<name>" --done`. Each finding reaches the parent hidden
 during its turn, or wakes it with one line after the turn, headed by its topic; once a
@@ -1407,7 +1559,8 @@ as a self relaunch's is, against the relaunched session's launch: a readable UTF
 of at most 64 KiB, not blank, written since that session began, and with notes installed
 in that launch's `handoffs/` folder (`moxi launcher handoffs --key KEY` lists it). With
 neither, the call is refused (`handoff`), and with sessions installed it names `moxi
-sessions read SESSION_ID`, which shows how the session ended. A session that isn't
+sessions read SESSION_ID`, which shows how the session ended, unless the caller's own
+session is refused that command. A session that isn't
 quiet now is held (exit 75): `held: <word>: <detail>; nothing was done. Next: <step>`,
 and `--json` carries the step as `next`. A subagent at work is named with how long ago it
 last wrote and when it would read stale, and the words say whether keep-warm was on for
@@ -1433,7 +1586,8 @@ runs the launcher on this machine. A caller that is not a director is told to as
 The new session starts with the posture `relaunched` and the handoff as its first turn,
 as a self relaunch's does; the line after the header names the old session and whether
 it went cold or could not take a message, and, with sessions installed, the `moxi
-sessions read` command for it. The call follows the run for
+sessions read` command for it, unless the launch's children refuse the new session that
+command. The call follows the run for
 `relaunch.follow_s` and prints how it ended; past that it exits 75 and names the run.
 An agent making the call gives Bash a timeout of at least `relaunch.follow_s` plus 30 s,
 since Bash's own default is shorter. The job reads the session's cache again just before
@@ -1535,7 +1689,14 @@ session's conversation, live or not, and prints the new session's id; the sessio
 goes on as it was. Claude Code gets `--resume PARENT --fork-session` beside the session id
 the launcher mints. Codex needs turns' Codex host, which forks the thread with `--fork
 THREAD_ID` from moxi-turns 0.2.6 on; with an older turns the fork is refused `not-yet`,
-naming the version it needs. The fork runs in this terminal (`--target terminal`, the
+naming the version it needs. Pi gets `--fork PARENT_FILE --session-id NEW`: it names
+the parent by the absolute session file its newest ready recorded (turns' Pi adapter
+reports it, and the launch keeps it as a `record-path` event), never by id. A Pi parent
+with no file recorded is refused `no-record-file`. Before it starts, the fork waits up to
+30 seconds for that file to hold a whole user or assistant message, read through
+sessions' Pi reader; a file that holds none by then is refused `no-parent-file`, so fire
+the fork once the parent's first prompt is under way. A Pi fork with no model on its row
+runs the model of the parent file's newest request, as `provider/model`. The fork runs in this terminal (`--target terminal`, the
 default), a slot (`--target slot`, `--slot N` for one, else the lowest free one), or
 headless (`--target headless`). A headless Claude fork may take `--brief` or
 `--brief-file`, `--handoff-to`, `--warn-at`, and `--wall-clock-s`. It uses the prompt
@@ -1861,7 +2022,11 @@ preset or `[defaults]` naming a machine, and a machine choice in Home's box are 
 
 `moxi launcher signins [--harness H]... [--machine NAME] [--json]` reads, for each harness,
 where its command is and whether it is signed in, with the harness's own status command
-(`claude auth status`, `codex login status`), which spends no model request. A token the
+(`claude auth status`, `codex login status`, `pi auth check --no-refresh`), which spends
+no model request. Pi's check needs a model: a launch's sign-in read passes the launch's
+model with `--model`, and a read with no model, such as `signins` itself, can't tell and
+says to pick a model or run `pi auth login <provider>`. A harness's catalog names that
+flag as `model_flag` in its `[catalog.signin]` table. A token the
 provider revoked shows when the launch fails. Each launch on another machine reads its
 harness's sign-in there before anything is written:
 
@@ -2072,6 +2237,14 @@ harness, every entry of that harness must name one. An account-bearing entry is 
 when usage or the account is unavailable; an accountless entry keeps working without
 usage. Every selected run is bracketed in usage's passive job log from before launch
 until settlement, and its room checks use the account the run will launch on (above).
+
+A rotation entry's `[rotation.NAME.limit]` table may set `plan = "HARNESS"`. The key
+names the harness whose plan readings the rule reads and defaults to the entry harness.
+A cross-plan OpenCode rule with `plan = "codex"` is correct only when the lane spends
+the same ChatGPT account's plan. Another account, an API key or another provider spends
+a different limit, and Moxi cannot inspect OpenCode's sign-in. `presets check` warns
+instead of refusing the entry. The room check selects the plan harness's compatible
+account; the launch still uses the entry's `usage_account`.
 
 The settings, each a flag of `queue add`:
 
@@ -2314,6 +2487,13 @@ the same entry with neither mark, and records what was missing as `marks_missing
 it never holds, refuses or moves the job. Today a Grok build runs unmarked this way, as
 does any Claude run on an install without usage or turns. A Codex run whose work is not
 `build` is not meant to get marks.
+
+An OpenCode build also needs turns' OpenCode host and the placed turns plugin to report
+both the pre-tool and after-tool points for the run's resolved profile environment. If
+either point is missing, the run is unmarked and its `marks_missing` line names the gap
+and says to run `moxi install turns`. The tick makes this choice when it picks the run. If
+a launch is lost before it starts and the tick tries the same request again, it reuses
+the stored choice instead of inspecting a newer plugin copy.
 
 A marked run's first turn says: when the 1x notice arrives, finish the current unit and
 commit it; for a build slice the unit is the whole slice, so if it can't be finished
@@ -2635,11 +2815,24 @@ after it picks), and when the switch is turned off with `queue.on_switch_off = "
 (the default; each run's waiter reads the switch every 30 seconds). The ask is one steer
 through turns into the turn now running: stop at a consistent point, commit what is done,
 write the hand-off to the run's file, and end the turn. Nothing is interrupted or ended.
-A run turns can't reach
-(a plain harness, a headless Codex run where turns' Codex host can't start) gets no steer
-and runs to its end or its wall-clock bound. Each ask is a `wrap` event on the job, with
-why and what came of it. A run asked that writes `state: left` continues with its
-hand-off and never counts toward `hand-off-loop`. With `finish` the switch-off asks
+A run turns can't reach (a plain harness, a headless Codex run where turns' Codex host
+can't start) gets no steer and runs to its end or its wall-clock bound. Each ask is a
+`wrap` event on the job, with why and what came of it. When turns can't say within 30
+seconds that the steer went in (`unconfirmed`), or the steer can't reach the run
+(`unreachable`), the queue says so: the job's notify name is told once, `queue list`'s
+running row adds `wrap-up asked <time>, not confirmed: it may run to its end (wall clock
+<time>)` or `wrap-up can't reach it: it runs to its end (wall clock <time>)`, and the
+waiter's line says the same, each with `moxi launcher queue remove --end <job>` to end
+it now. For an `unconfirmed` ask the waiter notices it on its next 30-second wrap check,
+then holds one turns wait on the delivery until turns says it started, was refused or
+was lost, or the run ends. The waiter keeps a late start until it writes a second `wrap`
+event, outcome `started`, detail `late`, and spends at most two seconds collecting and
+recording that answer at the run's end before it writes `ended`; the warning then goes
+from `queue list`. A headless
+Claude run (`claude -p`) takes the steer at its next turn, not mid-turn: turns delivers
+and starts it, but Claude Code finishes the turn it is in first, so a long turn can still
+run to its end or its wall clock. A run asked that writes `state: left` continues with its hand-off and never counts toward
+`hand-off-loop`. With `finish` the switch-off asks
 nothing and running jobs run to their end. Either way the switch-off launches nothing
 more, and a wrapped-up job continues once the switch is on again.
 

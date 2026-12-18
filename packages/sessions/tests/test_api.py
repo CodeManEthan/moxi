@@ -23,7 +23,7 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
 
 
 def test_the_announcement_offers_interfaces_2_to_9():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -64,7 +64,8 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=7).ok
     assert modules.load("sessions", interface=8).ok
     assert modules.load("sessions", interface=10).ok
-    assert not modules.load("sessions", interface=11).ok
+    assert modules.load("sessions", interface=11).ok
+    assert not modules.load("sessions", interface=12).ok
 
 
 def test_interface_3_adds_retention():
@@ -84,6 +85,15 @@ def test_interface_9_adds_turn_end():
     from moxi_sessions import turnend
     assert {"turn_end", "TurnEnd"} <= set(api.__all__)
     assert api.turn_end is turnend.turn_end and api.TurnEnd is turnend.TurnEnd
+
+
+def test_interface_11_adds_the_muse_builder_and_checked_versions():
+    from moxi_sessions import muse
+    from moxi_sessions import testing
+
+    assert api.muse is muse
+    assert api.muse.CHECKED_VERSIONS == ("1.4.25",)
+    assert api.testing.MuseSession is testing.MuseSession
 
 
 def test_interface_8_holds_pis_session_file_reader():

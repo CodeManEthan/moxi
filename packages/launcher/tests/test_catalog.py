@@ -35,7 +35,7 @@ CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "c
               "cwd", "model_auto_compact_token_limit", "model_context_window",
               "update_check", "skip_git_check", "trust_cwd"}
 PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
-           "prompt_templates", "mcp", "session_dir", "session_id"}
+           "prompt_templates", "mcp", "session_dir", "session_id", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
                  "usage_state_home", "identity", "scope",
                  "director", "takes_policy_directors",
@@ -113,6 +113,7 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("antigravity", "terminal_sandbox", False),
     ("antigravity", "skip_permissions", False),
     ("opencode", "auto_approve", False),
+    ("opencode", "permission", []),
 ])
 def test_the_posture_rows_and_their_shipped_defaults(harness, name, default):
     row = catalog.load(harness)[name]
@@ -131,7 +132,7 @@ def test_only_the_posture_rows_are_posture():
                        ("antigravity", "mode"), ("antigravity", "settings"),
                        ("antigravity", "terminal_sandbox"),
                        ("antigravity", "skip_permissions"),
-                       ("opencode", "auto_approve")}
+                       ("opencode", "auto_approve"), ("opencode", "permission")}
 
 
 def test_the_owned_rows():
@@ -142,7 +143,7 @@ def test_the_owned_rows():
                      ("codex", "model_auto_compact_token_limit"),
                      ("codex", "model_context_window"),
                      ("codex", "update_check"), ("codex", "skip_git_check"),
-                     ("grok", "cwd"), ("pi", "session_id")}
+                     ("grok", "cwd"), ("opencode", "cwd"), ("pi", "session_id")}
 
 
 def test_remote_control_is_interactive_only_and_every_other_claude_row_prints_too():
@@ -825,6 +826,33 @@ def test_a_retired_row_is_refused_when_typed_and_when_checked():
     assert caught.value.code == "retired" and caught.value.hint == "use --model"
 
 
+def test_a_config_path_row_parses_and_a_setting_list_checks_its_items():
+    parsed = parse_codex(
+        '[small]\ntype = "string"\ndefault = ""\ndoc = "d"\nfork = "copy"\n'
+        'config_path = "small_model"\nmodes = ["interactive", "exec"]\n'
+        '[cfg]\ntype = "list"\ndefault = []\ndoc = "d"\nfork = "copy"\n'
+        'items = "setting"\nmodes = { interactive = { flag = "" }, exec = { flag = "" } }\n')
+    assert parsed["small"].config_path == "small_model"
+    assert parsed["cfg"].check(["a.b=1", 'x."y.z"=true']) == ["a.b=1", 'x."y.z"=true']
+    with pytest.raises(BadValue):
+        parsed["cfg"].check(["no-equals"])
+
+
+def test_a_config_path_on_a_plain_harness_and_setting_items_off_a_list_are_refused():
+    plain_meta = ('\n[catalog]\nharness = "codex"\ncomposer = "plain"\ncommand = "x"\n'
+                  '[catalog.modes.interactive]\nwords = "x"\ntargets = ["terminal"]\n')
+    with pytest.raises(CatalogError, match="no composer of its own"):
+        catalog.parse_text('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\n'
+                           'fork = "copy"\nconfig_path = "a.b"\nmodes = ["interactive"]\n'
+                           + plain_meta, harness="codex", source="test.toml")
+    with pytest.raises(CatalogError, match='only a list row takes'):
+        parse_codex('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nfork = "copy"\n'
+                    'items = "setting"\nflag = "-x"\nmodes = ["exec"]\n')
+    with pytest.raises(CatalogError, match="dotted path"):
+        parse_codex('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nfork = "copy"\n'
+                    'config_path = "a..b"\nmodes = ["exec"]\n')
+
+
 def test_a_retired_row_takes_no_other_field():
     with pytest.raises(CatalogError, match="is retired, so it takes no doc, type"):
         parse_codex('[old]\ntype = "string"\ndoc = "d"\nretired = "use --model"\n')
@@ -1177,3 +1205,21 @@ def test_a_usage_without_the_stop_refuses_any_stop_mark(monkeypatch):
         catalog.refuse_stop_mark({"warn_at": "2x", "stop_at": "2.5x"})
     assert caught.value.problem == "stop_at needs usage's stop, which the usage here lacks"
     assert caught.value.hint == "upgrade moxi-usage, or leave stop_at out"
+
+
+WRAPPER_HARNESSES = tuple(h for h in catalog.HARNESSES
+                          if catalog.traits(h).identity == "wrapper")
+
+
+@pytest.mark.parametrize("harness", WRAPPER_HARNESSES)
+def test_wrapper_flags_are_refused_by_the_identity_trait(harness):
+    with pytest.raises(catalog.WrapperFlags) as caught:
+        catalog.refuse_wrapper_flags(harness, "ann", ["--mini"])
+    assert caught.value.harness == harness
+    assert f"moxi comms {harness}" in caught.value.hint
+
+
+def test_wrapper_flags_pass_where_the_trait_binds_no_wrapper():
+    catalog.refuse_wrapper_flags("claude", "ann", ["--verbose"])
+    catalog.refuse_wrapper_flags("codex", None, ["--mini"])
+    catalog.refuse_wrapper_flags("opencode", "ann", [])

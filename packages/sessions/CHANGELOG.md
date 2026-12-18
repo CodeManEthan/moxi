@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Muse Code sessions are read in full: each `session.jsonl` under
+  `${MUSE_SESSIONS_DIR:-${XDG_DATA_HOME:-~/.local/share}/muse/sessions}` maps to
+  messages, reasoning, tool calls and results, turn markers and one request per
+  model completion, with a prompt held until its run's started line names its
+  turn. The API offers interface 11 (`muse.CHECKED_VERSIONS`,
+  `testing.MuseSession`); picking a session up again is `muse resume <id>`, and
+  retention reads `session_retention_days` from Muse's settings file.
+
+- Times follow the core's time settings, `time.zone` and `time.clock`: `moxi sessions
+  list`'s start and change, each `read` line and its `around` line show the zone and
+  clock set (`2026-11-06 2:03:22 PM`), not UTC, and the list's days are cut in that
+  zone. `list --since`, `read --around` and the connector tools' `since` and `around`
+  take that form back in either clock, and read a time with no zone in that zone.
+- The page's times and days follow the same settings through ui's shared formatter: the
+  list's day groups and the `When` filter's days are cut in the zone set, and each time
+  shows in the clock set. A day in the past week reads as its weekday (`Fri 22:10`), and a
+  day of another year as its ISO date (`2025-11-06`). The `ui` extra now needs
+  `moxi-ui>=0.2.9`.
+- `moxi_sessions.testing.today_at` takes a `zone`, for a test whose page cuts days in a
+  zone other than the machine's.
 - `records_since` reads a transcript file through the core's forward reader
   (`moxi.files.open_onward`), which now owns the checks that a cursor's file is still the
   same one. Cursors read as before: one stored by an earlier sessions resumes at its

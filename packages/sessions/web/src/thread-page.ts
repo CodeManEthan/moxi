@@ -65,7 +65,9 @@
 import { css, html, nothing, unsafeCSS } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, gateway, installed, listKeys, navigate, place, setAddress, subscribe, toast } from "/m/ui/client.js";
+import {
+  api, components, gateway, installed, listKeys, navigate, place, setAddress, subscribe, times, toast,
+} from "/m/ui/client.js";
 import type { FrameElement, ListKeys, SwitchChange } from "/m/ui/client.js";
 
 import {
@@ -82,7 +84,7 @@ import type { Clocks } from "./clocks.ts";
 import { Feed } from "./feed.ts";
 import { parseSession } from "./list-feed.ts";
 import type { SessionAnswer } from "./list-feed.ts";
-import { folderWords, LOCAL, rowName, timeWords } from "./list.ts";
+import { folderWords, rowName, timeWords } from "./list.ts";
 import { boxResumeRoute, COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./opened.ts";
 import { canResume, notLaunched, pastPath, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
 import { BASE, VIEW } from "./styles.ts";
@@ -107,7 +109,7 @@ import {
 } from "./shells.ts";
 import type { LiveTail, Shell, Shells } from "./shells.ts";
 import { SessionView } from "./view.ts";
-import { entryView, fmtBytes, fmtTime, headerFields, headingOf, parentOf, parseRoute, routeOf, textView, windowView } from "./views.ts";
+import { entryView, fmtBytes, headerFields, headingOf, parentOf, parseRoute, routeOf, textView, windowView } from "./views.ts";
 import type { EntryView, Item, Pages, Target } from "./views.ts";
 
 const TAG = "moxi-sessions-thread";
@@ -882,7 +884,7 @@ export class SessionThread extends SessionView {
 
   protected startLine(target: Target): string | null {
     const byHand = this.#byHand !== null && this.#byHand.route === this.#loadedFor && this.#byHand.yes;
-    return startedLine(target, this.#head?.value ?? null, byHand);
+    return startedLine(target, this.#head?.value ?? null, byHand, times);
   }
 
   /** A Claude Code subagent opens in the pane; a subagent its harness keeps as a session
@@ -991,14 +993,14 @@ export class SessionThread extends SessionView {
         ${command !== null ? html`<dt>Command</dt><dd><pre data-line="command">${command}</pre></dd>` : nothing}
         ${description !== null ? html`<dt>About</dt><dd data-line="description">${description}</dd>` : nothing}
         ${shell.cwd !== null ? html`<dt>Folder</dt><dd data-line="cwd">${shell.cwd}</dd>` : nothing}
-        ${shell.started_at !== null ? html`<dt>Started</dt><dd data-line="started">${fmtTime(shell.started_at)}</dd>` : nothing}
-        ${shell.ended_at !== null ? html`<dt>Ended</dt><dd data-line="ended">${fmtTime(shell.ended_at)}</dd>` : nothing}
+        ${shell.started_at !== null ? html`<dt>Started</dt><dd data-line="started">${times.moment(shell.started_at, { showSeconds: true })}</dd>` : nothing}
+        ${shell.ended_at !== null ? html`<dt>Ended</dt><dd data-line="ended">${times.moment(shell.ended_at, { showSeconds: true })}</dd>` : nothing}
         ${shell.exit_code !== null ? html`<dt>Exit</dt><dd data-line="exit">${shell.exit_code}</dd>` : nothing}
         ${state !== null ? html`<dt>State</dt><dd data-line="state">${state}</dd>` : nothing}
         ${shell.agent !== null ? html`<dt>Subagent</dt><dd data-line="agent">${shell.agent}</dd>` : nothing}
       </dl>
       ${output !== null ? html`<div class="out"><p class="d" data-line="output">Output${tail.cut ? html` · <span
-        data-line="cut">${LAST_4_KB}</span>` : nothing}${tail.at !== null ? ` · ${fmtTime(tail.at)}` : ""}</p>
+        data-line="cut">${LAST_4_KB}</span>` : nothing}${tail.at !== null ? ` · ${times.moment(tail.at, { showSeconds: true })}` : ""}</p>
         <pre class="tail" data-part="tail" data-live=${tail.live ? "true" : "false"} tabindex="0">${
           tail.tail !== null ? shownTail(output) : output}</pre></div>` : nothing}
     </section>`;
@@ -1040,7 +1042,7 @@ export class SessionThread extends SessionView {
     const target = this.target;
     const asked = this.#asked;
     const groups = target !== null ? askGroups(this.#running, asked, target) : [];
-    const iso = (at: number): string => new Date(at * 1000).toISOString();
+    const iso = (at: number): string => new Date(at * 1000).toISOString(); // noqa: MX7 -- an attribute value for rounds' block
     return html`<section class="qpane" data-part="questions" aria-label=${QUESTIONS_TITLE}>
       <div class="qbar"><h2>${QUESTIONS_TITLE}</h2><button type="button" data-action="close-pane"
         @click=${() => void this.#frame()?.requestClose()}>${CLOSE}</button></div>
@@ -1236,7 +1238,7 @@ export class SessionThread extends SessionView {
     if (!open && !busy.length && !shells.length && to === null) return nothing;
     if (open && this.#answersOpen === null) this.#answersOpen = !window.matchMedia("(max-width: 720px)").matches;
     const unfolded = this.#answersOpen === true;
-    const iso = (at: number): string => new Date(at * 1000).toISOString();
+    const iso = (at: number): string => new Date(at * 1000).toISOString(); // noqa: MX7 -- an attribute value for rounds' block
     return html`<div class="dock" data-part="dock">
       ${open ? html`<section class="ans" data-part="answers">
         <div class="ah"><span class="lead">Answer its questions</span><span class="d">${open} open</span>
@@ -1245,7 +1247,7 @@ export class SessionThread extends SessionView {
               this.#answersOpen = !unfolded;
               this.requestUpdate();
             }}>${unfolded ? "Fold" : "Unfold"}</button></div>
-        <div class="ab" ?hidden=${!unfolded}>${repeat(asked, ({ span }) => `${span.qualified}|${span.from}|${span.until}`,
+        <div class="ab" ?hidden=${!unfolded}>${repeat(asked, ({ span }) => `${span.qualified}|${span.from}|${span.until}` /* noqa: MX7 -- a key */,
           ({ span }) => html`<div class="placed" data-place="rounds:answers" data-attrs=${JSON.stringify(span.until !== null
             ? { name: span.qualified, since: iso(span.from), until: iso(span.until) }
             : { name: span.qualified, since: iso(span.from) })}></div>`)}</div>
@@ -1332,7 +1334,7 @@ export class SessionThread extends SessionView {
   #kindItem(item: ThreadItem, kind: Kind, level: Level, fresh: boolean, sum: unknown, at: number | null,
             body: () => unknown, start = false, author: string | null = null) {
     const mark = html`<span class="mk" data-m=${kind} aria-hidden="true"></span>`;
-    const time = at !== null ? html`<span class="t">${LOCAL.clock(at)}</span>` : nothing;
+    const time = at !== null ? html`<span class="t">${times.clock(at)}</span>` : nothing;
     if (level === "minimal") {
       return html`<li class=${fresh ? "act fresh" : "act"} data-kind=${kind} data-level="minimal" data-key=${item.key}
         data-author=${author ?? nothing}><div class="mini">${mark}<span class="kl">${KIND_WORDS[kind]}</span><span class="tx">${sum}</span>${time}</div></li>`;
@@ -1391,7 +1393,7 @@ export class SessionThread extends SessionView {
       }
       case "yours":
         return html`<li class="msg" data-kind="yours" data-role="you" data-key=${item.key} data-author=${item.mail.author}>
-          <div class="who"><span>You</span><span class="tag">to ${item.name}</span><span class="t">${LOCAL.clock(item.at)}</span></div>
+          <div class="who"><span>You</span><span class="tag">to ${item.name}</span><span class="t">${times.clock(item.at)}</span></div>
           <p class="text" data-line="text">${item.mail.text ?? "(hidden)"}</p>
           <p class="dim" data-line="delivery">${deliveryWords(item.mail, item.name)}</p></li>`;
       case "round": {
@@ -1471,15 +1473,15 @@ export class SessionThread extends SessionView {
     if (this.sessionGone || feed === null || status?.state === "gone") {
       return html`<p class="st" data-line="gone" role="status">${status?.line ?? "sessions is no longer installed."}</p>`;
     }
-    const plain = headView(target, this.#head);
+    const plain = headView(target, this.#head, { times });
     const box = this.#resumable !== null && this.#resumable.route === this.#loadedFor && this.#resumable.yes
       ? { text: RESUME, route: boxResumeRoute(target.session) } : null;
     const answer = feed.value;
     const sessionAnswer = plain.mode === "lines" ? this.#head?.value ?? null : null;
     const launch = this.#launch(target);
     const fields = answer === null ? null
-      : plain.mode === "plain" ? headerFields(answer)
-      : plain.mode === "lines" && this.#details ? detailFields(answer, plain.home) : null;
+      : plain.mode === "plain" ? headerFields(answer, times)
+      : plain.mode === "lines" && this.#details ? detailFields(answer, times, plain.home) : null;
     const back = (event: MouseEvent): void => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
@@ -1503,9 +1505,9 @@ export class SessionThread extends SessionView {
     let tools = nothing as unknown;
     if (sessionAnswer !== null) {
       const today = sessionAnswer.today;
-      const when = (at: number): string => timeWords(at, today, today);
+      const when = (at: number): string => timeWords(at, today, today, times);
       const head = headOf({ answer: sessionAnswer, spans: this.#spans, launch, usage: this.#usage },
-                          rowName(sessionAnswer, today));
+                          rowName(sessionAnswer, today, times), times);
       name = head.name;
       where = head.where;
       const clocks = this.#clocks;
@@ -1555,7 +1557,7 @@ export class SessionThread extends SessionView {
     const rows = target.agent === null ? switchRows({
       launches: this.#running, harness: target.harness, session: target.session, live: this.#liveAll,
       roster: this.#roster, questions: this.#asked !== null ? questionCounts(this.#asked) : null,
-    }, (at) => LOCAL.clock(at)) : [];
+    }, (at) => times.clock(at)) : [];
     const pane = this.#pane;
     const frame = (col: unknown) => html`<moxi-ui-frame pane-width-px=${PANE_WIDTH_PX} back=${name ?? nothing}
       label=${pane === null ? nothing : pane.kind === "questions" ? QUESTIONS_TITLE : pane.kind === "shell" ? "Shell"

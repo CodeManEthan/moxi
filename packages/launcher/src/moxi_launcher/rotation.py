@@ -10,6 +10,7 @@ the seats, the project presets and `[defaults]`:
     accepts = ["build", "check", "recheck", "draft", "bookkeeping", "trial", "command"]
 
     [rotation.codex.limit]           # the limit rule: its keys and shape are usage's
+    plan = "codex"                    # optional: read another harness's plan
     marks = [{ window = "5h", percent = 90 }, { window = "7d", percent = 97 }]
     wrap_marks = [{ window = "5h", percent = 92 }]
 
@@ -55,7 +56,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from moxi import files
+from moxi import files, harnesses as harness_table
 from moxi.config import ConfigError
 
 from . import accounts, catalog, presets
@@ -82,7 +83,12 @@ REF_WAIT_S = 10.0
 #: read now.
 UNREADABLE = "fork-base-unreadable"
 #: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
-LIMIT_KEYS = ("marks", "wrap_marks", "when_unknown")
+LIMIT_KEYS = (
+    "marks",
+    "plan",
+    "when_unknown",
+    "wrap_marks",
+)
 #: The targets a queued run may take.
 TARGETS = ("headless", "slot")
 MAX_RUNNING = (1, 20)
@@ -350,13 +356,23 @@ def check_entry(item: Entry, found: presets.Presets, *,
         limit = values["limit"]
         if not isinstance(limit, Mapping):
             bad("limit", f"limit is {limit!r}, not a table",
-                f"write it as [rotation.{item.name}.limit] with marks, wrap_marks and "
-                "when_unknown")
+                f"write it as [rotation.{item.name}.limit] with plan, marks, "
+                "wrap_marks and when_unknown")
         else:
             for key in limit:
                 if key not in LIMIT_KEYS:
                     bad(f"limit.{key}", f"limit.{key} is not a limit rule's key",
                         f"a rule's keys are {', '.join(LIMIT_KEYS)}", "unknown-key")
+            plan = limit.get("plan")
+            if isinstance(plan, str) and harness is not None and plan != harness:
+                shown = harness_table.display_name(harness)
+                bad("limit.plan",
+                    f"limit.plan reads {plan}'s plan for {shown}; this is correct only "
+                    f"when {shown} spends the same account's plan, and Moxi cannot "
+                    f"inspect {shown}'s sign-in",
+                    f"sign {shown} in to the account whose {plan} plan this rule reads; "
+                    "another account, an API key or another provider spends a different "
+                    "limit", "plan-account-unchecked", WARNING)
             if check_rule is not None and harness is not None and item.has_rule:
                 try:
                     found_problems = check_rule(harness, dict(limit))
@@ -380,10 +396,11 @@ def check_entry(item: Entry, found: presets.Presets, *,
 def steer_unreachable(harness: str, target: str, *,
                       available: Callable[[str], bool] | None = None) -> str | None:
     """Why a wrap-up steer can't reach a queued run of `harness` on `target` here, or None
-    when turns can reach it: turns reaches no plain harness's session; without turns
-    nothing is reached; and a headless Codex run is reached only under turns' Codex host,
-    which needs turns' codex extra and, headless, Unix sockets (none on Windows)."""
-    if catalog.plain(harness):
+    when turns can reach it: turns reaches no session of a harness whose traits say so
+    (`catalog.traits`, `turns` of `none`); without turns nothing is reached; and a
+    headless Codex run is reached only under turns' Codex host, which needs turns' codex
+    extra and, headless, Unix sockets (none on Windows)."""
+    if catalog.traits(harness).turns == "none":
         return f"turns reaches no {harness} session"
     if not presets._avail(available)("turns"):
         return "turns is not installed"
@@ -670,7 +687,7 @@ def parse_value(key: str, text: str) -> object:
         return [word.strip() for word in text.split(",") if word.strip()]
     if key.startswith("limit."):
         inner = key.split(".", 1)[1]
-        if inner == "when_unknown" and not text.lstrip().startswith('"'):
+        if inner in ("plan", "when_unknown") and not text.lstrip().startswith('"'):
             return text.strip()
         return _toml(key, text)
     if key == "fork_base":
@@ -678,8 +695,8 @@ def parse_value(key: str, text: str) -> object:
                        "write each as [[rotation.NAME.fork_base]] in presets.toml")
     if key == "limit":
         raise BadValue(key, "limit is set one key at a time",
-                       "give limit.marks='[...]', limit.wrap_marks='[...]' or "
-                       "limit.when_unknown=wait|go")
+                       "give limit.plan=HARNESS, limit.marks='[...]', "
+                       "limit.wrap_marks='[...]' or limit.when_unknown=wait|go")
     return text
 
 

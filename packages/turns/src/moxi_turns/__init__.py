@@ -74,10 +74,17 @@ out of the harness. This package is turns' whole public API, the announcement's
     names = turns.mcp_server_names(harness, *, cwd, env)
                               # {server name: module}: each MCP server a launch of harness
                               # registers through the additions; asks as the doctor does
-    p = turns.start_plan(harness, env=None)   # StartPlan(harness, total, limit, ceiling,
-                              # entries, skipped): the start list as a session would get
-                              # it, each StartEntry(name, kind, share, size) with its
-                              # nominal share; runs no listener
+    p = turns.start_plan(harness, env=None, *, kept_chars=None)
+                              # StartPlan(harness, total, limit, ceiling, entries,
+                              # skipped): the start list as a session would get it, each
+                              # StartEntry(name, kind, share, size, kept_chars) with its
+                              # nominal share, kept_chars {entry: length} of the kept
+                              # text its caller says an entry answers taken off first;
+                              # runs no listener
+    turns.KeptText(text)      # a start row's answer the start keeps whole: its length
+                              # comes off the total first, cut only when kept texts
+                              # together pass it
+    turns.SMALLEST_START_CHARS   # the smallest start total turns gives any harness
     s = turns.codex.launch(cwd, *, instructions=None, env=None, window=True, options=None,
                            verify=None, additions=None, resume=None)   # a Codex host
     kw = turns.codex.launch_args(argv)   # moxi-turns-codex-host's flags as launch()'s
@@ -147,6 +154,9 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # why it is outside the parent-refusal form
     turns.refuse_stamp(children)  # the REFUSE_ENV value; children is an iterable of
                               # (child preset name, refusal entries) pairs
+    turns.refused_command(env, words)   # the child whose command:<words> refusal in
+                              # env's REFUSE_ENV stamp starts the command words, or None
+                              # (no stamp, or one that doesn't read)
     turns.run_limit_stamp(seconds, calls, handoff_to=None)  # the RUN_LIMIT_ENV value;
                               # zero means no limit of that kind; handoff_to, the launch's
                               # hand-off file, which the run limit's warning names
@@ -157,6 +167,10 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # of that harness
     turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
     turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
+    turns.opencode_points(env=None)   # {"pre", "after", "reason"}: whether turns acts
+                              # at OpenCode's calls for env's environment, read from the
+                              # plugin placed there (both true only for this turns' own
+                              # copy naming this environment's ping)
     s.invocation(invocation)  # {state, end} of a child firing this session holds
     turns.command_word_index(command, *, dialect="sh")   # the index of the word naming
                               # what a command runs, past assignments (PowerShell's too),
@@ -196,15 +210,18 @@ _WHERE = {
     "claude_host_refusal": "claude_host",
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
-    **dict.fromkeys(("start_plan", "StartPlan", "StartEntry"), "listeners"),
+    **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS"),
+                    "listeners"),
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
     "opencode_host_available": "opencode_host",
     "opencode_command_lookup": "opencode_shell",
+    "opencode_points": "opencode_plugin",
     "pi_leg_available": "pi_endpoint",
     **dict.fromkeys(("Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost",
                      "Ended", "Ran", "Shells", "LeftShell", "Failed", "Ready",
                      "TurnStarted", "TurnSteered", "TurnEnded", "DeliveryRef", "Gone",
-                     "StopFacts", "SessionEvent", "Fired", "HOLDS", "CAPABILITIES",
+                     "StopFacts", "SessionEvent", "Fired", "KeptText", "HOLDS",
+                     "CAPABILITIES",
                      "OUTCOMES",
                      "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES", "COMMANDS"),
                     "results"),
@@ -215,7 +232,8 @@ _WHERE = {
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
     **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV", "REFUSE_ENV",
-                     "refuse_entry_problem", "refuse_stamp"), "tool_list"),
+                     "refuse_entry_problem", "refuse_stamp", "refused_command"),
+                    "tool_list"),
     **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
                      "run_limit_covers"), "run_limit"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
@@ -233,13 +251,15 @@ __all__ = [
     "opencode",
     "opencode_host_available",
     "opencode_command_lookup",
+    "opencode_points",
     "pi_leg_available",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
+    "SMALLEST_START_CHARS",
     "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
     "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     "Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost", "Ended", "Ran",
     "Shells", "LeftShell", "Failed", "Ready", "TurnStarted", "TurnSteered", "TurnEnded",
-    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "HOLDS",
+    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "KeptText", "HOLDS",
     "FORK_OF_ENV",
     "REPORT_ENV",
     "Duty", "CAPABILITIES", "OUTCOMES", "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES",
@@ -247,7 +267,7 @@ __all__ = [
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV", "REFUSE_ENV", "refuse_entry_problem", "refuse_stamp",
+    "TOOLS_ENV", "REFUSE_ENV", "refuse_entry_problem", "refuse_stamp", "refused_command",
     "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
     "run_limit_covers", "report_flight_s",
     "CODEX_HOOK_LIMIT_S",

@@ -326,6 +326,10 @@ class Harness:
     mod_version: str | None = None
     #: How long the core waits for `live()` before it reads the live facts as unreadable.
     live_wait_s: float = 2.0
+    #: The longest a Stop can take before the harness lets it pass unanswered, or None
+    #: when it sets none. The endpoint keeps its Stop bound, plus the `STOP_MARGIN_S`
+    #: each layer above it waits, within it.
+    stop_ceiling_s: float | None = None
 
     def attach(self, endpoint) -> None:
         self.endpoint = endpoint
@@ -343,7 +347,9 @@ class Harness:
     def tool_points() -> dict[str, bool]:
         """Where this harness lets turns act at a tool call and put text the model reads:
         `pre`, before the call runs (where guards run), and `after`, once it ran. The
-        base has neither. A static method, so the doctor can read it off the class."""
+        base has neither. A static method, so the doctor can read it off the class. A
+        harness whose points depend on a file placed for the account reads it for the
+        process's own environment."""
         return {"pre": False, "after": False}
 
     def after_tool_point(self) -> str | None:

@@ -362,8 +362,9 @@ def test_a_defaults_skills_warns_of_each_plain_harness_it_refuses():
     assert {(p.where, p.key, p.code, p.level) for p in found} == {
         ("defaults", "skills", "not-carried", presets.WARNING)}
     plain_ones = [h for h in catalog.HARNESSES if catalog.plain(h)]
-    assert len(found) == len(plain_ones)
-    for harness in plain_ones:
+    refusing = plain_ones
+    assert len(found) == len(refusing)
+    for harness in refusing:
         name = harness_table.display_name(harness)
         [line] = [p for p in found if f"every {name} launch " in p.problem]
         assert line.problem.startswith(
@@ -397,8 +398,8 @@ def test_a_plain_preset_that_takes_skills_from_defaults_is_warned_at_its_table(k
         f"{kind}.g", "not-carried", presets.WARNING)
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_a_claude_or_codex_preset_keeps_skills(harness):
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_a_harness_with_a_skills_control_keeps_skills(harness):
     assert problems(f'[seat.r]\nharness = "{harness}"\nskills = ["commit"]\n') == []
 
 
@@ -1000,6 +1001,30 @@ def test_comms_headless_reads_comms_list_with_a_type_guard(value, want):
     api = SimpleNamespace() if value is None else SimpleNamespace(HEADLESS=value)
     assert presets.comms_headless(api) == want
     assert presets.comms_headless(None) == frozenset()
+
+
+@pytest.mark.parametrize("value, codex, opencode", [
+    (frozenset({"codex", "opencode"}), True, True),
+    (["opencode"], False, True),
+    (None, True, False),
+    ("codex", True, False),
+    (3, True, False)])
+def test_comms_wrapper_reads_wrappers_with_older_comms_as_codex_only(value, codex,
+                                                                     opencode):
+    api = SimpleNamespace() if value is None else SimpleNamespace(WRAPPERS=value)
+    assert presets.comms_wrapper("codex", api) is codex
+    assert presets.comms_wrapper("opencode", api) is opencode
+    assert presets.comms_wrapper("claude", api) is False
+
+
+def test_comms_wrapper_reads_comms_api_and_is_false_with_no_comms(monkeypatch):
+    api = SimpleNamespace(WRAPPERS=frozenset({"opencode"}))
+    monkeypatch.setattr(presets, "comms_api", lambda: api)
+    assert presets.comms_wrapper("opencode") is True
+    assert presets.comms_wrapper("codex") is False
+    monkeypatch.setattr(presets, "comms_api", lambda: None)
+    assert presets.comms_wrapper("codex") is False
+    assert presets.comms_wrapper("opencode") is False
 
 
 def test_the_exit_rule_is_checked_with_comms_parser(monkeypatch):
