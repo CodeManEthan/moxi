@@ -992,7 +992,6 @@ def _shown(word: str) -> str:
 
 
 __all__ = [
-    # keep-sorted start
     "BRACES",
     "BRACE_CHARS",
     "COMMAND_KEYS",
@@ -1008,5 +1007,4 @@ __all__ = [
     "named",
     "simple_commands",
     "spellings",
-    # keep-sorted end
 ]
