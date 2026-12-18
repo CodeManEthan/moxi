@@ -281,6 +281,24 @@ def test_a_generation_written_by_a_newer_memory_is_unreadable():
         index.open_read()
 
 
+def test_the_writer_refuses_a_snapshots_generation_and_writes_nothing_in_it():
+    ingest_once("frozen text")
+    with index.writer() as w:
+        conn = w.connect()
+        index.meta_set(conn, index.SNAPSHOT_AT_KEY, 1_700_000_000.0)
+        conn.close()
+    before = index.db_path(1).read_bytes()
+    with index.writer() as w:
+        with pytest.raises(index.SnapshotIndex, match="snapshot"):
+            w.connect()
+        with pytest.raises(index.SnapshotIndex, match="snapshot"):
+            w.new_generation()
+    assert index.db_path(1).read_bytes() == before
+    assert index.generations() == [1]
+    with index.open_read() as reader:  # a reader still reads it
+        assert reader.conn.execute("SELECT text FROM rows").fetchall() == [("frozen text",)]
+
+
 def test_a_pointer_to_nothing_is_replaced_by_a_new_generation():
     ingest_once()
     index.db_path(1).unlink()

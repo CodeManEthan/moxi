@@ -1,6 +1,7 @@
 """Cutting a memory snapshot: its folder and files, the part folder and its lock, the
-config copies, the state template, the notes as they stood, the name's rules and the
-command."""
+config copies, the state template, the notes as they stood, the name's rules, the command,
+and the index copy: the catch-up it needs, its trims, its records, the purge and the seal,
+with no word made at or after the moment left in any byte of the snapshot."""
 
 import json
 import os
@@ -11,11 +12,22 @@ import tomllib
 
 import pytest
 from moxi.paths import Layout
+from moxi_sessions import api
 
-from moxi_memory import cli, module, recalls, settings, snapshot, state
+from moxi_memory import cli, index, ingest, links, module, recalls, roots, settings, snapshot, state
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
+
+
+@pytest.fixture(autouse=True)
+def live_index():
+    """A live index whose first full read is done, with no folder to wait on: what a cut
+    asks of the index before it copies it."""
+    with index.writer() as w:
+        conn = w.connect()
+        index.meta_set(conn, "first_read", 1)
+        conn.close()
 
 
 def write_config(module_name, text):
@@ -26,9 +38,8 @@ def write_config(module_name, text):
 
 
 def notes_root():
-    from moxi_notes import api
-
-    root = api.root()
+    link = links.load(links.NOTES, snapshot.NOTES_INTERFACE)
+    root = link.api.root()
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -84,7 +95,7 @@ def test_a_cut_makes_the_snapshots_parts_read_only_but_runs_and_leaves_no_part()
     added = snapshot.add(ask())
     held = sorted(os.listdir(added.path))
     assert held == sorted([snapshot.MANIFEST, snapshot.EXCLUDED, snapshot.CUT_LIST,
-                           snapshot.STATE_TEMPLATE_DIR, snapshot.CONFIG_DIR,
+                           snapshot.CACHE_DIR, snapshot.STATE_TEMPLATE_DIR, snapshot.CONFIG_DIR,
                            snapshot.NOTES_DIR, snapshot.RUNS_DIR])
     for here, dirs, names in os.walk(added.path):
         if os.path.commonpath([here, added.path / snapshot.RUNS_DIR]) == str(
@@ -253,3 +264,226 @@ def test_the_command_refuses_a_moment_it_cant_read_and_a_name_in_use(capsys):
     assert cli.main(["snapshot", "add", "p5", "--at", str(time.time() + 100)]) == 0
     assert cli.main(["snapshot", "add", "p5", "--at", str(time.time() + 100)]) == 3
     assert "named p5 exists" in capsys.readouterr().err
+
+
+# -- the index copy ------------------------------------------------------------------------
+
+T = api.testing
+#: When the made-up transcripts start, a day before the test runs.
+START = float(int(time.time()) - 86_400)
+#: The moment the index tests cut at, a little after they start.
+AT = START + 100
+KEPT, EXCLUDED, LATER = ("0190b000-0000-7000-8000-00000000a001",
+                         "0190b000-0000-7000-8000-00000000a002",
+                         "0190b000-0000-7000-8000-00000000a003")
+#: Words made up for the test that the snapshot must not hold in any byte: text dated at
+#: or after the moment, text dated before it that sits after a later-dated line, a
+#: subagent's file the cut list holds none of, a session left out by name, and a session
+#: begun after the moment.
+GONE = ("vorplenty", "glimbrask", "skelvane", "quorvex", "fennastrel", "plimsoddle",
+        "drevanick")
+#: Words dated before the moment, which the snapshot's index keeps.
+KEEP = ("brackenfold", "tillowmere")
+
+
+def walk():
+    config = {"harnesses": ["claude", "codex", "pi"], "index.include_subagents": True,
+              "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
+    report = ingest.run("walk", None, None, config=config, launcher=links.Link(links.NONE),
+                        then=lambda args: None)
+    assert not report.busy
+
+
+def plant():
+    """Three sessions under Claude Code's root, each with words made up for the test,
+    then a walk, so the live index holds every word. Each transcript numbers its lines
+    from its own place, since a Claude Code line's id is its key in the index."""
+    root = api.root("claude")
+    t = T.ClaudeTranscript(root, session_id=KEPT, start=START)
+    t.user("brackenfold is the word to keep")
+    request = t.request()
+    call = request.tool_use("Read", {"file_path": "/work/project/a.py"})
+    t.tool_result(call, "tillowmere kept output")
+    sub = t.subagent("a0190b00000000a1")
+    sub._count = 1000
+    sub.clock = AT + 10
+    sub.user("a subagent begun after the moment")
+    sub.clock = AT - 3
+    sub.user("fennastrel was written after a later line of its file")
+    t.clock = AT + 600
+    t.user("skelvane queued after the moment")
+    t.clock = AT - 5
+    t.user("quorvex is dated before the moment and sits after a later line")
+    t.clock = AT + 30
+    t.user("vorplenty came after the moment")
+    request = t.request()
+    call = request.tool_use("Bash", {"command": "ls"})
+    t.tool_result(call, "glimbrask output after the moment")
+    t.write()
+    left = T.ClaudeTranscript(root, session_id=EXCLUDED, start=START)
+    left._count = 2000
+    left.user("plimsoddle is in a session left out by name")
+    left.write()
+    later = T.ClaudeTranscript(root, session_id=LATER, start=AT + 50)
+    later._count = 3000
+    later.user("drevanick began after the moment")
+    later.write()
+    walk()
+
+
+def live_files():
+    n = index.current()
+    return {suffix: (index.db_path(n).with_name(index.db_path(n).name + suffix).read_bytes()
+                     if index.db_path(n).with_name(index.db_path(n).name + suffix).exists()
+                     else b"")
+            for suffix in ("", "-wal")}
+
+
+def found_words(top, words):
+    """Each of `words` found whole, case folded, in the raw bytes of a file under `top`,
+    with the file. A whole word, not a part of one, since the full-text index stores its
+    terms prefix-compressed; with no test of the bytes around it, since a record's header
+    byte before its text can read as a letter."""
+    out = []
+    for here, _dirs, names in os.walk(top):
+        for name in names:
+            with open(os.path.join(here, name), "rb") as fh:
+                data = fh.read().lower()
+            out.extend((w, os.path.join(here, name)) for w in words if w.encode() in data)
+    return out
+
+
+def frozen_env(added):
+    return {**os.environ, "MOXI_MEMORY_CACHE_HOME": str(added.path / snapshot.CACHE_DIR)}
+
+
+def test_no_word_made_at_or_after_the_moment_is_in_any_byte_of_the_snapshot():
+    plant()
+    assert {w for w, _ in found_words(index.index_dir(), GONE + KEEP)} == set(GONE + KEEP)
+    before = live_files()
+    added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED,)))
+    assert found_words(added.path, GONE) == []
+    assert live_files() == before
+    with index.open_read(frozen_env(added)) as reader:
+        for word in KEEP:
+            assert reader.conn.execute(
+                "SELECT count(*) FROM rows_fts WHERE rows_fts MATCH ? UNION ALL "
+                "SELECT count(*) FROM tails_fts WHERE tails_fts MATCH ?",
+                (word, word)).fetchall() != [(0,), (0,)], word
+        sessions = {r[0] for r in reader.conn.execute("SELECT session_id FROM rows")}
+        assert sessions == {KEPT}
+        assert reader.conn.execute("SELECT max(time) FROM rows").fetchone()[0] < AT
+
+
+def test_the_purge_leaves_no_old_file_beside_the_index_copy_or_the_template():
+    plant()
+    added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED,)))
+    index_dir = added.path / snapshot.CACHE_DIR / settings.MODULE / index.INDEX_DIR
+    assert sorted(os.listdir(index_dir)) == ["index-1.db", "index-1.db-shm",
+                                             "index-1.db-wal", "index-1.lock",
+                                             index.POINTER]
+    assert (index_dir / "index-1.db-wal").stat().st_size == 0
+    template = added.path / snapshot.STATE_TEMPLATE_DIR
+    assert sorted(n for n in os.listdir(template) if (template / n).is_file()) == [
+        state.STATE_DB, f"{state.STATE_DB}-shm", f"{state.STATE_DB}-wal"]
+
+
+def test_the_index_copy_records_the_moment_and_its_roots_answered_at_it():
+    plant()
+    added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED,)))
+    with index.open_read(frozen_env(added)) as reader:
+        conn = reader.conn
+        assert float(index.meta_get(conn, index.SNAPSHOT_AT_KEY)) == AT
+        assert index.meta_get(conn, "snapshot_name") == "p5"
+        assert index.meta_get(conn, "snapshot_schema") == str(len(index.SCHEMA))
+        assert float(index.meta_get(conn, "last_walk.claude")) == AT
+        assert conn.execute("SELECT max(read) FROM sources").fetchone()[0] <= AT
+        held = {r[0] for r in conn.execute("SELECT DISTINCT session_id FROM sources")}
+        assert held == {KEPT}
+        claude = roots.read(conn, "claude")
+        assert [r.path for r in claude] == [str(api.root("claude"))]
+        assert all(r.answered and r.listed_whole and r.last_walk_at == AT and not r.retry
+                   for r in claude)
+    template = added.path / snapshot.STATE_TEMPLATE_DIR / state.STATE_DB
+    from moxi import store
+
+    conn = store.connect_read_only(template)
+    try:
+        got = conn.execute("SELECT session_id, newest FROM sessions").fetchall()
+    finally:
+        conn.close()
+    assert [sid for sid, _ in got] == [KEPT] and got[0][1] < AT
+    got = manifest(added)["index"]
+    assert got["sessions"] == 1 and got["sessions_left_out"] >= 2
+
+
+def test_the_snapshots_index_refuses_a_writer():
+    plant()
+    added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED,)))
+    with pytest.raises(index.SnapshotIndex):
+        with index.writer(frozen_env(added)) as w:
+            w.connect()
+
+
+def test_a_cut_refuses_an_index_that_has_not_caught_up_to_the_moment():
+    plant()
+    with pytest.raises(snapshot.Refused, match="last read before the moment") as refused:
+        snapshot.add(ask("p5", at=time.time() + 100))
+    assert str(api.root("claude")) in refused.value.what
+    assert "moxi memory ingest" in refused.value.fix
+    assert not snapshot.snapshots_dir().exists()
+
+
+@pytest.mark.parametrize("change", ["unanswered", "retry", "waiting"])
+def test_a_root_not_caught_up_refuses_the_cut_and_names_it(change):
+    plant()
+    root_path = str(api.root("claude"))
+    if change == "waiting":
+        conn = state.connect()
+        conn.execute("INSERT INTO waiting (harness, source, session_id, lookup, root_dir, "
+                     "why, since) VALUES ('claude', ?, 's', 'x', ?, 'busy', 1)",
+                     (f"{root_path}/-work-project/s.jsonl", root_path))
+        conn.close()
+    else:
+        with index.writer() as w:
+            conn = w.connect()
+            records = roots.read(conn, "claude")
+            for record in records:
+                if change == "unanswered":
+                    record.answered, record.why = False, roots.OFFLINE
+                else:
+                    record.retry = (f"{root_path}/-work-project/s.jsonl",)
+            roots.write(conn, "claude", records)
+            conn.close()
+    with pytest.raises(snapshot.Refused, match=root_path) as refused:
+        snapshot.add(ask("p5", at=AT))
+    assert "moxi memory ingest" in refused.value.fix
+    assert not snapshot.snapshots_dir().exists()
+
+
+def test_a_cut_with_no_live_index_is_refused():
+    for n in index.generations():
+        for suffix in ("", "-wal", "-shm"):
+            index.db_path(n).with_name(index.db_path(n).name + suffix).unlink(missing_ok=True)
+    index.pointer_path().unlink()
+    with pytest.raises(snapshot.Refused, match="no memory index") as refused:
+        snapshot.add(ask("p5"))
+    assert "moxi memory ingest" in refused.value.fix
+
+
+def test_a_session_whose_transcript_cant_be_read_again_leaves_the_index_whole(monkeypatch):
+    from moxi_memory import snapshot_index
+
+    plant()
+
+    def unreadable(*_a, **_kw):
+        raise api.Unreadable("gone mid-read")
+
+    monkeypatch.setattr(api, "records", unreadable)
+    added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED,)))
+    assert found_words(added.path, GONE + KEEP) == []
+    excluded = [json.loads(line) for line in
+                (added.path / snapshot.EXCLUDED).read_text().splitlines()]
+    assert {"harness": "claude", "session": KEPT, "why": snapshot_index.UNPLACED} in excluded
+    assert {"session": EXCLUDED, "why": "excluded"} in excluded
+    assert manifest(added)["index"]["sessions"] == 0

@@ -13,7 +13,8 @@ in its manifest. The folder holds:
 - `excluded.jsonl`, one line per session or notes file left out, with why;
 - `cut-list.jsonl`, sessions' list of the transcript files as they stood at the moment,
   each with the byte it is read to (`moxi_sessions.api.make_cut_list`);
-- `cache/memory/index/`, the trimmed copy of the index;
+- `cache/memory/index/`, the trimmed copy of the index, laid out as memory's cache
+  directory lays out the live one (`moxi_memory.snapshot_index`);
 - `state-template/`, memory's state as it stood at the moment: the session table with
   only the sessions the trimmed index holds, the queues emptied, and the lines of the
   earlier recalls' log dated before the moment; each run of a seat copies it;
@@ -32,9 +33,16 @@ under the snapshots lock and only while the name is still free. The cut holds th
 file `.<id>.part.lock` beside its part folder from its first write to its last. A cut
 that fails removes its part folder; one that is killed leaves it, and a later cut removes
 each part folder whose lock no cut holds. The cut runs no ingest and writes nothing in
-the live index, state, notes or config: it reads the live state store through SQLite's
-online backup over a read-only connection, sessions writes the cut list into the part
-folder, and notes writes its export there.
+the live index, state, notes or config: it reads the live index and state store through
+SQLite's online backup over read-only connections, sessions writes the cut list into the
+part folder, and notes writes its export there. Before anything is copied, the live index
+must have read everything dated before the moment (`snapshot_index.check_caught_up`).
+
+The steps, in order: the checks; the index copy; the state copy; the cut list; the index
+trims, which read the cut list; the state template, from the trimmed index; the notes;
+the index's records; the config copies; the manifest and `excluded.jsonl`; the purge of
+the index copy and the state template; their seal; the files made read-only; and the
+rename.
 
 Memory takes `fcntl` locks and runs only on Linux and macOS, so snapshots exist there;
 this module's own locks go through `moxi.files`.
@@ -217,18 +225,32 @@ def add(ask: Ask, *, env: Mapping[str, str] | None = None,
         raise Refused(f"a snapshot named {ask.name} exists", "choose another name")
     notes_dirs = _notes_dirs(ask, config)
     exclude_notes = (*config["snapshot.exclude_notes"], *ask.exclude_notes)
+    from . import snapshot_index
+
+    snapshot_index.check_caught_up(ask.at, env=env)
     with _cutting(env) as (snapshot_id, part):
         cut = _Cut(ask, snapshot_id, part, snapshots_dir(env) / snapshot_id, env)
         _note(say, f"cutting {ask.name} into {part}")
-        copy_state(part / STATE_TEMPLATE_DIR / _state_name(), env=env)
-        left_out = (*ask.exclude_sessions, *ledger_sessions(env))
-        _cut_list(cut, exclude_sessions=left_out)
-        make_state_template(part / STATE_TEMPLATE_DIR, at=ask.at, kept={}, env=env)
+        db = snapshot_index.copy_index(part, env=env)
+        template = part / STATE_TEMPLATE_DIR / _state_name()
+        copy_state(template, env=env)
+        runs = ledger_sessions(env)
+        _cut_list(cut, exclude_sessions=(*ask.exclude_sessions, *runs))
+        trimmed = snapshot_index.trim(db, at=ask.at, cut_list=part / CUT_LIST,
+                                      exclude_sessions=ask.exclude_sessions, runs=runs)
+        _index(cut, trimmed)
+        make_state_template(part / STATE_TEMPLATE_DIR, at=ask.at, kept=trimmed.kept,
+                            env=env)
         held = _notes(cut, notes_dirs, exclude_notes)
+        snapshot_index.write_records(db, at=ask.at, name=ask.name, cut_list=part / CUT_LIST)
         write_config_copies(part / CONFIG_DIR, final=cut.final, env=env,
                             notes_root=held)
         (part / RUNS_DIR).mkdir(mode=0o700)
         _write_own_files(cut, exclude_notes=exclude_notes)
+        snapshot_index.purge(db, fts=snapshot_index.FTS_TABLES)
+        snapshot_index.purge(template)
+        snapshot_index.seal(db)
+        snapshot_index.seal(template)
         freeze(part, writable=(part / RUNS_DIR,))
         _rename(cut)
     return Added(ask.name, snapshot_id, cut.final, ask.at, tuple(cut.lines))
@@ -408,10 +430,29 @@ def _dated_before(raw: str, at: float) -> bool:
     return isinstance(when, int | float) and not isinstance(when, bool) and when < at
 
 
+def _index(cut: _Cut, trimmed) -> None:
+    """The index trims' counts for the manifest, each session they left out whole for
+    `excluded.jsonl` (but those begun at or after the moment), and the line."""
+    from . import snapshot_index
+
+    cut.manifest["index"] = trimmed.manifest()
+    for session in cut.ask.exclude_sessions:
+        cut.excluded.append({"session": session, "why": "excluded"})
+    for (harness, session), why in sorted(trimmed.left_out.items()):
+        if why not in ("excluded", snapshot_index.NOT_LISTED):
+            cut.excluded.append({"harness": harness, "session": session, "why": why})
+    cut.lines.append(f"index: {trimmed.rows} rows and {trimmed.tails} tool-result tails "
+                     f"of {len(trimmed.kept)} sessions kept; "
+                     f"{trimmed.rows_by_time + trimmed.tails_by_time} dated at or after "
+                     f"the moment and {trimmed.rows_past_cut + trimmed.tails_past_cut} "
+                     f"past a transcript's cut taken out; {len(trimmed.left_out)} "
+                     "sessions left out whole")
+
+
 def _cut_list(cut: _Cut, *, exclude_sessions: Iterable[str],
               session_cuts: Mapping[str, float] | None = None) -> None:
     """Step 7: sessions writes the cut list into the part folder."""
-    api = _sessions_api()
+    api = sessions_api()
     made = api.make_cut_list(cut.ask.at, cut.part / CUT_LIST,
                              exclude_sessions=tuple(exclude_sessions),
                              session_cuts=dict(session_cuts or {}))
@@ -429,7 +470,9 @@ def _cut_list(cut: _Cut, *, exclude_sessions: Iterable[str],
         cut.lines.append(f"  not read: {path}: {why}")
 
 
-def _sessions_api():
+def sessions_api():
+    """sessions' API at `SESSIONS_INTERFACE`. Raises `Refused` when the sessions installed
+    doesn't offer it."""
     from moxi import modules
 
     found = modules.load("sessions", interface=SESSIONS_INTERFACE)
@@ -654,6 +697,7 @@ __all__ = [
     "names",
     "remove_stale_parts",
     "remove_tree",
+    "sessions_api",
     "snapshots_dir",
     "write_config_copies",
     "write_toml",

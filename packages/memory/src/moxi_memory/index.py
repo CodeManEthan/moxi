@@ -30,6 +30,11 @@ entry the writer tidies:
   anything is read, so a search during the first full read finds a filling index, not a
   missing one.
 
+A memory snapshot's copy of the index (`moxi_memory.snapshot_index`) is a generation
+whose `meta` holds `SNAPSHOT_AT_KEY`, the moment it was cut at. No writer writes one:
+`Writer.connect` and `Writer.new_generation` raise `SnapshotIndex` before the schema step,
+so an ingest or a rebuild pointed at a snapshot changes nothing in it.
+
 A rebuild holds the writer lock for its whole run, and inside it `Writer.rebuilding()`,
 which takes `rebuild.lock` in the state directory (exclusive, waiting out any reader's
 moment on it) and writes the rebuild entry. A rebuild is running exactly while that
@@ -73,6 +78,9 @@ REBUILD_LOCK = "rebuild.lock"
 TOKENIZER = "porter unicode61 remove_diacritics 2"
 #: The `meta` key that says which secrets `redact` stored a generation's rows.
 REDACT_VERSION_KEY = "redact_version"
+#: The `meta` key a memory snapshot's index holds: the moment it was cut at, in seconds
+#: since the epoch. A writer refuses a generation that holds it.
+SNAPSHOT_AT_KEY = "snapshot_at"
 #: The `meta` key, `1`, that says a generation's rows were made under the rule that keeps
 #: delivered messages (`rows.DELIVERED_WRITERS`). A generation without it holds none for
 #: the sessions it read before memory kept them.
@@ -236,6 +244,11 @@ class StateUnreadable(IndexUnreadable):
 
 class WriterBusy(Exception):
     """Another child holds the writer lock."""
+
+
+class SnapshotIndex(Exception):
+    """The generation is a memory snapshot's index, cut at a moment: no writer writes
+    it."""
 
 
 class Rebuilding:
@@ -465,6 +478,20 @@ def open_read(env: Mapping[str, str] | None = None, *,
     raise IndexMissing(f"generation {seen} named by {pointer_path(env)} is gone")
 
 
+@contextmanager
+def hold_shared(n: int, env: Mapping[str, str] | None = None, *,
+                wait_s: float = READ_LOCK_WAIT) -> Iterator[bool]:
+    """Hold generation `n`'s shared lock for the block, as a reader does, so no writer
+    removes it. Yields False, holding nothing, when the generation is gone. Raises
+    `IndexUnreadable` when the lock stays held exclusively past `wait_s` seconds."""
+    fd = _shared(lock_path(n, env), wait_s)
+    try:
+        yield fd is not None
+    finally:
+        if fd is not None:
+            _unlock(fd)
+
+
 def _shared(path: Path, wait: float) -> int | None:
     """A descriptor holding a shared `flock` on lock file `path`, or None when the file
     is gone (it was removed with its generation). Raises `IndexUnreadable` when the lock
@@ -577,6 +604,8 @@ class Writer:
     def new_generation(self, *, timeout: float = 5.0) -> tuple[int, sqlite3.Connection]:
         """Make the next generation's file, empty but for its schema, and open it to
         write. The pointer still names the current one until `switch`."""
+        if self.generation and db_path(self.generation, self.env).is_file():
+            self._open(self.generation, create=False, timeout=timeout).close()
         n = max([self.generation, *generations(self.env)]) + 1
         self._make_lock(n)
         return n, self._open(n, create=True, timeout=timeout)
@@ -683,6 +712,10 @@ class Writer:
 
         conn = store.connect(db_path(n, self.env), create=create, timeout_s=timeout)
         try:
+            if not create and _has_table(conn, "meta") and (
+                    at := meta_get(conn, SNAPSHOT_AT_KEY)) is not None:
+                raise SnapshotIndex(f"{db_path(n, self.env)} is a memory snapshot's index, "
+                                    f"cut at {_shown(at)}: nothing writes it")
             store.migrate(conn, SCHEMA)
             if create and meta_get(conn, REDACT_VERSION_KEY) is None:
                 from .rows import redact_version
@@ -732,6 +765,15 @@ def _remove(n: int, env) -> bool:
     return True
 
 
+def _shown(at: str) -> str:
+    from .clock import show
+
+    try:
+        return show(float(at))
+    except ValueError:
+        return at
+
+
 def _has_table(conn, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
                         (name,)).fetchone() is not None
@@ -739,7 +781,8 @@ def _has_table(conn, name: str) -> bool:
 
 __all__ = ["INDEX_DIR", "POINTER", "WRITER_LOCK", "REBUILD_LOCK", "TOKENIZER", "SCHEMA",
            "IndexMissing",
-           "IndexUnreadable", "StateUnreadable", "WriterBusy", "Rebuilding", "Reader",
+           "IndexUnreadable", "StateUnreadable", "WriterBusy", "SnapshotIndex",
+           "SNAPSHOT_AT_KEY", "Rebuilding", "Reader", "hold_shared",
            "Writer", "index_dir",
            "db_path", "lock_path", "pointer_path", "writer_lock_path", "rebuild_lock_path",
            "current", "generations", "meta_get", "meta_set", "stored_redact_version",
