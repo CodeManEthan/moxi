@@ -35,13 +35,23 @@ brace list too long to write out that goes up a folder, and a write call whose f
 read. A bare word with no working directory names nothing, so a command that names no path
 is still read.
 
-**The bounds.** One reading's work grows with the call's size and no faster, and past a
-bound it raises ValueError as well: `LOOKUPS` folders and files looked up on disk,
-`TEXT_CHARS` characters of paths taken from the call, `SHELL_CHARS` characters of shell text
-read inside the command (its substitutions, scripts and `eval`s; the command's own text,
-heredocs included, isn't counted), and input nested `NESTED` deep. The ordinary call nearest
-to one is a command of some ten thousand file names, or a JSON body with as many commas in
-one word, at `LOOKUPS`.
+**The bounds.** Past one a reading raises ValueError as well: `LOOKUPS` folders and files
+looked up on disk, `TEXT_CHARS` characters of paths taken from the call, `COMMAND_CHARS`
+characters of shell text given as the call's commands, heredocs included, `SHELL_CHARS`
+characters of shell text read inside them (their substitutions, scripts and `eval`s),
+`WORDS` words, redirects and commands read in either, and input nested `NESTED` deep. The
+ordinary call nearest to one is a command of some ten thousand file names, or a JSON body
+with as many commas in one word, at `LOOKUPS`.
+
+turns' shell reader goes over the words a command opens with again for each word after
+them, so a text is refused too when a command in it opens with more than `CHAINED` words
+that each leave the next one a command's first (`{`, `!`, `time`, `if` and the like,
+`function` with its name, an assignment beside one that holds a `${`; in PowerShell the
+targets of an assignment); when it holds over `PS_WORDS` words in PowerShell, or a word over
+`SPLIT_CHARS` long with a `${name:-default}`; and when subscripts it opens (`${a[`) take
+over `INDEX_CHARS` characters to look through for their end. turns' own reading says which
+words those are, so the same words in quotes, a comment or a heredoc don't count, and a long
+text's start is read before the whole, so one past a bound is refused early.
 
 Not read: a path inside a quoted program or message (a word with blanks before the path) or
 in a heredoc's text, one built while the command runs (a variable, a substitution), one
@@ -51,6 +61,7 @@ relative to a folder the command changes to, and what a wildcard finds.
 from __future__ import annotations
 
 import bisect
+import copy
 import fnmatch
 import itertools
 import ntpath
@@ -78,12 +89,21 @@ WRITES = {"claude": frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"}),
 BRACES = 64
 BRACE_CHARS = 1 << 18
 #: The most one reading does: folders and files looked up on disk, characters of paths
-#: taken from the call, characters of shell text read inside its command, and how deep its
-#: input nests.
+#: taken from the call, characters of its commands, characters of shell text read inside
+#: them, words, redirects and commands in all of it, and how deep its input nests.
 LOOKUPS = 10_000
 TEXT_CHARS = 1 << 23
-SHELL_CHARS = 1 << 18
+COMMAND_CHARS = 1 << 20
+SHELL_CHARS = 1 << 16
+WORDS = 20_000
 NESTED = 64
+#: The most of one command turns' reader is given: words that each leave the next one a
+#: command's first, words of a PowerShell command, characters of a word whose default bash
+#: splits, and characters looked through for the end of a subscript.
+CHAINED = 64
+PS_WORDS = 1000
+SPLIT_CHARS = 1 << 16
+INDEX_CHARS = 1 << 26
 #: The lookups one `~name` counts as, since the system's user list answers it.
 _USER_LOOKUPS = 50
 
@@ -115,6 +135,26 @@ _FILE_URL = re.compile(r"(?i)(?:(?<![a-z0-9])|(?<=^-[a-z0-9]))file:(?=[/\\])"
 _IS_FILE_URL = re.compile(r"(?i)file:[/\\]|[a-z][a-z0-9+.\-]*:///")
 _WEB_URL = re.compile(r"(?i)[a-z][a-z0-9+.\-]*://[^/]")
 _USER = re.compile(r"~[A-Za-z_][\w.\-]*\Z")
+#: The words after which the next one is still a command's first.
+_OPENERS = frozenset({"!", "do", "elif", "else", "function", "if", "then", "time", "until",
+                      "while", "{"})
+#: Where such a word, or an assignment, may start in `sh` text, a joined line inside it
+#: included.
+_SH_OPENS = re.compile(
+    r"(?<![^\s;&|()<>])(?:(?:"
+    + "|".join(r"(?:\\\n)*".join(map(re.escape, word)) for word in sorted(_OPENERS))
+    + r")(?=[\s;&|()<>\\]|\Z)|[^\W\d](?:\w|\\\n)*=)")
+#: Where a word may start in PowerShell text; the quote that ends a here-string starts none.
+_PS_OPENS = re.compile(r"(?<![^\s=])(?!['\"]@)[^\s=]")
+#: A word that is an assignment's target or its operator in PowerShell.
+_PS_TARGET = re.compile(r",*(?:[$\[]|\Z)|(?:\?\?|[-+*/%])?=\Z")
+#: A default or an alternate in a `${...}`.
+_SPLITS = re.compile(r"\$\{!?(?:\w+|[@*#?$!])(?:\[[^\]]{0,99}\])?:?[-+=]")
+#: How much of a long text is read first; each further look doubles it.
+_FIRST_CHARS = 1 << 16
+#: A subscript opened in a `${...}`, and what ends the look for its end.
+_INDEXED = re.compile(r"\$\{!?\w+\[")
+_INDEX_ENDS = re.compile(r"[\]\n]")
 _ASSIGNS = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=")
 
 
@@ -145,7 +185,8 @@ class _Budget:
     bound is passed."""
 
     def __init__(self):
-        self.lookups, self.text, self.shell = LOOKUPS, TEXT_CHARS, SHELL_CHARS
+        self.lookups, self.text = LOOKUPS, TEXT_CHARS
+        self.command, self.shell, self.words = COMMAND_CHARS, SHELL_CHARS, WORDS
 
     def take_lookups(self, count: int) -> None:
         self.lookups -= count
@@ -157,11 +198,21 @@ class _Budget:
         if self.text < 0:
             raise ValueError(f"its paths are too long to read ({TEXT_CHARS} characters)")
 
+    def take_command(self, chars: int) -> None:
+        self.command -= chars
+        if self.command < 0:
+            raise ValueError(f"its command is too long to read ({COMMAND_CHARS} characters)")
+
     def take_shell(self, chars: int) -> None:
         self.shell -= chars
         if self.shell < 0:
             raise ValueError("its command runs more text inside it than can be read "
                              f"({SHELL_CHARS} characters)")
+
+    def take_words(self, count: int) -> None:
+        self.words -= count
+        if self.words < 0:
+            raise ValueError(f"its command has more words than can be read ({WORDS})")
 
 
 def _check_nested(depth: int) -> None:
@@ -426,11 +477,10 @@ class _Reading:
     def shell(self, text: object, dialects: Iterable[str], base: str | None) -> None:
         if self.reach and base is not None:
             self.put(base, below=True)
-        for dialect in dialects:
-            for command in _simple_commands(text, dialect, self.budget):
-                self.unix_words = command.dialect == "sh"
-                for word in dict.fromkeys(_judged(command, self.home, self.escapes)):
-                    self.word(word, base)
+        for command in _commands(text, dialects, self.budget):
+            self.unix_words = command.dialect == "sh"
+            for word in dict.fromkeys(_judged(command, self.home, self.escapes)):
+                self.word(word, base)
         self.unix_words = False
 
     def any_input(self, value: object, *, key: str, depth: int = 0) -> None:
@@ -741,45 +791,55 @@ def _leads(word: str, lists: dict[int, list[int]]) -> Iterator[str]:
 def simple_commands(text: object, dialect: str) -> list[Simple]:
     """The simple commands of shell `text`, as `readguard.commands` reads them, each with
     its redirects' words apart, and those of an `eval`'s or an `env -S`'s text. Raises
-    ValueError for text that can't be read: not text, nested too deep, or with more text
-    inside it than `SHELL_CHARS`."""
-    return _simple_commands(text, dialect, _Budget())
+    ValueError for text that can't be read: not text, nested too deep, or past a bound."""
+    return list(_commands(text, (dialect,), _Budget()))
 
 
-def _simple_commands(text: object, dialect: str, budget: _Budget) -> list[Simple]:
+def _commands(text: object, dialects: Iterable[str], budget: _Budget) -> Iterator[Simple]:
+    """The simple commands of a tool's command, read in each of `dialects`; one given as a
+    list of words is a Unix shell's."""
     if isinstance(text, (list, tuple)) and all(isinstance(w, str) for w in text):
         import shlex
 
-        if not text:
-            return []
-        text, dialect = shlex.join(text), "sh"
+        text, dialects = shlex.join(text), ("sh",)
     elif not isinstance(text, str):
         raise ValueError("its command is not text")
-    out: list[Simple] = []
-    todo = _read_into(out, text, dialect, readguard.DEPTH)
-    while todo:
-        code, its_dialect, depth = todo.pop()
-        if depth < 0:
-            raise ValueError("its command runs text nested too deep to read")
-        budget.take_shell(len(code))
-        todo += _read_into(out, code, its_dialect, depth)
-    return out
+    budget.take_command(len(text))
+    for dialect in dialects:
+        out: list[Simple] = []
+        todo = _read_into(out, _Text(text, dialect, readguard.DEPTH, False), budget)
+        while todo:
+            inner = todo.pop()
+            if inner.depth < 0:
+                raise ValueError("its command runs text nested too deep to read")
+            budget.take_shell(len(inner.text))
+            todo += _read_into(out, inner, budget)
+        yield from out
 
 
-def _read_into(out: list[Simple], text: str, dialect: str, depth: int
-               ) -> list[tuple[str, str, int]]:
-    """Add the simple commands of `text` to `out`, and give each text they run in turn
-    with its dialect and how many scripts deep one inside it may still be."""
+class _Text(NamedTuple):
+    """Shell text to read: its dialect, how many scripts deep one inside it may still be,
+    and whether the text it stands in was checked for chains with it."""
+
+    text: str
+    dialect: str
+    depth: int
+    checked: bool
+
+
+def _read_into(out: list[Simple], given: _Text, budget: _Budget) -> list[_Text]:
+    """Add the simple commands of `given` to `out`, and give each text they run in turn."""
     turns = readguard._turns()
-    shell = turns.read_shell(text, dialect=dialect)
-    if not shell.commands and any(mark.kind == "unclosed" for mark in shell.marks):
-        raise ValueError("its command is nested too deep to read")
+    text, dialect, depth, checked = given
+    if not checked:
+        _check_readable(turns, text, dialect, budget)
+    shell = _read_text(turns, text, dialect, budget)
     scripts: dict[int, list] = {}
     for script in turns.shell_scripts(shell, dialect=dialect):
         scripts.setdefault(script.command_index, []).append(script)
     if scripts and depth <= 0:
         raise ValueError("its command hands a shell scripts nested too deep to read")
-    inner: list[tuple[str, str, int]] = []
+    inner: list[_Text] = []
     for index, command in enumerate(shell.commands):
         own = scripts.get(index, ())
         taken = {i for script in own for i in script.word_indexes}
@@ -791,15 +851,129 @@ def _read_into(out: list[Simple], text: str, dialect: str, depth: int
                         turns.command_word_index(command, dialect=dialect))
         if simple.words or simple.targets:
             out.append(simple)
-        subs = [sub for w in command.words for sub in w.subs]
-        for redirect in command.redirects:
-            subs += redirect.subs
-            if redirect.target is not None:
-                subs += redirect.target.subs
-        inner += [(sub, dialect, depth) for sub in subs]
-        inner += [(script.text, script.dialect, depth - 1) for script in own]
-        inner += [(code, "sh", depth - 1) for code in _code(simple)]
+        inner += [_Text(sub, dialect, depth, True) for sub in _subs(command)]
+        inner += [_Text(script.text, script.dialect, depth - 1, False) for script in own]
+        inner += [_Text(code, "sh", depth - 1, False) for code in _code(simple)]
     return inner
+
+
+def _subs(command) -> Iterator[str]:
+    """The text of each substitution in a command turns' reader read."""
+    for word in command.words:
+        yield from word.subs
+    for redirect in command.redirects:
+        yield from redirect.subs
+        if redirect.target is not None:
+            yield from redirect.target.subs
+
+
+def _read_text(turns, text: str, dialect: str, budget: _Budget):
+    """turns' reading of `text`, its words and commands charged and its chains checked."""
+    shell = turns.read_shell(text, dialect=dialect)
+    if not shell.commands and any(mark.kind == "unclosed" for mark in shell.marks):
+        raise ValueError("its command is nested too deep to read")
+    budget.take_words(sum(1 + len(command.words) + len(command.redirects)
+                          for command in shell.commands))
+    _check_chains(shell, dialect)
+    return shell
+
+
+def _check_readable(turns, text: str, dialect: str, budget: _Budget) -> None:
+    """Raise ValueError when turns' reader would be slow on `text` or on a substitution in
+    it. Its start is read first, then twice as much until the whole is next, against a copy
+    of `budget`. A start with words enough for too long a chain is read with `_CUT` before
+    each word that would make one: it ends a command, so turns' reader meets no long chain,
+    and `_check_chains` counts across it. In quotes, a comment or a heredoc it is text like
+    the words around it."""
+    if dialect == "sh":
+        looked = sum(len(part) * len(_INDEXED.findall(part))
+                     for part in _INDEX_ENDS.split(text) if "${" in part)
+        if looked > INDEX_CHARS:
+            raise ValueError("its command opens more subscripts than can be read")
+    end = _FIRST_CHARS
+    while True:
+        start = text[:end]
+        first = _unchained(start, dialect)
+        trial = copy.copy(budget)
+        todo = [first] if end < len(text) or first != start else []
+        while todo:
+            for command in _read_text(turns, todo.pop(), dialect, trial).commands:
+                for sub in _subs(command):
+                    trial.take_shell(len(sub))
+                    todo.append(sub)
+        if end >= len(text):
+            return
+        end *= 2
+
+
+#: What ends a command before a word that would make a chain too long: no shell's text has
+#: an empty command between a `&` and a `;`, so `_check_chains` knows it.
+_CUT = " &;"
+
+
+def _unchained(text: str, dialect: str) -> str:
+    """`text` with `_CUT` before each word that would make too long a chain."""
+    opens = {"powershell": _PS_OPENS, "sh": _SH_OPENS}.get(dialect)
+    if opens is None:
+        return text
+    cuts = [found.start() for found in
+            itertools.islice(opens.finditer(text), CHAINED + 1, None, CHAINED + 1)]
+    return _CUT.join(text[a:b] for a, b in itertools.pairwise((0, *cuts, len(text))))
+
+
+def _check_chains(shell, dialect: str) -> None:
+    """Raise ValueError when a command of `shell`, read on past each `_CUT`, is one turns'
+    reader is slow on."""
+    opening = length = 0
+    chained, ended_by = True, ""
+    for command in shell.commands:
+        cut = (ended_by, command.ended_by) == ("&", ";") and not (command.words
+                                                                  or command.redirects)
+        if not cut and ended_by != _CUT:
+            opening, length, chained = 0, 0, True
+        ended_by = _CUT if cut else command.ended_by
+        if cut:
+            continue
+        if any(len(word.text) > SPLIT_CHARS and _splits_long(word) for word in command.words):
+            raise ValueError("a word in it with a ${name:-default} is too long to read "
+                             f"(over {SPLIT_CHARS} characters)")
+        words = [word.text for word in command.words]
+        count, whole = (_ps_opening if dialect == "powershell" else _opening)(words)
+        opening += count * chained
+        length += len(words)
+        chained = chained and whole
+        if opening > CHAINED:
+            raise ValueError(f"a command in it opens with more than {CHAINED} words such as "
+                             "{, ! and time, or assignments")
+        if dialect == "powershell" and length > PS_WORDS:
+            raise ValueError(f"a PowerShell command in it has more than {PS_WORDS} words")
+
+
+def _splits_long(word) -> bool:
+    """Whether a long word holds a default that bash splits, or one still open where the
+    text read ends."""
+    found = list(_SPLITS.finditer(word.text))
+    return bool(found) and bool(word.fields or _ASSIGNS.match(word.text)
+                                or "}" not in word.text[found[-1].end():])
+
+
+def _opening(words: list[str]) -> tuple[int, bool]:
+    """How many words of an `sh` command leave the next one its first (reserved words, and
+    its assignments when one holds a `${`), and whether it holds no other."""
+    count = k = 0
+    while k < len(words) and words[k] in _OPENERS:
+        count += 1
+        k += 2 if words[k] == "function" or words[k:k + 2] == ["time", "-p"] else 1
+    assigned = list(itertools.takewhile(_ASSIGNS.match, words[k:]))
+    split = any("${" in word for word in assigned)
+    return count + len(assigned) * split, k + len(assigned) >= len(words)
+
+
+def _ps_opening(words: list[str]) -> tuple[int, bool]:
+    """How many words an assignment's targets open a PowerShell command with, and whether
+    it holds no other."""
+    count = sum(1 for _ in itertools.takewhile(_PS_TARGET.match, words))
+    return count, count == len(words)
 
 
 def _code(command: Simple) -> Iterator[str]:
@@ -882,11 +1056,10 @@ def _changed_in(value: object, tool: str, names: tuple[str, ...], budget: _Budge
                 hit = _set_by_dotnet(text, names)
                 if hit is not None:
                     return hit
-                for dialect in _dialects(tool):
-                    for command in _simple_commands(item, dialect, budget):
-                        hit = _changes(command, names)
-                        if hit is not None:
-                            return hit
+                for command in _commands(item, _dialects(tool), budget):
+                    hit = _changes(command, names)
+                    if hit is not None:
+                        return hit
                 continue
         hit = _changed_in(item, tool, names, budget, depth + 1)
         if hit is not None:
@@ -1010,14 +1183,20 @@ def _shown(word: str) -> str:
 __all__ = [
     "BRACES",
     "BRACE_CHARS",
+    "CHAINED",
+    "COMMAND_CHARS",
     "COMMAND_KEYS",
     "CWD_KEYS",
+    "INDEX_CHARS",
     "LOOKUPS",
     "NESTED",
     "Named",
+    "PS_WORDS",
     "SHELL_CHARS",
+    "SPLIT_CHARS",
     "Simple",
     "TEXT_CHARS",
+    "WORDS",
     "WRITES",
     "changed_env",
     "named",

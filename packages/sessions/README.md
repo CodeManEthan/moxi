@@ -847,8 +847,12 @@ ValueError: a command nested too deep, a relative path with no working folder, a
 no home, a `..` after a wildcard, a brace list too long to write out that goes up a
 folder, and a write call whose file can't be read. So does a call past the reader's bounds,
 which keep one call from holding up the guard: 10,000 files and folders looked up, 8 Mi
-characters of paths, 256 Ki characters of shell text inside the command (substitutions and
-scripts; not the command's own text or a heredoc's), and input nested 64 deep. A few
+characters of paths, 1 Mi characters of command, heredocs included, 64 Ki characters of
+shell text inside it (substitutions and scripts), 20,000 words and commands in all of that,
+and input nested 64 deep. One command in it may open with 64 words that each leave the next
+one a command's first (`{`, `!`, `time`, `if` and the like; a text of them in quotes or a
+heredoc doesn't count), hold 1,000 words in PowerShell, and hold a `${name:-default}` in a
+word of 64 Ki characters. A few
 thousand paths, a long heredoc and a large JSON body are all within them. A path inside a quoted program or a heredoc's text, one built
 while the command runs, one relative to a folder the command changed to, and a link a
 wildcard finds are not read.

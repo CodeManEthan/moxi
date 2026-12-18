@@ -61,7 +61,8 @@
   link and a `..` after one by the real path, a brace list, a `file:` URL and a path glued
   to an option, and an escaped command's assignments and redirects, with ValueError for a
   call it can't read or one past its bounds (10,000 lookups, 8 Mi characters of paths,
-  256 Ki of shell text inside the command). Each path is resolved once however many roots are asked about. The
+  1 Mi of command, 64 Ki of shell text inside it, 20,000 words, and 64 words such as `{`,
+  `!` and `time` opening one command). Each path is resolved once however many roots are asked about. The
   transcript-read guard is unchanged.
 - `changed_env(call, names)`, also in interface 12, gives the first of some environment
   variables a command in a tool call sets or unsets, or None.

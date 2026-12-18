@@ -423,9 +423,12 @@ def test_a_paths_real_form_is_worked_out_once_however_many_roots(spots, monkeypa
 
 # --- the bounds ---------------------------------------------------------------------------
 
-def lines_run(act) -> int:
-    """How many lines of the strict reading and the guard's reader `act` runs."""
-    ours, count = {strictread.__file__, readguard.__file__}, 0
+SHELL_READER = sys.modules[turns.read_shell.__module__].__file__
+
+
+def lines_run(act, *, files=(strictread.__file__, readguard.__file__)) -> int:
+    """How many lines of `files` (the strict reading and the guard's reader) `act` runs."""
+    ours, count = set(files), 0
 
     def trace(frame, event, arg):
         nonlocal count
@@ -461,6 +464,105 @@ GROWING = {
 def test_twice_the_command_is_about_twice_the_work(spots, kind):
     once, twice = (lines_run(lambda n=n: sh(spots, GROWING[kind](n))) for n in (40, 80))
     assert twice < 2.6 * once
+
+
+OPENING = {
+    "groups": "{ ", "negations": "! ", "times": "time ", "times with an option": "time -p ",
+    "conditions": "if ", "functions": "function a ", "kinds mixed": "{ ! time if ",
+    "groups with redirects": "{ >a 2>&1 ", "groups on joined lines": "{ \\\n",
+    "a joined line in a word": "ti\\\nme ", "assignments": "A=1 B=${x:-1} ",
+}
+
+
+@pytest.mark.parametrize("kind", OPENING)
+def test_words_that_open_a_command_dont_multiply_the_readers_work(spots, kind):
+    def read(n, form):
+        try:
+            sh(spots, form.format(OPENING[kind] * n))
+        except ValueError:
+            return
+
+    for form in ("{}a", "echo $({}a)", "{}" + "a " * 100):
+        once, twice = (lines_run(lambda n=n, form=form: read(n, form), files=[SHELL_READER])
+                       for n in (200, 400))
+        assert twice < 2.6 * once, form
+
+
+@pytest.mark.parametrize("kind", OPENING)
+def test_a_command_that_opens_with_too_many_words_cant_be_read(spots, kind):
+    run = OPENING[kind] * (strictread.CHAINED + 1)
+    for command in (f"{run}a", f"b; {run}a", f"b\n{run}a", f"b & {run}a",
+                    f"b && {run * 3}a", f"echo $({run}a)",
+                    f'echo "$({run}a)"', f"cat <<E\n$({run}a)\nE", f"bash -c '{run}a'",
+                    f"eval '{run}a'", f"bash <<'E'\n{run}a\nE", f"env -S '$({run}a)' b",
+                    f"cat <({run}a)"):
+        with pytest.raises(ValueError, match="opens with more than"):
+            sh(spots, command)
+        with pytest.raises(ValueError, match="opens with more than"):
+            changes(command)
+
+
+def test_as_many_words_as_may_open_a_command_are_read(spots):
+    kept = word(spots["kept"])
+    for text in ("{ ", "! ", "time "):
+        command = text * strictread.CHAINED + f"cat {kept}/x.md"
+        assert sh(spots, command), text
+        with pytest.raises(ValueError, match="opens with more than"):
+            sh(spots, text + command)
+
+
+def test_the_same_words_as_text_or_apart_are_read(spots):
+    kept, many = word(spots["kept"]), "{ ! time if " * 100
+    code = "if (a) { b = { c: [1, { d: 2 }] } } else { ! e }\n" * 100
+    for command in (f"echo '{many}'", f'echo "{many}"', f"a # {many}",
+                    f"cat > f.js <<'E'\n{many}\n{code}E", f"cat > f.js <<E\n{many}\n{code}E",
+                    f"node -e '{code}'", f"awk '{code}' f", f"echo {many}",
+                    f"echo {many} & echo {many}", f"b; echo $(echo {many})",
+                    "{ a; " * 100 + "}; " * 100, "{ a\n" * 100 + "}\n" * 100,
+                    "{\n" * 100 + "a\n" + "}\n" * 100, "( a; " * 100 + ")" * 100,
+                    "(\n" * 100 + "a" + ")" * 100, "{ (a; " * 100 + ") }; " * 100,
+                    "! a && " * 100 + "b", "time a; " * 100,
+                    "if a; then b; else { c; }; fi\n" * 100, "A=1; B=${x:-1}\n" * 100,
+                    "env " + "A=1 " * 100 + "b"):
+        assert not sh(spots, command), command[:40]
+        assert changes(command) is None, command[:40]
+        assert sh(spots, f"{command}\ncat {kept}/x.md"), command[:40]
+
+
+def test_a_long_chain_in_powershell_cant_be_read(spots):
+    words = "a " * strictread.PS_WORDS
+    for command, says in (("$a=" * 100 + "1", "opens with"),
+                          ("b & $a, " + "$a, " * 100 + "$b = 1", "opens with"),
+                          (f"git add {words}", "PowerShell command")):
+        with pytest.raises(ValueError, match=says):
+            reads(spots, "PowerShell", {"command": command})
+    for command in ("$a = 1; " * 100, f"git add {words[:1800]}", f"'{words * 2}'",
+                    "Write-Output " + "$a, " * 100 + "$b", f"@'\n{words * 2}\n'@"):
+        assert not reads(spots, "PowerShell", {"command": command}), command[:40]
+
+
+def test_a_long_command_past_a_bound_is_refused_from_its_start(spots, monkeypatch):
+    monkeypatch.setattr(strictread, "_FIRST_CHARS", 500)
+    monkeypatch.setattr(strictread, "WORDS", 1000)
+    given: list[int] = []
+
+    class Counting:
+        def __getattr__(self, name):
+            return getattr(turns, name)
+
+        def read_shell(self, text, **kw):
+            given.append(len(text))
+            return turns.read_shell(text, **kw)
+
+    monkeypatch.setattr(readguard, "_turns", Counting)
+    for command in ("a;" * 20_000, "<<a " * 10_000, "b " * 20_000):
+        given.clear()
+        with pytest.raises(ValueError, match="more words"):
+            sh(spots, command)
+        assert max(given) <= 4000
+    given.clear()
+    assert not sh(spots, "cat > a <<'E'\n" + "b; c {d} " * 4000 + "\nE\n")
+    assert sum(given) < 4 * 36_100
 
 
 def test_empty_alternatives_dont_multiply_the_work(spots):
@@ -501,7 +603,14 @@ def test_a_call_past_a_bound_cant_be_read(spots, monkeypatch):
     for name, most, command, says in (
             ("LOOKUPS", 200, f"ls {many}", "more paths"),
             ("TEXT_CHARS", 60_000, "echo " + ",".join(["/a/b"] * 200), "too long"),
-            ("SHELL_CHARS", 500, subs, "more text")):
+            ("SHELL_CHARS", 500, subs, "more text"),
+            ("COMMAND_CHARS", 500, "cat <<'E'\n" + "a b\n" * 200 + "E\n", "too long"),
+            ("WORDS", 200, "echo " + "a " * 200, "more words"),
+            ("WORDS", 200, "a;" * 120, "more words"),
+            ("WORDS", 200, "$(a) " * 80, "more words"),
+            ("SPLIT_CHARS", 500, "A=${B:-b}" + "c" * 500, "default"),
+            ("SPLIT_CHARS", 500, "echo ${B:-" + "c" * 500 + "}", "default"),
+            ("INDEX_CHARS", 10_000, "echo " + "a${b[}" * 100, "subscripts")):
         assert not sh(spots, command)
         with monkeypatch.context() as patched:
             patched.setattr(strictread, name, most)
