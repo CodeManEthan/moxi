@@ -113,10 +113,10 @@ The session's capabilities:
 | `keep` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
 | `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
 | `interactions` | no | no | no | profile | profile | profile | profile | profile | profile | profile | the `interaction.*` methods and notifications |
-| `chat` | no | no | no | no | no | no | no | no | no | no | the reserved `chat` and `chat.*` methods and notifications |
-| `options` | no | no | no | no | no | no | no | no | no | no | the reserved `options` and `options.*` methods |
-| `cancel` | no | no | no | no | no | no | no | no | no | no | the reserved `cancel` method |
-| `turn-end` | no | no | no | no | no | no | no | no | no | no | the reserved `turn.end` method |
+| `chat` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `chat` and the `chat.items` notification |
+| `options` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `options` and `options.set` |
+| `cancel` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `cancel` |
+| `turn-end` | no | no | no | profile | profile | profile | profile | profile | profile | profile | `turn.end`, where the agent can begin a turn by itself and has no idle signal |
 | `interaction-guards` | no | no | no | profile | profile | profile | profile | profile | profile | profile | policy guards at ACP interaction points |
 
 `profile` means the ACP profile offers the capability only when its pinned agent and
@@ -450,6 +450,11 @@ Params are an object; a missing optional param takes its default. In short:
 | `report` | `{text}` | `{held, reason, invocation}` |
 | `interactions` | `{}` | `{interactions}` |
 | `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
+| `chat` | `{since?}` | `{items, cursor}` |
+| `options` | `{}` | `{options}` |
+| `options.set` | `{config_id, value}` | `{taken}` |
+| `cancel` | `{}` | `{result}` |
+| `turn.end` | `{turn_id}` | `{taken}` |
 
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
 or null.
@@ -959,6 +964,37 @@ closed. It carries no author: the endpoint records `socket` for this path and `p
 for its own answers. A permission takes one of its own `option` ids; a question takes
 `accept` with `content`, `decline` or `cancel`.
 
+### `chat`
+
+`chat {since?}` answers `{items, cursor}`: the chat items that changed after cursor
+`since` (0 when absent), each at its latest state with the `cursor` of that change, and
+the newest cursor. The chat lives in the host's memory and starts empty with each host.
+On the first read of a session the host resumed with `session/load`, it asks the agent to
+replay once, so the chat shows what came before; a replay that fails is asked again on
+the next read. An item is `{id, kind, at, cursor, ...}`, `kind` being `message` (with
+`role` `user` or `agent`, and for a delivery its `delivery` and `state`: `queued`,
+`delivered`, `steered`, `held` or `failed`, with `reason`), `thought`, `plan`, `tool`
+(its `status`, `input`, `content` and `locations`), `interaction` (the whole interaction
+record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel` or `release`). Agent text
+streams into one item while its chunks come one after another. `chat.items {items,
+cursor}` tells a watcher which items changed.
+
+### `options` and `options.set`
+
+`options {}` answers `{options}`: the agent's pickers as it gave them, ACP config options
+(`{id, name, category, currentValue, options}`). An agent that offers only the older
+modes shows them as one option `mode` with `legacy: true`. `options.set {config_id,
+value}` sets one through the agent and answers `{taken}`, false when the agent no longer
+offers it.
+
+### `cancel` and `turn.end`
+
+`cancel {}` sends ACP's `session/cancel` at once, outside the delivery queue and the
+command slot, then answers open interactions `cancelled`. It answers `{result}`: `sent`,
+or `refused` when no turn is open. The turn ends when the agent's prompt ends.
+`turn.end {turn_id}` releases a turn the agent began by itself where the agent gives no
+signal when it is idle, and answers `{taken}`, false when that turn is not open.
+
 ## Notifications
 
 On a `watch` connection, in the order the endpoint's ledger saw them:
@@ -972,6 +1008,7 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 | `session.gone` | `reason`; the connection closes after it |
 | `interaction.opened` | `interaction` |
 | `interaction.closed` | `interaction` |
+| `chat.items` | `items`, `cursor` |
 
 - `session.ready` comes at a start, resume, clear or compaction.
 - `turn.started` and `turn.ended` come for every main-loop turn, the person's and the

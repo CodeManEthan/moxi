@@ -95,6 +95,7 @@ NOTIFICATIONS = {
     "session.gone": ("reason",),
     "interaction.opened": ("interaction",),
     "interaction.closed": ("interaction",),
+    "chat.items": ("items", "cursor"),
 }
 
 #: The error codes a caller can meet: JSON-RPC's and the hello's from `moxi.ipc`, then
@@ -169,6 +170,11 @@ METHODS = {
     "report": (None, {"held", "reason", "invocation"}),
     "interactions": ("interactions", {"interactions"}),
     "interaction.answer": ("interactions", {"taken"}),
+    "chat": ("chat", {"items", "cursor"}),
+    "options": ("options", {"options"}),
+    "options.set": ("options", {"taken"}),
+    "cancel": ("cancel", {"result"}),
+    "turn.end": ("turn-end", {"taken"}),
 }
 
 #: The fields of the `session` answer that may be absent.
@@ -214,6 +220,7 @@ NOTE_SAMPLES = [
     results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests",
                       stop_reason="max_tokens"),
     results.Gone("the session ended"),
+    results.ChatItems(({"id": "chat-1", "kind": "message", "cursor": 4},), 4),
 ]
 
 
@@ -301,10 +308,10 @@ ACP_CAPABILITIES = {
     "keep": ("yes",) * 7,
     "stale-agents": ("no",) * 7,
     "interactions": ("profile",) * 7,
-    "chat": ("no",) * 7,
-    "options": ("no",) * 7,
-    "cancel": ("no",) * 7,
-    "turn-end": ("no",) * 7,
+    "chat": ("yes",) * 7,
+    "options": ("yes",) * 7,
+    "cancel": ("yes",) * 7,
+    "turn-end": ("profile",) * 7,
     "interaction-guards": ("profile",) * 7,
 }
 

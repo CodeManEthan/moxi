@@ -847,9 +847,11 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   event each listener gets says when that is (`deadline`, a `time.monotonic()` time), so
   a listener can hold back what it would lose.
 - `prompt.own_origins`: the prompt origins that count as yours, which question mode and
-  every prompt listener read (a `prompt` event's `own`). Default `["composer", "bridge"]`:
+  every prompt listener read (a `prompt` event's `own`). Default `["composer", "bridge", "page"]`:
   `composer` is a prompt typed at this terminal, `bridge` one sent from the Claude apps
-  through Remote Control. On Codex a prompt typed in the window is `composer`, except
+  through Remote Control, and `page` one sent from the Sessions page to an ACP session.
+  Any program running as you can send a `page` prompt over turns' socket, as it can type
+  into a terminal session. On Codex a prompt typed in the window is `composer`, except
   while a delivery the host handed in is still out and the prompt's text matches none:
   then it carries no origin. On Pi a prompt typed in its window, or passed to `pi -p`, is
   `composer`; a prompt a program sends over Pi's RPC mode is `rpc`, and the extension's
