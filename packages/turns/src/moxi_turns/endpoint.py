@@ -865,8 +865,10 @@ class Endpoint:
             if announce:
                 self._emit(Ready(source, self.ledger.session_id, time.time()))
                 self._command_ready(source)
-            event = self._event("ready", source=source,
-                                record_path=getattr(self.harness, "record_path", None))
+            event = self._event(
+                "ready", source=source,
+                record_path=getattr(self.harness, "record_path", None),
+                acp_initialize=getattr(self.harness, "acp_initialize", None))
         # The floors are read beside the listeners' asks, and any change is handed over
         # before this returns, so it reaches the harness before the ready's context.
         refresh = None
@@ -2230,10 +2232,12 @@ class Endpoint:
         self._ask(event)
 
     def interaction_closed(self, record: dict[str, Any]) -> None:
-        """Record one closed interaction and tell watchers."""
+        """Record one closed interaction, tell watchers and listeners."""
         with self._lock:
             self._interactions[str(record["interaction"])] = dict(record)
             self._emit(InteractionClosed(dict(record)))
+            event = self._event("interaction", interaction=dict(record))
+        self._ask(event)
 
     def interactions(self) -> list[dict[str, Any]]:
         """The open interactions, in the order they opened."""

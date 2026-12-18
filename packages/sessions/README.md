@@ -88,12 +88,17 @@ Every harness's lines and rows map into the same eleven kinds of record:
   gives its key name in `keys` only), and
   `linked`, the subagent tracking file it came from. No content, tool input or tool
   output reaches it. A whole forward read (`records`, `moxi sessions read --all`) also
-  reads the conversation's subagent tracking files: the `.jsonl` files in its own
-  `brain/<id>` folder or one folder below whose name holds `subagent`, the transcript
-  aside, no symlink followed, at most 64 files and 8 MiB in all (a record of type
-  `subagent_tracking_skipped` counts the rest); with none, one record of type
-  `subagent_tracking_none` says so. A reverse read, a window and `records_since` read no
-  tracking file.
+  lists the conversation's subagent tracking files: the regular files directly in
+  `brain/<id>/.system_generated/subagents/` whose name ends in `.json`, in name order,
+  no file's content read. Each is one `unmapped` record whose `linked` names the file
+  and whose `meta` holds the child's conversation id as `childConversationId`, when
+  its stem is 1 to 64 ASCII letters, digits, `-` or `_`; an entry that isn't such a
+  link (a symlink or non-file named `*.json`, a stem outside that form, or a
+  regular `*.json.*` atomic-write temp) is one record with its name and no id, and
+  any other name is ignored. At most 64 of these records are
+  given (a record of type `subagent_tracking_skipped` counts the rest, a cap on
+  this read only); with none, one record of type `subagent_tracking_none` says so.
+  A reverse read, a window and `records_since` read no tracking file.
 
 A `skill_load` is one harness skill mechanism firing for one skill. Sessions gives each
 mechanism's own name, folder, id, turn, agent, time and outcome. It gives a failed load
@@ -1442,8 +1447,16 @@ by its kind, Grok Build's `grok` mapper module and `testing.GrokSession`, and
 decide when it must read every source again. A module that calls them loads sessions
 with `interface=8`. Interface 9 is interface 8 plus `turn_end(harness, *, opening,
 since, root=None)` and `TurnEnd`, which say whether an Antigravity session's last turn
-has ended from its own transcript; a module that calls it loads sessions with
-`interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an
+has ended from its own transcript; a turn counts as ended only when its last record
+is a final answer, no background command it started is still to come back, and every
+subagent its tracking files name (the listing above, read fresh with no cap, each
+child under the same `brain` folder and read by this same rule) has ended its own
+last turn no later than the parent's last record. `TurnEnd.links` gives the set of
+parent-child tracking links read in an ended tree, so a caller can require two reads
+to agree on it as well as the last record. A tracking entry that isn't a
+link, a child whose record can't be read, a link that names a record already read
+and a last record with no time on either side each hold the turn; a module that
+calls it loads sessions with `interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an
 Antigravity record interface 9 gave as `other` now comes as `unmapped`, so a caller whose
 `kinds` names `other` no longer gets it, and one that names `unmapped` does; a module that
 reads it loads sessions with `interface=10`. Interface 11 is interface 10 plus Muse

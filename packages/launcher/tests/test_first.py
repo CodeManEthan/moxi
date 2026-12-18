@@ -515,6 +515,25 @@ def test_codex_is_found_by_the_host_s_pid_and_its_thread_id_learned(
     assert store.resolve(conn, THREAD_ID).request_id == "r-1"
 
 
+@pytest.mark.parametrize("harness", ["claude", "grok"])
+def test_an_acp_launch_is_found_by_its_host_s_pid_and_learns_the_agent_s_id(
+        turns, conn, monkeypatch, harness):
+    monkeypatch.setattr(first, "WINDOWS", False)
+    turns.script(session_id=CLAUDE_ID)
+    store.insert(conn, request_id="r-1", by="ada", harness=harness, target="acp",
+                 cwd="/work", values={"mode": "acp"}, argv=["moxi-turns-acp-host"], env={},
+                 posture="go", brief=BRIEF)
+    store.set_state(conn, "r-1", "started")
+    store.set_facts(conn, "r-1", pid=777)
+    assert row(conn).session_id is None
+    outcome = send(conn)
+    assert outcome.outcome == "sent" and outcome.session_id == CLAUDE_ID
+    [ready] = turns.calls("wait_ready")
+    assert (ready["harness_pid"], ready["session_id"]) == (777, None)
+    assert row(conn).session_id == CLAUDE_ID
+    assert store.session_ids(conn, "r-1") == [(CLAUDE_ID, "acp")]
+
+
 def test_codex_takes_the_pid_it_is_given(turns, conn, monkeypatch):
     monkeypatch.setattr(first, "WINDOWS", False)
     turns.script(session_id=THREAD_ID)

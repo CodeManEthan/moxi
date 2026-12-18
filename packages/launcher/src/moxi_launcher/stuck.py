@@ -69,7 +69,8 @@ def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
     """Read the unanswered inputs of ``session_id`` after its newest model request.
 
     ``unknown`` when cache is absent, older than ``last_requests``, or its read is not
-    ``read``.  No caller acts on an unknown reading.
+    ``read``.  No caller acts on an unknown reading.  A session whose host reports its
+    cache (OpenCode's) is read with the database the host reports, ``cache_source``.
     """
     api = _cache_api() if cache is LOOK else cache
     last_requests = getattr(api, "last_requests", None)
@@ -85,6 +86,10 @@ def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
     root = recycle.claude_projects(api, row)
     if root is not None:
         options["projects_root"] = root
+    if recycle.CACHE_ROOTS.get(row.harness) == "host":
+        source = recycle.host_report(session_id).get("cache_source")
+        if source is not None:
+            options["cache_source"] = source
     try:
         requests = last_requests(row.harness, session_id, **options)
     except Exception as exc:  # noqa: BLE001 -- an unread request history acts on nothing

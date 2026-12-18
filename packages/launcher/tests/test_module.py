@@ -57,11 +57,12 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
     assert found.doctor == "moxi_launcher.doctor:rows"
     monkeypatch.setattr(joiner, "cache_api", lambda: None)
     rows = list(doctor.rows(read=lambda argv: None))
-    assert [(row.name, row.state) for row in rows] == [("catalog.claude", "off"),
+    assert [(row.name, row.state) for row in rows] == [("catalog.antigravity", "off"),
+                                                       ("catalog.claude", "off"),
                                                        ("catalog.codex", "off"),
+                                                       ("catalog.copilot", "off"),
                                                        ("catalog.grok", "off"),
                                                        ("catalog.muse", "off"),
-                                                       ("catalog.antigravity", "off"),
                                                        ("catalog.opencode", "off"),
                                                        ("catalog.pi", "off"),
                                                        ("queue", "off"),
