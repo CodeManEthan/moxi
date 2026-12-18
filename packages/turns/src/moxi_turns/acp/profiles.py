@@ -123,6 +123,30 @@ def names() -> tuple[str, ...]:
     return tuple(sorted(_PROFILES))
 
 
+def acp_profile(name: str) -> Profile | None:
+    """The profile registered for harness ``name``, or None: the lookup turns' API gives
+    another module, which reads a missing profile as a target it can't launch."""
+    return _PROFILES.get(name)
+
+
+def acp_command(profile: Profile, env: Mapping[str, str]) -> tuple[str, ...]:
+    """The command turns' ACP host starts for ``profile``, read as the host reads it: with
+    turns' ``acp.commands`` override, from the settings ``env`` names. Raises ValueError,
+    naming why, for a harness turns' settings ask ACP v2 of and for an empty command, as
+    the host refuses them at start."""
+    from .. import config
+
+    settings = config.load(env)
+    v2 = settings["acp.v2_harnesses"] if "acp.v2_harnesses" in settings else []
+    if isinstance(v2, (list, tuple)) and profile.name in v2:
+        raise ValueError(f"the turns settings ask ACP v2 of {profile.name}, but turns has "
+                         "only a v1 layer")
+    argv = tuple(profile.argv(settings, env))
+    if not argv:
+        raise ValueError(f"the {profile.name} ACP command is empty")
+    return argv
+
+
 def test_profile(command: tuple[str, ...]) -> Profile:
     """A complete profile for host tests, never registered or shipped as a harness."""
     return Profile(
@@ -142,6 +166,8 @@ __all__ = [
     "McpReference",
     "Profile",
     "Sessions",
+    "acp_command",
+    "acp_profile",
     "get",
     "names",
     "register",

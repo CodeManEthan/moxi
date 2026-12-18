@@ -309,6 +309,9 @@ def on_both(installs, ui_contexts):
                 exc.add_note(f"on the {name} install")
                 raise
         full = seen["full"]
+        for step in full:
+            step[:] = [line for line in step
+                       if line not in ("<moxi-sessions-waiting>", "<moxi-sessions-chat>")]
         scanned = {found.name for found in modules.scan()}
         if "turns" in scanned:
             full = [without_turns_link(step) if "<moxi-sessions-list>" in step else step for step in full]

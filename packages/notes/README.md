@@ -592,8 +592,9 @@ before a moment, so a test can run against the notes that existed then and nothi
 written since. It is notes' interface 3, `tree_at(at, source_dir, dest, *, exclude=())`
 in `moxi_notes.api`, with no command of its own.
 
-Nothing changed at or after the moment reaches the copy, and every file the folder holds
-that the copy lacks is listed with why.
+Nothing changed at or after the moment reaches the copy, but by the three routes named
+below for a folder in no git work tree, and every file the folder holds that the copy
+lacks is listed with why.
 
 - **A folder in a git work tree** is copied from one commit of the work tree's `HEAD`: the
   newest on its first-parent chain with no commit beneath it, itself included, whose
@@ -611,15 +612,23 @@ that the copy lacks is listed with why.
   work tree with no such commit is refused, and so is a folder in a work tree where git
   can't be run or fails: it is never copied as a plain folder.
 - **A folder in no git work tree** is copied file by file. A file is copied only when every
-  time the system keeps for it is before the moment: its modification time, its ctime
-  (the last change of any kind on Linux and macOS, which a copy or a move into the folder
-  sets; the creation time on Windows, which a copy sets but a move keeps) and its
-  creation time where the system keeps one. Any other file is left out as `changed`,
-  since its earlier text is unknown. Two routes still copy a file put in the folder
-  after the moment, because all its times are older: a file moved in from elsewhere on
-  the same drive on Windows, and a whole folder moved in on any system, which changes
-  the moved folder's times but not its files'. Such a file's bytes date from before the
-  moment; only its place in the folder is later.
+  time the system keeps for it is before the moment: its modification time, its last
+  change of any kind (which a copy into the folder sets, and a move too on the common
+  file systems, NTFS included) and its creation time where the system keeps one. Any
+  other file is left out as `changed`, since its earlier text is unknown, and so is one
+  that changes or is replaced while it is copied, or whose folder is replaced (a folder
+  replaced before its files are listed is itself listed, as `changed` or `symlink`). So a
+  file only renamed, or whose attributes changed, after the moment is left out as well.
+  Two routes still copy a file put in the folder after the moment, because all its times are older: a whole folder
+  moved in, on any system, which changes the moved folder's times but not its files', and
+  a file moved in on a file system where a move sets no time. Such a file's bytes date
+  from before the moment; only its place in the folder is later. By a third route the
+  bytes can be later than the moment: FAT and exFAT keep no time of last change of any
+  kind, so a file rewritten there after the moment can be copied with its new text when
+  its modification time is set back, and on FAT32, whose times go in steps of 2 seconds,
+  when it was rewritten less than 2 seconds after the moment. On Linux, a file another
+  program holds a lease on (a file server may) is waited for, up to 50 seconds; a lease
+  kept longer fails the copy with an error that names the file.
 
 `exclude` takes globs under the folder, as an export row's `exclude` does. Excluded files,
 symbolic links, anything that isn't a plain file (a submodule, a pipe) and names this

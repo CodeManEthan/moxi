@@ -270,7 +270,7 @@ def foot_pane(block, *, width: int = 80, head=(), with_input_box: bool = True) -
 
 
 def test_agy_quota_does_not_match_the_1_5_30_cards_without_an_input_box():
-    text = (Path(__file__).parent / "fixtures" / "agy-1.5.30-quota-card.txt").read_text()
+    text = (Path(__file__).parent / "fixtures" / "agy-1.5.30-quota-card.txt").read_text(encoding="utf-8")
     held = match(AGY_QUOTA, text, 80)
     assert not held.present and not held.full
     assert held.why == "no quota card at the transcript's foot"
@@ -279,7 +279,7 @@ def test_agy_quota_does_not_match_the_1_5_30_cards_without_an_input_box():
 
 
 def test_agy_quota_matches_the_live_card_above_the_input_box():
-    text = (Path(__file__).parent / "fixtures" / "agy-1.5.32-quota-card.txt").read_text()
+    text = (Path(__file__).parent / "fixtures" / "agy-1.5.32-quota-card.txt").read_text(encoding="utf-8")
     held = match(AGY_QUOTA, text, 80)
     assert held.present and held.full, held.why
     assert find(SCREENS, text, 80).screen is AGY_QUOTA
@@ -348,7 +348,7 @@ def test_agy_quota_reads_no_card_whose_reset_wraps_away_from_resets_in():
 
 
 def test_agy_quota_matches_the_live_1_6_0_card_with_the_picker_open():
-    text = (Path(__file__).parent / "fixtures" / "agy-1.6.0-quota-card.txt").read_text()
+    text = (Path(__file__).parent / "fixtures" / "agy-1.6.0-quota-card.txt").read_text(encoding="utf-8")
     held = match(AGY_QUOTA, text, 80)
     assert held.present and held.full, held.why
     assert held.rows == LIVE_CARD_160

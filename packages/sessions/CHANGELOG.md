@@ -4,6 +4,36 @@
 
 ## 0.2.12 (2026-12-18)
 
+- With turns installed, the Sessions page gains `Waiting on you` above the list and
+  each session page, and a live chat before a main session's stored transcript: every
+  permission option the agent offers, questions drawn from their schema and checked
+  against it before an answer is sent, mode, model and thought pickers, and Send, Next
+  turn, Interrupt, Cancel and, for a turn the agent began by itself, Release. On a
+  paired phone the page shows only the waiting list and a session's live chat, and
+  answers through the gateway's confirmed answer where acts are mounted; sessions'
+  own reads stay desk-only, its one gateway read (`/api/phone`) returning only the
+  shape version.
+
+- `turn_end` holds an Antigravity session's turn for its subagents: the children
+  are the tracking files in the conversation's `.system_generated/subagents/`
+  folder (a regular `*.json` file's presence is the link, its stem the child's
+  conversation id, no content read), listed fresh with no cap through the same
+  `tracking_links` rule the read gives, each child looked for under the same
+  `brain` folder and read by the same rule, its own subagents included. A child
+  still running, one that ends after the parent's last record, one whose record
+  can't be read, a tracking entry that isn't a link (a symlink or non-file named
+  `*.json`, a stem that isn't 1 to 64 ASCII letters, digits, `-` or `_`, or a
+  regular `*.json.*` atomic-write temp; any other name is ignored), a link that
+  names a record already read, and a last record with no
+  time on either side each hold the turn. A whole forward read gives each link
+  as one `unmapped` record naming the file with the child's id, and each entry
+  that isn't a link as one with its name and no id; the read's cap of 64 such
+  records counts the rest as `subagent_tracking_skipped` and is only on what
+  the read gives. This replaces the first tracking rule, which read the lines
+  of `.jsonl` files in the conversation's folder or one folder below whose name
+  held `subagent`. `TurnEnd.links` gives the parent-child links read in an ended
+  tree, so the launcher's two reads must agree on the links as well as the last
+  record.
 - The API offers interface 12. `make_cut_list(at, dest, ...)` writes a cut list: the
   Claude Code, Codex and Pi transcript files as they stood at a moment, each with the byte
   it is read to and the hash of the 4 KiB before it, and no record's text. A file last

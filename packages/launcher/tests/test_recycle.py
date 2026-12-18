@@ -1760,3 +1760,84 @@ def test_the_job_s_fault_through_its_console_script_writes_and_exits_1():
     done = proc.run([str(found), "keep-warm", SID], timeout_s=60)
     assert done.returncode == 1
     assert done.stdout.decode().startswith(f"session {SID}: nothing done (unreadable): ")
+
+
+# -- OpenCode ---------------------------------------------------------------------------
+
+#: What turns' OpenCode host reports of its session's cache.
+REPORT = {"cache_source": "/data/opencode.db",
+          "agent_model": {"agent": "build", "model": "openai/gpt-5.6"}}
+
+
+class CodedCache(FakeCache):
+    """A cold read with cache's `code`."""
+
+    def __init__(self, code):
+        super().__init__()
+        self.code = code
+
+    def read(self, harness, session_id, **options):
+        clock = super().read(harness, session_id, **options)
+        clock.code = self.code
+        return clock
+
+
+def opencode_launch(conn, monkeypatch, expiry):
+    monkeypatch.setattr(recycle, "host_report", lambda session_id, **kw: dict(REPORT))
+    launched(conn, request_id="o1", harness="opencode", target="headless",
+             session_id=NEW, values={"recycle_on_expiry": expiry})
+    store.learn_session(conn, "o1", NEW, "sender")
+    session = FakeSession([ran()])
+    session.session_id = NEW
+    return session
+
+
+def test_an_opencode_session_reads_its_cache_with_the_host_s_report(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "clear")
+    cache = CodedCache("expired")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=cache, settings=SETTINGS)
+    assert verdict.outcome == "cleared"
+    assert cache.reads == [("opencode", NEW, REPORT)]
+
+
+def test_an_opencode_clear_never_acts_on_a_cold_read_of_code_changed(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "clear")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=CodedCache(recycle.CHANGED),
+                                 settings=SETTINGS)
+    assert (verdict.outcome, verdict.word) == (None, recycle.CHANGED)
+    assert session.commands == [] and store.runs(conn, request_id="o1") == []
+
+
+def test_a_codex_clear_still_acts_on_a_cold_read_of_code_changed(conn):
+    launched(conn, request_id="c1", harness="codex", target="terminal", session_id=NEW,
+             values={"recycle_on_expiry": "clear"})
+    store.learn_session(conn, "c1", NEW, "sender")
+    session = FakeSession([ran()])
+    session.session_id = NEW
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=CodedCache(recycle.CHANGED),
+                                 settings=SETTINGS)
+    assert verdict.outcome == "cleared"
+
+
+def test_an_opencode_session_compacts_in_its_window(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "compact")
+    session.results = [ran()]
+    cache = WarmCache(IN, ttl=3600.0, response=0.0)
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=cache, settings=SETTINGS,
+                                 comms=None)
+    assert verdict.outcome == "compacted", verdict
+    assert session.commands[0][0] == "compact"
+    assert all(read[:3] == ("opencode", NEW, {**REPORT, "now": read[2]["now"]})
+               for read in cache.reads)
+
+
+def test_an_opencode_compact_on_a_five_minute_cache_has_no_window(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "compact")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=WarmCache(100.0, ttl=300.0),
+                                 settings=SETTINGS, comms=None)
+    assert (verdict.outcome, verdict.word) == (None, "no-window")

@@ -23,6 +23,14 @@
   already finished the job's brief, it writes `state: done` and returns. A
   `hand-off-loop` notice names the three hand-off files. A finished check whose run
   wrote `state: left` three times failed its job `hand-off-loop` before.
+- OpenCode launches take `keep_warm` and `recycle_on_expiry` where cache times
+  OpenCode sessions (cache's `TIMED_HARNESSES`; an older cache leaves both rows
+  unoffered, naming the act). OpenCode's `cache` trait is on: the launcher reads its
+  cache, transcripts and request history with the database and agent model turns'
+  live host reports, and grants the host `clear` or `compact` as
+  `recycle_on_expiry` names. Both rows are refused outside turns' host and on a launch
+  with a window, where OpenCode can't show a half-typed prompt. A clear skips an
+  OpenCode read whose code is `changed`.
 - An `until-report` child whose first turn ends while turns still has its report on the
   way (the `turn` event's `report_held`) is no longer ended at once: its detached
   `end-child` (now with `--report-deadline`) asks the parent's endpoint for the child's
@@ -347,8 +355,9 @@
   the end came from.
 - A queued Antigravity slot run is exited by its waiter once its own transcript shows
   its last turn has ended and no background command it started is still to come back,
-  read twice 30 seconds apart with the same last record. A run whose record can't be
-  read that way, or whose row has no start time, runs to its wall clock as before.
+  read twice 30 seconds apart with the same last record and tracking links. A run whose
+  record can't be read that way, or whose row has no start time, runs to its wall clock
+  as before.
 - Antigravity slot launches in linked worktrees add session-only read rules for the
   worktree's `.git` file and common git directory when git's files tie all paths together
   in both directions. Saved and per-launch permission rules are preserved, no write rule

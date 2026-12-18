@@ -22,6 +22,9 @@
   `/api/answer` for the desk. The phone reaches the stream, the chat and interactions
   reads and `/api/answer-phone`, a confirmed act; a tool's input never reaches it, and
   paths and text are marked for the gateway's redaction.
+- The chat the page reads now says whether its open turn is one the agent began by
+  itself: `turn_self_started` on the socket `chat` answer, the page reader's chat and
+  `/api/chat` (and its `chat` topic), false when no such turn is open.
 - `prompt.own_origins` now includes `page` by default, so a prompt sent from the
   Sessions page counts as yours.
 - A listed command in a session with a tool list is no longer refused for characters

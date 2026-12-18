@@ -29,8 +29,9 @@ INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
-SUMMARY = ("Launch Claude Code and Codex sessions from presets over a per-harness flag "
-           "catalog, in this terminal, headless or in a slot, and log every launch.")
+SUMMARY = ("Launch Claude Code, Codex and other harnesses' sessions from presets over a "
+           "per-harness flag catalog, in this terminal, headless, in a slot or through "
+           "turns' ACP host, and log every launch.")
 OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "

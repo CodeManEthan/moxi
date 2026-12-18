@@ -1,7 +1,7 @@
 [project]
 name = "moxi-launcher"
 version = "0.1.5"
-description = "Launch Claude Code and Codex sessions from presets over a per-harness flag catalog, in this terminal, headless or in a tmux slot, and log every launch."
+description = "Launch Claude Code, Codex and other harnesses' sessions from presets over a per-harness flag catalog, in this terminal, headless, in a tmux slot or through turns' ACP host, and log every launch."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

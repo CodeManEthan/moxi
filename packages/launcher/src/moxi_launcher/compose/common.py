@@ -344,6 +344,8 @@ class Context:
     skills_dir: str = ""
     moxi: str = "moxi"
     host: str | None = None
+    #: turns' shared ACP host, for a launch on the `acp` target; None elsewhere.
+    acp_host: str | None = None
     comms_wrapper: bool = False
     comms_codex: bool = False
     comms_codex_resume: bool = False
