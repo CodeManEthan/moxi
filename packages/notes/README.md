@@ -592,21 +592,35 @@ before a moment, so a test can run against the notes that existed then and nothi
 written since. It is notes' interface 3, `tree_at(at, source_dir, dest, *, exclude=())`
 in `moxi_notes.api`, with no command of its own.
 
-- **A folder in a git work tree** is copied from the last commit before the moment on the
-  work tree's `HEAD`, by first parent and commit time, through `git archive`. The copy
-  holds no `.git` and nothing committed later, and the work tree and its history are only
-  read. Notes written after that commit and before the moment are missing; the result
-  says how long that gap is (`lag_s`). A work tree with no commit before the moment is
-  refused.
-- **A folder in no git work tree** is copied file by file. A file changed at or after
-  the moment is left out, since its earlier text is unknown.
+Nothing changed at or after the moment reaches the copy, and every file the folder holds
+that the copy lacks is listed with why.
+
+- **A folder in a git work tree** is copied from one commit of the work tree's `HEAD`: the
+  newest on its first-parent chain with no commit beneath it, itself included, whose
+  commit or author time is at or after the moment, so a commit dated before the moment
+  on top of a later one is passed over. Its files are written from git's own objects,
+  byte for byte: no attributes file (the repo's `.gitattributes`, `.git/info/attributes`
+  or your global one) drops or changes any. The copy holds no `.git` and nothing
+  committed later, and the work tree and its history are only read. Notes written after
+  that commit and before the moment are missing; the result says how long that gap is
+  (`lag_s`), and `in_commit` is false when the commit holds nothing at the folder's
+  place. Files git doesn't track are left out as `untracked`, or `ignored` when a git
+  ignore rule covers them. A work tree with no such commit is refused, and so is a
+  folder in a work tree where git can't be run or fails: it is never copied as a plain
+  folder.
+- **A folder in no git work tree** is copied file by file. A file is copied only when every
+  time the system keeps for it is before the moment: its modification time, its ctime
+  (the last change of any kind on Linux and macOS, which a copy or a move into the folder
+  sets; the creation time on Windows, which a copy sets) and its creation time where the
+  system keeps one. Any other file is left out as `changed`, since its earlier text is
+  unknown. On Windows a file moved in from elsewhere on the same drive keeps its older
+  times, so it is copied.
 
 `exclude` takes globs under the folder, as an export row's `exclude` does. Excluded files,
-symbolic links, anything that isn't a plain file and names this system can't hold are
-left out, and the result lists each with why (`excluded`, `symlink`, `special`,
-`unwritable-name`, or `changed` for a file changed since the moment). The copy's files
-are made read-only, and its folders too but on Windows, which keeps no read-only bit on a
-folder.
+symbolic links, anything that isn't a plain file (a submodule, a pipe) and names this
+system can't hold are left out too, and the result lists each with why (`excluded`,
+`symlink`, `special`, `unwritable-name`). The copy's files are made read-only, and its
+folders too but on Windows, which keeps no read-only bit on a folder.
 
 ## Doctor
 

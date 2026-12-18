@@ -51,9 +51,10 @@ Interface 3 is interface 2 and this; a module that calls it loads notes with
 
 - `tree_at(at, source_dir, dest, *, exclude=())`: `source_dir` as it stood just before
   `at` (epoch seconds), written read-only into `dest`, as a `TreeAt(commit, committed_at,
-  lag_s, files, left_out)`: from the last commit before `at` by `git archive` for a
-  folder in a git work tree, else the files last changed before `at`, less what the
-  `exclude` globs match (see `moxi_notes.tree`).
+  lag_s, files, left_out, in_commit)`: from the last commit before `at` with nothing
+  later beneath it for a folder in a git work tree, else the files with every time
+  before `at`, less what the `exclude` globs match; nothing changed at or after `at`
+  reaches the copy, and each file the copy lacks is listed (see `moxi_notes.tree`).
 
 Nothing here reads the process environment for the override: the caller passes it, so a
 launch inside an agent session never hands a child its parent's folder. Paths are

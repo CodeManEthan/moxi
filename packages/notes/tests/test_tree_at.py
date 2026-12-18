@@ -4,11 +4,14 @@ it for a folder in a git work tree, else from the files last changed before it."
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+import moxi.files
 import moxi_repo.api
 import pytest
 
@@ -17,8 +20,9 @@ from moxi_notes.errors import NotesError, Refused
 
 from notes_kit import git, git_env
 
-#: The moment the tests export at, and times around it.
-AT = 1_800_000_000.0
+#: The moment the tests export at, and times around it. It lies after any test's clock,
+#: so a file a test makes now has every time the system keeps before it.
+AT = 4_000_000_000.0
 BEFORE = int(AT) - 3600
 AFTER = int(AT) + 60
 
@@ -79,7 +83,8 @@ def test_a_git_dir_is_exported_from_the_last_commit_before_the_moment(tmp_path):
     assert made.committed_at == BEFORE
     assert made.lag_s == AT - BEFORE
     assert made.files == 2
-    assert made.left_out == ()
+    assert made.left_out == (("draft.md", "untracked"),)
+    assert made.in_commit is True
     assert tree(dest) == {"plan.md": "before\n", "work/api/design.md": "design one\n"}
     assert not (dest / ".git").exists()
 
@@ -111,7 +116,7 @@ def test_a_dir_the_commit_does_not_hold_exports_empty(tmp_path):
 
     made = api.tree_at(AT, root / "newer", tmp_path / "out")
 
-    assert (made.commit, made.files) == (before, 0)
+    assert (made.commit, made.files, made.in_commit) == (before, 0, False)
     assert (tmp_path / "out").is_dir()
     assert tree(tmp_path / "out") == {}
 
@@ -270,3 +275,238 @@ def test_a_work_tree_git_can_t_run_in_is_refused_not_copied(tmp_path, monkeypatc
     made = api.tree_at(AT, plain_source_dir(tmp_path), tmp_path / "plain-out")
     assert made.commit is None
     assert tree(tmp_path / "plain-out")["old.md"] == "old\n"
+
+
+# -- what the copy holds and lists ------------------------------------------------------
+
+@pytest.mark.parametrize(("where", "rules"), [
+    ("info", "* export-ignore\n"),
+    ("global", "*.md export-ignore\n"),
+    ("tree", "plan.md export-ignore\n"),
+    ("info", "* text eol=crlf\n"),
+])
+def test_attributes_files_change_nothing_in_the_copy(tmp_path, where, rules):
+    root = tmp_path / "notes"
+    root.mkdir()
+    git("init", "-q", str(root))
+    write(root, {"plan.md": "line one\nline two\n", "work/a.md": "a\n"})
+    if where == "tree":
+        write(root, {".gitattributes": rules})
+    commit_at(root, BEFORE, "notes")
+    if where == "info":
+        write(root, {".git/info/attributes": rules})
+    elif where == "global":
+        write(tmp_path, {"attributes": rules})
+        with open(os.environ["GIT_CONFIG_GLOBAL"], "a", encoding="utf-8") as fh:
+            fh.write(f"[core]\n\tattributesFile = {(tmp_path / 'attributes').as_posix()}\n")
+    dest = tmp_path / "out"
+
+    made = api.tree_at(AT, root, dest)
+
+    held = {"plan.md": "line one\nline two\n", "work/a.md": "a\n"}
+    if where == "tree":
+        held[".gitattributes"] = rules
+    assert {p.relative_to(dest).as_posix(): p.read_bytes()
+            for p in dest.rglob("*") if p.is_file()} == {
+        rel: text.encode() for rel, text in held.items()}
+    assert (made.files, made.left_out) == (len(held), ())
+
+
+def test_untracked_and_ignored_files_are_listed_and_an_ignored_dir_says_so(tmp_path):
+    root = tmp_path / "notes"
+    root.mkdir()
+    git("init", "-q", str(root))
+    write(root, {"plan.md": "plan\n", ".gitignore": "private/\n*.tmp\n"})
+    before = commit_at(root, BEFORE, "notes")
+    write(root, {"loose.md": "never added\n", "scratch.tmp": "ignored\n",
+                 "private/a.md": "kept out\n", "private/deep/b.md": "kept out too\n"})
+
+    made = api.tree_at(AT, root, tmp_path / "out")
+
+    assert sorted(made.left_out) == [("loose.md", "untracked"),
+                                     ("private/a.md", "ignored"),
+                                     ("private/deep/b.md", "ignored"),
+                                     ("scratch.tmp", "ignored")]
+    assert tree(tmp_path / "out") == {".gitignore": "private/\n*.tmp\n", "plan.md": "plan\n"}
+
+    alone = api.tree_at(AT, root / "private", tmp_path / "private-out")
+
+    assert sorted(alone.left_out) == [("a.md", "ignored"), ("deep/b.md", "ignored")]
+    assert (alone.commit, alone.files, alone.in_commit) == (before, 0, False)
+
+
+# -- the commit taken -------------------------------------------------------------------
+
+@pytest.mark.parametrize("dated", ["committer", "author"])
+def test_a_back_dated_commit_on_top_of_a_late_one_is_passed_over(tmp_path, dated):
+    root = tmp_path / "notes"
+    root.mkdir()
+    git("init", "-q", str(root))
+    write(root, {"plan.md": "v1\n"})
+    first = commit_at(root, BEFORE, "v1")
+    write(root, {"plan.md": "v2, after the moment\n"})
+    late = {"committer": "COMMITTER", "author": "AUTHOR"}[dated]
+    env = dict(os.environ, GIT_AUTHOR_DATE=f"@{BEFORE + 10} +0000",
+               GIT_COMMITTER_DATE=f"@{BEFORE + 10} +0000")
+    env[f"GIT_{late}_DATE"] = f"@{AFTER} +0000"
+    git("add", "-A", cwd=root)
+    subprocess.run(["git", "commit", "-q", "--no-verify", "-m", "v2"], cwd=root, env=env,
+                   capture_output=True, timeout=30, check=True)
+    write(root, {"plan.md": "v3, written after the moment, dated before it\n"})
+    commit_at(root, int(AT) - 3500, "v3")
+
+    made = api.tree_at(AT, root, tmp_path / "out")
+
+    assert tree(tmp_path / "out") == {"plan.md": "v1\n"}
+    assert (made.commit, made.committed_at) == (first, BEFORE)
+
+
+def test_a_merge_of_a_late_branch_is_passed_over_though_dated_before(tmp_path):
+    root = tmp_path / "notes"
+    root.mkdir()
+    git("init", "-q", str(root))
+    write(root, {"plan.md": "v1\n"})
+    first = commit_at(root, BEFORE, "v1")
+    git("checkout", "-q", "-b", "side", cwd=root)
+    write(root, {"side.md": "written after the moment\n"})
+    commit_at(root, AFTER, "side")
+    git("checkout", "-q", "main", cwd=root)
+    env = dict(os.environ, GIT_AUTHOR_DATE=f"@{BEFORE + 10} +0000",
+               GIT_COMMITTER_DATE=f"@{BEFORE + 10} +0000")
+    subprocess.run(["git", "merge", "-q", "--no-ff", "--no-verify", "-m", "merge", "side"],
+                   cwd=root, env=env, capture_output=True, timeout=30, check=True)
+
+    made = api.tree_at(AT, root, tmp_path / "out")
+
+    assert tree(tmp_path / "out") == {"plan.md": "v1\n"}
+    assert made.commit == first
+
+
+# -- a work tree git fails in -----------------------------------------------------------
+
+def test_a_dir_under_a_git_entry_git_fails_on_is_refused_not_copied(tmp_path):
+    source_dir = plain_source_dir(tmp_path)
+    write(source_dir, {".git": "gitdir: ../nowhere\n"})
+
+    with pytest.raises(NotesError, match="git fails"):
+        api.tree_at(AT, source_dir / "deep", tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+# -- a folder in no work tree -----------------------------------------------------------
+
+@pytest.mark.parametrize("how", ["moved", "copied"])
+def test_a_file_brought_in_after_the_moment_with_an_older_mtime_is_left_out(tmp_path, how):
+    at = time.time() - 60
+    source_dir = tmp_path / "plain"
+    source_dir.mkdir()
+    write(tmp_path / "elsewhere", {"old.md": "older text\n"})
+    os.utime(tmp_path / "elsewhere" / "old.md", (at - 3600, at - 3600))
+    bring = {"moved": os.rename, "copied": shutil.copy2}[how]
+    bring(tmp_path / "elsewhere" / "old.md", source_dir / "old.md")
+    assert (source_dir / "old.md").stat().st_mtime < at
+
+    made = api.tree_at(at, source_dir, tmp_path / "out")
+
+    assert made.left_out == (("old.md", "changed"),)
+    assert (made.files, tree(tmp_path / "out")) == (0, {})
+
+
+def test_symbolic_links_in_a_dir_in_no_work_tree_are_left_out(tmp_path):
+    source_dir = plain_source_dir(tmp_path)
+    try:
+        os.symlink(source_dir / "old.md", source_dir / "file-link.md")
+        os.symlink(source_dir / "deep", source_dir / "dir-link", target_is_directory=True)
+    except OSError:
+        pytest.skip("this Windows account can't make symbolic links")
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert ("file-link.md", "symlink") in made.left_out
+    assert ("dir-link", "symlink") in made.left_out
+    assert not os.path.lexists(tmp_path / "out" / "file-link.md")
+    assert not os.path.lexists(tmp_path / "out" / "dir-link")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no named pipe in a folder")
+def test_a_pipe_in_a_dir_in_no_work_tree_is_left_out_as_special(tmp_path):
+    source_dir = plain_source_dir(tmp_path)
+    os.mkfifo(source_dir / "pipe")
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert ("pipe", "special") in made.left_out
+    assert not os.path.lexists(tmp_path / "out" / "pipe")
+
+
+def test_a_file_changed_while_it_is_read_is_taken_back(tmp_path, monkeypatch):
+    source_dir = plain_source_dir(tmp_path)
+    real = moxi.files.atomic_write
+
+    def write_then_change(path, data, **kw):
+        real(path, data, **kw)
+        if Path(path).name == "old.md":
+            with open(source_dir / "old.md", "a", encoding="utf-8") as fh:
+                fh.write("more\n")
+
+    monkeypatch.setattr(moxi.files, "atomic_write", write_then_change)
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert ("old.md", "changed") in made.left_out
+    assert tree(tmp_path / "out") == {"deep/older.md": "older\n", "hand-tests/p.md":
+                                      "a test prompt\n"}
+    assert made.files == 2
+
+
+# -- odd trees --------------------------------------------------------------------------
+
+def commit_tree(root: Path, entries: list[tuple[str, str, str, str]]) -> str:
+    """Make `HEAD` a commit before the moment whose tree holds `entries`, each
+    `(mode, kind, object, name)` as `git mktree` reads them, with no check on the names."""
+    listing = "".join(f"{mode} {kind} {oid}\t{name}\n" for mode, kind, oid, name in entries)
+    made = subprocess.run(["git", "mktree"], cwd=root, input=listing.encode(),
+                          capture_output=True, timeout=30, check=True)
+    env = dict(os.environ, GIT_AUTHOR_DATE=f"@{BEFORE} +0000",
+               GIT_COMMITTER_DATE=f"@{BEFORE} +0000")
+    sha = subprocess.run(["git", "commit-tree", "-m", "odd", made.stdout.decode().strip()],
+                         cwd=root, env=env, capture_output=True, timeout=30,
+                         check=True).stdout.decode().strip()
+    git("update-ref", "HEAD", sha, cwd=root)
+    return sha
+
+
+def blob(root: Path, text: bytes) -> str:
+    return subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=root, input=text,
+                          capture_output=True, timeout=30, check=True).stdout.decode().strip()
+
+
+def test_a_name_already_written_and_a_name_windows_refuses_are_unwritable(tmp_path):
+    root = tmp_path / "notes"
+    root.mkdir()
+    git("init", "-q", str(root))
+    text = blob(root, b"same\n")
+    commit_tree(root, [("100644", "blob", text, "dup.md"), ("100644", "blob", text, "dup.md"),
+                       ("100644", "blob", text, "nul.md")])
+
+    made = api.tree_at(AT, root, tmp_path / "out")
+
+    refused = [("nul.md", "unwritable-name")] if sys.platform == "win32" else []
+    assert sorted(made.left_out) == sorted([("dup.md", "unwritable-name"), *refused])
+    assert made.files == 2 - len(refused)
+    assert tree(tmp_path / "out")["dup.md"] == "same\n"
+
+
+def test_a_submodule_in_the_commit_is_left_out_as_special(tmp_path):
+    root = tmp_path / "notes"
+    root.mkdir()
+    git("init", "-q", str(root))
+    text = blob(root, b"kept\n")
+    other = commit_tree(root, [("100644", "blob", text, "keep.md")])
+    commit_tree(root, [("100644", "blob", text, "keep.md"),
+                       ("160000", "commit", other, "module")])
+
+    made = api.tree_at(AT, root, tmp_path / "out")
+
+    assert made.left_out == (("module", "special"),)
+    assert tree(tmp_path / "out") == {"keep.md": "kept\n"}

@@ -407,8 +407,7 @@ def test_no_type_name_is_spelled_in_the_package():
     """The vocabulary is the user's file. No string in notes' code names a type, neither
     the ones these tests declare nor the ones notes are commonly typed with. The one string
     let through is the connector tool's name, `handoff`, which names a tool, not a type:
-    the type of what it files is the `handoff.type` setting. So is `archive` where the
-    tree export hands it to git as git's own command."""
+    the type of what it files is the `handoff.type` setting."""
     import tomllib
 
     names = {row["name"] for row in tomllib.loads(TYPES)["type"]}
@@ -416,7 +415,6 @@ def test_no_type_name_is_spelled_in_the_package():
               "proposal", "meeting-note", "status-report", "decision-record",
               "research-note", "archive", "state", "memo", "spec"}
     tool_name = SRC / "connector" / "handoff.py"
-    tree_export = SRC / "tree.py"
     found = []
     for path in SRC.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -425,11 +423,6 @@ def test_no_type_name_is_spelled_in_the_package():
             let_through = {id(node.value) for node in tree.body
                            if isinstance(node, ast.Assign)
                            and [getattr(t, "id", None) for t in node.targets] == ["NAME"]}
-        if path == tree_export:
-            let_through = {id(node.args[0]) for node in ast.walk(tree)
-                           if isinstance(node, ast.Call)
-                           and getattr(node.func, "id", None) == "run" and node.args
-                           and getattr(node.args[0], "value", None) == "archive"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and node.value in names \
                     and id(node) not in let_through:
