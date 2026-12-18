@@ -144,8 +144,8 @@ def test_a_request_stamped_in_the_future_is_unknown(tmp_path):
     assert (got.kind, got.code) == ("unknown", "future-stamp")
 
 
-@pytest.mark.parametrize("harness", ["codex", "opencode", "", "nope"])
-def test_only_a_claude_session_is_read(harness):
+@pytest.mark.parametrize("harness", ["codex", "pi", "", "nope"])
+def test_only_claude_and_opencode_sessions_are_read(harness):
     got = api.last_requests(harness, SESS)
     assert (got.kind, got.code) == ("unknown", "unknown-harness")
 
@@ -197,3 +197,51 @@ def test_a_subagent_request_behind_a_torn_line_is_read(tmp_path):
     got = read(tmp_path)
     assert got.kind == "read"
     assert got.subagents[0].at == pytest.approx(at(500), abs=1)
+
+
+# --- OpenCode -----------------------------------------------------------------------------
+
+def test_an_opencode_session_reads_its_clock_request_and_each_child_at_any_depth(tmp_path):
+    from test_opencode_clock import NOW, oc_db, request
+
+    pair = ("openai", "gpt-5.6-sol")
+    s = oc_db(tmp_path, request(NOW - 400, *pair), model=pair)
+    child = s.child(model=pair)
+    request(NOW - 300, *pair)(child)
+    grandchild = child.child(model=pair)
+    request(NOW - 200, *pair)(grandchild)
+    quiet = s.child(model=pair)
+    path = str(s.db.write())
+    got = api.last_requests("opencode", s.id, cache_source=path, now=NOW)
+    assert got.kind == "read" and got.main_at == pytest.approx(NOW - 400, abs=0.01)
+    found = {each.agent_id: each.at for each in got.subagents}
+    assert set(found) == {child.id, grandchild.id, quiet.id}
+    assert found[child.id] == pytest.approx(NOW - 300, abs=0.01)
+    assert found[grandchild.id] == pytest.approx(NOW - 200, abs=0.01)
+    assert found[quiet.id] is None, "a child with no request has none"
+    assert got.newest_at == pytest.approx(NOW - 200, abs=0.01)
+
+
+def test_an_opencode_session_with_no_children_or_requests(tmp_path):
+    from test_opencode_clock import NOW, oc_db
+
+    s = oc_db(tmp_path, model=("openai", "gpt-5.6-sol"))
+    got = api.last_requests("opencode", s.id, cache_source=str(s.db.write()), now=NOW)
+    assert (got.kind, got.main_at, got.subagents) == ("read", None, ())
+
+
+@pytest.mark.parametrize("case, code", [("no-source", "no-source"),
+                                        ("no-session", "no-session-yet"),
+                                        ("missing", "no-record"),
+                                        ("future", "future-stamp")])
+def test_an_opencode_read_that_cannot_rule_a_request_out_is_unknown(tmp_path, case, code):
+    from test_opencode_clock import NOW, SID_B, oc_db, request
+
+    pair = ("openai", "gpt-5.6-sol")
+    s = oc_db(tmp_path, request(NOW + 60 if case == "future" else NOW - 60, *pair),
+              model=pair)
+    path = str(s.db.write())
+    sid = {"no-session": "", "missing": SID_B}.get(case, s.id)
+    got = api.last_requests("opencode", sid, now=NOW,
+                            cache_source=None if case == "no-source" else path)
+    assert (got.kind, got.code) == ("unknown", code)

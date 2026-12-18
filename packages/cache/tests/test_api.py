@@ -53,9 +53,11 @@ def test_interface_1_holds_its_names():
 
 def test_the_last_requests_signature_is_fixed():
     sig = inspect.signature(api.last_requests)
-    assert list(sig.parameters) == ["harness", "session_id", "projects_root", "now"]
+    assert list(sig.parameters) == ["harness", "session_id", "projects_root",
+                                    "cache_source", "now"]
     assert all(sig.parameters[n].kind is inspect.Parameter.KEYWORD_ONLY
-               and sig.parameters[n].default is None for n in ("projects_root", "now"))
+               and sig.parameters[n].default is None
+               for n in ("projects_root", "cache_source", "now"))
     assert list(api.Requests.__dataclass_fields__) == [
         "kind", "main_at", "subagents", "reason", "code"]
     assert list(api.SubagentRequest.__dataclass_fields__) == ["agent_id", "at"]
@@ -223,3 +225,9 @@ def test_asking_starts_no_process_and_writes_no_file(subscribed, monkeypatch, tm
     before = files()
     assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor"}) == ("plain", "stamped")
     assert files() == before
+
+
+def test_cache_publishes_the_harnesses_its_watcher_times():
+    assert api.TIMED_HARNESSES == ("claude", "opencode")
+    assert set(api.TIMED_HARNESSES) <= set(api.HARNESSES)
+    assert "TIMED_HARNESSES" in api.__all__
