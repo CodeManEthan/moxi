@@ -236,8 +236,8 @@ def test_opencode_has_a_composer_of_its_own_in_the_three_lists():
     assert cat.modes["interactive"].words == "opencode"
     assert cat.modes["run"].words == "opencode run"
     assert cat.modes["host"].words == "turns' OpenCode host"
-    assert cat.traits == catalog.Traits(fork=True, identity="wrapper", resume=True,
-                                        turns="host")
+    assert cat.traits == catalog.Traits(cache=True, fork=True, identity="wrapper",
+                                        resume=True, turns="host")
     assert [help_.name for help_ in cat.helps] == ["opencode", "run"]
 
 
@@ -1035,3 +1035,76 @@ def test_the_tick_learns_a_run_launchs_session_id_from_its_json_log(tmp_path):
         assert launch_store.get(conn, "r9").session_id == "ses_43"
     finally:
         conn.close()
+
+
+# -- keep-warm and recycle on expiry ----------------------------------------------------
+
+
+def direct(work: Path, *, mode: str = "host", target: str = "headless", **typed):
+    """A launch composed straight at the composer in `mode`, turns linked."""
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs",
+                  skills_dir="/state/skills", brief="do it", mode=mode,
+                  host=HOST_BIN if mode == "host" else None,
+                  modules=frozenset({"turns", "cache"}))
+    values = {"harness": HARNESS, "cwd": str(work), "target": target, **typed}
+    return opencode.compose(values, ctx)
+
+
+@pytest.mark.parametrize("expiry, want", [("off", ("exit",)), ("clear", ("exit", "clear")),
+                                          ("compact", ("exit", "compact"))])
+def test_a_host_launch_grants_turns_the_command_its_recycle_row_names(
+        work, monkeypatch, expiry, want):
+    real, seen = common.stamps, []
+
+    def stamps(*args, **kwargs):
+        seen.append(kwargs.get("granted"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(common, "stamps", stamps)
+    direct(work, recycle_on_expiry=expiry)
+    assert seen == [want]
+
+
+def test_a_headless_host_launch_takes_keep_warm_and_recycle_on_expiry(work):
+    got = direct(work, keep_warm="on", recycle_on_expiry="clear")
+    assert got.mode == "host" and "--no-window" in got.argv
+    assert got.values["keep_warm"] == "on"
+    assert got.values["recycle_on_expiry"] == "clear"
+
+
+def test_a_named_headless_launch_takes_keep_warm(work):
+    got = named(work, brief="do it", target="headless", headless_exit=["done"],
+                keep_warm="on")
+    assert got.mode == "host"
+
+
+@pytest.mark.parametrize("mode, target", [("interactive", "terminal"), ("run", "headless")])
+@pytest.mark.parametrize("row, value", [("keep_warm", "on"), ("recycle_on_expiry", "clear"),
+                                        ("recycle_on_expiry", "compact")])
+def test_outside_host_mode_the_cache_rows_are_refused_naming_the_host(
+        work, mode, target, row, value):
+    with pytest.raises(opencode.NotCarried) as caught:
+        direct(work, mode=mode, target=target, **{row: value})
+    assert caught.value.code == "not-carried" and caught.value.row == row
+    assert "turns' OpenCode host" in caught.value.problem
+    assert "moxi-turns" in caught.value.hint
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("row, value", [("keep_warm", "on"), ("recycle_on_expiry", "clear"),
+                                        ("recycle_on_expiry", "compact")])
+def test_a_host_launch_with_a_window_refuses_the_cache_rows_naming_why(
+        work, target, row, value):
+    with pytest.raises(opencode.NotCarried) as caught:
+        direct(work, target=target, **{row: value})
+    assert caught.value.row == row
+    assert "half-typed prompt" in caught.value.problem
+    assert "headless" in caught.value.hint
+    with pytest.raises(opencode.NotCarried):
+        named(work, brief="do it", target=target, **{row: value})
+
+
+def test_the_cache_rows_off_are_taken_in_every_mode_and_window(work):
+    for mode, target in (("interactive", "terminal"), ("run", "headless"),
+                         ("host", "terminal"), ("host", "slot")):
+        direct(work, mode=mode, target=target, keep_warm="off", recycle_on_expiry="off")
