@@ -12,7 +12,7 @@ reading a root handed in by its kind, Grok Build's reader and test builder, and
 `TurnEnd`; interface 10 is 9 plus the `unmapped` record kind, `Unmapped`; interface
 11 is 10 plus Muse Code's full record mapping, `muse.CHECKED_VERSIONS` and
 `testing.MuseSession`; interface 12 is 11 plus the cut list, `make_cut_list` and
-`find_markers`), the verb
+`find_markers`, and `named_under`, the roots a tool call reaches), the verb
 `moxi sessions`, a setup that prints how long each harness keeps its transcripts, and,
 with the `ui` extra, a page in the browser UI shell that lists the sessions and shows one
 session's last turns, and a block other pages may place for that view. With the

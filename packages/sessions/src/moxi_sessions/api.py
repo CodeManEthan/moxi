@@ -25,7 +25,8 @@ Interface 11 is interface 10 plus Muse Code's full record mapping (interface 10'
 `muse` mapper mapped only a model completion), `muse.CHECKED_VERSIONS`, and
 `testing.MuseSession`.
 Interface 12 is interface 11 plus the cut list (`make_cut_list`, `CutListMade`,
-`find_markers`, `MarkerHits`, `MarkerHit`).
+`find_markers`, `MarkerHits`, `MarkerHit`) and the roots a tool call reaches
+(`named_under`).
 Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
@@ -96,6 +97,15 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
   before `at` whose text holds one of the `markers` lines, read from every file such a
   list would hold (`MarkerHits`, `MarkerHit`: the time, the marker, the file, and the
   record's kind and writer).
+
+The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
+is read):
+
+* `named_under(call, roots, *, reach=False)`: the roots of `roots` that turns' tool call
+  `call` reaches, read as the transcript-read guard reads a call's paths, write calls'
+  files included: each root a path it names is at or under; with `reach`, also each root
+  at or under a path it searches below or a shell command's working folder. Raises
+  ValueError for a Pi path Pi's reader can't place.
 
 Each harness's transcript retention (interface 3):
 
@@ -210,6 +220,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
     **dict.fromkeys(("cut_local",), "pathcut"),
+    **dict.fromkeys(("named_under",), "readguard"),
     **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
                      "MarkerHit"), "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),

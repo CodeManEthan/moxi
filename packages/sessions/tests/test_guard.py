@@ -752,3 +752,116 @@ def test_the_doctor_row_warns_when_the_switch_cannot_be_read(home, own_config):
     write_config(own_config, "[guard]\ntranscript_read = \"maybe\"\n")
     row = doctor.guard_row()
     assert row.state == "warn" and "cannot be read" in row.detail
+
+
+# --- the roots a call reaches (named_under) ---------------------------------------------
+
+@pytest.fixture
+def spots(tmp_path) -> dict[str, Path]:
+    """A protected folder two levels down, its parent, and a folder beside it."""
+    top = tmp_path / "spots"
+    for name in ("parent/kept", "beside"):
+        (top / name).mkdir(parents=True)
+    return {"parent": top / "parent", "kept": top / "parent" / "kept",
+            "beside": top / "beside"}
+
+
+def reach_call(tool, tool_input, *, cwd, harness="claude", home=None):
+    return call(tool, tool_input, harness=harness, cwd=str(cwd), home=home)
+
+
+def test_named_under_is_the_apis_and_takes_reach_by_keyword():
+    import inspect
+
+    from moxi_sessions import api
+
+    assert api.named_under is readguard.named_under
+    parameters = inspect.signature(api.named_under).parameters
+    assert list(parameters) == ["call", "roots", "reach"]
+    assert parameters["reach"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["reach"].default is False
+
+
+def test_a_path_at_or_under_a_root_names_it_with_reach_or_without(spots):
+    roots = [str(spots["beside"]), str(spots["kept"])]
+    read = reach_call("Read", {"file_path": str(spots["kept"] / "a.md")}, cwd=spots["beside"])
+    assert readguard.named_under(read, roots) == (str(spots["kept"]),)
+    assert readguard.named_under(read, roots, reach=True) == (str(spots["kept"]),)
+    grep = reach_call("Grep", {"pattern": "x", "path": str(spots["kept"])},
+                      cwd=spots["beside"])
+    assert readguard.named_under(grep, roots) == (str(spots["kept"]),)
+
+
+def test_a_search_above_a_root_reaches_it_only_with_reach(spots):
+    roots = [str(spots["kept"])]
+    for tool, tool_input in (
+            ("Grep", {"pattern": "x", "path": str(spots["parent"])}),
+            ("Glob", {"pattern": "**/*.md", "path": str(spots["parent"])}),
+            ("Bash", {"command": f"grep -r x {word(spots['parent'])}"})):
+        searched = reach_call(tool, tool_input, cwd=spots["beside"])
+        assert readguard.named_under(searched, roots) == (), tool
+        assert readguard.named_under(searched, roots, reach=True) == (str(spots["kept"]),), tool
+
+
+def test_a_read_of_a_folder_holding_a_root_reaches_nothing(spots):
+    read = reach_call("Read", {"file_path": str(spots["parent"])}, cwd=spots["beside"])
+    assert readguard.named_under(read, [str(spots["kept"])], reach=True) == ()
+
+
+def test_with_reach_a_shell_command_and_a_pathless_grep_search_their_working_folder(spots):
+    roots = [str(spots["kept"])]
+    for tool, tool_input in (("Bash", {"command": "ls"}), ("Grep", {"pattern": "x"})):
+        at_parent = reach_call(tool, tool_input, cwd=spots["parent"])
+        assert readguard.named_under(at_parent, roots) == (), tool
+        assert readguard.named_under(at_parent, roots, reach=True) == (str(spots["kept"]),)
+        beside = reach_call(tool, tool_input, cwd=spots["beside"])
+        assert readguard.named_under(beside, roots, reach=True) == (), tool
+
+
+def test_write_calls_name_their_file(spots):
+    roots = [str(spots["kept"])]
+    target = str(spots["kept"] / "x.md")
+    for harness, tool, tool_input in (
+            ("claude", "Write", {"file_path": target, "content": "x"}),
+            ("claude", "Edit", {"file_path": target, "old_string": "a", "new_string": "b"}),
+            ("claude", "NotebookEdit", {"notebook_path": target, "new_source": "x"}),
+            ("pi", "write", {"path": target, "content": "x"}),
+            ("pi", "edit", {"path": target, "edits": []})):
+        written = reach_call(tool, tool_input, harness=harness, cwd=spots["beside"])
+        assert readguard.named_under(written, roots) == (str(spots["kept"]),), tool
+    # The transcript-read guard itself still judges no write call.
+    assert readguard.decide(reach_call("Write", {"file_path": target},
+                                       cwd=spots["beside"]),
+                            roots=[("claude", str(spots["kept"]))], archives=(),
+                            cowork_roots=()) is None
+
+
+def test_a_root_is_reached_through_its_real_path(spots, tmp_path):
+    link = tmp_path / "link-to-parent"
+    try:
+        link.symlink_to(spots["parent"], target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"this account can't make a symbolic link here: {exc}")
+    read = reach_call("Read", {"file_path": str(link / "kept" / "a.md")}, cwd=spots["beside"])
+    assert readguard.named_under(read, [str(spots["kept"])]) == (str(spots["kept"]),)
+
+
+def test_named_under_reads_no_call_it_does_not_know_and_lets_the_escape_through(
+        spots, monkeypatch):
+    roots = [str(spots["kept"])]
+    assert readguard.named_under(reach_call("WebFetch", {"url": "x"}, cwd=spots["kept"]),
+                                 roots, reach=True) == ()
+    assert readguard.named_under(reach_call("Read", {"file_path": str(spots["kept"])},
+                                            harness="opencode", cwd=spots["beside"]),
+                                 roots) == ()
+    escape = reach_call("Bash", {"command": f"moxi sessions find x {word(spots['kept'])}"},
+                        cwd=spots["beside"])
+    assert readguard.named_under(escape, roots) == ()
+
+
+def test_a_pi_path_its_reader_cant_place_raises(spots):
+    for tool in ("read", "write"):
+        unplaced = reach_call(tool, {"path": "file:///w/%zz"}, harness="pi",
+                              cwd=spots["beside"])
+        with pytest.raises(ValueError, match="can't place"):
+            readguard.named_under(unplaced, [str(spots["kept"])])

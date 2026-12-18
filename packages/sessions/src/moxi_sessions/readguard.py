@@ -76,6 +76,16 @@ time, a heredoc's body fed to anything but a shell, or a script file gets past i
 substitution, the text before its first one is judged, and so is the text after each one,
 up to the next, when that starts with `/`, `~`, `$HOME` or `${HOME}`.
 
+**The roots a call reaches (`named_under`).** The same reader, opened to other guards: it
+gives the roots of a list that a call's paths are at or under. Beside the guard's own
+calls it reads the write calls' files (Claude Code's `Write`, `Edit`, `MultiEdit` and
+`NotebookEdit`, Pi's `write` and `edit`), which the transcript-read guard does not judge.
+With `reach` it also gives each root at or under a path the call searches below (a
+`Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, and every shell word), and a shell
+command searches its working folder too. Paths and roots are compared as written and by
+their real paths. The transcript-read guard does not call it, so what it refuses is
+unchanged.
+
 **Fail open.** Every error is logged once per kind and the call is allowed; the guard's
 `on_error` is `allow` as well, so one fault never refuses every read everywhere. sessions'
 doctor shows the fault instead.
@@ -109,6 +119,11 @@ ESCAPES_KEY = "guard.transcript_read_escapes"
 ESCAPES = frozenset({"sessions"})
 #: How many scripts deep a script handed to a shell inside another is read.
 DEPTH = 3
+#: The write calls `named_under` reads beside `CALLS`, per harness, each with the input
+#: key that names its file.
+WRITE_CALLS = {"claude": {"Edit": "file_path", "MultiEdit": "file_path",
+                          "NotebookEdit": "notebook_path", "Write": "file_path"},
+               "pi": {"edit": "path", "write": "path"}}
 
 DENY = (
     "Refused before it ran (sessions transcript-read guard): {what} {path}, which is under "
@@ -236,6 +251,69 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
         if hit is not None:
             return _deny(what, path, hit[0], hit[1])
     return None
+
+
+def named_under(call, roots: Iterable[str | os.PathLike], *,
+                reach: bool = False) -> tuple[str, ...]:
+    """The roots of `roots` that `call` (turns' `ToolCall`) reaches, in the order given,
+    each once, as the transcript-read guard reads a call's paths: each root a path the
+    call names is at or under, and a write call's file too (`WRITE_CALLS`). With `reach`,
+    also each root at or under a path the call searches below, and, for a shell command,
+    at or under its working folder. A path and a root are compared as written and by their
+    real paths; a root that isn't absolute is never reached. A call of a tool or harness
+    the reader doesn't know reaches nothing. Raises ValueError for a Pi path its reader
+    can't place, since where it points can't be told."""
+    tool = getattr(call, "tool", None)
+    harness = getattr(call, "harness", None)
+    tool_input = getattr(call, "input", None)
+    if not isinstance(tool, str) or not isinstance(tool_input, Mapping):
+        return ()
+    env = _env(getattr(call, "env", None))
+    cwd = _absolute(getattr(call, "cwd", None))
+    home = _absolute(env.get("HOME") or (env.get("USERPROFILE") if _WINDOWS else None))
+    written = WRITE_CALLS.get(harness, {}).get(tool)
+    named: list[tuple[str, bool]] = []
+    if written is not None:
+        path = (_path(tool_input.get(written), cwd, home) if harness != "pi"
+                else _pi_write(tool_input.get(written), cwd, env))
+        if path is not None:
+            named.append((path, False))
+    elif tool in CALLS.get(harness, ()):
+        try:
+            named.extend((path, below)
+                         for _what, path, below in _named(harness, tool, tool_input, cwd,
+                                                         home, env=env))
+        except _Unplaced as exc:
+            raise ValueError(f"{exc.what} {exc.value!r}, a path Pi's reader can't place "
+                             f"({exc.reason})") from None
+        if reach and cwd is not None and tool in ("Bash", "bash", "powershell"):
+            named.append((cwd, True))
+    else:
+        return ()
+    found: list[str] = []
+    for root in roots:
+        text = os.fspath(root)
+        if not isinstance(text, str) or not _isabs(text) or text in found:
+            continue
+        forms = {_normpath(text), os.path.realpath(_normpath(text))}
+        for path, below in named:
+            paths = {path, os.path.realpath(path)}
+            if (any(_within(p, f) for p in paths for f in forms)
+                    or (reach and below and any(_within(f, p) for p in paths for f in forms))):
+                found.append(text)
+                break
+    return tuple(found)
+
+
+def _pi_write(value: object, cwd: str | None, env: Mapping[str, str]) -> str | None:
+    """A Pi write call's path, read as Pi's `read` reads its path. Raises ValueError
+    when Pi's reader can't place it."""
+    try:
+        named = list(_pi_named("read", {"path": value}, cwd, None, env))
+    except _Unplaced as exc:
+        raise ValueError(f"this write names {exc.value!r}, a path Pi's reader can't place "
+                         f"({exc.reason})") from None
+    return named[0][1] if named else None
 
 
 def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
@@ -716,6 +794,6 @@ def _fail(kind: str, message: str) -> None:
         log.warning(message, exc_info=True)
 
 
-__all__ = ["NAME", "GUARD_ID", "SWITCH", "CALLS", "ESCAPES_KEY", "ESCAPES", "DENY", "judge",
-           "decide", "transcript_roots", "guard_cowork_roots", "escapes", "commands",
-           "escaped", "own_moxi", "reset"]
+__all__ = ["NAME", "GUARD_ID", "SWITCH", "CALLS", "WRITE_CALLS", "ESCAPES_KEY", "ESCAPES",
+           "DENY", "judge", "decide", "named_under", "transcript_roots", "guard_cowork_roots",
+           "escapes", "commands", "escaped", "own_moxi", "reset"]
