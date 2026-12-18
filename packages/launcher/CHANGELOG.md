@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Marked Codex queue runs now stop at `2.5x` their restart point. Their `1x` notice is
+  unchanged, and marked runs on every other harness continue to stop at `1.5x`.
+
 - An OpenCode launch with a comms name now runs comms' OpenCode wrapper
   (`moxi comms opencode`), as a Codex launch runs its wrapper: OpenCode's
   `identity` trait is `wrapper`, the composer hands the wrapper the host's

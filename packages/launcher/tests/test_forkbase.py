@@ -224,7 +224,7 @@ def launch_row(request_id: str) -> store.LaunchRow:
 
 
 def assert_queue_marks(row: store.LaunchRow, job: queue_store.Job, run_) -> None:
-    """The run was given the 1x notice and the 1.5x queue stop, whose way out is the
+    """The run was given the queue marks, whose way out is the
     queue and whose hand-off file is the run's own."""
     assert (row.values["warn_at"], row.values["stop_at"]) == ("1x", "1.5x")
     assert run_["marks"] == {"warn_at": "1x", "stop_at": "1.5x"}
@@ -695,7 +695,7 @@ def test_a_continuation_forks_the_base_again(world):
 
 
 def stopped(job: queue_store.Job, monkeypatch) -> None:
-    """End a job's last run as its 1.5x queue stop leaves it: the brief turn completed,
+    """End a job's last run as its queue stop leaves it: the brief turn completed,
     no hand-off written, and usage reading the stop fired inside the run."""
     run_ = job.last_run
     path = tick.handoff_path(job, run_)

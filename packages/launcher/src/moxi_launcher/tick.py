@@ -124,7 +124,7 @@ that reaches it `failed` `context-handoff-loop`), and the third such hand-off in
 that no wrap-up asked for, each from a run with no known commit, `failed` `hand-off-loop`
 (a run that committed breaks the row; a run its run limit stopped counts too); a
 hand-off that reads `state: done`, `done`, whatever mark fired, told that the run limit
-stopped it after it said it was done when the run had a run-limit refusal; no hand-off from a run whose 1.5x queue stop fired inside
+stopped it after it said it was done when the run had a run-limit refusal; no hand-off from a run whose queue stop fired inside
 it, `continuing` `context-stop`, spending `queue.context_handoffs` the same way (a run
 whose 1x notice alone fired goes on below and spends nothing); no hand-off from a run
 with a run-limit refusal (asked of turns' `run_limit_reached` only when the launch set
@@ -154,7 +154,7 @@ reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or `e
 who ended the run).
 
 Marks: every Claude run and every `build` job's run is intended to get the 1x notice
-and the 1.5x queue stop (`mark_choice`), from queue facts alone. It gets them only where
+and its harness's queue stop (`mark_choice`), from queue facts alone. It gets them only where
 usage and turns are installed at the interfaces the marks need, the harness's catalog
 offers `warn_at` and `stop_at`, and usage reads that harness's sessions; otherwise it
 runs unmarked on the same entry and records the missing part as `marks_missing`, a known
@@ -346,17 +346,25 @@ def claude_stable_prefix_supported(
 CONTEXT_HANDOFF = (
     "When the 1x context notice arrives, finish the current unit and commit it. For a job "
     "that runs a build slice, the current unit is the whole slice: if the slice cannot be "
-    "finished before the 1.5x stop, commit nothing. Commit once means once in this run: "
+    "finished before the queue stop, commit nothing. Commit once means once in this run: "
     "when an earlier run of this job has already committed, make a new commit on top of "
     "it, and never amend or rebase a commit an earlier run made, since the queue fails a "
     "job whose history was rewritten. If the job's work is finished, write `state: done` "
-    "and return. If the 1.5x stop ends the run with work left, write `state: left` to this "
+    "and return. If the queue stop ends the run with work left, write `state: left` to this "
     "run's hand-off with done, left, and where, then return. The queue starts a fresh run "
     "only for work that remains."
 )
-#: The marks a marked queue run is given: the notice at 1x of its own restart point and
-#: the queue stop at 1.5x. No preset or row shifts them.
+#: The notice and default stop for a marked queue run, as multiples of its restart point.
 QUEUE_WARN_AT, QUEUE_STOP_AT = "1x", "1.5x"
+#: A harness whose marked queue runs stop somewhere other than the default.
+QUEUE_STOP_AT_BY_HARNESS = {"codex": "2.5x"}
+
+
+def queue_stop_at(harness: str) -> str:
+    """The queue stop for a marked run on `harness`."""
+    return QUEUE_STOP_AT_BY_HARNESS.get(harness, QUEUE_STOP_AT)
+
+
 #: The usage interface a marked run needs: the queue stop's stamps, `session_readers` and
 #: `fired_purposes`; and the turns interface that delivers the notice and holds the stop.
 MARK_USAGE_INTERFACE = 9
@@ -1522,7 +1530,7 @@ class _Tick:
                          "account_source": choice.source,
                          **({"usage_started_at": time.time()} if selected else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
-                         **marks_choice.as_run()})
+                         **marks_choice.as_run(item.harness)})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
@@ -1705,7 +1713,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     start posture (a plain harness carries none); off-posture only through the entry's
     own preset; and no declaration (the tick writes that after the lane is chosen). A
     marked run (`mark_choice`) is
-    typed `warn_at` 1x and `stop_at` 1.5x over any preset, told the slice words
+    typed `warn_at` 1x and its harness's queue stop over any preset, told the slice words
     (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
     a marked round job also carries its confirmed round directory as usage's stop root;
     an unmarked one carries none of them. Every headless run, marked or not, carries its
@@ -1748,7 +1756,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     if typed.get("model") is None and tier_model is not None:
         typed["model"] = tier_model
     if marked:
-        typed[presets.WARN_AT], typed[catalog.STOP_AT] = QUEUE_WARN_AT, QUEUE_STOP_AT
+        typed[presets.WARN_AT] = QUEUE_WARN_AT
+        typed[catalog.STOP_AT] = queue_stop_at(item.harness)
     if found.get("cwd"):
         typed["cwd"] = found["cwd"]
     stable_prefix = (claude_stable_prefix_supported()
@@ -1974,7 +1983,7 @@ def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class MarkChoice:
-    """Whether a job's run is asked for the 1x notice and 1.5x queue stop: `intended`
+    """Whether a job's run gets the 1x notice and its harness's queue stop: `intended`
     for every Claude run and every `build` job's run, and `missing`, the capability whose
     absence leaves an intended run unmarked (None when it is marked, or not intended)."""
 
@@ -1985,11 +1994,11 @@ class MarkChoice:
     def marked(self) -> bool:
         return self.intended and self.missing is None
 
-    def as_run(self) -> dict[str, Any]:
+    def as_run(self, harness: str) -> dict[str, Any]:
         """What a run records of the choice: its `marks`, or its `marks_missing` gap."""
         if self.marked:
             return {"marks": {presets.WARN_AT: QUEUE_WARN_AT,
-                              catalog.STOP_AT: QUEUE_STOP_AT}}
+                              catalog.STOP_AT: queue_stop_at(harness)}}
         return {"marks_missing": self.missing} if self.intended else {}
 
 
@@ -2574,12 +2583,16 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     elif handoff.state == "done" and not job.is_command:
         state, reason, outcome = "done", None, "done"
     elif handoff.state is None and fired.stop is not None:
-        # The 1.5x queue stop ended the run before it wrote a hand-off: it continues.
+        # The queue stop ended the run before it wrote a hand-off: it continues.
         outcome = "context-stop"
         state, reason = "continuing", "context-stop"
+        marks = run.get("marks")
+        stop_at = marks.get(catalog.STOP_AT) if isinstance(marks, Mapping) else None
+        stopped_at = (f"its {stop_at} context mark"
+                      if isinstance(stop_at, str) and stop_at else "its queue stop")
         looped, tell = _settle_context_handoff(
             job, runs, fired, commits,
-            "was stopped at its 1.5x context mark with no hand-off; it continues")
+            f"was stopped at {stopped_at} with no hand-off; it continues")
         if looped:
             state, reason, outcome = ("failed", "context-handoff-loop",
                                       "context-handoff-loop")
@@ -2849,7 +2862,7 @@ def context_handoffs() -> int:
 @dataclass(frozen=True)
 class MarksFired:
     """The marks that fired inside one run, by usage's reading under its launch row: the
-    1x notice's and the 1.5x queue stop's `fired_at`, each None when it did not fire
+    1x notice's and the queue stop's `fired_at`, each None when it did not fire
     between the row's start and the run's end."""
 
     notice: float | None = None
@@ -3845,6 +3858,7 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "NOTICE_PURPOSE",
            "OWNER_ALONE",
            "QUEUE_STOP_AT",
+           "QUEUE_STOP_AT_BY_HARNESS",
            "QUEUE_STOP_PURPOSE",
            "QUEUE_WARN_AT",
            "Ticked", "bound_for", "cause",
@@ -3857,6 +3871,7 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "marks_missing", "opencode_run_session_id",
            "notices",
            "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "read_stamp",
+           "queue_stop_at",
            "row_refused",
            "run_commits",
            "settle", "stamp_path", "write_stamp",
