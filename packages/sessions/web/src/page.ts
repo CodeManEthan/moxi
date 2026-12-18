@@ -17,9 +17,11 @@
 // as it was left. A session opened with no query links to the plain list.
 
 import { css, html, LitElement } from "lit";
+import { installed } from "/m/ui/client.js";
 
 import { BASE } from "./styles.ts";
 import { parseRoute } from "./views.ts";
+import "./acp.ts";
 import "./list-view.ts";
 import "./thread-page.ts";
 
@@ -45,10 +47,11 @@ export class SessionsPage extends LitElement {
 
   render() {
     const route = parseRoute(this.route);
+    const waiting = installed("turns") ? html`<moxi-sessions-waiting></moxi-sessions-waiting>` : null;
     if (route.view !== "session") {
-      return html`<moxi-sessions-list .line=${route.view === "unknown" ? route.line : null}></moxi-sessions-list>`;
+      return html`${waiting}<moxi-sessions-list .line=${route.view === "unknown" ? route.line : null}></moxi-sessions-list>`;
     }
-    return html`<moxi-sessions-thread .route=${this.route}></moxi-sessions-thread>`;
+    return html`${waiting}<moxi-sessions-thread .route=${this.route}></moxi-sessions-thread>`;
   }
 }
 
