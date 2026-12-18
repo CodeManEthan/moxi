@@ -35,7 +35,9 @@ file the folder holds that the copy lacks is listed in `left_out` with why.
   changes the moved folder's times but not its files', and a file moved in on a file
   system where a move sets no time. Such a file's bytes date from before the moment; only
   its place in the folder is later. A link, a pipe or another file put at a file's path
-  while the folder is copied is left out too. A `.git` entry is never copied.
+  while the folder is copied is left out too. A file another program holds a lease on
+  (Linux) is waited for, and `NotesError` names it when the lease outlasts the wait. A
+  `.git` entry is never copied.
 
 Either way, a path one of the `exclude` globs matches is left out as `excluded` (globs
 under the folder, `/` between names, as the exports table's `exclude`: `**` any run of
@@ -54,6 +56,7 @@ from __future__ import annotations
 import os
 import stat
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,6 +67,11 @@ from .errors import NotesError, Refused
 GIT_TIMEOUT_S = 600.0
 #: How much file text one git call reads into memory, in MiB; a larger file is read alone.
 BATCH_MIB = 64
+#: How long a file another program holds a lease on is waited for, in seconds: a little
+#: more than the 45 s after which Linux, as it ships, takes the lease away.
+LEASE_WAIT_S = 50.0
+#: How often such a file is tried again, in seconds.
+LEASE_POLL_S = 0.1
 #: Why a file is left out, one of these.
 REASONS = (
     "changed",
@@ -102,8 +110,8 @@ def tree_at(at: float, source_dir, dest, *, exclude=()) -> TreeAt:
     and must be absent or an empty folder outside `source_dir`. Raises `Refused` for a
     missing source folder, a `dest` inside it or holding anything, or a git work tree
     with no commit to export, and `NotesError` when git can't be run or fails for a
-    folder in a work tree; what was written by then stays in `dest`, for the caller to
-    remove."""
+    folder in a work tree, or when another program keeps its lease on a file; what was
+    written by then stays in `dest`, for the caller to remove."""
     source_dir, dest = Path(source_dir), Path(dest)
     for path in (source_dir, dest):
         if not path.is_absolute():
@@ -334,6 +342,27 @@ def _odd(found: os.stat_result) -> str | None:
     return None if stat.S_ISREG(found.st_mode) else "special"
 
 
+def _read_held(path: Path, found: os.stat_result) -> tuple[bytes, os.stat_result]:
+    """Read the file first seen at `path` as `found`, through the core's checked read.
+
+    On Linux another program, a file server say, can hold a lease on a file. Opening the
+    file asks that program to let go and is refused meanwhile, so it is tried again for up
+    to `LEASE_WAIT_S`; past that, `NotesError` names the file."""
+    from moxi import files
+
+    deadline = time.monotonic() + LEASE_WAIT_S
+    while True:
+        try:
+            return files.read_checked(path, cap_bytes=sys.maxsize, expected=found,
+                                      follow_symlinks=False)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise NotesError(f"{path} is held by another program, which kept its lease "
+                                 f"on it for {LEASE_WAIT_S:g} seconds",
+                                 "close the file there, then try again") from None
+        time.sleep(LEASE_POLL_S)
+
+
 def _copy_one(at: float, path: Path, rel: str, written: _Written) -> None:
     """Copy one file when every time kept for it is before `at`.
 
@@ -348,8 +377,7 @@ def _copy_one(at: float, path: Path, rel: str, written: _Written) -> None:
     why = _odd(found) or ("changed" if max(_times(found)) >= at else None)
     if why is None:
         try:
-            data, held = files.read_checked(path, cap_bytes=sys.maxsize, expected=found,
-                                            follow_symlinks=False)
+            data, held = _read_held(path, found)
         except files.ReadError as exc:
             if exc.reason == "read-failed":
                 raise exc.__cause__ from None

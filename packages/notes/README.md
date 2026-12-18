@@ -620,7 +620,9 @@ that the copy lacks is listed with why.
   put in the folder after the moment, because all its times are older: a whole folder
   moved in, on any system, which changes the moved folder's times but not its files', and
   a file moved in on a file system where a move sets no time. Such a file's bytes date
-  from before the moment; only its place in the folder is later.
+  from before the moment; only its place in the folder is later. On Linux, a file another
+  program holds a lease on (a file server may) is waited for, up to 50 seconds; a lease
+  kept longer fails the copy with an error that names the file.
 
 `exclude` takes globs under the folder, as an export row's `exclude` does. Excluded files,
 symbolic links, anything that isn't a plain file (a submodule, a pipe) and names this

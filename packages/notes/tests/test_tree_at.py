@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,6 +32,7 @@ GAP_S = 0.3
 
 posix = pytest.mark.skipif(sys.platform == "win32",
                            reason="Windows keeps no read-only bit on a folder")
+linux = pytest.mark.skipif(sys.platform != "linux", reason="only Linux has file leases")
 
 
 @pytest.fixture(autouse=True)
@@ -614,6 +616,61 @@ def test_a_file_changed_after_the_moment_with_older_times_is_left_out(tmp_path, 
 
     assert made.left_out == ((rel, "changed"),)
     assert "same.md" in tree(tmp_path / "out")
+
+
+#: A program that takes a write lease on the file it is given, and says on its output when
+#: it holds it and when it is asked to let go, which it does only when told "lets go".
+LEASE_HOLDER = """
+import fcntl, os, signal, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+def asked(*_):
+    os.write(1, b"asked\\n")
+    if sys.argv[2] == "lets go":
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+signal.signal(signal.SIGIO, asked)
+fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+os.write(1, b"held\\n")
+while True:
+    signal.pause()
+"""
+
+
+@contextmanager
+def leased(path: Path, how: str):
+    """Another program holds a write lease on `path` for the length of the block."""
+    holder = subprocess.Popen([sys.executable, "-c", LEASE_HOLDER, str(path), how],
+                              stdout=subprocess.PIPE)
+    try:
+        assert holder.stdout.readline() == b"held\n"
+        yield holder
+    finally:
+        holder.kill()
+        holder.communicate(timeout=30)
+
+
+@linux
+def test_a_file_under_another_program_s_lease_is_copied_once_it_lets_go(tmp_path):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"held.md": "held\n", "old.md": "old\n"})
+
+    with leased(source_dir / "held.md", "lets go") as holder:
+        made = api.tree_at(AT, source_dir, tmp_path / "out")
+        assert holder.stdout.readline() == b"asked\n"
+
+    assert made.left_out == ()
+    assert tree(tmp_path / "out") == {"held.md": "held\n", "old.md": "old\n"}
+
+
+@linux
+def test_a_lease_that_is_never_let_go_fails_the_copy_by_the_file_s_name(
+        tmp_path, monkeypatch):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"held.md": "held\n"})
+    monkeypatch.setattr("moxi_notes.tree.LEASE_WAIT_S", 0.3)
+
+    with leased(source_dir / "held.md", "keeps it"):
+        with pytest.raises(NotesError, match=r"held\.md is held by another program"):
+            api.tree_at(AT, source_dir, tmp_path / "out")
 
 
 # -- odd trees --------------------------------------------------------------------------

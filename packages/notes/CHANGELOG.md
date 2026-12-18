@@ -12,6 +12,8 @@
   out a file moved into the folder, renamed or given an older modification time after the
   moment, as it does on Linux and macOS. On every system a link, a pipe or another file
   put at a file's path while the folder is copied is left out, never followed or waited on.
+  On Linux a file another program holds a lease on is waited for, up to 50 seconds, then
+  named in the error.
 - A new `sets` setting names the secrets sets that judge files and commit authors,
   as loadout's push does; it defaults to credentials and private-names. When it
   leaves out private-names, the push gate judges a push whose remote reads without
