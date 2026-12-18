@@ -1146,7 +1146,13 @@ def test_an_acp_launch_runs_turns_acp_host_with_its_cwd_alone(work):
     assert (got.mode, got.target) == ("acp", "acp")
     assert got.argv[:5] == (ACP_BIN, "--harness", HARNESS, "--cwd", str(work))
     assert catalog.load(HARNESS).modes["acp"].words == "opencode acp"
-    assert set(OWNED_ENV) <= set(got.unset_env)
+    kept = {"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
+            "OPENCODE_PERMISSION"}
+    assert set(OWNED_ENV) - kept <= set(got.unset_env)
+    assert kept.isdisjoint(got.unset_env)
+    child = common.child_env({name: f"person-{name}" for name in kept}, got)
+    assert {name: child[name] for name in kept} == {
+        name: f"person-{name}" for name in kept}
 
 
 @pytest.mark.parametrize("row, value", [("agent", "plan"), ("auto_approve", True),
@@ -1156,7 +1162,9 @@ def test_a_row_the_acp_mode_does_not_take_is_refused_when_chosen(work, row, valu
         over_acp(work, chosen=(row,), **{row: value})
     assert caught.value.row == row and "opencode acp" in str(caught.value)
     # Only a default, it is left out and the launch's row says so.
-    assert row in over_acp(work, **{row: value}).values["not_applied"]
+    defaulted = over_acp(work, **{row: value})
+    assert row in defaulted.values["not_applied"]
+    assert row in defaulted.not_applied
 
 
 def test_the_compaction_setting_reaches_an_acp_launch(work):

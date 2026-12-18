@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- OpenCode has an `acp` mode for turns' shared ACP host. It takes the launch directory and
+  compaction control, preserves the person's OpenCode config environment for the host to
+  resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags
+  the ACP host cannot carry.
 - A queued slot run held at a screen nobody answers is now ended by its waiter after
   `queue.held_screen_end_s` (1800 seconds by default; 0 only tells, otherwise read as
   60 to 86400) and its job fails `held-screen`, naming the screen, never later than

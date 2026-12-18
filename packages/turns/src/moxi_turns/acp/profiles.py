@@ -64,6 +64,7 @@ class ProcessLaunch:
     cwd: str
     env: Mapping[str, str]
     instructions: Path | None = None
+    runtime_dir: Path | None = None
     servers: Mapping[str, McpServer] = field(default_factory=dict)
     guards: tuple = ()
 
@@ -73,12 +74,19 @@ class ProcessConfig:
     """A process-wide config for one launch: the variables to take out of the agent's
     environment (`unset`), then those to set (`env`). `forced` holds the permissions set
     to ask only so the guards see the call, by the harness's agent; `unforced` each tool a
-    guard covers that runs without one, with why."""
+    guard covers that runs without one, with why. `start_timeout_s` bounds both a
+    pre-start CLI read and ACP initialize where this config needs longer than the usual
+    30 seconds. `plugin_contact` is a path and random value the agent's plugin must write
+    before the host opens a session; `plugin_failure` is the refusal when it does not."""
 
     env: Mapping[str, str] = field(default_factory=dict)
     unset: tuple[str, ...] = ()
     forced: Mapping[str, frozenset[str]] = field(default_factory=dict)
     unforced: Mapping[str, str] = field(default_factory=dict)
+    start_timeout_s: float = 30.0
+    start_timeout_failure: str | None = None
+    plugin_contact: tuple[Path, str] | None = None
+    plugin_failure: str | None = None
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,8 @@ class Profile:
     tool_input: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None
     #: What the doctor says about the calls the guards don't see.
     guard_note: str | None = None
+    #: A pre-launch guard refusal the doctor can read in its own environment.
+    guard_check: Callable[[ProcessLaunch], str | None] | None = None
     #: The tool name a question is judged as at the ask step.
     question_tool: str | None = None
     #: What a deny answers when no `reject_once` option is offered.

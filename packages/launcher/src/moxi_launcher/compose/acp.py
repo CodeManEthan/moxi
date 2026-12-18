@@ -27,6 +27,14 @@ from .common import Composition, Context, NotYet, PromptFile
 
 MODE = "acp"
 TARGET = "acp"
+# OpenCode's ACP profile resolves these itself under the same environment it gives the
+# agent. The shared composer must not scrub the person's config sources first.
+OPENCODE_CONFIG_ENV = frozenset({
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_PERMISSION",
+})
 
 
 class NotCarried(catalog.Refused):
@@ -88,11 +96,14 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     recorded = common.recorded(harness, values, MODE, not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,
                        is_windows=ctx.windows)
-    unset = tuple(name for name in catalog.load(harness).env_remove if name not in env)
+    kept_env = OPENCODE_CONFIG_ENV if harness == "opencode" else frozenset()
+    unset = tuple(name for name in catalog.load(harness).env_remove
+                  if name not in env and name not in kept_env)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,
-                       unset_env=unset, compaction_controlled=off is not None)
+                       not_applied=not_applied, unset_env=unset,
+                       compaction_controlled=off is not None)
 
 
 __all__ = ["MODE", "NotCarried", "TARGET", "compose"]

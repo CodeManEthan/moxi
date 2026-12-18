@@ -100,6 +100,8 @@ class AcpHost(Harness):
         self.late_pieces = 0
         self._proc: subprocess.Popen | None = None
         self._conn: Connection | None = None
+        self.hook_server = None
+        self.hooks: str | None = None
         self._lock = threading.RLock()
         self._pending: Future | None = None
         self._turn_id: str | None = None
@@ -153,12 +155,16 @@ class AcpHost(Harness):
 
     def attach(self, endpoint) -> None:
         super().attach(endpoint)
+        from moxi_turns import codex_hooks
         from moxi_turns.guards.run import GuardRunner
 
         self.guards = GuardRunner(self.name, env=endpoint.env,
                                   reads_name=self.profile.reads_name,
                                   acp_match=True)
         self.guards.reload()
+        self.hooks = codex_hooks.hooks_name(endpoint.name)
+        self.hook_server = codex_hooks.IpcHookServer(
+            self, self.hooks, render=codex_hooks.render_opencode)
 
     def start(self) -> str:
         """Start and initialize the agent, create or resume its session, and announce it."""
@@ -173,6 +179,17 @@ class AcpHost(Harness):
             raise ValueError(f"the {self.profile.title} ACP command is empty")
         servers, notes = self._mcp_servers()
         agent_env = self._configure(argv, servers)
+        if self.process_config.plugin_contact is not None:
+            assert self.hook_server is not None and self.hooks is not None
+            try:
+                self.hook_server.start()
+            except OSError as exc:
+                reason = self.process_config.plugin_failure or "the plugin is required"
+                raise ValueError(f"{reason}; turns could not serve its guard table: {exc}") \
+                    from exc
+            from moxi_turns.opencode_plugin import HOST_ENV
+
+            agent_env[HOST_ENV] = self.hooks
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
@@ -188,7 +205,7 @@ class AcpHost(Harness):
         self.agent_started = None if identity is None else identity.started
         self._conn = Connection(process.stdout, process.stdin, handler=self._incoming)
         self._write_agent_record()
-        initialized = self._call("initialize", self._initialize_params())
+        initialized = self._initialize()
         if not isinstance(initialized, dict):
             raise ProtocolError("initialize returned no object")
         selected = initialized.get("protocolVersion")
@@ -206,6 +223,7 @@ class AcpHost(Harness):
         if self.profile.server_name and self.agent_info.get("name") != self.profile.server_name:
             raise ProtocolError(f"expected {self.profile.server_name}, got "
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
+        self._confirm_plugin()
         self._write_agent_record()
         self._resolve_sessions()
         self.mcp = self._plan_mcp(servers, notes)
@@ -229,6 +247,43 @@ class AcpHost(Harness):
         threading.Thread(target=self._watch_agent, name="moxi-acp-agent-wait",
                          daemon=True).start()
         return session_id
+
+    def _initialize(self):
+        """Initialize within the profile's start bound, telling after five seconds when
+        a plugin may be doing its first install."""
+        timeout_s = self.process_config.start_timeout_s
+        future = self._connection.request("initialize", self._initialize_params())
+        try:
+            return future.result(timeout=min(5.0, timeout_s))
+        except TimeoutError as exc:
+            if timeout_s <= 5:
+                reason = self.process_config.start_timeout_failure
+                raise TimeoutError(reason or f"ACP initialize timed out after {timeout_s:g} s") \
+                    from exc
+            print("moxi-turns-acp-host: OpenCode is getting its plugins ready",
+                  file=sys.stderr, flush=True)
+        try:
+            return future.result(timeout=timeout_s - 5.0)
+        except TimeoutError as exc:
+            reason = self.process_config.start_timeout_failure
+            raise TimeoutError(reason or f"ACP initialize timed out after {timeout_s:g} s") \
+                from exc
+
+    def _confirm_plugin(self) -> None:
+        """Read and remove the per-launch mark turns' OpenCode plugin wrote at load."""
+        contact = self.process_config.plugin_contact
+        if contact is None:
+            return
+        path, wanted = contact
+        try:
+            got = path.read_text(encoding="utf-8")
+        except OSError:
+            got = None
+        with contextlib.suppress(OSError):
+            path.unlink()
+        if got != wanted:
+            raise ValueError(self.process_config.plugin_failure
+                             or "turns' OpenCode plugin did not load")
 
     def _initialize_params(self) -> dict:
         capabilities = {"elicitation": {"form": {}}, "plan": {}, "subagents": {}}
@@ -271,8 +326,14 @@ class AcpHost(Harness):
             path = self.endpoint.dir / protocol.INSTRUCTIONS
             atomic_write(path, self.instructions)
         self.process_config = made = self.profile.process_config(ProcessLaunch(
-            argv=argv, cwd=self.cwd, env=self.env, instructions=path, servers=servers,
+            argv=argv, cwd=self.cwd, env=self.env, instructions=path,
+            runtime_dir=self.endpoint.dir, servers=servers,
             guards=self.guards.entries if self.guards is not None else ()))
+        if made.unforced:
+            detail = "; ".join(f"{tool} ({why})"
+                               for tool, why in sorted(made.unforced.items()))
+            print(f"moxi-turns-acp-host: unguarded in this launch: {detail}",
+                  file=sys.stderr, flush=True)
         env = {name: value for name, value in self.env.items() if name not in made.unset}
         return {**env, **made.env}
 
@@ -620,12 +681,57 @@ class AcpHost(Harness):
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                return
+                from moxi import proc
+
+                identity = proc.identity(process.pid)
+                if identity is not None:
+                    proc.end_tree(identity, grace_s=2)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=2)
         if self._conn is not None:
             self._conn.close()
+        if self.hook_server is not None:
+            self.hook_server.stop()
         if process is not None:
             with contextlib.suppress(OSError):
                 (self.endpoint.dir / "agent.json").unlink()
+
+    def owns_session(self, session_id) -> bool:
+        """Every session in this agent process is this host's; no other process inherits
+        its private hook address."""
+        return isinstance(session_id, str) and bool(session_id)
+
+    def foreign_hook(self, _event, _session_id) -> None:
+        """The private hook address makes a foreign OpenCode session impossible."""
+
+    def pre_tool(self, frame: dict) -> dict:
+        """Judge the plugin's exact call against this host's loaded guard table."""
+        from moxi_turns.guards import ToolCall
+        from moxi_turns.guards.run import decide
+
+        tool = frame.get("tool_name")
+        if self.guards is None or not isinstance(tool, str) or not tool:
+            return {}
+        agent_id = frame.get("agent_id") or None
+        given = frame.get("tool_input")
+        given = dict(given) if isinstance(given, dict) else {}
+        decision = decide(self.guards.entries, tool, agent_id, given)
+        if decision.deny is not None:
+            return {"deny": decision.deny}
+        if not decision.ask:
+            return {}
+        cwd = frame.get("cwd")
+        call = ToolCall(self.name, self.session_id, agent_id, tool,
+                        frame.get("tool_use_id") or None, given,
+                        cwd if isinstance(cwd, str) and os.path.isabs(cwd) else self.cwd,
+                        None, self.endpoint.env)
+        answer = self.guards.ask(call, decision.ask)
+        return {"deny": answer.deny} if answer.deny is not None else {}
+
+    @staticmethod
+    def post_tool(_frame: dict) -> dict:
+        """ACP has no after-tool rows in this plugin path."""
+        return {}
 
     def _incoming(self, method: str, params: object) -> object:
         if method == "session/update" and isinstance(params, dict):

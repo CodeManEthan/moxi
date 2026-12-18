@@ -30,7 +30,9 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+import secrets
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from .profiles import Mcp, ProcessConfig, ProcessLaunch, Profile
@@ -56,6 +58,31 @@ KINDS = {"bash": "execute", "edit": "edit", "webfetch": "fetch"}
 #: Built-in tools whose permission request carries no input, or only a search pattern, with
 #: the ACP kind of their calls.
 NO_INPUT = {"glob": "search", "grep": "search", "read": "read"}
+#: Input fields an OpenCode permission request supplies to a call-step guard, after
+#: ``tool_input`` adds the aliases turns' guards use.
+INPUT_FIELDS = {
+    "apply_patch": frozenset({"diff", "filePath", "filepath", "newString"}),
+    "bash": frozenset({"command"}),
+    "edit": frozenset({"diff", "filePath", "filepath", "newString"}),
+    "webfetch": frozenset({"url"}),
+    "write": frozenset({"content", "diff", "filePath", "filepath"}),
+}
+#: Names which differ between OpenCode's major versions. They are reported in the
+#: resolved permission list, so a name absent there is not called out as unguarded.
+REPORTED_TOOLS = frozenset({"bash", "shell", "subagent", "task"})
+#: OpenCode's own call names, expanded from the exact permission names `agent list`
+#: reports. The edit permission covers three tools.
+TOOLS_BY_PERMISSION = {
+    "bash": frozenset({"bash"}),
+    "edit": frozenset({"apply_patch", "edit", "write"}),
+    "glob": frozenset({"glob"}),
+    "grep": frozenset({"grep"}),
+    "read": frozenset({"read"}),
+    "skill": frozenset({"skill"}),
+    "task": frozenset({"task"}),
+    "todowrite": frozenset({"todowrite"}),
+    "webfetch": frozenset({"webfetch"}),
+}
 #: Agents OpenCode runs for its own chores, never a session's.
 CHORES = frozenset({"compaction", "summary", "title"})
 
@@ -63,6 +90,11 @@ UNREAD = "OpenCode's resolved permissions could not be read"
 NO_INPUT_WHY = "its permission request does not carry the call's input"
 NO_KIND_WHY = ("its permission request can't be told from one about a folder outside "
                "the project")
+PLUGIN_WAIT = 180.0
+PLUGIN_READY_LINE = "moxi-turns-acp-host: OpenCode is getting its plugins ready"
+PLUGIN_NETWORK = ("OpenCode could not get its own plugins ready within 180 seconds; "
+                  "this needs the network once; connect once, run `opencode agent list`, "
+                  "then retry the launch")
 
 _AGENT = re.compile(r"^(\S.*) \((primary|subagent|all)\)\s*$", re.MULTILINE)
 
@@ -176,58 +208,191 @@ def covered(entries: Iterable) -> tuple[dict[str, set[str]], dict[str, str]]:
     covered tools no ask can be forced for, with why."""
     wanted: dict[str, set[str]] = {}
     unforced: dict[str, str] = {}
+
+    def note(tool: str, why: str) -> None:
+        before = unforced.get(tool)
+        if before is None:
+            unforced[tool] = why
+        elif why not in before.split("; "):
+            unforced[tool] = f"{before}; {why}"
+
     for entry in entries:
-        if entry.step != "call" or entry.who == "agents":
+        if entry.step != "call":
+            continue
+        if entry.who == "agents":
+            for pattern in entry.calls:
+                note(pattern, f"guard {entry.id} covers only subagents, whose calls need "
+                              "turns' OpenCode plugin")
             continue
         for tool, permission in PERMISSIONS.items():
             if entry.names(tool, KINDS[permission]):
-                wanted.setdefault(permission, set()).add(tool)
+                fields = set(entry.match or ()) - {"*"}
+                missing = sorted(fields - INPUT_FIELDS[tool])
+                if missing:
+                    names = ", ".join(missing)
+                    note(tool, f"guard {entry.id} matches {names}, which its permission "
+                               "request does not carry")
+                else:
+                    wanted.setdefault(permission, set()).add(tool)
         for tool, kind in NO_INPUT.items():
             if entry.names(tool, kind):
-                unforced[tool] = NO_INPUT_WHY
+                note(tool, NO_INPUT_WHY)
         if entry.by_kind:
             continue
         for pattern in entry.calls:
             if any(c in pattern for c in "*?["):
                 if not any(fnmatch.fnmatchcase(t, pattern) for t in (*PERMISSIONS, *NO_INPUT)) \
                         or pattern == "*":
-                    unforced["other tools" if pattern == "*" else pattern] = NO_KIND_WHY
+                    note("other tools" if pattern == "*" else pattern, NO_KIND_WHY)
             elif pattern not in PERMISSIONS and pattern not in NO_INPUT:
-                unforced[pattern] = NO_KIND_WHY
+                note(pattern, NO_KIND_WHY)
     return wanted, unforced
+
+
+def _reported_calls(agents: Mapping[str, Agent]) -> dict[str, str]:
+    """OpenCode call names its exact permission rows prove are present, with ACP kinds."""
+    permissions = {rule.permission for agent in agents.values() for rule in agent.rules
+                   if not any(c in rule.permission for c in "*?[")}
+    calls: dict[str, str] = {}
+    for permission in sorted(permissions):
+        kind = KINDS.get(permission, NO_INPUT.get(permission, permission))
+        for tool in TOOLS_BY_PERMISSION.get(permission, ()):
+            calls[tool] = kind
+    return calls
+
+
+def _plugin_guards(entries: Iterable, agents: Mapping[str, Agent]) -> tuple[str, ...]:
+    """Enabled call-step guards that name at least one call this OpenCode reports."""
+    calls = _reported_calls(agents)
+    return tuple(sorted({entry.id for entry in entries if entry.step == "call"
+                         and any(entry.names(tool, kind)
+                                 for tool, kind in calls.items())}))
+
+
+def _plugin_candidates(entries: Iterable) -> bool:
+    """Whether a guard might cover an OpenCode call, before `agent list` reports names."""
+    calls = {tool: KINDS.get(permission, NO_INPUT.get(tool, permission))
+             for permission, tools in TOOLS_BY_PERMISSION.items() for tool in tools}
+    return any(entry.step == "call" and any(entry.names(tool, kind)
+                                             for tool, kind in calls.items())
+               for entry in entries)
+
+
+def _plugin_prefix(guards: Iterable[str]) -> str:
+    named = ", ".join(sorted(guards))
+    noun = "guard" if "," not in named else "guards"
+    return (f"{noun} {named} needs turns' OpenCode plugin because a subagent's calls "
+            "would go unchecked")
+
+
+def _plugin_problem(launch: ProcessLaunch, guards: tuple[str, ...]) -> str | None:
+    """Why this launch cannot count on the placed plugin, or None when it can."""
+    if not guards:
+        return None
+    prefix = _plugin_prefix(guards)
+    if "OPENCODE_PURE" in launch.env:
+        return f"{prefix}; OPENCODE_PURE disables the plugin; unset OPENCODE_PURE"
+    if "--pure" in launch.argv:
+        return (f"{prefix}; --pure in turns' acp.commands disables the plugin; remove "
+                "--pure from acp.commands")
+    from moxi_turns import opencode_plugin
+
+    points = opencode_plugin.points(launch.env)
+    if not points["pre"]:
+        return (f"{prefix}; {points['reason']}; run `moxi install turns` to place it "
+                "for this config folder")
+    return None
+
+
+def plugin_problem(launch: ProcessLaunch) -> str | None:
+    """The pre-launch plugin refusal for the doctor, under this launch's own env/cwd."""
+    from moxi_turns.opencode import config_content, launch_config
+
+    config = launch_config({}, None, base=config_content(launch.env, variable=CONFIG_ENV))
+    from moxi_turns import opencode_plugin
+
+    candidate = _plugin_candidates(launch.guards)
+    long_wait = candidate and "OPENCODE_PURE" not in launch.env \
+        and "--pure" not in launch.argv and opencode_plugin.points(launch.env)["pre"]
+    agents = _agents(launch, config,
+                     timeout_s=PLUGIN_WAIT if long_wait else 30.0,
+                     waiting=PLUGIN_READY_LINE if long_wait else None)
+    return None if agents is None else _plugin_problem(
+        launch, _plugin_guards(launch.guards, agents))
 
 
 def process_config(launch: ProcessLaunch) -> ProcessConfig:
     """The config object for one launch. Runs `opencode agent list` before and after the
     forced asks go in, only when a guard covers a tool one can be forced for."""
     from moxi_turns.additions import opencode_server
-    from moxi_turns.opencode import launch_config
+    from moxi_turns.opencode import config_content, launch_config
 
-    config = launch_config({}, launch.instructions)
+    config = launch_config({}, launch.instructions,
+                           base=config_content(launch.env, variable=CONFIG_ENV))
     if launch.servers:
-        config["mcp"] = {name: opencode_server(spec)
-                         for name, spec in sorted(launch.servers.items())}
+        config = launch_config(
+            {"mcp": {name: opencode_server(spec)
+                     for name, spec in sorted(launch.servers.items())}}, None, base=config)
     wanted, unforced = covered(launch.guards)
+    candidate = _plugin_candidates(launch.guards)
+    from moxi_turns import opencode_plugin
+
+    count_plugin = candidate and "OPENCODE_PURE" not in launch.env \
+        and "--pure" not in launch.argv and opencode_plugin.points(launch.env)["pre"]
+    timeout_s = PLUGIN_WAIT if count_plugin else 30.0
+    before = _agents(launch, config, timeout_s=timeout_s,
+                     waiting=PLUGIN_READY_LINE if count_plugin else None) \
+        if wanted or unforced or candidate else None
+    if before is not None:
+        reported = {rule.permission for agent in before.values() for rule in agent.rules
+                    if not any(c in rule.permission for c in "*?[")}
+        for tool in REPORTED_TOOLS - reported:
+            unforced.pop(tool, None)
     asks: dict[str, dict[str, dict[str, str]]] = {}
     if wanted:
-        asks, why = _force(launch, config, wanted)
+        asks, why = _force(launch, config, wanted, before=before,
+                           timeout_s=timeout_s,
+                           waiting=PLUGIN_READY_LINE if count_plugin else None)
         unforced.update(why)
         if asks:
             config = _with_asks(config, asks)
+    plugin_guards = _plugin_guards(launch.guards, before or {})
+    problem = _plugin_problem(launch, plugin_guards)
+    if problem is not None:
+        raise ValueError(problem)
+    contact = None
+    plugin_failure = None
+    if plugin_guards:
+        if launch.runtime_dir is None:
+            raise ValueError("the OpenCode plugin check has no runtime folder")
+        path = Path(launch.runtime_dir) / "opencode-plugin-contact"
+        value = secrets.token_urlsafe(24)
+        contact = (path, value)
+        plugin_failure = (f"{_plugin_prefix(plugin_guards)}; the plugin is placed but did "
+                          "not load; run `moxi install turns` to replace it, then retry")
     env = {CONFIG_ENV: json.dumps(config)} if config else {}
+    if contact is not None:
+        env[opencode_plugin.CONTACT_ENV] = json.dumps(
+            {"path": str(contact[0]), "value": contact[1]})
     return ProcessConfig(
-        env=env, unset=(CONFIG_ENV,),
+        env=env, unset=(CONFIG_ENV, opencode_plugin.CONTACT_ENV),
         forced={agent: frozenset(tables) for agent, tables in asks.items()},
-        unforced=unforced)
+        unforced=unforced, start_timeout_s=timeout_s,
+        start_timeout_failure=PLUGIN_NETWORK if count_plugin else None,
+        plugin_contact=contact, plugin_failure=plugin_failure)
 
 
 def _with_asks(config: Mapping[str, object], asks: Mapping[str, Mapping]) -> dict:
-    return {**config, "agent": {name: {"permission": dict(tables)}
-                                for name, tables in asks.items()}}
+    from moxi_turns.opencode import launch_config
+
+    return launch_config({"agent": {name: {"permission": dict(tables)}
+                                    for name, tables in asks.items()}}, None, base=config)
 
 
 def _force(launch: ProcessLaunch, config: Mapping[str, object],
-           wanted: Mapping[str, set[str]]) -> tuple[dict, dict[str, str]]:
+           wanted: Mapping[str, set[str]], *, before: Mapping[str, Agent] | None = None,
+           timeout_s: float = 30.0, waiting: str | None = None
+           ) -> tuple[dict, dict[str, str]]:
     """The pattern tables to force, by agent and permission, and why a covered tool is
     left as it is."""
     reasons: dict[str, list[str]] = {}
@@ -240,16 +405,27 @@ def _force(launch: ProcessLaunch, config: Mapping[str, object],
     def left() -> dict[str, str]:
         return {tool: "; ".join(whys) for tool, whys in reasons.items()}
 
-    before = _agents(launch, config)
+    before = dict(before) if before is not None else _agents(
+        launch, config, timeout_s=timeout_s, waiting=waiting)
     if before is None:
         for permission in wanted:
             leave(permission, UNREAD)
         return {}, left()
+    unsafe: set[str] = set()
+    for permission in wanted:
+        asking = [name for name, agent in before.items()
+                  if agent.mode != "subagent" and name not in CHORES
+                  and "ask" in table(agent.rules, permission).values()]
+        if asking:
+            unsafe.add(permission)
+            leave(permission, f"the {', '.join(sorted(asking))} agent already asks for it")
     asks: dict[str, dict[str, dict[str, str]]] = {}
     for name, agent in before.items():
         if agent.mode == "subagent" or name in CHORES:
             continue
         for permission in sorted(wanted):
+            if permission in unsafe:
+                continue
             found = forced(agent.rules, permission)
             if found is None:
                 # With no allow beside it, every call already asks and is judged there.
@@ -262,7 +438,8 @@ def _force(launch: ProcessLaunch, config: Mapping[str, object],
                 asks.setdefault(name, {})[permission] = found
     if not asks:
         return {}, left()
-    after = _agents(launch, _with_asks(config, asks))
+    after = _agents(launch, _with_asks(config, asks), timeout_s=timeout_s,
+                    waiting=waiting)
     kept: dict[str, dict[str, dict[str, str]]] = {}
     for name, tables in asks.items():
         taken = frozenset() if after is None else _taken(before[name], after.get(name), tables)
@@ -274,7 +451,8 @@ def _force(launch: ProcessLaunch, config: Mapping[str, object],
     return kept, left()
 
 
-def _agents(launch: ProcessLaunch, config: Mapping[str, object]) -> dict[str, Agent] | None:
+def _agents(launch: ProcessLaunch, config: Mapping[str, object], *, timeout_s: float = 30.0,
+            waiting: str | None = None) -> dict[str, Agent] | None:
     """Every agent's resolved rules under `config`, or None when they can't be read."""
     from moxi_turns.opencode import run_opencode
 
@@ -283,7 +461,9 @@ def _agents(launch: ProcessLaunch, config: Mapping[str, object]) -> dict[str, Ag
         return None
     env = {**launch.env, CONFIG_ENV: json.dumps(config)}
     code, text = run_opencode(argv[0], [*argv[1:-1], "agent", "list"], env=env,
-                              cwd=launch.cwd)
+                              cwd=launch.cwd, timeout_s=timeout_s, waiting=waiting)
+    if code == -2 and timeout_s >= PLUGIN_WAIT:
+        raise ValueError(PLUGIN_NETWORK)
     return parse_agents(text) if code == 0 else None
 
 
@@ -309,9 +489,10 @@ PROFILE = Profile(
     mcp=Mcp(reference=reference),
     names_call_by_title=True,
     tool_input=tool_input,
-    guard_note=("a subagent's calls are judged only by turns' OpenCode plugin, since "
-                "OpenCode sends no permission request for them"),
+    guard_note=("read, glob, grep and MCP tools are judged only where turns can read "
+                "their call through its OpenCode plugin"),
+    guard_check=plugin_problem,
 )
 
 
-__all__ = ["PROFILE", "parse_agents", "process_config", "tool_input"]
+__all__ = ["PROFILE", "parse_agents", "plugin_problem", "process_config", "tool_input"]

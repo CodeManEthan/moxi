@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- OpenCode can run under the shared ACP host. The profile composes instructions, MCP
+  servers and guarded permissions over the person's exported config without loosening an
+  ask or deny; it refuses a non-object export before starting OpenCode. Permission answers
+  use ACP's `optionId`, and call-step guards match OpenCode tools by name and ACP-only rows
+  by request kind. The host names calls it cannot guard.
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and

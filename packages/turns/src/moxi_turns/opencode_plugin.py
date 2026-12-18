@@ -71,6 +71,9 @@ PLUGIN_ID = "moxi.turns.guards"
 #: The variable naming turns' OpenCode host's hook server (its `moxi.ipc` name), which the
 #: host sets in its server's environment and the plugin reads.
 HOST_ENV = "MOXI_TURNS_OPENCODE_HOST"
+#: A JSON object naming a per-launch path and random value the plugin writes from its
+#: load function, before OpenCode answers ACP initialize.
+CONTACT_ENV = "MOXI_TURNS_OPENCODE_PLUGIN_CONTACT"
 #: The doctor row's name.
 ROW = "OpenCode plugin"
 _FIX = "moxi install turns"
@@ -475,6 +478,6 @@ def row(env: Mapping[str, str] | None = None):
                "started with --pure")
 
 
-__all__ = ["HOST_ENV", "NOT_INSTALLED", "PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_ID", "PLUGIN_SUBDIR", "ROW",
+__all__ = ["CONTACT_ENV", "HOST_ENV", "NOT_INSTALLED", "PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_ID", "PLUGIN_SUBDIR", "ROW",
            "SETTINGS_FILE", "SKIPPED", "installed", "is_placed", "place", "ping_argv", "plugin_dir",
            "opencode_points", "plugin_source", "points", "remove", "row", "write_settings"]

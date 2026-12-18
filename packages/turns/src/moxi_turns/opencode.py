@@ -288,12 +288,46 @@ def idle_from_status(status: int, body, session_id: str) -> bool:
     return isinstance(entry, dict) and entry.get("type") == "idle"
 
 
+def _overlay_config(base: Mapping, additions: Mapping) -> dict:
+    """Lay `additions` over a config object, recursively where both sides are tables.
+
+    OpenCode merges its config files this way. Keeping that shape here lets a host add
+    instructions, MCP servers and permission rows without dropping unrelated settings in
+    an exported ``OPENCODE_CONFIG_CONTENT`` object.
+    """
+    config = dict(base)
+    for key, value in additions.items():
+        before = config.get(key)
+        config[key] = _overlay_config(before, value) \
+            if isinstance(before, Mapping) and isinstance(value, Mapping) else value
+    return config
+
+
+def config_content(env: Mapping[str, str], *, variable: str = "OPENCODE_CONFIG_CONTENT"
+                   ) -> dict:
+    """The JSON object `variable` exports, or an empty object when it is absent.
+
+    The error deliberately names only the variable, never its value.
+    """
+    text = env.get(variable)
+    if text is None:
+        return {}
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{variable} must be a JSON object") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"{variable} must be a JSON object")
+    return value
+
+
 def launch_config(options: Mapping, instructions_path: Path | None,
-                  instruction_files: Sequence[str] = ()) -> dict:
-    """What `OPENCODE_CONFIG_CONTENT` carries: the caller's `options` unchanged, with
-    turns' `instructions` file first when there is one, followed by the caller's
+                  instruction_files: Sequence[str] = (), *, base: Mapping | None = None
+                  ) -> dict:
+    """What `OPENCODE_CONFIG_CONTENT` carries: the caller's config underneath `options`,
+    with turns' `instructions` file first when there is one, followed by the caller's
     instruction files."""
-    config = dict(options)
+    config = _overlay_config(base or {}, options)
     instructions = [str(instructions_path)] if instructions_path is not None else []
     instructions += [str(path) for path in instruction_files]
     if instructions:
@@ -384,18 +418,32 @@ def default_agent_model(config) -> dict | None:
     return {"agent": name, "model": model}
 
 
-def run_opencode(binary: str, args: Sequence[str], *, env: Mapping, cwd: str
+def run_opencode(binary: str, args: Sequence[str], *, env: Mapping, cwd: str,
+                 timeout_s: float = READ_TIMEOUT_S, waiting: str | None = None
                  ) -> tuple[int, str]:
-    """`binary args` with `env` in `cwd`, within `READ_TIMEOUT_S`: its exit code and
-    stdout, or `(-1, "")` when it could not be run."""
+    """`binary args` with `env` in `cwd`, within `timeout_s`: its exit code and stdout,
+    ``(-1, "")`` when it could not run, or ``(-2, "")`` on timeout. When `waiting` is
+    set, print it once the command has taken five seconds."""
+    from moxi import proc
+
+    timer = threading.Timer(5, lambda: print(waiting, file=sys.stderr, flush=True)) \
+        if waiting is not None and timeout_s > 5 else None
+    if timer is not None:
+        timer.start()
     try:
-        done = subprocess.run([binary, *args], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", env=dict(env), cwd=cwd,
-                              timeout=READ_TIMEOUT_S, stdin=subprocess.DEVNULL, check=False)
+        done = proc.run([binary, *args], timeout_s=timeout_s, env=dict(env), cwd=cwd,
+                        end_tree=True)
+    except subprocess.TimeoutExpired:
+        return -2, ""
     except (OSError, subprocess.SubprocessError) as exc:
         log.warning("opencode %s could not be run: %s", " ".join(args), exc)
         return -1, ""
-    return done.returncode, done.stdout or ""
+    finally:
+        if timer is not None:
+            timer.cancel()
+    stdout = done.stdout.decode("utf-8", errors="replace") \
+        if isinstance(done.stdout, bytes) else (done.stdout or "")
+    return done.returncode, stdout
 
 
 def resolve_binary(path: str | None = None) -> str | None:
@@ -2005,6 +2053,7 @@ def _close_hosts() -> None:
 atexit.register(_close_hosts)
 
 __all__ = [
+    "config_content",
     "launch",
     "launch_args",
     "launch_config",

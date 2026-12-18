@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import uuid
+from pathlib import Path
 
 
 def send(frame: dict) -> None:
@@ -74,6 +75,14 @@ for line in sys.stdin:
             pending_interaction = None
         continue
     if method == "initialize":
+        if delay := os.environ.get("FAKE_ACP_INITIALIZE_DELAY"):
+            time.sleep(float(delay))
+        if contact := os.environ.get("MOXI_TURNS_OPENCODE_PLUGIN_CONTACT"):
+            mark = json.loads(contact)
+            how = os.environ.get("FAKE_ACP_PLUGIN_CONTACT", "right")
+            if how != "missing":
+                Path(mark["path"]).write_text(
+                    mark["value"] if how == "right" else "wrong", encoding="utf-8")
         bad = os.environ.get("FAKE_ACP_BAD")
         result(request_id, {
             "protocolVersion": 2 if bad == "version" else 1,

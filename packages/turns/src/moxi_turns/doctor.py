@@ -542,11 +542,31 @@ def _acp_guard_row(profile, unguarded: dict[str, str]) -> moxi_doctor.Row:
     """What the guards don't see on `profile`: its own note, and each tool a guard covers
     that a session here runs unguarded, with why."""
     detail = profile.guard_note
+    problem = None
+    if profile.guard_check is not None:
+        try:
+            from . import guards
+            from .acp.profiles import ProcessLaunch
+            from .guards.run import entry_for
+
+            loaded = guards.load(env=os.environ)
+            entries = tuple(entry for on in loaded.on
+                            if (entry := entry_for(
+                                on, profile.name, guards.MAX_WAIT_MS,
+                                reads_name=profile.reads_name, acp_match=True)) is not None)
+            problem = profile.guard_check(ProcessLaunch(
+                argv=profile.argv({}, os.environ), cwd=os.getcwd(), env=os.environ,
+                guards=entries))
+        except Exception as exc:  # noqa: BLE001 - a doctor reports a failed check
+            problem = f"the pre-launch guard check failed: {type(exc).__name__}: {exc}"
+    if problem is not None:
+        detail = problem
     if unguarded:
         detail = "unguarded in a session here: " + "; ".join(
             f"{tool} ({why})" for tool, why in sorted(unguarded.items())) + f"; {detail}"
     return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards",
-                           "warn" if unguarded else "ok", detail)
+                           "fail" if problem is not None else "warn" if unguarded else "ok",
+                           detail)
 
 
 def _acp_mcp_row(profile, last: object) -> moxi_doctor.Row:
