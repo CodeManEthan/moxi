@@ -3374,45 +3374,45 @@ def acp_host() -> str | None:
         return None
 
 
-def acp_profile(harness: str):
-    """turns' ACP profile for `harness`, or None when turns or the profile is absent.
+#: The turns interface that gives the ACP host's profile and command (`acp_profile`,
+#: `acp_command`).
+ACP_TURNS_INTERFACE = 7
 
-    The import stays guarded because turns is an optional launcher dependency.
-    """
-    try:
-        from moxi_turns.acp import profiles
-    except ImportError:
+
+def _turns_acp():
+    """turns' API when it is installed and gives the ACP host's profile and command, else
+    None."""
+    if not modules.available("turns"):
         return None
-    try:
-        return profiles.get(harness)
-    except ValueError:
-        return None
+    found = modules.load("turns", interface=ACP_TURNS_INTERFACE)
+    return found.api if found.ok else None
+
+
+def acp_profile(harness: str):
+    """turns' ACP profile for `harness`, or None when turns, an interface that gives it,
+    or the profile is absent. turns is an optional launcher dependency, reached only
+    through its API."""
+    api = _turns_acp()
+    return None if api is None else api.acp_profile(harness)
 
 
 def acp_command(harness: str, env: Mapping[str, str] | None = None) -> tuple[str, ...]:
-    """The command turns' ACP host would start for `harness`, with turns' `acp.commands`
-    override read as the host reads it, so a launch is refused before its row is written
-    rather than when the host starts. Refuses a harness with no profile, one the
-    settings ask ACP v2 of, and an empty command."""
+    """The command turns' ACP host would start for `harness`, read as the host reads it
+    (turns' `acp_command`: with its `acp.commands` override), so a launch is refused
+    before its row is written rather than when the host starts. Refuses a harness with
+    no profile, one the settings ask ACP v2 of, and an empty command."""
     profile = acp_profile(harness)
-    if profile is None:
+    api = _turns_acp() if profile is not None else None
+    if profile is None or api is None:
         raise NotYet("target", f"turns has no ACP profile for {harness}",
                      "launch with another target, or install a turns version that "
                      f"supports {harness} over ACP")
-    from moxi_turns import config as turns_config
-
-    env = dict(os.environ if env is None else env)
-    settings = turns_config.load(env)
-    v2 = settings["acp.v2_harnesses"] if "acp.v2_harnesses" in settings else []
-    if isinstance(v2, (list, tuple)) and harness in v2:
-        raise NotYet("target", f"the turns settings ask ACP v2 of {harness}, but turns has "
-                               "only a v1 layer",
-                     f"take {harness} out of turns' acp.v2_harnesses")
-    argv = tuple(profile.argv(settings, env))
-    if not argv:
-        raise NotYet("target", f"the {harness} ACP command is empty",
-                     f"set a command for {harness} in turns' acp.commands")
-    return argv
+    try:
+        return tuple(api.acp_command(profile, dict(os.environ if env is None else env)))
+    except ValueError as exc:
+        raise NotYet("target", str(exc),
+                     f"set a command for {harness} in turns' acp.commands, take it out of "
+                     "acp.v2_harnesses, or launch with another target") from None
 
 
 def _host_installed() -> bool:

@@ -414,3 +414,26 @@ def test_a_profile_that_cannot_self_start_counts_late_agent_work(turns_env, tmp_
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
+
+
+def test_the_api_gives_the_profile_and_the_command_as_the_host_reads_them(turns_env):
+    import moxi_turns
+    from moxi_turns.acp import profiles
+
+    profile = make_test_profile(("fake-acp", "--stdio"))
+    assert moxi_turns.acp_profile(profile.name) is None
+    profiles._PROFILES[profile.name] = profile
+    try:
+        assert moxi_turns.acp_profile(profile.name) is profile
+    finally:
+        del profiles._PROFILES[profile.name]
+    env = dict(os.environ)
+    assert moxi_turns.acp_command(profile, env) == ("fake-acp", "--stdio")
+    write_config(turns_env, '[acp.commands]\ntest-acp = ["/opt/acp", "--x"]\n')
+    assert moxi_turns.acp_command(profile, env) == ("/opt/acp", "--x")
+    write_config(turns_env, '[acp]\nv2_harnesses = ["test-acp"]\n')
+    with pytest.raises(ValueError, match="ACP v2"):
+        moxi_turns.acp_command(profile, env)
+    write_config(turns_env, "")
+    with pytest.raises(ValueError, match="empty"):
+        moxi_turns.acp_command(replace(profile, command=lambda _s, _e: ()), env)

@@ -625,15 +625,18 @@ def test_no_presets_file_gives_the_shipped_defaults():
 
 
 def form_modes(query: str = "") -> dict[str, str | None]:
+    """The form's mode in each of the terminal, headless and slot targets; the `acp`
+    target, drawn last, is pinned on its own."""
     said = form(query)
-    assert [m["target"] for m in said["modes"]] == ["terminal", "headless", "slot"]
-    return {m["target"]: m["mode"] for m in said["modes"]}
+    assert [m["target"] for m in said["modes"]] == ["terminal", "headless", "slot", "acp"]
+    return {m["target"]: m["mode"] for m in said["modes"] if m["target"] != "acp"}
 
 
 def test_the_form_names_the_command_a_launch_composes_in_each_target():
     assert form()["modes"] == [{"target": "terminal", "mode": "interactive", "fixed": []},
                                {"target": "headless", "mode": "print", "fixed": []},
-                               {"target": "slot", "mode": "interactive", "fixed": []}]
+                               {"target": "slot", "mode": "interactive", "fixed": []},
+                               {"target": "acp", "mode": None, "fixed": []}]
     assert form_modes("harness=codex") == {"terminal": "interactive", "headless": "exec",
                                            "slot": "interactive"}
 
@@ -706,6 +709,7 @@ def test_the_forms_modes_carry_target_fixed_values():
         "terminal": [],
         "headless": [],
         "slot": [{"name": "trust_cwd", "value": "true", "items": None}],
+        "acp": [],
     }
     for harness in ("claude", "codex", "grok"):
         assert all(entry["fixed"] == [] for entry in form(f"harness={harness}")["modes"])

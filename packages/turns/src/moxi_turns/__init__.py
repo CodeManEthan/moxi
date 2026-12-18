@@ -197,6 +197,8 @@ from __future__ import annotations
 
 #: Each public name and the submodule that holds it.
 _WHERE = {
+    "acp_command": "acp.profiles",
+    "acp_profile": "acp.profiles",
     "adapter_capabilities": "adapters",
     "codex": "codex",
     **dict.fromkeys(("find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report",
@@ -244,6 +246,8 @@ _WHERE = {
 }
 
 __all__ = [
+    "acp_command",
+    "acp_profile",
     "adapter_capabilities",
     "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
     "codex_host_available", "claude_host_refusal",
