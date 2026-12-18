@@ -99,8 +99,9 @@ REACH_LATER_S = 300.0
 #: The reads that can fail, in the order `read_error` names them.
 _READS = ("watch", "facts", "agents")
 
-#: The harnesses whose prompt box turns reads. Only Claude Code's runner reads the box;
-#: the Codex and OpenCode hosts have none, and their `draft` is always false.
+#: The harnesses whose prompt box turns reads. Only Claude Code's runner reads the box.
+#: The Codex host has none, and its `draft` is always false; the OpenCode host can't read
+#: a window's box, so its `draft` is true while a window is open.
 BOX_HARNESSES = frozenset({"claude"})
 
 #: The harnesses whose typed names turns reads: Claude Code keeps one per process.

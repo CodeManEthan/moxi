@@ -143,7 +143,8 @@ SHELLS_QUERY = {
 #: turn number, else null. `typed_name` is the name the person typed for the session in
 #: the harness (Claude Code's `--name` or `/rename`), null when there is none or it can't
 #: be read. `has_box` is true when turns reads the harness's prompt box, so `facts.draft` can
-#: be true for a draft; on the other harnesses `draft` is always false. `unread_since` is
+#: be true for a draft; on the other harnesses `draft` is false, or true for a box turns
+#: can't read (an OpenCode window's). `unread_since` is
 #: the page server's wall-clock time when a run of unread readings began (a facts or
 #: agents read failed, or the facts reading has `agents` null), null when none runs.
 SESSION = lb.Out("table", items={

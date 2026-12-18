@@ -1045,8 +1045,9 @@ def test_has_box_is_true_for_claude_alone(odd, harness, has_box):
     assert row["has_box"] is has_box
 
 
-def test_the_codex_and_opencode_adapters_never_say_draft():
-    """`has_box` leaves these out because their `live()` is always `draft` false."""
+def test_codex_never_says_draft_and_opencode_says_it_only_with_a_window():
+    """`has_box` leaves these out: Codex's `live()` is always `draft` false, and
+    OpenCode's is true only for a window's box it can't read."""
     from moxi_turns.codex import CodexHarness
     from moxi_turns.opencode import OpenCodeHarness
     from moxi_turns.results import Agents
@@ -1060,7 +1061,10 @@ def test_the_codex_and_opencode_adapters_never_say_draft():
     opencode = object.__new__(OpenCodeHarness)
     for agents in (Agents((busy,), complete=True, at=0.0), Agents((), complete=False, at=0.0)):
         opencode.agents = lambda agents=agents: agents
+        opencode.window = None
         assert opencode.live().draft is False
+        opencode.window = object()
+        assert (opencode.live().draft, opencode.live().box) == (True, None)
 
 
 @pytest.mark.parametrize(("setup", "draft", "agents", "live_error"), [

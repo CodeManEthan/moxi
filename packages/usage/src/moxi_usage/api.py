@@ -51,14 +51,15 @@ Model facts (`moxi_usage.models`):
 
 Limits (`moxi_usage.limits`):
 
-* `limits(*, harness=None, usage_account=None, now=None, pull=True)`: one `Row` per plan window of Claude,
-  Codex and Grok, or of one `harness`, at `now` (epoch seconds; None is the clock): its
+* `limits(*, harness=None, usage_account=None, now=None, pull=True)`: one `Row` per plan window of
+  every harness in `harnesses.LIMITS`, or of one `harness`, at `now` (epoch seconds; None is the clock): its
   state (`fresh`, `reset` or `unavailable`, with a reason), percent used, reset time,
   the age of its reading, counted from the last report of those figures, when the window
   is filling, `full_at`, the time it
   reaches 100% at the recent rate, and, under interface 2, `opened`, when the window
   started (None when the readings cannot say). With `pull`, a Codex reading older than
-  `limits.codex_pull_after_s` is refreshed through turns when turns is installed. Returns
+  `limits.codex_pull_after_s` is refreshed through turns when turns is installed, and
+  each harness's usage-command reader runs when its reading is due. Returns
   `Limits`, whose `pull` says what the pull did. What a reading did not say, and every
   fact of a window with no reading, is `UNKNOWN`; the state's reason says which.
 * Under interface 5, `readings(harness, limit_id, minutes, *, now=None, env=None)`: one

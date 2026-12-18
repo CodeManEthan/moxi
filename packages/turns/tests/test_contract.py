@@ -119,7 +119,7 @@ CAPABILITIES = {
     "agents": (True, True, True),
     "cancel": (False, False, False),
     "chat": (False, False, False),
-    "clear": (True, False, False),
+    "clear": (True, False, True),
     "compact": (True, True, True),
     "deliver": (True, True, True),
     "environ": (True, True, True),
@@ -180,7 +180,13 @@ METHODS = {
 }
 
 #: The fields of the `session` answer that may be absent.
-SESSION_OPTIONAL = {"transport", "trouble"}
+SESSION_OPTIONAL = {
+    "after_tool_dropped",
+    "agent_model",
+    "cache_source",
+    "transport",
+    "trouble",
+}
 
 #: One sample of every value, nested values filled in.
 SAMPLES = [
@@ -349,6 +355,14 @@ def test_the_table_and_the_document_agree():
     headings = [line for line in DOC.splitlines() if line.startswith("### ")]
     for method in METHODS:
         assert any(f"`{method}`" in heading for heading in headings), method
+
+
+def test_the_complete_session_result_and_the_document_agree():
+    fields = DOC.split("### `session`\n\nResult: `{", 1)[1].split("}`.", 1)[0]
+    documented = {
+        field.removesuffix("?") for field in fields.replace("\n", " ").split(", ")
+    }
+    assert documented == METHODS["session"][1] | SESSION_OPTIONAL
 
 
 def test_the_refusals_and_names_the_document_spells():

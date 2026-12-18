@@ -753,6 +753,8 @@ class Endpoint:
     def session(self) -> dict[str, Any]:
         """The `session` method's answer. `pid` is the harness process, the root of the
         session's tree; `endpoint_pid` is this process, which serves the endpoint.
+        `cache_source` and `agent_model` are the harness's report on its prompt cache
+        (the OpenCode host's), each only when the harness read it.
         `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
         tool it names whose input and result would not fit a message."""
         with self._lock:
@@ -774,6 +776,10 @@ class Endpoint:
             trouble = getattr(self.harness, "trouble", None)
             if trouble:
                 answer["trouble"] = trouble
+            for key in ("agent_model", "cache_source"):
+                value = getattr(self.harness, key, None)
+                if value is not None:
+                    answer[key] = value
         dropped = self._after_tool.dropped()
         if dropped:
             answer["after_tool_dropped"] = dropped

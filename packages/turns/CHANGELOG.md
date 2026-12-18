@@ -46,6 +46,23 @@
 - `touched_files` reads Claude Code's `MultiEdit` (its `file_path`, and each edit's
   `new_string` joined by a newline) and `NotebookEdit` (its `notebook_path` and
   `new_source`), each as one `write` entry, where before they gave none.
+- The OpenCode host reads its database path (`opencode db path`) and the default agent's
+  model (`opencode debug config`) under its server's environment after each server
+  start; the `session` answer carries them as `cache_source` and `agent_model` when the
+  reads succeeded, and `Session.cache_source` and `Session.agent_model` read them.
+  `moxi_turns.opencode.default_agent_model` names the agent from the merged config.
+- The OpenCode host offers `clear`: it creates a session, asks a window to show it
+  (`POST /tui/select-session`) and follows it with one `Ready(clear)`; a window the
+  server would not ask leaves the host on the old session and the clear `failed`. The
+  host's own new session is never followed as a window's `/new`.
+- The OpenCode host gives the listeners' context to the session at every `Ready`: at a
+  clear, a followed `/new` or a compaction it posts it at once with no reply as one
+  synthetic text part, or keeps it for the next delivery when the session is busy or the
+  post fails. Before, it dropped it.
+- The OpenCode host reports a window's prompt box as unread: `draft` is True while a
+  window is open, so turns refuses every command there `draft`, and a delivery that
+  refuses a draft too. Before, it reported no draft.
+
 - Every end of a child's invocation now has one outcome row in turns' reports store,
   written by the side that knows the end: the parent's endpoint writes `child-gone`,
   `unchecked`, `capped`, `no-word`, `launch-failed`, `superseded`, `declined`, the flight
