@@ -3,8 +3,9 @@
 `tree_at(at, source_dir, dest, *, exclude=())` writes into `dest` the files of
 `source_dir` as they stood just before `at` (epoch seconds), and returns a `TreeAt`.
 
-The rule it keeps: nothing changed at or after the moment reaches the copy, and every
-file the folder holds that the copy lacks is listed in `left_out` with why.
+The rule it keeps: nothing changed at or after the moment reaches the copy, but by the
+routes named below for a folder in no git work tree, and every file the folder holds that
+the copy lacks is listed in `left_out` with why.
 
 - **A folder in a git work tree** is exported from one commit of its work tree's `HEAD`:
   the newest on `HEAD`'s first-parent chain beneath which no commit, itself included,
@@ -25,15 +26,25 @@ file the folder holds that the copy lacks is listed in `left_out` with why.
 - **A folder in no git work tree** is copied file by file: a file is copied when every
   time this system keeps for it is before `at`, and left out as `changed` otherwise,
   since its text at `at` is unknown. Those times are its last change of text (mtime),
-  its ctime and its creation time where the system keeps one. On Linux and macOS the
-  ctime is the last change of any kind, which a copy into the folder sets and a move
-  sets too on the common file systems; macOS keeps a creation time as well. On Windows
-  the ctime is the creation time, which a copy sets but a move keeps. So a file whose
-  times all predate the moment is copied though it was put in the folder after it, by
-  two routes: a file moved in within one drive on Windows, and a whole folder moved in
-  on any system, which changes the moved folder's times but not its files'. Such a
-  file's bytes date from before the moment; only its place in the folder is later. A
-  `.git` entry is never copied.
+  its ctime and its creation time where the system keeps one (macOS and Windows do),
+  read from the open file before its text is read. They are read again after, and a file
+  that changed in between is left out as `changed`. The open file's ctime is its last
+  change of any kind, on Windows too, where a path's own can be the creation time. A copy
+  into the folder sets it, and a move sets it too on the common file systems, NTFS
+  included. So a file whose times all predate the moment is copied though it was put in
+  the folder after it, by two routes: a whole folder moved in, on any system, which
+  changes the moved folder's times but not its files', and a file moved in on a file
+  system where a move sets no time. Such a file's bytes date from before the moment; only
+  its place in the folder is later. By a third route the bytes themselves can be later
+  than the moment: on a file system that keeps no time of last change of any kind (FAT,
+  exFAT) the ctime can follow the mtime, so a file rewritten after the moment can be
+  copied with its new text when its mtime is set back, and on FAT32, whose times go in
+  steps of 2 s, when it was rewritten less than 2 s after the moment. A link, a pipe or
+  another file put at a file's path while the folder is copied is left out too, and so
+  are the files of a folder found to be a link or another folder than the one listed,
+  each file by its own path or the folder by its. A file another program holds a lease
+  on (Linux) is waited for, and `NotesError` names it when the lease outlasts the wait.
+  A `.git` entry is never copied.
 
 Either way, a path one of the `exclude` globs matches is left out as `excluded` (globs
 under the folder, `/` between names, as the exports table's `exclude`: `**` any run of
@@ -51,6 +62,8 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,6 +74,11 @@ from .errors import NotesError, Refused
 GIT_TIMEOUT_S = 600.0
 #: How much file text one git call reads into memory, in MiB; a larger file is read alone.
 BATCH_MIB = 64
+#: How long a file another program holds a lease on is waited for, in seconds: a little
+#: more than the 45 s after which Linux, as it ships, takes the lease away.
+LEASE_WAIT_S = 50.0
+#: How often such a file is tried again, in seconds.
+LEASE_POLL_S = 0.1
 #: Why a file is left out, one of these.
 REASONS = (
     "changed",
@@ -99,8 +117,10 @@ def tree_at(at: float, source_dir, dest, *, exclude=()) -> TreeAt:
     and must be absent or an empty folder outside `source_dir`. Raises `Refused` for a
     missing source folder, a `dest` inside it or holding anything, or a git work tree
     with no commit to export, and `NotesError` when git can't be run or fails for a
-    folder in a work tree; what was written by then stays in `dest`, for the caller to
-    remove."""
+    folder in a work tree, when another program keeps its lease on a file, or when
+    `source_dir` is replaced before its files are listed (replaced later, the files not
+    yet copied are left out as `changed`); what was written by then stays in `dest`, for
+    the caller to remove."""
     source_dir, dest = Path(source_dir), Path(dest)
     for path in (source_dir, dest):
         if not path.is_absolute():
@@ -293,9 +313,32 @@ def _leave_uncommitted(run, prefix: str, head: str, held: set[str],
 # -- a folder in no work tree -----------------------------------------------------------
 
 def _copy_before(at: float, source_dir: Path, written: _Written) -> None:
-    """Copy each file of `source_dir` with every time before `at` into `written`."""
+    """Copy each file of `source_dir` with every time before `at` into `written`, each
+    only from the folder it was listed in.
+
+    A folder's identity is taken when its parent is listed and looked at again once it is
+    listed itself, and before and after each of its files is read. One that is a link or
+    another folder by then is left out, or the file is."""
+
+    def identity(path: Path) -> tuple[int, int, int] | None:
+        """What is at `path`, a link itself but at `source_dir`; None for nothing. A look
+        at the path, since on Windows a listing's own entry holds no file number."""
+        try:
+            found = path.stat(follow_symlinks=path == source_dir)
+        except OSError:
+            return None
+        return found.st_dev, found.st_ino, stat.S_IFMT(found.st_mode)
+
+    waiting = {source_dir: identity(source_dir)}
+    swapped = []
     for top, dirs, names in os.walk(source_dir):
         top_dir = Path(top)
+        listed = waiting.pop(top_dir)
+        below = {name: identity(top_dir / name) for name in dirs}
+        if identity(top_dir) != listed:
+            swapped.append(top_dir)
+            dirs.clear()
+            continue
         kept = []
         for name in sorted(dirs):
             path = top_dir / name
@@ -307,6 +350,7 @@ def _copy_before(at: float, source_dir: Path, written: _Written) -> None:
                     written.leave(rel, "symlink")
                 continue
             kept.append(name)
+            waiting[path] = below[name]
         dirs[:] = kept
         for name in sorted(names):
             if name == ".git":
@@ -314,7 +358,15 @@ def _copy_before(at: float, source_dir: Path, written: _Written) -> None:
             path = top_dir / name
             rel = path.relative_to(source_dir).as_posix()
             if not written.excluded(rel):
-                _copy_one(at, path, rel, written)
+                _copy_one(at, path, rel, written, lambda: identity(top_dir) == listed)
+    # The walk passes over a folder that has become a link, and says nothing.
+    swapped += [path for path, listed in waiting.items() if identity(path) != listed]
+    for path in swapped:
+        if path == source_dir:
+            raise NotesError(f"{source_dir} was replaced while it was copied", "try again")
+        rel = path.relative_to(source_dir).as_posix()
+        if not written.excluded(rel):
+            written.leave(rel, "symlink" if path.is_symlink() else "changed")
 
 
 def _times(found: os.stat_result) -> tuple[float, ...]:
@@ -324,27 +376,85 @@ def _times(found: os.stat_result) -> tuple[float, ...]:
     return (found.st_mtime, found.st_ctime, *(() if birth is None else (birth,)))
 
 
-def _copy_one(at: float, path: Path, rel: str, written: _Written) -> None:
-    """Copy one file when every time kept for it is before `at`, checked again once it
-    is copied, so a file changed while it was read is left out as `changed`."""
-    found = path.lstat()
+def _odd(found: os.stat_result) -> str | None:
+    """Why a file of this kind is left out, or None for a plain file."""
     if stat.S_ISLNK(found.st_mode):
-        written.leave(rel, "symlink")
+        return "symlink"
+    return None if stat.S_ISREG(found.st_mode) else "special"
+
+
+def _read_held(path: Path, found: os.stat_result) -> tuple[bytes, os.stat_result]:
+    """Read the file first seen at `path` as `found`, through the core's checked read.
+
+    On Linux another program, a file server say, can hold a lease on a file. Opening the
+    file asks that program to let go and is refused meanwhile, so it is tried again for up
+    to `LEASE_WAIT_S`; past that, `NotesError` names the file."""
+    from moxi import files
+
+    deadline = time.monotonic() + LEASE_WAIT_S
+    while True:
+        try:
+            return files.read_checked(path, cap_bytes=sys.maxsize, expected=found,
+                                      follow_symlinks=False)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise NotesError(f"{path} is held by another program, which kept its lease "
+                                 f"on it for {LEASE_WAIT_S:g} seconds",
+                                 "close the file there, then try again") from None
+        time.sleep(LEASE_POLL_S)
+
+
+def _copy_one(at: float, path: Path, rel: str, written: _Written, in_place) -> None:
+    """Copy one file when every time kept for it is before `at` and `in_place()`, which
+    says its folder is still the one listed, holds before and after the read."""
+    why, data, executable = "changed", b"", False
+    if in_place():
+        try:
+            why, data, executable = _read_before(at, path)
+        except OSError:
+            if in_place():
+                raise
+        if not in_place():
+            why = "changed"
+    if why is not None:
+        written.leave(rel, why)
         return
-    if not stat.S_ISREG(found.st_mode):
-        written.leave(rel, "special")
-        return
-    if max(_times(found)) >= at:
-        written.leave(rel, "changed")
-        return
-    with open(path, "rb") as fh:
-        if not written.file(rel, fh.read(), executable=bool(found.st_mode & 0o111)):
-            return
-        after = os.fstat(fh.fileno())
-    if ((after.st_mtime_ns, after.st_ctime_ns, after.st_size)
-            != (found.st_mtime_ns, found.st_ctime_ns, found.st_size)):
-        written.take_back(rel)
-        written.leave(rel, "changed")
+    written.file(rel, data, executable=executable)
+
+
+def _read_before(at: float, path: Path) -> tuple[str | None, bytes, bool]:
+    """`(why, data, executable)` for one file: `why` it is left out, or None when every
+    time kept for it is before `at`.
+
+    The open file decides: its kind, its times before and after the read, and that it is
+    the file first seen at `path`, so a link, a pipe or another file put there since is
+    left out. The path's own times can only leave a file out. They are never compared
+    with the open file's: on Windows a path's ctime can be the creation time where the
+    open file's is the last change."""
+    from moxi import files
+
+    found = path.lstat()
+    why = _odd(found) or ("changed" if max(_times(found)) >= at else None)
+    if why is None:
+        try:
+            data, held = _read_held(path, found)
+        except files.ReadError as exc:
+            if exc.reason == "read-failed":
+                raise exc.__cause__ from None
+            why = ("symlink" if path.is_symlink()
+                   else "special" if exc.reason == "not-regular" else "changed")
+        except OSError:
+            # A link is refused by the open itself where the system can, and so is a
+            # socket or a folder.
+            why = _odd(path.lstat())
+            if why is None:
+                raise
+        else:
+            if max(_times(held)) >= at:
+                why = "changed"
+    if why is not None:
+        return why, b"", False
+    return None, data, bool(held.st_mode & 0o111)
 
 
 # -- writing ----------------------------------------------------------------------------
@@ -391,10 +501,6 @@ class _Written:
             return False
         self.files += 1
         return True
-
-    def take_back(self, rel: str) -> None:
-        self.dest.joinpath(*rel.split("/")).unlink()
-        self.files -= 1
 
 
 def _make_read_only(dest: Path) -> None:
