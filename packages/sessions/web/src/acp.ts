@@ -74,15 +74,15 @@ abstract class InteractionsElement extends LitElement {
         : one.kind === "permission" ? html`<div class="answers" aria-label="Permission options">${acts
           ? one.options.map((option) => html`<button type="button" @click=${() => void this.answer(one, { option: option.option })}>${option.name}</button>`)
           : nothing}</div>`
-        : html`<form @submit=${(event: SubmitEvent) => this.question(event, one, fields)}>
+        : html`<form novalidate @submit=${(event: SubmitEvent) => this.question(event, one, fields)}>
             <div class="fields">${fields.map((field) => this.field(field))}</div>
             ${hasUndrawableRequired(fields)
               ? html`<p class="dim">One required field can't be answered here, so this question can only be declined or cancelled.</p>` : nothing}
             ${acts ? html`<div class="answers">
               ${hasUndrawableRequired(fields) ? nothing
                 : html`<button class="primary" type="submit" name="answer" value="accept">Answer</button>`}
-              <button type="submit" name="answer" value="decline">Decline</button>
-              <button type="submit" name="answer" value="cancel">Cancel request</button>
+              <button type="submit" formnovalidate name="answer" value="decline">Decline</button>
+              <button type="submit" formnovalidate name="answer" value="cancel">Cancel request</button>
             </div>` : nothing}
           </form>`}
     </article>`;
@@ -95,16 +95,13 @@ abstract class InteractionsElement extends LitElement {
     }
     if (field.kind === "boolean") return html`<label class="check"><input type="checkbox" name=${field.name}
       ?checked=${field.hasDefault && field.defaultValue === true}>${field.label}${note}</label>`;
-    if (field.kind === "enum") return html`<label>${field.label}<select name=${field.name} ?required=${field.required}>
+    if (field.kind === "enum") return html`<label>${field.label}<select name=${field.name}>
       ${!field.required ? html`<option value="">Choose…</option>` : nothing}
       ${field.options.map((option) => html`<option value=${JSON.stringify(option.value)}
         ?selected=${field.hasDefault && JSON.stringify(option.value) === JSON.stringify(field.defaultValue)}>${option.label}</option>`)}
     </select>${note}</label>`;
     return html`<label>${field.label}<input name=${field.name} type=${field.kind === "number" ? "number" : "text"}
-      ?required=${field.required} step=${field.kind === "number" ? (field.integer ? "1" : "any") : nothing}
-      min=${field.minimum ?? nothing} max=${field.maximum ?? nothing}
-      minlength=${field.minLength ?? nothing} maxlength=${field.maxLength ?? nothing}
-      pattern=${field.pattern ?? nothing}
+      step=${field.kind === "number" ? (field.integer ? "1" : "any") : nothing}
       value=${field.hasDefault && (typeof field.defaultValue === "string" || typeof field.defaultValue === "number")
         ? String(field.defaultValue) : ""}>${note}</label>`;
   }

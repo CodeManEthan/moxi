@@ -73,25 +73,22 @@ var Ft=globalThis,Kt=Ft.ShadowRoot&&(Ft.ShadyCSS===void 0||Ft.ShadyCSS.nativeSha
       <h3>${ys(t)}</h3>
       ${a?u`<p class="dim">${a}</p>`:c}
       ${t.detail.rawInput!==null?u`<pre>${t.detail.rawInput}</pre>`:c}
-      ${r?t.kind==="permission"?u`<div class="answers" aria-label="Permission options">${i?t.options.map(l=>u`<button type="button" @click=${()=>{this.answer(t,{option:l.option})}}>${l.name}</button>`):c}</div>`:u`<form @submit=${l=>this.question(l,t,o)}>
+      ${r?t.kind==="permission"?u`<div class="answers" aria-label="Permission options">${i?t.options.map(l=>u`<button type="button" @click=${()=>{this.answer(t,{option:l.option})}}>${l.name}</button>`):c}</div>`:u`<form novalidate @submit=${l=>this.question(l,t,o)}>
             <div class="fields">${o.map(l=>this.field(l))}</div>
             ${gs(o)?u`<p class="dim">One required field can't be answered here, so this question can only be declined or cancelled.</p>`:c}
             ${i?u`<div class="answers">
               ${gs(o)?c:u`<button class="primary" type="submit" name="answer" value="accept">Answer</button>`}
-              <button type="submit" name="answer" value="decline">Decline</button>
-              <button type="submit" name="answer" value="cancel">Cancel request</button>
+              <button type="submit" formnovalidate name="answer" value="decline">Decline</button>
+              <button type="submit" formnovalidate name="answer" value="cancel">Cancel request</button>
             </div>`:c}
           </form>`:u`<p class="dim">${Si(t)}</p>`}
     </article>`}field(t){let s=t.description?u`<span class="dim">${t.description}</span>`:c;return t.kind==="unsupported"?u`<p class="dim">${t.label} can't be answered here.${s}</p>`:t.kind==="boolean"?u`<label class="check"><input type="checkbox" name=${t.name}
-      ?checked=${t.hasDefault&&t.defaultValue===!0}>${t.label}${s}</label>`:t.kind==="enum"?u`<label>${t.label}<select name=${t.name} ?required=${t.required}>
+      ?checked=${t.hasDefault&&t.defaultValue===!0}>${t.label}${s}</label>`:t.kind==="enum"?u`<label>${t.label}<select name=${t.name}>
       ${t.required?c:u`<option value="">Choose…</option>`}
       ${t.options.map(r=>u`<option value=${JSON.stringify(r.value)}
         ?selected=${t.hasDefault&&JSON.stringify(r.value)===JSON.stringify(t.defaultValue)}>${r.label}</option>`)}
     </select>${s}</label>`:u`<label>${t.label}<input name=${t.name} type=${t.kind==="number"?"number":"text"}
-      ?required=${t.required} step=${t.kind==="number"?t.integer?"1":"any":c}
-      min=${t.minimum??c} max=${t.maximum??c}
-      minlength=${t.minLength??c} maxlength=${t.maxLength??c}
-      pattern=${t.pattern??c}
+      step=${t.kind==="number"?t.integer?"1":"any":c}
       value=${t.hasDefault&&(typeof t.defaultValue=="string"||typeof t.defaultValue=="number")?String(t.defaultValue):""}>${s}</label>`}question(t,s,r){if(t.preventDefault(),!(!ne()||nn()))return;let o=t.submitter?.value??"accept";if(o!=="accept"){this.answer(s,{action:o});return}let a=t.currentTarget,l=new FormData(a),d={};for(let p of r)if(p.kind!=="unsupported")if(p.kind==="boolean")d[p.name]=l.has(p.name);else{let f=l.get(p.name);if(typeof f!="string"||f==="")continue;if(p.kind==="number")d[p.name]=Number(f);else if(p.kind==="enum")try{d[p.name]=JSON.parse(f)}catch{d[p.name]=f}else d[p.name]=f}let h=_i(r,d);if(h.length>0){this.message=h[0],this.requestUpdate();return}this.answer(s,{action:o,content:JSON.stringify(d)})}},Ei=[mu,T`
   .interaction { border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); padding: 10px; background: var(--moxi-bg); }
   .interaction h3, .interaction p, .interaction pre { margin: 0 0 6px; }

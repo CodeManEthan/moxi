@@ -473,6 +473,77 @@ def test_the_confirmed_phone_answer_reads_its_status_back(full_shell, ui_context
     assert turns.posts[0][1]["option"] == "once"
 
 
+def limited_question() -> dict:
+    ask = interaction("question", "question-1")
+    ask["schema"] = json.dumps({
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+            "name": {"type": "string", "title": "Name"},
+            "code": {"type": "string", "title": "Code", "maxLength": 10,
+                     "pattern": "[0-9]+"},
+        },
+    })
+    return ask
+
+
+def open_limited_question(page: Any) -> tuple[Any, TurnsRoutes]:
+    turns = TurnsRoutes(page, items=[
+        chat_item("reply", 10, role="assistant", text="I need two answers."),
+        chat_item("question", 30, kind="interaction", ask=limited_question()),
+    ])
+    panel = open_session(page)
+    return panel.locator("moxi-sessions-chat").get_by_label("Tell the agent"), turns
+
+
+def wait_posts(turns: TurnsRoutes) -> list:
+    for _ in range(50):
+        if turns.posts:
+            return turns.posts
+        time.sleep(0.1)
+    return turns.posts
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_decline_sends_with_an_empty_required_and_an_over_limit_field(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    question, turns = open_limited_question(page)
+    question.get_by_label("Code").fill("abc12345678")
+    expect(question.get_by_label("Code")).to_have_value("abc12345678")
+    question.get_by_role("button", name="Decline", exact=True).click()
+    assert wait_posts(turns) == [("answer", {"session": SESSION,
+                                             "interaction": "question-1",
+                                             "action": "decline"})]
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_cancel_request_sends_with_an_empty_required_and_an_over_limit_field(
+        full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    question, turns = open_limited_question(page)
+    question.get_by_label("Code").fill("abc12345678")
+    expect(question.get_by_label("Code")).to_have_value("abc12345678")
+    question.get_by_role("button", name="Cancel request", exact=True).click()
+    assert wait_posts(turns) == [("answer", {"session": SESSION,
+                                             "interaction": "question-1",
+                                             "action": "cancel"})]
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_a_value_matching_the_pattern_in_its_middle_is_answered(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    question, turns = open_limited_question(page)
+    question.get_by_label("Name").fill("Ada")
+    question.get_by_label("Code").fill("abc123")
+    question.get_by_role("button", name="Answer", exact=True).click()
+    posts = wait_posts(turns)
+    assert len(posts) == 1 and posts[0][0] == "answer"
+    assert json.loads(posts[0][1]["content"]) == {"name": "Ada", "code": "abc123"}
+
+
 def test_the_phone_reaches_sessions_page_and_its_one_read_but_no_desk_read(
         tmp_path_factory):
     _phone = pytest.importorskip("moxi_ui.testing.phone", reason="ui is not installed")
