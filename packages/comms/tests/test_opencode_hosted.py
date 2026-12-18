@@ -1,7 +1,7 @@
 """The real turns OpenCode host behind comms' OpenCode wrapper, over turns' fake OpenCode
 server (`packages/turns/tests/fake_opencode.py`) as the `opencode` on PATH. The stand-in
-also answers the reads comms makes of OpenCode itself: `db path`, `debug config` and the
-model refresh and listing."""
+also answers the reads turns' host and comms' model choice make of OpenCode itself:
+`db path`, `debug config` and the model refresh and listing."""
 
 from __future__ import annotations
 
@@ -152,8 +152,7 @@ def test_mail_reaches_the_hosted_session_and_settles_at_its_turns_end(
         assert record["session_id"] == session and record["layer_one"]
         kinds = [r["read"] for r in reads(records)]
         assert {"db path", "debug config"} <= set(kinds)
-        # turns' shell lookup runs `debug config` with no launch config; comms' own
-        # reads run under it.
+        # The host's report reads run under the launch config it sets.
         probe = [r for r in reads(records) if r["read"] == "db path"][0]
         config = json.loads(probe["config"])
         assert config["instructions"] and "model" not in config
@@ -239,6 +238,44 @@ def test_a_roster_launch_runs_on_the_model_it_chose(rig, tmp_path, spawn):  # no
     finally:
         output = stop(proc)
     assert proc.returncode == 0, output
+
+
+def test_register_takes_the_cache_facts_from_the_turns_report(rig, tmp_path):
+    from opencode_host_kit import hosted_adapter
+
+    adapter, session = hosted_adapter(
+        rig, tmp_path, db_path="host.db",
+        agent_model={"agent": "build", "model": "fakeprovider/fake-model"})
+    adapter.session = session
+    adapter.thread_id = session.session_id
+    report = adapter.session_report(register=True)
+    assert report["cache_source"] == "host.db"
+    assert report["agent_model"] == {"agent": "build", "model": "fakeprovider/fake-model"}
+    assert session.refresh_calls == 1
+    session.cache_source = "newer.db"
+    session.agent_model = {"agent": "plan", "model": None}
+    report = adapter.session_report(register=True)
+    assert report["cache_source"] == "newer.db"
+    assert report["agent_model"] == {"agent": "plan", "model": None}
+    assert session.refresh_calls == 2
+
+
+def test_a_report_with_no_session_or_no_host_read_carries_neither_fact(rig, tmp_path):
+    from opencode_host_kit import hosted_adapter
+
+    adapter, session = hosted_adapter(rig, tmp_path, fail_reads=True)
+    report = adapter.session_report(register=True)
+    assert "cache_source" not in report and report["agent_model"] is None
+    adapter.session = session
+    adapter.thread_id = session.session_id
+    report = adapter.session_report(register=True)
+    assert "cache_source" not in report and report["agent_model"] is None
+
+
+def test_default_agent_model_is_turns_function():
+    import moxi_turns
+
+    assert opencode_record.default_agent_model is moxi_turns.opencode.default_agent_model
 
 
 def _events(records: Path) -> list:

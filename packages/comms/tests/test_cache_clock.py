@@ -904,9 +904,10 @@ def oc_wrapper(rig, tmp_path):
 def test_register_carries_the_db_and_the_agent_model(rig, oc_wrapper, tmp_path):
     db = tmp_path / "data" / "opencode.db"
     oc_wrapper(db_path=str(db))
-    b = binding(rig)
-    assert b.cache_source == str(db)
-    assert b.agent_model == {"agent": "build", "model": "anthropic/claude-x"}
+    # The facts ride the ready report the found session gives, and each later
+    # register asks the turns session for its answer again.
+    assert wait_until(lambda: binding(rig).cache_source == str(db))
+    assert binding(rig).agent_model == {"agent": "build", "model": "anthropic/claude-x"}
 
 
 def test_commands_that_fail_report_nothing(rig, oc_wrapper):
