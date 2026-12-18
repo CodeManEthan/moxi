@@ -22,6 +22,7 @@ pending_client = None
 pending_interaction = None
 pending_session = None
 loads = 0
+news = 0
 
 CONFIG_OPTIONS = [{"id": "model", "name": "Model", "category": "model", "type": "select",
                    "currentValue": "fast",
@@ -32,12 +33,13 @@ LEGACY_MODES = {"currentModeId": "ask",
                                    {"id": "code", "name": "Code"}]}
 
 
-def opened(value: dict) -> dict:
-    """A session/new or session/load result, with the options FAKE_ACP_OPTIONS names."""
-    kind = os.environ.get("FAKE_ACP_OPTIONS")
-    if kind == "config":
+def opened(value: dict, kind: str | None = None) -> dict:
+    """A session/new or session/load result, with the options its kind names."""
+    if kind is None:
+        kind = os.environ.get("FAKE_ACP_OPTIONS")
+    if kind in ("config", "both"):
         value["configOptions"] = CONFIG_OPTIONS
-    elif kind == "legacy":
+    if kind in ("legacy", "both"):
         value["modes"] = LEGACY_MODES
     return value
 
@@ -80,8 +82,10 @@ for line in sys.stdin:
             },
         })
     elif method == "session/new":
+        news += 1
         session_id = str(uuid.uuid4())
-        result(request_id, opened({"sessionId": session_id}))
+        clear_kind = os.environ.get("FAKE_ACP_CLEAR_OPTIONS") if news > 1 else None
+        result(request_id, opened({"sessionId": session_id}, clear_kind))
         if os.environ.get("FAKE_ACP_UPDATE_ON_NEW"):
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": session_id,

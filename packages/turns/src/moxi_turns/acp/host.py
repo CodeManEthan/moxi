@@ -509,7 +509,7 @@ class AcpHost(Harness):
                     self._call("session/close", {"sessionId": self.session_id})
                 self._first_prompt_context = None
                 response = self._open_session(self._start_context, resume=False)
-                self._remember_options(response)
+                self._remember_options(response, replace=True)
                 session_id = response.get("sessionId")
                 if not isinstance(session_id, str) or not session_id:
                     raise ProtocolError("session/new returned no sessionId")
@@ -980,18 +980,25 @@ class AcpHost(Harness):
                     self._replaying = False
         return self._chat.read(since)
 
-    def _remember_options(self, source: object) -> None:
+    def _remember_options(self, source: object, *, replace: bool = False) -> None:
         if not isinstance(source, dict):
+            if replace:
+                with self._lock:
+                    self._config_options = []
+                    self._legacy_modes = {}
             return
         options = source.get("configOptions")
-        if isinstance(options, list):
-            with self._lock:
+        modes = source.get("modes")
+        with self._lock:
+            if isinstance(options, list):
                 self._config_options = [copy.deepcopy(one) for one in options
                                         if isinstance(one, dict)]
-        modes = source.get("modes")
-        if isinstance(modes, dict):
-            with self._lock:
+            elif replace:
+                self._config_options = []
+            if isinstance(modes, dict):
                 self._legacy_modes = copy.deepcopy(modes)
+            elif replace:
+                self._legacy_modes = {}
 
     def options(self) -> list[dict]:
         with self._lock:

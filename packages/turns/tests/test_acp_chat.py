@@ -247,6 +247,25 @@ def test_clear_replaces_the_config_options_with_the_new_sessions_values(turns_en
         assert host.options()[0]["currentValue"] == "fast"
 
 
+@pytest.mark.parametrize(("clear_kind", "expected"), [
+    ("none", []),
+    ("config", [("model", "fast")]),
+    ("legacy", [("mode", "ask")]),
+    ("both", [("model", "fast"), ("mode", "ask")]),
+])
+def test_clear_remembers_only_what_the_replacement_session_offers(
+        turns_env, tmp_path, clear_kind, expected):
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "both",
+           "FAKE_ACP_CLEAR_OPTIONS": clear_kind}
+    with hosted(tmp_path, env=env) as (host, _):
+        assert [(row["id"], row["currentValue"]) for row in host.options()] == [
+            ("model", "fast"), ("mode", "ask")]
+        assert host.option_set("model", "deep") is True
+        assert host.option_set("mode", "code") is True
+        host.command(CommandRequest("clear-options", "clear"))
+        assert [(row["id"], row["currentValue"]) for row in host.options()] == expected
+
+
 def test_legacy_modes_read_as_one_mode_option_and_set_by_set_mode(turns_env, tmp_path):
     log = tmp_path / "agent.jsonl"
     env = {**os.environ, "FAKE_ACP_OPTIONS": "legacy", "FAKE_ACP_LOG": str(log)}
