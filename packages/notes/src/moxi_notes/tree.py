@@ -40,9 +40,11 @@ the copy lacks is listed in `left_out` with why.
   exFAT) the ctime can follow the mtime, so a file rewritten after the moment can be
   copied with its new text when its mtime is set back, and on FAT32, whose times go in
   steps of 2 s, when it was rewritten less than 2 s after the moment. A link, a pipe or
-  another file put at a file's path while the folder is copied is left out too. A file
-  another program holds a lease on (Linux) is waited for, and `NotesError` names it when
-  the lease outlasts the wait. A `.git` entry is never copied.
+  another file put at a file's path while the folder is copied is left out too, and so
+  are the files of a folder found to be a link or another folder than the one listed,
+  each file by its own path or the folder by its. A file another program holds a lease
+  on (Linux) is waited for, and `NotesError` names it when the lease outlasts the wait.
+  A `.git` entry is never copied.
 
 Either way, a path one of the `exclude` globs matches is left out as `excluded` (globs
 under the folder, `/` between names, as the exports table's `exclude`: `**` any run of
@@ -115,8 +117,9 @@ def tree_at(at: float, source_dir, dest, *, exclude=()) -> TreeAt:
     and must be absent or an empty folder outside `source_dir`. Raises `Refused` for a
     missing source folder, a `dest` inside it or holding anything, or a git work tree
     with no commit to export, and `NotesError` when git can't be run or fails for a
-    folder in a work tree, or when another program keeps its lease on a file; what was
-    written by then stays in `dest`, for the caller to remove."""
+    folder in a work tree, when another program keeps its lease on a file, or when
+    `source_dir` is replaced while it is copied; what was written by then stays in
+    `dest`, for the caller to remove."""
     source_dir, dest = Path(source_dir), Path(dest)
     for path in (source_dir, dest):
         if not path.is_absolute():
@@ -309,9 +312,32 @@ def _leave_uncommitted(run, prefix: str, head: str, held: set[str],
 # -- a folder in no work tree -----------------------------------------------------------
 
 def _copy_before(at: float, source_dir: Path, written: _Written) -> None:
-    """Copy each file of `source_dir` with every time before `at` into `written`."""
+    """Copy each file of `source_dir` with every time before `at` into `written`, each
+    only from the folder it was listed in.
+
+    A folder's identity is taken when its parent is listed and looked at again once it is
+    listed itself, and before and after each of its files is read. One that is a link or
+    another folder by then is left out, or the file is."""
+
+    def identity(path: Path) -> tuple[int, int, int] | None:
+        """What is at `path`, a link itself but at `source_dir`; None for nothing. A look
+        at the path, since on Windows a listing's own entry holds no file number."""
+        try:
+            found = path.stat(follow_symlinks=path == source_dir)
+        except OSError:
+            return None
+        return found.st_dev, found.st_ino, stat.S_IFMT(found.st_mode)
+
+    waiting = {source_dir: identity(source_dir)}
+    swapped = []
     for top, dirs, names in os.walk(source_dir):
         top_dir = Path(top)
+        listed = waiting.pop(top_dir)
+        below = {name: identity(top_dir / name) for name in dirs}
+        if identity(top_dir) != listed:
+            swapped.append(top_dir)
+            dirs.clear()
+            continue
         kept = []
         for name in sorted(dirs):
             path = top_dir / name
@@ -323,6 +349,7 @@ def _copy_before(at: float, source_dir: Path, written: _Written) -> None:
                     written.leave(rel, "symlink")
                 continue
             kept.append(name)
+            waiting[path] = below[name]
         dirs[:] = kept
         for name in sorted(names):
             if name == ".git":
@@ -330,7 +357,15 @@ def _copy_before(at: float, source_dir: Path, written: _Written) -> None:
             path = top_dir / name
             rel = path.relative_to(source_dir).as_posix()
             if not written.excluded(rel):
-                _copy_one(at, path, rel, written)
+                _copy_one(at, path, rel, written, lambda: identity(top_dir) == listed)
+    # The walk passes over a folder that has become a link, and says nothing.
+    swapped += [path for path, listed in waiting.items() if identity(path) != listed]
+    for path in swapped:
+        if path == source_dir:
+            raise NotesError(f"{source_dir} was replaced while it was copied", "try again")
+        rel = path.relative_to(source_dir).as_posix()
+        if not written.excluded(rel):
+            written.leave(rel, "symlink" if path.is_symlink() else "changed")
 
 
 def _times(found: os.stat_result) -> tuple[float, ...]:
@@ -368,8 +403,27 @@ def _read_held(path: Path, found: os.stat_result) -> tuple[bytes, os.stat_result
         time.sleep(LEASE_POLL_S)
 
 
-def _copy_one(at: float, path: Path, rel: str, written: _Written) -> None:
-    """Copy one file when every time kept for it is before `at`.
+def _copy_one(at: float, path: Path, rel: str, written: _Written, in_place) -> None:
+    """Copy one file when every time kept for it is before `at` and `in_place()`, which
+    says its folder is still the one listed, holds before and after the read."""
+    why, data, executable = "changed", b"", False
+    if in_place():
+        try:
+            why, data, executable = _read_before(at, path)
+        except OSError:
+            if in_place():
+                raise
+        if not in_place():
+            why = "changed"
+    if why is not None:
+        written.leave(rel, why)
+        return
+    written.file(rel, data, executable=executable)
+
+
+def _read_before(at: float, path: Path) -> tuple[str | None, bytes, bool]:
+    """`(why, data, executable)` for one file: `why` it is left out, or None when every
+    time kept for it is before `at`.
 
     The open file decides: its kind, its times before and after the read, and that it is
     the file first seen at `path`, so a link, a pipe or another file put there since is
@@ -398,9 +452,8 @@ def _copy_one(at: float, path: Path, rel: str, written: _Written) -> None:
             if max(_times(held)) >= at:
                 why = "changed"
     if why is not None:
-        written.leave(rel, why)
-        return
-    written.file(rel, data, executable=bool(held.st_mode & 0o111))
+        return why, b"", False
+    return None, data, bool(held.st_mode & 0o111)
 
 
 # -- writing ----------------------------------------------------------------------------

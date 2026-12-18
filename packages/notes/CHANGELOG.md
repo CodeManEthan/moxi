@@ -11,7 +11,8 @@
   some time after it was made, where it left every such file out as `changed`, and leaves
   out a file moved into the folder, renamed or given an older modification time after the
   moment, as it does on Linux and macOS. On every system a link, a pipe or another file
-  put at a file's path while the folder is copied is left out, never followed or waited on.
+  put at a file's path while the folder is copied is left out, never followed or waited
+  on, and so are the files of a folder swapped for a link or another folder.
   On Linux a file another program holds a lease on is waited for, up to 50 seconds, then
   named in the error.
 - A new `sets` setting names the secrets sets that judge files and commit authors,
