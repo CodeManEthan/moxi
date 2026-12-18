@@ -42,6 +42,14 @@ METADATA_UPDATES = frozenset({
 })
 
 
+def _option(given: dict) -> dict:
+    """A permission option as an interaction holds it: its ACP `optionId` as `option`."""
+    out = dict(given)
+    if "optionId" in out:
+        out["option"] = out.pop("optionId")
+    return out
+
+
 def _chosen_kind(record: dict, payload: dict) -> str | None:
     """The kind of what answered an interaction: the chosen permission option's
     kind, the cancelled outcome, or a question's action. Never its text or input."""
@@ -741,8 +749,8 @@ class AcpHost(Harness):
 
         tool, reads_name = self._tool_name(call)
         kind = call.get("kind")
-        fallback_tool = None if reads_name else (
-            kind if isinstance(kind, str) and kind else "unknown")
+        kind = kind if isinstance(kind, str) and kind else "unknown"
+        fallback_tool = None if reads_name else kind
         raw = call.get("rawInput")
         tool_input = raw if isinstance(raw, dict) else {}
         agent_id = record.get("agent_id")
@@ -753,7 +761,7 @@ class AcpHost(Harness):
         entries = self.guards.entries
         # The call-step entries judge the call as if at the tool call.
         call_step = decide(entries, tool, tc.agent_id, tool_input, step="call",
-                           fallback_tool=fallback_tool)
+                           fallback_tool=fallback_tool, kind=kind)
         if call_step.ask:
             answer = self.guards.ask(tc, call_step.ask, step="call")
             if answer.deny is not None:
@@ -763,7 +771,7 @@ class AcpHost(Harness):
         allowed = False
         if deny is None:
             ask_step = decide(entries, tool, tc.agent_id, tool_input, step="ask",
-                              fallback_tool=fallback_tool)
+                              fallback_tool=fallback_tool, kind=kind)
             if ask_step.deny is not None:
                 deny = ask_step.deny
             elif ask_step.ask:
@@ -816,7 +824,7 @@ class AcpHost(Harness):
                   "rawInput": call.get("rawInput")}
         record = self._open_interaction(
             "permission", str(call.get("title") or "permission"), detail,
-            [dict(o) for o in options if isinstance(o, dict)], None,
+            [_option(o) for o in options if isinstance(o, dict)], None,
             params.get("sessionId"))
         reply = Reply()
         with self._lock:
@@ -847,7 +855,8 @@ class AcpHost(Harness):
                           agent_id=agent_id, tool=self.profile.question_tool,
                           input={}, cwd=self.cwd, env=self.env)
             ask_step = decide(self.guards.entries, self.profile.question_tool,
-                              agent_id, {}, step="ask")
+                              agent_id, {}, step="ask",
+                              kind=self.profile.question_tool)
             deny = ask_step.deny
             if deny is None and ask_step.ask:
                 deny = self.guards.ask(tc, ask_step.ask, step="ask",
