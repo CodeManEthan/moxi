@@ -666,7 +666,9 @@ class Session:
         """Hand this session's report to its endpoint, which keeps it for the check at
         the session's Stop. Answers `{held, reason, invocation}`: `held` true with
         `reason` the held answer (`report.HELD`, or `report.HELD_ONE_WORD` in a Claude
-        Code fork), or, with `finding`, the sent answer; false with a refusal. A finding
+        Code fork; for the first report after a steer with `restart_limit`,
+        `report.HELD_AFTER_PROMPT` or its one-word form), or, with `finding`, the sent
+        answer; false with a refusal. A finding
         is unchecked and changes no candidate, tries or invocation state; it names its
         `topic` when the duty groups findings by topic. With no `text`, `topics` names
         the duty's topics (names separated by commas), and `topic` with `done` sends
@@ -779,7 +781,8 @@ class Session:
         saying so. The delivery's `limit_restarted` says whether they started again. It is
         for a child launched as a session of its own; in any other session, with no
         seconds limit, or where an endpoint is too old for it, the text goes in and
-        nothing restarts."""
+        nothing restarts. The answer to that child's next report asks it to search for the
+        prompt first, whether or not the limit restarted."""
         _check_text(text)
         ref = check_ref(ref)
         params: dict[str, Any] = {"text": text, **_asker(by, senders)}

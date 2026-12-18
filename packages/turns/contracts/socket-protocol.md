@@ -1002,7 +1002,12 @@ refuses with `"your report is still being checked; stop again"`. For a child rep
 its parent the endpoint first writes the text as the invocation's held copy, so the report
 outlives the child's process. It answers `{held: true, reason, invocation}`, with `reason`
 `"report held: the check runs when you stop. Stop now."`, or, in a Claude Code fork,
-`"report held: the check runs when you stop. End with one word."`. It answers `{held:
+`"report held: the check runs when you stop. End with one word."`. The first report after a
+`steer` with `restart_limit` is answered `"report held: the check runs when you stop. The
+person's next prompt reached you while you worked. If you have not searched for it, do that
+now and send a new report; else stop now."` (`end with one word.` in a Claude Code fork),
+unless the harness did not take that steer or the run limit refuses the turn's tools; a Stop
+that quotes such a steer says the same. It answers `{held:
 false, reason: "no-report-owed", invocation}` when the session owes no report now (no
 `MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is sent
 anywhere by this call. `text` is non-empty and at most 200000 characters. The `moxi turns

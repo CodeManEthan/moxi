@@ -495,7 +495,7 @@ class Rpc:
             elif finding:
                 answer = reporter.finding(text, topic=topic)
             else:
-                answer = reporter.hold(text)
+                answer = self.ep.hold_report(text)
         except report.NoReportOwed:
             return {"held": False, "reason": report.NO_REPORT_OWED,
                     "invocation": reporter.duty.invocation}

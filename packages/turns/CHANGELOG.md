@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `Session.steer` and the wire's `steer` take `restart_limit`, which says the text is a
+  prompt the person typed. In a child that owes its parent a report, the run limit's
+  seconds count again from that steer, for the run-limit guard, the child's Stop and the
+  refusal of late steers alike; the child reads one line naming its seconds, and the
+  seconds' warning can come again. The calls used stay counted. `Delivery.limit_restarted`
+  says whether the seconds started again. They do on Claude Code and Pi sessions with an
+  endpoint of their own; not for a child run headless on a Claude host, nor for one that
+  reports to its caller. A steer the harness does not take brings the earlier start back.
+- The child's endpoint then tells its parent's, through the new call
+  `invocation.renew_life` (`Session.renew_life`), so the child's life bound there counts
+  again too. Where the parent's endpoint is too old for the call, or has not answered,
+  nothing restarts and the steer goes in as before. The module's interface number is 8.
+- The first report a child hands in after such a steer is answered with a request to
+  search for the prompt and send a new report, where before it was only told to stop, and
+  a Stop that quotes such a steer asks the same. Neither does once the run limit refuses
+  the child's tools.
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and

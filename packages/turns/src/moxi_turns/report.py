@@ -15,7 +15,10 @@ place it is accepted:
   endpoint. The endpoint keeps it as the invocation's **candidate**, replacing an earlier
   one, and answers that it is held and checked when the agent stops (`HELD`; a Claude
   Code fork is also told to end with one word, `HELD_ONE_WORD`); nothing goes anywhere
-  yet. With no invocation open the command is refused `no-report-owed`.
+  yet. The first candidate after a steer that carried a prompt the person typed (`steer`
+  with `restart_limit`) is answered `HELD_AFTER_PROMPT` instead: search for it if that is
+  not done, and send a new report. With no invocation open the command is refused
+  `no-report-owed`.
 - The candidate's check (`check`) starts at once, on the reporter's one check thread,
   outside every lock. Its verdict is kept with the candidate it was made for, with how
   long it took (`check_ms`). A newer candidate makes a running check's verdict stale: it
@@ -61,6 +64,8 @@ place it is accepted:
   Every such steer taken in the turn the fork has not seen is quoted to it once, refusing
   the Stop without counting against `tries`: one taken after the candidate was kept, or
   not yet confirmed by the harness when it was, or, with no candidate, any not quoted yet.
+  A quote that holds a prompt the person typed asks for the search too. Neither does once
+  the run limit refuses the turn's tools, nor for a steer the harness did not take.
   A Stop let through marks the turn ending before the parent is told, and every later
   steer is refused `idle`, as is every steer from another session once the turn has run
   past its run limit's seconds (`run_limit`).
@@ -171,6 +176,13 @@ TARGETS = ("parent", "caller")
 HELD = "report held: the check runs when you stop. Stop now."
 #: The answer to a Claude Code fork's candidate (`Reporter.end_in_one_word`).
 HELD_ONE_WORD = "report held: the check runs when you stop. End with one word."
+#: The answers to the first candidate after a prompt the person typed was steered in: to
+#: any child's, and to a Claude Code fork's.
+HELD_AFTER_PROMPT = (
+    "report held: the check runs when you stop. The person's next prompt reached you while "
+    "you worked. If you have not searched for it, do that now and send a new report; else "
+    "stop now.")
+HELD_AFTER_PROMPT_ONE_WORD = HELD_AFTER_PROMPT.replace("stop now.", "end with one word.")
 #: The answer after a finding was posted.
 FINDING_SENT = "finding sent"
 #: The fewest and most topics a child grouping findings by topic names.
@@ -183,6 +195,12 @@ TOPIC_DONE = "topic done"
 NO_REPORT_OWED = "no-report-owed"
 #: The refusal of a stop with no candidate.
 NOT_SENT = "no report sent: run moxi turns report"
+#: What the refusal of a stop adds when the steers it quotes hold a prompt the person
+#: typed: with a candidate held, and with none.
+QUOTED_PROMPT = ("The person's next prompt is among these. If you have not searched for it, "
+                 "do that now and send a new report; else stop again.")
+QUOTED_PROMPT_NO_REPORT = ("The person's next prompt is among these. If you have not "
+                           "searched for it, do that before you report.")
 #: The outcomes the log records.
 OUTCOMES = ("passed", "nothing-found", "failed", "undeliverable", "unchecked", "late",
             "parent-gone", "child-gone")
@@ -694,6 +712,10 @@ class _State:
     #: the candidate was kept, or quoted in a refusal.
     confirmed: set[str] = field(default_factory=set)
     seen: set[str] = field(default_factory=set)
+    #: The steers that carried a prompt the person typed, and those of them no candidate's
+    #: answer has named yet. One the harness did not take leaves both.
+    prompts: set[str] = field(default_factory=set)
+    prompts_unanswered: set[str] = field(default_factory=set)
     #: A steer from `await_by` was taken.
     awaited: bool = False
     #: Past the limit with no candidate, the stop was refused once (`SEND_NOW`).
@@ -774,15 +796,18 @@ class Reporter:
                 or self._s.state == "announced"
 
     def end_in_one_word(self) -> None:
-        """Answer each later candidate `HELD_ONE_WORD`: this launch is a Claude Code fork,
-        whose closing reply should be as short as it can be."""
+        """Answer each later candidate `HELD_ONE_WORD` (after a prompt,
+        `HELD_AFTER_PROMPT_ONE_WORD`): this launch is a Claude Code fork, whose closing
+        reply should be as short as it can be."""
         self._one_word = True
 
-    def hold(self, text: str) -> str:
+    def hold(self, text: str, *, can_search: bool = True) -> str:
         """Keep `text` as the open invocation's candidate, answering `HELD`, or
         `HELD_ONE_WORD` after `end_in_one_word`: written as the held copy first (for a
-        parent target), then its check started on the check thread. Raises
-        `NoReportOwed`."""
+        parent target), then its check started on the check thread. The first candidate
+        after a prompt the person typed (`steered_in`) is answered `HELD_AFTER_PROMPT`, or
+        its one-word form, unless the run limit refuses the turn's tools (`can_search`
+        False). Raises `NoReportOwed`."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError("a report is non-empty text")
         if len(text) > TEXT_MAX:
@@ -797,6 +822,8 @@ class Reporter:
                 held.candidate, held.held_at = text, time.time()
                 held.verdict, held.check_ms = None, None
                 held.seen.update(held.confirmed)
+                after_prompt = can_search and bool(held.prompts_unanswered)
+                held.prompts_unanswered.clear()
                 self._state_cond.notify_all()
             if duty.target == "parent":
                 written = self._write_copy(held_copy.entry(
@@ -811,6 +838,8 @@ class Reporter:
                  self._session(), duty.invocation, len(text), count)
         self._start_check(held, count, text, duty)
         self._call_wake()
+        if after_prompt:
+            return HELD_AFTER_PROMPT_ONE_WORD if self._one_word else HELD_AFTER_PROMPT
         return HELD_ONE_WORD if self._one_word else HELD
 
     def finding(self, text: str, *, topic: str | None = None) -> str:
@@ -966,15 +995,28 @@ class Reporter:
             self._s.claim = credential if isinstance(credential, str) else None
         return self._s.claim
 
-    def steered_in(self, delivery_id: str, text: str, by: str | None) -> None:
+    def steered_in(self, delivery_id: str, text: str, by: str | None, *,
+                   from_person: bool = False) -> None:
         """A steer from another session was taken into the turn (the endpoint tells it
-        under the lock that decides the Stop). Kept only while the invocation is open."""
+        under the lock that decides the Stop). Kept only while the invocation is open.
+        `from_person`: its text is a prompt the person typed, so the next candidate's
+        answer and a quote of it ask for a search."""
         with self._s.lock:
             if self._s.state != "open":
                 return
             self._s.steers[delivery_id] = (by, text)
+            if from_person:
+                self._s.prompts.add(delivery_id)
+                self._s.prompts_unanswered.add(delivery_id)
             if self.duty.await_by is not None and by == self.duty.await_by:
                 self._s.awaited = True
+
+    def prompt_not_taken(self, delivery_id: str) -> None:
+        """The turn did not take the steer `delivery_id`: no answer or quote asks for a
+        search on its account. It stays among the steers a Stop quotes."""
+        with self._s.lock:
+            self._s.prompts.discard(delivery_id)
+            self._s.prompts_unanswered.discard(delivery_id)
 
     def confirmed(self, delivery_id: str) -> None:
         """The harness confirmed it took the steer `delivery_id`."""
@@ -1046,7 +1088,8 @@ class Reporter:
             return True
 
     def decide(self, judged: tuple[str | None, Verdict] | None, *,
-               past_limit: bool = False) -> tuple[str | None, Callable[[], None] | None]:
+               past_limit: bool = False, can_search: bool = True) \
+            -> tuple[str | None, Callable[[], None] | None]:
         """The Stop's decision from `judge`'s answer: a refusal's reason, or None and
         the act that answers the end it decided (None when it decided none). Quick and
         local, so the endpoint takes it under the lock it admits steers under; once it
@@ -1055,7 +1098,10 @@ class Reporter:
 
         A candidate still `checking` refuses `CHECKING` before `AWAITING`; past the run
         limit's seconds `as-is` accepts it as it is and `checked` ends the invocation
-        `unchecked`, as does the Stop that spends the last try on `CHECKING`."""
+        `unchecked`, as does the Stop that spends the last try on `CHECKING`.
+
+        `can_search` False: the run limit refuses the turn's tools, so a quote asks for no
+        search."""
         if judged is None:
             return None, None
         text, verdict = judged
@@ -1067,7 +1113,8 @@ class Reporter:
             unseen = [i for i in self._s.steers if i not in self._s.seen]
             if unseen:
                 self._s.seen.update(unseen)
-                reason = self._quote(unseen, has_candidate=has_candidate)
+                reason = self._quote(unseen, has_candidate=has_candidate,
+                                     can_search=can_search and not past_limit)
                 log.info("report.refused session=%s invocation=%s: %d steer(s) quoted",
                          self._session(), self.duty.invocation, len(unseen))
                 return reason, None
@@ -1121,8 +1168,9 @@ class Reporter:
             self._s.state = "announced"
             return None, lambda: self._accept(text or "")
 
-    def _quote(self, unseen: list[str], *, has_candidate: bool) -> str:
-        """Under the state lock: the refusal quoting each steer the fork has not seen."""
+    def _quote(self, unseen: list[str], *, has_candidate: bool, can_search: bool) -> str:
+        """Under the state lock: the refusal quoting each steer the fork has not seen. One
+        that quotes a prompt the person typed asks for its search when `can_search`."""
         head = ("these reached you after your report was kept; read them, and if they "
                 "change it, send it again with `moxi turns report`; then stop again"
                 if has_candidate else
@@ -1131,6 +1179,8 @@ class Reporter:
         for delivery_id in unseen:
             by, text = self._s.steers[delivery_id]
             lines.append(f"- from {by}: {text}" if by else f"- {text}")
+        if can_search and not self._s.prompts.isdisjoint(unseen):
+            lines.append(QUOTED_PROMPT if has_candidate else QUOTED_PROMPT_NO_REPORT)
         return head + ":\n" + "\n".join(lines)
 
     def gone(self, reason: str | None) -> None:
@@ -1485,6 +1535,8 @@ __all__ = [
     "DutyError",
     "FINDING_SENT",
     "HELD",
+    "HELD_AFTER_PROMPT",
+    "HELD_AFTER_PROMPT_ONE_WORD",
     "HELD_ONE_WORD",
     "HOLD_CAP_PASSED",
     "KINDS_GROUP",
@@ -1502,6 +1554,8 @@ __all__ = [
     "PASSED_LOCK_WAIT_S",
     "PASSED_TAIL",
     "PATH",
+    "QUOTED_PROMPT",
+    "QUOTED_PROMPT_NO_REPORT",
     "REPORT_ENV",
     "ROUTES_GROUP",
     "Reporter",

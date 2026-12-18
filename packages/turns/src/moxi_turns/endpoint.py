@@ -2082,7 +2082,8 @@ class Endpoint:
             started = time.monotonic()
         with self._lock:
             judged = reporter.judge()
-            reason, act = reporter.decide(judged, past_limit=self._past_limit())
+            reason, act = reporter.decide(judged, past_limit=self._past_limit(),
+                                          can_search=not self._limit_reached())
             if act is not None:
                 self.ledger.ending()
         if act is not None:
@@ -2136,6 +2137,20 @@ class Endpoint:
         if not limit_s or turn is None or not turn.started_at:
             return False
         return time.time() - (turn.limit_started_at or turn.started_at) >= limit_s
+
+    def _limit_reached(self) -> bool:
+        """Under the lock: whether the run limit refuses the open turn's tools by now: past
+        its seconds, or with its calls spent."""
+        turn = self.ledger.open
+        return self._past_limit() or (turn is not None and turns_run_limit.calls_spent(
+            self.ledger.session_id, turn.started_at, self.env))
+
+    def hold_report(self, text: str) -> str:
+        """The reporting child handed in `text`: its reporter keeps it as the candidate
+        and answers (`Reporter.hold`). Raises `report.NoReportOwed` or `ValueError`."""
+        with self._lock:
+            can_search = not self._limit_reached()
+        return self.reporter.hold(text, can_search=can_search)
 
     def _may_restart_limit(self) -> bool:
         """Whether a steer can start this session's run limit again, as far as the session
@@ -2212,7 +2227,11 @@ class Endpoint:
     def _drop_restart(self, d: Handed) -> None:
         """Under the lock: the turn steer `d` was recorded against did not take it, so the
         turn's run limit no longer counts from it: the latest restart still standing
-        counts, else the turn's start. Another turn's restarts are left as they are."""
+        counts, else the turn's start. Another turn's restarts are left as they are. A
+        steer asked with `restart_limit` is no longer a prompt to the report's check
+        either, whether or not it restarted the limit."""
+        if self.reporter is not None and d.limit_restarted is not None:
+            self.reporter.prompt_not_taken(d.id)
         if d.turn is not None:
             d.turn.limit_restarts.pop(d.id, None)
 
@@ -2605,6 +2624,8 @@ class Endpoint:
         `limit_restarted` on the answer says whether it did (`_restart_limit`: a child
         session reporting to its parent; ignored anywhere else). The call count stays the
         turn's. A steer the harness then does not take brings the earlier start back.
+        Whether or not the limit restarted, the child's next report is answered, and a
+        Stop that quotes the steer says, to search for it first (`Reporter.steered_in`).
 
         `deliver_if_refused`, kept on the steer's record: refused `idle` or `loading` by
         the adapter, the steer's text and `by` go to `deliver` once (`on_refused`). A
@@ -2625,7 +2646,7 @@ class Endpoint:
                 self._chat_delivery(d, "failed", reason)
                 return d
             if watched:
-                self.reporter.steered_in(d.id, text, by)
+                self.reporter.steered_in(d.id, text, by, from_person=restart_limit)
                 self._cond.notify_all()
             if restart_limit:
                 self._restart_limit(d, turn)
