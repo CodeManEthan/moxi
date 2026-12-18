@@ -28,6 +28,7 @@ import logging
 import math
 import threading
 import time
+from collections import OrderedDict
 from typing import Any
 
 from moxi import modules
@@ -120,7 +121,6 @@ def _interaction_row(record: dict[str, Any]) -> dict[str, Any]:
 
 def _chat_item(item: dict[str, Any]) -> dict[str, Any]:
     interaction = item.get("interaction")
-    interaction_id = interaction.get("interaction") if isinstance(interaction, dict) else None
     locations = item.get("locations") if isinstance(item.get("locations"), list) else []
     nullable = ("role", "text", "state", "reason", "by", "session_id", "agent_id",
                 "turn_id", "delivery", "event", "title", "tool_kind", "status")
@@ -139,7 +139,8 @@ def _chat_item(item: dict[str, Any]) -> dict[str, Any]:
                       if isinstance(one, dict) and isinstance(one.get("path"), str)],
         "plan": json.dumps(item.get("plan"), sort_keys=True)
         if item.get("plan") is not None else None,
-        "interaction": interaction_id if isinstance(interaction_id, str) else None,
+        "interaction": _interaction_row(interaction)
+        if isinstance(interaction, dict) else None,
         "collapsed": item.get("collapsed") if isinstance(item.get("collapsed"), bool)
         else None,
     }
@@ -162,8 +163,7 @@ def chat(call: Any) -> dict[str, Any]:
 
 def options(call: Any) -> dict[str, Any]:
     with _session(call.query["session"]) as found:
-        return {"options": [{"id": json.dumps(row, sort_keys=True)}
-                            for row in found.options()]}
+        return {"options": [json.dumps(row, sort_keys=True) for row in found.options()]}
 
 
 def answer(call: Any) -> dict[str, Any]:
@@ -185,7 +185,8 @@ def answer(call: Any) -> dict[str, Any]:
         return {"taken": found.answer_interaction(body["interaction"], payload)}
 
 
-_answer_jobs: dict[str, bool] = {}
+_ANSWER_JOBS = 4096
+_answer_jobs: OrderedDict[str, bool] = OrderedDict()
 _answer_jobs_lock = threading.Lock()
 
 
@@ -197,6 +198,9 @@ def answer_phone(call: Any) -> Any:
     result = answer(call)
     with _answer_jobs_lock:
         _answer_jobs.setdefault(call.key, result["taken"])
+        _answer_jobs.move_to_end(call.key)
+        while len(_answer_jobs) > _ANSWER_JOBS:
+            _answer_jobs.popitem(last=False)
     return lb.Accepted(f"/api/answer-status?job={call.key}")
 
 
@@ -205,14 +209,14 @@ def answer_status(call: Any) -> dict[str, Any]:
         return {"taken": _answer_jobs.get(call.query["job"])}
 
 
-def _delivery(delivery: Any) -> dict[str, Any]:
+def _delivery(delivery: Any, *, started: str = "delivered") -> dict[str, Any]:
     state = "queued"
     try:
         value = delivery.wait_started(0)
     except TimeoutError:
         pass
     else:
-        state = "failed" if type(value).__name__ in ("Refused", "Lost") else "delivered"
+        state = "failed" if type(value).__name__ in ("Refused", "Lost") else started
     return {"delivery": delivery.id, "state": state}
 
 
@@ -227,7 +231,7 @@ def send(call: Any) -> dict[str, Any]:
             except TimeoutError:
                 return {"delivery": steered.id, "state": "queued"}
             if type(result).__name__ != "Refused" or getattr(result, "reason", None) != "idle":
-                return _delivery(steered)
+                return _delivery(steered, started="steered")
         return _delivery(found.deliver(body["text"], by="page"))
 
 
@@ -380,12 +384,12 @@ def _feed() -> _Feed:
 __all__ = [
     # keep-sorted start
     "FIRST_S",
-    "events",
     "answer",
     "answer_phone",
     "answer_status",
     "cancel",
     "chat",
+    "events",
     "hooks",
     "interactions",
     "interrupt",

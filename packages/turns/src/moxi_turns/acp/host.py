@@ -31,8 +31,7 @@ OUTCOMES = {
     "max_turn_requests": "error",
     "refusal": "refusal",
 }
-WORK_UPDATES = frozenset({"agent_message_chunk", "agent_thought_chunk", "plan", "tool_call",
-                          "tool_call_update"})
+WORK_UPDATES = frozenset({"agent_message_chunk", "agent_thought_chunk", "plan", "tool_call"})
 METADATA_UPDATES = frozenset({
     "available_commands_update",
     "config_option_update",
@@ -96,7 +95,7 @@ class AcpHost(Harness):
         self._interactions: dict[str, dict] = {}
         self._replies: dict[str, Reply] = {}
         self._config_options: list[dict] = []
-        self._legacy_modes: list[dict] = []
+        self._legacy_modes: dict = {}
         self._chat = Chat(self._chat_changed)
         self.can = frozenset({"agents", "deliver", "environ", "exit", "keep",
                               "only-if-idle", "stop-handler"})
@@ -363,9 +362,8 @@ class AcpHost(Harness):
             self._turn_self_started = False
             self._stop_held = False
             self._answer = []
-            self._chat.add("message", item_id=f"delivery:{delivery.id}", role="user",
-                           text=delivery.text, delivery=delivery.id, state="delivered",
-                           by=delivery.by, session_id=self.session_id, turn_id=turn_id)
+            self.chat_delivery(delivery, "delivered")
+            self._chat.change(f"delivery:{delivery.id}", turn_id=turn_id)
             self.endpoint.turn_started(turn_id, delivery.id)
             self._send_prompt(delivery.text, context)
 
@@ -443,12 +441,12 @@ class AcpHost(Harness):
         """Cancel immediately, outside the endpoint's ordered worker."""
         with self._lock:
             turn_id = self._turn_id
-        self._cancel_interactions()
         if turn_id is None:
             return "refused"
+        self._notify("session/cancel", {"sessionId": self.session_id})
+        self._cancel_interactions()
         self._chat.add("moxi", text="interrupted by you", event="cancel",
                        session_id=self.session_id, turn_id=turn_id)
-        self._notify("session/cancel", {"sessionId": self.session_id})
         return "sent"
 
     def _cancel_interactions(self) -> None:
@@ -815,8 +813,9 @@ class AcpHost(Harness):
 
     def _update(self, update: dict, *, session_id: object = None) -> None:
         kind = update.get("sessionUpdate")
+        chat_item = None
         if not self._replaying or self._recording_replay:
-            self._chat_update(update, session_id=session_id)
+            chat_item = self._chat_update(update, session_id=session_id)
         if kind == "config_option_update":
             self._remember_options(update)
         with self._lock:
@@ -857,6 +856,8 @@ class AcpHost(Harness):
                     self._turn_self_started = True
                     self._answer = []
                     self.endpoint.turn_started(turn_id)
+                    if chat_item is not None:
+                        self._chat.change(chat_item, turn_id=turn_id)
                 else:
                     self.late_pieces += 1
             if kind == "agent_message_chunk" and (open_turn or self._turn_id is not None):
@@ -880,31 +881,34 @@ class AcpHost(Harness):
         if endpoint is not None:
             endpoint.chat_items(items, cursor)
 
-    def _chat_update(self, update: dict, *, session_id: object = None) -> None:
+    def _chat_update(self, update: dict, *, session_id: object = None) -> str | None:
         kind = update.get("sessionUpdate")
         sid = session_id if isinstance(session_id, str) else self.session_id
         agent_id = sid if sid and sid != self.session_id else None
         turn_id = self._turn_id
         group = f"{sid}:{turn_id}:{kind}"
-        if kind in ("agent_message_chunk", "agent_thought_chunk"):
+        if kind == "user_message_chunk" and not self._recording_replay:
+            return None
+        if kind in ("agent_message_chunk", "agent_thought_chunk", "user_message_chunk"):
             content = update.get("content")
-            text = content.get("text") if isinstance(content, dict) else None
+            text = content.get("text") if isinstance(content, dict) else content
             if isinstance(text, str) and text:
-                self._chat.append("message" if kind == "agent_message_chunk" else "thought",
-                                  text, group=group,
-                                  role="agent" if kind == "agent_message_chunk" else None,
-                                  session_id=sid, agent_id=agent_id, turn_id=turn_id,
-                                  collapsed=kind == "agent_thought_chunk")
-            return
+                return self._chat.append(
+                    "thought" if kind == "agent_thought_chunk" else "message", text,
+                    group=group,
+                    role="user" if kind == "user_message_chunk" else
+                    ("agent" if kind == "agent_message_chunk" else None),
+                    session_id=sid, agent_id=agent_id, turn_id=turn_id,
+                    collapsed=kind == "agent_thought_chunk")
+            return None
         if kind == "plan":
-            self._chat.add("plan", plan=copy.deepcopy(update.get("entries") or
-                                                       update.get("plan") or []),
-                           session_id=sid, agent_id=agent_id, turn_id=turn_id)
-            return
+            return self._chat.add("plan", plan=copy.deepcopy(update.get("entries") or
+                                                               update.get("plan") or []),
+                                  session_id=sid, agent_id=agent_id, turn_id=turn_id)
         if kind in ("tool_call", "tool_call_update"):
             call_id = update.get("toolCallId") or update.get("id")
             if not isinstance(call_id, str) or not call_id:
-                return
+                return None
             fields = {
                 "title": update.get("title"),
                 "tool_kind": update.get("kind"),
@@ -917,9 +921,11 @@ class AcpHost(Harness):
                 "turn_id": turn_id,
             }
             fields = {key: value for key, value in fields.items() if value is not None}
-            if not self._chat.change(f"tool:{call_id}", **fields):
-                self._chat.add("tool", item_id=f"tool:{call_id}", tool_call=call_id,
-                               **fields)
+            item_id = f"tool:{sid}:{call_id}"
+            if not self._chat.change(item_id, **fields):
+                self._chat.add("tool", item_id=item_id, tool_call=call_id, **fields)
+            return item_id
+        return None
 
     def chat(self, since: int = 0) -> dict:
         """The in-memory feed, asking a load-capable resumed agent for replay once."""
@@ -930,13 +936,19 @@ class AcpHost(Harness):
                 replay = True
         if replay:
             params = {"cwd": self.cwd, "mcpServers": [], "sessionId": self.session_id}
-            self._replaying = True
-            self._recording_replay = True
+            with self._lock:
+                self._replaying = True
+                self._recording_replay = True
             try:
                 self._call("session/load", params)
+            except BaseException:
+                with self._lock:
+                    self._chat_replayed = False
+                raise
             finally:
-                self._recording_replay = False
-                self._replaying = False
+                with self._lock:
+                    self._recording_replay = False
+                    self._replaying = False
         return self._chat.read(since)
 
     def _remember_options(self, source: object) -> None:
@@ -948,19 +960,20 @@ class AcpHost(Harness):
                 self._config_options = [copy.deepcopy(one) for one in options
                                         if isinstance(one, dict)]
         modes = source.get("modes")
-        if isinstance(modes, list):
+        if isinstance(modes, dict):
             with self._lock:
-                self._legacy_modes = [copy.deepcopy(one) if isinstance(one, dict)
-                                      else {"id": one, "name": one} for one in modes
-                                      if isinstance(one, (str, dict))]
+                self._legacy_modes = copy.deepcopy(modes)
 
     def options(self) -> list[dict]:
         with self._lock:
             rows = copy.deepcopy(self._config_options)
             modes = copy.deepcopy(self._legacy_modes)
         if modes and not any(row.get("category") == "mode" for row in rows):
-            rows.append({"id": "mode", "category": "mode", "options": modes,
-                         "legacy": True})
+            available = modes.get("availableModes")
+            rows.append({"id": "mode", "name": "Mode", "category": "mode",
+                         "currentValue": modes.get("currentModeId"),
+                         "options": copy.deepcopy(available)
+                         if isinstance(available, list) else [], "legacy": True})
         return rows
 
     def option_set(self, config_id: str, value: object) -> bool:
@@ -977,6 +990,8 @@ class AcpHost(Harness):
             for row in self._config_options:
                 if row.get("id") == config_id:
                     row["currentValue"] = value
+            if option.get("legacy"):
+                self._legacy_modes["currentModeId"] = value
         return True
 
     def _watch_agent(self) -> None:

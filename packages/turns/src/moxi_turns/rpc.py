@@ -84,36 +84,36 @@ class Rpc:
         #: stop lets them answer before it closes the server.
         self.answering = 0
         self._methods: dict[str, Callable[[ipc.Connection, dict], Any]] = {
-            "session": self._session,
-            "facts": self._facts,
-            "agents": self._agents,
-            "shells": self._shells,
-            "deliver": self._deliver,
-            "steer": self._steer,
-            "fork": self._fork,
-            "fork.continue": self._fork_continue,
-            "wait": self._wait,
             "ack": self._ack,
-            "command": self._command,
-            "watch": self._watch,
-            "stops.handle": self._stops_handle,
-            "stops.answer": self._stops_answer,
-            "environ": self._env,
-            "usage.codex_limits": self._codex_limits,
-            "mcp.reload": self._mcp_reload,
-            "report.accepted": self._report_accepted,
-            "report.ended": self._report_ended,
-            "launched": self._launched,
-            "invocation": self._invocation_state,
-            "invocation.register": self._invocation_register,
-            "report": self._report,
-            "interaction.answer": self._interaction_answer,
-            "interactions": self._interactions,
+            "agents": self._agents,
             "cancel": self._cancel,
             "chat": self._chat,
+            "command": self._command,
+            "deliver": self._deliver,
+            "environ": self._env,
+            "facts": self._facts,
+            "fork": self._fork,
+            "fork.continue": self._fork_continue,
+            "invocation": self._invocation_state,
+            "invocation.register": self._invocation_register,
+            "interaction.answer": self._interaction_answer,
+            "interactions": self._interactions,
+            "launched": self._launched,
+            "mcp.reload": self._mcp_reload,
             "options": self._options,
             "options.set": self._options_set,
+            "report": self._report,
+            "report.accepted": self._report_accepted,
+            "report.ended": self._report_ended,
+            "session": self._session,
+            "shells": self._shells,
+            "steer": self._steer,
+            "stops.answer": self._stops_answer,
+            "stops.handle": self._stops_handle,
             "turn.end": self._turn_end,
+            "usage.codex_limits": self._codex_limits,
+            "wait": self._wait,
+            "watch": self._watch,
         }
 
     async def __call__(self, conn: ipc.Connection, method: str, params: object) -> Any:
@@ -175,7 +175,7 @@ class Rpc:
 
     async def _cancel(self, conn, params: dict) -> dict:
         self._needs("cancel")
-        return {"result": self.ep.cancel()}
+        return {"result": await self._in_thread(self.ep.cancel)}
 
     async def _turn_end(self, conn, params: dict) -> dict:
         self._needs("turn-end")

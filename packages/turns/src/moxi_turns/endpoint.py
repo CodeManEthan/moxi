@@ -1850,6 +1850,7 @@ class Endpoint:
             d.handed_at = None
             self._queue.appendleft(d.id)
             self._cond.notify_all()
+            self._chat_delivery(d, "held")
         self._pump()
 
     def on_steer_carried(self, delivery_id: str) -> bool:
@@ -1891,6 +1892,7 @@ class Endpoint:
                 self._settle(d, ended=Ended(last.turn_id, last.outcome or "error",
                                             answer=last.answer))
             self._cond.notify_all()
+            self._chat_delivery(d, "steered")
         self._pump()
         return True
 

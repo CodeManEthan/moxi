@@ -1,18 +1,29 @@
 """turns' page: the routes its page server answers, declared as data.
 
-    GET /api/events     the stream; its one topic, `sessions`, is the same list without
-                        `now`, sent whole at each change
-    GET /api/hooks      kept OpenCode hook results for one session
-    GET /api/sessions   every session turns can reach, now, with the server's `now`
-    GET /api/shells     running Codex shell tails for one live session
+    POST /api/answer        answer one interaction from the desk
+    POST /api/answer-phone  answer one interaction through the phone's confirmed act
+    GET  /api/answer-status the result of a confirmed phone answer
+    POST /api/cancel        cancel one running ACP turn
+    GET  /api/chat          one live ACP session's in-memory chat changes
+    GET  /api/events        the sessions, interactions and open-chat stream
+    GET  /api/hooks         kept OpenCode hook results for one session
+    GET  /api/interactions  open interactions across live sessions
+    POST /api/interrupt     cancel, then deliver a message for the next turn
+    POST /api/next          deliver a message for the next turn
+    GET  /api/options       one ACP agent's picker definitions
+    POST /api/options/set   set one picker through the ACP agent
+    POST /api/release       release a self-started turn with no known idle signal
+    POST /api/send          steer where offered, otherwise deliver
+    GET  /api/sessions      every session turns can reach, with the server's `now`
+    GET  /api/shells        running Codex shell tails for one live session
 
 Every act goes through turns' endpoint, so turns remains the one way into a session.
 
-Both routes answer from the live list `moxi_turns.pagereader` keeps in the page server's
-process; `pagehandlers` starts it on the page's first read or subscribe. Every route is a
-read, and none is the gateway's. `cwd` and `home` are marked `path`; `trouble`, an
-agent's `description` and the `typed_name`, which the harness or the person writes and
-which can name a path, are marked `redact`.
+The state routes answer from the live list `moxi_turns.pagereader` keeps in the page
+server's process; `pagehandlers` starts it on the page's first read or subscribe. The
+phone reaches the stream, chat and interactions reads and only the confirmed answer act.
+`cwd` and `home` are marked `path`; tool input is marked `redact`; text the agent or the
+person writes is marked `scrub` or `redact` according to its shape.
 
 The page's assets are what the repository's web build writes from `packages/turns/web/`
 into this package's `web/`: `page.js`, the panel, and its build stamp.
@@ -225,7 +236,7 @@ CHAT_ITEM = lb.Out("table", items={
     "content": lb.Out("string", mark="scrub", nullable=True),
     "locations": lb.Out("list", items=LOCATION),
     "plan": lb.Out("string", mark="scrub", nullable=True),
-    "interaction": _MAYBE,
+    "interaction": lb.Out("table", nullable=True, items=INTERACTION),
     "collapsed": lb.Out("bool", nullable=True),
 })
 
@@ -247,6 +258,7 @@ MESSAGE_BODY = {
     "text": lb.Field("string", max=262144),
 }
 SESSION_BODY = {"session": lb.Field("string", max=256)}
+OPTIONS = {"options": lb.Out("list", items=lb.Out("string", mark="scrub"))}
 
 #: The hook-results read accepts absent and unknown words so it can answer an empty list.
 HOOKS_QUERY = {key: lb.Field("string", required=False)
@@ -270,25 +282,6 @@ PAGE = lb.Page(
     budget=BUDGET,
     routes=(
         # keep-sorted start
-        lb.Route("/api/events", "read", _target("events"), stream=True,
-                 topics={CHAT_TOPIC: lb.Out("list", items=lb.Out("table", items=CHAT)),
-                         INTERACTIONS_TOPIC: lb.Out("list", items=INTERACTION),
-                         TOPIC: lb.Out("table", items=LIST)}, gateway=True),
-        lb.Route("/api/chat", "read", _target("chat"),
-                 query={"session": lb.Field("string", max=256),
-                        "since": lb.Field("int", required=False)},
-                 returns=CHAT, gateway=True),
-        lb.Route("/api/hooks", "read", _target("hooks"), query=HOOKS_QUERY,
-                 returns={"records": lb.Out("list", items=HOOK_RESULT)}),
-        lb.Route("/api/interactions", "read", _target("interactions"),
-                 returns={"interactions": lb.Out("list", items=INTERACTION)}, gateway=True),
-        lb.Route("/api/options", "read", _target("options"),
-                 query={"session": lb.Field("string", max=256)},
-                 returns={"options": lb.Out("list", items=lb.Out("table", items=_TEXT))}),
-        lb.Route("/api/sessions", "read", _target("sessions"),
-                 returns={"now": _WHEN, **LIST}),
-        lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
-                 returns=SHELLS),
         lb.Route("/api/answer", "act", _target("answer"), body=ANSWER_BODY,
                  returns={"taken": _FLAG}),
         lb.Route("/api/answer-phone", "act", _target("answer_phone"), body=ANSWER_BODY,
@@ -298,10 +291,25 @@ PAGE = lb.Page(
                  returns={"taken": lb.Out("bool", nullable=True)}, gateway=True),
         lb.Route("/api/cancel", "act", _target("cancel"), body=SESSION_BODY,
                  returns={"result": _TEXT}),
+        lb.Route("/api/chat", "read", _target("chat"),
+                 query={"session": lb.Field("string", max=256),
+                        "since": lb.Field("int", required=False)},
+                 returns=CHAT, gateway=True),
+        lb.Route("/api/events", "read", _target("events"), stream=True,
+                 topics={CHAT_TOPIC: lb.Out("list", items=lb.Out("table", items=CHAT)),
+                         INTERACTIONS_TOPIC: lb.Out("list", items=INTERACTION),
+                         TOPIC: lb.Out("table", items=LIST)}, gateway=True),
+        lb.Route("/api/hooks", "read", _target("hooks"), query=HOOKS_QUERY,
+                 returns={"records": lb.Out("list", items=HOOK_RESULT)}),
+        lb.Route("/api/interactions", "read", _target("interactions"),
+                 returns={"interactions": lb.Out("list", items=INTERACTION)}, gateway=True),
         lb.Route("/api/interrupt", "act", _target("interrupt"), body=MESSAGE_BODY,
                  returns={"delivery": _MAYBE, "state": _TEXT}),
         lb.Route("/api/next", "act", _target("next_turn"), body=MESSAGE_BODY,
                  returns={"delivery": _MAYBE, "state": _TEXT}),
+        lb.Route("/api/options", "read", _target("options"),
+                 query={"session": lb.Field("string", max=256)},
+                 returns=OPTIONS),
         lb.Route("/api/options/set", "act", _target("option_set"), body={
             "session": lb.Field("string", max=256),
             "config_id": lb.Field("string", max=256),
@@ -313,6 +321,10 @@ PAGE = lb.Page(
         }, returns={"taken": _FLAG}),
         lb.Route("/api/send", "act", _target("send"), body=MESSAGE_BODY,
                  returns={"delivery": _MAYBE, "state": _TEXT}),
+        lb.Route("/api/sessions", "read", _target("sessions"),
+                 returns={"now": _WHEN, **LIST}),
+        lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
+                 returns=SHELLS),
         # keep-sorted end
     ),
 )
@@ -329,9 +341,10 @@ __all__ = [
     "FACTS",
     "HOOKS_QUERY",
     "HOOK_RESULT",
-    "LIST",
     "INTERACTION",
     "INTERACTIONS_TOPIC",
+    "LIST",
+    "OPTIONS",
     "PAGE",
     "REACH",
     "READY",

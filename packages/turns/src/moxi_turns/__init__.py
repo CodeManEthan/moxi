@@ -61,7 +61,8 @@ out of the harness. This package is turns' whole public API, the announcement's
     r = s.command("clear" | "exit" | "compact", *, if_turn_number=None, timeout_s=None,
                   stop_shells=False)              # Ran(new_session_id, shells) | Refused | Failed
     w = s.watch()             # w.facts, then iterate Ready | TurnStarted | TurnSteered |
-                              # TurnEnded, and one Gone; w.close()
+                              # TurnEnded | InteractionOpened | InteractionClosed |
+                              # ChatItems, and one Gone; w.close()
     h = s.handle_stops(on_stop)   # one stop handler per session; h.close()
     s.close()                 # or `with turns.find(...) as s:`
     adds = turns.launch_additions(harness, *, cwd, env, session_id=None, commands=(),
@@ -220,7 +221,8 @@ _WHERE = {
     **dict.fromkeys(("Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost",
                      "Ended", "Ran", "Shells", "LeftShell", "Failed", "Ready",
                      "TurnStarted", "TurnSteered", "TurnEnded", "DeliveryRef", "Gone",
-                     "StopFacts", "SessionEvent", "Fired", "KeptText", "HOLDS",
+                     "InteractionOpened", "InteractionClosed", "ChatItems", "StopFacts",
+                     "SessionEvent", "Fired", "KeptText", "HOLDS",
                      "CAPABILITIES",
                      "OUTCOMES",
                      "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES", "COMMANDS"),
@@ -259,7 +261,8 @@ __all__ = [
     "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     "Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost", "Ended", "Ran",
     "Shells", "LeftShell", "Failed", "Ready", "TurnStarted", "TurnSteered", "TurnEnded",
-    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "KeptText", "HOLDS",
+    "DeliveryRef", "Gone", "InteractionOpened", "InteractionClosed", "ChatItems",
+    "StopFacts", "SessionEvent", "Fired", "KeptText", "HOLDS",
     "FORK_OF_ENV",
     "REPORT_ENV",
     "Duty", "CAPABILITIES", "OUTCOMES", "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES",

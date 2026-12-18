@@ -39,8 +39,9 @@ class Chat:
                 item_id = f"chat-{self._next}"
             item = {"id": item_id, "kind": kind, "at": time.time(), **fields}
             self._items[item_id] = item
-            self._publish(item)
-            return item_id
+            changed, cursor = self._record(item)
+        self._changed([changed], cursor)
+        return item_id
 
     def change(self, item_id: str, **fields: Any) -> bool:
         with self._lock:
@@ -48,27 +49,36 @@ class Chat:
             if item is None:
                 return False
             item.update(fields)
-            self._publish(item)
-            return True
+            changed, cursor = self._record(item)
+        self._changed([changed], cursor)
+        return True
 
     def append(self, kind: str, text: str, *, group: str, **fields: Any) -> str:
         """Append a text chunk to the newest item in ``group``, or make that item."""
         with self._lock:
-            item = next((one for one in reversed(tuple(self._items.values()))
-                         if one.get("group") == group), None)
+            item = next(reversed(self._items.values()), None)
+            if item is not None and item.get("group") != group:
+                item = None
             if item is None:
-                return self.add(kind, text=text, group=group, **fields)
-            item["text"] = str(item.get("text") or "") + text
-            item.update(fields)
-            self._publish(item)
-            return str(item["id"])
+                self._next += 1
+                item_id = f"chat-{self._next}"
+                item = {"id": item_id, "kind": kind, "at": time.time(), "text": text,
+                        "group": group, **fields}
+                self._items[item_id] = item
+            else:
+                item["text"] = str(item.get("text") or "") + text
+                item.update(fields)
+            changed, cursor = self._record(item)
+        self._changed([changed], cursor)
+        return str(item["id"])
 
-    def _publish(self, item: dict[str, Any]) -> None:
+    def _record(self, item: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """Under the lock, keep one change without calling into the endpoint."""
         self._cursor += 1
         changed = copy.deepcopy(item)
         changed["cursor"] = self._cursor
         self._changes.append(changed)
-        self._changed([copy.deepcopy(changed)], self._cursor)
+        return copy.deepcopy(changed), self._cursor
 
 
 __all__ = ["Chat"]

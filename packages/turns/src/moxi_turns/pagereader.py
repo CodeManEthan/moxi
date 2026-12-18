@@ -630,8 +630,7 @@ class Reader:
             for held in self._held.values():
                 if not held.chat_open:
                     continue
-                items = sorted((dict(item) for item in held.chat.values()),
-                               key=lambda item: int(item.get("cursor") or 0))
+                items = [dict(item) for item in held.chat.values()]
                 rows.append({"session": held.info.get("session_id"), "items": items,
                              "cursor": held.chat_cursor})
         return rows
