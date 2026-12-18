@@ -759,9 +759,15 @@ class Session:
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
               senders: Iterable[str] = (), report: str | None = None,
-              report_kind: str = "report") -> Delivery:
+              report_kind: str = "report", restart_limit: bool = False) -> Delivery:
         """Hand `text` into the turn now running. A session with no turn running refuses
-        it `idle`. `by`, `senders` and `report` are as `deliver`'s."""
+        it `idle`. `by`, `senders` and `report` are as `deliver`'s. `restart_limit` says
+        `text` is a prompt the person typed: a child session that still owes its parent a
+        report has its run limit's whole seconds again from this steer, and reads one line
+        saying so. The delivery's `limit_restarted` says whether they started again. It is
+        for a child launched as a session of its own; in any other session, with no
+        seconds limit, or where an endpoint is too old for it, the text goes in and
+        nothing restarts."""
         _check_text(text)
         ref = check_ref(ref)
         params: dict[str, Any] = {"text": text, **_asker(by, senders)}
@@ -770,6 +776,8 @@ class Session:
         if report is not None:
             params["report"] = report
             params["report_kind"] = report_kind
+        if restart_limit:
+            params["restart_limit"] = True
         return self._hand("steer", params, ref)
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
@@ -853,7 +861,8 @@ class Session:
         known = None
         if answer.get("result") is not None:
             known = self._value(answer["result"], method, (Refused, Lost, Started, Ended))
-        return Delivery(self, answer["delivery"], answer.get("ref", ref), known=known)
+        return Delivery(self, answer["delivery"], answer.get("ref", ref), known=known,
+                        limit_restarted=answer.get("limit_restarted") is True)
 
     def ack(self, ref: str) -> bool:
         """Done with the kept end of `ref` (a delivery asked with `keep`): turns removes
@@ -1100,10 +1109,15 @@ class Delivery:
     waits then read `Refused("gone")`) and when the hand-in was written and its answer
     never came: the outcome is unknown, and the first wait looks the delivery up by its
     `ref` and sets `id` when the endpoint has it. `ref` is the caller's ref.
+    `limit_restarted` is True when a steer asked with `restart_limit` started the child's
+    run limit again as it was admitted; False for every other delivery, and when the
+    answer never came.
     """
 
     def __init__(self, session: Session, delivery_id: str | None, ref: str | None = None,
-                 *, known: Any = None, via: ipc.Client | None = None):
+                 *, known: Any = None, via: ipc.Client | None = None,
+                 limit_restarted: bool = False):
+        self.limit_restarted = limit_restarted
         self.session = session
         self.id = delivery_id
         self.ref = ref

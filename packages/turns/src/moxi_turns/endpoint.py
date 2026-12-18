@@ -208,6 +208,9 @@ class Handed:
     #: A steer asked with `deliver_if_refused`: refused `idle` or `loading`, its text is
     #: handed to `deliver` once.
     deliver_if_refused: bool = False
+    #: For a steer asked with `restart_limit`, whether it started the run limit's seconds
+    #: again when it was admitted; None for any other delivery.
+    limit_restarted: bool | None = None
 
     @property
     def agent(self) -> str | None:
@@ -537,6 +540,9 @@ class Endpoint:
         #: The session's Stop bound: the most the endpoint takes to answer a Stop. Each
         #: harness layer that carries the Stop waits `STOP_MARGIN_S` past it.
         self.stop_bound_s = self.stop_wait_s + self.await_s
+        #: Whether the parent's endpoint can count this child's life bound again. False
+        #: until it is known, and no steer starts the run limit again while it is.
+        self.parent_renews_life = False
         #: The turn the run limit's line was steered into (`at_limit` `as-is`).
         self._limit_told: Turn | None = None
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
@@ -1937,6 +1943,7 @@ class Endpoint:
                 turn.steered.remove(d.id)
             log.info("steer %s was held at the end of turn %s; it opens a turn of its own",
                      d.id, turn.turn_id if turn is not None else None)
+            self._drop_restart(d)
             d.turn = None
             d.state = _QUEUED
             d.handed_at = None
@@ -2112,11 +2119,40 @@ class Endpoint:
 
     def _past_limit(self) -> bool:
         """Under the lock: whether the open turn of a reporting child with a seconds run
-        limit has run past it."""
+        limit has run past it, counted from the turn's start or its latest restart."""
         turn = self.ledger.open
         limit_s = self.reporter.limit_s if self.reporter is not None else 0
-        return bool(limit_s and turn is not None and turn.started_at
-                    and time.time() - turn.started_at >= limit_s)
+        if not limit_s or turn is None or not turn.started_at:
+            return False
+        return time.time() - (turn.limit_started_at or turn.started_at) >= limit_s
+
+    def _restart_limit(self, d: Handed, turn: Turn) -> None:
+        """Under the lock: steer `d`, asked with `restart_limit` and admitted into `turn`,
+        starts the run limit's seconds again, and its text gains the line that says so
+        (left out once the turn's calls are spent, when time alone admits none). Only in a
+        child session that owes its parent a report and has a seconds limit, where the
+        guards read the restart and the parent can move its own bound; anywhere else
+        nothing moves."""
+        reporter = self.reporter
+        d.limit_restarted = bool(
+            reporter is not None and reporter.owes and reporter.limit_s
+            and reporter.duty.target == "parent" and self.harness.guards_read_restarts
+            and self.parent_renews_life)
+        if not d.limit_restarted:
+            return
+        turn.limit_restarts[d.id] = time.time()
+        if not turns_run_limit.calls_spent(self.ledger.session_id, turn.started_at, self.env):
+            line = turns_report.LIMIT_RESTARTED_LINE.format(seconds=reporter.limit_s)
+            d.spec = replace(d.spec, text=f"{d.spec.text}\n\n{line}")
+        log.info("run-limit.restarted session=%s steer=%s turn=%s", self.ledger.session_id,
+                 d.id, turn.turn_id)
+
+    def _drop_restart(self, d: Handed) -> None:
+        """Under the lock: the turn steer `d` was recorded against did not take it, so the
+        turn's run limit no longer counts from it: the latest restart still standing
+        counts, else the turn's start. Another turn's restarts are left as they are."""
+        if d.turn is not None:
+            d.turn.limit_restarts.pop(d.id, None)
 
     def _steer_limit_line(self) -> None:
         """Steer `report.LIMIT_LINE` into a reporting child's open turn once it passes its
@@ -2287,6 +2323,13 @@ class Endpoint:
         with self._lock:
             turn = self.ledger.open
             return turn.started_at if turn is not None else None
+
+    def limit_started_at(self) -> float | None:
+        """When the run limit's seconds last started again in the open turn, or None when
+        nothing restarted them or no turn is open."""
+        with self._lock:
+            turn = self.ledger.open
+            return turn.limit_started_at if turn is not None else None
 
     async def live_async(self) -> Live | None:
         """`read_live` on the loop, never blocking it."""
@@ -2482,7 +2525,7 @@ class Endpoint:
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
               senders: tuple[str, ...] = (), own: bool = False,
-              deliver_if_refused: bool = False) -> Handed:
+              deliver_if_refused: bool = False, restart_limit: bool = False) -> Handed:
         """The text into the running turn: `idle` when none runs (or the open one is
         ending), `loading` with no accepted load. Never waits on the harness: the steer is
         recorded against the open turn and its `append` put on the worker under one hold
@@ -2495,12 +2538,19 @@ class Endpoint:
         `own`) is refused `idle` too once the turn has run past its run limit's seconds,
         and one admitted is told to the report's check (`Reporter.steered_in`).
 
+        `restart_limit`: the caller says the text is a prompt the person typed, so the
+        child's run limit counts its seconds again from here, once this admits the steer.
+        `limit_restarted` on the answer says whether it did (`_restart_limit`: a child
+        session reporting to its parent; ignored anywhere else). The call count stays the
+        turn's. A steer the harness then does not take brings the earlier start back.
+
         `deliver_if_refused`, kept on the steer's record: refused `idle` or `loading` by
         the adapter, the steer's text and `by` go to `deliver` once (`on_refused`). A
         refusal decided here is the caller's to fall back on (`_steer_else_deliver`)."""
         with self._lock:
             d = self._new("steer", text, ref, by=by, senders=tuple(senders))
             d.deliver_if_refused = deliver_if_refused
+            d.limit_restarted = False if restart_limit else None
             reason = self._unable("steer")
             turn = self.ledger.open
             if reason is None and (turn is None or turn.ending):
@@ -2515,6 +2565,8 @@ class Endpoint:
             if watched:
                 self.reporter.steered_in(d.id, text, by)
                 self._cond.notify_all()
+            if restart_limit:
+                self._restart_limit(d, turn)
             d.state = _STEERING
             d.turn = turn
             d.handed_at = time.monotonic()
@@ -3276,6 +3328,7 @@ class Endpoint:
         """Under the lock: `d` reads `Lost` `expired`."""
         d.expired = True
         lost = Lost(f"{EXPIRED}: the harness {what} within {self.pending_ttl_s:g} s")
+        self._drop_restart(d)
         d.turn = None
         self._settle(d, started=lost, ended=lost)
 
@@ -3290,7 +3343,8 @@ class Endpoint:
 
     def _unsteer(self, d: Handed) -> None:
         """Under the lock: a steer settling without the harness taking it leaves the turn
-        it was recorded against."""
+        it was recorded against, and no longer restarts its run limit."""
+        self._drop_restart(d)
         if d.turn is not None and d.id in d.turn.steered:
             d.turn.steered.remove(d.id)
             d.started = None

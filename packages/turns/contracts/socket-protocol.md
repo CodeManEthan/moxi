@@ -430,7 +430,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `agents` | `{}` | `<agents>` |
 | `shells` | `{}` | `{entries, complete, at}` |
 | `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?, invocation?}` | `{delivery, ref, result?}` |
-| `steer` | `{text, ref?}` | `{delivery, ref, result?}` |
+| `steer` | `{text, ref?, restart_limit?}` | `{delivery, ref, result?, limit_restarted?}` |
 | `fork` | `{text, by, ref?, keep?, round_timeout_ms?, name?, fresh?, report?}` | `{delivery, ref, result?}` |
 | `fork.continue` | `{delivery, text, ref?, keep?, round_timeout_ms?}` | `{delivery, ref, result?}` |
 | `wait` | `delivery` or `ref`, `until`, `timeout_ms` | `{result}` or `{pending: true}`, with `delivery` when asked by `ref` |
@@ -568,8 +568,8 @@ answer refuses the delivery; that refusal settles it `refused`.
 
 ### `steer`
 
-Params: `text`, `ref`, `by`, `senders` (`by` and `senders` as `deliver`'s). Needs
-`steer`.
+Params: `text`, `ref`, `by`, `senders` (`by` and `senders` as `deliver`'s) and
+`restart_limit`, a boolean, false when absent. Needs `steer`.
 
 The text into the running turn. The endpoint records the delivery and answers as
 `deliver` does: `{delivery, ref, result?}`, with `result` present only when a check the
@@ -588,6 +588,18 @@ A caller that wants a steer where the session can take one, and a turn of its ow
 cannot, calls `steer` and, on a `refused` `idle` or `loading` it received (in the answer's
 `result` or from `wait`), calls `deliver` with the same text. It falls back only on a
 refusal it received; on an unknown outcome it waits for the steer's value.
+
+`restart_limit: true` says the text is a prompt the person typed. In a child session that
+owes its parent a report and has a seconds run limit, the limit's seconds count again from
+this steer, from the moment the endpoint admits it, and the endpoint adds one line to the
+text saying so and how many seconds that gives (left out once the turn's calls are
+spent). The answer then carries `limit_restarted`, true when the seconds started again. It
+is false, and the text goes in as any steer's, in any other session, where the harness's
+guards cannot read the restart, and until the endpoint knows that the parent's endpoint
+takes `invocation.renew_life`. A steer the harness then does not take (refused, lost or
+expired) no longer counts: the seconds count from the latest restart still standing in that
+turn, else from the turn's start. The turn's call count never starts again. An endpoint older
+than this option ignores it and answers no `limit_restarted`.
 
 ### `fork`
 

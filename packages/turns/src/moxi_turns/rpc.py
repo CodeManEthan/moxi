@@ -242,11 +242,13 @@ class Rpc:
         text = _text(params)
         ref = _ref(params)
         by, senders = _by(params), _senders(params)
+        restart_limit = _bool(params, "restart_limit")
         self._needs("steer")
         placed = self._place(params, text, "steer", ref)
         if placed is not None:
             return self._handed(placed)
-        d = self.ep.steer(text, ref=ref, by=by, senders=senders)
+        d = self.ep.steer(text, ref=ref, by=by, senders=senders,
+                          restart_limit=restart_limit)
         await self._hook("steer", d)
         return self._handed(d)
 
@@ -546,13 +548,16 @@ class Rpc:
 
     def _handed(self, d) -> dict:
         """A `deliver` or `steer` answer: the delivery's id, the caller's ref echoed, and
-        the refusal the endpoint decided from its own record, when it did."""
+        the refusal the endpoint decided from its own record, when it did. A steer asked
+        with `restart_limit` adds `limit_restarted`."""
         early = d.early
         if isinstance(early, Refused) and early.reason == REFUSED_GONE:
             raise gone(self.ep.gone_reason)
         answer: dict[str, Any] = {"delivery": d.id, "ref": d.ref}
         if early is not None:
             answer["result"] = d.stamp(early).to_wire()
+        if d.limit_restarted is not None:
+            answer["limit_restarted"] = d.limit_restarted
         return answer
 
 

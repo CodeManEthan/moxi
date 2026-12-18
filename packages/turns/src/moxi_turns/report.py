@@ -237,6 +237,8 @@ AWAITING = ("the main agent's reply has not reached you yet; keep checking the r
 #: The line steered into the turn once it passes its run limit's seconds, under `as-is`.
 LIMIT_LINE = ("[turns: the time limit is reached. Send your final report now with "
               "`moxi turns report`, then stop; it is accepted as it is.]")
+#: The line added to a steer that starts the run limit's seconds again.
+LIMIT_RESTARTED_LINE = "[turns: your time limit starts again now: you have {seconds} s.]"
 #: The refusal of a stop with no candidate past the limit, under `as-is`, once.
 SEND_NOW = ("the time limit is reached: send your final report now with `moxi turns "
             "report`, then stop; it is accepted as it is")
@@ -1450,6 +1452,7 @@ __all__ = [
     "Kind",
     "LIFE_BOUND_PASSED",
     "LIMIT_LINE",
+    "LIMIT_RESTARTED_LINE",
     "MARKS",
     "NOT_SENT",
     "NO_REPORT_BY_LIMIT",
