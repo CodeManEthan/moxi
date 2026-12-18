@@ -188,7 +188,16 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode", "pi")
+HARNESSES = (
+    "antigravity",
+    "claude",
+    "codex",
+    "copilot",
+    "grok",
+    "muse",
+    "opencode",
+    "pi",
+)
 
 
 class _FromFiles(Mapping):
@@ -1193,6 +1202,17 @@ def traits(harness: object) -> Traits:
     (a turns session that names no harness, or one the launcher never launched) gets
     `UNSHIPPED_TRAITS`."""
     return load(str(harness)).traits if harness in HARNESSES else UNSHIPPED_TRAITS
+
+
+#: The target whose launches run under turns' shared ACP host, whatever their harness.
+ACP_TARGET = "acp"
+
+
+def turns_by(harness: object, target: object = None) -> str:
+    """How turns finds a launch's session: `host` for any launch on the `acp` target,
+    whose session turns' ACP host serves and is found by that host's process whatever
+    the harness's traits say; otherwise the harness's `traits().turns`."""
+    return "host" if target == ACP_TARGET else traits(harness).turns
 
 
 def linked(harness: object) -> tuple[str, ...] | None:

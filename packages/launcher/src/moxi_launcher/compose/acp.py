@@ -1,0 +1,91 @@
+"""The ACP composer: a launch on the `acp` target, for any harness turns has an ACP
+profile for, runs turns' shared ACP host.
+
+    acp  moxi-turns-acp-host --harness H --cwd DIR [--instructions-file F]
+         [--resume SESSION]
+
+The host spawns the profile's command, speaks ACP to it and serves the session's
+endpoint, so the launcher composes only the host's own flags. The standing
+instructions (the identity block, the seat's instructions and the posture line) go in
+the host's `--instructions-file`; the opening prompt is owed as the first turn once
+the session is ready (`Composition.first`), as a Codex or OpenCode host launch's is.
+
+The ACP adapter mints the session id, so a fresh launch carries none; a resume
+(`Context.resume`) passes the stored one on `--resume`. What the host takes no flag
+for is refused, never dropped: a `model` row, flags passed on, a fork, and a comms
+name.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from .. import catalog
+from . import common
+from .common import Composition, Context, NotYet, PromptFile
+
+MODE = "acp"
+TARGET = "acp"
+
+
+class NotCarried(catalog.Refused):
+    """A row set for an ACP launch that turns' ACP host takes no flag for."""
+
+    code = "not-carried"
+
+
+def compose(values: Mapping[str, object], ctx: Context) -> Composition:
+    """Compose one launch on the `acp` target. Pure: reads only `values` and `ctx`."""
+    harness = str(values.get("harness") or "claude")
+    values = common.with_defaults(harness, values)
+    if not ctx.acp_host:
+        raise ValueError("an ACP launch needs turns' ACP host")
+    if ctx.fork_of:
+        raise NotYet("fork", f"turns' ACP host does not fork a {harness} session yet",
+                     "launch the fork with another target")
+    if ctx.resume and not ctx.session_id:
+        raise ValueError("an ACP resume needs the session id it resumes")
+    if values.get("identity") and "comms" in ctx.modules:
+        raise NotYet("identity", "an ACP launch with a comms name is not composed yet",
+                     "leave the identity out, or launch with another target")
+    if catalog.is_set(values.get("model")):
+        raise NotCarried("model", "turns' ACP host takes no model yet",
+                         "leave model out, or launch with another target")
+    extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
+    if extra:
+        raise NotCarried(catalog.EXTRA, "turns' ACP host takes no flags passed on",
+                         "leave the extra flags out, or launch with another target")
+    cwd = common.cwd_of(values)
+    posture = ctx.posture_of(values)
+    text = common.first_turn(ctx.actor, brief=ctx.brief,
+                             handoff=values.get("handoff") or None,
+                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
+                             handoff_to=values.get("handoff_to") or None,
+                             context_handoff=ctx.context_handoff, posture=None)
+    block = common.identity_block(
+        cwd=cwd, project_key=ctx.project_key, handoff_dir=ctx.handoff_dir,
+        agent_role=common.agent_role(str(values.get("agent") or ""),
+                                     found=ctx.role_found),
+        keep_warm=values.get("keep_warm") == "on")
+    seat = common.seat_text(block, ctx.instructions)
+    if posture:
+        seat = f"{seat}\n\nstart posture: {posture}" if seat else f"start posture: {posture}"
+    instructions_file = PromptFile(
+        common.instructions_path(ctx.runs_dir, ctx.request_id), seat) if seat else None
+    argv = [str(ctx.acp_host), "--harness", harness, "--cwd", cwd]
+    if instructions_file is not None:
+        argv += ["--instructions-file", instructions_file.path]
+    if ctx.resume:
+        argv += ["--resume", str(ctx.session_id)]
+    env = common.stamps(ctx.request_id, turns=True, options=ctx.options(values))
+    recorded = common.recorded(harness, values, MODE, ())
+    common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,
+                       is_windows=ctx.windows)
+    unset = tuple(name for name in catalog.load(harness).env_remove if name not in env)
+    return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
+                       env=env, values=recorded, prompt=None, first=text,
+                       brief=ctx.brief, instructions_file=instructions_file,
+                       unset_env=unset)
+
+
+__all__ = ["MODE", "NotCarried", "TARGET", "compose"]

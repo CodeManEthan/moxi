@@ -173,17 +173,16 @@ def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
         assert (claude.type, claude.default) == (grok.type, grok.default)
     listed = rows()
     assert listed["add_dir"]["line"] == (
-        "Claude Code, Codex, Grok Build and Antigravity launches all read it. Claude Code: "
-        "Another directory the "
+        "Antigravity, Claude Code, Codex and Grok Build launches all read it. Antigravity: "
+        "Another directory the session's tools may reach; may be given more than once. "
+        "Claude Code: Another directory the "
         "session's tools may reach; may be given more than once. Codex: Another directory "
         "the session may write to; may be given more than once. Grok Build: Another "
-        "directory the session's tools may reach; may be given more than once. "
-        "Antigravity: Another directory the session's tools may reach; may be given more "
-        "than once.")
+        "directory the session's tools may reach; may be given more than once.")
     # Each harness is named as a person knows it, OpenCode and Pi included.
     assert listed["model"]["line"].startswith(
-        "Claude Code, Codex, Grok Build, Muse Code, Antigravity, OpenCode and Pi launches "
-        "all read it. Claude Code: The model: ")
+        "Antigravity, Claude Code, Codex, Copilot CLI, Grok Build, Muse Code, OpenCode "
+        "and Pi launches all read it. Antigravity: The model. ")
     assert " OpenCode: The model, as provider/model." in listed["model"]["line"]
     assert listed["model"]["line"].endswith(" Pi: The model, as provider/id.")
     # A name only Claude and Codex have keeps the line both read.
@@ -436,11 +435,12 @@ def test_relaunch_and_a_slot_target_save_in_either_order(order, conditions):
     assert presets.read().defaults == values
     row = rows(RECYCLES)["recycle_at_limit"]
     assert row["refused"] is None
-    # A Claude launch with no preset relaunches itself; Codex, OpenCode and Pi can't.
+    # A Claude launch with no preset relaunches itself; the others listed can't.
     assert row["warning"] == " ".join(
         f"recycle_at_limit relaunch does nothing on {who} launch with no preset: it is a "
         f"{harness} launch, and only a Claude session can be exited and relaunched; launch "
         "the seat on Claude." for who, harness in (("a Codex", "codex"),
+                                                  ("a Copilot CLI", "copilot"),
                                                   ("an OpenCode", "opencode"),
                                                   ("a Pi", "pi")))
 

@@ -170,7 +170,8 @@ def directed(reads: Reads, sid: str) -> Directed:
                     listed = _listed(reads, session)
             finally:
                 session.close()
-            if works(facts, harness, listed):
+            # turns found the session, so it reaches it whatever the traits say.
+            if works(facts, harness, listed, reached=True):
                 names.append(agent.qualified)
             elif _lists(facts, harness) and not _whole(listed):
                 unlisted = True
@@ -197,15 +198,18 @@ def live_subagents(listed: Any | None) -> tuple[Any, ...]:
                  and a.state in LIVE_STATES and getattr(a, "is_fork", False) is not True)
 
 
-def works(facts: Any, harness: str | None, listed: Any | None = None) -> bool:
+def works(facts: Any, harness: str | None, listed: Any | None = None, *,
+          reached: bool = False) -> bool:
     """Whether a directed agent's session works: its turn is open, or its harness's
     agents list is read (`catalog.traits`, `agents`) and `listed`, its agents value read
     with its turn closed, holds a subagent at work (`live_subagents`). A Codex session
     counts by its open turn alone: its list holds background terminals, which are not
     the agent's own work out. A session of a harness turns doesn't read (`turns` of
-    `none`, a plain harness's among them) is never known to work."""
+    `none`, a plain harness's among them) is never known to work, unless `reached` says
+    turns found it all the same: a launch on the `acp` target, which turns' ACP host
+    serves whatever the harness's traits say."""
     traits = catalog.traits(harness)
-    if traits.turns == "none":
+    if traits.turns == "none" and not reached:
         return False
     if getattr(facts, "turn_open", None) is True:
         return True

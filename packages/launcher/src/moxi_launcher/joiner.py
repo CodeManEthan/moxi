@@ -462,7 +462,9 @@ def work(each: Pass, launch: Launch) -> dict[str, Any]:
     has no fact."""
     facts: dict[str, Any] = {}
     traits = catalog.traits(launch.row.harness)
-    if launch.session_id is None or (not traits.cache and traits.turns == "none"):
+    if launch.session_id is None or (
+            not traits.cache and catalog.turns_by(launch.row.harness, launch.row.target)
+            == "none"):
         return facts
     for read in READS:
         try:
