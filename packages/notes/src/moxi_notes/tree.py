@@ -3,8 +3,9 @@
 `tree_at(at, source_dir, dest, *, exclude=())` writes into `dest` the files of
 `source_dir` as they stood just before `at` (epoch seconds), and returns a `TreeAt`.
 
-The rule it keeps: nothing changed at or after the moment reaches the copy, and every
-file the folder holds that the copy lacks is listed in `left_out` with why.
+The rule it keeps: nothing changed at or after the moment reaches the copy, but by the
+routes named below for a folder in no git work tree, and every file the folder holds that
+the copy lacks is listed in `left_out` with why.
 
 - **A folder in a git work tree** is exported from one commit of its work tree's `HEAD`:
   the newest on `HEAD`'s first-parent chain beneath which no commit, itself included,
@@ -34,10 +35,14 @@ file the folder holds that the copy lacks is listed in `left_out` with why.
   the folder after it, by two routes: a whole folder moved in, on any system, which
   changes the moved folder's times but not its files', and a file moved in on a file
   system where a move sets no time. Such a file's bytes date from before the moment; only
-  its place in the folder is later. A link, a pipe or another file put at a file's path
-  while the folder is copied is left out too. A file another program holds a lease on
-  (Linux) is waited for, and `NotesError` names it when the lease outlasts the wait. A
-  `.git` entry is never copied.
+  its place in the folder is later. By a third route the bytes themselves can be later
+  than the moment: on a file system that keeps no time of last change of any kind (FAT,
+  exFAT) the ctime can follow the mtime, so a file rewritten after the moment can be
+  copied with its new text when its mtime is set back, and on FAT32, whose times go in
+  steps of 2 s, when it was rewritten less than 2 s after the moment. A link, a pipe or
+  another file put at a file's path while the folder is copied is left out too. A file
+  another program holds a lease on (Linux) is waited for, and `NotesError` names it when
+  the lease outlasts the wait. A `.git` entry is never copied.
 
 Either way, a path one of the `exclude` globs matches is left out as `excluded` (globs
 under the folder, `/` between names, as the exports table's `exclude`: `**` any run of
