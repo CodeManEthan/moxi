@@ -46,7 +46,7 @@ folder whose protected paths don't read, a sessions without the reader, and what
 strict reading can't read (a command nested too deep, a relative path with no working
 folder, a `~` with no home, a `..` after a wildcard, a write whose file doesn't read, a
 Pi path Pi's reader can't place, a call past the reader's bounds, such as one naming more
-than some ten thousand files). Its guard's `on_error` is `deny` as well.
+than about a thousand existing files). Its guard's `on_error` is `deny` as well.
 
 **A nudge, not a wall.** These get past it, as past any reader of calls: a path built
 while a command runs (`python -c` joining strings, a variable, a substitution), one

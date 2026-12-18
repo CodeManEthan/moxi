@@ -40,8 +40,10 @@ looked up on disk, `TEXT_CHARS` characters of paths taken from the call, `COMMAN
 characters of shell text given as the call's commands, heredocs included, `SHELL_CHARS`
 characters of shell text read inside them (their substitutions, scripts and `eval`s),
 `WORDS` words, redirects and commands read in either, and input nested `NESTED` deep. The
-ordinary call nearest to one is a command of some ten thousand file names, or a JSON body
-with as many commas in one word, at `LOOKUPS`.
+ordinary call nearest to one is a command of about a thousand existing files, at `LOOKUPS`:
+each costs one for itself and one for each folder above it, so 1,000 pass seven folders
+deep and 650 twelve deep. A path that isn't there costs one or two, as does each comma in a
+JSON body's word, so some ten thousand of those pass.
 
 turns' shell reader goes over the words a command opens with again for each word after
 them, so a text is refused too when a command in it opens with more than `CHAINED` words

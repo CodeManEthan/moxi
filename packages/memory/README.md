@@ -477,8 +477,8 @@ What it reads depends on the harness:
 
 It fails closed: a call it can't judge is refused, such as a command nested too deep to
 read, a relative path in a call with no working folder, a `~` with no home, a `..` after a
-wildcard, a write whose file can't be read, or a command naming more than some ten thousand
-files. It is a nudge, not a wall. These get past
+wildcard, a write whose file can't be read, or a command naming more than about a thousand
+existing files. It is a nudge, not a wall. These get past
 it: a path built while a command runs (`python -c` joining strings, a variable, a
 substitution); one inside a quoted program or message, or in a heredoc's text; one
 relative to a folder the command changed to; a link that a wildcard finds; and prose that

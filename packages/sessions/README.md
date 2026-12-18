@@ -852,8 +852,10 @@ shell text inside it (substitutions and scripts), 20,000 words and commands in a
 and input nested 64 deep. One command in it may open with 64 words that each leave the next
 one a command's first (`{`, `!`, `time`, `if` and the like; a text of them in quotes or a
 heredoc doesn't count), hold 1,000 words in PowerShell, and hold a `${name:-default}` in a
-word of 64 Ki characters. A few
-thousand paths, a long heredoc and a large JSON body are all within them. A path inside a quoted program or a heredoc's text, one built
+word of 64 Ki characters. About
+a thousand existing files (fewer the deeper they lie, since each folder above one is looked
+up too), several thousand paths that don't exist, a long heredoc and a large JSON body are
+all within them. A path inside a quoted program or a heredoc's text, one built
 while the command runs, one relative to a folder the command changed to, and a link a
 wildcard finds are not read.
 
