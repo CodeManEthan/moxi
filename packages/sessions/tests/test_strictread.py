@@ -354,8 +354,38 @@ def test_a_command_that_sets_or_unsets_a_named_variable_is_told():
         assert changes(command) == "A_FIRST", command
 
 
+def test_a_word_that_holds_the_name_is_told_whatever_the_command():
+    for command in ("(( KEPT_HOME = 1 ))", "((KEPT_HOME=1))", "((KEPT_HOME++))",
+                    "echo $(( KEPT_HOME = 1 ))", "echo $((x + (KEPT_HOME += 1)))",
+                    "echo $[KEPT_HOME=1]", "let KEPT_HOME++", "let 'KEPT_HOME = 1'",
+                    "let x=1,KEPT_HOME=2", "for ((KEPT_HOME=0; ; )); do a; done",
+                    "a[KEPT_HOME=1]=x", "echo ${x:KEPT_HOME=1}", "echo > $((KEPT_HOME=1))",
+                    "export {KEPT_HOME,B}=x", "unset {B,KEPT_HOME}", "unset KEPT_{HOME,X}",
+                    "unset {A,KEPT}_{X,HOME}", "unset KEP{S,T{X,_HOME}}",
+                    "declare -n r=KEPT_HOME; r=/x", "typeset -n r=KEPT_HOME",
+                    "local -n r=KEPT_HOME", "echo ${KEPT_HOME:=x}", "echo ${KEPT_HOME=x}",
+                    ": ${KEPT_HOME:=}", 'echo "a ${KEPT_HOME:=x}"', "echo ${KEPT_HOME[0]=x}",
+                    "echo ${x:-${KEPT_HOME:=x}}", "bash -c '((KEPT_HOME=1)); moxi x'",
+                    "echo $(let KEPT_HOME=1; moxi x)", "some-program --set KEPT_HOME x",
+                    "grep -rn KEPT_HOME src", "echo $KEPT_HOME KEPT_HOME"):
+        assert changes(command) == "KEPT_HOME", command
+
+
+def test_a_name_a_brace_list_makes_only_in_part_cant_be_read():
+    for command in ("unset KEPT_HOM{E..E}", "unset {K..K}EPT_HOME",
+                    "unset KEPT_{" + ",".join("abcdefgh" * 10) + ",HOME}"):
+        with pytest.raises(ValueError, match="as it runs"):
+            changes(command)
+
+
 def test_a_command_that_only_reads_the_variable_or_changes_another_is_not_told():
-    for command in ("echo $KEPT_HOME", "ls ${KEPT_HOME}", "grep -rn KEPT_HOME src",
+    for command in ("echo $KEPT_HOME", "ls ${KEPT_HOME}", 'ls "$KEPT_HOME/a" ${KEPT_HOME}/b',
+                    "echo ${KEPT_HOME:-x} ${KEPT_HOME%/*} ${#KEPT_HOME} ${KEPT_HOME:+y}",
+                    "x=$KEPT_HOME", "echo $(($KEPT_HOME + 1))", "cat {$KEPT_HOME,b}/x.md",
+                    "grep -rn KEPT_HOME_2 src", "grep XKEPT_HOME a", "((i = 4 / 2)); let i++",
+                    "echo {1..3} {a..z} KEPT{1,2}", "cp a.{md,txt} b", "unset {A,B}_HOME",
+                    "curl -d '{\"a\": [1, 2], \"b\": {\"c\": 3}}' x", "declare -n r=OTHER",
+                    "echo ${x:=KEPT}", "echo " + "{a,b}" * 2000,
                     "KEPT_HOME_2=1 moxi x", "export PATH=$PATH:/a", "env", "env | sort",
                     "env FOO=$(date) moxi $x", "env -u OTHER moxi x", "grep -i env a.md",
                     "for f in $(ls); do echo $f; done", "printf '%s' \"$x\"",
@@ -374,10 +404,14 @@ def test_powershells_ways_to_change_a_variable_are_told():
     for command in ("$env:KEPT_HOME = 'x'", "$env:kept_home=$null; moxi x",
                     "${env:KEPT_HOME} = 'x'", "Remove-Item Env:KEPT_HOME",
                     "ri env:\\KEPT_HOME", "Set-Item -Path Env:KEPT_HOME -Value x",
-                    "[Environment]::SetEnvironmentVariable('KEPT_HOME', '')"):
+                    "[Environment]::SetEnvironmentVariable('KEPT_HOME', '')",
+                    "$env:KEPT_HOME += 'x'", "$env:KEPT_HOME++", "++$env:KEPT_HOME",
+                    "$a, $env:KEPT_HOME = 1, 2", "$env:KEPT_HOME, $a = 1, 2",
+                    "Get-Content env:KEPT_HOME"):
         assert changes(command, tool="PowerShell") == "KEPT_HOME", command
-    for command in ("echo $env:KEPT_HOME", "Get-Content env:KEPT_HOME", "gci env:*",
-                    "if ($env:KEPT_HOME) { ls }"):
+    for command in ("echo $env:KEPT_HOME", "echo ${env:KEPT_HOME}", "gci env:*",
+                    "if ($env:KEPT_HOME) { ls }", "$a = $env:KEPT_HOME",
+                    "echo $env:KEPT_HOME_2 = 1", "echo \"$env:KEPT_HOME\\a\""):
         assert changes(command, tool="PowerShell") is None, command
 
 

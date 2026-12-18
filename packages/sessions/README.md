@@ -860,9 +860,14 @@ while the command runs, one relative to a folder the command changed to, and a l
 wildcard finds are not read.
 
 `changed_env(call, names)` gives the first of the environment variables `names` that a
-command in the call sets or unsets (a leading assignment, `env`, `export`, `unset`,
-PowerShell's `$env:`, and the shells' other ways), or None. `env -i` changes them all. It
-raises ValueError where the command can't be read or names the variable only as it runs.
+command in the call may set or unset, or None. A word that holds a variable's whole name
+may, as written or as its brace lists make it, whatever the command: `NAME=x`, `unset NAME`,
+`((NAME = 1))`, `declare -n r=NAME`, and `grep NAME` too. A word that only reads it doesn't:
+`$NAME`, `${NAME}` and the like, but for `${NAME=x}` and `${NAME:=x}`, and PowerShell's
+`$env:NAME` where nothing is assigned to it. `env -i` changes them all. It raises ValueError
+where the command can't be read or names the variable only as it runs (`unset $x`). It
+doesn't see a script written and then run, a name put together as the command runs or
+spelled with an escape, a change another program makes, or one made by a heredoc's text.
 
 ## The page
 

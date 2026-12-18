@@ -114,8 +114,9 @@ is read):
   Pi path Pi's reader can't place and, with `strict`, for any call it can't read or that
   is past its bounds (`moxi_sessions.strictread`), and
   LookupError when a call needs turns' reader and turns can't be loaded.
-* `changed_env(call, names)`: the first variable of `names` a command in `call` sets or
-  unsets, or None. Raises ValueError when the command can't be read.
+* `changed_env(call, names)`: the first variable of `names` a command in `call` may set or
+  unset, or None: one whose whole name a word holds other than to read it (`$NAME`).
+  Raises ValueError when the command can't be read.
 * `find_loopback(text)`: the first loopback origin in `text`, read as `cut_local` reads
   one, or None.
 

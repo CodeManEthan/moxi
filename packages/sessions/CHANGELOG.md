@@ -65,7 +65,8 @@
   `!` and `time` opening one command). Each path is resolved once however many roots are asked about. The
   transcript-read guard is unchanged.
 - `changed_env(call, names)`, also in interface 12, gives the first of some environment
-  variables a command in a tool call sets or unsets, or None.
+  variables a command in a tool call may set or unset, or None: one whose whole name a word
+  holds, as written or as its brace lists make it, other than to read it (`$NAME`).
 - `find_loopback(text)`, also in interface 12, gives the first loopback origin in a text,
   read as `cut_local` reads one, so a guard can refuse a call that names one.
 - Muse Code sessions are read in full: each `session.jsonl` under

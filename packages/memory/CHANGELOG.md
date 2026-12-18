@@ -37,7 +37,7 @@
   whose launch set `MOXI_MEMORY_SNAPSHOT` (now in memory's `SESSION_ENV`), while the new
   setting `guard.snapshot_read` is on (by default, and in every snapshot's config copy), it
   refuses a call that names or searches above a protected place, a write anywhere in the
-  snapshot, a command that sets or unsets a variable the launch set for the seat, and a
+  snapshot, a command that names a variable the launch set for the seat other than to read it, and a
   loopback address outside the file tools, and refuses a call it can't judge. On Claude
   Code and Pi it reads every tool, one it doesn't know by its input; on Codex the shell
   and patches, and on OpenCode the shell and writes. It needs moxi-sessions' interface 12,

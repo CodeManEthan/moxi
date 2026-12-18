@@ -1,7 +1,7 @@
 """The strict reading of a tool call's paths, for a guard that must fail closed.
 
 `readguard.named_under` uses it for a caller that asks with `strict`, and `changed_env`
-says whether a call's shell text sets or unsets a variable the caller names. The
+says whether a call's shell text may set or unset a variable the caller names. The
 transcript-read guard asks for neither, so this module changes nothing it refuses.
 
 **Every tool.** Claude Code's `Read`, `Grep`, `Glob` and `Bash`, Pi's path tools, `bash`
@@ -65,6 +65,7 @@ from __future__ import annotations
 import bisect
 import copy
 import fnmatch
+import functools
 import itertools
 import ntpath
 import os
@@ -1013,23 +1014,28 @@ def _judged(command: Simple, home: str | None, escapes: frozenset[str]) -> list[
 
 # --- the variables a call changes ------------------------------------------------------
 
-#: The commands that set or unset a variable they name bare, and those whose names must
-#: be readable.
-_NAMERS = frozenset({"declare", "export", "getopts", "local", "mapfile", "printf", "read",
-                     "readarray", "readonly", "setenv", "setx", "typeset", "unset",
-                     "unsetenv"})
+#: The commands that set or unset a variable they name bare, whose names must be readable.
 _PLAIN_NAMERS = frozenset({"declare", "export", "readonly", "typeset", "unset"})
 _PS_READS = frozenset({"cat", "dir", "gc", "gci", "get-childitem", "get-content",
                        "get-item", "gi", "ls", "test-path", "type"})
 _OPAQUE = re.compile(r"[\0$`*?\[]")
+#: A name known only in part, a `*` standing for the rest.
+_PARTLY = re.compile(r"(?<!\w)\w*\*[\w*]*")
 
 
 def changed_env(call, names: Iterable[str]) -> str | None:
-    """The first variable of `names` that a command in `call` sets or unsets, by a leading
-    assignment, `env`, `export`, `unset` or another of the shell's own ways, or that a
-    tool's input maps to a value; None when it changes none. The whole environment
-    cleared (`env -i`, `exec -c`) changes the first. Raises ValueError when the command
-    can't be read, or names what it changes only as it runs (`unset $x`)."""
+    """The first variable of `names` that a command in `call` may set or unset, or that a
+    tool's input maps to a value; None when there is none. A shell word that holds one's
+    whole name, as written or as its brace lists make it, may, whatever the command
+    (`unset NAME`, `((NAME = 1))`, `declare -n r=NAME`, `grep NAME`), unless it only reads
+    it: `$NAME`, `${NAME}` and the like but for `${NAME=x}` and `${NAME:=x}`, and
+    PowerShell's `$env:NAME` where nothing is assigned to it. The whole environment cleared
+    (`env -i`, `exec -c`) changes the first. Raises ValueError when the command can't be
+    read, or names what it changes only as it runs (`unset $x`).
+
+    Not seen: a script written and then run, a name put together as the command runs
+    (`eval "$a$b=x"`) or spelled with an escape (`$'\\x41'`), a change another program makes
+    (python's `os.environ`), and one a heredoc's text makes as bash expands it."""
     wanted = tuple(names)
     tool, given = getattr(call, "tool", None), getattr(call, "input", None)
     if not wanted or not isinstance(tool, str) or not isinstance(given, Mapping):
@@ -1059,7 +1065,7 @@ def _changed_in(value: object, tool: str, names: tuple[str, ...], budget: _Budge
                 if hit is not None:
                     return hit
                 for command in _commands(item, _dialects(tool), budget):
-                    hit = _changes(command, names)
+                    hit = _changes(command, names, budget)
                     if hit is not None:
                         return hit
                 continue
@@ -1091,37 +1097,52 @@ def _program(word: str) -> str:
     return re.split(r"[/\\]", word)[-1].lower().removesuffix(".exe")
 
 
-def _changes(command: Simple, names: tuple[str, ...]) -> str | None:
-    """The variable of `names` a simple command sets or unsets, or None."""
-    words = [*command.words, *command.fields]
+@functools.lru_cache(maxsize=8)
+def _held(names: tuple[str, ...], fold: bool) -> re.Pattern[str]:
+    """What finds one of `names` in a word that does more than read it, `env`'s `-uNAME`
+    included."""
+    either = "|".join(re.escape(name) for name in names)
+    return re.compile(
+        rf"\$\{{(?P<assigned>{either})(?:\[|:?=)"
+        rf"|(?<![A-Za-z0-9_$])(?<!\$\{{)(?<!\$\{{[#!])(?<!(?i:\$env:))(?<!(?i:\$\{{env:))"
+        rf"(?P<named>{either})(?![A-Za-z0-9_])"
+        rf"|\A-[A-Za-z0]*u(?P<unset>{either})\Z", re.IGNORECASE if fold else 0)
+
+
+def _changes(command: Simple, names: tuple[str, ...], budget: _Budget) -> str | None:
+    """The variable of `names` a simple command may set or unset, or None."""
+    words = [*command.words, *command.fields, *command.targets, *command.target_fields]
     fold = readguard._WINDOWS or command.dialect != "sh"
+    held = _held(names, fold)
     for word in words:
-        assigned = _ASSIGNS.match(word)
-        hit = assigned and _same(assigned[1], names, fold=fold)
-        if hit:
-            return hit
+        for text in (word, *(_made(word, names, budget) if "{" in word else ())):
+            found = held.search(text)
+            if found:
+                return _same(found[found.lastgroup], names, fold=fold)
     if command.dialect == "powershell":
         return _ps_changes(words, names)
-    for i, word in enumerate(words):
-        glued = re.match(r"-[A-Za-z0]*u(\w+)\Z|--un[a-z]*=(\w+)\Z", word)
-        name = glued[1] or glued[2] if glued else None
-        if name is None and i and words[i - 1] in ("-u", "--unset", "for", "select"):
-            name = word
-        hit = name and _same(name, names, fold=fold)
-        if hit:
-            return hit
     k = command.program
     if k is not None and k < len(command.words) \
-            and _program(command.words[k]) in _NAMERS:
-        plain = _program(command.words[k]) in _PLAIN_NAMERS
+            and _program(command.words[k]) in _PLAIN_NAMERS:
         for word in command.words[k + 1:]:
-            hit = _same(word.partition("[")[0], names, fold=fold)
-            if hit:
-                return hit
-            if plain and _OPAQUE.search(word.partition("=")[0]):
+            if _OPAQUE.search(word.partition("=")[0]):
                 raise ValueError(f"it names the variable it changes as it runs "
                                  f"({_shown(word)})")
     return _clears(command, names)
+
+
+def _made(word: str, names: tuple[str, ...], budget: _Budget) -> Iterator[str]:
+    """The words `word`'s brace lists make. Raises ValueError where one is known only in
+    part (a range, or lists too long to write out) and four characters of it or more fit a
+    name of `names`."""
+    for text in _braced(word):
+        budget.take_text(len(text))
+        yield text
+        for part in _PARTLY.findall(text) if text != word else ():
+            if len(part) - part.count("*") >= 4 and len(part) <= 2 * max(map(len, names)) \
+                    and any(fnmatch.fnmatchcase(name, part) for name in names):
+                raise ValueError(f"it may name a variable it changes as it runs "
+                                 f"({_shown(part)})")
 
 
 def _env_at(command: Simple) -> Iterator[int]:
@@ -1169,10 +1190,9 @@ def _ps_changes(words: list[str], names: tuple[str, ...]) -> str | None:
     text = " ".join(words)
     writes = bool(words) and _program(words[0]) not in _PS_READS
     for name in names:
-        own = re.escape(name)
-        if re.search(rf"(?i)\$\{{?env:{own}\}}?\s*(?:[-+*/%]|\?\?)?=", text):
-            return name
-        if writes and re.search(rf"(?i)(?<!\$)(?<!\$\{{)\benv:[\\/]*{own}\b", text):
+        own = rf"\$\{{?env:{re.escape(name)}\b\}}?"
+        if re.search(rf"(?i){own}(?:\s*,\s*[$\[][^\s=,]*){{0,8}}\s*(?:\+\+|--|(?:[-+*/%]|\?\?)?=)"
+                     rf"|(?:\+\+|--){own}", text):
             return name
     wild = re.finditer(r"(?i)(?<!\$)(?<!\$\{)\benv:[\\/]*([^\s\\/]*)", text) if writes else ()
     return names[0] if any(re.search(r"[*?\[]", found[1]) for found in wild) else None

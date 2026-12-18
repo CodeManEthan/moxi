@@ -214,12 +214,17 @@ def test_moxi_sessions_passes_no_redirect_into_a_live_place(seat):
 def test_a_command_that_changes_a_variable_the_launch_set_is_refused(seat):
     for name in seat.run.env:
         for command in (f"{name}= moxi sessions read a", f"env -u {name} moxi sessions read a",
-                        f"export {name}=/x", f"unset {name}; moxi sessions read a"):
+                        f"export {name}=/x", f"unset {name}; moxi sessions read a",
+                        f"(({name} = 1)); moxi sessions read a", f"let {name}++",
+                        f"export {{{name},B}}=x", f"unset {name[:-2]}{{{name[-2:]},X}}",
+                        f"declare -n r={name}; r=/x", f"echo ${{{name}:=/x}}",
+                        f"grep -r {name} ."):
             reason = seat.judge("Bash", {"command": command})
             assert reason is not None and name in reason, command
     assert seat.refused("Monitor", {"command": "env -i moxi sessions list"})
     assert seat.refused("Bash", {"command": "unset $name"})
-    assert seat.judge("Bash", {"command": "echo $MOXI_MEMORY_SNAPSHOT"}) is None
+    for command in ("echo $MOXI_MEMORY_SNAPSHOT", 'echo "${MOXI_MEMORY_SNAPSHOT}"'):
+        assert seat.judge("Bash", {"command": command}) is None, command
     assert seat.judge("Bash", {"command": "LANG=C env -u TERM sort a.md"}) is None
 
 

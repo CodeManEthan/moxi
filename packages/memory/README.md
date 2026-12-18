@@ -448,9 +448,9 @@ snapshot's config copy; it never acts outside a seat. Before a call runs it refu
 - a write (Write, Edit, MultiEdit, NotebookEdit, a Codex patch, OpenCode's and Pi's
   `write` and `edit`) anywhere in the snapshot: its frozen notes can be read, not
   changed;
-- a command that sets or unsets a variable the launch set for the seat, by an assignment,
-  `env`, `export`, `unset` or the like, since a `moxi` command would then read live
-  places;
+- a command that may set or unset a variable the launch set for the seat, since a `moxi`
+  command would then read live places: any command with the variable's name in a word, so a
+  harmless `grep NAME` as well, unless it reads it as `$NAME` or `${NAME}`;
 - a loopback address (`localhost`, `127.0.0.1`, `::1` and the like) in any call but the
   file tools, since Moxi's pages and connector answer there with live memory and sessions.
 
@@ -481,8 +481,10 @@ wildcard, a write whose file can't be read, or a command naming more than about 
 existing files. It is a nudge, not a wall. These get past
 it: a path built while a command runs (`python -c` joining strings, a variable, a
 substitution); one inside a quoted program or message, or in a heredoc's text; one
-relative to a folder the command changed to; a link that a wildcard finds; and prose that
-mentions a path, such as a subagent's prompt.
+relative to a folder the command changed to; a link that a wildcard finds; prose that
+mentions a path, such as a subagent's prompt; and a change to one of the seat's variables
+made by a script written and then run, through a name put together as the command runs, or
+by another program.
 
 **The runs ledger.** In a seat memory's listener writes the session's id to
 `snapshots/runs.jsonl` in memory's live data folder, at its start and at each turn's

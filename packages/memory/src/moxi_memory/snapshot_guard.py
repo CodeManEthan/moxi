@@ -16,9 +16,10 @@ count (memory's live data folder holds the snapshots, and the seat's snapshot's 
   sessions' local-path cut reads, `find_loopback`), where Moxi's pages and connector
   answer with live memory and sessions: a shell command, a web or MCP tool, any call but
   the file tools (`NO_ADDRESS`), whose text names files, not addresses;
-- a command in it sets or unsets a variable the launch set for the seat
-  (`snapshot_seat.seat_variables`), through an assignment, `env`, `export`, `unset` or
-  the like (`changed_env`), since a `moxi` command would then read live places;
+- a command in it may set or unset a variable the launch set for the seat
+  (`snapshot_seat.seat_variables`), since a `moxi` command would then read live places: a
+  word holds its name, whatever the command, other than to read it (`$NAME`), or `env -i`
+  clears it (`changed_env`);
 - a path it names, or a file it writes, is at or under a protected entry and under none
   of its exceptions, compared as written and by its real path;
 - it searches below a path (a `Grep` or `Glob`, Pi's `grep`, `find` and `ls`, every
@@ -52,7 +53,8 @@ than about a thousand existing files). Its guard's `on_error` is `deny` as well.
 while a command runs (`python -c` joining strings, a variable, a substitution), one
 inside a quoted program or message or a heredoc's text, one relative to a folder the
 command changed to, a link a wildcard finds, and prose that mentions a path, such as a
-subagent's prompt.
+subagent's prompt; and a change to a seat's variable made by a script written and then run,
+through a name put together as the command runs, or by another program.
 
 Importing this module imports only the standard library; memory, sessions and turns load
 at the first call that needs them.
@@ -103,8 +105,9 @@ _SEAT = (" This session runs on a snapshot: memory, past sessions and notes as t
 REACHED = _SAYS + "this call reaches {path}, a live {kind}." + _SEAT
 WRITTEN = (_SAYS + "this call writes under {snapshot}, the snapshot this session runs on, "
            "which no agent changes." + _SEAT)
-CHANGED = (_SAYS + "this command sets or unsets {name}, which this session was launched with "
-           "to keep it on its snapshot." + _SEAT)
+CHANGED = (_SAYS + "this command changes {name}, or names it other than to read it "
+           "(${name}), and this session was launched with it to stay on its snapshot."
+           + _SEAT)
 LOOPBACK = (_SAYS + "this call names {address}, a loopback address, where Moxi's pages "
             "and connector answer with live memory and sessions." + _SEAT)
 BROKEN = (_SAYS + "the guard can't judge this call ({reason}), and in a snapshot seat it "
