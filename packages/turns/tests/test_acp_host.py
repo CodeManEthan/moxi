@@ -437,3 +437,16 @@ def test_the_api_gives_the_profile_and_the_command_as_the_host_reads_them(turns_
     write_config(turns_env, "")
     with pytest.raises(ValueError, match="empty"):
         moxi_turns.acp_command(replace(profile, command=lambda _s, _e: ()), env)
+
+
+def test_the_host_gives_its_initialize_detail_for_a_launch_log(turns_env, tmp_path):
+    host, endpoint = launch_test_host(cwd=tmp_path)
+    try:
+        detail = host.acp_initialize
+        assert detail["protocolVersion"] == 1
+        assert detail["agentInfo"] == {"name": "moxi-test-acp", "version": "1.0"}
+        assert detail["capabilities"] == ["loadSession", "sessionCapabilities"]
+        assert detail["authMethods"] == [] and detail["signIn"] is None
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)

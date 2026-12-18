@@ -188,7 +188,16 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode", "pi")
+HARNESSES = (
+    "antigravity",
+    "claude",
+    "codex",
+    "copilot",
+    "grok",
+    "muse",
+    "opencode",
+    "pi",
+)
 
 
 class _FromFiles(Mapping):

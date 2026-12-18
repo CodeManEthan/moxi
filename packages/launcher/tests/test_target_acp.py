@@ -35,10 +35,27 @@ class _Turns:
 
 
 def test_the_command_is_turns_own_read_of_the_profile(monkeypatch):
-    turns = _Turns(_Profile(), command=("/opt/acp", "--x"))
+    import sys
+    turns = _Turns(_Profile(), command=(sys.executable, "--x"))
     monkeypatch.setattr(presets, "_turns_acp", lambda: turns)
-    assert presets.acp_command("claude", {"A": "1"}) == ("/opt/acp", "--x")
+    assert presets.acp_command("claude", {"A": "1"}) == (sys.executable, "--x")
     assert turns.asked == [(turns.profile, {"A": "1"})]
+
+
+def test_a_profile_command_that_is_not_installed_is_refused_before_the_row(monkeypatch, tmp_path):
+    missing = str(tmp_path / "moxi-acp-command-that-does-not-exist")
+    turns = _Turns(_Profile(), command=(missing,))
+    monkeypatch.setattr(presets, "_turns_acp", lambda: turns)
+    with pytest.raises(presets.NotYet) as caught:
+        presets.acp_command("claude", {"PATH": str(tmp_path)})
+    assert caught.value.row == "target" and missing in caught.value.problem
+
+
+def test_a_profile_command_found_on_the_launch_path_is_taken(monkeypatch, tmp_path):
+    import sys
+    turns = _Turns(_Profile(), command=(sys.executable,))
+    monkeypatch.setattr(presets, "_turns_acp", lambda: turns)
+    assert presets.acp_command("claude", {"PATH": str(tmp_path)}) == (sys.executable,)
 
 
 @pytest.mark.parametrize("turns", [

@@ -717,12 +717,16 @@ class SessionEvent:
     #: visible assistant text in the current turn so far, read live from the harness;
     #: None when no row asked, there is no visible text yet, or the harness gives none.
     reply_text: str | None = None
-    #: On `interaction`: the interaction's record as it opened.
+    #: On `interaction`: the interaction's record as it opened, or as it closed.
     interaction: dict[str, Any] | None = None
     #: On `turn`, for a session that owes a report: true while its report is still on
     #: its way to the parent (held with its invocation open, or accepted and posting),
     #: false once the duty has ended; None for a session that owes none.
     report_held: bool | None = None
+    #: On `ready` of an ACP host: its initialize detail (the selected protocol
+    #: version, its agent info, its capability names, its auth method ids and its
+    #: sign-in kind), as the host read it; None for every other harness.
+    acp_initialize: dict[str, Any] | None = None
 
 
 #: How a prompt waits for a child it fired: not at all, up to `wait_s`, or until the

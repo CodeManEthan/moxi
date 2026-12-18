@@ -4,7 +4,16 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi"]
+values = [
+  "antigravity",
+  "claude",
+  "codex",
+  "copilot",
+  "grok",
+  "muse",
+  "opencode",
+  "pi",
+]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
@@ -184,7 +193,12 @@ typed_with = "comms"
 [target]
 type = "enum"
 default = "terminal"
-values = ["terminal", "headless", "slot", "acp"]
+values = [
+  "acp",
+  "headless",
+  "slot",
+  "terminal",
+]
 doc = "Where the session runs: this terminal, headless, a slot, or turns' ACP host (acp)."
 fork = "own"
 label = "Where it runs"

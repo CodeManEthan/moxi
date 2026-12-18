@@ -964,8 +964,8 @@ def test_catalog_lists_every_group_with_its_rows(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out
     groups = [line for line in out.splitlines() if not line.startswith(" ")]
-    assert groups == ["launcher", "claude", "codex", "grok", "muse", "antigravity",
-                      "opencode", "pi"]
+    assert groups == ["launcher", "antigravity", "claude", "codex", "copilot", "grok",
+                      "muse", "opencode", "pi"]
     assert "--permission-mode" in out
     assert "set by the launcher" in out
 
@@ -1022,7 +1022,7 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     assert left.startswith(
         "  grok launches leave out the launcher rows inbox, usage_state_home, identity, scope, ")
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
-    assert not any("leave out" in line for line in out[:out.index("grok")])
+    assert not any("leave out" in line for line in out[:out.index("antigravity")])
 
 
 def test_catalog_of_an_unknown_harness_exits_2(capsys):

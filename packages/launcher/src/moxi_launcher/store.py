@@ -107,7 +107,16 @@ FILE = "launcher.db"
 CAP = 64 * 1024
 
 #: Harnesses the launch command offers.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode", "pi")
+HARNESSES = (
+    "antigravity",
+    "claude",
+    "codex",
+    "copilot",
+    "grok",
+    "muse",
+    "opencode",
+    "pi",
+)
 #: Harnesses whose launches the launcher mints the session id for, before the start: the
 #: session takes it (`--session-id`), and the launch is claimed and found by it.
 MINTED = ("claude", "pi")
@@ -115,7 +124,12 @@ MINTED = ("claude", "pi")
 #: harnesses. `command` is the run queue's headless command process, not a harness the
 #: launch command offers.
 ROW_ONLY_HARNESSES = ("command",)
-TARGETS = ("terminal", "headless", "slot", "acp")
+TARGETS = (
+    "acp",
+    "headless",
+    "slot",
+    "terminal",
+)
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.
 KINDS = ("fork", "child", "scratch", "seat", "project", "one-off")
@@ -140,8 +154,17 @@ LEAVES = {
 UNDER_WAY = ("spawning", "sending")
 #: Where a session id came from. `load` is an id first learned when a new endpoint of the
 #: session loaded (the session was cleared or compacted while its endpoint was replaced).
-SOURCES = ("minted", "sender", "startup", "resume", "clear", "compact", "load", "acp",
-           "harness")
+SOURCES = (
+    "acp",
+    "clear",
+    "compact",
+    "harness",
+    "load",
+    "minted",
+    "resume",
+    "sender",
+    "startup",
+)
 #: How a handoff was picked: handed to a launch at insert (`given`), taken by its seat
 #: (`taken`), or shown at a seat's start by an older launcher (`shown`, still read).
 HOWS = ("given", "shown", "taken")

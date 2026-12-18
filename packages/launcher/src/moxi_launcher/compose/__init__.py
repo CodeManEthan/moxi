@@ -72,6 +72,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     elif catalog.plain(harness):
         composition = plain.compose(values, ctx)
     elif harness not in COMPOSERS:
+        if harness in catalog.HARNESSES:
+            raise NotYet("harness", f"{harness} runs over ACP only, so it has no "
+                         f"{values.get('target')} launch", "launch with --target acp")
         raise ValueError(f"no composer for harness {harness!r}")
     else:
         composition = COMPOSERS[harness].compose(values, ctx)

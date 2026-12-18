@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -3207,6 +3208,9 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     if harness == "pi":
         return ("print" if headless else "interactive"), turns, []
     if harness != "codex":
+        if harness in catalog.HARNESSES:
+            raise NotYet("harness", f"{harness} runs over ACP only, so it has no "
+                         f"{target} launch", "launch with --target acp")
         raise ValueError(f"no composer for harness {harness!r}")
     if identity:
         if not comms_codex():
@@ -3400,7 +3404,11 @@ def acp_command(harness: str, env: Mapping[str, str] | None = None) -> tuple[str
     """The command turns' ACP host would start for `harness`, read as the host reads it
     (turns' `acp_command`: with its `acp.commands` override), so a launch is refused
     before its row is written rather than when the host starts. Refuses a harness with
-    no profile, one the settings ask ACP v2 of, and an empty command."""
+    no profile, one the settings ask ACP v2 of, an empty command, and a command whose
+    first word is not found as the launch's environment would find it (`shutil.which`
+    on that environment's PATH, so a path, a PATH entry and a Windows extension are
+    read as the host's start would read them)."""
+    given = dict(os.environ if env is None else env)
     profile = acp_profile(harness)
     api = _turns_acp() if profile is not None else None
     if profile is None or api is None:
@@ -3408,11 +3416,17 @@ def acp_command(harness: str, env: Mapping[str, str] | None = None) -> tuple[str
                      "launch with another target, or install a turns version that "
                      f"supports {harness} over ACP")
     try:
-        return tuple(api.acp_command(profile, dict(os.environ if env is None else env)))
+        command = tuple(api.acp_command(profile, given))
     except ValueError as exc:
         raise NotYet("target", str(exc),
                      f"set a command for {harness} in turns' acp.commands, take it out of "
                      "acp.v2_harnesses, or launch with another target") from None
+    if shutil.which(command[0], path=given.get("PATH")) is None:
+        raise NotYet("target", f"the ACP command for {harness} ({command[0]}) is not "
+                     "found on PATH, so turns' ACP host could not start it",
+                     f"install {command[0]}, put it on PATH, or set a command for "
+                     f"{harness} in turns' acp.commands that is installed")
+    return command
 
 
 def _host_installed() -> bool:

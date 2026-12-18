@@ -19,8 +19,8 @@ from moxi import modules, proc
 from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_launcher import (handoffs, listen_codex, listen_handoff, listen_ready, listeners,
-                           store)
+from moxi_launcher import (handoffs, listen_acp, listen_codex, listen_handoff, listen_ready,
+                           listeners, store)
 from moxi_launcher.compose import common
 
 CLAUDE_ID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -48,6 +48,8 @@ class Event:
     source: str | None = None
     reason: str | None = None
     record_path: str | None = None
+    acp_initialize: dict | None = None
+    interaction: dict | None = None
 
 
 @pytest.fixture(autouse=True)
@@ -226,6 +228,7 @@ def test_the_registration_names_its_rows_in_answer_order():
         (("after-tool",), "moxi_launcher.listen_status:after_tool",
          {"floor": "moxi_launcher.listen_status:floor"}),
         (("gone",), "moxi_launcher.listen_children:gone"),
+        (("ready", "interaction"), "moxi_launcher.listen_acp:observe"),
     )
     for _, target, *options in listeners.LISTENERS:
         for named in (target, *(options[0].values() if options else ())):
@@ -897,6 +900,60 @@ def test_a_nested_session_under_an_acp_launch_gets_no_start_text(conn, endpoint)
     listen_ready.observe(ready("claude", ACP_ID, "a1"))
     endpoint(NESTED)
     assert listen_codex.answer(start("claude", NESTED_ID, "a1")) is None
+
+def test_an_acp_ready_records_one_redacted_initialize_event(conn, endpoint):
+    launch_acp(conn)
+    raw = {"protocolVersion": 1,
+           "agentInfo": {"name": "agent", "title": "Agent", "version": "2.0",
+                         "token": "secret-token"},
+           "capabilities": ["loadSession", "sessionCapabilities"],
+           "authMethods": ["oauth"], "signIn": None, "extra": "secret-extra"}
+    event = ready("claude", ACP_ID, "a1")
+    event.acp_initialize = raw
+    listen_acp.observe(event)
+    listen_acp.observe(event)
+    found = [seen for seen in store.events(conn, "a1") if seen.kind == listen_acp.INITIALIZE]
+    assert len(found) == 1
+    assert found[0].detail == {"protocolVersion": 1,
+                                "agentInfo": {"name": "agent", "title": "Agent",
+                                              "version": "2.0"},
+                                "capabilities": ["loadSession", "sessionCapabilities"],
+                                "authMethods": ["oauth"], "signIn": None, "posture": "go"}
+    assert "secret" not in str(found[0].detail)
+
+
+def test_an_acp_answered_interaction_records_a_redacted_event(conn, endpoint):
+    launch_acp(conn)
+    record = {"interaction": "i1", "kind": "permission", "title": "Run a command",
+              "detail": {"rawInput": {"command": "rm -rf /secret"}},
+              "options": [{"option": "once", "name": "Allow once", "kind": "allow_once"}],
+              "chosen_kind": "allow_once", "closed_at": 1.0, "how": "answered",
+              "by": "socket"}
+    event = Event("interaction", "claude", ACP_ID, stamp("a1"), interaction=record)
+    listen_acp.observe(event)
+    found = [seen for seen in store.events(conn, "a1") if seen.kind == listen_acp.INTERACTION]
+    assert len(found) == 1
+    assert found[0].detail == {"kind": "permission", "optionKind": "allow_once",
+                                "by": "socket", "how": "answered"}
+    assert "secret" not in str(found[0].detail) and "Run a command" not in str(found[0].detail)
+
+
+def test_an_open_interaction_and_a_non_acp_launch_record_nothing(conn, endpoint):
+    launch_acp(conn)
+    opened = Event("interaction", "claude", ACP_ID, stamp("a1"),
+                   interaction={"kind": "permission", "closed_at": None})
+    listen_acp.observe(opened)
+    assert store.events(conn, "a1") == []
+
+
+def test_the_initialize_detail_is_trimmed_to_the_cap():
+    raw = {"protocolVersion": 1, "agentInfo": {"name": "a"},
+           "capabilities": [f"capability-{index:04d}" for index in range(1000)],
+           "authMethods": [], "signIn": None}
+    detail = listen_acp.initialize_detail(raw, posture="go")
+    import json as _json
+    assert len(_json.dumps(detail).encode()) <= store.DETAIL_CAP
+    assert detail["capabilities"] == sorted(detail["capabilities"])
 
 # -- the handoff pointer -------------------------------------------------------------------
 

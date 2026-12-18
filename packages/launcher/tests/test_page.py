@@ -292,7 +292,7 @@ def catalog_answer() -> dict[str, list[dict]]:
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi"]
+    assert list(answer) == ["antigravity", "claude", "codex", "copilot", "grok", "muse", "opencode", "pi"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
@@ -374,7 +374,7 @@ def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
     assert claude["harness"]["values"] == [
-        "claude", "codex", "grok", "muse", "antigravity", "opencode", "pi"]
+        "antigravity", "claude", "codex", "copilot", "grok", "muse", "opencode", "pi"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -625,18 +625,17 @@ def test_no_presets_file_gives_the_shipped_defaults():
 
 
 def form_modes(query: str = "") -> dict[str, str | None]:
-    """The form's mode in each of the terminal, headless and slot targets; the `acp`
-    target, drawn last, is pinned on its own."""
+    """The form's mode in each target, in the harness row's sorted target order."""
     said = form(query)
-    assert [m["target"] for m in said["modes"]] == ["terminal", "headless", "slot", "acp"]
+    assert [m["target"] for m in said["modes"]] == ["acp", "headless", "slot", "terminal"]
     return {m["target"]: m["mode"] for m in said["modes"] if m["target"] != "acp"}
 
 
 def test_the_form_names_the_command_a_launch_composes_in_each_target():
-    assert form()["modes"] == [{"target": "terminal", "mode": "interactive", "fixed": []},
+    assert form()["modes"] == [{"target": "acp", "mode": None, "fixed": []},
                                {"target": "headless", "mode": "print", "fixed": []},
                                {"target": "slot", "mode": "interactive", "fixed": []},
-                               {"target": "acp", "mode": None, "fixed": []}]
+                               {"target": "terminal", "mode": "interactive", "fixed": []}]
     assert form_modes("harness=codex") == {"terminal": "interactive", "headless": "exec",
                                            "slot": "interactive"}
 
