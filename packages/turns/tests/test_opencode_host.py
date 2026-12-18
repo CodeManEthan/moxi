@@ -182,8 +182,16 @@ def test_no_instructions_lays_the_options_alone(host):
 def test_the_host_is_an_endpoint_that_can_start_and_compact(host):
     s, h, world = host()
     assert s.harness == "opencode"
-    assert s.capabilities == frozenset({"deliver", "only-if-idle", "clear", "compact",
-                                        "agents", "environ", "keep", "stop-handler"})
+    assert s.capabilities == frozenset({
+        "agents",
+        "clear",
+        "compact",
+        "deliver",
+        "environ",
+        "keep",
+        "only-if-idle",
+        "stop-handler",
+    })
     assert s.session_id == h.session_id and h.session_id.startswith("ses_")
     for call, lacking in ((lambda: s.steer("x"), "steer"),
                           (lambda: s.command("clear", stop_shells=True), "stop-shells"),
@@ -1745,7 +1753,7 @@ def test_a_compacts_start_text_waits_for_the_next_delivery_when_the_session_is_b
     sid = h.session_id
     world.fake.set_status(sid, "busy")
     assert until(lambda: h._turn_id is not None)
-    world.fake.compacted(sid)
+    world.fake.compacted(h.session_id)
     assert until(lambda: h._start_context == "ctx-compact")
     world.fake.go_idle(sid)
     assert until(lambda: h._turn_id is None)

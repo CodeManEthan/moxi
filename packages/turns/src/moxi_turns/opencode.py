@@ -447,8 +447,16 @@ class _Post:
 
 class OpenCodeHarness(Harness):
     name = "opencode"
-    can = frozenset({"deliver", "only-if-idle", "clear", "compact", "agents", "environ",
-                     "keep", "stop-handler"})
+    can = frozenset({
+        "agents",
+        "clear",
+        "compact",
+        "deliver",
+        "environ",
+        "keep",
+        "only-if-idle",
+        "stop-handler",
+    })
     mod_version = None
 
     def __init__(self, cwd, *, instructions: str | None = None,
