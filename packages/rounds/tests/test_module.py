@@ -107,7 +107,7 @@ def test_every_timer_switch_passes_the_core_switch_check():
 
 
 def test_the_package_declares_psutil_itself():
-    project = tomllib.loads((Path(module.__file__).parents[2] / "pyproject.toml")
+    project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml")
                             .read_text(encoding="utf-8"))["project"]
     assert any(one.startswith("psutil>=") for one in project["dependencies"])
 
