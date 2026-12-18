@@ -214,22 +214,24 @@ def test_on_windows_a_leave_tree_child_has_no_console_from_either_parent(
         import sys
         from moxi import proc
 
-        parent_has_console = bool(ctypes.windll.kernel32.GetConsoleWindow())
+        parent_has_console = bool(ctypes.windll.kernel32.GetConsoleCP())
         done = proc.run([sys.executable, "-c", {child!r}], timeout_s=30,
                         leave_tree=True)
         with open({str(result)!r}, "w") as fh:
             fh.write(f"{{parent_has_console}}\\n{{done.stdout.decode().strip()}}\\n")
     """
     flags = (subprocess.CREATE_NEW_CONSOLE if parent_kind == "console"
-             else subprocess.CREATE_NO_WINDOW)
+             else subprocess.DETACHED_PROCESS)
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = subprocess.SW_HIDE
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(sys.path)
 
     completed = subprocess.run(
-        [sys.executable, script(tmp_path, f"{parent_kind}.py", parent)],
+        [PY, script(tmp_path, f"{parent_kind}.py", parent)],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        timeout=30, creationflags=flags, startupinfo=startup, check=False)
+        timeout=30, creationflags=flags, startupinfo=startup, env=env, check=False)
 
     assert completed.returncode == 0, completed.stderr.decode(errors="replace")
     assert result.read_text().splitlines() == [str(parent_has_console), "False"]
