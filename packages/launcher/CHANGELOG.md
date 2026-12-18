@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A queued slot run held at a screen nobody answers is now ended by its waiter after
+  `queue.held_screen_end_s` (1800 seconds by default; 0 only tells, otherwise read as
+  60 to 86400) and its job fails `held-screen`, naming the screen, never later than
+  its wall clock. The held notice and `queue list` name the end time while it is
+  still to come, and the end notice says the worktree is left as it is. Agy's quota
+  card keeps its own path.
+
 - An `until-report` child whose first turn ends while turns still has its report on the
   way (the `turn` event's `report_held`) is no longer ended at once: its detached
   `end-child` (now with `--report-deadline`) asks the parent's endpoint for the child's

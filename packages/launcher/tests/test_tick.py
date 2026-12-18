@@ -3225,6 +3225,91 @@ def test_a_quota_card_end_wins_over_a_left_hand_off_and_wall_clock(
     assert launcher.requests == []
 
 
+def _add_held_end(job, *, screen="AGY_FILE_ACCESS") -> None:
+    conn = store.connect()
+    try:
+        queue_store.add_event(
+            conn, job, "held-screen-ended",
+            {"screen": screen, "slot": "3", "request_id": job.request_id,
+             "held_since": "2026-01-01T00:00:00Z", "bound_s": 1800,
+             "at": store.now()},
+            once_key=f"held-screen-ended:{job.request_id}")
+    finally:
+        conn.close()
+
+
+def test_settle_held_screen_end_fails_job(usage, brief, tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage)
+    job = find("j")
+    handoff = tick.handoff_path(job, job.runs[0])
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    handoff.write_text("state: done\nall of it\n")
+    _add_held_end(job)
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    ended = find("j")
+    assert (ended.state, ended.reason, ended.runs[0]["end"]["outcome"],
+            ended.runs[0]["end"]["reason"],
+            ended.runs[0]["end"]["screen"]) == (
+                "failed", "held-screen", "held-screen", "held-screen",
+                "AGY_FILE_ACCESS")
+    assert launcher.requests == []
+    assert "held-screen" in "\n".join(tick.listing().lines)
+
+
+def test_settle_removed_by_hand_wins_over_held_end(usage, brief, tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage)
+    job = find("j")
+    _add_held_end(job)
+    conn = store.connect()
+    try:
+        fresh = queue_store.find(conn, "j")
+        runs = [dict(r) for r in fresh.runs]
+        runs[-1]["ended_by_hand"] = True
+        queue_store.update(conn, fresh.seq, runs=runs)
+    finally:
+        conn.close()
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    run_tick(usage, Launcher())
+    ended = find("j")
+    assert (ended.state, ended.reason, ended.runs[0]["end"]["outcome"]) == (
+        "removed", "removed by hand", "removed")
+
+
+def test_held_screen_end_setting_bounds():
+    assert tick.held_screen_end_s({"queue.held_screen_end_s": -5}) == 0
+    assert tick.held_screen_end_s({"queue.held_screen_end_s": 0}) == 0
+    assert tick.held_screen_end_s({"queue.held_screen_end_s": 30}) == 60
+    assert tick.held_screen_end_s({"queue.held_screen_end_s": 90000}) == 86400
+    assert tick.held_screen_end_s({"queue.held_screen_end_s": "soon"}) == 1800
+    assert tick.held_screen_end_s({}) == 1800
+
+
+def test_listing_held_row_names_end_time(usage, brief, tmp_path):
+    write_bounded(14400)
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage)
+    job = find("j")
+    conn = store.connect()
+    try:
+        queue_store.add_event(
+            conn, job, "held-screen",
+            {"screen": "AGY_FILE_ACCESS", "slot": "3",
+             "request_id": job.request_id, "at": store.now()})
+    finally:
+        conn.close()
+    lines = "\n".join(tick.listing().lines)
+    assert "held at AGY_FILE_ACCESS since" in lines
+    assert ", ends " in lines
+
+
 def sleeper() -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
                             start_new_session=os.name != "nt")

@@ -2460,8 +2460,11 @@ turns can't reach. Its wall-clock bound ends it either way, and a kept-open run 
 `--after` it waits. A queued slot run whose harness draws a held screen mid-run (agy's
 file-access card or any other question card) is marked held in `queue list` and told to
 its notify name once per showing. A general agy card's notice quotes its question; the
-file-access card keeps its screen-name notice. The waiter presses nothing and ends
-nothing. Agy's quota card is different: the waiter reads its reset — a `Resets in`
+file-access card keeps its screen-name notice. The waiter presses nothing. A showing
+nobody answers within `queue.held_screen_end_s` (30 minutes by default; 0 only tells)
+is ended by its waiter and the job fails `held-screen`, naming the screen, never later
+than its wall clock; the held notice and `queue list` name that end time while it is
+still to come. Agy's quota card is different: the waiter reads its reset — a `Resets in`
 duration on the 1.5.x card, or a clock time such as `Resets 10:47 PM.` on agy 1.6.0's
 card, read as that time's next occurrence in the machine's local zone — records that
 the run's harness and account have no room until then, sends one notice quoting the
