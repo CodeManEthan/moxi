@@ -610,8 +610,9 @@ def sent_id(rig):
 
 def spy_replies_to(rig, monkeypatch):
     """What the daemon's `replies_to` read takes from the record, call by call: the ids it
-    fetches, and `history` for any channel read. Only reads made inside that query
-    count, so the daemon's own routing reads are not mistaken for it."""
+    fetches, and `history` for any channel read; and each answer, with what was `asked`.
+    Only reads made inside that query count, so the daemon's own routing reads are not
+    mistaken for it."""
     inside, fetched, answers = threading.local(), [], []
     real_query = rig.daemon._replies_to_query
     real_get, real_history = rig.record.get_message, rig.record.history
@@ -620,7 +621,7 @@ def spy_replies_to(rig, monkeypatch):
         inside.on = True
         try:
             got = real_query(frame)
-            answers.append(got)
+            answers.append({**got, "asked": dict(frame)})
             return got
         finally:
             inside.on = False
@@ -763,11 +764,13 @@ def test_send_and_wait_finds_the_reply_in_the_record_past_a_full_window(
     assert got.structured["other_unread"] == 64
     assert "64 other unread messages." in got.text
     reply_id = got.structured["reply"]["id"]
-    # The daemon indexes a reply just after it hands it over, so the wait can take it from
-    # front mail before its own `replies_to` read sees it. The read is asked once more here:
-    # it finds the reply, and no call of it read the operator's mail.
+    # The wait asked the daemon's `replies_to` read for this reply. The daemon indexes a
+    # reply just after it hands it over, so the wait can still take it from front mail
+    # first. The read is asked once more here: it finds the reply, and no call of it read
+    # the operator's mail.
     query = {"identity": ME, "reply_to": got.structured["message_id"],
              "author": "planner@proj-a"}
+    assert query in [a["asked"] for a in answers]
     assert wait_until(lambda: ask_replies_to(query)["messages"])
     assert any(m["message_id"] == reply_id for a in answers for m in a["messages"])
     assert to_operator and to_operator[0] not in fetched and "history" not in fetched
