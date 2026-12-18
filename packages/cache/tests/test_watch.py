@@ -926,22 +926,24 @@ def test_a_raising_turns_keeps_claude_agents_list_and_logs_once(root, sessions, 
         w.tick()
     lines = [r.getMessage() for r in caplog.records if "turns' live sessions" in
              r.getMessage()]
-    assert lines == ["turns' live sessions could not be listed (probe failed); the tick "
-                     "keeps claude agents' list",
-                     "turns' live sessions could not be listed (and again); the tick "
-                     "keeps claude agents' list"]
+    words = "; the tick keeps claude agents' list and writes no OpenCode record"
+    assert lines == [f"turns' live sessions could not be listed (probe failed){words}",
+                     f"turns' live sessions could not be listed (and again){words}"]
 
 
 @pytest.mark.parametrize("doc", [watch.AgentsUnreadable("no claude"), {"sessions": []}])
-def test_an_unreadable_list_writes_nothing_turns_sessions_included(root, sessions, doc):
+def test_an_unreadable_list_writes_no_claude_record_turns_sessions_included(root, sessions,
+                                                                            doc):
     hosted = Hosted([watch.Live(77, B)])
-    assert make(Fake(doc), sessions, hosted=hosted).tick() == []
-    assert rec(B) is None and hosted.calls == 0
+    w = make(Fake(doc), sessions, hosted=hosted)
+    assert w.tick() == []
+    assert rec(B) is None and hosted.calls == 1 and w.current is None
 
 
 class _TurnsSession:
-    def __init__(self, harness, pid, session_id):
+    def __init__(self, harness, pid, session_id, info=None):
         self.harness, self.pid, self.session_id = harness, pid, session_id
+        self.info = dict(info or {})
         self.closed = False
 
     def close(self):
@@ -969,3 +971,163 @@ def test_hosted_sessions_reads_turns_claude_sessions_and_closes_each(monkeypatch
 def test_hosted_sessions_lists_a_live_turns_endpoint():
     """The real `turns.sessions()` in the test's own runtime folder: none to begin with."""
     assert watch.hosted_sessions() == []
+
+
+def test_hosted_sessions_reads_opencode_sessions_with_the_hosts_report(monkeypatch):
+    from types import SimpleNamespace
+
+    model = {"agent": "build", "model": "openai/gpt-5.6"}
+    listed = [_TurnsSession("opencode", 81, "ses_1",
+                            {"cache_source": "/data/opencode.db", "agent_model": model}),
+              _TurnsSession("opencode", 82, "ses_2", {"cache_source": ""}),
+              _TurnsSession("opencode", None, "ses_3")]
+    api_ = SimpleNamespace(sessions=lambda: listed)
+    monkeypatch.setattr(watch.modules, "load",
+                        lambda name: SimpleNamespace(ok=name == "turns", api=api_))
+    found = watch.hosted_sessions()
+    assert found == [watch.Live(81, "ses_1", "opencode", cache_source="/data/opencode.db",
+                                agent_model=model),
+                     watch.Live(82, "ses_2", "opencode")]
+    assert found[1].agent_model is api.MISSING and found[1].cache_source is None
+    assert all(s.closed for s in listed)
+
+
+# --- OpenCode sessions turns hosts ------------------------------------------------------------
+
+OC = "ses_0123456789abcdefghijklmn"
+OC2 = "ses_zyxwvutsrqponmlkjihgfedc"
+MODEL = {"agent": "build", "model": "openai/gpt-5.6"}
+
+
+class Reader:
+    """A clock reader that counts its reads and the report each OpenCode read had."""
+
+    def __init__(self, clock=None):
+        self.clock = clock or Clock("warm", age_s=30.0, ttl_s=1800.0)
+        self.reads: list[tuple] = []
+
+    def __call__(self, harness, session, *, now, **report):
+        self.reads.append((harness, session, report))
+        return self.clock
+
+
+def opencode_live(tmp_path, session=OC, pid=77) -> watch.Live:
+    db = tmp_path / "opencode.db"
+    if not db.exists():
+        db.write_bytes(b"db")
+    return watch.Live(pid, session, "opencode", cache_source=str(db), agent_model=MODEL)
+
+
+def oc_watcher(fake, sessions, hosted, reader) -> watch.Watcher:
+    return watch.Watcher(agents=fake.agents, read=reader, now=fake.now,
+                         session_files_dir=sessions, started=started, hosted=hosted)
+
+
+def test_opencode_records_are_written_when_claude_agents_cannot_be_read(tmp_path, sessions):
+    live = opencode_live(tmp_path)
+    reader = Reader()
+    w = oc_watcher(Fake(watch.AgentsUnreadable("no claude")), sessions, Hosted([live]), reader)
+    assert w.tick() == [live]
+    record = rec(OC)
+    assert (record["harness"], record["pid"], record["ttl"]) == ("opencode", 77, 1800.0)
+    assert reader.reads == [("opencode", OC, {"cache_source": live.cache_source,
+                                              "agent_model": MODEL})]
+    assert w.listed_at is None, "listed_at stays Claude's"
+    assert set(w.current) == {OC}
+
+
+def test_an_opencode_session_with_no_report_reads_unknown_and_has_no_clock(tmp_path,
+                                                                          sessions):
+    w = make(Fake([]), sessions, hosted=Hosted([watch.Live(77, OC, "opencode")]))
+    w.read = api.read
+    w.tick()
+    record = rec(OC)
+    assert (record["kind"], record["code"], record["ttl"]) == ("unknown", "no-source", None)
+
+
+def test_records_leave_only_when_their_own_harness_list_was_read(root, tmp_path, sessions):
+    live = opencode_live(tmp_path)
+    hosted = Hosted([live])
+    fake = Fake([entry(11, A)])
+    w = oc_watcher(fake, sessions, hosted, Reader())
+    w.tick()
+    assert rec(A) and rec(OC)
+    # Claude's list can't be read and turns no longer lists the OpenCode session.
+    fake.doc = watch.AgentsUnreadable("exited 1")
+    hosted.live = []
+    poke(sessions)
+    w.tick()
+    assert rec(OC) is None and rec(A) is not None, "Claude's record stands still"
+    # turns raises and Claude's list lacks A: A's record leaves, OC2's stays.
+    hosted.live = [opencode_live(tmp_path, OC2)]
+    fake.doc = [entry(11, A)]
+    poke(sessions)
+    w.tick()
+    assert rec(OC2) is not None
+    hosted.live = RuntimeError("probe failed")
+    fake.doc = []
+    poke(sessions)
+    assert w.tick() == []
+    assert rec(A) is None and rec(OC2) is not None
+    assert w.held == {OC2}
+
+
+def test_a_tick_whose_claude_list_fails_holds_claude_sessions_for_the_timer(root, tmp_path,
+                                                                           sessions):
+    live = opencode_live(tmp_path)
+    fake = Fake([entry(11, A)])
+    w = oc_watcher(fake, sessions, Hosted([live]), Reader())
+    w.tick()
+    assert w.held == set()
+    fake.doc = watch.AgentsUnreadable("exited 1")
+    poke(sessions)
+    fake.t += 10
+    w.tick()
+    assert set(w.current) == {OC} and w.held == {A}
+
+
+def test_turns_is_asked_again_at_the_next_tick_after_it_raised(tmp_path, sessions):
+    live = opencode_live(tmp_path)
+    hosted = Hosted()
+    hosted.live = RuntimeError("probe failed")
+    fake = Fake([])
+    w = oc_watcher(fake, sessions, hosted, Reader())
+    w.tick()
+    assert rec(OC) is None
+    hosted.live = [live]
+    w.tick()
+    assert (fake.calls, hosted.calls) == (1, 2)
+    assert rec(OC) is not None
+
+
+def test_an_opencode_clock_is_read_on_a_change_or_every_third_tick(tmp_path, sessions):
+    live = opencode_live(tmp_path)
+    reader = Reader()
+    fake = Fake([])
+    w = oc_watcher(fake, sessions, Hosted([live]), reader)
+    for _ in range(7):
+        w.tick()
+        fake.t += 10
+    assert len(reader.reads) == 3, "ticks 0, 3 and 6"
+    wal = Path(live.cache_source + "-wal")
+    wal.write_bytes(b"w")
+    w.tick()
+    assert len(reader.reads) == 4, "a new -wal file is a change"
+    w.tick()
+    assert len(reader.reads) == 4
+    w.hosted = Hosted([watch.Live(77, OC, "opencode", cache_source=live.cache_source,
+                                  agent_model={"agent": "plan", "model": None})])
+    poke(sessions)
+    w.tick()
+    assert len(reader.reads) == 5, "a changed report is read at once"
+    reader.clock = Clock("unknown", code="no-pair")
+    for _ in range(3):
+        w.tick()
+    assert len(reader.reads) == 6, "the third tick reads, and reads unknown"
+    w.tick()
+    w.tick()
+    assert len(reader.reads) == 8, "an unknown read is read again at each tick"
+
+
+def test_a_real_turns_session_list_gives_no_opencode_session():
+    assert [live for live in watch.hosted_sessions() if live.harness == "opencode"] == []
