@@ -37,7 +37,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
                                         "Windows and macOS runs are owed")]
 
 NAME = "builder-1@atlas"
-#: The times of the seeded records the stubs place their items among, by what they are.
+#: The times of the seeded records the stubs place their items among, by what they are,
+#: and when the seeded session started.
 T: dict[str, float] = {}
 
 
@@ -51,9 +52,13 @@ def iso(at: float) -> str:
 
 def seed(env: dict[str, str]) -> None:
     """A session that opens with two start hooks, asks, reads and edits with two tool
-    calls, is refused by a Stop hook, starts a subagent and is thanked."""
+    calls, is refused by a Stop hook, starts a subagent and is thanked.
+
+    Every seed in a test process writes the records at the first seed's times, so `T`
+    holds for each shell seeded, whichever was seeded last: a module's two shells are both
+    seeded, and their tests can run in any order."""
     root = Path(env["CLAUDE_CONFIG_DIR"]) / "projects"
-    start = time.time() - 900
+    start = T.setdefault("start", time.time() - 900)
     t = ClaudeTranscript(root, session_id=sid(1), cwd=f"{env['HOME']}/code/proj-a", project="-home-code-proj-a",
                          start=start, step=10)
     t.title("fix-tooltips")
