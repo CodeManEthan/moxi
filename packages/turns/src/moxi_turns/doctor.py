@@ -499,7 +499,7 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             version_cmd = argv
         try:
             done = proc.run(version_cmd, timeout_s=ACP_VERSION_WAIT_S,
-                            env=os.environ)
+                            env={**os.environ, **profile.env}, end_tree=True)
             output = _process_text(done.stdout) or _process_text(done.stderr)
         except Exception as exc:  # noqa: BLE001 -- a doctor reports a bounded probe
             yield moxi_doctor.Row(
@@ -522,6 +522,39 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")
     for name in profiles.names():
         yield _acp_mcp_row(profiles.get(name), last_mcp.get(name, (0.0, None))[1])
+        yield from _acp_note_rows(profiles.get(name))
+
+
+def _acp_note_rows(profile) -> Iterator[moxi_doctor.Row]:
+    """What `profile` says of its harness, and the guards on here that would miss calls in
+    the mode a launch gets by default: a launch with one of them on is refused."""
+    if profile.notes:
+        yield moxi_doctor.Row(MODULE, f"ACP {profile.name} notes", "ok",
+                              "; ".join(profile.notes))
+    if profile.guard_gaps is None:
+        return
+    from . import guards
+    from .guards.run import entry_for
+
+    try:
+        entries = [entry for on in guards.load(env=os.environ).on
+                   if (entry := entry_for(on, profile.name, guards.MAX_WAIT_MS,
+                                          reads_name=profile.tool_name is not None,
+                                          acp_match=True)) is not None]
+        gaps = profile.guard_gaps(entries, profile.default_mode or "", os.environ)
+    except Exception as exc:  # noqa: BLE001 -- a doctor reports a check that failed
+        yield Row(f"ACP {profile.name} guards", ok=False,
+                  detail=f"could not be checked: {type(exc).__name__}: {exc}")
+        return
+    if gaps:
+        yield moxi_doctor.Row(
+            MODULE, f"ACP {profile.name} guards", "warn",
+            "an ACP launch is refused while these are on: " + "; ".join(
+                f"{one} would miss {calls}" for one, calls in gaps.items()))
+    else:
+        yield Row(f"ACP {profile.name} guards", ok=True,
+                  detail="no guard that is on would miss a call in mode "
+                         f"{profile.default_mode}")
 
 
 def _acp_mcp_row(profile, last: object) -> moxi_doctor.Row:

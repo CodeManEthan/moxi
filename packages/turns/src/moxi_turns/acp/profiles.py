@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -63,14 +63,34 @@ class Profile:
     tested: str
     version_cmd: tuple[str, ...]
     server_name: str | None = None
+    #: Variables set in the agent's environment, and in the doctor's version command's.
+    env: Mapping[str, str] = field(default_factory=dict)
+    #: The flag that names the agent's own log file, which goes in turns' state folder.
+    log_flag: str | None = None
+    #: The flag that adds one more folder the session's tools may reach.
+    add_dir_flag: str | None = None
+    #: What to do when the agent answers that it is not signed in.
+    sign_in_fix: str | None = None
     client_meta: Mapping[str, object] = field(default_factory=dict)
     session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
         lambda _launch: {}
+    #: `session`, `first-prompt`, or `none`: the harness has no channel for it. A launch
+    #: that brings instructions is refused under `none`, and start context is left out.
     instructions: str = "session"
     start_context: str = "session"
     prompt_context: PromptContext = lambda _sign_in: "inline"
     self_start: bool = False
     idle_signal: str | None = None
+    #: A prompt sent while a turn runs joins it: the running prompt returns first, and the
+    #: steer's own request when the work ends.
+    steer: bool = False
+    #: The prompt text that compacts the conversation, where the harness takes one.
+    compact_prompt: str | None = None
+    #: The mode a launch that names none is set to.
+    default_mode: str | None = None
+    #: A load, a resume or a clear puts the options back to the harness's defaults, so the
+    #: host sets the person's picks again after each.
+    keeps_options: bool = False
     late_grace_ms: int = 2000
     sessions: Sessions = field(default_factory=Sessions)
     hooks: object | None = None
@@ -79,6 +99,15 @@ class Profile:
     mcp: Mcp = field(default_factory=Mcp)
     #: The harness's own tool name for one tool call, or None to match `calls.acp`.
     tool_name: Callable[[Mapping[str, object]], str | None] | None = None
+    #: A call's input with the fields Moxi's guards read added.
+    tool_input: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None
+    #: The subagent a call belongs to, where the harness sends it under its parent's session.
+    call_agent: Callable[[Mapping[str, object]], str | None] | None = None
+    #: The guards among the entries given that would miss calls in a mode and environment,
+    #: by id, with which calls and why. The host refuses a launch that has any.
+    guard_gaps: Callable[[Iterable, str, Mapping[str, str]], Mapping[str, str]] | None = None
+    #: What the doctor says of the harness beyond its command and version.
+    notes: tuple[str, ...] = ()
     #: The tool name a question is judged as at the ask step.
     question_tool: str | None = None
     #: What a deny answers when no `reject_once` option is offered.
@@ -111,8 +140,17 @@ def register(profile: Profile) -> None:
     _PROFILES[profile.name] = profile
 
 
+def _load() -> None:
+    """Register the profiles turns ships, once."""
+    from . import antigravity
+
+    for profile in (antigravity.PROFILE,):
+        _PROFILES.setdefault(profile.name, profile)
+
+
 def get(name: str) -> Profile:
     """The profile named ``name``."""
+    _load()
     try:
         return _PROFILES[name]
     except KeyError:
@@ -120,12 +158,14 @@ def get(name: str) -> Profile:
 
 
 def names() -> tuple[str, ...]:
+    _load()
     return tuple(sorted(_PROFILES))
 
 
 def acp_profile(name: str) -> Profile | None:
     """The profile registered for harness ``name``, or None: the lookup turns' API gives
     another module, which reads a missing profile as a target it can't launch."""
+    _load()
     return _PROFILES.get(name)
 
 

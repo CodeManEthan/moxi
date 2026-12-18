@@ -1,0 +1,298 @@
+"""The Antigravity ACP profile against a stand-in for `agy acp`: its start, its kept
+options, steers, questions, and the guards' view of its calls."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from conftest import write_config
+from moxi_turns import doctor
+from moxi_turns.acp import antigravity, profiles
+from moxi_turns.acp.host import launch
+from moxi_turns.guards import GUARDS, Found, On, ToolCall, touched_files
+from moxi_turns.guards.run import entry_for
+from moxi_turns.results import Ended
+
+FAKE = Path(__file__).with_name("fake_antigravity.py")
+REMOVAL = "cd sub && rm -rf *"
+WAIT_S = 10
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> Path:
+    path = tmp_path / "person"
+    path.mkdir()
+    monkeypatch.setenv("HOME", str(path))
+    monkeypatch.setenv("USERPROFILE", str(path))
+    return path
+
+
+@contextlib.contextmanager
+def hosted(tmp_path, **kw):
+    log = tmp_path / "agy.jsonl"
+    profile = replace(antigravity.PROFILE,
+                      command=lambda _settings, _env: (sys.executable, str(FAKE)))
+    env = {**os.environ, "FAKE_AGY_LOG": str(log), **kw.pop("env", {})}
+    host, endpoint = launch(profile, cwd=tmp_path, env=env, **kw)
+    try:
+        yield host, endpoint, lambda: [json.loads(one) for one in
+                                       log.read_text(encoding="utf-8").splitlines()]
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(WAIT_S)
+
+
+def until(check):
+    deadline = time.monotonic() + WAIT_S
+    while time.monotonic() < deadline:
+        if found := check():
+            return found
+        time.sleep(0.01)
+    raise AssertionError("nothing came in time")
+
+
+def guard_on(*names):
+    return tuple(entry_for(On(Found(f"turns.{g.name}", g, "module", "turns"), ("list",)),
+                           "antigravity", 3000, reads_name=True, acp_match=True)
+                 for g in GUARDS if g.name in names)
+
+
+def settings_file(home: Path, name: str, data: object) -> None:
+    path = home / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+
+def sets(frames, method="session/set_config_option"):
+    return [(f["params"]["configId"], f["params"]["value"]) for f in frames
+            if f.get("method") == method]
+
+
+# -- start, options and sessions ---------------------------------------------------------
+
+def test_a_start_turns_self_update_off_names_its_log_and_sets_the_asking_mode(
+        turns_env, home, tmp_path):
+    with hosted(tmp_path, launch_options={"add_dir": ["/a", "/b"]}) as (host, endpoint, log):
+        first = log()[0]
+        assert first["no_update"] == "true"
+        argv = first["argv"]
+        assert argv[0] == "--log-file" and Path(argv[1]).parent.name == "acp-logs"
+        assert argv[2:] == ["--add-dir", "/a", "--add-dir", "/b"]
+        assert sets(log()) == [("mode", "default")]
+        assert {"steer", "compact", "clear", "turn-end", "interaction-guards"} <= host.can
+        assert "guards" not in host.can
+
+
+def test_options_are_set_in_order_and_again_after_a_clear_with_the_persons_pick(
+        turns_env, home, tmp_path):
+    write_config(turns_env, '[commands]\nallow = ["clear"]\n')
+    wanted = {"mode": "plan", "thought_level": "low", "model": "gemini-4-hydrogen"}
+    with hosted(tmp_path, launch_options=wanted) as (host, endpoint, log):
+        assert sets(log()) == [("model", "gemini-4-hydrogen"), ("thought_level", "low"),
+                               ("mode", "plan")]
+        assert host.option_set("thought_level", "medium") is True
+        before = len(log())
+        endpoint.command("clear")
+        until(lambda: len(sets(log()[before:])) >= 3)
+        assert sets(log()[before:])[:3] == [("model", "gemini-4-hydrogen"),
+                                            ("thought_level", "medium"), ("mode", "plan")]
+
+
+def test_a_resume_sets_the_launch_rows_options_again(turns_env, home, tmp_path):
+    with hosted(tmp_path, resume="conv-9", launch_options={"mode": "plan"}) as (_, _e, log):
+        assert [f["method"] for f in log()[:2]] == ["initialize", "session/resume"]
+        assert sets(log()) == [("mode", "plan")]
+
+
+@pytest.mark.parametrize("kw, words", [
+    ({"launch_options": {"model": "gpt"}}, "doesn't offer the model 'gpt' here; it offers"),
+    ({"instructions": "be brief"}, "takes no instructions from Moxi"),
+    ({"env": {"FAKE_AGY_SIGNED_OUT": "1"}}, "is not signed in: run agy once"),
+])
+def test_a_launch_it_cannot_carry_ends_with_a_plain_reason(turns_env, home, tmp_path, kw,
+                                                           words):
+    with pytest.raises(ValueError, match=words), hosted(tmp_path, **kw):
+        pass
+
+
+def test_no_prompt_carries_moxis_context(turns_env, home, tmp_path):
+    with hosted(tmp_path) as (host, endpoint, log):
+        host._start_context = "identity"  # noqa: SLF001
+        sent = endpoint.deliver("hello", by="comms")
+        assert endpoint.wait(sent.id, "ended", WAIT_S).answer == "answer:hello"
+        prompt = next(f for f in log() if f.get("method") == "session/prompt")
+        assert prompt["params"]["prompt"] == [{"type": "text", "text": "hello"}]
+
+
+# -- steers ------------------------------------------------------------------------------
+
+def test_a_steer_reads_held_goes_once_and_opens_the_turn_its_request_ends(
+        turns_env, home, tmp_path):
+    with hosted(tmp_path) as (host, endpoint, log):
+        first = endpoint.deliver("work", by="page")
+        until(lambda: host._pending is not None)  # noqa: SLF001
+        steer = endpoint.steer("finish", by="page")
+        queued = endpoint.deliver("later", by="comms")
+        ended = endpoint.wait(first.id, "ended", WAIT_S)
+        assert ended.outcome == "answer"
+        held = endpoint.wait(steer.id, "ended", WAIT_S)
+        assert isinstance(held, Ended) and held.turn_id != ended.turn_id
+        assert held.answer == "all done"
+        assert endpoint.wait(queued.id, "ended", WAIT_S).answer == "answer:later"
+        texts = [f["params"]["prompt"][0]["text"] for f in log()
+                 if f.get("method") == "session/prompt"]
+        assert texts == ["work", "finish", "later"]
+        shown = [one for one in host.chat()["items"] if one.get("text") == "finish"]
+        assert shown
+
+
+def test_two_steers_each_open_a_turn_in_order(turns_env, home, tmp_path):
+    with hosted(tmp_path) as (host, endpoint, log):
+        first = endpoint.deliver("work", by="page")
+        until(lambda: host._pending is not None)  # noqa: SLF001
+        one = endpoint.steer("more work", by="page")
+        until(lambda: host._pending is not None and not host._steer_requests)  # noqa: SLF001
+        two = endpoint.steer("finish", by="page")
+        turns = [endpoint.wait(d.id, "ended", WAIT_S).turn_id for d in (first, one, two)]
+        assert len(set(turns)) == 3
+
+
+def test_a_steer_with_no_turn_open_is_refused_idle(turns_env, home, tmp_path):
+    with hosted(tmp_path) as (host, endpoint, log):
+        steer = endpoint.steer("finish", by="page")
+        assert endpoint.wait(steer.id, "ended", WAIT_S).reason == "idle"
+        assert not [f for f in log() if f.get("method") == "session/prompt"]
+
+
+# -- guards and questions ----------------------------------------------------------------
+
+def test_the_removal_guard_judges_a_command_and_a_subagents_command(
+        turns_env, home, tmp_path):
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    with hosted(tmp_path) as (host, endpoint, log):
+        for text in (f"run {REMOVAL}", f"child runs {REMOVAL}"):
+            sent = endpoint.deliver(text, by="page")
+            assert '"optionId": "deny"' in endpoint.wait(sent.id, "ended", WAIT_S).answer
+        agents = [r.get("agent_id") for r in host._interactions.values()]  # noqa: SLF001
+        assert agents == [None, "kid-1"]
+        assert [a.state for a in host.agents().entries] == ["done"]
+
+
+def test_moxi_never_answers_an_ask_no_guard_refuses(turns_env, home, tmp_path):
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    with hosted(tmp_path) as (host, endpoint, log):
+        sent = endpoint.deliver("run ls", by="page")
+        record = until(endpoint.interactions)[0]
+        assert record["closed_at"] is None
+        assert endpoint.answer_interaction(record["interaction"], {"option": "allow"})
+        assert '"optionId": "allow"' in endpoint.wait(sent.id, "ended", WAIT_S).answer
+
+
+def test_question_mode_reads_the_turns_prompts(turns_env, home, tmp_path):
+    write_config(turns_env, '[guards]\nrun = ["turns.question-mode"]\n')
+    with hosted(tmp_path) as (host, endpoint, log):
+        refused = endpoint.deliver("ask me a question", by="comms")
+        assert '"decline"' in endpoint.wait(refused.id, "ended", WAIT_S).answer
+        asked = endpoint.deliver("ask me a question", by="page")
+        record = until(endpoint.interactions)[0]
+        assert record["kind"] == "question"
+        endpoint.answer_interaction(record["interaction"],
+                                    {"action": "accept", "content": {"q1": "1"}})
+        assert '"accept"' in endpoint.wait(asked.id, "ended", WAIT_S).answer
+
+
+def test_a_guard_that_would_miss_calls_refuses_the_launch_before_the_agent_starts(
+        turns_env, home, tmp_path):
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    with pytest.raises(ValueError, match="guard turns.removal would miss run_command"), \
+            hosted(tmp_path, launch_options={"mode": "auto"}):
+        pass
+    assert not (tmp_path / "agy.jsonl").exists()
+
+
+def test_a_mode_where_a_guard_would_miss_calls_is_refused_and_the_chat_says_why(
+        turns_env, home, tmp_path):
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    with hosted(tmp_path) as (host, endpoint, log):
+        assert host.option_set("mode", "auto") is False
+        assert sets(log()) == [("mode", "default")]
+        assert any("turns.removal would miss" in str(one.get("text"))
+                   for one in host.chat()["items"])
+        assert host.option_set("mode", "plan") is True
+
+
+def test_guard_gaps_by_mode(home):
+    env = {"HOME": str(home), "USERPROFILE": str(home)}
+    removal, nested, question = (guard_on(n) for n in
+                                 ("removal", "no-nested-agents", "question-mode"))
+    for mode in ("default", "accept-edits", "plan"):
+        assert antigravity.guard_gaps(removal, mode, env) == {}
+    for mode in ("auto", "a-later-mode"):
+        assert "run_command" in antigravity.guard_gaps(removal, mode, env)["turns.removal"]
+    assert "invoke_subagent" in antigravity.guard_gaps(
+        nested, "default", env)["turns.no-nested-agents"]
+    assert antigravity.guard_gaps(question, "auto", env) == {}
+
+
+@pytest.mark.parametrize("name", antigravity.RULE_FILES)
+@pytest.mark.parametrize("data, missed", [
+    ({"permissions": {"allow": ["command(git status)"]}}, True),
+    ({"toolPermission": "always-proceed"}, True),
+    ("{not json", True),
+    ({"permissions": {"allow": ["read_file(/x)"], "deny": ["command(x)"]}}, False),
+    ({"permissions": None}, False),
+])
+def test_the_persons_own_rules_count_as_calls_a_guard_misses(home, name, data, missed):
+    settings_file(home, name, data)
+    env = {"HOME": str(home), "USERPROFILE": str(home)}
+    gaps = antigravity.guard_gaps(guard_on("removal"), "default", env)
+    assert bool(gaps) is missed
+    if missed:
+        assert str(home / name) in gaps["turns.removal"]
+
+
+@pytest.mark.parametrize("tool, given, text", [
+    ("write_file", {"Path": "/w/a", "Content": "x"}, "x"),
+    ("edit_file", {"Path": "/w/a", "Target": "x", "Replacement": "y"}, "y"),
+    ("edit_file", {"Path": "/w/a", "Edits": [{"Target": "x", "Replacement": "y"},
+                                             {"Target": "p", "Replacement": "q"}]}, "y\nq"),
+])
+def test_a_write_reads_as_a_touched_file(tool, given, text):
+    call = ToolCall("antigravity", "s", None, tool,
+                    input=antigravity.tool_input(tool, given))
+    [touched] = touched_files(call)
+    assert (touched.path, touched.kind, touched.text) == ("/w/a", "write", text)
+
+
+# -- compact and the doctor --------------------------------------------------------------
+
+def test_compact_goes_as_prompt_text_and_opens_no_turn(turns_env, home, tmp_path):
+    write_config(turns_env, '[commands]\nallow = ["compact"]\n')
+    with hosted(tmp_path) as (host, endpoint, log):
+        endpoint.command("compact")
+        until(lambda: any(f.get("method") == "session/prompt" for f in log()))
+        sent = endpoint.deliver("hello", by="page")
+        assert endpoint.wait(sent.id, "ended", WAIT_S).answer == "answer:hello"
+        texts = [f["params"]["prompt"][0]["text"] for f in log()
+                 if f.get("method") == "session/prompt"]
+        assert texts == ["/compact", "hello"]
+
+
+def test_the_doctor_says_what_antigravity_gets_and_which_guards_stop_a_launch(
+        turns_env, home):
+    assert "antigravity" in profiles.names()
+    rows = {row.name: row for row in doctor._acp_note_rows(antigravity.PROFILE)}  # noqa: SLF001
+    assert "no Moxi start context" in rows["ACP antigravity notes"].detail
+    assert rows["ACP antigravity guards"].state == "ok"
+    write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\n')
+    rows = {row.name: row for row in doctor._acp_note_rows(antigravity.PROFILE)}  # noqa: SLF001
+    assert rows["ACP antigravity guards"].state == "warn"
+    assert "turns.no-nested-agents would miss" in rows["ACP antigravity guards"].detail

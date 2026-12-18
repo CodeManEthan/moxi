@@ -268,10 +268,12 @@ class Guard:
 TOUCH_KINDS = ("write", "add", "update", "delete", "moved-from", "moved-to")
 
 #: Each write tool's path fields, the first its input holds counting, and its text field,
-#: per harness. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit` and
+#: per harness. Antigravity's are the names its ACP profile adds. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit` and
 #: Claude Code's `MultiEdit`, which hold their new text in a list, are read by
 #: `_pi_edit_text` and `_multi_edit_text`.
-_WRITE_FIELDS = {("claude", "Write"): (("file_path",), "content"),
+_WRITE_FIELDS = {("antigravity", "edit_file"): (("file_path",), "content"),
+                 ("antigravity", "write_file"): (("file_path",), "content"),
+                 ("claude", "Write"): (("file_path",), "content"),
                  ("claude", "Edit"): (("file_path",), "new_string"),
                  ("claude", "NotebookEdit"): (("notebook_path",), "new_source"),
                  ("opencode", "write"): (("filePath", "path"), "content"),
@@ -988,10 +990,12 @@ NO_NESTED_AGENTS_DENY = (
 #: OpenCode 1 names the shell call `bash` and a spawn `task`, OpenCode 2 `shell` and
 #: `subagent`; the names don't collide, so each guard names both. Pi's shell tools are
 #: `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
-#: question tool, so no-nested-agents and question mode name nothing there.
+#: question tool, so no-nested-agents and question mode name nothing there. Antigravity's
+#: names are the ones its ACP calls carry.
 GUARDS = (
     Guard(name="removal",
-          calls={"claude": ("Bash",), "codex": ("Bash",),
+          calls={"antigravity": ("run_command",),
+                 "claude": ("Bash",), "codex": ("Bash",),
                  "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
           match={"command": REMOVAL_MATCH}, match_flags="i",
           judge="moxi_turns.guards.removal:judge", on_error="allow", switch="guards.removal",
@@ -999,12 +1003,14 @@ GUARDS = (
               "for the user's approval even in bypass mode, and which with nobody watching "
               "can delete files in a folder nobody checked."),
     Guard(name="no-nested-agents",
-          calls={"claude": ("Agent", "Task"),
+          calls={"antigravity": ("invoke_subagent",),
+                 "claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
                  "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
-    Guard(name="question-mode", calls={"claude": ("AskUserQuestion",)},
+    Guard(name="question-mode",
+          calls={"antigravity": ("ask_question",), "claude": ("AskUserQuestion",)},
           judge="moxi_turns.guards.question:judge", wants=("prompts",), on_error="deny",
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "

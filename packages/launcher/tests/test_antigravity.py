@@ -59,12 +59,13 @@ def test_antigravity_is_a_plain_harness_anyone_may_start_in_the_three_lists():
     assert cat.trust.git == catalog.TrustGit(
         "permissions", ("read_file({dotgit})", "read_file({common})"))
     assert dict(cat.trust.quiet) == {"showFeedbackSurvey": False}
-    assert list(cat.modes) == ["interactive"]
+    assert list(cat.modes) == ["interactive", "acp"]
+    assert cat.modes["acp"].words == "agy acp" and cat.modes["acp"].targets == ("acp",)
     mode = cat.modes["interactive"]
     assert mode.args == () and mode.targets == ("terminal", "slot")
     assert (mode.prompt, mode.prompt_flag) == ("flag", "--prompt-interactive")
     assert cat.checked == "1.5.29"
-    assert [help_.name for help_ in cat.helps] == ["agy"]
+    assert [help_.name for help_ in cat.helps] == ["agy", "acp"]
     assert "--prompt-interactive" not in cat.helps[0].others
     assert "-i" in cat.helps[0].others
 
@@ -474,3 +475,73 @@ def test_an_agent_s_call_that_starts_agy_passes_every_launcher_guard(harness, to
         runner.close()
     assert {guard.name for guard in GUARDS} == {"declare", "queue-foreground",
                                                 "scope-leave", "wake"}
+
+
+# -- the acp target ----------------------------------------------------------------------
+
+ACP_BIN = "/bin/moxi-turns-acp-host"
+
+
+def over_acp(work: Path, *, chosen=(), instructions=None, resume=False, **typed):
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief="fix it",
+                  chosen=frozenset(chosen), acp_host=ACP_BIN, instructions=instructions,
+                  session_id="s-1" if resume else None, resume=resume)
+    return compose.compose({"harness": "antigravity", "cwd": str(work), "target": "acp",
+                            **typed}, ctx)
+
+
+def test_an_acp_launch_that_names_no_mode_runs_where_commands_ask(work):
+    got = over_acp(work)
+    assert (got.mode, got.target) == ("acp", "acp")
+    assert list(got.argv) == [ACP_BIN, "--harness", "antigravity", "--cwd", str(work),
+                              "--mode", "default"]
+    assert got.values["mode"] == "acp" and got.values["agent_mode"] == "default"
+    assert "fix it" in got.first
+
+
+def test_an_acp_launch_carries_the_rows_the_host_takes(work):
+    got = over_acp(work, model="gemini-4-neon", effort="low", mode="plan",
+                   add_dir=["/a", "/b"], chosen=("model", "effort", "mode", "add_dir"))
+    assert list(got.argv[5:]) == ["--model", "gemini-4-neon", "--effort", "low", "--mode",
+                                  "plan", "--add-dir", "/a", "--add-dir", "/b"]
+
+
+def test_an_acp_resume_keeps_the_recorded_mode(work):
+    first = over_acp(work, mode="plan", chosen=("mode",))
+    replayed = {key: value for key, value in first.values.items()
+                if key not in ("mode", "not_applied")}
+    got = over_acp(work, resume=True, **{key: value for key, value in replayed.items()
+                                         if key not in ("harness", "cwd", "target")})
+    assert got.argv[got.argv.index("--mode") + 1] == "plan"
+    assert got.values["agent_mode"] == "plan"
+
+
+def test_an_acp_launch_writes_no_instructions_and_shows_the_posture_not_applied(work):
+    got = over_acp(work, posture="go")
+    assert got.instructions_file is None and "--instructions-file" not in got.argv
+    assert "start posture" not in (got.first or "")
+    assert "posture" in got.not_applied and "posture" in got.values["not_applied"]
+    with pytest.raises(compose.acp.NotCarried) as caught:
+        over_acp(work, instructions="be brief")
+    assert caught.value.row == "instructions"
+
+
+@pytest.mark.parametrize("row, value", [("terminal_sandbox", True),
+                                        ("skip_permissions", True),
+                                        ("settings", "{}")])
+def test_a_row_agy_acp_does_not_take_is_refused_when_chosen(work, row, value):
+    with pytest.raises(catalog.NotTaken) as caught:
+        over_acp(work, chosen=(row,), **{row: value})
+    assert caught.value.row == row and "agy acp" in str(caught.value)
+    defaulted = over_acp(work, **{row: value})
+    assert row in defaulted.not_applied and row in defaulted.values["not_applied"]
+
+
+@pytest.mark.parametrize("mode", ["auto", "accept-edits", "plan"])
+def test_an_acp_mode_off_its_default_needs_off_posture(work, monkeypatch, mode):
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    with pytest.raises(presets.OffPosture) as caught:
+        presets._check_posture_rows(
+            "antigravity", {"target": "acp", "mode": mode}, {"mode": presets.TYPED}, {},
+            off_posture=False)
+    assert caught.value.row == "mode"

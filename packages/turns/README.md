@@ -107,6 +107,28 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+turns ships an ACP profile for Antigravity (`agy acp`, tested on 1.6.0). The host turns
+agy's self-update off, sets the model, thinking level and mode as session options, and sets
+them again after a load, a resume or a clear, which put them back to agy's defaults.
+Antigravity gets no Moxi start context, instructions or per-prompt context, since turns
+has no public channel for them; a launch that brings instructions is refused.
+
+Antigravity gives an ACP client no point before a tool call, only its permission request,
+so turns' guards judge only the calls it asks about: `run_command`, `edit_file`,
+`write_file` and `call_mcp_tool` in the modes `default` and `plan`, all but the two file
+tools in `accept-edits`, and none in `auto`. A subagent's calls ask in the same way.
+`read_file` and `invoke_subagent` never ask, and neither does a call your own allow rules
+cover. Where a guard that is on would miss calls, the launch is refused before agy starts,
+and so is a switch to such a mode; the refusal names the guard and the calls. So with
+`guards.no_nested_agents` on, Antigravity doesn't launch over ACP. turns reads your rules in
+`~/.gemini/antigravity-cli/settings.json` and `~/.gemini/config/config.json`, not a
+project's. Moxi answers a request itself only when a guard refuses or approves it.
+
+A message sent while Antigravity works joins that work, but agy ends the first turn at
+once and gives no sign that it took the message in. The message therefore reads held, and
+the rest of the work is the turn it opens. Background commands aren't reported, so a
+session reads idle once its turn ends. These were checked on Linux, not macOS or Windows.
+
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a
 clear opens. ACP takes a server's headers and environment only as literal values, so a

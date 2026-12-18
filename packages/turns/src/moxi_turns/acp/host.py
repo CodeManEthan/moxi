@@ -14,11 +14,12 @@ import time
 import uuid
 from collections.abc import Mapping
 from concurrent.futures import Future
+from dataclasses import replace
 from pathlib import Path
 
 from moxi_turns.endpoint import Endpoint, package_version
 from moxi_turns.harness import CommandRequest, Delivery, Harness, Live
-from moxi_turns.results import Agent, Agents, Passed, Ran, Refused, StopFacts
+from moxi_turns.results import Agent, Agents, Failed, Passed, Ran, Refused, StopFacts
 
 from . import mcp
 from .chat import Chat
@@ -40,6 +41,15 @@ METADATA_UPDATES = frozenset({
     "session_info_update",
     "usage_update",
 })
+#: The option categories a launch sets, in the order they are set: a model decides the
+#: thought levels it offers.
+OPTION_ORDER = ("model", "thought_level", "mode")
+#: How long a compaction sent as a prompt may take, in seconds.
+COMPACT_S = 600.0
+#: The JSON-RPC error an agent answers with when it is not signed in.
+AUTH_REQUIRED = -32000
+#: How old an agent's log file gets before a later launch removes it, in days.
+LOG_KEEP_DAYS = 14
 
 
 def _option(given: dict) -> dict:
@@ -126,6 +136,22 @@ class AcpHost(Harness):
         self._replies: dict[str, Reply] = {}
         self._config_options: list[dict] = []
         self._legacy_modes: dict = {}
+        #: The value each option category is kept at, over loads and clears.
+        self._wanted: dict[str, str] = {
+            category: str(self.launch[category]) for category in OPTION_ORDER
+            if self.launch.get(category)}
+        if profile.default_mode is not None:
+            self._wanted.setdefault("mode", profile.default_mode)
+        #: Steers sent into the open turn, in order, until that turn's prompt returns.
+        self._steers: list[Delivery] = []
+        #: Each sent steer's request, by delivery id, until the turn it opens adopts it.
+        self._steer_requests: dict[str, Future] = {}
+        #: The id and answer text of the turn a held steer is about to open.
+        self._next_turn: str | None = None
+        self._next_answer: list[str] = []
+        self._compacting = False
+        #: The current turn's prompts with their origins, for a guard that reads them.
+        self._prompts: list[tuple[str | None, str]] = []
         self._chat = Chat(self._chat_changed)
         self.can = frozenset({"agents", "deliver", "environ", "exit", "keep",
                               "only-if-idle", "stop-handler"})
@@ -167,13 +193,20 @@ class AcpHost(Harness):
         argv = self.profile.argv(settings, self.env)
         if not argv:
             raise ValueError(f"the {self.profile.title} ACP command is empty")
+        if self.instructions and self.profile.instructions == "none":
+            raise ValueError(f"{self.profile.title} takes no instructions from Moxi, so a "
+                             "launch that brings some is refused")
+        missed = self._guard_gaps(self._wanted.get("mode", ""))
+        if missed is not None:
+            raise ValueError(missed)
+        argv = (*argv, *self._own_flags())
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=None,
             cwd=self.cwd,
-            env=self.env,
+            env={**self.env, **self.profile.env},
         )
         assert process.stdin is not None and process.stdout is not None
         self._proc = process
@@ -207,22 +240,68 @@ class AcpHost(Harness):
         start_context = self.endpoint.ready("startup" if self.resume is None else "resume",
                                             None, announce=False)
         self._start_context = start_context
+        try:
+            response = self._open_session(start_context, resume=self.resume is not None)
+        except AcpError as exc:
+            if exc.code == AUTH_REQUIRED and self.profile.sign_in_fix:
+                raise ValueError(f"{self.profile.title} is not signed in: "
+                                 f"{self.profile.sign_in_fix}") from exc
+            raise
+        self._remember_options(response)
         if self.resume is not None:
-            response = self._open_session(start_context, resume=True)
-            self._remember_options(response)
             session_id = self.resume
         else:
-            response = self._open_session(start_context, resume=False)
-            self._remember_options(response)
             session_id = response.get("sessionId") if isinstance(response, dict) else None
             if not isinstance(session_id, str) or not session_id:
                 raise ProtocolError("the session response has no sessionId")
         self.session_id = session_id
+        self._apply_options(strict=True)
         self.endpoint.identify(session_id, ready="startup" if self.resume is None else "resume")
         self._set_capabilities()
         threading.Thread(target=self._watch_agent, name="moxi-acp-agent-wait",
                          daemon=True).start()
         return session_id
+
+    def _own_flags(self) -> tuple[str, ...]:
+        """The flags this launch adds to the agent's command: its log file, and each extra
+        folder."""
+        flags: list[str] = []
+        if self.profile.log_flag is not None:
+            flags += [self.profile.log_flag, str(self._log_file())]
+        given = self.launch.get("add_dir")
+        extra_dirs = given if isinstance(given, (list, tuple)) else ()
+        if extra_dirs and self.profile.add_dir_flag is None:
+            raise ValueError(f"{self.profile.title} takes no extra folders")
+        for one in extra_dirs:
+            flags += [str(self.profile.add_dir_flag), str(one)]
+        return tuple(flags)
+
+    def _log_file(self) -> Path:
+        """This launch's agent log, in turns' state folder. Logs of the same harness there
+        older than `LOG_KEEP_DAYS` are removed."""
+        from moxi.paths import Layout
+
+        logs_dir = Layout("turns").state_dir(self.env) / "acp-logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        oldest = time.time() - LOG_KEEP_DAYS * 86400
+        for old in logs_dir.glob(f"{self.name}-*.log"):
+            with contextlib.suppress(OSError):
+                if old.stat().st_mtime < oldest:
+                    old.unlink()
+        return logs_dir / f"{self.name}-{self.endpoint.name}.log"
+
+    def _guard_gaps(self, mode: str) -> str | None:
+        """Why the guards that are on would miss calls in `mode`, or None when they see
+        every call they cover."""
+        if self.profile.guard_gaps is None or self.guards is None:
+            return None
+        gaps = self.profile.guard_gaps(self.guards.entries, mode, self.env)
+        if not gaps:
+            return None
+        detail = "; ".join(f"guard {one} would miss {calls}" for one, calls in gaps.items())
+        return (f"{self.profile.title} runs some calls without asking, so Moxi's guards "
+                f"would not see them: {detail}. Turn the guard off, or change what runs "
+                "without an ask")
 
     def _initialize_params(self) -> dict:
         capabilities = {"elicitation": {"form": {}}, "plan": {}, "subagents": {}}
@@ -368,6 +447,10 @@ class AcpHost(Harness):
         offered.update(("cancel", "chat", "options"))
         if self.profile.self_start and self.profile.idle_signal is None:
             offered.add("turn-end")
+        if self.profile.steer:
+            offered.add("steer")
+        if self.profile.compact_prompt is not None:
+            offered.add("compact")
         if self._hooks_registered() and self.profile.pre_tool_complete:
             offered.add("guards")
         else:
@@ -400,9 +483,7 @@ class AcpHost(Harness):
             hidden = [a for a in agents.entries
                       if a.busy and a.kind in self.profile.agents]
             if hidden:
-                from dataclasses import replace as _replace
-
-                live = _replace(
+                live = replace(
                     live, unreported=len(hidden),
                     unreported_shells=sum(1 for a in hidden if a.kind == "shell"))
         return live
@@ -415,23 +496,34 @@ class AcpHost(Harness):
     def submit(self, delivery: Delivery) -> None:
         reason = self.endpoint.entering(delivery.id)
         if reason is not None:
+            self.on_expired(delivery.id)
             self.endpoint.on_refused(delivery.id, reason)
             return
         with self._lock:
             if self._pending is not None and not self._pending.done():
                 self.endpoint.on_refused(delivery.id, "busy-turn")
                 return
-            turn_id = uuid.uuid4().hex
+            sent = self._steer_requests.pop(delivery.id, None)
+            turn_id = (self._next_turn if sent is not None else None) or uuid.uuid4().hex
             context = self.endpoint.prompt(delivery.text, delivery.by,
                                            delivery_id=delivery.id)
             self._turn_id = turn_id
             self._turn_self_started = False
             self._stop_held = False
             self._answer = []
+            if sent is not None:
+                self._answer, self._next_answer = self._next_answer, []
+                self._next_turn = None
+            self._prompts = [(delivery.by, delivery.text)]
             self.chat_delivery(delivery, "delivered")
             self._chat.change(f"delivery:{delivery.id}", turn_id=turn_id)
             self.endpoint.turn_started(turn_id, delivery.id)
-            self._send_prompt(delivery.text, context)
+            if sent is None:
+                self._send_prompt(delivery.text, context)
+                return
+            # A held steer: the agent has its text, and its own request is this turn's.
+            self._pending = sent
+        sent.add_done_callback(self._prompt_done)
 
     def chat_delivery(self, delivery: Delivery, state: str,
                       reason: str | None = None) -> None:
@@ -457,6 +549,14 @@ class AcpHost(Harness):
         future.add_done_callback(self._prompt_done)
 
     def _prompt_done(self, future: Future) -> None:
+        with self._lock:
+            steers, self._steers = self._steers, []
+            # With a steer's request open, the agent's work goes on under it: no stop.
+            goes_on = bool(self._steer_requests)
+            if goes_on:
+                self._next_turn, self._next_answer = uuid.uuid4().hex, []
+        for delivery in reversed(steers):
+            self.endpoint.on_steer_held(delivery.id)
         try:
             response = future.result()
         except BaseException as exc:  # noqa: BLE001 -- a request failure ends its turn
@@ -464,7 +564,7 @@ class AcpHost(Harness):
             return
         stop_reason = response.get("stopReason") if isinstance(response, dict) else None
         outcome = OUTCOMES.get(stop_reason, "error")
-        if outcome == "answer":
+        if outcome == "answer" and not goes_on:
             with self._lock:
                 held = self._stop_held
             facts = StopFacts(turn_id=self._turn_id, session_id=self.session_id,
@@ -474,6 +574,7 @@ class AcpHost(Harness):
                 with self._lock:
                     self._stop_held = True
                 self.endpoint.prompt(reason, "stop", opens=False)
+                self._prompts.append(("stop", reason))
                 self._chat.add("moxi", text=reason, event="stop-held",
                                session_id=self.session_id, turn_id=self._turn_id)
                 self._send_prompt(reason, None)
@@ -491,11 +592,44 @@ class AcpHost(Harness):
             self._turn_id = None
             self._stop_held = False
             self._last_closed_at = time.monotonic()
+            if self.profile.call_agent is not None:
+                # The harness reports no subagent's end: none outlives its turn's prompt.
+                for child_id, child in self._children.items():
+                    if not child.final:
+                        self._children[child_id] = replace(child, state="done", final=True)
         self.endpoint.turn_ended(turn_id, outcome, answer=answer, error=error,
                                  stop_reason=stop_reason)
 
     def append(self, delivery: Delivery) -> None:
-        self.endpoint.on_refused(delivery.id, "unsupported")
+        """Send a steer as a plain prompt while a turn's own prompt is open. The turn it
+        goes into ends at that prompt's return, and the steer is reported held there."""
+        refused = None if self.profile.steer else "unsupported"
+        with self._lock:
+            if refused is None and (self._turn_id is None or self._pending is None
+                                    or self._pending.done()):
+                refused = "idle"
+            if refused is None:
+                try:
+                    sent = self._request("session/prompt", {
+                        "sessionId": self.session_id,
+                        "prompt": [{"type": "text", "text": delivery.text}]})
+                except ProtocolError:
+                    refused = "unsupported"
+                else:
+                    self._steer_requests[delivery.id] = sent
+                    self._steers.append(delivery)
+                    self._prompts.append((delivery.by, delivery.text))
+        if refused is not None:
+            self.endpoint.on_refused(delivery.id, refused)
+
+    def on_expired(self, delivery_id: str) -> None:
+        """The endpoint settled a steer without this host's word: no turn adopts its
+        request."""
+        with self._lock:
+            self._steers = [one for one in self._steers if one.id != delivery_id]
+            if self._steer_requests.pop(delivery_id, None) is not None \
+                    and not self._steer_requests:
+                self._next_turn, self._next_answer = None, []
 
     def fork(self, delivery: Delivery) -> None:
         self.endpoint.on_refused(delivery.id, "unsupported")
@@ -506,7 +640,7 @@ class AcpHost(Harness):
     def cancel(self) -> str:
         """Cancel immediately, outside the endpoint's ordered worker."""
         with self._lock:
-            turn_id = self._turn_id
+            turn_id = self._turn_id or self._next_turn
         if turn_id is None:
             return "refused"
         self._notify("session/cancel", {"sessionId": self.session_id})
@@ -560,10 +694,13 @@ class AcpHost(Harness):
                 if not isinstance(session_id, str) or not session_id:
                     raise ProtocolError("session/new returned no sessionId")
                 self.session_id = session_id
+                self._apply_options(strict=False)
                 self.endpoint.ready("clear", session_id)
                 self.endpoint.command_settled(request.id, Ran(session_id))
             except Exception as exc:  # noqa: BLE001 -- a command failure is its result
                 self.endpoint.command_settled(request.id, Refused(str(exc)))
+        elif request.name == "compact" and self.profile.compact_prompt is not None:
+            self._compact(request, self.profile.compact_prompt)
         elif request.name == "exit":
             if self.profile.agents:
                 self.exit_warning = ("background work may stop with this session: "
@@ -576,6 +713,32 @@ class AcpHost(Harness):
             self.endpoint.on_gone("the ACP session exited")
         else:
             self.endpoint.command_settled(request.id, Refused("unsupported"))
+
+    def _compact(self, request: CommandRequest, text: str) -> None:
+        """Compact by the harness's own prompt. Blocks the endpoint's worker until it is
+        done, so a delivery recorded after the command goes out after it."""
+        failed = None
+        self._compacting = True
+        try:
+            answer = self._call("session/prompt", {
+                "sessionId": self.session_id, "prompt": [{"type": "text", "text": text}]},
+                timeout_s=COMPACT_S)
+            stop_reason = answer.get("stopReason") if isinstance(answer, dict) else None
+            if stop_reason != "end_turn":
+                failed = f"the compaction ended with {stop_reason!r}"
+        except TimeoutError:
+            failed = f"the compaction did not end in {COMPACT_S:g} s"
+        except Exception as exc:  # noqa: BLE001 -- a command failure is its result
+            failed = str(exc)
+        finally:
+            with self._lock:
+                self._compacting = False
+                self._last_closed_at = time.monotonic()
+        if failed is not None:
+            self.endpoint.command_settled(request.id, Failed(failed))
+            return
+        self.endpoint.ready("compact", self.session_id)
+        self.endpoint.command_ran(request.id)
 
     def close(self) -> None:
         with self._lock:
@@ -623,6 +786,10 @@ class AcpHost(Harness):
         call = params.get("toolCall")
         return call if isinstance(call, dict) else {}
 
+    def _call_agent(self, call: Mapping[str, object]) -> str | None:
+        """The subagent the profile reads a call as belonging to."""
+        return None if self.profile.call_agent is None else self.profile.call_agent(call)
+
     def _tool_name(self, call: dict) -> tuple[str, bool]:
         """(the name guards match, whether the profile read a harness name)."""
         if self.profile.tool_name is not None:
@@ -637,17 +804,17 @@ class AcpHost(Harness):
 
     def _open_interaction(self, kind: str, title: str, detail: dict,
                           options: list | None, schema: dict | None,
-                          session_id: object) -> dict:
+                          session_id: object, call: dict) -> dict:
         interaction_id = uuid.uuid4().hex
         with self._lock:
-            turn_id = self._turn_id
+            turn_id = self._turn_id or self._next_turn
             own = set(self._own_session_ids)
         sid = session_id if isinstance(session_id, str) else self.session_id
         record: dict = {
             "interaction": interaction_id,
             "session_id": sid,
             "agent_id": sid if isinstance(sid, str) and sid != self.session_id
-            and sid not in own else None,
+            and sid not in own else self._call_agent(call),
             "kind": kind,
             "title": title,
             "detail": detail,
@@ -753,6 +920,8 @@ class AcpHost(Harness):
         fallback_tool = None if reads_name else kind
         raw = call.get("rawInput")
         tool_input = raw if isinstance(raw, dict) else {}
+        if reads_name and self.profile.tool_input is not None:
+            tool_input = dict(self.profile.tool_input(tool, tool_input))
         agent_id = record.get("agent_id")
         tc = ToolCall(harness=self.name, session_id=record.get("session_id"),
                       agent_id=agent_id if isinstance(agent_id, str) else None,
@@ -825,7 +994,7 @@ class AcpHost(Harness):
         record = self._open_interaction(
             "permission", str(call.get("title") or "permission"), detail,
             [_option(o) for o in options if isinstance(o, dict)], None,
-            params.get("sessionId"))
+            params.get("sessionId"), call)
         reply = Reply()
         with self._lock:
             self._replies[str(record["interaction"])] = reply
@@ -840,27 +1009,34 @@ class AcpHost(Harness):
         record = self._open_interaction(
             "question", str(params.get("message") or "question"), {},
             None, schema if isinstance(schema, dict) else {},
-            params.get("sessionId"))
+            params.get("sessionId"), params)
         reply = Reply()
         with self._lock:
             self._replies[str(record["interaction"])] = reply
-        # A question is judged as the profile's question tool at the ask step.
+        # A question is judged as the profile's question tool at the ask step, and first at
+        # the call step where no hook judged the call before it.
         if self.profile.question_tool and self.guards is not None:
-            from moxi_turns.guards import ToolCall
+            from moxi_turns.guards import Prompt, ToolCall
             from moxi_turns.guards.run import decide
 
+            with self._lock:
+                prompts = tuple(Prompt(by, text) for by, text in self._prompts)
             seen_agent = record.get("agent_id")
             agent_id = seen_agent if isinstance(seen_agent, str) else None
             tc = ToolCall(harness=self.name, session_id=record.get("session_id"),
                           agent_id=agent_id, tool=self.profile.question_tool,
-                          input={}, cwd=self.cwd, env=self.env)
-            ask_step = decide(self.guards.entries, self.profile.question_tool,
-                              agent_id, {}, step="ask",
-                              kind=self.profile.question_tool)
-            deny = ask_step.deny
-            if deny is None and ask_step.ask:
-                deny = self.guards.ask(tc, ask_step.ask, step="ask",
-                                       interaction=True).deny
+                          input={}, cwd=self.cwd, env=self.env, prompts=prompts)
+            deny = None
+            for step in ("ask",) if self._hooks_registered() else ("call", "ask"):
+                found = decide(self.guards.entries, self.profile.question_tool,
+                               agent_id, {}, step=step,
+                               kind=self.profile.question_tool)
+                deny = found.deny
+                if deny is None and found.ask:
+                    deny = self.guards.ask(tc, found.ask, step=step,
+                                           interaction=step == "ask").deny
+                if deny is not None:
+                    break
             if deny is not None:
                 self._answer_record(record, {"action": "decline"},
                                     how="answered", by="policy")
@@ -899,8 +1075,8 @@ class AcpHost(Harness):
         """
         kind = update.get("sessionUpdate")
         with self._lock:
-            turn_id = self._turn_id
-            if self._replaying:
+            turn_id = self._turn_id or self._next_turn
+            if self._replaying or self._compacting:
                 return False, turn_id
             if kind == "subagent_update":
                 child = update.get("sessionId") or update.get("subagentId") \
@@ -923,6 +1099,9 @@ class AcpHost(Harness):
                         return False, turn_id
             if kind == "tool_call":
                 call_id = update.get("toolCallId") or update.get("id")
+                child = self._call_agent(update)
+                if child is not None and child not in self._children:
+                    self._register_child(child, {})
                 if isinstance(call_id, str) and call_id:
                     if call_id in self._seen_tool_calls:
                         return False, turn_id
@@ -930,6 +1109,13 @@ class AcpHost(Harness):
             open_turn = self._turn_id is not None
             since = None if self._last_closed_at is None \
                 else (time.monotonic() - self._last_closed_at) * 1000
+            if not open_turn and self._next_turn is not None:
+                # Work of the held steer whose turn is about to open.
+                content = update.get("content")
+                text = content.get("text") if isinstance(content, dict) else None
+                if kind == "agent_message_chunk" and isinstance(text, str):
+                    self._next_answer.append(text)
+                return False, turn_id
             if not open_turn and kind in WORK_UPDATES and (since is None or since > self.profile.late_grace_ms):
                 if self.profile.self_start:
                     turn_id = uuid.uuid4().hex
@@ -963,7 +1149,7 @@ class AcpHost(Harness):
                      turn_id: str | None = None) -> str | None:
         kind = update.get("sessionUpdate")
         sid = session_id if isinstance(session_id, str) else self.session_id
-        agent_id = sid if sid and sid != self.session_id else None
+        agent_id = sid if sid and sid != self.session_id else self._call_agent(update)
         group = f"{sid}:{turn_id}:{kind}"
         if kind == "user_message_chunk" and not self._recording_replay:
             return None
@@ -1018,7 +1204,8 @@ class AcpHost(Harness):
                 self._replaying = True
                 self._recording_replay = True
             try:
-                self._call("session/load", params)
+                self._remember_options(self._call("session/load", params))
+                self._apply_options(strict=False)
             except BaseException:
                 with self._lock:
                     self._chat_replayed = False
@@ -1063,23 +1250,62 @@ class AcpHost(Harness):
                          if isinstance(available, list) else [], "legacy": True})
         return rows
 
+    def _apply_options(self, *, strict: bool) -> None:
+        """Set each option category this session keeps, after a call that opened or loaded
+        it. A value the agent doesn't offer raises when `strict`; otherwise the chat says
+        so and the agent's own value stays."""
+        for category in OPTION_ORDER:
+            value = self._wanted.get(category)
+            if value is None:
+                continue
+            option = next((one for one in self.options()
+                           if one.get("category") == category), {})
+            offered = [str(one.get("value", one.get("id")))
+                       for one in option.get("options") or [] if isinstance(one, dict)]
+            if value in offered:
+                self._set_option(option, value)
+                continue
+            problem = (f"{self.profile.title} doesn't offer the "
+                       f"{category.replace('_', ' ')} {value!r} here"
+                       + (f"; it offers {', '.join(offered)}" if offered else ""))
+            if strict:
+                raise ValueError(problem)
+            self._chat.add("moxi", text=problem, event="option",
+                           session_id=self.session_id, turn_id=None)
+
     def option_set(self, config_id: str, value: object) -> bool:
+        """Set one option, kept over later loads and clears where the profile says the
+        harness drops it (`keeps_options`). A mode in which a guard that
+        is on would miss calls is refused, and the chat says why."""
         rows = self.options()
         option = next((row for row in rows if row.get("id") == config_id), None)
         if option is None:
             return False
+        category = option.get("category")
+        missed = self._guard_gaps(str(value)) if category == "mode" else None
+        if missed is not None:
+            self._chat.add("moxi", text=missed, event="option",
+                           session_id=self.session_id, turn_id=self._turn_id)
+            return False
+        self._set_option(option, value)
+        if self.profile.keeps_options and isinstance(category, str) \
+                and category in OPTION_ORDER:
+            self._wanted[category] = str(value)
+        return True
+
+    def _set_option(self, option: dict, value: object) -> None:
+        config_id = option.get("id")
         if option.get("legacy"):
             self._call("session/set_mode", {"sessionId": self.session_id, "modeId": value})
         else:
-            self._call("session/set_config_option", {
-                "sessionId": self.session_id, "configId": config_id, "value": value})
+            self._remember_options(self._call("session/set_config_option", {
+                "sessionId": self.session_id, "configId": config_id, "value": value}))
         with self._lock:
             for row in self._config_options:
                 if row.get("id") == config_id:
                     row["currentValue"] = value
             if option.get("legacy"):
                 self._legacy_modes["currentModeId"] = value
-        return True
 
     def _watch_agent(self) -> None:
         process = self._proc
@@ -1138,6 +1364,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume")
     parser.add_argument("--instructions-file")
     parser.add_argument("--needs-guards", action="store_true")
+    parser.add_argument("--model")
+    parser.add_argument("--effort")
+    parser.add_argument("--mode")
+    parser.add_argument("--add-dir", action="append", default=[])
     args = parser.parse_args(argv)
     instructions = Path(args.instructions_file).read_text(encoding="utf-8") \
         if args.instructions_file else None
@@ -1149,6 +1379,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _host, endpoint = launch(get(args.harness), cwd=args.cwd, resume=args.resume,
                                  instructions=instructions,
+                                 launch_options={"add_dir": args.add_dir,
+                                                 "mode": args.mode, "model": args.model,
+                                                 "thought_level": args.effort},
                                  needs_guards=args.needs_guards)
         while not endpoint.wait_closed(0.5):
             pass

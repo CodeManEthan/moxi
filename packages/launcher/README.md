@@ -394,9 +394,14 @@ row fails. The agent names the session id, so the launch learns it at ready (sou
 `acp`) rather than minting one, and turns finds the session by the host's process for
 any harness. Resume, exit, steer and the wrap-up reach such a launch whatever the
 harness's own traits say; a resume passes the stored id to the host, and is refused
-only when the profile offers neither resume nor load. A model, flags passed on, a fork
-and a comms name are refused on this target for now, never dropped: the host takes no
-flag for them yet.
+only when the profile offers neither resume nor load. Flags passed on, a fork and a
+comms name are refused on this target for now, never dropped: the host takes no flag for
+them yet. A harness with an `acp` mode in its catalog has its other rows checked against
+it: one you chose that the mode doesn't take is refused, and one that is only a default is
+left out and recorded on the launch. Any other harness's model is refused. Antigravity's
+takes the model, effort, mode and extra folders. With no mode chosen it runs in agy's
+`default`, where commands ask; any other mode needs `--off-posture`. It takes no
+instructions, and its start posture is recorded as not applied.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Antigravity has an `acp` mode for turns' shared ACP host, which takes its model, effort,
+  mode and extra folders. A launch that names no mode runs in `default`, where commands
+  ask, and a replay keeps the mode it ran in. A start posture is recorded as not applied,
+  and a launch that brings instructions is refused. Its sandbox, skip-permissions and
+  settings rows are refused there when chosen.
 - A queued slot run held at a screen nobody answers is now ended by its waiter after
   `queue.held_screen_end_s` (1800 seconds by default; 0 only tells, otherwise read as
   60 to 86400) and its job fails `held-screen`, naming the screen, never later than
