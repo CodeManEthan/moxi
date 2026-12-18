@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 
@@ -54,6 +55,33 @@ class Mcp:
 
 
 @dataclass(frozen=True)
+class ProcessLaunch:
+    """What a profile's `process_config` reads of one launch, before the agent starts:
+    the agent's `argv`, its `cwd` and `env`, the host's instructions file, Moxi's MCP
+    servers by name and the guard table's entries."""
+
+    argv: tuple[str, ...]
+    cwd: str
+    env: Mapping[str, str]
+    instructions: Path | None = None
+    servers: Mapping[str, McpServer] = field(default_factory=dict)
+    guards: tuple = ()
+
+
+@dataclass(frozen=True)
+class ProcessConfig:
+    """A process-wide config for one launch: the variables to take out of the agent's
+    environment (`unset`), then those to set (`env`). `forced` holds the permissions set
+    to ask only so the guards see the call, by the harness's agent; `unforced` each tool a
+    guard covers that runs without one, with why."""
+
+    env: Mapping[str, str] = field(default_factory=dict)
+    unset: tuple[str, ...] = ()
+    forced: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    unforced: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Profile:
     """One harness's ACP command and protocol differences."""
 
@@ -63,9 +91,16 @@ class Profile:
     tested: str
     version_cmd: tuple[str, ...]
     server_name: str | None = None
+    #: The process-wide config the harness reads, made before the agent starts.
+    process_config: Callable[[ProcessLaunch], ProcessConfig] | None = None
+    #: Whether a permission request is one `process_config` forced, from its answer, the
+    #: session's mode, the tool's name and the request's kind. The host allows such a
+    #: request once the call-step guards pass.
+    policy_allows: Callable[[ProcessConfig, str | None, str, object], bool] | None = None
     client_meta: Mapping[str, object] = field(default_factory=dict)
     session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
         lambda _launch: {}
+    #: Where the instructions file goes: `session`, `first-prompt`, or `process-config`.
     instructions: str = "session"
     start_context: str = "session"
     prompt_context: PromptContext = lambda _sign_in: "inline"
@@ -79,6 +114,13 @@ class Profile:
     mcp: Mcp = field(default_factory=Mcp)
     #: The harness's own tool name for one tool call, or None to match `calls.acp`.
     tool_name: Callable[[Mapping[str, object]], str | None] | None = None
+    #: Whether the harness names a call's tool only as the title of the call's first
+    #: `tool_call` update, and not in its permission request.
+    names_call_by_title: bool = False
+    #: A permission request's `rawInput` under the names the harness's tool uses.
+    tool_input: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None
+    #: What the doctor says about the calls the guards don't see.
+    guard_note: str | None = None
     #: The tool name a question is judged as at the ask step.
     question_tool: str | None = None
     #: What a deny answers when no `reject_once` option is offered.
@@ -89,6 +131,11 @@ class Profile:
     agents: tuple[str, ...] = ()
     #: Private methods that open interactions, keyed by method name.
     extensions: Mapping[str, object] = field(default_factory=dict)
+
+    @property
+    def reads_name(self) -> bool:
+        """Whether guards can match the harness's own tool names."""
+        return self.tool_name is not None or self.names_call_by_title
 
     def argv(self, settings: Mapping[str, object], env: Mapping[str, str]) -> tuple[str, ...]:
         """The profile command, with an exact settings override when present."""
@@ -111,8 +158,17 @@ def register(profile: Profile) -> None:
     _PROFILES[profile.name] = profile
 
 
+def _load() -> None:
+    """Register the profiles turns ships, once."""
+    from . import opencode
+
+    for profile in (opencode.PROFILE,):
+        _PROFILES.setdefault(profile.name, profile)
+
+
 def get(name: str) -> Profile:
     """The profile named ``name``."""
+    _load()
     try:
         return _PROFILES[name]
     except KeyError:
@@ -120,12 +176,14 @@ def get(name: str) -> Profile:
 
 
 def names() -> tuple[str, ...]:
+    _load()
     return tuple(sorted(_PROFILES))
 
 
 def acp_profile(name: str) -> Profile | None:
     """The profile registered for harness ``name``, or None: the lookup turns' API gives
     another module, which reads a missing profile as a target it can't launch."""
+    _load()
     return _PROFILES.get(name)
 
 
@@ -164,6 +222,8 @@ def test_profile(command: tuple[str, ...]) -> Profile:
 __all__ = [
     "Mcp",
     "McpReference",
+    "ProcessConfig",
+    "ProcessLaunch",
     "Profile",
     "Sessions",
     "acp_command",

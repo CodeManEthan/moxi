@@ -33,6 +33,11 @@ LEGACY_MODES = {"currentModeId": "ask",
                                    {"id": "code", "name": "Code"}]}
 
 
+if modes := os.environ.get("FAKE_ACP_AGENT_MODE"):
+    CONFIG_OPTIONS = [{"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                       "currentValue": modes, "options": []}]
+
+
 def opened(value: dict, kind: str | None = None) -> dict:
     """A session/new or session/load result, with the options its kind names."""
     if kind is None:
@@ -120,21 +125,27 @@ for line in sys.stdin:
             pending_session = params["sessionId"]
             pending_interaction = "perm-1"
             options = [
-                {"option": "once", "name": "Allow once", "kind": "allow_once"},
-                {"option": "always", "name": "Always allow", "kind": "allow_always"},
-                {"option": "no", "name": "Reject", "kind": "reject_once"},
+                {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
             ]
             if text == "ask-permission-fallback":
                 options = [
-                    {"option": "once", "name": "Allow once", "kind": "allow_once"},
-                    {"option": "cancel", "name": "Cancel", "kind": "reject_always"},
+                    {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "cancel", "name": "Cancel", "kind": "reject_always"},
                 ]
+            if tool := os.environ.get("FAKE_ACP_CALL_TITLE"):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "tool_call", "toolCallId": "call-1",
+                               "title": tool, "kind": "execute", "status": "pending"}}})
             send({"jsonrpc": "2.0", "id": "perm-1",
                   "method": "session/request_permission", "params": {
                       "sessionId": "child-9" if text == "ask-permission-child"
                       else params["sessionId"],
                       "toolCall": {"toolCallId": "call-1", "title": "Run a command",
-                                   "kind": "execute", "rawInput": {"command": "ls"}},
+                                   "kind": os.environ.get("FAKE_ACP_KIND", "execute"),
+                                   "rawInput": {"command": "ls"}},
                       "options": options}})
             if text == "ask-permission-cancel":
                 send({"jsonrpc": "2.0", "method": "$/cancel_request",

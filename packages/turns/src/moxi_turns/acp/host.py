@@ -16,13 +16,14 @@ from collections.abc import Mapping
 from concurrent.futures import Future
 from pathlib import Path
 
+from moxi_turns import protocol
 from moxi_turns.endpoint import Endpoint, package_version
 from moxi_turns.harness import CommandRequest, Delivery, Harness, Live
 from moxi_turns.results import Agent, Agents, Passed, Ran, Refused, StopFacts
 
 from . import mcp
 from .chat import Chat
-from .profiles import Profile, get
+from .profiles import ProcessConfig, ProcessLaunch, Profile, get
 from .wire import AcpError, Connection, ProtocolError, Reply
 
 OUTCOMES = {
@@ -40,6 +41,14 @@ METADATA_UPDATES = frozenset({
     "session_info_update",
     "usage_update",
 })
+
+
+def _option(given: dict) -> dict:
+    """A permission option as an interaction holds it: its ACP `optionId` as `option`."""
+    out = dict(given)
+    if "optionId" in out:
+        out["option"] = out.pop("optionId")
+    return out
 
 
 def _chosen_kind(record: dict, payload: dict) -> str | None:
@@ -111,6 +120,9 @@ class AcpHost(Harness):
         self._opening_updates: list[tuple[dict, str]] | None = None
         self._sessions_resolved = profile.sessions
         self.mcp = mcp.Plan()
+        self.process_config = ProcessConfig()
+        #: The tool each running call names in its first update, by call id.
+        self._call_tools: dict[str, str] = {}
         self.needs_guards = needs_guards
         self.guards = None
         self.exit_warning: str | None = None
@@ -144,7 +156,7 @@ class AcpHost(Harness):
         from moxi_turns.guards.run import GuardRunner
 
         self.guards = GuardRunner(self.name, env=endpoint.env,
-                                  reads_name=self.profile.tool_name is not None,
+                                  reads_name=self.profile.reads_name,
                                   acp_match=True)
         self.guards.reload()
 
@@ -159,13 +171,15 @@ class AcpHost(Harness):
         argv = self.profile.argv(settings, self.env)
         if not argv:
             raise ValueError(f"the {self.profile.title} ACP command is empty")
+        servers, notes = self._mcp_servers()
+        agent_env = self._configure(argv, servers)
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=None,
             cwd=self.cwd,
-            env=self.env,
+            env=agent_env,
         )
         assert process.stdin is not None and process.stdout is not None
         self._proc = process
@@ -194,7 +208,7 @@ class AcpHost(Harness):
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
         self._write_agent_record()
         self._resolve_sessions()
-        self.mcp = self._plan_mcp()
+        self.mcp = self._plan_mcp(servers, notes)
         self._write_agent_record()
         start_context = self.endpoint.ready("startup" if self.resume is None else "resume",
                                             None, announce=False)
@@ -240,12 +254,30 @@ class AcpHost(Harness):
                 "capabilities": sorted(str(name) for name in self.agent_capabilities),
                 "authMethods": list(self.auth_methods), "signIn": self.sign_in}
 
-    def _plan_mcp(self) -> mcp.Plan:
-        """The paths Moxi's MCP servers take on this agent's session calls."""
+    def _mcp_servers(self) -> tuple[dict, tuple[str, ...]]:
+        """Moxi's MCP servers for this launch, and the notes for what is left out."""
         from moxi_turns.additions import acp_servers
 
-        servers, notes = acp_servers(self.name, cwd=self.cwd, env=self.env,
-                                     session_id=self.resume)
+        return acp_servers(self.name, cwd=self.cwd, env=self.env, session_id=self.resume)
+
+    def _configure(self, argv: tuple[str, ...], servers: Mapping) -> dict[str, str]:
+        """The agent's environment, with the profile's process config in it."""
+        if self.profile.process_config is None:
+            return self.env
+        path = None
+        if self.instructions and self.profile.instructions == "process-config":
+            from moxi.files import atomic_write
+
+            path = self.endpoint.dir / protocol.INSTRUCTIONS
+            atomic_write(path, self.instructions)
+        self.process_config = made = self.profile.process_config(ProcessLaunch(
+            argv=argv, cwd=self.cwd, env=self.env, instructions=path, servers=servers,
+            guards=self.guards.entries if self.guards is not None else ()))
+        env = {name: value for name, value in self.env.items() if name not in made.unset}
+        return {**env, **made.env}
+
+    def _plan_mcp(self, servers: dict, notes: tuple[str, ...]) -> mcp.Plan:
+        """The paths Moxi's MCP servers take on this agent's session calls."""
         bridge = mcp.bridge_command() if servers else None
         planned = mcp.plan(self.profile, servers, self.agent_capabilities, bridge=bridge,
                            notes=notes)
@@ -382,6 +414,8 @@ class AcpHost(Harness):
         if self.mcp.carried or self.mcp.notes:
             record["mcp"] = self.mcp.paths()
             record["mcp_notes"] = list(self.mcp.notes)
+        if self.process_config.unforced:
+            record["unguarded"] = dict(self.process_config.unforced)
         data = json.dumps(record, sort_keys=True) + "\n"
         atomic_write(path, data)
 
@@ -624,6 +658,10 @@ class AcpHost(Harness):
                 name = None
             if isinstance(name, str) and name:
                 return name, True
+        if self.profile.names_call_by_title:
+            name = self._call_tools.get(str(call.get("toolCallId")))
+            if name is not None:
+                return name, True
         kind = call.get("kind")
         return (kind if isinstance(kind, str) and kind else "unknown"), False
 
@@ -741,10 +779,12 @@ class AcpHost(Harness):
 
         tool, reads_name = self._tool_name(call)
         kind = call.get("kind")
-        fallback_tool = None if reads_name else (
-            kind if isinstance(kind, str) and kind else "unknown")
+        kind = kind if isinstance(kind, str) and kind else "unknown"
+        fallback_tool = None if reads_name else kind
         raw = call.get("rawInput")
         tool_input = raw if isinstance(raw, dict) else {}
+        if reads_name and self.profile.tool_input is not None:
+            tool_input = dict(self.profile.tool_input(tool, tool_input))
         agent_id = record.get("agent_id")
         tc = ToolCall(harness=self.name, session_id=record.get("session_id"),
                       agent_id=agent_id if isinstance(agent_id, str) else None,
@@ -753,17 +793,22 @@ class AcpHost(Harness):
         entries = self.guards.entries
         # The call-step entries judge the call as if at the tool call.
         call_step = decide(entries, tool, tc.agent_id, tool_input, step="call",
-                           fallback_tool=fallback_tool)
+                           fallback_tool=fallback_tool, kind=kind)
         if call_step.ask:
             answer = self.guards.ask(tc, call_step.ask, step="call")
             if answer.deny is not None:
                 call_step = type(call_step)(call_step.covering, deny=answer.deny,
                                             ask=())
         deny = call_step.deny
+        if deny is None and tc.agent_id is None and reads_name \
+                and self.profile.policy_allows is not None \
+                and self.profile.policy_allows(self.process_config, self._mode(), tool, kind):
+            # The person's config allows this call: no ask-step guard judges it.
+            return self._allow_interaction(record)
         allowed = False
         if deny is None:
             ask_step = decide(entries, tool, tc.agent_id, tool_input, step="ask",
-                              fallback_tool=fallback_tool)
+                              fallback_tool=fallback_tool, kind=kind)
             if ask_step.deny is not None:
                 deny = ask_step.deny
             elif ask_step.ask:
@@ -816,7 +861,7 @@ class AcpHost(Harness):
                   "rawInput": call.get("rawInput")}
         record = self._open_interaction(
             "permission", str(call.get("title") or "permission"), detail,
-            [dict(o) for o in options if isinstance(o, dict)], None,
+            [_option(o) for o in options if isinstance(o, dict)], None,
             params.get("sessionId"))
         reply = Reply()
         with self._lock:
@@ -847,7 +892,8 @@ class AcpHost(Harness):
                           agent_id=agent_id, tool=self.profile.question_tool,
                           input={}, cwd=self.cwd, env=self.env)
             ask_step = decide(self.guards.entries, self.profile.question_tool,
-                              agent_id, {}, step="ask")
+                              agent_id, {}, step="ask",
+                              kind=self.profile.question_tool)
             deny = ask_step.deny
             if deny is None and ask_step.ask:
                 deny = self.guards.ask(tc, ask_step.ask, step="ask",
@@ -876,9 +922,27 @@ class AcpHost(Harness):
         kind = update.get("sessionUpdate")
         if kind == "config_option_update":
             self._remember_options(update)
+        if self.profile.names_call_by_title:
+            self._remember_tool(update)
         queued, turn_id = self._route_update(update, session_id=session_id)
         if not queued and (not self._replaying or self._recording_replay):
             self._chat_update(update, session_id=session_id, turn_id=turn_id)
+
+    def _remember_tool(self, update: dict) -> None:
+        """Keep the tool a call's first update names, until the call ends."""
+        call_id, title = update.get("toolCallId"), update.get("title")
+        if not isinstance(call_id, str):
+            return
+        if update.get("sessionUpdate") == "tool_call" and isinstance(title, str) and title:
+            self._call_tools.setdefault(call_id, title)
+        if update.get("status") in ("completed", "failed"):
+            self._call_tools.pop(call_id, None)
+
+    def _mode(self) -> str | None:
+        """The session's current mode, as its options give it."""
+        value = next((row.get("currentValue") for row in self.options()
+                      if row.get("category") == "mode"), None)
+        return value if isinstance(value, str) else None
 
     def _route_update(self, update: dict, *, session_id: object = None,
                       ) -> tuple[bool, str | None]:

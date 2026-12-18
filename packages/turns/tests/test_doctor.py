@@ -127,6 +127,12 @@ def test_an_endpoint_that_dropped_a_tools_input_and_result_gets_a_warn_row(
     assert "a.rows:after 1, cloud.rows:after 2" in row.detail and "4 MiB" in row.detail
 
 
+def only_profile(monkeypatch, profile):
+    """Make `profile` the one ACP profile, without the ones turns ships."""
+    monkeypatch.setattr(profiles, "_load", lambda: None)
+    monkeypatch.setattr(profiles, "_PROFILES", {profile.name: profile})
+
+
 def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     profile = profiles.Profile(
         name="sample",
@@ -135,7 +141,7 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
         tested="1.2.3",
         version_cmd=("sample-acp", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/sample-acp")
     monkeypatch.setattr(
         moxi_proc, "run",
@@ -169,7 +175,7 @@ def test_the_base_acp_row_versions_the_command_in_use(
         tested="9.9",
         version_cmd=("npx", "-y", "@example/acp@1.0.0", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: found)
     seen = []
 
@@ -201,7 +207,7 @@ def test_an_override_replaces_a_separate_default_version_command(
         tested="9.9",
         version_cmd=("python", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(
         doctor, "_found_command",
         lambda word: word if os.path.dirname(word) else f"/tools/{word}",

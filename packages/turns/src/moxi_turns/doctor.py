@@ -458,10 +458,15 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
 
     selected: dict[str, tuple[float, object, object]] = {}
     last_mcp: dict[str, tuple[float, object]] = {}
+    unguarded: dict[str, dict[str, str]] = {}
     for _, hello, record in records:
         harness = record.get("harness") or hello.get("harness")
         if not isinstance(harness, str):
             continue
+        left = record.get("unguarded")
+        if isinstance(left, dict):
+            unguarded.setdefault(harness, {}).update(
+                {str(tool): str(why) for tool, why in left.items()})
         started = record.get("started")
         order = float(started) if isinstance(started, (int, float)) else 0.0
         if harness not in selected or order > selected[harness][0]:
@@ -493,7 +498,8 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
                 version_cmd = (*argv, *version_cmd[len(default_argv):])
             elif argv != default_argv:
                 version_cmd = (*argv, *version_cmd[1:])
-            if version_cmd and version_cmd[0] == argv[0]:
+            if version_cmd[0] == argv[0] or (
+                    argv == default_argv and _stem(version_cmd[0]) == _stem(argv[0])):
                 version_cmd = (command, *version_cmd[1:])
         else:
             version_cmd = argv
@@ -522,6 +528,25 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")
     for name in profiles.names():
         yield _acp_mcp_row(profiles.get(name), last_mcp.get(name, (0.0, None))[1])
+    for name in profiles.names():
+        profile = profiles.get(name)
+        if profile.guard_note is not None:
+            yield _acp_guard_row(profile, unguarded.get(name, {}))
+
+
+def _stem(word: str) -> str:
+    return os.path.splitext(os.path.basename(word))[0]
+
+
+def _acp_guard_row(profile, unguarded: dict[str, str]) -> moxi_doctor.Row:
+    """What the guards don't see on `profile`: its own note, and each tool a guard covers
+    that a session here runs unguarded, with why."""
+    detail = profile.guard_note
+    if unguarded:
+        detail = "unguarded in a session here: " + "; ".join(
+            f"{tool} ({why})" for tool, why in sorted(unguarded.items())) + f"; {detail}"
+    return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards",
+                           "warn" if unguarded else "ok", detail)
 
 
 def _acp_mcp_row(profile, last: object) -> moxi_doctor.Row:

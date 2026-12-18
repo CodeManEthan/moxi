@@ -107,6 +107,18 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+turns ships one ACP profile so far, OpenCode's (`opencode acp`, tested on 1.19.5). The
+host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
+in place of one you export. OpenCode gives an ACP client no point before a tool call, only
+its permission request. So where a guard covers `bash`, `webfetch` or the edit tools and
+your config would run the tool without asking, the host has OpenCode ask, judges the call,
+and answers "allow once" itself when no guard refuses; you are asked nothing new, and your
+own asks and denies stay as you set them. It reads OpenCode's resolved rules before the
+session starts, which adds two short `opencode agent list` runs, and leaves a tool as it
+is where an ask would change more than that. `moxi doctor turns` names each tool left
+unguarded in a live session, with why. OpenCode sends no request for a subagent's calls;
+turns' OpenCode plugin judges those where it is placed. A refusal ends OpenCode's turn.
+
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a
 clear opens. ACP takes a server's headers and environment only as literal values, so a

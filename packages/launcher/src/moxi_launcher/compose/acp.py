@@ -13,7 +13,8 @@ the session is ready (`Composition.first`), as a Codex or OpenCode host launch's
 The ACP adapter mints the session id, so a fresh launch carries none; a resume
 (`Context.resume`) passes the stored one on `--resume`. What the host takes no flag
 for is refused, never dropped: a `model` row, flags passed on, a fork, and a comms
-name.
+name. A harness row its catalog's `acp` mode does not take is refused when it was chosen
+for this launch, and left out and recorded when it is only a default (`catalog.fit`).
 """
 
 from __future__ import annotations
@@ -56,6 +57,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise NotCarried(catalog.EXTRA, "turns' ACP host takes no flags passed on",
                          "leave the extra flags out, or launch with another target")
     cwd = common.cwd_of(values)
+    mode = catalog.load(harness).modes.get(MODE)
+    not_applied = () if mode is None else catalog.fit(
+        harness, MODE, values, ctx.chosen).not_applied
     posture = ctx.posture_of(values)
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
@@ -78,14 +82,17 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.resume:
         argv += ["--resume", str(ctx.session_id)]
     env = common.stamps(ctx.request_id, turns=True, options=ctx.options(values))
-    recorded = common.recorded(harness, values, MODE, ())
+    off = None if ctx.compaction_enabled or mode is None else mode.compaction_off
+    if off is not None:
+        env = {**env, **off.env}
+    recorded = common.recorded(harness, values, MODE, not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,
                        is_windows=ctx.windows)
     unset = tuple(name for name in catalog.load(harness).env_remove if name not in env)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,
-                       unset_env=unset)
+                       unset_env=unset, compaction_controlled=off is not None)
 
 
 __all__ = ["MODE", "NotCarried", "TARGET", "compose"]
