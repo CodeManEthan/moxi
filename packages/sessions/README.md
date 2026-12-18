@@ -397,7 +397,8 @@ with the reason, gives no count for that harness, and still lists the others. Wh
 root was listed but a folder or a file under it could not be, its sessions are missing
 from every count; the answer names that harness under `roots` with no reason and with
 `parts`, how many such folders and files there were, and `moxi sessions list` says so on
-stderr. A session whose subagents folder could not be listed has no subagent count.
+stderr. A session whose subagents folder could not be listed, or whose entries could
+not be looked at, has no subagent count, and the rest still answers.
 
 Filters: `harness`, `since` and `until` on the last change, `folder` (the folder the
 session's own record names, with or without a slash at its end) and `find` (the start of an id, or part of the folder's last
@@ -1460,7 +1461,7 @@ child under the same `brain` folder and read by this same rule) has ended its ow
 last turn no later than the parent's last record. `TurnEnd.links` gives the set of
 parent-child tracking links read in an ended tree, so a caller can require two reads
 to agree on it as well as the last record. A tracking entry that isn't a
-link, a child whose record can't be read, a link that names a record already read
+link, a tracking folder that cannot be listed, a child whose record can't be read, a link that names a record already read
 and a last record with no time on either side each hold the turn; a module that
 calls it loads sessions with `interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an
 Antigravity record interface 9 gave as `other` now comes as `unmapped`, so a caller whose

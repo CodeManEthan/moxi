@@ -9,8 +9,9 @@
   `corpus` with the new `Listed.parent_id`, and one whose parent isn't there stays a main
   session. `subagents()` lists an Antigravity conversation's direct children, where it
   answered `unsupported`; a child whose transcript isn't there, and an entry that names no
-  child, is in `unreadable_parts`. A conversation whose tracking folder can't be listed
-  has no subagent count, and the list says a part could not be read.
+  child, is in `unreadable_parts`. A conversation whose tracking folder can't be listed,
+  or whose entries can't be looked at, has no subagent count, and the list says a part
+  could not be read; the rest of the listing still answers.
 - `turn_end` holds an Antigravity session's turn for its subagents: the children
   are the tracking files in the conversation's `.system_generated/subagents/`
   folder (a regular `*.json` file's presence is the link, its stem the child's
@@ -20,7 +21,8 @@
   still running, one that ends after the parent's last record, one whose record
   can't be read, a tracking entry that isn't a link (a symlink or non-file named
   `*.json`, a stem that isn't 1 to 64 ASCII letters, digits, `-` or `_`, or a
-  regular `*.json.*` atomic-write temp; any other name is ignored), a link that
+  regular `*.json.*` atomic-write temp; any other name is ignored), a tracking
+  folder that cannot be listed, a link that
   names a record already read, and a last record with no
   time on either side each hold the turn. A whole forward read gives each link
   as one `unmapped` record naming the file with the child's id, and each entry

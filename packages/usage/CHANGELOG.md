@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An Antigravity conversation another one names is indexed as its subagent under its
+  parent: its `parent_session` comes from the listing where its header names none, so
+  the parent's session row shows its cost. A row already indexed under the old kind
+  takes the listing's kind, agent id and parent on the next pass without being read
+  again and without a rebuild, and no request total changes for it.
+
 - A harness that chooses its shorter window's length gets one shorter row in
   `moxi usage limits` and on the Usage page: the length of its newest reading,
   or `window` when that reading gives none. Readings of another length stay in

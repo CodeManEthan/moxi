@@ -198,7 +198,8 @@ _ID_SHAPED = re.compile(r"[A-Za-z0-9_-]{1,64}")
 def tracking_links(session_dir: Path) -> Tracking:
     """A conversation's tracking links, by the rule the module docstring gives; a
     folder that is missing or can't be listed has none, and one that can't be listed
-    says why in `unreadable`. No entry's content is read, and there is no cap: every
+    says why in `unreadable`. An entry that can't be looked at makes the folder
+    unreadable the same way. No entry's content is read, and there is no cap: every
     entry is looked at."""
     subagents_dir = session_dir / ".system_generated" / "subagents"
     try:
@@ -208,20 +209,23 @@ def tracking_links(session_dir: Path) -> Tracking:
     except OSError as exc:
         return Tracking([], exc.strerror or str(exc))
     entries: list[TrackingLink] = []
-    for item in items:
-        name = item.name
-        linked = f".system_generated/subagents/{name}"
-        low = name.lower()
-        if low.endswith(".json"):
-            if item.is_symlink() or not item.is_file():
-                entries.append(TrackingLink(name, linked, None))
-                continue
-            stem = name[:-len(".json")]
-            child_id = stem if _ID_SHAPED.fullmatch(stem) else None
-            entries.append(TrackingLink(name, linked, child_id))
-        elif ".json." in low:
-            if not item.is_symlink() and item.is_file():
-                entries.append(TrackingLink(name, linked, None))
+    try:
+        for item in items:
+            name = item.name
+            linked = f".system_generated/subagents/{name}"
+            low = name.lower()
+            if low.endswith(".json"):
+                if item.is_symlink() or not item.is_file():
+                    entries.append(TrackingLink(name, linked, None))
+                    continue
+                stem = name[:-len(".json")]
+                child_id = stem if _ID_SHAPED.fullmatch(stem) else None
+                entries.append(TrackingLink(name, linked, child_id))
+            elif ".json." in low:
+                if not item.is_symlink() and item.is_file():
+                    entries.append(TrackingLink(name, linked, None))
+    except OSError as exc:
+        return Tracking([], exc.strerror or str(exc))
     return Tracking(entries)
 
 

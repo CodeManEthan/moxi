@@ -912,6 +912,25 @@ def test_antigravity_subagents_of_a_transcript_that_is_not_there_is_unreadable(t
 
 
 @needs_permissions
+@pytest.mark.parametrize("mode", [0o444, 0])
+def test_an_antigravity_tracking_dir_that_cannot_be_searched_is_named(tmp_path, mode):
+    path = conversation(tmp_path, "parent", "child")
+    conversation(tmp_path, "child")
+    tracking_dir = path.parents[1] / "subagents"
+    tracking_dir.chmod(mode)
+    try:
+        listing = sources("antigravity", root=tmp_path)
+        found = subagents(Source("antigravity", str(path), "parent"))
+    finally:
+        tracking_dir.chmod(0o755)
+
+    assert [where for where, _ in listing.unreadable] == [
+        "brain/parent/.system_generated/subagents"]
+    assert {e.kind for e in listing} == {"main"}
+    assert found.state == UNREADABLE and "cannot be listed" in found.reason
+
+
+@needs_permissions
 def test_an_antigravity_tracking_dir_that_cannot_be_listed_is_named(tmp_path):
     path = conversation(tmp_path, "parent", "child")
     conversation(tmp_path, "child")
