@@ -810,7 +810,7 @@ def _commands(text: object, dialects: Iterable[str], budget: _Budget) -> Iterato
     budget.take_command(len(text))
     for dialect in dialects:
         out: list[Simple] = []
-        todo = _read_into(out, _Text(text, dialect, readguard.DEPTH, False), budget)
+        todo = _read_into(out, _Text(text, dialect, readguard.DEPTH, checked=False), budget)
         while todo:
             inner = todo.pop()
             if inner.depth < 0:
@@ -854,9 +854,9 @@ def _read_into(out: list[Simple], given: _Text, budget: _Budget) -> list[_Text]:
                         turns.command_word_index(command, dialect=dialect))
         if simple.words or simple.targets:
             out.append(simple)
-        inner += [_Text(sub, dialect, depth, True) for sub in _subs(command)]
-        inner += [_Text(script.text, script.dialect, depth - 1, False) for script in own]
-        inner += [_Text(code, "sh", depth - 1, False) for code in _code(simple)]
+        inner += [_Text(sub, dialect, depth, checked=True) for sub in _subs(command)]
+        inner += [_Text(script.text, script.dialect, depth - 1, checked=False) for script in own]
+        inner += [_Text(code, "sh", depth - 1, checked=False) for code in _code(simple)]
     return inner
 
 
@@ -1098,7 +1098,7 @@ def _program(word: str) -> str:
 
 
 @functools.lru_cache(maxsize=8)
-def _held(names: tuple[str, ...], fold: bool) -> re.Pattern[str]:
+def _held(names: tuple[str, ...], *, fold: bool) -> re.Pattern[str]:
     """What finds one of `names` in a word that does more than read it, `env`'s `-uNAME`
     included."""
     either = "|".join(re.escape(name) for name in names)
@@ -1113,7 +1113,7 @@ def _changes(command: Simple, names: tuple[str, ...], budget: _Budget) -> str | 
     """The variable of `names` a simple command may set or unset, or None."""
     words = [*command.words, *command.fields, *command.targets, *command.target_fields]
     fold = readguard._WINDOWS or command.dialect != "sh"
-    held = _held(names, fold)
+    held = _held(names, fold=fold)
     for word in words:
         for text in (word, *(_made(word, names, budget) if "{" in word else ())):
             found = held.search(text)
