@@ -1229,7 +1229,8 @@ def register_firing(session_obj: Any, job: Job, *, life_s: float | None,
     made outside a prompt, and give turns' answer (empty when there was none). With
     `keep_open`, while the child still owes a report turns registers nothing and answers
     `owed` with that invocation (`owed_invocation`); a turns whose `register_invocation`
-    takes no `keep_open` (by its signature) registers as it always has."""
+    takes no `keep_open` (by its signature) registers as it always has. The child's
+    `lost_notice`, when set, goes with it, unless that turns takes no `lost_notice`."""
     facts: dict[str, Any] = {
         "hold": "none", "lifetime": str(job.child.get("lifetime") or UNTIL_REPORT),
         "delivery": str(job.child.get("delivery") or "while-running"),
@@ -1240,6 +1241,11 @@ def register_firing(session_obj: Any, job: Job, *, life_s: float | None,
         keep_open = False
     if keep_open:
         facts["keep_open"] = True
+    lost_notice = str(job.child.get("lost_notice") or "")
+    if lost_notice and takes_keyword(session_obj.register_invocation, "lost_notice"):
+        facts["lost_notice"] = lost_notice
+    elif lost_notice:
+        log.info("firing.lost-notice-unknown invocation=%s", job.invocation)
     answer = session_obj.register_invocation(job.invocation, job.name, **facts)
     return dict(answer) if isinstance(answer, Mapping) else {}
 

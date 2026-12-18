@@ -317,11 +317,17 @@ def prompt(event):
         hold = str(child.get("hold") or "none")
         wait_s = (float(child.get("hold_cap_s") or 0) if hold == UNTIL_REPORT
                   else float(child.get("hold_s") or 0) if hold == "timed" else 0.0)
+        lost_notice = str(child.get("lost_notice") or "")
+        if lost_notice and not firing.takes_keyword(fired_type, "lost_notice"):
+            log.info("child.lost-notice-unknown session=%s child=%s", event.session_id,
+                     name)
+            lost_notice = ""
+        lost = {"lost_notice": lost_notice} if lost_notice else {}
         out.append(fired_type(invocation, name, hold=hold, wait_s=wait_s, launch_s=launch_s,
                               lifetime=str(child.get("lifetime") or UNTIL_REPORT),
                               delivery=str(child.get("delivery") or "while-running"),
                               late_report=str(child.get("late_report") or "at-once"),
-                              life_s=children.report_life_s(child, row.values)))
+                              life_s=children.report_life_s(child, row.values), **lost))
     out.extend(added)
     return out or None
 

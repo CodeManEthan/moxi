@@ -251,6 +251,52 @@ def test_a_named_ask_registers_the_reporting_childs_life_bound(
     })]
 
 
+LOST = "Your recall was lost; ask again for the point you need."
+
+
+def test_the_prompt_rows_fired_carries_the_childs_lost_notice(conn, started):
+    parent(conn, kids=[child("sub", lost_notice=LOST), child("plain")])
+    out = listen_children.prompt(prompt())
+    assert [(f.child, f.lost_notice) for f in out] == [("sub", LOST), ("plain", "")]
+
+
+def test_a_named_ask_registers_the_childs_lost_notice(conn, started, monkeypatch):
+    parent(conn, kids=[child("sub", lost_notice=LOST)])
+    registered = []
+
+    class Session:
+        session_id = PARENT_SID
+
+        def register_invocation(self, invocation, child_name, **facts):
+            registered.append(facts)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(firing, "_turns", lambda _given: SimpleNamespace(
+        find=lambda **_kwargs: Session(), report_flight_s=lambda _env: 10))
+    monkeypatch.setattr(firing, "note_fired", lambda *_args, **_kwargs: None)
+    firing.fire_one("sub", prompt="look deeper",
+                    env={**os.environ, listeners.REQUEST_ENV: "p1"})
+    assert [facts["lost_notice"] for facts in registered] == [LOST]
+
+
+def test_every_registration_of_a_firing_carries_its_lost_notice():
+    registered = []
+
+    class Session:
+        def register_invocation(self, invocation, child_name, **facts):
+            registered.append(facts.get("lost_notice"))
+            return {"state": "open", "end": None}
+
+    for source in ("ask", "prompt", "reply"):
+        firing.register_firing(Session(), job(source=source,
+                                              child=child("sub", lost_notice=LOST)),
+                               life_s=None, keep_open=source == "ask")
+    firing.register_firing(Session(), job(), life_s=None)
+    assert registered == [LOST, LOST, LOST, None]
+
+
 def test_an_own_prompt_fires_a_child_recorded_by_a_real_launch(
         conn, started, tmp_path, monkeypatch):
     work = tmp_path / "work"
@@ -2278,8 +2324,9 @@ def test_a_turns_without_keep_open_registers_as_before():
             registered.append((invocation, child_name, launch_s, life_s, lifetime))
             return {"state": "open", "end": None}
 
-    answer = firing.register_firing(OldSession(), job(source="ask"), life_s=60.0,
-                                    keep_open=True)
+    answer = firing.register_firing(
+        OldSession(), job(source="ask", child=child("sub", lost_notice="lost")),
+        life_s=60.0, keep_open=True)
     assert answer == {"state": "open", "end": None}
     assert firing.owed_invocation(answer) is None
     assert registered == [("inv-9", "sub", 30.0, 60.0, "until-report")]
