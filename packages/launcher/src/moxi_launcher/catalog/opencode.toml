@@ -200,10 +200,11 @@ windows = ['%USERPROFILE%\.opencode\bin', '%APPDATA%\npm']
 
 # What the launcher does with an OpenCode launch's session: turns finds it by the
 # pid of turns' OpenCode host, and reads its open turn alone; the launcher
-# resumes and forks it there. It reads no prompt cache or transcript. A launch
-# with a comms name runs comms' OpenCode wrapper, which binds the name and
-# execs the host.
+# resumes and forks it there, and reads its prompt cache and transcript from
+# the database turns' live host reports. A launch with a comms name runs comms'
+# OpenCode wrapper, which binds the name and execs the host.
 [catalog.traits]
+cache = true
 fork = true
 identity = "wrapper"
 resume = true

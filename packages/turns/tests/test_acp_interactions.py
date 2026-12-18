@@ -353,3 +353,17 @@ def test_hook_commands_are_formed_for_each_shell():
     assert form_command(["a'b"], shell="powershell") == "& 'a''b'; exit $LASTEXITCODE"
     assert "\\\"" in form_command(['a"b'], shell="cmd") or '"' in form_command(
         ['a"b'], shell="cmd")
+
+
+def test_a_closed_permission_records_the_chosen_options_kind(turns_env, tmp_path):
+    host, endpoint = launch_test_host(cwd=tmp_path)
+    try:
+        delivery = endpoint.deliver("ask-permission", by="test")
+        record = wait_open(endpoint)
+        assert endpoint.answer_interaction(record["interaction"], {"option": "always"}) is True
+        closed = endpoint._interactions[record["interaction"]]  # noqa: SLF001
+        assert closed["chosen_kind"] == "allow_always"
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)

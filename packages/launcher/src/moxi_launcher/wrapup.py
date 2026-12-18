@@ -47,7 +47,8 @@ written stands as asked.
   its wall-clock bound does. For a plain harness, the first turn went on its argv, so
   the watch reads the harness's own record through sessions instead, and exits only
   when two reads `EXIT_POLL_S` apart both say its last turn ended with the same last
-  record; a plain run whose record can't be read that way runs to its wall clock.
+  record and tracking links; a plain run whose record can't be read that way runs to
+  its wall clock.
 - a slot run's held screens: every `SWITCH_POLL_S` on its own due time, it reads the
   pane for its harness's held screens and, on a full match, writes a `held-screen`
   event and tells the job's notify name and those behind it once per showing; the next
@@ -119,10 +120,11 @@ def _turns() -> Any | None:
 
 
 def session_of(row: store.LaunchRow, turns: Any) -> Any | None:
-    """turns' live session for launch `row`, or None: by session id, or for a launch of a
-    harness turns reaches through its host (`catalog.traits`, `turns` of `host`) by the
-    row's pid, as the first turn's sender finds it (`first.host_where`)."""
-    if catalog.traits(row.harness).turns == "host":
+    """turns' live session for launch `row`, or None: by session id, or for a launch turns
+    reaches through its host (`catalog.turns_by`: a harness whose `turns` trait is `host`,
+    and any launch on the `acp` target) by the row's pid, as the first turn's sender
+    finds it (`first.host_where`)."""
+    if catalog.turns_by(row.harness, row.target) == "host":
         return turns.find(**first.host_where(int(row.pid))) if row.pid else None
     name = row.newest_session_id or row.session_id
     return turns.find(session_id=name) if name else None
@@ -212,7 +214,7 @@ def _steer(row: store.LaunchRow | None, why: str, *, turns: Any | None
     when turns can't reach the session."""
     if row is None:
         return "unreachable", "the launch is gone", {}
-    if catalog.traits(row.harness).turns == "none":
+    if catalog.turns_by(row.harness, row.target) == "none":
         return "unreachable", f"turns reaches no {row.harness} session", {}
     turns = _turns() if turns is None else turns
     if turns is None:
@@ -378,10 +380,11 @@ class Watch:
         self.held_read_errors: set[str] = set()
         #: Whether this watch already ended its held run.
         self.held_exit_done = False
-        #: A plain run's record session, once one is found, and the last record of
-        #: its previous ended read.
+        #: A plain run's record session, once one is found, and the last record and
+        #: tracking links of its previous ended read.
         self.plain_session: str | None = None
         self.plain_last: Any = None
+        self.plain_links: frozenset[tuple[str, str]] | None = None
         #: The plain turn-end whys already said, each said once.
         self.plain_whys: set[str] = set()
         #: The held wrap-wait errors already said, each said once.
@@ -634,10 +637,14 @@ class Watch:
             self.plain_session = str(found.session)
         if not found.ended:
             self.plain_last = None
+            self.plain_links = None
             self._plain_say(str(found.why))
             return
-        if self.plain_last is None or found.last != self.plain_last:
+        links = frozenset(getattr(found, "links", ()))
+        if (self.plain_last is None or found.last != self.plain_last
+                or links != self.plain_links):
             self.plain_last = found.last
+            self.plain_links = links
             return
         at = found.last[1] if found.last else None
         when = times.moment(at, show_seconds=True) if at is not None else "an unknown time"
@@ -965,7 +972,7 @@ def first_turn_ended(row: store.LaunchRow, *, turns: Any | None = None) -> bool:
     it started still running (turns' `agents` at 0), read through turns; False when turns
     can't read it, and while the agent count is unread (None) or above 0."""
     turns = _turns() if turns is None else turns
-    if turns is None or catalog.traits(row.harness).turns == "none":
+    if turns is None or catalog.turns_by(row.harness, row.target) == "none":
         return False
     session = session_of(row, turns)
     if session is None:

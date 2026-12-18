@@ -19,7 +19,9 @@ it (a stale one, whose job is gone, is ended at the insert).
 A clear, in this order:
 
 1. The session (`target.find`): claimed and live.
-2. Cache's read of the session: `cold`.
+2. Cache's read of the session: `cold`; on OpenCode (`CLEAR_SKIPS_CHANGED`) not one whose
+   code (`CHANGED`) says the next request runs on a model picked in the window, which
+   ends quietly with that code as its word.
 3. The quiet read passes.
 4. No named hold of the launch chain is open: a hold says the session waits on work it
    handed out, and a clear would drop what it knows of that work.
@@ -352,6 +354,9 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         kind = getattr(clock, "kind", None) or "unknown"
         if kind != "cold":
             return Verdict(None, kind, f"the session's cache is {kind}")
+        if row.harness in CLEAR_SKIPS_CHANGED and getattr(clock, "code", None) == CHANGED:
+            return Verdict(None, CHANGED, "the session's next request runs on another "
+                                          "model, whose cache is the session's own")
         current_settings = settings if settings is not None else _settings()
         counted = stuck.read(conn, row, sid, cache=stuck_cache)
         if counted.stuck:
@@ -678,12 +683,24 @@ class CacheUnloadable(Exception):
 
 
 #: How cache's read names each cached harness's transcript root. None tells cache to use
-#: its own configured and known roots.
+#: its own configured and known roots; `host` passes the live host's own report
+#: (`host_report`).
 CACHE_ROOTS: dict[str, str | None] = {
     "claude": "projects_root",
     "codex": "cache_source",
+    "opencode": "host",
     "pi": None,
 }
+#: The keys of a turns host's session answer that cache's read takes as they are.
+HOST_REPORT_KEYS = (
+    "agent_model",
+    "cache_source",
+)
+#: The harnesses whose clear never acts on a `cold` read of code `CHANGED`: a model the
+#: person picked in the window is theirs, and so is its cache.
+CLEAR_SKIPS_CHANGED = frozenset({"opencode"})
+#: cache's code for a read whose next request runs on another model or provider.
+CHANGED = "changed"
 
 
 def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
@@ -719,9 +736,36 @@ def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
     elif root_name == "projects_root":
         if (root := claude_projects(cache, row)) is not None:
             options[root_name] = root
+    elif root_name == "host":
+        options.update(host_report(session_id))
     else:
         assert root_name is None
     return cache.read(row.harness, session_id, **options)
+
+
+def host_report(session_id: str, *, turns: Any = LOOK) -> dict[str, Any]:
+    """What turns' live host of `session_id` reports of its session's cache, by the keys
+    cache's read takes (`HOST_REPORT_KEYS`): each key its `session` answer carries. Empty
+    when turns is absent, finds no live session, or the host reported neither; cache then
+    reads the session as with no facts."""
+    from . import first
+
+    try:
+        api = first.turns_api(quiet=True) if turns is LOOK else turns
+        if api is None:
+            return {}
+        session = api.find(session_id=session_id)
+    except Exception:  # noqa: BLE001  (no answer is no report)
+        return {}
+    if session is None:
+        return {}
+    try:
+        info = session.info
+    except Exception:  # noqa: BLE001  (no answer is no report)
+        return {}
+    finally:
+        session.close()
+    return {key: info[key] for key in HOST_REPORT_KEYS if info.get(key) is not None}
 
 
 def claude_projects(cache: Any, row: store.LaunchRow) -> str | None:
@@ -929,12 +973,19 @@ def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-__all__ = ["BLOCKED_REFUSALS", "BUSY_WORDS", "COMPACT_OPEN_S", "COMPACT_SHUT_S",
+__all__ = ["BLOCKED_REFUSALS", "BUSY_WORDS",
+           "CHANGED",
+           "CLEAR_SKIPS_CHANGED",
+           "COMPACT_OPEN_S", "COMPACT_SHUT_S",
            "COMPACT_UNKNOWN", "COMPACT_WAIT_S", "CROSSING_BUSY_S", "EXPIRY",
-           "FAILED_REFUSALS", "QUIET_REFUSALS", "RAN", "RELAUNCH_LINE",
+           "FAILED_REFUSALS",
+           "HOST_REPORT_KEYS",
+           "QUIET_REFUSALS", "RAN", "RELAUNCH_LINE",
            "SCRATCH_RECYCLE", "SHELLS_IDLE_S", "STOP_SHELLS", "SWEEP_BUSY_S", "UNCONFIRMED",
            "Asked", "CacheUnloadable", "Stretch", "Verdict", "ask_expiry", "at_work", "cache_read",
            "claude_projects", "clear_expired", "codex_sessions", "compact_due",
-           "crossing_line", "end", "is_scratch_relaunch", "on_crossing", "open_log", "resolved",
+           "crossing_line", "end",
+           "host_report",
+           "is_scratch_relaunch", "on_crossing", "open_log", "resolved",
            "stops_shells",
            "stretch_fact", "sweep_log", "swept", "verdict_of"]

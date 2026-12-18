@@ -6,6 +6,8 @@ is asked: turns' endpoint reads this module when it starts, and imports each fun
 its own thread at its first ask.
 
 The ready recorder observes `ready`, `gone` and `load` (its answer is ignored). The
+ACP recorder (`listen_acp`) observes `ready` and `interaction` for a launch on the
+`acp` target. The
 Codex seat listener, the handoff pointer and the line for each child that starts only
 when asked answer `start`, the event whose answers turns adds to start context; turns
 asks them only when the launcher is on its `start.order`, and joins their answers in the
@@ -66,6 +68,7 @@ LISTENERS = (
     (("after-tool",), "moxi_launcher.listen_status:after_tool",
      {"floor": "moxi_launcher.listen_status:floor"}),
     (("gone",), "moxi_launcher.listen_children:gone"),
+    (("ready", "interaction"), "moxi_launcher.listen_acp:observe"),
 )
 
 #: The launch's stamp: the request id of the launch that started the session.
