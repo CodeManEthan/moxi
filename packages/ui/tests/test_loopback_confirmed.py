@@ -149,6 +149,13 @@ def test_a_route_without_confirmed_is_not_confirmed_and_names_no_status():
     assert route.status is None
 
 
+def test_a_plain_act_receives_an_idempotency_key_when_one_is_sent(h):
+    value = key()
+    answer = run(drive(served()[0], post("/api/plain", value), b'{"n":1}'))
+    assert answer.status == 200
+    assert h.CALLS == [(value, {"n": 1})]
+
+
 def test_confirmed_belongs_only_to_an_act():
     with pytest.raises(PageError, match="only an act is confirmed"):
         Route("/api/x", "read", f"{H}:status", returns={}, confirmed=True, status="/api/status")
@@ -277,13 +284,14 @@ def test_a_key_from_token_urlsafe_32_passes_and_reaches_the_handler_as_call_key(
     assert h.CALLS == [(value, {"n": 1})]
 
 
-def test_a_route_without_confirmed_behaves_as_before_and_ignores_the_header(h):
+def test_a_plain_act_ignores_no_key_but_rejects_repeated_keys(h):
     chain, _ = served()
     plain = run(drive(chain, post("/api/plain", keys=[]), b"{}"))
     odd = run(drive(chain, post("/api/plain", keys=["x", "y"]), b"{}"))
     assert (plain.status, plain.json()) == (200, {"ok": True})
-    assert (odd.status, odd.json()) == (200, {"ok": True})
-    assert h.CALLS == [(None, {}), (None, {})]
+    assert (odd.status, odd.json()) == (
+        400, {"error": "repeated header: Idempotency-Key"})
+    assert h.CALLS == [(None, {})]
 
 
 # --- the key map -----------------------------------------------------------------------

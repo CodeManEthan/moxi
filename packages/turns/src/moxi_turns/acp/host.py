@@ -489,6 +489,7 @@ class AcpHost(Harness):
                     self._call("session/close", {"sessionId": self.session_id})
                 self._first_prompt_context = None
                 response = self._open_session(self._start_context, resume=False)
+                self._remember_options(response)
                 session_id = response.get("sessionId")
                 if not isinstance(session_id, str) or not session_id:
                     raise ProtocolError("session/new returned no sessionId")

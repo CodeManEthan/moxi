@@ -166,7 +166,7 @@ def options(call: Any) -> dict[str, Any]:
         return {"options": [json.dumps(row, sort_keys=True) for row in found.options()]}
 
 
-def answer(call: Any) -> dict[str, Any]:
+def _take_answer(call: Any) -> dict[str, Any]:
     body = call.body
     payload: dict[str, Any] = {}
     if body.get("option") is not None:
@@ -186,27 +186,41 @@ def answer(call: Any) -> dict[str, Any]:
 
 
 _ANSWER_JOBS = 4096
-_answer_jobs: OrderedDict[str, bool] = OrderedDict()
+_answer_jobs: OrderedDict[str, tuple[str, bool]] = OrderedDict()
 _answer_jobs_lock = threading.Lock()
 
 
-def answer_phone(call: Any) -> Any:
+def _answer_once(call: Any, route: str) -> bool:
     assert call.key is not None
+    fingerprint = route + ":" + json.dumps(call.body, sort_keys=True, separators=(",", ":"))
     with _answer_jobs_lock:
-        if call.key in _answer_jobs:
-            return lb.Accepted(f"/api/answer-status?job={call.key}")
-    result = answer(call)
-    with _answer_jobs_lock:
-        _answer_jobs.setdefault(call.key, result["taken"])
+        previous = _answer_jobs.get(call.key)
+        if previous is not None:
+            if previous[0] != fingerprint:
+                raise lb.Refused("this Idempotency-Key was used for another request")
+            _answer_jobs.move_to_end(call.key)
+            return previous[1]
+        result = _take_answer(call)
+        _answer_jobs[call.key] = (fingerprint, result["taken"])
         _answer_jobs.move_to_end(call.key)
         while len(_answer_jobs) > _ANSWER_JOBS:
             _answer_jobs.popitem(last=False)
+        return result["taken"]
+
+
+def answer(call: Any) -> dict[str, Any]:
+    return {"taken": _answer_once(call, "desk")}
+
+
+def answer_phone(call: Any) -> Any:
+    _answer_once(call, "phone")
     return lb.Accepted(f"/api/answer-status?job={call.key}")
 
 
 def answer_status(call: Any) -> dict[str, Any]:
     with _answer_jobs_lock:
-        return {"taken": _answer_jobs.get(call.query["job"])}
+        found = _answer_jobs.get(call.query["job"])
+        return {"taken": None if found is None else found[1]}
 
 
 def _delivery(delivery: Any, *, started: str = "delivered") -> dict[str, Any]:
@@ -220,19 +234,43 @@ def _delivery(delivery: Any, *, started: str = "delivered") -> dict[str, Any]:
     return {"delivery": delivery.id, "state": state}
 
 
+def _deliver_after_idle_steer(found: Any, steered: Any, text: str) -> None:
+    try:
+        result = steered.wait_started(None)
+        if type(result).__name__ == "Refused" and getattr(result, "reason", None) == "idle":
+            found.deliver(text, by="page")
+    except Exception:  # noqa: BLE001 -- the request has answered; the feed shows the failure
+        log.exception("could not settle page steer %s", steered.id)
+    finally:
+        found.close()
+
+
 def send(call: Any) -> dict[str, Any]:
     body = call.body
-    with _session(body["session"]) as found:
+    found = _session(body["session"])
+    handed_off = False
+    try:
         facts = found.facts()
         if facts.turn_open and "steer" in found.capabilities:
             steered = found.steer(body["text"], by="page")
             try:
                 result = steered.wait_started(0)
             except TimeoutError:
+                worker = threading.Thread(
+                    target=_deliver_after_idle_steer,
+                    args=(found, steered, body["text"]),
+                    daemon=True,
+                    name="moxi-page-steer",
+                )
+                worker.start()
+                handed_off = True
                 return {"delivery": steered.id, "state": "queued"}
             if type(result).__name__ != "Refused" or getattr(result, "reason", None) != "idle":
                 return _delivery(steered, started="steered")
         return _delivery(found.deliver(body["text"], by="page"))
+    finally:
+        if not handed_off:
+            found.close()
 
 
 def next_turn(call: Any) -> dict[str, Any]:

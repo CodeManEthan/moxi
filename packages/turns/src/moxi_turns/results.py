@@ -28,11 +28,35 @@ from typing import Any, ClassVar
 #: of `deliver`, `fork` and `fork.continue`, and the `ack` method. `stale-agents`: the
 #: endpoint judges which `waiting` subagents are stale, and every reader of its agent list
 #: (`agents`, `facts.agents`, the busy checks) reads them `idle`.
-CAPABILITIES = ("deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
-                "compact", "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
-                "reply-text",
-                "mcp-token", "environ", "fork", "keep", "stale-agents", "interactions",
-                "chat", "options", "cancel", "turn-end", "interaction-guards")
+CAPABILITIES = (
+    # keep-sorted start
+    "after-tool",
+    "agents",
+    "cancel",
+    "chat",
+    "clear",
+    "compact",
+    "deliver",
+    "environ",
+    "exit",
+    "fork",
+    "guards",
+    "interaction-guards",
+    "interactions",
+    "keep",
+    "mcp-token",
+    "only-if-idle",
+    "options",
+    "reply-text",
+    "shells",
+    "stale-agents",
+    "steer",
+    "stop-handler",
+    "stop-shells",
+    "turn-end",
+    "usage",
+    # keep-sorted end
+)
 
 #: The most names one `environ` call may ask.
 ENV_MAX_NAMES = 64
@@ -781,8 +805,19 @@ _KINDS: dict[str, type[_Value]] = {
                               Passed, StopFacts)}
 
 _METHODS: dict[str, type[_Notification]] = {
-    cls.METHOD: cls for cls in (Ready, TurnStarted, TurnSteered, TurnEnded, Gone,
-                                InteractionOpened, InteractionClosed, ChatItems)}
+    cls.METHOD: cls for cls in (
+        # keep-sorted start
+        ChatItems,
+        Gone,
+        InteractionClosed,
+        InteractionOpened,
+        Ready,
+        TurnEnded,
+        TurnStarted,
+        TurnSteered,
+        # keep-sorted end
+    )
+}
 
 #: The notifications a `watch` connection carries, in no particular order.
 NOTIFICATIONS = tuple(_METHODS)
@@ -810,18 +845,69 @@ def from_notification(method: str, params: Any):
         raise ValueError(f"malformed {method} notification: {exc}") from None
 
 
-__all__ = ["CAPABILITIES", "ENV_MAX_NAMES", "MCP_SETTLE_S", "OUTCOMES",
-           "DELIVERY_REFUSALS", "COMMAND_REFUSALS",
-           "READY_SOURCES", "COMMANDS", "COMMAND_WAIT_S", "STOP_SHELLS_WAIT_S",
-           "DELIVERY_HOW", "AGENT_KINDS", "AGENT_STATES",
-           "BUSY_STATES", "BOX_STATES", "LIVE_ERRORS", "REF_MAX_BYTES", "ERROR_GONE",
-           "ERROR_CAPABILITY",
-           "ERROR_STOP_HANDLER_TAKEN", "ERRORS", "REFUSED_GONE", "LOST_UNTIED",
-           "LOST_EXPIRED", "LOST_UNKNOWN", "LOST_UNANSWERED", "LOST_DENIED", "LOST_GONE",
-           "FAILED_UNANSWERED",
-           "FAILED_TIMEOUT", "SHELL_UNLISTED", "NOTIFICATIONS", "check_ref",
-           "DeliveryRef", "OpenTurn", "Agent", "LeftShell", "Shells", "Ready",
-           "ChatItems", "InteractionClosed", "InteractionOpened",
-           "TurnStarted", "TurnSteered", "TurnEnded", "Gone", "Facts", "Agents", "Started",
-           "Refused", "Lost", "Ended", "Ran", "Failed", "Passed", "StopFacts",
-           "SessionEvent", "HOLDS", "Fired", "KeptText", "from_wire", "from_notification"]
+__all__ = [
+    # keep-sorted start
+    "AGENT_KINDS",
+    "AGENT_STATES",
+    "Agent",
+    "Agents",
+    "BOX_STATES",
+    "BUSY_STATES",
+    "CAPABILITIES",
+    "COMMANDS",
+    "COMMAND_REFUSALS",
+    "COMMAND_WAIT_S",
+    "ChatItems",
+    "DELIVERY_HOW",
+    "DELIVERY_REFUSALS",
+    "DeliveryRef",
+    "ENV_MAX_NAMES",
+    "ERRORS",
+    "ERROR_CAPABILITY",
+    "ERROR_GONE",
+    "ERROR_STOP_HANDLER_TAKEN",
+    "Ended",
+    "FAILED_TIMEOUT",
+    "FAILED_UNANSWERED",
+    "Facts",
+    "Failed",
+    "Fired",
+    "Gone",
+    "HOLDS",
+    "InteractionClosed",
+    "InteractionOpened",
+    "KeptText",
+    "LIVE_ERRORS",
+    "LOST_DENIED",
+    "LOST_EXPIRED",
+    "LOST_GONE",
+    "LOST_UNANSWERED",
+    "LOST_UNKNOWN",
+    "LOST_UNTIED",
+    "LeftShell",
+    "Lost",
+    "MCP_SETTLE_S",
+    "NOTIFICATIONS",
+    "OUTCOMES",
+    "OpenTurn",
+    "Passed",
+    "READY_SOURCES",
+    "REFUSED_GONE",
+    "REF_MAX_BYTES",
+    "Ran",
+    "Ready",
+    "Refused",
+    "SHELL_UNLISTED",
+    "STOP_SHELLS_WAIT_S",
+    "SessionEvent",
+    "Shells",
+    "Started",
+    "StopFacts",
+    "TurnEnded",
+    "TurnStarted",
+    "TurnSteered",
+    "check_ref",
+    "from_notification",
+    "from_wire",
+    # keep-sorted end
+]

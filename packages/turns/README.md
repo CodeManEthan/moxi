@@ -921,8 +921,9 @@ it is told to set `prompt.own_origins` instead.
 ## The panel
 
 With the `ui` extra (`moxi-ui`), turns has a panel in the browser UI shell at `/m/turns/`:
-the live list of every running session turns can reach. It only reads: nothing on it puts
-input into a session or acts on one. Its page server finds sessions by rescanning turns'
+the live list and chat of every running session turns can reach. The panel can send or
+queue a message, interrupt or cancel a turn, answer an interaction, change an offered
+option and release a self-started turn. Its page server finds sessions by rescanning turns'
 runtime directory every 2 s and holds one watch per session; turns adds no daemon for it.
 With `moxi-sessions` installed, the Sessions page shows each running session's state from
 this list, and `Live sessions` leaves the shell's band of pages; `/m/turns/` still opens

@@ -93,31 +93,31 @@ The session's capabilities:
 
 | capability | Claude Code | Codex | OpenCode | ACP Claude | ACP Codex | ACP OpenCode | Copilot | Muse | Antigravity | Grok | what it offers |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| `after-tool` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | an `after-tool` listener row's text reaches the model after the tool |
+| `agents` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `agents` |
+| `cancel` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `cancel` |
+| `chat` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `chat` and the `chat.items` notification |
+| `clear` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
+| `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
 | `deliver` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` |
+| `environ` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `environ` |
+| `exit` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `exit` |
+| `fork` | yes | no | no | no | no | no | no | no | no | no | `fork` |
+| `guards` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | the guard list runs at the session's tool calls |
+| `interaction-guards` | no | no | no | profile | profile | profile | profile | profile | profile | profile | policy guards at ACP interaction points |
+| `interactions` | no | no | no | profile | profile | profile | profile | profile | profile | profile | the `interaction.*` methods and notifications |
+| `keep` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
+| `mcp-token` | no | yes | no | no | no | no | no | no | no | no | `mcp.reload` |
 | `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
+| `options` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `options` and `options.set` |
+| `reply-text` | yes | yes | no | no | no | no | no | no | no | no | listener events can carry the main loop's visible assistant text |
+| `shells` | no | yes | no | no | no | no | no | no | no | no | `shells` |
+| `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
 | `steer` | yes | yes | no | yes | yes | no | no | no | yes | yes | `steer` |
 | `stop-handler` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
-| `clear` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
-| `exit` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `exit` |
-| `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
-| `agents` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `agents` |
-| `shells` | no | yes | no | no | no | no | no | no | no | no | `shells` |
 | `stop-shells` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | `command` `clear` or `compact` with `stop_shells: true` |
-| `guards` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | the guard list runs at the session's tool calls |
-| `after-tool` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | an `after-tool` listener row's text reaches the model after the tool |
-| `usage` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | Claude Code reports its usage to `usage` listener rows; the Codex host hands each rate-limits reading to `codex_limits` rows and answers `usage.codex_limits`; usage readings the profile reports |
-| `reply-text` | yes | yes | no | no | no | no | no | no | no | no | listener events can carry the main loop's visible assistant text |
-| `mcp-token` | no | yes | no | no | no | no | no | no | no | no | `mcp.reload` |
-| `environ` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `environ` |
-| `fork` | yes | no | no | no | no | no | no | no | no | no | `fork` |
-| `keep` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
-| `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
-| `interactions` | no | no | no | profile | profile | profile | profile | profile | profile | profile | the `interaction.*` methods and notifications |
-| `chat` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `chat` and the `chat.items` notification |
-| `options` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `options` and `options.set` |
-| `cancel` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `cancel` |
 | `turn-end` | no | no | no | profile | profile | profile | profile | profile | profile | profile | `turn.end`, where the agent can begin a turn by itself and has no idle signal |
-| `interaction-guards` | no | no | no | profile | profile | profile | profile | profile | profile | profile | policy guards at ACP interaction points |
+| `usage` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | Claude Code reports its usage to `usage` listener rows; the Codex host hands each rate-limits reading to `codex_limits` rows and answers `usage.codex_limits`; usage readings the profile reports |
 
 `profile` means the ACP profile offers the capability only when its pinned agent and
 launch path provide it. The hello is authoritative for that live session.
@@ -459,14 +459,17 @@ Params are an object; a missing optional param takes its default. In short:
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
 or null.
 
-**No answer waits on the harness.** `session`, `shells`, `deliver`, `steer`, `fork`, `fork.continue`,
-`environ`, `report.accepted`, `report.ended`, `launched`, `invocation`, `report` and a `wait`
-with `timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its
-record and turns' state folder. `facts` and `agents` answer
-within the harness's live bound (above) whatever the harness is doing. Only `wait` with a
-bound, `command`, `usage.codex_limits` (one app-server request, unless `cached`),
-`mcp.reload` (the host's settle, bounded by its deadline) and the long-lived `watch` and
-`stops.handle` wait, each for its own reason.
+**No loop handler waits on the harness.** `session`, `shells`, `deliver`, `steer`, `fork`,
+`fork.continue`, `environ`, `report.accepted`, `report.ended`, `launched`, `invocation`,
+`report`, `options`, `interactions`, `interaction.answer`, `turn.end` and a `wait` with
+`timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its record
+and turns' state folder. `facts` and `agents` answer within the harness's live bound
+(above) whatever the harness is doing. The first `chat` read may wait for a bounded
+`session/load`, and `options.set` waits for the agent's bounded setting call; their RPC
+handlers run on answering threads, as do `cancel`, `wait` with a bound, `command`,
+`usage.codex_limits` (one app-server request, unless `cached`) and `mcp.reload` (the host's
+settle, bounded by its deadline). The long-lived `watch` and `stops.handle` wait for their
+own events without blocking the loop.
 
 ### `session`
 

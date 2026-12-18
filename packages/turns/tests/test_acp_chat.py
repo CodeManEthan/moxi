@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import sys
+import threading
 import time
 from collections import OrderedDict
 from dataclasses import replace
@@ -22,6 +23,7 @@ from moxi_turns.acp.profiles import Sessions
 from moxi_turns.acp.profiles import test_profile as make_test_profile
 from moxi_turns.acp.wire import AcpError
 from moxi_turns.client import Session
+from moxi_turns.harness import CommandRequest
 from moxi_turns.results import Refused
 
 FAKE = Path(__file__).with_name("fake_acp_agent.py")
@@ -235,6 +237,16 @@ def test_standard_config_options_are_read_and_set(turns_env, tmp_path):
         assert [row["id"] for row in host.options()] == ["effort"]
 
 
+def test_clear_replaces_the_config_options_with_the_new_sessions_values(turns_env,
+                                                                        tmp_path):
+    env = {**os.environ, "FAKE_ACP_OPTIONS": "config"}
+    with hosted(tmp_path, env=env) as (host, _):
+        assert host.option_set("model", "deep") is True
+        assert host.options()[0]["currentValue"] == "deep"
+        host.command(CommandRequest("clear-options", "clear"))
+        assert host.options()[0]["currentValue"] == "fast"
+
+
 def test_legacy_modes_read_as_one_mode_option_and_set_by_set_mode(turns_env, tmp_path):
     log = tmp_path / "agent.jsonl"
     env = {**os.environ, "FAKE_ACP_OPTIONS": "legacy", "FAKE_ACP_LOG": str(log)}
@@ -355,18 +367,38 @@ class Handed:
         return self.started
 
 
+class DelayedHanded(Handed):
+    def __init__(self, delivery_id):
+        super().__init__(delivery_id)
+        self.settled = threading.Event()
+
+    def settle(self, started):
+        self.started = started
+        self.settled.set()
+
+    def wait_started(self, timeout):
+        if timeout == 0:
+            raise TimeoutError
+        assert self.settled.wait(5)
+        return self.started
+
+
 class Found:
     def __init__(self, *, turn_open=True, steered=None):
         self.capabilities = frozenset({"deliver", "steer"})
         self.turn_open = turn_open
         self.steered = steered
         self.calls: list[tuple[str, str]] = []
+        self.closed = 0
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
         return False
+
+    def close(self):
+        self.closed += 1
 
     def facts(self):
         return SimpleNamespace(turn_open=self.turn_open)
@@ -391,6 +423,16 @@ def test_send_falls_back_to_a_delivery_when_the_turn_ended_before_the_steer(monk
     assert found.calls == [("steer", "hi"), ("deliver", "hi")]
 
 
+def test_send_falls_back_when_the_steer_is_refused_idle_after_the_answer(monkeypatch):
+    steered = DelayedHanded("d-steer")
+    found = Found(steered=steered)
+    assert send_with(monkeypatch, found) == {"delivery": "d-steer", "state": "queued"}
+    assert found.calls == [("steer", "hi")]
+    steered.settle(Refused("idle", "d-steer"))
+    until(lambda: found.calls == [("steer", "hi"), ("deliver", "hi")])
+    until(lambda: found.closed == 1)
+
+
 def test_send_steers_an_open_turn_and_reports_other_refusals(monkeypatch):
     found = Found(steered=Handed("d-steer", SimpleNamespace()))
     assert send_with(monkeypatch, found) == {"delivery": "d-steer", "state": "steered"}
@@ -410,11 +452,11 @@ def test_send_delivers_to_an_idle_session(monkeypatch):
 def test_a_phone_answer_takes_the_first_answer_and_repeats_its_key(monkeypatch):
     answered = []
 
-    def answer(call):
+    def take_answer(call):
         answered.append(call.key)
         return {"taken": len(answered) == 1}
 
-    monkeypatch.setattr(pagehandlers, "answer", answer)
+    monkeypatch.setattr(pagehandlers, "_take_answer", take_answer)
     monkeypatch.setattr(pagehandlers, "_answer_jobs", OrderedDict())
     first = pagehandlers.answer_phone(SimpleNamespace(key="k1", body={}))
     again = pagehandlers.answer_phone(SimpleNamespace(key="k1", body={}))
@@ -428,6 +470,26 @@ def test_a_phone_answer_takes_the_first_answer_and_repeats_its_key(monkeypatch):
         "taken": False}
     assert pagehandlers.answer_status(SimpleNamespace(query={"job": "k3"})) == {
         "taken": None}
+
+
+def test_a_desk_answer_replays_the_first_result_for_its_key(monkeypatch):
+    answered = []
+
+    def take_answer(call):
+        answered.append(dict(call.body))
+        return {"taken": True}
+
+    monkeypatch.setattr(pagehandlers, "_take_answer", take_answer)
+    monkeypatch.setattr(pagehandlers, "_answer_jobs", OrderedDict())
+    call = SimpleNamespace(key="desk-key", body={"session": "s", "interaction": "i"})
+    assert pagehandlers.answer(call) == {"taken": True}
+    assert pagehandlers.answer(call) == {"taken": True}
+    assert answered == [{"session": "s", "interaction": "i"}]
+    changed = SimpleNamespace(key="desk-key",
+                              body={"session": "s", "interaction": "other"})
+    with pytest.raises(pagehandlers.lb.Refused,
+                       match="Idempotency-Key was used for another request"):
+        pagehandlers.answer(changed)
 
 
 RECORD = {
