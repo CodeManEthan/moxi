@@ -2482,11 +2482,18 @@ the folders of the jobs it deletes. A folder that can't be made fails that job
 `handoff-folder`. The first line is read as UTF-8, with or without a byte-order mark. The
 first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
+It also says what done means: `state: done` once this job's own brief is carried out (a
+check is done once its report is written, whatever it found; what it leaves open is for
+whoever asked for it), and `state: left` only for work the job's own brief still asks of
+it, which a fresh run could pick up. A run that carries the last run's hand-off is also
+told that if the last run already finished the job's brief, whatever its hand-off says, it
+writes `state: done` and returns.
 For Antigravity, the destination's folder is also passed once as `--add-dir`, so agy can
 write the file without asking about a path outside its worktree.
 `blocked` fails and is told before any exit-status outcome; `left` continues after a
 completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
-from runs that made no commit fail `hand-off-loop`. A run's commits are those on the
+from runs that made no commit fail `hand-off-loop`, and the notice names the three
+hand-off files, so a lead reads them first. A run's commits are those on the
 first-parent line from the HEAD it started on to the HEAD it ended on in the job's
 folder, read when it ends. A run that made one or more breaks the row, as a hand-off the
 queue asked for does, so a sliced build that commits a slice per run never loops; a run
@@ -2524,8 +2531,9 @@ commit it; for a build slice the unit is the whole slice, so if it can't be fini
 before the queue stop, commit nothing. Commit once means once in that run: when an earlier
 run of the job already committed, it makes a new commit on top and never amends or rebases
 the earlier run's commit, because rewriting the job's history fails it. The run writes
-`state: done` when the work is finished, or `state: left` with done, left and where when
-the stop ends it with work left. Its stop is the queue's: the launch stamps the mark
+`state: done` when the job's own brief is carried out (a check once its report is
+written), or `state: left` with done, left and where when the stop ends it with work its
+own brief still asks of it. Its stop is the queue's: the launch stamps the mark
 (`MOXI_USAGE_STOP_AT`), the way out `queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own
 absolute hand-off file (`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no
 `recycle_at_limit = relaunch`. When the marked job belongs to a round, the launch also

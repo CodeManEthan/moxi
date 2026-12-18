@@ -102,9 +102,33 @@ def test_a_hand_off_destination_is_named_with_its_first_line_rule(tmp_path):
     destination = tmp_path / "queue" / "job" / "1.md"
     assert first.text(by="ada", brief=BRIEF, handoff_to=destination) == (
         "Brief from launcher, launched by ada\n\n"
-        f"When you stop before the work is done, write your hand-off to {destination}. "
-        "Its first line is `state: left`, `state: blocked: <why>`, or `state: done`.\n\n"
-        + BRIEF)
+        + first.HANDOFF_TO.format(path=destination) + "\n\n" + BRIEF)
+    assert first.CONTINUING not in first.text(by="ada", brief=BRIEF, handoff_to=destination)
+
+
+def test_the_hand_off_rule_reads_done_as_this_job_s_own_brief(tmp_path):
+    words = first.HANDOFF_TO.format(path=tmp_path / "1.md")
+    assert words.startswith(f"When you stop before the work is done, write your hand-off "
+                            f"to {tmp_path / '1.md'}. Its first line is `state: left`, "
+                            "`state: blocked: <why>`, or `state: done`.")
+    assert "`state: done` means this job's own brief is carried out" in words
+    assert "a check is done once its report is written, whatever it found" in words
+    assert "`state: left` is only for work this job's own brief still asks of it" in words
+    for word in ("round", "verdict", "moxi"):
+        assert word not in words.lower()
+
+
+def test_a_continuing_run_is_told_a_finished_brief_is_done(tmp_path):
+    last = tmp_path / "1.md"
+    last.write_text("state: left\n\nReport recorded; one finding open.\n")
+    destination = tmp_path / "2.md"
+    sent = first.text(by="ada", brief=BRIEF, handoff=last, handoff_to=destination,
+                      context_handoff="Slice words.")
+    instruction = (first.HANDOFF_TO.format(path=destination) + " " + first.CONTINUING
+                   + " Slice words.")
+    assert sent.index("one finding open") < sent.index(instruction) < sent.index(BRIEF)
+    assert ("If the last run already finished this job's brief, whatever its hand-off "
+            "says, write `state: done` and return.") == first.CONTINUING
 
 
 def test_a_handoff_names_its_path_and_comes_before_the_brief(tmp_path):
