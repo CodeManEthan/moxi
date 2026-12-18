@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- A listed command in a session with a tool list is no longer refused for characters
+  inside its quotes. One quoting rule, shared by `moxi turns report` and every other
+  listed command, admits single-quoted text holding anything but `'`, and double-quoted
+  text with each backslash, dollar sign, backtick and double quote backslash-escaped
+  (`!` in double quotes is literal), so `moxi launcher child NAME "...(e.g. a, b)..."`
+  runs where before its parentheses refused it. Outside quotes the refused characters and
+  the shell reader's marks refuse as before; a tab or newline is refused quoted or not;
+  quoting never gets a command past a parent refusal. A refused shell call now names every
+  cause it hit, in order (`run_in_background` set, `timeout` set, characters, form, each
+  command no entry admits), each with the form that would pass, before the admitted
+  forms; one with no cause the guard can name gets the whole plain-pipeline rule as
+  before. The report command's refusal is headed by the `run_in_background` or `timeout`
+  it hit. Both fields stay refused on a listed session.
+
+- What turns places or tells as a delivery of its own (a report a let-go hold hands in,
+  a held copy, a subagent child's report, the lost line) is no longer lost when the turn
+  ends just as it comes. One step steers it, holding no lock across the steer or the
+  hand-in; a steer refused `idle` or `loading`, by the endpoint at once or by the
+  harness's `on_refused` later, hands the same text in as a turn of its own, once
+  (`steer.fell-back`). A steer refused for another reason is delivered at most once and
+  logged as an error (`steer.hand-in-lost`); one refused `gone` hands in nothing.
+  `Endpoint.steer` takes `deliver_if_refused`. A subagent child's report is placed under
+  the endpoint's lock.
+
+- `touched_files` reads Claude Code's `MultiEdit` (its `file_path`, and each edit's
+  `new_string` joined by a newline) and `NotebookEdit` (its `notebook_path` and
+  `new_source`), each as one `write` entry, where before they gave none.
 - Every end of a child's invocation now has one outcome row in turns' reports store,
   written by the side that knows the end: the parent's endpoint writes `child-gone`,
   `unchecked`, `capped`, `no-word`, `launch-failed`, `superseded`, `declined`, the flight

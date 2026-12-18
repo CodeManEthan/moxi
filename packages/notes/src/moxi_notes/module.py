@@ -1,12 +1,13 @@
 """The announcement of Moxi's notes module, which moxi.modules reads.
 
-It offers interfaces 1 and 2 of the API in `moxi_notes.api`: where a session's notes
-live, its handoffs folder, the inbox one-offs, the frontmatter reader and validation, and
-in 2 the per-project exports. Its verb is `moxi notes`.
+It offers interfaces 1 to 3 of the API in `moxi_notes.api`: where a session's notes
+live, its handoffs folder, the inbox one-offs, the frontmatter reader and validation, in
+2 the per-project exports, and in 3 a notes folder as it stood at a moment. Its verb is
+`moxi notes`.
 """
 
 ANNOUNCES = 1
-INTERFACES = frozenset({1, 2})
+INTERFACES = frozenset({1, 2, 3})
 API = "moxi_notes.api"
 #: What `moxi notes` runs, in process, as `main(argv, prog="moxi notes")`.
 CLI = "moxi_notes.cli:main"

@@ -145,7 +145,8 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     records = [(object(), {}, {"harness": "sample", "started": 20.0,
                                "protocol_version": 1, "agent_version": "1.2.3"})]
     rows = list(doctor._acp_rows({}, records))  # noqa: SLF001 -- doctor seam test
-    assert len(rows) == 1 and rows[0].state == "ok"
+    assert [row.name for row in rows] == ["ACP sample", "ACP sample MCP"]
+    assert rows[0].state == "ok"
     assert "command /bin/sample-acp" in rows[0].detail
     assert "version 1.2.3, tested 1.2.3; ACP v1" in rows[0].detail
 

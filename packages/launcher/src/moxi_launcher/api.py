@@ -2153,8 +2153,9 @@ def launch_child(name: str, *, parent: str | None = None, text: str | None = Non
 def wait_report(request_id: str, *, timeout_s: float,
                 env: Mapping[str, str] | None = None) -> Report:
     """Interface 5: the report of the caller's child launch `request_id`, waited for up to
-    `timeout_s`: outcome `passed` with its text, `nothing-found`, `failed`, `child-gone`
-    or `pending`. A kept end read is acked, so it is read once. Raises
+    `timeout_s`: outcome `passed` with its text, `unchecked` with its text headed by
+    turns' unchecked line, `nothing-found`, `failed`, `child-gone` or `pending`. A kept
+    end read is acked, so it is read once. Raises
     `NotACallerChild` for a launch `launch_child` did not make (`caller.wait_report`)."""
     return caller.wait_report(request_id, timeout_s=timeout_s, env=env)
 

@@ -25,7 +25,7 @@ launched.
     moxi launcher handoffs [--key KEY] [--json]
     moxi launcher deliver REQUEST_ID --pid PID
     moxi launcher fire INVOCATION
-    moxi launcher end-child REQUEST_ID
+    moxi launcher end-child REQUEST_ID [--report-deadline UNIX_TIME]
     moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
@@ -1154,7 +1154,7 @@ def _child_wait(args: argparse.Namespace, prog: str) -> int:
 def _end_child(args: argparse.Namespace, prog: str) -> int:
     from . import firing
 
-    return firing.end(args.request_id)
+    return firing.end(args.request_id, report_deadline=args.report_deadline)
 
 
 # -- acts on launched sessions --------------------------------------------------------------
@@ -1705,6 +1705,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                              "sender and exit its session.")
     end_child.add_argument("request_id", metavar="REQUEST_ID",
                            help="the child launch's request id")
+    end_child.add_argument("--report-deadline", type=float, metavar="UNIX_TIME",
+                           help="first wait while the child's report is on its way to its "
+                                "parent, at most until this Unix time in seconds")
     wait = verbs.add_parser("wait", help="internal: run a headless launch's harness and "
                                          "write its end",
                             description="Internal: the waiter of a headless launch. Start "

@@ -585,6 +585,48 @@ files and otherwise gives the session the export as last pushed.
 Other modules reach the exports through notes' interface 2 (`exports()`, `export_for()`,
 `export()`, `catalogue()`, `MARKER`, `FORMAT`; see `moxi_notes.api`).
 
+## A notes folder as it stood at a moment
+
+Another module can ask notes for a read-only copy of a notes folder as it stood just
+before a moment, so a test can run against the notes that existed then and nothing
+written since. It is notes' interface 3, `tree_at(at, source_dir, dest, *, exclude=())`
+in `moxi_notes.api`, with no command of its own.
+
+Nothing changed at or after the moment reaches the copy, and every file the folder holds
+that the copy lacks is listed with why.
+
+- **A folder in a git work tree** is copied from one commit of the work tree's `HEAD`: the
+  newest on its first-parent chain with no commit beneath it, itself included, whose
+  commit or author time is at or after the moment, so a commit dated before the moment
+  on top of a later one is passed over. Its files are written from git's own objects,
+  byte for byte: no attributes file (the repo's `.gitattributes`, `.git/info/attributes`
+  or your global one) drops or changes any. The copy holds no `.git` and nothing
+  committed later, and the work tree and its history are only read. Notes written after
+  that commit and before the moment are missing; the result says how long that gap is
+  (`lag_s`), and `in_commit` is false when the commit holds nothing at the folder's
+  place. Files git holds at the folder's place that the commit lacks are left out as
+  `committed-later` when `HEAD` holds them (committed after that commit), or
+  `uncommitted` when only the index does (staged, never committed). Files git doesn't
+  track are left out as `untracked`, or `ignored` when a git ignore rule covers them. A
+  work tree with no such commit is refused, and so is a folder in a work tree where git
+  can't be run or fails: it is never copied as a plain folder.
+- **A folder in no git work tree** is copied file by file. A file is copied only when every
+  time the system keeps for it is before the moment: its modification time, its ctime
+  (the last change of any kind on Linux and macOS, which a copy or a move into the folder
+  sets; the creation time on Windows, which a copy sets but a move keeps) and its
+  creation time where the system keeps one. Any other file is left out as `changed`,
+  since its earlier text is unknown. Two routes still copy a file put in the folder
+  after the moment, because all its times are older: a file moved in from elsewhere on
+  the same drive on Windows, and a whole folder moved in on any system, which changes
+  the moved folder's times but not its files'. Such a file's bytes date from before the
+  moment; only its place in the folder is later.
+
+`exclude` takes globs under the folder, as an export row's `exclude` does. Excluded files,
+symbolic links, anything that isn't a plain file (a submodule, a pipe) and names this
+system can't hold are left out too, and the result lists each with why (`excluded`,
+`symlink`, `special`, `unwritable-name`). The copy's files are made read-only, and its
+folders too but on Windows, which keeps no read-only bit on a folder.
+
 ## Doctor
 
 `moxi doctor notes` shows these rows:
