@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi usage limits` and the Usage page read Antigravity's plan limits from `agy usage
+  --json` (agy 1.5.22 or later): the Gemini group's 5-hour and weekly windows as its
+  main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,
+  "Claude and GPT"). The read sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for that call. New
+  settings `limits.antigravity_pull_after_s` (600) and `limits.pull_antigravity` (true).
+
 - A harness that chooses its shorter window's length gets one shorter row in
   `moxi usage limits` and on the Usage page: the length of its newest reading,
   or `window` when that reading gives none. Readings of another length stay in

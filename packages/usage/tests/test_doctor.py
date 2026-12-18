@@ -98,7 +98,9 @@ _UNREAD = ("no readings store yet. "
            "claude 7d: not read in the last 8 days; "
            "codex 5h: not read in the last 8 days; "
            "codex 7d: not read in the last 8 days; "
-           "grok 7d: not read in the last 8 days")
+           "grok 7d: not read in the last 8 days; "
+           "antigravity 5h: not read in the last 8 days; "
+           "antigravity 7d: not read in the last 8 days")
 
 
 def _keep(*found):
@@ -150,7 +152,9 @@ def test_one_main_window_read_leaves_the_others_named_and_is_ok():
         "claude 7d: not read in the last 8 days; "
         "codex 5h: not read in the last 8 days; "
         "codex 7d: not read in the last 8 days; "
-        "grok 7d: not read in the last 8 days")
+        "grok 7d: not read in the last 8 days; "
+        "antigravity 5h: not read in the last 8 days; "
+        "antigravity 7d: not read in the last 8 days")
 
 
 def test_every_main_window_read_is_ok():
@@ -158,11 +162,14 @@ def test_every_main_window_read_is_ok():
           _reading("claude", "plan", 10080, NOW - 60),
           _reading("codex", "codex", 300, NOW - 60),
           _reading("codex", "codex", 10080, NOW - 60),
-          _reading("grok", "credits", 10080, NOW - 60))
+          _reading("grok", "credits", 10080, NOW - 60),
+          _reading("antigravity", "gemini", 300, NOW - 60),
+          _reading("antigravity", "gemini", 10080, NOW - 60))
     found = row("windows")
     assert found.state == "ok"
     assert found.detail == ("claude 5h: read; claude 7d: read; "
-                            "codex 5h: read; codex 7d: read; grok 7d: read")
+                            "codex 5h: read; codex 7d: read; grok 7d: read; "
+                            "antigravity 5h: read; antigravity 7d: read")
 
 
 def test_a_scoped_reading_does_not_count_as_the_main_window():
