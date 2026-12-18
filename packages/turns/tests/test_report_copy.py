@@ -83,9 +83,11 @@ def texts(items):
 
 def recorded(ep):
     """The text of every delivery and steer the endpoint has recorded, in order: those
-    handed to the harness and those still waiting behind them."""
+    handed to the harness and those still waiting behind them. A steer refused at once,
+    whose text went on as a delivery of its own, is left out."""
     with ep._lock:
-        return [d.spec.text for d in ep._deliveries.values()]
+        return [d.spec.text for d in ep._deliveries.values()
+                if not (d.spec.kind == "steer" and d.early is not None)]
 
 
 # -- a killed endpoint ----------------------------------------------------------------------

@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from moxi_slots import api, cli, screens
-from moxi_slots.screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
+from moxi_slots.screens import (AGY_CARD, AGY_FILE_ACCESS, AGY_QUOTA, AGY_TRUST_DIR, CLAUDE_BYPASS_WARNING, CLAUDE_CHROME_DIALOG,
                                 CLAUDE_DEV_CHANNELS, CLAUDE_EXIT_DIALOG, CLAUDE_THEME_PICKER,
                                 CLAUDE_TRUST_DIR, CLAUDE_WELCOME, SCREENS, Items, Screen,
                                 bare, find, match, plain, region)
@@ -173,9 +173,9 @@ def test_a_ruled_screen_reads_only_below_the_rule_of_a_rule_less_capture():
     assert not held.present and held.why == "no full-width rule on screen"
 
 
-def test_the_six_read_only_screens_are_never_answerable():
+def test_the_seven_read_only_screens_are_never_answerable():
     assert {s.name for s in SCREENS if not s.answerable} == \
-        {"AGY_CARD", "AGY_FILE_ACCESS", "AGY_TRUST_DIR", "CLAUDE_THEME_PICKER",
+        {"AGY_CARD", "AGY_FILE_ACCESS", "AGY_QUOTA", "AGY_TRUST_DIR", "CLAUDE_THEME_PICKER",
          "CLAUDE_WELCOME", "CLAUDE_CHROME_DIALOG"}
     assert CLAUDE_CHROME_DIALOG.option == "No, keep browser tools off"
     assert all(s.to_json()["answerable"] is False for s in FIRST_RUN)
@@ -241,6 +241,173 @@ def test_agy_card_matches_a_synthetic_wrapped_option():
 def test_agy_file_access_wins_before_the_general_card():
     held = find(SCREENS, agy_file_access_capture(200), 200)
     assert held.screen is AGY_FILE_ACCESS
+
+
+LIVE_CARD = (
+    "⚠ Individual quota reached. Please upgrade your subscription to increase your",
+    "limits. Resets in 41h26m2s.",
+    "Error ID: 00000000-0000-0000-0000-000000000000-1",
+)
+
+LIVE_CARD_160 = (
+    "⚠ You've reached your Google AI Pro quota limit. Resets 10:47 PM.",
+    "Upgrade to AI Ultra:",
+    "https://antigravity.google/g1-upgrade?utm_campaign=argon_cli_limit",
+    "Error ID: 00000000-0000-0000-0000-000000000000-1",
+)
+
+
+def foot_pane(block, *, width: int = 80, head=(), with_input_box: bool = True) -> str:
+    rule = "─" * width
+    lines = [*head, *block, ""]
+    if with_input_box:
+        lines += [rule,
+                  "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+                  rule, "? for shortcuts"]
+    else:
+        lines += [rule, "? for shortcuts"]
+    return "\n".join(lines) + "\n"
+
+
+def test_agy_quota_does_not_match_the_1_5_30_cards_without_an_input_box():
+    text = (Path(__file__).parent / "fixtures" / "agy-1.5.30-quota-card.txt").read_text()
+    held = match(AGY_QUOTA, text, 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+    assert text.count("Individual quota reached") == 2
+    assert text.count("Error ID:") == 2
+
+
+def test_agy_quota_matches_the_live_card_above_the_input_box():
+    text = (Path(__file__).parent / "fixtures" / "agy-1.5.32-quota-card.txt").read_text()
+    held = match(AGY_QUOTA, text, 80)
+    assert held.present and held.full, held.why
+    assert find(SCREENS, text, 80).screen is AGY_QUOTA
+    assert held.rows == LIVE_CARD
+    assert "limits. Resets in 41h26m2s." in held.rows
+    assert held.rows[-1].startswith("Error ID:")
+
+
+def test_agy_quota_matches_the_2026_12_13_words_laid_out_as_the_live_pane():
+    block = (
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your",
+        "limits. Resets in 104h43m",
+        "Error ID: quota-2026-12-13-a",
+    )
+    text = foot_pane(block, head=["working", "─" * 60, ""])
+    held = match(AGY_QUOTA, text, 80)
+    assert held.present and held.full, held.why
+    assert held.rows == block
+    assert find(SCREENS, text, 80).screen is AGY_QUOTA
+
+
+def test_agy_quota_reads_no_card_quoted_in_the_transcript():
+    text = foot_pane(
+        ["ready"],
+        head=['He said "Individual quota reached" and "Resets in 104h43m" yesterday.'])
+    held = match(AGY_QUOTA, text, 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_card_in_an_echoed_brief():
+    text = foot_pane(
+        ["ready"],
+        head=["> Brief: fix a card that says Individual quota reached, Resets in 104h43m."])
+    held = match(AGY_QUOTA, text, 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_older_card_above_later_output():
+    text = foot_pane(["later output", "still working"], head=[*LIVE_CARD, ""])
+    held = match(AGY_QUOTA, text, 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_card_on_a_pane_with_no_input_box():
+    text = foot_pane(LIVE_CARD, with_input_box=False)
+    held = match(AGY_QUOTA, text, 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_card_with_no_error_id_row():
+    block = (LIVE_CARD[0], LIVE_CARD[1], "some other last row")
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_card_whose_reset_wraps_away_from_resets_in():
+    block = (LIVE_CARD[0], "limits. Resets in", "41h26m2s.", LIVE_CARD[2])
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_matches_the_live_1_6_0_card_with_the_picker_open():
+    text = (Path(__file__).parent / "fixtures" / "agy-1.6.0-quota-card.txt").read_text()
+    held = match(AGY_QUOTA, text, 80)
+    assert held.present and held.full, held.why
+    assert held.rows == LIVE_CARD_160
+    assert find(SCREENS, text, 80).screen is AGY_QUOTA
+
+
+def test_agy_quota_matches_a_1_6_0_card_whose_reset_text_is_free():
+    block = ("⚠ You've reached your Google AI Pro quota limit. Resets Dec 18, 10:47 PM.",
+             "Upgrade to AI Ultra:", LIVE_CARD_160[2], LIVE_CARD_160[3])
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert held.present and held.full, held.why
+    assert held.rows == block
+
+
+def test_agy_quota_reads_no_1_6_0_card_whose_clock_reset_wraps():
+    block = ("⚠ You've reached your Google AI Pro quota limit. Resets 10:47",
+             "PM.", "Upgrade to AI Ultra:", LIVE_CARD_160[3])
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_1_6_0_card_whose_first_row_wraps_before_quota_limit():
+    block = ("⚠ You've reached your Google AI Pro",
+             "quota limit. Resets 10:47 PM.", "Upgrade to AI Ultra:", LIVE_CARD_160[3])
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_agy_quota_reads_no_mixed_form_card():
+    block = ("⚠ You've reached your Google AI Pro quota limit.",
+             "limits. Resets in 41h26m2s.", LIVE_CARD_160[3])
+    held = match(AGY_QUOTA, foot_pane(block), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+    block_15 = (LIVE_CARD[0], "limits. Resets 10:47 PM.", LIVE_CARD[2])
+    held = match(AGY_QUOTA, foot_pane(block_15), 80)
+    assert not held.present and not held.full
+    assert held.why == "no quota card at the transcript's foot"
+
+
+def test_the_1_6_0_picker_alone_below_the_box_reads_neither_quota_nor_card():
+    rule = "─" * 80
+    text = "\n".join([
+        "working", "", rule,
+        "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+        rule, "Antigravity CLI  quota limit reached",
+        "Quota limit reached  (Google AI Pro)", "", "> Upgrade to AI Ultra",
+        "  Higher rate limits and faster quota refreshes", "  Add AI credits",
+        "  Purchase top-up credits in your browser", "  Switch model",
+        "  Continue with another available model (/model)", "  Not now",
+        "  Wait until quota resets 10:47 PM", "",
+        "Keyboard: ↑/↓ Navigate  enter Select  esc Close", "",
+        "                                                     auto · Gemini 4 Neon · high",
+        ""])
+    assert not match(AGY_QUOTA, text, 80).present
+    assert not match(AGY_CARD, text, 80).present
+    assert find(SCREENS, text, 80) is None
 
 
 def test_agy_card_counts_markers_only_on_numbered_option_rows():
@@ -702,6 +869,10 @@ def test_the_screen_shapes():
     assert AGY_FILE_ACCESS.move and AGY_FILE_ACCESS.then == "gone"
     assert AGY_FILE_ACCESS.marker == ">" and AGY_FILE_ACCESS.ruled
     assert not AGY_FILE_ACCESS.answerable
+    assert AGY_QUOTA.move is False and AGY_QUOTA.then == "gone"
+    assert AGY_QUOTA.marker == ">" and not AGY_QUOTA.ruled
+    assert AGY_QUOTA.foot and not AGY_CARD.foot and not AGY_FILE_ACCESS.foot
+    assert not AGY_QUOTA.answerable and AGY_QUOTA.option is None
     assert AGY_CARD.move and AGY_CARD.then == "gone"
     assert AGY_CARD.marker == ">" and AGY_CARD.ruled and AGY_CARD.card
     assert not AGY_CARD.answerable
@@ -711,6 +882,7 @@ def test_the_screen_shapes():
 def test_the_api_re_exports_the_screens():
     assert api.AGY_CARD is AGY_CARD
     assert api.AGY_FILE_ACCESS is AGY_FILE_ACCESS
+    assert api.AGY_QUOTA is AGY_QUOTA
     assert api.AGY_TRUST_DIR is AGY_TRUST_DIR
     assert api.CLAUDE_TRUST_DIR is CLAUDE_TRUST_DIR
     assert api.CLAUDE_DEV_CHANNELS is CLAUDE_DEV_CHANNELS
@@ -729,6 +901,8 @@ def test_a_screen_checks_its_then():
         Screen("X", (), "b", move=False, then="gone")
     with pytest.raises(ValueError, match="card screen is read, never answered"):
         Screen("X", ("a",), "b", move=False, then="gone", card=True)
+    with pytest.raises(ValueError, match="foot screen is read, never answered"):
+        Screen("X", ("a",), "b", move=False, then="gone", foot=True)
 
 
 def test_the_first_present_screen_is_returned():

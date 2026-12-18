@@ -582,6 +582,22 @@ def test_presets_check_tells_a_saved_child_turned_on_nowhere(slots_run):
                and "start" in problem.problem for problem in found)
 
 
+LOST = "Your recall was lost; ask again for the point you need."
+
+
+def test_presets_check_keeps_a_lost_notice_and_refuses_one_that_is_not_text(slots_run):
+    write(f'[child.lone]\ntarget = ["slot"]\nbrief = "dig"\nlost_notice = "{LOST}"\n')
+    assert not [p for p in presets.check(available=every)
+                if p.code and "lost_notice" in p.problem]
+    assert check({**RUNS, "brief": "dig", "lost_notice": LOST}).settings[
+        "lost_notice"] == LOST
+    assert children.KEYS["lost_notice"].default == ""
+    write('[child.lone]\ntarget = ["slot"]\nbrief = "dig"\nlost_notice = 5\n')
+    found = [p for p in presets.check(available=every) if p.code == "child-key"]
+    assert [p.where for p in found] == ["child.lone"]
+    assert found[0].problem == "lost_notice must be text"
+
+
 NESTED = """
 [child.split]
 start = "fork"

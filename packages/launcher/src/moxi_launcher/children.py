@@ -212,6 +212,9 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
                         doc="When the child receives its work."),
     "late_report": KeySpec(_ENUM, "at-once", ("at-once", "next-prompt", "log", "wake"),
                            doc="What happens when a report arrives after the hold."),
+    "lost_notice": KeySpec(_STR, "", doc="The line the parent is told when this child's "
+                           "report does not arrive; empty gives turns' neutral line.",
+                           label="Lost notice"),
     "name": KeySpec(_STR, "", doc="The name used for the child session."),
     "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent"),
                         doc="How long the child session may live."),

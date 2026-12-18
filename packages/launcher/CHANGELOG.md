@@ -10,6 +10,32 @@
   `recycle_on_expiry` names. Both rows are refused outside turns' host and on a launch
   with a window, where OpenCode can't show a half-typed prompt. A clear skips an
   OpenCode read whose code is `changed`.
+- An `until-report` child whose first turn ends while turns still has its report on the
+  way (the `turn` event's `report_held`) is no longer ended at once: its detached
+  `end-child` (now with `--report-deadline`) asks the parent's endpoint for the child's
+  invocation every half second and ends the child once it reads ended or unknown, or
+  once the child's `report_grace_s` has passed since the turn's end. Ending it at once
+  revoked its grant under a report still being checked or posted. With nothing held it
+  ends at once, as before.
+- New child key `lost_notice` (text, empty by default): the line the parent is told when
+  the child's report does not arrive, in place of turns' neutral line. It goes with
+  every registration of the child (the prompt row's `Fired`, every ask and feed
+  registration), as `late_report` does; `presets check` refuses a value that is not
+  text. A turns too old to take it registers without it, logged.
+- `wait_report` answers `unchecked` for a caller's child whose report turns kept
+  unchecked, with its `text` headed by turns' unchecked line. It answered `failed` with
+  no text before. `caller.UNCHECKED` joins `caller.OUTCOMES`.
+- A queued Antigravity slot run now reads the quota card's reset, records no room for
+  that harness and account, tells the run's notify name and ends the run. Both card
+  forms are read: the 1.5.x `Resets in` duration and agy 1.6.0's clock time (for
+  example `Resets 10:47 PM.`), which holds to that time's next occurrence in the
+  machine's local zone. The notice, the event and the no-room line quote the card's
+  own first sentence. The tick and
+  `queue list` hold every matching rotation entry until that reset. An unread reset
+  holds for 24 hours and says so in the notice. `moxi launcher queue release --room
+  ENTRY` clears the hold early. The launcher never runs `agy usage` for this check.
+- Marked Codex queue runs now stop at `2.5x` their restart point. Their `1x` notice is
+  unchanged, and marked runs on every other harness continue to stop at `1.5x`.
 
 - An OpenCode launch with a comms name now runs comms' OpenCode wrapper
   (`moxi comms opencode`), as a Codex launch runs its wrapper: OpenCode's

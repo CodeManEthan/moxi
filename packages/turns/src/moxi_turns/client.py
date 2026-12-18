@@ -337,8 +337,11 @@ class Session:
     `info` is the last `session` answer: `harness`, `pid` (the harness process, the
     root of the session's process tree), `endpoint_pid` (the process serving the
     endpoint), `session_id`, `earlier`, `cwd`, `nonce`, `started`, `endpoint_version`,
-    `mod_version`, optional `transport`, `trouble` when the endpoint has some, and
-    `after_tool_dropped` once an after-tool row has had a call's input and result dropped.
+    `mod_version`, optional `transport`, `trouble` when the endpoint has some,
+    `cache_source` (the harness's session database) and `agent_model` (`{"agent": name,
+    "model": "provider/model" or None}`, the agent a prompt that names none runs on) when
+    the harness read them (the OpenCode host does), and `after_tool_dropped` once an
+    after-tool row has had a call's input and result dropped.
     `refresh()` asks again.
     `capabilities` is what the session offers, as its hello answered. Close it with
     `close()`, or use it as a context manager; collecting it closes it too.
@@ -394,6 +397,19 @@ class Session:
     @property
     def session_id(self) -> str | None:
         return self._info.get("session_id")
+
+    @property
+    def cache_source(self) -> str | None:
+        """Where the harness keeps the session's data, as its host read it; None when
+        it did not."""
+        return self._info.get("cache_source")
+
+    @property
+    def agent_model(self) -> dict | None:
+        """The agent a prompt that names none runs on, and its model, as the host read
+        them; None when it did not."""
+        value = self._info.get("agent_model")
+        return dict(value) if isinstance(value, dict) else None
 
     @property
     def capabilities(self) -> frozenset[str]:

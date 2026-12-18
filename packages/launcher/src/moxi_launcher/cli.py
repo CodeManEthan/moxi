@@ -25,7 +25,7 @@ launched.
     moxi launcher handoffs [--key KEY] [--json]
     moxi launcher deliver REQUEST_ID --pid PID
     moxi launcher fire INVOCATION
-    moxi launcher end-child REQUEST_ID
+    moxi launcher end-child REQUEST_ID [--report-deadline UNIX_TIME]
     moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
@@ -62,7 +62,7 @@ launched.
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
     moxi launcher queue show JOB [--json]
     moxi launcher queue hold JOB [--reason TEXT] [--json]
-    moxi launcher queue release JOB [--json]
+    moxi launcher queue release JOB | --room ENTRY [--json]
     moxi launcher queue remove JOB [--end] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
@@ -1154,7 +1154,7 @@ def _child_wait(args: argparse.Namespace, prog: str) -> int:
 def _end_child(args: argparse.Namespace, prog: str) -> int:
     from . import firing
 
-    return firing.end(args.request_id)
+    return firing.end(args.request_id, report_deadline=args.report_deadline)
 
 
 # -- acts on launched sessions --------------------------------------------------------------
@@ -1336,6 +1336,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
     if args.action == "hold":
         return _said(queue.hold(args.job, reason=args.reason), args)
     if args.action == "release":
+        if args.room is not None:
+            return _said(queue.release_room(args.room), args)
         return _said(queue.release(args.job), args)
     return _said(queue.remove(args.job, end=args.end), args)
 
@@ -1705,6 +1707,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                              "sender and exit its session.")
     end_child.add_argument("request_id", metavar="REQUEST_ID",
                            help="the child launch's request id")
+    end_child.add_argument("--report-deadline", type=float, metavar="UNIX_TIME",
+                           help="first wait while the child's report is on its way to its "
+                                "parent, at most until this Unix time in seconds")
     wait = verbs.add_parser("wait", help="internal: run a headless launch's harness and "
                                          "write its end",
                             description="Internal: the waiter of a headless launch. Start "
@@ -2042,16 +2047,22 @@ def _queue_parsers(verbs) -> None:
     first.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
-                         ("release", "let a held job go"),
+                         ("release", "let a held job go, or clear an entry's quota hold"),
                          ("remove", "take a job out")):
         one = actions.add_parser(action, help=what, allow_abbrev=False,
                                  description=what[0].upper() + what[1:] + ".")
-        one.add_argument("job", metavar="JOB", help="the job's id")
+        if action == "release":
+            one.add_argument("job", nargs="?", metavar="JOB", help="the job's id")
+        else:
+            one.add_argument("job", metavar="JOB", help="the job's id")
         if action == "hold":
             one.add_argument("--reason", metavar="TEXT", help="why it is held")
         if action == "remove":
             one.add_argument("--end", action="store_true",
                              help="end a running job's run first, then take it out")
+        if action == "release":
+            one.add_argument("--room", metavar="ENTRY",
+                             help="clear the active quota-card hold for rotation ENTRY")
         one.add_argument("--json", action="store_true", help="print one JSON object")
 
 
@@ -2117,6 +2128,12 @@ def _check_keep_warm(parser: argparse.ArgumentParser, args: argparse.Namespace) 
                      "session, or one of hold, release or holds")
 
 
+def _check_queue(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Refuse a queue release that names both or neither of its targets."""
+    if args.action == "release" and bool(args.job) == bool(args.room):
+        parser.error("queue release takes a JOB or --room ENTRY, not both")
+
+
 def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
           ) -> argparse.Namespace:
     """Parse `argv`. For `run` and `preview` what the parser does not know is kept, in
@@ -2133,6 +2150,8 @@ def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
         _check_relaunch(parser, args)
     if args.verb == "keep-warm":
         _check_keep_warm(parser, args)
+    if args.verb == "queue":
+        _check_queue(parser, args)
     if args.verb == "log" and (args.machine is not None or args.all_machines):
         if args.machine is not None and args.all_machines:
             parser.error("log takes --machine NAME or --all-machines, not both")

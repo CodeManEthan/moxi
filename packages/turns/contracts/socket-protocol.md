@@ -97,7 +97,7 @@ The session's capabilities:
 | `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
 | `steer` | yes | yes | no | yes | yes | no | no | no | yes | yes | `steer` |
 | `stop-handler` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
-| `clear` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
+| `clear` | yes | no | yes | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
 | `exit` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `exit` |
 | `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
 | `agents` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `agents` |
@@ -466,7 +466,8 @@ bound, `command`, `usage.codex_limits` (one app-server request, unless `cached`)
 ### `session`
 
 Result: `{harness, pid, endpoint_pid, session_id, earlier, cwd, nonce, started,
-endpoint_version, mod_version, transport?, trouble?, after_tool_dropped?}`.
+endpoint_version, mod_version, cache_source?, agent_model?, transport?, trouble?,
+after_tool_dropped?}`.
 
 - `harness` is one of the names under "Finding an endpoint". A caller with no note for a
   name treats it as a harness it knows nothing about and reads what the session offers
@@ -484,6 +485,9 @@ endpoint_version, mod_version, transport?, trouble?, after_tool_dropped?}`.
   wall-clock time it started.
 - `endpoint_version` is turns' package version; `mod_version` the version of the endpoint's
   harness-side code where there is one, else null.
+- `cache_source` is the harness's session database, as its host read it. `agent_model` is
+  `{agent, model}`, the agent a prompt that names none runs on and its model, as the host
+  read them. Each is absent when the harness did not report it.
 - `transport` is `acp` on an ACP host and absent on another endpoint.
 - `trouble` is absent when the endpoint is healthy, and otherwise gives the host's current
   load warning or failure.
