@@ -137,7 +137,8 @@ def test_the_first_chat_read_replays_a_loaded_session_once(turns_env, tmp_path):
         feed = host.chat()
         assert [(item["role"], item["text"]) for item in feed["items"]] == [
             ("user", "asked"), ("agent", "replayed")]
-        assert host.chat(feed["cursor"]) == {"items": [], "cursor": feed["cursor"]}
+        assert host.chat(feed["cursor"]) == {"items": [], "cursor": feed["cursor"],
+                                             "turn_self_started": False}
         assert host.chat()["items"] == feed["items"]
         loads = [frame for frame in logged(log) if frame.get("method") == "session/load"]
         assert len(loads) == 2
@@ -158,7 +159,7 @@ def test_a_resumed_session_is_never_replayed(turns_env, tmp_path):
     log = tmp_path / "agent.jsonl"
     env = {**os.environ, "FAKE_ACP_REPLAY": "1", "FAKE_ACP_LOG": str(log)}
     with hosted(tmp_path, env=env, resume="saved-3") as (host, _):
-        assert host.chat() == {"items": [], "cursor": 0}
+        assert host.chat() == {"items": [], "cursor": 0, "turn_self_started": False}
         assert "session/load" not in [frame.get("method") for frame in logged(log)]
 
 
@@ -308,7 +309,7 @@ def test_the_socket_client_reads_chat_options_cancel_and_turn_end(turns_env, tmp
     with hosted(tmp_path, self_starting(), env=env) as (host, endpoint):
         session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
         assert {"cancel", "chat", "options", "turn-end"} <= set(session.capabilities)
-        assert session.chat() == {"items": [], "cursor": 0}
+        assert session.chat() == {"items": [], "cursor": 0, "turn_self_started": False}
         with pytest.raises(ValueError):
             session.chat(-1)
         assert [row["id"] for row in session.options()] == ["model"]
@@ -324,6 +325,7 @@ def test_the_socket_client_reads_chat_options_cancel_and_turn_end(turns_env, tmp
         feed = session.chat()
         [item] = feed["items"]
         assert item["kind"] == "thought" and item["collapsed"] is True
+        assert feed["turn_self_started"] is True
         assert session.chat(feed["cursor"])["items"] == []
         assert session.turn_end(turn.turn_id) is True
         assert endpoint.ledger.open is None
@@ -348,9 +350,11 @@ def test_the_reader_keeps_interactions_and_an_open_chat_over_its_watch(
         until(lambda: page_reader.value()["sessions"])
         assert page_reader.chats() == []
         assert page_reader.open_chat("no-such-session") == {
-            "session": "no-such-session", "items": [], "cursor": 0}
+            "session": "no-such-session", "items": [], "cursor": 0,
+            "turn_self_started": False}
         opened = page_reader.open_chat(host.session_id)
-        assert opened == {"session": host.session_id, "items": [], "cursor": 0}
+        assert opened == {"session": host.session_id, "items": [], "cursor": 0,
+                          "turn_self_started": False}
         delivery = endpoint.deliver("ask-permission", by="page")
         [row] = until(page_reader.interactions)
         assert row["kind"] == "permission" and row["session_id"] == host.session_id
@@ -370,7 +374,8 @@ def test_the_reader_keeps_interactions_and_an_open_chat_over_its_watch(
         ids = {item["id"] for item in chat["items"]}
         assert f"delivery:{delivery.id}" in ids and f"interaction:{row['interaction']}" in ids
         later = page_reader.open_chat(host.session_id, chat["cursor"])
-        assert later == {"session": host.session_id, "items": [], "cursor": chat["cursor"]}
+        assert later == {"session": host.session_id, "items": [], "cursor": chat["cursor"],
+                         "turn_self_started": False}
 
 
 # -- the page handlers ---------------------------------------------------------------------
@@ -556,3 +561,11 @@ def test_a_chat_item_encodes_input_content_and_plan_and_keeps_paths():
     bare = pagehandlers._chat_item({})  # noqa: SLF001
     assert bare["kind"] == "message" and bare["interaction"] is None
     assert bare["input"] is bare["content"] is bare["plan"] is None
+
+
+def test_a_chat_row_says_whether_its_open_turn_is_self_started():
+    row = pagehandlers._chat_row({"session": "s-1", "items": [], "cursor": 3,  # noqa: SLF001
+                                  "turn_self_started": True})
+    assert row == {"session": "s-1", "items": [], "cursor": 3, "turn_self_started": True}
+    assert pagehandlers._chat_row(  # noqa: SLF001
+        {"session": "s-1", "items": [], "cursor": 3})["turn_self_started"] is False

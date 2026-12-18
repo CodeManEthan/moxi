@@ -16,8 +16,8 @@
 // routes it opens, and its link back goes to the list with it, so the link gives the list
 // as it was left. A session opened with no query links to the plain list.
 
-import { css, html, LitElement } from "lit";
-import { installed } from "/m/ui/client.js";
+import { css, html, LitElement, nothing } from "lit";
+import { gateway, installed } from "/m/ui/client.js";
 
 import { BASE } from "./styles.ts";
 import { parseRoute } from "./views.ts";
@@ -48,6 +48,14 @@ export class SessionsPage extends LitElement {
   render() {
     const route = parseRoute(this.route);
     const waiting = installed("turns") ? html`<moxi-sessions-waiting></moxi-sessions-waiting>` : null;
+    if (gateway()) {
+      // On a phone only turns' waiting list and live chat are drawn; every sessions
+      // read behind the list and the stored transcript is desk-only.
+      const chat = route.view === "session" && installed("turns")
+        ? html`<moxi-sessions-chat .session=${route.target.session} .harness=${route.target.harness}></moxi-sessions-chat>`
+        : nothing;
+      return html`${waiting}${chat}`;
+    }
     if (route.view !== "session") {
       return html`${waiting}<moxi-sessions-list .line=${route.view === "unknown" ? route.line : null}></moxi-sessions-list>`;
     }

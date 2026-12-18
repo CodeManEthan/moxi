@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- With turns installed, the Sessions page gains `Waiting on you` above the list and
+  each session page, and a live chat before a main session's stored transcript: every
+  permission option the agent offers, questions drawn from their schema and checked
+  against it before an answer is sent, mode, model and thought pickers, and Send, Next
+  turn, Interrupt, Cancel and, for a turn the agent began by itself, Release. On a
+  paired phone the page shows only the waiting list and a session's live chat, and
+  answers through the gateway's confirmed answer where acts are mounted; sessions'
+  own reads stay desk-only, its one gateway read (`/api/phone`) returning only the
+  shape version.
+
 - The API offers interface 12. `make_cut_list(at, dest, ...)` writes a cut list: the
   Claude Code, Codex and Pi transcript files as they stood at a moment, each with the byte
   it is read to and the hash of the 4 KiB before it, and no record's text. A file last

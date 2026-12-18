@@ -41,7 +41,9 @@ export type ChatItem = {
   collapsed: boolean | null;
 };
 
-export type Chat = { session: string | null; items: ChatItem[]; cursor: number };
+export type Chat = {
+  session: string | null; items: ChatItem[]; cursor: number; turn_self_started: boolean;
+};
 export type LiveSession = {
   harness: string;
   session_id: string;
@@ -58,12 +60,28 @@ export type Picker = {
   options: PickerOption[];
 };
 
+export type QuestionOption = { value: Json; label: string };
 export type QuestionField = {
   name: string;
   label: string;
-  kind: "string" | "number" | "boolean" | "enum";
+  kind: "string" | "number" | "boolean" | "enum" | "unsupported";
   required: boolean;
-  options: Json[];
+  options: QuestionOption[];
+  description: string | null;
+  defaultValue: Json;
+  hasDefault: boolean;
+  integer: boolean;
+  minimum: number | null;
+  maximum: number | null;
+  minLength: number | null;
+  maxLength: number | null;
+  pattern: string | null;
+};
+
+export type PlanEntry = { content: string; status: string | null };
+export type ToolBlock = {
+  kind: "text" | "diff" | "other"; text: string; path: string | null;
+  oldText: string | null; newText: string | null;
 };
 
 export const object = (value: unknown): RecordLike | null =>
@@ -171,7 +189,8 @@ export function parseChat(value: unknown): Chat | null {
   if (row === null || !Array.isArray(row.items) || number(row.cursor) === null) return null;
   const items = row.items.map(parseChatItem);
   if (!items.every((one) => one !== null)) return null;
-  return { session: string(row.session), items: items as ChatItem[], cursor: row.cursor as number };
+  return { session: string(row.session), items: items as ChatItem[], cursor: row.cursor as number,
+           turn_self_started: row.turn_self_started === true };
 }
 
 /** Merge the latest state of each item without letting an update change its creation order. */
@@ -185,7 +204,8 @@ export function mergeChat(current: Chat | null, incoming: Chat): Chat {
   const items = [...latest.values()].sort((left, right) =>
     left.at - right.at || left.id.localeCompare(right.id));
   return { session: incoming.session ?? current?.session ?? null, items,
-           cursor: Math.max(current?.cursor ?? 0, incoming.cursor) };
+           cursor: Math.max(current?.cursor ?? 0, incoming.cursor),
+           turn_self_started: incoming.turn_self_started };
 }
 
 function pickerValue(value: unknown): Json | null {
@@ -198,27 +218,56 @@ export function parseOptions(value: unknown): Picker[] | null {
   const out: Picker[] = [];
   for (const text of encoded) {
     let row: RecordLike | null = null;
-    try { row = object(JSON.parse(text)); } catch { return null; }
+    try { row = object(JSON.parse(text)); } catch { continue; }
     const id = string(row?.id);
     const name = string(row?.name);
     const category = string(row?.category);
-    const currentValue = pickerValue(row?.currentValue);
-    if (row === null || id === null || name === null || category === null || currentValue === null
-        || !Array.isArray(row.options)) return null;
+    if (row === null || id === null || name === null || category === null) continue;
+    if (!["mode", "model", "thought", "thought_level", "thought-level"].includes(category)) continue;
+    if (row.type === "boolean" || !Array.isArray(row.options)) continue;
+    if (!("currentValue" in row)) continue;
+    const currentValue = pickerValue(row.currentValue);
+    if (currentValue === null && row.currentValue !== null) continue;
     const options: PickerOption[] = [];
-    for (const value of row.options) {
-      const option = object(value);
-      const picked = pickerValue(option?.value ?? option?.id);
-      const optionName = string(option?.name);
-      if (option === null || picked === null || optionName === null) return null;
-      options.push({ value: picked, name: optionName });
-    }
-    if (["mode", "model", "thought", "thought_level", "thought-level"].includes(category)) {
-      out.push({ id, name, category, currentValue, options });
-    }
+    const collect = (entries: unknown[]): void => {
+      for (const value of entries) {
+        const option = object(value);
+        if (option === null) continue;
+        if (Array.isArray(option.options)) { collect(option.options); continue; }
+        const raw = "value" in option ? option.value : option.id;
+        const optionName = string(option.name);
+        if (raw === undefined || !jsonValue(raw) || optionName === null) continue;
+        options.push({ value: raw as Json, name: optionName });
+      }
+    };
+    collect(row.options);
+    if (options.length === 0) continue;
+    out.push({ id, name, category, currentValue: currentValue as Json, options });
   }
   return out;
 }
+
+function enumOptions(field: RecordLike): QuestionOption[] {
+  if (Array.isArray(field.enum) && field.enum.every(jsonValue)) {
+    return (field.enum as Json[]).map((value) => ({ value, label: String(value) }));
+  }
+  for (const key of ["oneOf", "anyOf"]) {
+    const list = field[key];
+    if (!Array.isArray(list) || list.length === 0) continue;
+    const out: QuestionOption[] = [];
+    let ok = true;
+    for (const entry of list) {
+      const row = object(entry);
+      if (row === null || !("const" in row) || !jsonValue(row.const)) { ok = false; break; }
+      out.push({ value: row.const as Json, label: string(row.title) ?? String(row.const) });
+    }
+    if (ok) return out;
+  }
+  return [];
+}
+
+const lengthLimit = (value: unknown): number | null =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 
 export function questionFields(schema: string | null): QuestionField[] {
   if (schema === null) return [];
@@ -232,18 +281,138 @@ export function questionFields(schema: string | null): QuestionField[] {
     const field = object(raw);
     if (field === null) continue;
     const label = string(field.title) ?? name;
-    const choices = Array.isArray(field.enum) && field.enum.every(jsonValue) ? field.enum as Json[] : [];
+    const choices = enumOptions(field);
     const type = string(field.type);
     const kind = choices.length > 0 ? "enum"
       : type === "number" || type === "integer" ? "number"
       : type === "boolean" ? "boolean"
-      : type === "string" ? "string" : null;
-    if (kind !== null) out.push({ name, label, kind, required: required.has(name), options: choices });
+      : type === "string" ? "string" : "unsupported";
+    out.push({
+      name, label, kind, required: required.has(name), options: choices,
+      description: string(field.description),
+      defaultValue: "default" in field && jsonValue(field.default) ? field.default as Json : null,
+      hasDefault: "default" in field && jsonValue(field.default),
+      integer: type === "integer",
+      minimum: number(field.minimum), maximum: number(field.maximum),
+      minLength: lengthLimit(field.minLength), maxLength: lengthLimit(field.maxLength),
+      pattern: string(field.pattern),
+    });
   }
   return out;
 }
 
-export function actVisibility(live: LiveSession | null, items: readonly ChatItem[]) {
+/** Whether a required field can't be drawn, so Answer must not be offered. */
+export function hasUndrawableRequired(fields: readonly QuestionField[]): boolean {
+  return fields.some((field) => field.required && field.kind === "unsupported");
+}
+
+/** The errors in `content` against `fields`, by field label; empty when it fits. */
+export function questionErrors(fields: readonly QuestionField[],
+                               content: RecordLike): string[] {
+  const errors: string[] = [];
+  for (const field of fields) {
+    const present = field.name in content && content[field.name] !== null
+      && content[field.name] !== "";
+    if (field.kind === "unsupported") {
+      if (field.required) errors.push(`${field.label} can't be answered here.`);
+      continue;
+    }
+    if (!present) {
+      if (field.required) errors.push(`${field.label} is required.`);
+      continue;
+    }
+    const value = content[field.name];
+    if (field.kind === "enum") {
+      if (!field.options.some((option) => JSON.stringify(option.value) === JSON.stringify(value))) {
+        errors.push(`${field.label} must be one of the choices.`);
+      }
+    } else if (field.kind === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        errors.push(`${field.label} must be a number.`);
+      } else {
+        if (field.integer && !Number.isInteger(value)) errors.push(`${field.label} must be a whole number.`);
+        if (field.minimum !== null && value < field.minimum) errors.push(`${field.label} must be at least ${field.minimum}.`);
+        if (field.maximum !== null && value > field.maximum) errors.push(`${field.label} must be at most ${field.maximum}.`);
+      }
+    } else if (field.kind === "string") {
+      if (typeof value !== "string") errors.push(`${field.label} must be text.`);
+      else {
+        if (field.minLength !== null && value.length < field.minLength) {
+          errors.push(`${field.label} must be at least ${field.minLength} characters.`);
+        }
+        if (field.maxLength !== null && value.length > field.maxLength) {
+          errors.push(`${field.label} must be at most ${field.maxLength} characters.`);
+        }
+        if (field.pattern !== null) {
+          try {
+            if (!new RegExp(field.pattern).test(value)) errors.push(`${field.label} doesn't fit its pattern.`);
+          } catch { /* an unreadable pattern is not enforced */ }
+        }
+      }
+    } else if (field.kind === "boolean" && typeof value !== "boolean") {
+      errors.push(`${field.label} must be yes or no.`);
+    }
+  }
+  return errors;
+}
+
+/** How a closed interaction reads: a socket answer is through Moxi, never by you. */
+export function closedWords(one: Interaction): string {
+  if (one.by === "socket") return "answered through Moxi";
+  return `${one.how ?? "closed"}${one.by ? ` by ${one.by}` : ""}`;
+}
+
+/** `text` parsed as JSON, or null when it isn't. */
+export function parseJsonText(text: string | null): unknown {
+  if (text === null) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+/** A plan sent as JSON text, as entries, or null when it isn't one. */
+export function planEntries(plan: string | null): PlanEntry[] | null {
+  const parsed = parseJsonText(plan);
+  if (!Array.isArray(parsed)) return null;
+  const out: PlanEntry[] = [];
+  for (const entry of parsed) {
+    const row = object(entry);
+    if (row === null || typeof row.content !== "string") return null;
+    out.push({ content: row.content, status: string(row.status) });
+  }
+  return out;
+}
+
+/** A tool call's content sent as JSON text, as blocks, or null when it isn't. */
+export function toolBlocks(content: string | null): ToolBlock[] | null {
+  const parsed = parseJsonText(content);
+  if (!Array.isArray(parsed)) return null;
+  const out: ToolBlock[] = [];
+  for (const entry of parsed) {
+    const row = object(entry);
+    if (row === null) return null;
+    if (row.type === "diff") {
+      out.push({ kind: "diff", text: "", path: string(row.path),
+                 oldText: string(row.oldText), newText: string(row.newText) });
+    } else if (row.type === "content") {
+      const inner = object(row.content);
+      out.push({ kind: "text", text: string(inner?.text) ?? "", path: null,
+                 oldText: null, newText: null });
+    } else {
+      out.push({ kind: "other", text: JSON.stringify(entry, null, 2), path: null,
+                 oldText: null, newText: null });
+    }
+  }
+  return out;
+}
+
+/** `text` as JSON pretty-printed when it parses, else as it stands. */
+export function prettyJson(text: string | null): string {
+  if (text === null) return "";
+  const parsed = parseJsonText(text);
+  return parsed === null ? text : JSON.stringify(parsed, null, 2);
+}
+
+export function actVisibility(live: LiveSession | null, items: readonly ChatItem[],
+                              selfStarted = false) {
   const can = (name: string): boolean => live?.capabilities.includes(name) ?? false;
   const turnId = [...items].reverse().find((item) => item.turn_id !== null)?.turn_id ?? null;
   const open = live?.turn_open ?? false;
@@ -252,7 +421,7 @@ export function actVisibility(live: LiveSession | null, items: readonly ChatItem
     next: can("chat") && open,
     interrupt: can("chat") && can("cancel") && open,
     cancel: can("cancel") && open,
-    release: can("turn-end") && open && turnId !== null,
+    release: can("turn-end") && open && turnId !== null && selfStarted,
     turnId,
   };
 }

@@ -1003,11 +1003,15 @@ but does not stop the agent's work. Mode, model and thought pickers show the opt
 agent supplied and set them through turns.
 
 The page draws only the acts the live row's capabilities offer. Without turns it draws
-no waiting list or live chat. On the phone, turns' gateway supplies the chat and open
-requests. Where the gateway has confirmed acts mounted, answers go through its confirmed
-answer route. Otherwise the page says that requests can be shown but answered only at
-the desk, and it shows no answer controls. turns has already applied the gateway's
-redaction marks to tool input; sessions does not redact it again.
+no waiting list or live chat. On the phone, the Sessions page shows only `Waiting on
+you` and, at a session's address, that session's live chat; the session list and the
+stored transcript are not shown there, and no sessions read reaches the phone (its one
+gateway read, `/api/phone`, returns only the shape version). turns' gateway supplies
+the chat and open requests. Where the gateway has confirmed acts mounted, answers go
+through its confirmed answer route and the page then reads the answer's status back.
+Otherwise the page says that requests can be shown but answered only at the desk, and
+it shows no answer controls. turns has already applied the gateway's redaction marks
+to tool input; sessions does not redact it again.
 
 With launcher installed, the page lists the sessions launcher runs now beside it, in the
 running group's order: at 900 px and wider as a `Running` column at the left, narrower as

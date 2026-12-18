@@ -4,8 +4,9 @@ import {
   api, confirm, gateway, gatewayActs, installed, navigate, subscribe,
 } from "/m/ui/client.js";
 import {
-  actVisibility, mergeChat, object, parseChat, parseInteractions, parseLiveSessions,
-  parseOptions, questionFields,
+  actVisibility, closedWords, hasUndrawableRequired, mergeChat, object, parseChat,
+  parseInteractions, parseLiveSessions, parseOptions, planEntries, prettyJson,
+  questionErrors, questionFields, toolBlocks,
 } from "./acp-model.ts";
 import type {
   Chat, ChatItem, Interaction, Json, LiveSession, Picker, QuestionField, RecordLike,
@@ -41,7 +42,12 @@ abstract class InteractionsElement extends LitElement {
       if (gateway()) {
         const outcome = await confirm("turns", "api/answer-phone", payload,
           [`Answer ${interactionTitle(one)}.`]);
-        if (outcome.outcome !== "accepted" && outcome.outcome !== "cancelled") {
+        if (outcome.outcome === "accepted") {
+          const status = outcome.status.replace(/^\//, "");
+          const check = await api("turns", status);
+          this.message = check.status === 200 && object(check.data)?.taken === true
+            ? null : "The answer was not taken.";
+        } else if (outcome.outcome !== "cancelled") {
           this.message = "The answer was not sent.";
         }
       } else {
@@ -64,14 +70,17 @@ abstract class InteractionsElement extends LitElement {
       <h3>${interactionTitle(one)}</h3>
       ${details ? html`<p class="dim">${details}</p>` : nothing}
       ${one.detail.rawInput !== null ? html`<pre>${one.detail.rawInput}</pre>` : nothing}
-      ${!open ? html`<p class="dim">${one.how ?? "closed"}${one.by ? ` by ${one.by}` : ""}</p>`
+      ${!open ? html`<p class="dim">${closedWords(one)}</p>`
         : one.kind === "permission" ? html`<div class="answers" aria-label="Permission options">${acts
           ? one.options.map((option) => html`<button type="button" @click=${() => void this.answer(one, { option: option.option })}>${option.name}</button>`)
           : nothing}</div>`
         : html`<form @submit=${(event: SubmitEvent) => this.question(event, one, fields)}>
             <div class="fields">${fields.map((field) => this.field(field))}</div>
+            ${hasUndrawableRequired(fields)
+              ? html`<p class="dim">One required field can't be answered here, so this question can only be declined or cancelled.</p>` : nothing}
             ${acts ? html`<div class="answers">
-              <button class="primary" type="submit" name="answer" value="accept">Answer</button>
+              ${hasUndrawableRequired(fields) ? nothing
+                : html`<button class="primary" type="submit" name="answer" value="accept">Answer</button>`}
               <button type="submit" name="answer" value="decline">Decline</button>
               <button type="submit" name="answer" value="cancel">Cancel request</button>
             </div>` : nothing}
@@ -80,13 +89,24 @@ abstract class InteractionsElement extends LitElement {
   }
 
   private field(field: QuestionField) {
-    if (field.kind === "boolean") return html`<label class="check"><input type="checkbox" name=${field.name}>${field.label}</label>`;
+    const note = field.description ? html`<span class="dim">${field.description}</span>` : nothing;
+    if (field.kind === "unsupported") {
+      return html`<p class="dim">${field.label} can't be answered here.${note}</p>`;
+    }
+    if (field.kind === "boolean") return html`<label class="check"><input type="checkbox" name=${field.name}
+      ?checked=${field.hasDefault && field.defaultValue === true}>${field.label}${note}</label>`;
     if (field.kind === "enum") return html`<label>${field.label}<select name=${field.name} ?required=${field.required}>
       ${!field.required ? html`<option value="">Choose…</option>` : nothing}
-      ${field.options.map((value) => html`<option value=${JSON.stringify(value)}>${String(value)}</option>`)}
-    </select></label>`;
+      ${field.options.map((option) => html`<option value=${JSON.stringify(option.value)}
+        ?selected=${field.hasDefault && JSON.stringify(option.value) === JSON.stringify(field.defaultValue)}>${option.label}</option>`)}
+    </select>${note}</label>`;
     return html`<label>${field.label}<input name=${field.name} type=${field.kind === "number" ? "number" : "text"}
-      ?required=${field.required} step=${field.kind === "number" ? "any" : nothing}></label>`;
+      ?required=${field.required} step=${field.kind === "number" ? (field.integer ? "1" : "any") : nothing}
+      min=${field.minimum ?? nothing} max=${field.maximum ?? nothing}
+      minlength=${field.minLength ?? nothing} maxlength=${field.maxLength ?? nothing}
+      pattern=${field.pattern ?? nothing}
+      value=${field.hasDefault && (typeof field.defaultValue === "string" || typeof field.defaultValue === "number")
+        ? String(field.defaultValue) : ""}>${note}</label>`;
   }
 
   private question(event: SubmitEvent, one: Interaction, fields: QuestionField[]): void {
@@ -102,6 +122,7 @@ abstract class InteractionsElement extends LitElement {
     const data = new FormData(form);
     const content: RecordLike = {};
     for (const field of fields) {
+      if (field.kind === "unsupported") continue;
       if (field.kind === "boolean") content[field.name] = data.has(field.name);
       else {
         const raw = data.get(field.name);
@@ -111,6 +132,12 @@ abstract class InteractionsElement extends LitElement {
           try { content[field.name] = JSON.parse(raw); } catch { content[field.name] = raw; }
         } else content[field.name] = raw;
       }
+    }
+    const errors = questionErrors(fields, content);
+    if (errors.length > 0) {
+      this.message = errors[0];
+      this.requestUpdate();
+      return;
     }
     void this.answer(one, { action, content: JSON.stringify(content) });
   }
@@ -214,7 +241,6 @@ export class SessionsChat extends InteractionsElement {
   #chat: Chat | null = null;
   #sessions: LiveSession[] = [];
   #pickers: Picker[] = [];
-  #loaded = false;
   #stops: (() => void)[] = [];
   #acting = false;
 
@@ -224,7 +250,15 @@ export class SessionsChat extends InteractionsElement {
     this.#stops.push(subscribe("turns", "chat", (data) => this.#takeChatTopic(data)));
     this.#stops.push(subscribe("turns", "sessions", (data) => {
       const parsed = parseLiveSessions(data);
-      if (parsed !== null) { this.#sessions = parsed; this.requestUpdate(); }
+      if (parsed !== null) {
+        const was = this.#sessions.find((row) => row.session_id === this.session);
+        const now = parsed.find((row) => row.session_id === this.session);
+        this.#sessions = parsed;
+        if (now !== undefined && was?.turn_open !== now.turn_open && this.session !== "") {
+          void this.#read();
+        }
+        this.requestUpdate();
+      }
     }));
   }
 
@@ -239,7 +273,6 @@ export class SessionsChat extends InteractionsElement {
     this.#seen = this.session;
     this.#chat = null;
     this.#pickers = [];
-    this.#loaded = false;
     if (this.session !== "" && installed("turns")) void this.#read();
   }
 
@@ -256,7 +289,6 @@ export class SessionsChat extends InteractionsElement {
     if (live !== null) this.#sessions = live;
     const pickers = options?.status === 200 ? parseOptions(options.data) : null;
     if (pickers !== null) this.#pickers = pickers;
-    this.#loaded = true;
     this.requestUpdate();
   }
 
@@ -280,8 +312,11 @@ export class SessionsChat extends InteractionsElement {
     this.requestUpdate();
     const answer = await api("turns", `api/${action}`, { session: this.session, text });
     this.#acting = false;
-    if (answer.status === 200) form.reset();
-    else this.message = "The message was not sent.";
+    const state = answer.status === 200 ? object(answer.data)?.state : null;
+    if (answer.status === 200 && state !== "failed") form.reset();
+    else if (action === "send" && state === "failed") {
+      this.message = "That message was not steered. Use Next turn to send it again.";
+    } else this.message = "The message was not sent.";
     this.requestUpdate();
   }
 
@@ -293,16 +328,20 @@ export class SessionsChat extends InteractionsElement {
     const body = action === "release" ? { session: this.session, turn_id: turnId } : { session: this.session };
     const answer = await api("turns", `api/${action}`, body);
     this.#acting = false;
-    if (answer.status !== 200) this.message = action === "cancel" ? "The turn was not cancelled." : "The wait was not released.";
+    const data = answer.status === 200 ? object(answer.data) : null;
+    const done = action === "cancel" ? data?.result === "sent" : data?.taken === true;
+    if (!done) this.message = action === "cancel" ? "The turn was not cancelled." : "The wait was not released.";
     this.requestUpdate();
   }
 
-  async #setPicker(picker: Picker, value: string): Promise<void> {
+  async #setPicker(picker: Picker, value: string, select?: HTMLSelectElement): Promise<void> {
     const answer = await api("turns", "api/options/set", {
       session: this.session, config_id: picker.id, value,
     });
-    if (answer.status !== 200 || object(answer.data)?.taken !== true) this.message = `${picker.name} was not changed.`;
-    else {
+    if (answer.status !== 200 || object(answer.data)?.taken !== true) {
+      this.message = `${picker.name} was not changed.`;
+      if (select) select.value = JSON.stringify(picker.currentValue);
+    } else {
       let parsed: Json = value;
       try { parsed = JSON.parse(value); } catch { /* a plain value stays a string */ }
       picker.currentValue = parsed;
@@ -312,11 +351,37 @@ export class SessionsChat extends InteractionsElement {
 
   #item(item: ChatItem) {
     if (item.interaction !== null) return this.interaction(item.interaction, { inline: true });
-    const body = item.text ?? item.content ?? item.plan ?? item.input ?? item.reason ?? "";
     const label = item.kind === "message" ? item.role ?? "message" : item.title ?? item.kind;
     const state = [item.state, item.status, item.delivery].filter(Boolean).join(" · ");
+    if (item.kind === "thought" || item.collapsed === true) {
+      return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
+        <details><summary>${label === "message" ? "Thought" : label}</summary>
+        <pre>${item.text ?? ""}</pre></details>
+        ${state ? html`<p class="meta">${state}</p>` : nothing}</li>`;
+    }
+    const plan = item.plan !== null ? planEntries(item.plan) : null;
+    if (item.kind === "plan" || plan !== null) {
+      return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
+        <p class="dim">${label}</p>
+        ${plan !== null ? html`<ol class="plan">${plan.map((entry) => html`<li>${entry.content}
+          ${entry.status ? html`<span class="dim"> · ${entry.status}</span>` : nothing}</li>`)}</ol>`
+          : html`<pre>${item.plan ?? ""}</pre>`}
+        ${state ? html`<p class="meta">${state}</p>` : nothing}</li>`;
+    }
+    const blocks = item.content !== null ? toolBlocks(item.content) : null;
+    const plain = item.text ?? item.content
+      ?? (item.input !== null ? prettyJson(item.input) : null) ?? item.reason ?? "";
     return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
-      <p class="dim">${label}</p><pre>${body}</pre>${state ? html`<p class="meta">${state}</p>` : nothing}
+      <p class="dim">${label}</p>
+      ${blocks !== null ? blocks.map((block) => block.kind === "diff"
+        ? html`<div class="diff">${block.path ? html`<p class="dim">${block.path}</p>` : nothing}
+            ${block.oldText ? html`<pre class="old">${block.oldText}</pre>` : nothing}
+            ${block.newText ? html`<pre class="new">${block.newText}</pre>` : nothing}</div>`
+        : html`<pre>${block.text}</pre>`)
+        : html`<pre>${plain}</pre>`}
+      ${item.kind === "tool" && item.input !== null && blocks !== null
+        ? html`<pre>${prettyJson(item.input)}</pre>` : nothing}
+      ${state ? html`<p class="meta">${state}</p>` : nothing}
     </li>`;
   }
 
@@ -324,8 +389,8 @@ export class SessionsChat extends InteractionsElement {
     if (!installed("turns") || this.session === "") return nothing;
     const live = this.#sessions.find((row) => row.session_id === this.session) ?? null;
     const items = this.#chat?.items ?? [];
-    if (this.#loaded && live === null && items.length === 0) return nothing;
-    const acts = actVisibility(live, items);
+    if (items.length === 0 && !(live?.capabilities.includes("chat") ?? false)) return nothing;
+    const acts = actVisibility(live, items, this.#chat?.turn_self_started ?? false);
     const openInteractions = items.filter((item) => item.interaction?.closed_at === null).length;
     const noPhoneActs = gateway() && !gatewayActs() && openInteractions > 0;
     return html`<section aria-labelledby="live-chat"><h2 id="live-chat">Live chat</h2>
@@ -333,8 +398,9 @@ export class SessionsChat extends InteractionsElement {
         ? repeat(items, (item) => item.id, (item) => this.#item(item))
         : html`<li class="dim">No live chat yet.</li>`}</ol>
       ${noPhoneActs ? html`<p class="phone-note dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
+      ${acts.release ? html`<p class="dim">The agent started work on its own, and Moxi can't see that work end.</p>` : nothing}
       ${this.#pickers.length ? html`<div class="pickers" aria-label="Session options">${this.#pickers.map((picker) => html`<label>${picker.name}
-        <select @change=${(event: Event) => void this.#setPicker(picker, (event.target as HTMLSelectElement).value)}>
+        <select @change=${(event: Event) => void this.#setPicker(picker, (event.target as HTMLSelectElement).value, event.target as HTMLSelectElement)}>
           ${picker.options.map((option) => html`<option value=${JSON.stringify(option.value)}
             ?selected=${JSON.stringify(option.value) === JSON.stringify(picker.currentValue)}>${option.name}</option>`)}
         </select></label>`)}</div>` : nothing}

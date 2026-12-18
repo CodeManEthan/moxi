@@ -89,7 +89,9 @@ def interaction(kind: str, key: str) -> dict:
 
 def chat_item(key: str, at: float, *, kind: str = "message", role: str | None = None,
               text: str | None = None, state: str | None = None,
-              ask: dict | None = None) -> dict:
+              ask: dict | None = None, content: str | None = None,
+              plan: str | None = None, title: str | None = None,
+              status: str | None = None, collapsed: bool | None = None) -> dict:
     return {
         "id": key,
         "cursor": int(at),
@@ -105,15 +107,15 @@ def chat_item(key: str, at: float, *, kind: str = "message", role: str | None = 
         "turn_id": "turn-2",
         "delivery": state if kind == "delivery" else None,
         "event": None,
-        "title": None,
+        "title": title,
         "tool_kind": None,
-        "status": None,
+        "status": status,
         "input": None,
-        "content": None,
+        "content": content,
         "locations": [],
-        "plan": None,
+        "plan": plan,
         "interaction": ask,
-        "collapsed": None,
+        "collapsed": collapsed,
     }
 
 
@@ -155,21 +157,35 @@ def live_row() -> dict:
 
 
 class TurnsRoutes:
-    def __init__(self, page: Any) -> None:
+    def __init__(self, page: Any, *, refuse: bool = False, self_started: bool = True,
+                 capabilities: list[str] | None = None, items: list[dict] | None = None,
+                 status_taken: bool = True) -> None:
         self.permission = interaction("permission", "permission-1")
         self.question = interaction("question", "question-1")
         self.posts: list[tuple[str, dict]] = []
+        self.refuse = refuse
+        self.self_started = self_started
+        self.capabilities = capabilities
+        self.items = items
+        self.status_taken = status_taken
         page.add_init_script(_DROP_TURNS)
         page.route("**/m/turns/api/interactions", self._interactions)
         page.route("**/m/turns/api/sessions", self._sessions)
         page.route("**/m/turns/api/chat?*", self._chat)
         page.route("**/m/turns/api/options?*", self._options)
+        page.route("**/m/turns/api/answer-status?*", self._status)
         page.route(re.compile(r".*/m/turns/api/(answer|cancel|interrupt|next|options/set|release|send)$"), self._act)
+
+    def _status(self, route: Any) -> None:
+        route.fulfill(json={"taken": self.status_taken})
 
     def _interactions(self, route: Any) -> None:
         route.fulfill(json={"interactions": [self.permission]})
 
     def _sessions(self, route: Any) -> None:
+        row = live_row()
+        if self.capabilities is not None:
+            row = {**row, "capabilities": self.capabilities}
         route.fulfill(json={
             "now": time.time(),
             "listed": True,
@@ -177,14 +193,15 @@ class TurnsRoutes:
             "detail": None,
             "home": "/home/you",
             "reach": None,
-            "sessions": [live_row()],
+            "sessions": [row],
         })
 
     def _chat(self, route: Any) -> None:
         route.fulfill(json={
             "session": SESSION,
             "cursor": 40,
-            "items": [
+            "turn_self_started": self.self_started,
+            "items": self.items if self.items is not None else [
                 chat_item("reply", 10, role="assistant", text="I need two answers."),
                 chat_item("delivery", 15, kind="delivery", text="Check the release", state="queued"),
                 chat_item("permission", 20, kind="interaction", ask=self.permission),
@@ -202,8 +219,16 @@ class TurnsRoutes:
         })]})
 
     def _act(self, route: Any) -> None:
-        path = route.request.url.split("/m/turns/api/", 1)[1]
+        path = route.request.url.split("/m/turns/api/", 1)[1].split("?", 1)[0]
         self.posts.append((path, route.request.post_data_json))
+        if self.refuse:
+            if path in ("answer", "release", "options/set"):
+                route.fulfill(json={"taken": False})
+            elif path == "cancel":
+                route.fulfill(json={"result": "refused"})
+            else:
+                route.fulfill(json={"delivery": None, "state": "failed"})
+            return
         if path in ("answer", "release", "options/set"):
             route.fulfill(json={"taken": True})
         elif path == "cancel":
@@ -233,6 +258,14 @@ def open_session(page: Any):
     page.goto(f"/m/sessions/claude/{SESSION}")
     panel = page.locator(PANEL)
     expect(panel.locator('section[data-part="window"]')).to_have_attribute("data-state", "up")
+    return panel
+
+
+def open_phone_session(page: Any):
+    page.goto(f"/m/sessions/claude/{SESSION}")
+    panel = page.locator(PANEL)
+    expect(panel.locator("moxi-sessions-waiting").get_by_role(
+        "heading", name="Waiting on you")).to_be_visible()
     return panel
 
 
@@ -318,9 +351,144 @@ def test_phone_without_mounted_acts_shows_requests_but_no_answers(full_shell, ui
     page.add_init_script("if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();")
     through_gateway_without_acts(page)
     TurnsRoutes(page)
-    panel = open_session(page)
+    panel = open_phone_session(page)
     expect(panel.get_by_text("Requests can be shown here, but you can answer them only at the desk.").first).to_be_visible()
     expect(panel.get_by_role("button", name="Allow once")).to_have_count(0)
     expect(panel.get_by_role("button", name="Always allow")).to_have_count(0)
     expect(panel.get_by_role("button", name="Answer", exact=True)).to_have_count(0)
     expect(panel.get_by_role("button", name="Send", exact=True)).to_have_count(0)
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_a_permission_option_press_sends_that_option(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    turns = TurnsRoutes(page)
+    panel = open_session(page)
+    panel.locator("moxi-sessions-waiting").get_by_role("button", name="Always allow").click()
+    expect(panel.locator("moxi-sessions-waiting")).to_contain_text("Waiting on you")
+    assert turns.posts == [("answer", {"session": SESSION, "interaction": "permission-1",
+                                       "option": "always"})]
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_a_live_session_without_chat_draws_no_live_chat(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    TurnsRoutes(page, capabilities=["deliver", "steer"], items=[])
+    panel = open_session(page)
+    expect(panel.locator("moxi-sessions-waiting").get_by_role(
+        "heading", name="Waiting on you")).to_be_visible()
+    expect(panel.get_by_role("heading", name="Live chat")).to_have_count(0)
+    expect(panel.get_by_text("No live chat yet.")).to_have_count(0)
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_thoughts_stay_collapsed_and_plans_and_diffs_read_as_parts(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    TurnsRoutes(page, items=[
+        chat_item("thought", 10, kind="thought", text="weighing it", collapsed=True),
+        chat_item("plan", 20, kind="plan", title="Plan",
+                  plan=json.dumps([{"content": "Write the fix", "status": "pending"}])),
+        chat_item("tool", 30, kind="tool", title="Edit", status="completed",
+                  content=json.dumps([{"type": "diff", "path": "a.py",
+                                       "oldText": "old line", "newText": "new line"}])),
+    ])
+    panel = open_session(page)
+    chat = panel.locator("moxi-sessions-chat")
+    details = chat.locator("details")
+    expect(details).to_have_count(1)
+    assert details.evaluate("one => one.open") is False
+    expect(chat.get_by_text("Write the fix")).to_be_visible()
+    expect(chat.get_by_text("a.py")).to_be_visible()
+    expect(chat.get_by_text("new line")).to_be_visible()
+    expect(chat.get_by_text('[{"type": "diff"', exact=False)).to_have_count(0)
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_refused_acts_and_a_refused_picker_are_shown_and_undone(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    TurnsRoutes(page, refuse=True)
+    panel = open_session(page)
+    chat = panel.locator("moxi-sessions-chat")
+    expect(chat.get_by_text(
+        "The agent started work on its own, and Moxi can't see that work end.")).to_be_visible()
+    composer = chat.locator("form.composer")
+    composer.get_by_label("Message").fill("steer this")
+    composer.get_by_role("button", name="Send", exact=True).click()
+    expect(chat.get_by_text(
+        "That message was not steered. Use Next turn to send it again.")).to_be_visible()
+    expect(composer.get_by_label("Message")).to_have_value("steer this")
+    composer.get_by_role("button", name="Cancel", exact=True).click()
+    expect(chat.get_by_text("The turn was not cancelled.")).to_be_visible()
+    composer.get_by_role("button", name="Release", exact=True).click()
+    expect(chat.get_by_text("The wait was not released.")).to_be_visible()
+    picker = chat.get_by_label("Model")
+    picker.select_option(label="Deep")
+    expect(chat.get_by_text("Model was not changed.")).to_be_visible()
+    expect(picker).to_have_value(json.dumps("fast"))
+
+
+def through_gateway_with_acts(page: Any, turns: TurnsRoutes) -> None:
+    def serve(route: Any) -> None:
+        if route.request.resource_type != "document":
+            route.fallback()
+            return
+        response = route.fetch(headers={**route.request.all_headers(), "sec-fetch-mode": "navigate",
+                                        "sec-fetch-dest": "document"})
+        text = response.text()
+        assert response.status == 200 and "<html " in text
+        route.fulfill(response=response, body=text.replace(
+            "<html ", '<html data-gateway="on" data-gateway-acts="on" ', 1))
+
+    page.route(re.compile(r"/m/sessions/claude/"), serve)
+
+    def prepare(route: Any) -> None:
+        turns.posts.append(("answer-phone", route.request.post_data_json["body"]))
+        route.fulfill(json={"act": "a1", "body": route.request.post_data_json["body"]})
+
+    def commit(route: Any) -> None:
+        route.fulfill(status=202, json={"outcome": "accepted",
+                                        "status": "/api/answer-status?job=a1"})
+
+    page.route("**/gw/act/prepare", prepare)
+    page.route("**/gw/act/commit", commit)
+
+
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_the_confirmed_phone_answer_reads_its_status_back(full_shell, ui_contexts):
+    page = ui_contexts(full_shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
+    page.add_init_script("if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();")
+    turns = TurnsRoutes(page, status_taken=False)
+    through_gateway_with_acts(page, turns)
+    panel = open_phone_session(page)
+    waiting = panel.locator("moxi-sessions-waiting")
+    waiting.get_by_role("button", name="Allow once").click()
+    page.locator("moxi-ui-confirm dialog").get_by_role("button", name="Confirm").click()
+    expect(waiting.get_by_text("The answer was not taken.")).to_be_visible()
+    assert turns.posts[0][0] == "answer-phone"
+    assert turns.posts[0][1]["option"] == "once"
+
+
+def test_the_phone_reaches_sessions_page_and_its_one_read_but_no_desk_read(
+        tmp_path_factory):
+    _phone = pytest.importorskip("moxi_ui.testing.phone", reason="ui is not installed")
+    root = tmp_path_factory.mktemp("acp-gw")
+    shell = _phone.gateway_shell(root, [], env=env_of(root)["env"])
+    bridge = _phone.PhoneBridge(shell.home, shell.gateway_port).start()
+    try:
+        phone = bridge.pair(shell)
+        status, _, _data = phone.request("GET", "/m/sessions/page.js")
+        assert status == 200, status
+        status, _, data = phone.request("GET", "/m/sessions/api/phone")
+        assert status == 200 and set(data) == {"shape"}, (status, data)
+        for path in ("/m/sessions/api/list", "/m/sessions/api/session",
+                     "/m/sessions/api/window"):
+            status, _, _data = phone.request("GET", path)
+            assert status == 404, (path, status)
+    finally:
+        bridge.stop()
+        shell.stop()
