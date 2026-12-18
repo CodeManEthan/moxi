@@ -408,6 +408,15 @@ class InteractionClosed(_Notification):
     interaction: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ChatItems(_Notification):
+    """Changed chat items after ``cursor``'s preceding value."""
+
+    METHOD = "chat.items"
+    items: tuple[dict[str, Any], ...] = ()
+    cursor: int = 0
+
+
 # -- values -----------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -766,7 +775,7 @@ _KINDS: dict[str, type[_Value]] = {
 
 _METHODS: dict[str, type[_Notification]] = {
     cls.METHOD: cls for cls in (Ready, TurnStarted, TurnSteered, TurnEnded, Gone,
-                                InteractionOpened, InteractionClosed)}
+                                InteractionOpened, InteractionClosed, ChatItems)}
 
 #: The notifications a `watch` connection carries, in no particular order.
 NOTIFICATIONS = tuple(_METHODS)
@@ -805,7 +814,7 @@ __all__ = ["CAPABILITIES", "ENV_MAX_NAMES", "MCP_SETTLE_S", "OUTCOMES",
            "FAILED_UNANSWERED",
            "FAILED_TIMEOUT", "SHELL_UNLISTED", "NOTIFICATIONS", "check_ref",
            "DeliveryRef", "OpenTurn", "Agent", "LeftShell", "Shells", "Ready",
-           "InteractionClosed", "InteractionOpened",
+           "ChatItems", "InteractionClosed", "InteractionOpened",
            "TurnStarted", "TurnSteered", "TurnEnded", "Gone", "Facts", "Agents", "Started",
            "Refused", "Lost", "Ended", "Ran", "Failed", "Passed", "StopFacts",
            "SessionEvent", "HOLDS", "Fired", "KeptText", "from_wire", "from_notification"]

@@ -6,8 +6,7 @@
     GET /api/sessions   every session turns can reach, now, with the server's `now`
     GET /api/shells     running Codex shell tails for one live session
 
-The page is read-only: it has no act. Putting input into a session from the page would be
-a new way in, and turns offers none.
+Every act goes through turns' endpoint, so turns remains the one way into a session.
 
 Both routes answer from the live list `moxi_turns.pagereader` keeps in the page server's
 process; `pagehandlers` starts it on the page's first read or subscribe. Every route is a
@@ -177,6 +176,77 @@ LIST = {
 }
 
 TOPIC = "sessions"
+CHAT_TOPIC = "chat"
+INTERACTIONS_TOPIC = "interactions"
+
+LOCATION = lb.Out("table", items={"path": lb.Out("string", mark="path")})
+INTERACTION = lb.Out("table", items={
+    "interaction": _TEXT,
+    "session_id": _MAYBE,
+    "agent_id": _MAYBE,
+    "kind": _TEXT,
+    "title": lb.Out("string", mark="scrub"),
+    "detail": lb.Out("table", items={
+        "title": lb.Out("string", mark="scrub", nullable=True),
+        "kind": _MAYBE,
+        "locations": lb.Out("list", items=LOCATION),
+        "rawInput": lb.Out("string", mark="redact", nullable=True),
+    }),
+    "options": lb.Out("list", items=lb.Out("table", items={
+        "option": _TEXT, "name": lb.Out("string", mark="scrub"), "kind": _TEXT,
+    })),
+    "schema": lb.Out("string", mark="scrub", nullable=True),
+    "turn_id": _MAYBE,
+    "opened_at": _WHEN,
+    "closed_at": _MAYBE_WHEN,
+    "how": _MAYBE,
+    "by": _MAYBE,
+})
+
+CHAT_ITEM = lb.Out("table", items={
+    "id": _TEXT,
+    "cursor": lb.Out("int"),
+    "kind": _TEXT,
+    "at": _WHEN,
+    "role": _MAYBE,
+    "text": lb.Out("string", mark="scrub", nullable=True),
+    "state": _MAYBE,
+    "reason": lb.Out("string", mark="scrub", nullable=True),
+    "by": _MAYBE,
+    "session_id": _MAYBE,
+    "agent_id": _MAYBE,
+    "turn_id": _MAYBE,
+    "delivery": _MAYBE,
+    "event": _MAYBE,
+    "title": lb.Out("string", mark="scrub", nullable=True),
+    "tool_kind": _MAYBE,
+    "status": _MAYBE,
+    "input": lb.Out("string", mark="redact", nullable=True),
+    "content": lb.Out("string", mark="scrub", nullable=True),
+    "locations": lb.Out("list", items=LOCATION),
+    "plan": lb.Out("string", mark="scrub", nullable=True),
+    "interaction": _MAYBE,
+    "collapsed": lb.Out("bool", nullable=True),
+})
+
+CHAT = {
+    "session": _MAYBE,
+    "items": lb.Out("list", items=CHAT_ITEM),
+    "cursor": lb.Out("int"),
+}
+
+ANSWER_BODY = {
+    "session": lb.Field("string", max=256),
+    "interaction": lb.Field("string", max=256),
+    "option": lb.Field("string", required=False, max=256),
+    "action": lb.Field("string", required=False, max=32),
+    "content": lb.Field("string", required=False, max=65536),
+}
+MESSAGE_BODY = {
+    "session": lb.Field("string", max=256),
+    "text": lb.Field("string", max=262144),
+}
+SESSION_BODY = {"session": lb.Field("string", max=256)}
 
 #: The hook-results read accepts absent and unknown words so it can answer an empty list.
 HOOKS_QUERY = {key: lb.Field("string", required=False)
@@ -201,13 +271,48 @@ PAGE = lb.Page(
     routes=(
         # keep-sorted start
         lb.Route("/api/events", "read", _target("events"), stream=True,
-                 topics={TOPIC: lb.Out("table", items=LIST)}),
+                 topics={CHAT_TOPIC: lb.Out("list", items=lb.Out("table", items=CHAT)),
+                         INTERACTIONS_TOPIC: lb.Out("list", items=INTERACTION),
+                         TOPIC: lb.Out("table", items=LIST)}, gateway=True),
+        lb.Route("/api/chat", "read", _target("chat"),
+                 query={"session": lb.Field("string", max=256),
+                        "since": lb.Field("int", required=False)},
+                 returns=CHAT, gateway=True),
         lb.Route("/api/hooks", "read", _target("hooks"), query=HOOKS_QUERY,
                  returns={"records": lb.Out("list", items=HOOK_RESULT)}),
+        lb.Route("/api/interactions", "read", _target("interactions"),
+                 returns={"interactions": lb.Out("list", items=INTERACTION)}, gateway=True),
+        lb.Route("/api/options", "read", _target("options"),
+                 query={"session": lb.Field("string", max=256)},
+                 returns={"options": lb.Out("list", items=lb.Out("table", items=_TEXT))}),
         lb.Route("/api/sessions", "read", _target("sessions"),
                  returns={"now": _WHEN, **LIST}),
         lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
                  returns=SHELLS),
+        lb.Route("/api/answer", "act", _target("answer"), body=ANSWER_BODY,
+                 returns={"taken": _FLAG}),
+        lb.Route("/api/answer-phone", "act", _target("answer_phone"), body=ANSWER_BODY,
+                 returns={}, confirmed=True, status="/api/answer-status", gateway=True),
+        lb.Route("/api/answer-status", "read", _target("answer_status"),
+                 query={"job": lb.Field("string", max=64)},
+                 returns={"taken": lb.Out("bool", nullable=True)}, gateway=True),
+        lb.Route("/api/cancel", "act", _target("cancel"), body=SESSION_BODY,
+                 returns={"result": _TEXT}),
+        lb.Route("/api/interrupt", "act", _target("interrupt"), body=MESSAGE_BODY,
+                 returns={"delivery": _MAYBE, "state": _TEXT}),
+        lb.Route("/api/next", "act", _target("next_turn"), body=MESSAGE_BODY,
+                 returns={"delivery": _MAYBE, "state": _TEXT}),
+        lb.Route("/api/options/set", "act", _target("option_set"), body={
+            "session": lb.Field("string", max=256),
+            "config_id": lb.Field("string", max=256),
+            "value": lb.Field("string", max=65536),
+        }, returns={"taken": _FLAG}),
+        lb.Route("/api/release", "act", _target("release"), body={
+            "session": lb.Field("string", max=256),
+            "turn_id": lb.Field("string", max=256),
+        }, returns={"taken": _FLAG}),
+        lb.Route("/api/send", "act", _target("send"), body=MESSAGE_BODY,
+                 returns={"delivery": _MAYBE, "state": _TEXT}),
         # keep-sorted end
     ),
 )
@@ -216,11 +321,17 @@ __all__ = [
     # keep-sorted start
     "AGENT",
     "AGENTS",
+    "ANSWER_BODY",
     "BUDGET",
+    "CHAT",
+    "CHAT_ITEM",
+    "CHAT_TOPIC",
     "FACTS",
     "HOOKS_QUERY",
     "HOOK_RESULT",
     "LIST",
+    "INTERACTION",
+    "INTERACTIONS_TOPIC",
     "PAGE",
     "REACH",
     "READY",

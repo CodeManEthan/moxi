@@ -458,6 +458,80 @@ class Session:
         return self._value(self._read(self._reads, "agents", LIVE_READ_S), "agents",
                            Agents)
 
+    def interactions(self) -> list[dict[str, Any]]:
+        """The session's open permission prompts and questions."""
+        answer = self._read(self._short, "interactions", READ_S, {})
+        rows = answer.get("interactions") if isinstance(answer, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise TurnsError(f"the endpoint at {self.address} answered interactions "
+                             "with something turns cannot read")
+        return [dict(row) for row in rows]
+
+    def answer_interaction(self, interaction: str, answer: dict[str, Any]) -> bool:
+        """Answer one interaction; false when another answer won or it is closed."""
+        if not isinstance(interaction, str) or not interaction:
+            raise ValueError("interaction is a non-empty string")
+        if not isinstance(answer, dict):
+            raise TypeError("answer is an object")
+        raw = self._read(self._short, "interaction.answer", READ_S,
+                         {"interaction": interaction, **answer})
+        if not isinstance(raw, dict) or not isinstance(raw.get("taken"), bool):
+            raise TurnsError(f"the endpoint at {self.address} answered "
+                             "interaction.answer with something turns cannot read")
+        return raw["taken"]
+
+    def chat(self, since: int = 0) -> dict[str, Any]:
+        """Changed in-memory chat items after ``since``, and the newest cursor."""
+        if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+            raise ValueError("since is a non-negative integer")
+        answer = self._read(self._short, "chat", READ_S, {"since": since})
+        items = answer.get("items") if isinstance(answer, dict) else None
+        cursor = answer.get("cursor") if isinstance(answer, dict) else None
+        if (not isinstance(items, list) or not all(isinstance(item, dict) for item in items)
+                or isinstance(cursor, bool) or not isinstance(cursor, int)):
+            raise TurnsError(f"the endpoint at {self.address} answered chat with "
+                             "something turns cannot read")
+        return {"items": [dict(item) for item in items], "cursor": cursor}
+
+    def options(self) -> list[dict[str, Any]]:
+        """The agent's mode, model and thought-level pickers, as it gave them."""
+        answer = self._read(self._short, "options", READ_S, {})
+        rows = answer.get("options") if isinstance(answer, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise TurnsError(f"the endpoint at {self.address} answered options with "
+                             "something turns cannot read")
+        return [dict(row) for row in rows]
+
+    def option_set(self, config_id: str, value: Any) -> bool:
+        """Set one offered option; false when it is no longer offered."""
+        if not isinstance(config_id, str) or not config_id:
+            raise ValueError("config_id is a non-empty string")
+        answer = self._read(self._short, "options.set", READ_S,
+                            {"config_id": config_id, "value": value})
+        if not isinstance(answer, dict) or not isinstance(answer.get("taken"), bool):
+            raise TurnsError(f"the endpoint at {self.address} answered options.set with "
+                             "something turns cannot read")
+        return answer["taken"]
+
+    def cancel(self) -> str:
+        """Cancel the running ACP turn immediately; ``sent`` or ``refused``."""
+        answer = self._read(self._short, "cancel", READ_S, {})
+        result = answer.get("result") if isinstance(answer, dict) else None
+        if result not in ("sent", "refused"):
+            raise TurnsError(f"the endpoint at {self.address} answered cancel with "
+                             "something turns cannot read")
+        return result
+
+    def turn_end(self, turn_id: str) -> bool:
+        """Release one self-started turn Moxi cannot observe ending."""
+        if not isinstance(turn_id, str) or not turn_id:
+            raise ValueError("turn_id is a non-empty string")
+        answer = self._read(self._short, "turn.end", READ_S, {"turn_id": turn_id})
+        if not isinstance(answer, dict) or not isinstance(answer.get("taken"), bool):
+            raise TurnsError(f"the endpoint at {self.address} answered turn.end with "
+                             "something turns cannot read")
+        return answer["taken"]
+
     def shells(self) -> dict[str, Any]:
         """A Codex host's running terminal tails from memory: `{entries, complete, at}`.
         Each entry is `{id, tail, tail_cut, tail_at}`. Raises `TurnsError`, including the

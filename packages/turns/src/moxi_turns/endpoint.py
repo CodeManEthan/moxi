@@ -1700,6 +1700,7 @@ class Endpoint:
             with contextlib.suppress(ValueError):
                 self._queue.remove(d.id)
             self._end_lost_fork_invocation(d, reason)
+            self._chat_delivery(d, "failed", reason)
         self._pump()
 
     def is_waiting(self, delivery_id: str) -> bool:
@@ -1774,6 +1775,7 @@ class Endpoint:
                              started=refused if handed.started is None else None,
                              ended=refused)
             self._end_lost_fork_invocation(d, reason)
+            self._chat_delivery(d, "failed", reason)
         self._pump()
 
     def on_steered(self, delivery_id: str) -> None:
@@ -1805,6 +1807,7 @@ class Endpoint:
                 self._settle(d, ended=Ended(turn.turn_id, turn.outcome or "error",
                                             answer=turn.answer))
             self._cond.notify_all()
+            self._chat_delivery(d, "steered")
 
     def on_steer_held(self, delivery_id: str) -> None:
         """The harness took a steer, but the turn it went into ended before any request
@@ -2096,7 +2099,35 @@ class Endpoint:
         """The session ended."""
         self.stop(reason)
 
-    # -- interactions ---------------------------------------------------------------
+    # -- ACP chat and interactions --------------------------------------------------
+
+    def chat_items(self, items: list[dict[str, Any]], cursor: int) -> None:
+        """Tell watchers which in-memory ACP chat items changed."""
+        from .results import ChatItems
+
+        with self._lock:
+            self._emit(ChatItems(tuple(dict(item) for item in items), cursor))
+
+    def chat(self, since: int = 0) -> dict[str, Any]:
+        """Read an ACP host's in-memory chat after ``since``."""
+        read = getattr(self.harness, "chat", None)
+        return read(since) if read is not None else {"items": [], "cursor": 0}
+
+    def options(self) -> list[dict[str, Any]]:
+        read = getattr(self.harness, "options", None)
+        return read() if read is not None else []
+
+    def option_set(self, config_id: str, value: Any) -> bool:
+        write = getattr(self.harness, "option_set", None)
+        return bool(write is not None and write(config_id, value))
+
+    def cancel(self) -> str:
+        cancel = getattr(self.harness, "cancel", None)
+        return str(cancel()) if cancel is not None else "refused"
+
+    def turn_end(self, turn_id: str) -> bool:
+        release = getattr(self.harness, "release", None)
+        return bool(release is not None and release(turn_id))
 
     def interaction_opened(self, record: dict[str, Any]) -> None:
         """Record one opened interaction, tell watchers and listeners."""
@@ -2307,6 +2338,7 @@ class Endpoint:
             d.invocation = invocation
             if not only_if_idle:
                 self._admit(d)
+                self._chat_delivery(d, "queued")
                 return d
             reason = self._unable("only-if-idle")
             reading = self.ledger.read()
@@ -2314,9 +2346,11 @@ class Endpoint:
                 reason = self._busy_refusal(reading, if_turn_number)
             if reason is not None:
                 self._refuse(d, reason, early=True)
+                self._chat_delivery(d, "failed", reason)
                 return d
             d.version_seen = reading.version
             self._hand_submit(d)
+            self._chat_delivery(d, "queued")
             return d
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
@@ -2343,6 +2377,7 @@ class Endpoint:
                 reason = "idle"
             if reason is not None:
                 self._refuse(d, reason, early=True)
+                self._chat_delivery(d, "failed", reason)
                 return d
             if watched:
                 self.reporter.steered_in(d.id, text, by)
@@ -2355,6 +2390,7 @@ class Endpoint:
             except Exception:  # noqa: BLE001 - the adapter's own state; logged
                 log.exception("the adapter failed to note steer %s", d.id)
             self._worker.put(self._handoff(d, self.harness.append))
+            self._chat_delivery(d, "queued")
             return d
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
@@ -2860,6 +2896,12 @@ class Endpoint:
             return c.result
 
     # -- internals ---------------------------------------------------------------------
+
+    def _chat_delivery(self, d: Handed, state: str, reason: str | None = None) -> None:
+        """Project a delivery for an ACP host without making chat part of the core."""
+        project = getattr(self.harness, "chat_delivery", None)
+        if project is not None and d.spec.kind in ("deliver", "steer"):
+            project(d.spec, state, reason)
 
     def _new(self, kind: str, text: str, ref: str | None = None, *, keep: bool = False,
              **checks) -> Handed:
