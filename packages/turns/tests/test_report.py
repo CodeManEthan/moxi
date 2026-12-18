@@ -837,10 +837,14 @@ def test_reports_lists_a_sessions_children(monkeypatch, capsys):
                "invocation": "i9", "outcome": "passed", "tries": 1, "reason": None})
     rp.record({"at": 2.0, "parent": "other", "child": "x", "session": "c2",
                "invocation": "i8", "outcome": "failed", "tries": 4, "reason": "r"})
+    rp.record({"at": 3.0, "parent": "p-cli", "child": "sub", "session": None,
+               "invocation": "i7", "outcome": "no-word", "tries": None, "reason": "late",
+               "by": "endpoint", "check_ms": None})
     monkeypatch.setattr(turns_cli, "_own_session", lambda: OwnSession(None))
     assert turns_cli.main(["reports"]) == 0
     out = capsys.readouterr().out
     assert "sub  passed  tries 1  i9" in out and "i8" not in out
+    assert "sub  no-word  by endpoint  i7  late" in out
     assert turns_cli.main(["reports", "other", "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
     assert [r["invocation"] for r in rows] == ["i8"]

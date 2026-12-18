@@ -446,7 +446,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `report.ended` | `{invocation, end, reason?, by?}` | `{taken, state, end}` |
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
 | `invocation` | `{invocation}` | `{state, end}` |
-| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?, keep_open?}` | `{state, end}`, or `{state, invocation}` when owed |
+| `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?, keep_open?, lost_notice?}` | `{state, end}`, or `{state, invocation}` when owed |
 | `report` | `{text}` | `{held, reason, invocation}` |
 | `interactions` | `{}` | `{interactions}` |
 | `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
@@ -881,12 +881,15 @@ removed is never written again.
 - `invocation {invocation}`: reads the invocation's `state` and `end` and writes nothing,
   so the process firing a newer child can wait for an earlier one's flight to end.
 - `invocation.register {invocation, child, hold?, wait_s?, launch_s?, lifetime?,
-  delivery?, late_report?, keep_open?}`: registers an invocation for a firing made outside
-  a prompt, as a prompt row's `Fired` answer does, with its delivery and late report.
-  With `keep_open` true, for a child that lives until its report, while an invocation of
-  the same child is `open` or `in-flight` the endpoint registers nothing and ends
-  nothing, and answers `{state: "owed", invocation}` with that invocation's id (the
-  newest such). `keep_open` is false when absent; a `with-parent` registration ignores it.
+  delivery?, late_report?, keep_open?, lost_notice?}`: registers an invocation for a
+  firing made outside a prompt, as a prompt row's `Fired` answer does, with its delivery,
+  late report and lost notice. With `keep_open` true, for a child that lives until its
+  report, while an invocation of the same child is `open` or `in-flight` the endpoint
+  registers nothing and ends nothing, and answers `{state: "owed", invocation}` with that
+  invocation's id (the newest such). `keep_open` is false when absent; a `with-parent`
+  registration ignores it. `lost_notice`, a string, empty when absent, is the line the
+  session is told in place of turns' own when the invocation ends with no report placed
+  (below); a value that is not a string is invalid params.
 
 The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
 flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an
@@ -895,9 +898,29 @@ bound its firing named. `superseded` comes when a newer firing of the same child
 lives until its report is registered, without `keep_open`, while the earlier one is
 `open`. Each end is logged for the session and told to its listeners as an `invocation`
 event. When the endpoint ends, every invocation still open or in flight is logged
-`parent-gone`. An invocation that ends `failed` with no hold of a prompt open on it is
-told to the session: the line `[child NAME failed to report: REASON]` is steered into the
-running turn, or handed in as a turn of its own when none runs.
+`parent-gone`.
+
+An end that leaves no report placed, `failed`, `undeliverable`, `child-gone`, `capped`,
+`no-word` or `launch-failed`, is told to the session in one line, unless a prompt's hold
+is open on the invocation (the hold's own line then names the end; a hold let go with no
+line tells the end in this one line instead). The line is the
+registration's `lost_notice` followed by ` (END: REASON)` when one is set; otherwise
+`[child NAME failed to report: REASON]` for `failed` and `[child NAME's report did not
+arrive (END): REASON]` for the rest, `: REASON` left out when the end has no reason. It
+is steered into the running turn, or handed in as a turn of its own when none runs.
+`passed`, `unchecked` (the report itself is placed, or logged as its registration chose),
+`nothing-found`, `declined` and `superseded` are told in no line.
+
+Every end of an invocation is written once to turns' reports store
+(`STATE/turns/reports.jsonl`, read by `moxi turns reports`), each row naming who sent the
+end (`by`), which need not be the row's writer (the parent writes a child-sent `unchecked`
+with `by` the child), and, when a check finished, how long it took (`check_ms`). The
+parent's endpoint
+writes the row of every end it takes, except a `passed` taken at a hand-in and an end a
+child sent that was taken as sent (`failed`, `nothing-found`, `undeliverable`): the child
+writes those, and its own `late` and `parent-gone`, and writes a row for an end it sent
+only when `report.ended` answered it taken with that end. A store holds at most one
+`passed` row for an invocation: a second is logged and not written.
 
 An end that may place the invocation's held copy is decided by the parent in one step,
 whoever sends it (`report.ended`, the watch, the life bound, a prompt hold's cap or the
