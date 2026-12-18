@@ -955,10 +955,14 @@ immediately when there is no running or queued firing; otherwise it queues the p
 then steers it into the running child's turn under its own heading. A prompt that waits
 past the earlier child's end starts a new child; a reply never starts one. The child's
 first turn says that later prompts, replies and asks may arrive this way. A prompt
-you typed, steered in, starts the child's `run_limit_s` again from that moment, and ends
-with a line saying it is a new question to search for and cover in the final report;
-replies, asks and the deliveries `own-and-deliveries` admits do neither. That needs a turns that offers interface 8: with an older one the prompt is
-steered in without the line, the limit runs on, and the feeder's log says so.
+you typed, steered in, ends with a line saying it is a new question to search for and
+cover in the final report, and the feeder asks turns to start the child's `run_limit_s`
+again from that moment. turns does so for a Claude Code or Pi child in a session of its
+own that reports to its parent, and not for a Codex child, a child run headless on a
+Claude host, or one whose parent session still runs an older turns; its README lists the
+cases. Replies, asks and the deliveries `own-and-deliveries` admits get neither. With an
+installed turns older than interface 8 the prompt is steered in without the line, the
+limit runs on, and the feeder's log says so.
 A child harness turns cannot steer is refused `not-yet`. `refire` has no effect with
 `lifetime = "with-parent"`, whose later firings already become later turns;
 `presets check` warns about that pairing.
