@@ -349,8 +349,9 @@
   the end came from.
 - A queued Antigravity slot run is exited by its waiter once its own transcript shows
   its last turn has ended and no background command it started is still to come back,
-  read twice 30 seconds apart with the same last record. A run whose record can't be
-  read that way, or whose row has no start time, runs to its wall clock as before.
+  read twice 30 seconds apart with the same last record and tracking links. A run whose
+  record can't be read that way, or whose row has no start time, runs to its wall clock
+  as before.
 - Antigravity slot launches in linked worktrees add session-only read rules for the
   worktree's `.git` file and common git directory when git's files tie all paths together
   in both directions. Saved and per-launch permission rules are preserved, no write rule

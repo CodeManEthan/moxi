@@ -2481,8 +2481,9 @@ first turn has ended, turns counts no agent it started still running (a subagent
 Codex a background terminal; an unread count holds it too), and the session reads quiet;
 a held exit is tried again every 30 seconds. A plain harness's run is read from the harness's own record through sessions
 instead: the waiter exits it only when two reads 30 seconds apart both show its last
-turn ended, with no background command still to come back and the same last record. A
-plain run whose record can't be read that way, and a row with no start time, are read
+turn ended, with no background command still to come back and the same last record and
+tracking links. A plain run whose record can't be read that way, and a row with no start
+time, are read
 not at all and run to their wall clock. With `--keep-open` it stays open until someone ends it (the person or the agent
 in it, `moxi launcher exit-session`, or `queue remove --end`), and so does a slot run
 turns can't reach. Its wall-clock bound ends it either way, and a kept-open run that wrote
