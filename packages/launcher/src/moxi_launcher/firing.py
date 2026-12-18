@@ -85,6 +85,12 @@ endpoint gets the same grace to end on its own, and one that never claimed it is
 through its process tree at once. The
 sweep for children whose parent's endpoint crashed (`end_orphaned_children`) starts one
 detached end per child, so the grace holds up no caller.
+
+The detached end a child's turn starts while turns says its report is still on its way
+(`listen_children.turn`) first waits (`wait_for_report`): it asks the parent's endpoint
+for the child's invocation every `REPORT_POLL_S` and ends the child once it reads ended or
+unknown, or once its deadline (the child's `report_grace_s` after the turn's end) passes.
+The grant is revoked only then, so a report posted meanwhile still reaches the parent.
 """
 
 from __future__ import annotations
@@ -126,6 +132,9 @@ OWED = "owed"
 _REPORTED_ENDS = ("passed", "nothing-found")
 #: How often a word answered `unknown`, or a report in flight, is asked again, in seconds.
 STEP_S = 0.1
+#: How often the end of a child whose report is on its way asks the parent's endpoint
+#: for its invocation, in seconds (`wait_for_report`).
+REPORT_POLL_S = 0.5
 #: The ends this process tells.
 DECLINED, LAUNCH_FAILED = "declined", "launch-failed"
 #: The lifetime whose child ends with its report.
@@ -262,14 +271,19 @@ def start(job: Job, *, env: Mapping[str, str] | None = None,
 
 
 def start_end(row: store.LaunchRow, *, env: Mapping[str, str] | None = None,
+              report_deadline: float | None = None,
               spawn: Callable[..., Any] = proc.spawn) -> None:
     """Start `moxi launcher end-child REQUEST_ID` for the child launch `row`, detached;
-    returns at once. Raises `OSError` when the process can't start."""
+    returns at once. With `report_deadline` (a Unix time in seconds) the process first
+    waits for the child's report to reach its parent (`wait_for_report`), at most until
+    then. Raises `OSError` when the process can't start."""
     from . import first
 
     whole = process_env(os.environ if env is None else env)
-    spawn([str(paths.script("moxi")), "launcher", "end-child", row.request_id],
-          detached=True, output=first.run_log(row.request_id, whole), env=whole)
+    argv = [str(paths.script("moxi")), "launcher", "end-child", row.request_id]
+    if report_deadline is not None:
+        argv += ["--report-deadline", repr(float(report_deadline))]
+    spawn(argv, detached=True, output=first.run_log(row.request_id, whole), env=whole)
 
 
 # -- the parent ---------------------------------------------------------------------------
@@ -1390,23 +1404,71 @@ def _states_now(turns: Any, request_id: str, fired: Mapping[str, str],
         getattr(session_obj, "close", lambda: None)()
 
 
-def end(request_id: str) -> int:
+def wait_for_report(row: store.LaunchRow, *, deadline: float, turns: Any = None,
+                    clock: Callable[[], float] = time.time,
+                    sleep: Callable[[float], None] = time.sleep) -> str:
+    """Wait while the child launch `row`'s report is still on its way to its parent:
+    ask the parent's endpoint for the child's invocation every `REPORT_POLL_S` until it
+    reads ended or unknown, or `deadline` (a time on `clock`) passes. Returns why the
+    wait ended: `ended`, `unknown`, `parent-gone` (no endpoint answers for the parent),
+    `no-invocation` (the row holds no parent's invocation to wait on, as for a caller's
+    child with no parent) or `grace-over`. Never raises."""
+    duty = duty_of(row, turns)
+    invocation = duty.get("invocation")
+    parent = duty.get("parent") or row.child_of
+    if not invocation or not parent:
+        return "no-invocation"
+    turns = _turns(turns)
+    while True:
+        try:
+            session_obj = turns.find(session_id=parent)
+        except Exception as exc:  # noqa: BLE001 -- an endpoint that can't be read is gone
+            log.info("firing.parent-unread parent=%s: %s", parent, exc)
+            session_obj = None
+        if session_obj is None:
+            return "parent-gone"
+        try:
+            state = str((session_obj.invocation(str(invocation)) or {}).get("state"))
+        except Exception as exc:  # noqa: BLE001 -- asked again until the deadline
+            log.info("firing.report-state-unread invocation=%s: %s", invocation, exc)
+            state = ""
+        finally:
+            closer = getattr(session_obj, "close", None)
+            if closer is not None:
+                closer()
+        if state in ("ended", "unknown"):
+            return state
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return "grace-over"
+        sleep(min(REPORT_POLL_S, remaining))
+
+
+def end(request_id: str, *, report_deadline: float | None = None, turns: Any = None,
+        clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep) -> int:
     """`moxi launcher end-child REQUEST_ID`: end one child launch (`end_child`), a
-    caller's child with no parent among them. 0 when it ended or had nothing to end; 1
-    when no child launch has the id."""
+    caller's child with no parent among them. With `report_deadline` (a Unix time in
+    seconds; a time on `clock`) it first waits while the child's report is on its way to
+    its parent (`wait_for_report`). 0 when it ended or had nothing to end; 1 when no
+    child launch has the id."""
     with contextlib.closing(store.connect(create=False)) as conn:
         row = store.get(conn, request_id)
     if row is None or not (row.child_of or row.child):
         log.error("firing.not-a-child launch=%s", request_id)
         return 1
+    if report_deadline is not None:
+        waited = wait_for_report(row, deadline=report_deadline, turns=turns, clock=clock,
+                                 sleep=sleep)
+        log.info("firing.report-waited launch=%s outcome=%s", request_id, waited)
     log.info("firing.end-child launch=%s outcome=%s", request_id, end_child(row))
     return 0
 
 
 __all__ = ["BY", "DECLINED", "FIRED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
-           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "OWED", "QUEUED", "RUN_OPEN", "SELF_NOTICE", "STEP_S", "UNTIL_REPORT", "WAIT_S", "WAIT_STATES", "WITH_PARENT", "duty_of", "end",
+           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "OWED", "QUEUED", "REPORT_POLL_S", "RUN_OPEN", "SELF_NOTICE", "STEP_S", "UNTIL_REPORT", "WAIT_S", "WAIT_STATES", "WITH_PARENT", "duty_of", "end",
            "end_child", "end_grace_s", "end_orphaned_children", "fire", "fired_by", "fired_path", "firings", "free_slot", "hand_later",
            "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
            "note_fired", "orphaned_children", "owed_invocation", "place",
            "process_env", "queued_by", "read_job", "register_firing", "revoke_grant", "run_log", "self_notice", "start", "start_end",
-           "tell", "wait_children", "wait_state", "with_free_slot", "write_job"]
+           "tell", "wait_children", "wait_for_report", "wait_state", "with_free_slot", "write_job"]

@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -82,6 +83,7 @@ class Event:
     end: str | None = None
     reason: str | None = None
     api: str | None = None
+    report_held: bool | None = None
 
 
 def child(name="sub", **over):
@@ -135,7 +137,8 @@ def started(monkeypatch):
     monkeypatch.setattr(firing, "start",
                         lambda job, env=None: seen["jobs"].append(job))
     monkeypatch.setattr(firing, "start_end",
-                        lambda row, env=None: seen["ends"].append(row.request_id))
+                        lambda row, env=None, report_deadline=None:
+                        seen["ends"].append(row.request_id))
     return seen
 
 
@@ -386,6 +389,107 @@ def test_a_caller_child_with_no_parent_ends_with_its_turn_through_end_child(
     assert firing.end("c1") == 0 and ended == ["c1"]
 
 
+@pytest.mark.parametrize("held", [True, False, None])
+def test_a_turn_with_its_report_held_starts_an_end_bounded_by_the_report_grace(
+        conn, monkeypatch, held):
+    parent(conn, kids=[child("sub", report_grace_s=7), child("other", report_grace_s=90)])
+    child_launch(conn, "c1")
+    seen = []
+    monkeypatch.setattr(firing, "start_end",
+                        lambda row, env=None, report_deadline=None:
+                        seen.append((row.request_id, report_deadline)))
+    before = time.time()
+    listen_children.turn(Event("turn", "claude", CHILD_SID, {listeners.REQUEST_ENV: "c1"},
+                               report_held=held))
+    after = time.time()
+    [(rid, deadline)] = seen
+    assert rid == "c1"
+    if held:
+        assert before + 7 <= deadline <= after + 7
+    else:
+        assert deadline is None
+
+
+def test_a_held_reports_grace_is_the_default_when_the_parent_lists_no_such_child(
+        conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1")
+    seen = []
+    monkeypatch.setattr(firing, "start_end",
+                        lambda row, env=None, report_deadline=None: seen.append(
+                            report_deadline))
+    before = time.time()
+    listen_children.turn(Event("turn", "claude", CHILD_SID, {listeners.REQUEST_ENV: "c1"},
+                               report_held=True))
+    grace = children.KEYS["report_grace_s"].default
+    assert before + grace <= seen[0] <= time.time() + grace
+
+
+def _end_held(conn, monkeypatch, fake, *, deadline=7.0, request_id="c1"):
+    """Run the detached end of child `request_id` in place, with a report deadline on a
+    clock that starts at 0: the times `end_child` was called at."""
+    clock = Clock()
+    ended = []
+    monkeypatch.setattr(firing, "end_child",
+                        lambda row: ended.append((row.request_id, clock.now)))
+    assert firing.end(request_id, report_deadline=deadline, turns=fake, clock=clock,
+                      sleep=clock.sleep) == 0
+    return ended
+
+
+def test_the_end_of_a_held_report_waits_until_the_parents_invocation_ends(
+        conn, monkeypatch):
+    child_launch(conn, "c1")
+    fake = FakeTurns()
+    fake.states = [{"state": "open", "end": None}, {"state": "open", "end": None},
+                   {"state": "in-flight", "end": None}, {"state": "ended", "end": "passed"}]
+    assert _end_held(conn, monkeypatch, fake) == [("c1", 1.5)]
+    assert fake.calls == [("state", "inv-1")] * 4
+
+
+def test_the_end_of_a_held_report_ends_the_child_once_its_grace_is_over(
+        conn, monkeypatch):
+    child_launch(conn, "c1")
+    fake = FakeTurns()
+    fake.states = [{"state": "open", "end": None}] * 100
+    assert _end_held(conn, monkeypatch, fake) == [("c1", 7.0)]
+    assert len(fake.calls) == 15
+
+
+@pytest.mark.parametrize("how", ["unknown", "gone"])
+def test_the_end_of_a_held_report_ends_at_once_when_the_parent_holds_no_invocation(
+        conn, monkeypatch, how):
+    child_launch(conn, "c1")
+    fake = FakeTurns(gone=how == "gone")
+    fake.states = [{"state": "unknown", "end": None}]
+    assert _end_held(conn, monkeypatch, fake) == [("c1", 0.0)]
+
+
+def test_the_end_of_a_child_with_no_report_deadline_asks_nothing(conn, monkeypatch):
+    child_launch(conn, "c1")
+    fake = FakeTurns()
+    fake.states = [{"state": "open", "end": None}] * 100
+    assert _end_held(conn, monkeypatch, fake, deadline=None) == [("c1", 0.0)]
+    assert fake.calls == []
+
+
+def test_the_report_deadline_reaches_the_detached_end(conn, monkeypatch):
+    row = child_launch(conn, "c1")
+    spawned = []
+    firing.start_end(row, env=dict(os.environ), report_deadline=1234.5,
+                     spawn=lambda argv, **kw: spawned.append(list(argv)))
+    assert spawned[0][-4:] == ["end-child", "c1", "--report-deadline", "1234.5"]
+    firing.start_end(row, env=dict(os.environ),
+                     spawn=lambda argv, **kw: spawned.append(list(argv)))
+    assert spawned[1][-2:] == ["end-child", "c1"]
+    got = []
+    monkeypatch.setattr(firing, "end", lambda rid, *, report_deadline=None:
+                        got.append((rid, report_deadline)) or 0)
+    assert cli.main(["end-child", "c1", "--report-deadline", "1234.5"]) == 0
+    assert cli.main(["end-child", "c1"]) == 0
+    assert got == [("c1", 1234.5), ("c1", None)]
+
+
 def test_an_invocation_end_ends_its_until_report_child(conn, started, alive):
     parent(conn)
     child_launch(conn, "c1", invocation="inv-1")
@@ -420,8 +524,8 @@ def _run_ends_in_place(monkeypatch):
 
     monkeypatch.setattr(
         firing, "start_end",
-        lambda row, env=None: firing.end_child(row, turns=FakeTurns(), comms=Comms(),
-                                                exit_session=exit_session))
+        lambda row, env=None, report_deadline=None: firing.end_child(
+            row, turns=FakeTurns(), comms=Comms(), exit_session=exit_session))
     return ended
 
 
@@ -950,7 +1054,7 @@ def _ends_in_place(monkeypatch, asked, *, grace_s=15.0):
     clock, outcomes = Clock(), []
     monkeypatch.setattr(
         firing, "start_end",
-        lambda row, env=None: outcomes.append(firing.end_child(
+        lambda row, env=None, report_deadline=None: outcomes.append(firing.end_child(
             row, turns=FakeTurns(), comms=FakeComms(), exit_session=asked,
             grace_s=grace_s, clock=clock, sleep=clock.sleep)))
     return clock, outcomes
