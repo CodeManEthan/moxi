@@ -135,6 +135,7 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
         tested="1.2.3",
         version_cmd=("sample-acp", "--version"),
     )
+    monkeypatch.setattr(profiles, "_load", lambda: None)
     monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
     monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/sample-acp")
     monkeypatch.setattr(
@@ -169,6 +170,7 @@ def test_the_base_acp_row_versions_the_command_in_use(
         tested="9.9",
         version_cmd=("npx", "-y", "@example/acp@1.0.0", "--version"),
     )
+    monkeypatch.setattr(profiles, "_load", lambda: None)
     monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
     monkeypatch.setattr(doctor, "_found_command", lambda _word: found)
     seen = []
@@ -201,6 +203,7 @@ def test_an_override_replaces_a_separate_default_version_command(
         tested="9.9",
         version_cmd=("python", "--version"),
     )
+    monkeypatch.setattr(profiles, "_load", lambda: None)
     monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
     monkeypatch.setattr(
         doctor, "_found_command",

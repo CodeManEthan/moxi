@@ -396,7 +396,13 @@ any harness. Resume, exit, steer and the wrap-up reach such a launch whatever th
 harness's own traits say; a resume passes the stored id to the host, and is refused
 only when the profile offers neither resume nor load. A model, flags passed on, a fork
 and a comms name are refused on this target for now, never dropped: the host takes no
-flag for them yet.
+flag for them yet. A harness with an `acp` mode in its catalog has its other rows checked
+against it: one you chose that the mode doesn't take is refused, and one that is only a
+default is left out and shown as not applied. Grok's `acp` mode takes the folder alone, and
+keeps a `GROK_SANDBOX` you export. A launch is also refused, without `--off-posture`, when a
+file the harness reads would give it another permission mode, as a `defaultMode` in a
+`.claude/settings.json` does for Grok; the refusal names the file. A resume and a relaunch
+read those files again.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in

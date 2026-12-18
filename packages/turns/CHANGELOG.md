@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Grok Build can run under the shared ACP host. The host knows it by the sign-in method it
+  offers, keeps its own update off, and ends a turn Grok began by itself on Grok's own notice.
+  A launch is refused when a guard that is on would miss calls Grok makes without asking, and
+  the doctor has rows for the guards, the sandbox and xAI's terms. An ACP call that gets no
+  answer in time now says which harness and which call, and a harness that needs a sign-in
+  says how.
+- A permission option over ACP is named by its `optionId`, in what is read and in every
+  answer, and a guard with only `acp` entries matches a call by its ACP kind where the
+  harness's tool names are read.
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
     from moxi_turns.additions import McpServer
+    from moxi_turns.guards import On
 
 
 Command = Callable[[Mapping[str, object], Mapping[str, str]], tuple[str, ...]]
@@ -54,6 +55,17 @@ class Mcp:
 
 
 @dataclass(frozen=True)
+class GuardReach:
+    """What the guards that are on can judge on a harness: `note` says which calls they
+    don't see, `refuse` why a launch is refused for a guard that would miss some, and
+    `idle` names the guards that are on and judge nothing there."""
+
+    note: str
+    refuse: str | None = None
+    idle: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Profile:
     """One harness's ACP command and protocol differences."""
 
@@ -63,6 +75,12 @@ class Profile:
     tested: str
     version_cmd: tuple[str, ...]
     server_name: str | None = None
+    #: An auth method id the agent always offers, for one that sends no `agentInfo`.
+    auth_method: str | None = None
+    #: How to sign in, for a launch the agent refuses for want of it.
+    sign_in_with: str | None = None
+    #: Variables the host sets in the agent's environment, over the launch's own.
+    spawn_env: Mapping[str, str] = field(default_factory=dict)
     client_meta: Mapping[str, object] = field(default_factory=dict)
     session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
         lambda _launch: {}
@@ -70,7 +88,10 @@ class Profile:
     start_context: str = "session"
     prompt_context: PromptContext = lambda _sign_in: "inline"
     self_start: bool = False
+    #: The update that ends a turn the agent began, by its `sessionUpdate`.
     idle_signal: str | None = None
+    #: The notification `idle_signal` comes in, when it is not `session/update`.
+    idle_method: str | None = None
     late_grace_ms: int = 2000
     sessions: Sessions = field(default_factory=Sessions)
     hooks: object | None = None
@@ -85,6 +106,14 @@ class Profile:
     reject_fallback: str = "cancelled"
     #: Whether the pre-tool hook sees every call and a deny stops it.
     pre_tool_complete: bool = False
+    #: What the guards that are on can judge here, for a harness that asks over ACP only
+    #: for some of its calls.
+    guard_reach: Callable[[Iterable[On]], GuardReach] | None = None
+    #: Why a launch in a folder, with an environment, runs off the default posture by a
+    #: file the harness reads; None when it doesn't. The launcher asks before a launch.
+    off_posture: Callable[[str, Mapping[str, str]], str | None] | None = None
+    #: Rows the doctor adds for an installed harness, by name.
+    doctor_notes: Mapping[str, str] = field(default_factory=dict)
     #: Kinds of work the harness never reports over ACP; they never keep it busy.
     agents: tuple[str, ...] = ()
     #: Private methods that open interactions, keyed by method name.
@@ -111,8 +140,17 @@ def register(profile: Profile) -> None:
     _PROFILES[profile.name] = profile
 
 
+def _load() -> None:
+    """Register the profiles turns ships, once."""
+    from . import grok
+
+    for profile in (grok.PROFILE,):
+        _PROFILES.setdefault(profile.name, profile)
+
+
 def get(name: str) -> Profile:
     """The profile named ``name``."""
+    _load()
     try:
         return _PROFILES[name]
     except KeyError:
@@ -120,12 +158,14 @@ def get(name: str) -> Profile:
 
 
 def names() -> tuple[str, ...]:
+    _load()
     return tuple(sorted(_PROFILES))
 
 
 def acp_profile(name: str) -> Profile | None:
     """The profile registered for harness ``name``, or None: the lookup turns' API gives
     another module, which reads a missing profile as a target it can't launch."""
+    _load()
     return _PROFILES.get(name)
 
 
@@ -162,6 +202,7 @@ def test_profile(command: tuple[str, ...]) -> Profile:
 
 
 __all__ = [
+    "GuardReach",
     "Mcp",
     "McpReference",
     "Profile",

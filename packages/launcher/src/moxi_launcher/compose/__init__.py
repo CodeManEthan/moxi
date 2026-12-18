@@ -228,6 +228,11 @@ def context(values: Mapping[str, object], *, request_id: str,
     acp_launch = values.get("target") == acp.TARGET
     if acp_launch:
         presets.acp_command(harness, launch_env)
+        # Read here and not with the posture rows, so a resume or a relaunch, which keeps
+        # its stored values, is checked against the files as they are now.
+        if not values.get("off_posture"):
+            presets.check_posture_files(harness, str(values.get("cwd") or os.getcwd()),
+                                        launch_env)
     additions = None
     if harness in ADDITIONS and "turns" in links and not comms and not acp_launch:
         granted = common.commands(values)

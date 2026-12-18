@@ -107,6 +107,26 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+turns ships an ACP profile for Grok Build (`grok agent --no-leader stdio`, tested on
+1.0.92 on Linux). The host starts it with Grok's own update off, and sends only what the ACP
+standard defines. The session's instructions and start context ride the first prompt. A
+background shell or subagent that ends can make Grok begin a turn by itself; the turn opens
+with its first words and ends on Grok's own notice. Over ACP Grok refuses a session with
+extra folders, and an answer that rejects a call once ends the whole turn.
+
+Over ACP Grok asks permission only for some calls. A read, a read-only shell command and a
+call your own rules allow run without asking, a subagent's too, so no guard judges them. A
+guard that is on and has a `grok` or `acp` entry therefore refuses a Grok launch, which names
+it, unless it is an ask-step guard with an `acp` entry that isn't for subagents only. A guard
+with neither entry judges nothing on Grok: the launch and `moxi doctor turns` name it.
+
+Grok takes its permission mode from its own config and from Claude Code's settings files, and
+shows it nowhere over ACP. The profile's `off_posture` reads those settings files: your own,
+those of the folder and of each one above it to the repository's root, and the managed one.
+The launcher refuses on a `defaultMode` of `acceptEdits`, `auto`, `bypassPermissions`,
+`dontAsk` or `plan`. Grok's own `config.toml` is not read, so a permission mode you set there
+applies unseen.
+
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a
 clear opens. ACP takes a server's headers and environment only as literal values, so a

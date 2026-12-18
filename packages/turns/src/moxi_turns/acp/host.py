@@ -33,6 +33,8 @@ OUTCOMES = {
     "refusal": "refusal",
 }
 WORK_UPDATES = frozenset({"agent_message_chunk", "agent_thought_chunk", "plan", "tool_call"})
+#: ACP's error code for a call that needs a sign-in first.
+AUTH_REQUIRED = -32000
 METADATA_UPDATES = frozenset({
     "available_commands_update",
     "config_option_update",
@@ -167,13 +169,14 @@ class AcpHost(Harness):
         argv = self.profile.argv(settings, self.env)
         if not argv:
             raise ValueError(f"the {self.profile.title} ACP command is empty")
+        self._check_guard_reach()
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=None,
             cwd=self.cwd,
-            env=self.env,
+            env={**self.env, **self.profile.spawn_env},
         )
         assert process.stdin is not None and process.stdout is not None
         self._proc = process
@@ -182,7 +185,12 @@ class AcpHost(Harness):
         self.agent_started = None if identity is None else identity.started
         self._conn = Connection(process.stdout, process.stdin, handler=self._incoming)
         self._write_agent_record()
-        initialized = self._call("initialize", self._initialize_params())
+        try:
+            initialized = self._call("initialize", self._initialize_params())
+        except (AcpError, ProtocolError) as exc:
+            if self.profile.auth_method is None:
+                raise
+            raise ProtocolError(f"{self._wrong_agent(argv)} ({exc})") from exc
         if not isinstance(initialized, dict):
             raise ProtocolError("initialize returned no object")
         selected = initialized.get("protocolVersion")
@@ -197,6 +205,9 @@ class AcpHost(Harness):
         self.auth_methods = tuple(
             str(item.get("id")) for item in auth
             if isinstance(item, dict) and item.get("id")) if isinstance(auth, list) else ()
+        if self.profile.auth_method is not None \
+                and self.profile.auth_method not in self.auth_methods:
+            raise ProtocolError(self._wrong_agent(argv))
         if self.profile.server_name and self.agent_info.get("name") != self.profile.server_name:
             raise ProtocolError(f"expected {self.profile.server_name}, got "
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
@@ -223,6 +234,25 @@ class AcpHost(Harness):
         threading.Thread(target=self._watch_agent, name="moxi-acp-agent-wait",
                          daemon=True).start()
         return session_id
+
+    def _wrong_agent(self, argv: tuple[str, ...]) -> str:
+        return (f"{argv[0]} did not answer as {self.profile.title} does; another program "
+                f"may have that name: name {self.profile.title}'s own command for "
+                f"{self.name} in turns' acp.commands")
+
+    def _check_guard_reach(self) -> None:
+        """Refuse the launch when a guard that is on would miss calls it covers, and say
+        which guards judge nothing on this harness."""
+        loaded = self.guards.loaded if self.guards is not None else None
+        if self.profile.guard_reach is None or loaded is None:
+            return
+        reach = self.profile.guard_reach(loaded.on)
+        if reach.refuse is not None:
+            raise ValueError(reach.refuse)
+        if reach.idle:
+            print(f"moxi-turns-acp-host: these guards are on and judge nothing on "
+                  f"{self.profile.title}: {', '.join(reach.idle)}",
+                  file=sys.stderr, flush=True)
 
     def _initialize_params(self) -> dict:
         capabilities = {"elicitation": {"form": {}}, "plan": {}, "subagents": {}}
@@ -611,11 +641,35 @@ class AcpHost(Harness):
             return self._permission(params)
         if method == "elicitation/create" and isinstance(params, dict):
             return self._elicitation(params)
+        if self.profile.idle_method is not None and method == self.profile.idle_method \
+                and isinstance(params, dict):
+            self._idle_notice(params)
+            return {}
         if method in ("$/cancel_request", "request/cancelled") \
                 and isinstance(params, dict):
             self._withdraw(params)
             return {}
         raise AcpError(-32601, f"method not found: {method}")
+
+    def _idle_notice(self, params: dict) -> None:
+        """End a turn the agent began, on the profile's own notification of its end. A
+        subagent's comes under its own session id and ends nothing here."""
+        update = params.get("update")
+        if not isinstance(update, dict) \
+                or update.get("sessionUpdate") != self.profile.idle_signal:
+            return
+        with self._lock:
+            if not self._turn_self_started or params.get("sessionId") != self.session_id:
+                return
+            turn_id = self._turn_id
+            answer = "".join(self._answer) or None
+            self._turn_id = None
+            self._turn_self_started = False
+            self._last_closed_at = time.monotonic()
+        stop_reason = update.get("stop_reason")
+        self.endpoint.turn_ended(turn_id, OUTCOMES.get(stop_reason, "answer"), answer=answer,
+                                 stop_reason=stop_reason if isinstance(stop_reason, str)
+                                 else None)
 
     # -- interactions -----------------------------------------------------------
 
@@ -1092,7 +1146,16 @@ class AcpHost(Harness):
             self.endpoint.on_gone(f"the ACP agent exited with status {code}")
 
     def _call(self, method: str, params: object = None, *, timeout_s: float = 30):
-        return self._connection.call(method, params, timeout_s=timeout_s)
+        try:
+            return self._connection.call(method, params, timeout_s=timeout_s)
+        except TimeoutError as exc:
+            raise TimeoutError(f"{self.profile.title} did not answer {method} within "
+                               f"{timeout_s:g} s") from exc
+        except AcpError as exc:
+            if exc.code == AUTH_REQUIRED and self.profile.sign_in_with is not None:
+                raise ValueError(f"{self.profile.title} is not signed in: "
+                                 f"{self.profile.sign_in_with}") from exc
+            raise
 
     def _request(self, method: str, params: object = None) -> Future:
         return self._connection.request(method, params)

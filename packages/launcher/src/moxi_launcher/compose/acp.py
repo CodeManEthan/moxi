@@ -13,7 +13,8 @@ the session is ready (`Composition.first`), as a Codex or OpenCode host launch's
 The ACP adapter mints the session id, so a fresh launch carries none; a resume
 (`Context.resume`) passes the stored one on `--resume`. What the host takes no flag
 for is refused, never dropped: a `model` row, flags passed on, a fork, and a comms
-name.
+name. A harness row its catalog's `acp` mode does not take is refused when it was chosen
+for this launch, and left out and recorded when it is only a default (`catalog.fit`).
 """
 
 from __future__ import annotations
@@ -21,11 +22,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .. import catalog
-from . import common
+from . import common, plain
 from .common import Composition, Context, NotYet, PromptFile
 
 MODE = "acp"
 TARGET = "acp"
+#: Variables a harness's catalog takes out of its other launches and an ACP one keeps: no
+#: row stands in for them here, and Grok without the person's sandbox would run looser.
+KEPT_ENV = {"grok": frozenset({"GROK_SANDBOX"})}
+#: The launcher rows a plain harness takes on no target. Its start posture and its
+#: instructions do reach an ACP session, in the host's instructions file.
+PLAIN_REFUSES = ("identity", "scope", "director", "skills")
 
 
 class NotCarried(catalog.Refused):
@@ -48,6 +55,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if values.get("identity") and "comms" in ctx.modules:
         raise NotYet("identity", "an ACP launch with a comms name is not composed yet",
                      "leave the identity out, or launch with another target")
+    for name in PLAIN_REFUSES if catalog.plain(harness) else ():
+        why = plain.not_carried(harness, name)
+        if why is not None and catalog.is_set(values.get(name)):
+            raise NotCarried(name, *why)
     if catalog.is_set(values.get("model")):
         raise NotCarried("model", "turns' ACP host takes no model yet",
                          "leave model out, or launch with another target")
@@ -56,6 +67,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise NotCarried(catalog.EXTRA, "turns' ACP host takes no flags passed on",
                          "leave the extra flags out, or launch with another target")
     cwd = common.cwd_of(values)
+    not_applied = () if MODE not in catalog.load(harness).modes else catalog.fit(
+        harness, MODE, values, ctx.chosen).not_applied
     posture = ctx.posture_of(values)
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
@@ -78,14 +91,16 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.resume:
         argv += ["--resume", str(ctx.session_id)]
     env = common.stamps(ctx.request_id, turns=True, options=ctx.options(values))
-    recorded = common.recorded(harness, values, MODE, ())
+    recorded = common.recorded(harness, values, MODE, not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,
                        is_windows=ctx.windows)
-    unset = tuple(name for name in catalog.load(harness).env_remove if name not in env)
+    kept_env = KEPT_ENV.get(harness, frozenset())
+    unset = tuple(name for name in catalog.load(harness).env_remove
+                  if name not in env and name not in kept_env)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,
-                       unset_env=unset)
+                       not_applied=not_applied, unset_env=unset)
 
 
 __all__ = ["MODE", "NotCarried", "TARGET", "compose"]

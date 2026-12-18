@@ -68,6 +68,19 @@ for line in sys.stdin:
             pending_prompt = None
             pending_interaction = None
         continue
+    if method == os.environ.get("FAKE_ACP_SILENT"):
+        continue
+    if method == "session/new" and os.environ.get("FAKE_ACP_SIGNED_OUT"):
+        send({"jsonrpc": "2.0", "id": request_id,
+              "error": {"code": -32000, "message": "Authentication required"}})
+        continue
+    if method == "initialize" and (auth := os.environ.get("FAKE_ACP_AUTH_METHODS")):
+        # An agent that names itself by its sign-in methods and sends no agentInfo.
+        result(request_id, {
+            "protocolVersion": 1, "authMethods": [{"id": one} for one in auth.split(",")],
+            "agentCapabilities": {"loadSession": True, "sessionCapabilities": {
+                "close": {}, "resume": {}}}})
+        continue
     if method == "initialize":
         bad = os.environ.get("FAKE_ACP_BAD")
         result(request_id, {
@@ -153,6 +166,8 @@ for line in sys.stdin:
                       "requestedSchema": {"type": "object", "properties": {
                           "colour": {"type": "string"}}}}})
             continue
+        if text.startswith("show-env "):
+            text = os.environ.get(text.partition(" ")[2], "unset")
         if text == "exit-agent":
             sys.stdout.flush()
             os._exit(3)
@@ -177,6 +192,9 @@ for line in sys.stdin:
         pending_client = request_id
         send({"jsonrpc": "2.0", "id": "from-agent", "method": "test/echo",
               "params": params})
+    elif method == "test/emit":
+        send({"jsonrpc": "2.0", **params})
+        result(request_id, {})
     elif method == "test/emit-child":
         send({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": "child-1",

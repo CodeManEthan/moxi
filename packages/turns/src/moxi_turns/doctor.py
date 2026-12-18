@@ -43,6 +43,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import time
 from collections.abc import Iterator
 
@@ -469,6 +470,7 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
                                  record.get("agent_version"))
             last_mcp[harness] = (order, record.get("mcp"))
     values = {} if settings is None else settings
+    installed = []
     for name in profiles.names():
         profile = profiles.get(name)
         try:
@@ -486,6 +488,7 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             yield moxi_doctor.Row(MODULE, f"ACP {name}", "off",
                                   f"{asked} was not found; {protocol_text}")
             continue
+        installed.append(profile)
         version_cmd = profile.version_cmd
         if version_cmd:
             default_argv = profile.command(values, os.environ)
@@ -499,8 +502,14 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             version_cmd = argv
         try:
             done = proc.run(version_cmd, timeout_s=ACP_VERSION_WAIT_S,
-                            env=os.environ)
+                            env={**os.environ, **profile.spawn_env}, end_tree=True)
             output = _process_text(done.stdout) or _process_text(done.stderr)
+        except subprocess.TimeoutExpired:
+            yield moxi_doctor.Row(
+                MODULE, f"ACP {name}", "warn",
+                f"command {command}; its version command did not end within "
+                f"{ACP_VERSION_WAIT_S:g} s; tested {profile.tested}; {protocol_text}")
+            continue
         except Exception as exc:  # noqa: BLE001 -- a doctor reports a bounded probe
             yield moxi_doctor.Row(
                 MODULE, f"ACP {name}", "warn",
@@ -522,6 +531,26 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")
     for name in profiles.names():
         yield _acp_mcp_row(profiles.get(name), last_mcp.get(name, (0.0, None))[1])
+    for profile in installed:
+        if profile.guard_reach is not None:
+            yield _acp_reach_row(profile)
+        for what, detail in profile.doctor_notes.items():
+            yield moxi_doctor.Row(MODULE, f"ACP {profile.name} {what}", "ok", detail)
+
+
+def _acp_reach_row(profile) -> moxi_doctor.Row:
+    """What the guards that are on judge on a harness that asks over ACP only for some
+    calls: `fail` when one would refuse a launch there."""
+    from . import guards
+
+    reach = profile.guard_reach(guards.load(env=os.environ).on)
+    detail = reach.note
+    if reach.idle:
+        detail = f"on, and judging nothing here: {', '.join(reach.idle)}; {detail}"
+    if reach.refuse is not None:
+        detail = f"a launch is refused: {reach.refuse}; {detail}"
+    return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards",
+                           "ok" if reach.refuse is None else "fail", detail)
 
 
 def _acp_mcp_row(profile, last: object) -> moxi_doctor.Row:

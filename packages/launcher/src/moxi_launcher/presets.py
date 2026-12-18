@@ -197,6 +197,13 @@ class OffPosture(Refused):
                          "launch with --off-posture to allow it, or set it in [defaults]")
 
 
+class OffPostureFile(Refused):
+    """An ACP launch whose harness would take another permission posture from a file it
+    reads, without `--off-posture`."""
+
+    code = "off-posture"
+
+
 class NotYet(Refused):
     """A launch shape the links it needs do not take yet."""
 
@@ -3587,6 +3594,20 @@ def _check_posture_rows(harness, values, sources, defaults, off_posture) -> None
                          sources[name])
 
 
+def check_posture_files(harness: str, cwd: str, env: Mapping[str, str]) -> None:
+    """Refuse an ACP launch in `cwd`, with the launch's environment, whose profile's
+    `off_posture` names a file that gives the harness another permission posture than its
+    default."""
+    check = getattr(acp_profile(harness), "off_posture", None)
+    if not callable(check):
+        return
+    reason = check(cwd, env)
+    if reason:
+        raise OffPostureFile("target", f"{harness} over ACP would run off its default "
+                             f"permission posture: {reason}",
+                             "launch with --off-posture to allow it, or change that file")
+
+
 def _check_launch_rule(harness: str, values: Mapping[str, object]) -> None:
     """Refuse an ACP launch its profile's `launch_rule` refuses. `--off-posture` does not
     lift it; the host checks the same rule again at start, with the sign-in it reads."""
@@ -3646,6 +3667,7 @@ __all__ = [
     "NotYet",
     "NotesUnreadable",
     "OffPosture",
+    "OffPostureFile",
     "PER_SEAT",
     "PLACE",
     "PLACE_ROWS",
@@ -3668,6 +3690,7 @@ __all__ = [
     "Unsaved",
     "WARNING",
     "check",
+    "check_posture_files",
     "check_preset",
     "check_resume_brief",
     "comms_api",
