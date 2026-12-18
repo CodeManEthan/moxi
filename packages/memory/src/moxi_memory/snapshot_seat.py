@@ -28,9 +28,10 @@ same thing.
 **A nested launch.** Inside a seat memory's places point into the snapshot, so a launch
 made from inside one finds its snapshot through the caller's run folder, which
 `SNAPSHOT_ENV` names: `snapshot_plan` and `make_snapshot_run` take that folder in place of
-a name. Inside a seat a name other than the seat's own snapshot is refused, so every
-child of a seat runs on the seat's snapshot. A nested run copies the caller's protected
-paths, which were worked out in the launcher's live environment.
+a name. Inside a seat a name other than the seat's own snapshot, or a run folder of
+another, is refused, so every child of a seat runs on the seat's snapshot. A nested run
+copies the caller's protected paths, which were worked out in the launcher's live
+environment.
 
 **The protected paths** (`PROTECTED`, read with `load_protected`) are the live places on
 disk an agent in the seat must not reach, each with its kind, worked out at a top-level
@@ -182,7 +183,7 @@ def snapshot_plan(name: str | os.PathLike, *, launch_id: str, work_dir: str | os
     Raises `Refused`, with the fix, when the snapshot isn't there, was cut by a memory
     newer than this one, lacks a part a seat reads, or holds a cut list that can't be
     read, when sessions can't read through a cut list, or when inside a seat `name`
-    names another snapshot."""
+    names another snapshot or a run folder of one."""
     env = os.environ if env is None else env
     _check_launch_id(launch_id)
     work = Path(work_dir)
@@ -219,6 +220,10 @@ def _caller_run_dir(name: str | os.PathLike, env: Mapping[str, str]) -> Path | N
     given = os.fspath(name)
     if os.path.isabs(given):
         run_dir = Path(given)
+        if own is not None and _real_snapshot_dir(given) != _real_snapshot_dir(own):
+            raise Refused(f"this seat runs on its own memory snapshot, and {run_dir} is "
+                          "not a run of it",
+                          "launch from outside the seat to run on another snapshot")
     elif own is None:
         return None
     else:
@@ -232,6 +237,11 @@ def _caller_run_dir(name: str | os.PathLike, env: Mapping[str, str]) -> Path | N
         raise Refused(f"{run_dir} is not a memory snapshot seat's run folder",
                       f"name a snapshot, or the run folder {SNAPSHOT_ENV} names")
     return run_dir
+
+
+def _real_snapshot_dir(run_dir: str) -> str:
+    """The real path of the snapshot folder that holds the run folder `run_dir`."""
+    return os.path.dirname(os.path.dirname(os.path.realpath(run_dir)))
 
 
 def _snapshot_dir(name: str, env: Mapping[str, str]) -> Path:
@@ -344,6 +354,11 @@ def _variables(snapshot_dir: Path, run_dir: Path) -> dict[str, str]:
     for module in CONFIG_MODULES:
         out[f"{names.env_prefix(module)}CONFIG_HOME"] = str(snapshot_dir / snapshot.CONFIG_DIR)
     return dict(sorted(out.items()))
+
+
+def seat_variables() -> tuple[str, ...]:
+    """The name of each variable a seat's session is launched with (`SnapshotPlan.env`)."""
+    return tuple(_variables(Path(), Path()))
 
 
 def _frozen_notes(snapshot_dir: Path, found: Mapping[str, Any]) -> dict[str, Path]:

@@ -94,7 +94,7 @@ def transcript() -> Path:
     return Path(sessions.root("claude")) / "-p" / f"{SESSION}.jsonl"
 
 
-# -- what the design names -------------------------------------------------------------
+# -- reads, searches and writes of the frozen notes and of live places ------------------
 
 def test_a_read_in_the_snapshots_notes_passes_and_a_grep_at_the_snapshot_is_refused(seat):
     frozen = seat.frozen
@@ -200,6 +200,142 @@ def test_moxi_sessions_passes_and_other_moxi_verbs_are_judged(seat):
     assert seat.judge("Bash", {"command": f"moxi sessions read {word(transcript())}"}) is None
     assert seat.refused("Bash", {"command": f"moxi memory search x {word(live_notes())}"})
     assert seat.refused("Bash", {"command": f"moxi sessions root; cat {word(transcript())}"})
+
+
+def test_moxi_sessions_passes_no_redirect_into_a_live_place(seat):
+    live = word(live_notes() / "x.md")
+    for command in (f"moxi sessions read a > {live}", f"moxi sessions read a 2>> {live}",
+                    f"moxi sessions list | tee {live}"):
+        reason = seat.judge("Bash", {"command": command})
+        assert reason is not None and "a live notes folder" in reason, command
+    assert seat.judge("Bash", {"command": "moxi sessions read a > out.txt"}) is None
+
+
+def test_a_command_that_changes_a_variable_the_launch_set_is_refused(seat):
+    for name in seat.run.env:
+        for command in (f"{name}= moxi sessions read a", f"env -u {name} moxi sessions read a",
+                        f"export {name}=/x", f"unset {name}; moxi sessions read a"):
+            reason = seat.judge("Bash", {"command": command})
+            assert reason is not None and name in reason, command
+    assert seat.refused("Monitor", {"command": "env -i moxi sessions list"})
+    assert seat.refused("Bash", {"command": "unset $name"})
+    assert seat.judge("Bash", {"command": "echo $MOXI_MEMORY_SNAPSHOT"}) is None
+    assert seat.judge("Bash", {"command": "LANG=C env -u TERM sort a.md"}) is None
+
+
+def test_the_variables_the_guard_keeps_are_the_ones_a_launch_sets(seat):
+    assert set(snapshot_seat.seat_variables()) == set(seat.run.env)
+
+
+# -- every tool, link and spelling -----------------------------------------------------
+
+def test_a_tool_the_reader_doesnt_know_is_refused_on_a_live_place(seat):
+    live, mine = live_notes() / "plan.md", seat.work / "mine.md"
+    for harness, tool, form in (
+            ("claude", "Monitor", lambda p: {"command": f"tail -f {word(p)}"}),
+            ("claude", "PowerShell", lambda p: {"command": f"Get-Content '{p}'"}),
+            ("claude", "LSP", lambda p: {"operation": "hover", "filePath": str(p)}),
+            ("claude", "EnterWorktree", lambda p: {"path": str(p.parent)}),
+            ("claude", "mcp__files__read", lambda p: {"path": str(p)}),
+            ("claude", "mcp__files__read_all", lambda p: {"paths": [str(p)]}),
+            ("pi", "fetch_file", lambda p: {"target": str(p)}),
+            ("opencode", "bash", lambda p: {"command": f"cat {word(p)}"}),
+            ("opencode", "shell", lambda p: {"command": f"cat {word(p)}"})):
+        assert seat.refused(tool, form(live), harness=harness), (harness, tool)
+        assert seat.judge(tool, form(mine), harness=harness) is None, (harness, tool)
+    assert seat.judge("Agent", {"prompt": f"say what {live} held"}) is None
+
+
+def test_a_link_into_a_live_place_is_followed(seat):
+    live = live_notes()
+    for name in ("a", "b"):
+        (live / name).mkdir()
+    (live / "b" / "x.md").write_text("x")
+    (seat.work / "fl.md").symlink_to(live / "b" / "x.md")
+    (seat.work / "nl").symlink_to(live / "a")
+    (seat.work / "sub" / "deep").mkdir(parents=True)
+    up = word(os.path.relpath(live, seat.work))
+    for tool, tool_input in (("Bash", {"command": "cat fl.md"}),
+                             ("Bash", {"command": "grep -r x nl"}),
+                             ("Bash", {"command": "echo x > fl.md"}),
+                             ("Bash", {"command": "cat nl/../b/x.md"}),
+                             ("Read", {"file_path": "nl/../b/x.md"}),
+                             ("Bash", {"command": f"cat sub/*/../../{up}/b/x.md"}),
+                             ("Glob", {"pattern": f"sub/*/../../{up}/**"})):
+        assert seat.refused(tool, tool_input), tool_input
+    assert seat.judge("Bash", {"command": "cat mine.md sub/../mine.md"}) is None
+
+
+def test_a_live_path_written_in_full_is_refused_in_every_spelling(seat):
+    live, home = word(live_notes()), word(Path.home())
+    for command in (f"cat {{{live},/x}}/plan.md", f"curl file://{live}/plan.md",
+                    f"grep -f{live}/plan.md a", f"tar -C{live} -cf - .",
+                    f"docker run -v {live}:/m x"):
+        assert seat.refused("Bash", {"command": command}), command
+        assert seat.judge("Bash", {"command": command.replace(live, word(seat.work))}) \
+            is None, command
+    assert seat.refused("Glob", {"pattern": f"{{{live},{home}/x}}/**"})
+
+
+def test_a_call_that_cant_be_read_is_refused(seat):
+    no_home = {k: v for k, v in seat.env.items() if k != "HOME"}
+
+    def refused(tool, tool_input, *, env=seat.env, cwd=seat.work):
+        got = snapshot_guard.judge(turns.ToolCall(
+            harness="claude", session_id=SESSION, agent_id=None, tool=tool,
+            input=tool_input, cwd=None if cwd is None else str(cwd), env=env))
+        return got is not None and "can't judge" in got.reason
+
+    assert refused("Bash", {"command": "$(" * 3000 + "cat x" + ")" * 3000})
+    assert refused("Bash", {"command": "cat ../x.md"}, cwd=None)
+    assert refused("Read", {"file_path": "x.md"}, cwd=None)
+    assert refused("Grep", {"pattern": "x"}, cwd=None)
+    assert refused("Bash", {"command": "cat ~/x.md"}, env=no_home)
+    assert refused("Write", {"file_path": str(live_notes() / "x.md")})
+    for command in ("date", "git status"):
+        assert not refused("Bash", {"command": command}, cwd=None, env=no_home), command
+
+
+def test_a_notebook_cell_cant_be_deleted_in_the_frozen_notes(seat):
+    def delete(at):
+        return seat.judge("NotebookEdit", {"notebook_path": str(at / "a.ipynb"),
+                                           "cell_id": "1", "edit_mode": "delete"})
+
+    assert "no agent changes" in (delete(seat.notes) or "")
+    assert delete(live_notes()) is not None and delete(seat.work) is None
+
+
+def test_a_long_command_works_out_each_path_once(seat, monkeypatch):
+    for i in range(200):
+        (seat.work / "src" / "pkg" / f"m{i}").mkdir(parents=True)
+    asked: list[str] = []
+
+    def counted(real):
+        def counting(path, *a, **kw):
+            asked.append(os.fspath(path))
+            return real(path, *a, **kw)
+        return counting
+
+    for name in ("realpath", "lexists"):
+        monkeypatch.setattr(os.path, name, counted(getattr(os.path, name)))
+    command = "git add " + " ".join(f"src/pkg/m{i}/f{i}.py" for i in range(200))
+    assert seat.judge("Bash", {"command": command}) is None
+    # Each file and its folder looked up once, and the folder resolved once.
+    assert 200 <= len([p for p in asked if "pkg" in Path(p).parts]) <= 3 * 200 + 1
+
+
+def test_a_command_past_the_readers_bounds_is_refused_and_a_long_one_is_not(
+        seat, monkeypatch):
+    def judged(command):
+        return seat.judge("Bash", {"command": command})
+
+    names = " ".join(f"f{i}" for i in range(150))
+    with monkeypatch.context() as patched:
+        patched.setattr(importlib.import_module("moxi_sessions.strictread"), "LOOKUPS", 100)
+        assert "can't judge" in (judged(f"ls {names}") or "")
+    assert judged(f"ls {names}") is None
+    assert judged("cat > a.md <<'E'\n" + "a / b, {c,d}\n" * 3000 + "E\n") is None
+    assert judged("curl -d '" + '{"a":1,"b":{"c":"x/y"}},' * 800 + "' x") is None
 
 
 # -- loopback --------------------------------------------------------------------------

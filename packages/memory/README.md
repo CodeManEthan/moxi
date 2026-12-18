@@ -424,7 +424,7 @@ the session table and recall log copied in, the run's lock held while the run is
 until its maker lets it go, and the run's protected paths, worked out in the launch's own
 environment. The snapshot itself is never written, so any number of runs, at once or
 later, see the same thing. A launch from inside a seat runs on the seat's snapshot; a
-name other than its own is refused there. A snapshot whose cut list can't be read, or
+name other than its own, or another snapshot's run folder, is refused there. A snapshot whose cut list can't be read, or
 that a newer memory cut, is refused.
 
 **The protected paths** are the live places an agent in a seat must not reach, each with
@@ -442,22 +442,47 @@ snapshot's config copy; it never acts outside a seat. Before a call runs it refu
 - a call that names a path in a protected place, outside its exceptions, a read and a
   write alike;
 - a search from a folder holding a protected place (a Grep or Glob, Pi's `grep`, `find`
-  and `ls`, every shell word, and a shell command's working folder): your home folder,
-  `/`, a drive's root or the snapshot's own folder, whatever their exceptions;
+  and `ls`, every shell word, a path given to any tool but the file tools, and a shell
+  command's working folder): your home folder, `/`, a drive's root or the snapshot's own
+  folder, whatever their exceptions;
 - a write (Write, Edit, MultiEdit, NotebookEdit, a Codex patch, OpenCode's and Pi's
   `write` and `edit`) anywhere in the snapshot: its frozen notes can be read, not
   changed;
+- a command that sets or unsets a variable the launch set for the seat, by an assignment,
+  `env`, `export`, `unset` or the like, since a `moxi` command would then read live
+  places;
 - a loopback address (`localhost`, `127.0.0.1`, `::1` and the like) in any call but the
   file tools, since Moxi's pages and connector answer there with live memory and sessions.
 
 So a Read in the snapshot's notes passes, and a Grep at the snapshot's folder is
 refused. The refusal points to the frozen notes, `moxi sessions read` and `moxi memory
-search`, and names no snapshot. A shell command running `moxi sessions` passes whatever
-paths it names, since in a seat sessions reads only through the cut list. The guard reads
-a call's paths with sessions' reader, the one its transcript-read guard uses, and covers
-every call of Claude Code and Pi and Codex's and OpenCode's shell and write calls. It
-fails closed: a call it can't judge is refused. It is a nudge, not a wall: a path built
-while a command runs (`python -c` joining strings) gets past it.
+search`, and names no snapshot.
+
+A path is judged as written and by its real path, so a link into a live place, a bare
+word that is one and a `..` after one are followed. The guard reads a call's paths with
+sessions' reader, the one its transcript-read guard uses, in its strict reading (see
+[sessions' README](https://github.com/CodeManEthan/moxi/blob/main/packages/sessions/README.md#the-roots-a-call-reaches)).
+A shell command running `moxi sessions` passes whatever paths its own arguments name,
+since in a seat sessions reads only through the cut list; its assignments and redirects
+are judged like any command's.
+
+What it reads depends on the harness:
+
+| Harness | Calls the guard reads |
+|---|---|
+| Claude Code, Pi | every call: the file tools and the shells by their own fields, any other tool (Monitor, LSP, an MCP or custom tool) by its input, a `command` as shell text and any string that is a path as one |
+| Codex | its shell and `apply_patch`; not its MCP or other tools |
+| OpenCode | its shell, `write` and `edit`; not its `read`, `grep`, `glob` or other tools |
+| any other | none |
+
+It fails closed: a call it can't judge is refused, such as a command nested too deep to
+read, a relative path in a call with no working folder, a `~` with no home, a `..` after a
+wildcard, a write whose file can't be read, or a command naming more than some ten thousand
+files. It is a nudge, not a wall. These get past
+it: a path built while a command runs (`python -c` joining strings, a variable, a
+substitution); one inside a quoted program or message, or in a heredoc's text; one
+relative to a folder the command changed to; a link that a wildcard finds; and prose that
+mentions a path, such as a subagent's prompt.
 
 **The runs ledger.** In a seat memory's listener writes the session's id to
 `snapshots/runs.jsonl` in memory's live data folder, at its start and at each turn's

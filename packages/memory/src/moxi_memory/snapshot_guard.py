@@ -16,27 +16,43 @@ count (memory's live data folder holds the snapshots, and the seat's snapshot's 
   sessions' local-path cut reads, `find_loopback`), where Moxi's pages and connector
   answer with live memory and sessions: a shell command, a web or MCP tool, any call but
   the file tools (`NO_ADDRESS`), whose text names files, not addresses;
+- a command in it sets or unsets a variable the launch set for the seat
+  (`snapshot_seat.seat_variables`), through an assignment, `env`, `export`, `unset` or
+  the like (`changed_env`), since a `moxi` command would then read live places;
 - a path it names, or a file it writes, is at or under a protected entry and under none
   of its exceptions, compared as written and by its real path;
 - it searches below a path (a `Grep` or `Glob`, Pi's `grep`, `find` and `ls`, every
-  shell word, and a shell command's or a pathless `Grep`'s working folder) and a
-  protected entry lies at or under it, whatever its exceptions: `~`, `/`, a drive's root
-  or any folder holding one;
+  shell word, a path in the input of a tool the reader doesn't know, and a shell
+  command's or a pathless `Grep`'s or `Glob`'s working folder) and a protected entry lies
+  at or under it, whatever its exceptions: `~`, `/`, a drive's root or any folder holding
+  one;
 - it writes (Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, a Codex
   patch, OpenCode's and Pi's `write` and `edit`) anywhere under the snapshot, whose
   frozen notes are open to reads, not writes.
 
 The paths a call names are read by sessions' reader, the one its transcript-read guard
-uses (`named_under`, interface 12), with turns' `touched_files` for the files a write
-call touches. A shell command running `moxi sessions` passes whatever paths it names
-(`ESCAPES`): in a seat sessions reads past sessions only through the snapshot's cut list.
+uses, in its strict reading (`named_under` with `strict`, interface 12), which reads any
+tool by its input: a `command` as shell text, and any string that is a path. A shell
+command running `moxi sessions` passes whatever paths its own arguments name (`ESCAPES`):
+in a seat sessions reads past sessions only through the snapshot's cut list. Its leading
+assignments and its redirects are judged like any command's.
+
+**What it covers** (`CALLS`). Every call of Claude Code and Pi, Codex's shell and patches,
+and OpenCode's shell and writes. Codex's other tools and OpenCode's `read`, `grep`,
+`glob` and other tools are not read, and no call of any other harness is.
 
 **Fail closed.** It acts only in a test seat, so a call it can't judge is refused: a run
-folder whose protected paths don't read, a Pi path Pi's reader can't place, a sessions
-without the reader. Its guard's `on_error` is `deny` as well.
+folder whose protected paths don't read, a sessions without the reader, and what the
+strict reading can't read (a command nested too deep, a relative path with no working
+folder, a `~` with no home, a `..` after a wildcard, a write whose file doesn't read, a
+Pi path Pi's reader can't place, a call past the reader's bounds, such as one naming more
+than some ten thousand files). Its guard's `on_error` is `deny` as well.
 
-**A nudge, not a wall.** A path built at run time (`python -c` joining strings) gets
-past any reader of calls, as it gets past the transcript-read guard.
+**A nudge, not a wall.** These get past it, as past any reader of calls: a path built
+while a command runs (`python -c` joining strings, a variable, a substitution), one
+inside a quoted program or message or a heredoc's text, one relative to a folder the
+command changed to, a link a wildcard finds, and prose that mentions a path, such as a
+subagent's prompt.
 
 Importing this module imports only the standard library; memory, sessions and turns load
 at the first call that needs them.
@@ -66,9 +82,14 @@ NO_ADDRESS = {"claude": frozenset({"Edit", "Glob", "Grep", "MultiEdit", "Noteboo
               "codex": frozenset({"apply_patch"}),
               "opencode": frozenset({"edit", "write"}),
               "pi": frozenset({"edit", "find", "grep", "ls", "read", "write"})}
-#: The `moxi` verbs whose shell commands pass whatever paths they name.
+#: The tools that write a file, per harness.
+WRITES = {"claude": frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"}),
+          "codex": frozenset({"apply_patch"}),
+          "opencode": frozenset({"edit", "write"}),
+          "pi": frozenset({"edit", "write"})}
+#: The `moxi` verbs whose shell commands pass whatever paths their arguments name.
 ESCAPES = ("sessions",)
-#: sessions' interface that offers `named_under` and `find_loopback`.
+#: sessions' interface that offers `named_under`, `changed_env` and `find_loopback`.
 SESSIONS_INTERFACE = 12
 #: How each kind of protected entry is named in a refusal.
 KIND_SAYS = {"history": "harness history file", "module": "Moxi module folder",
@@ -82,6 +103,8 @@ _SEAT = (" This session runs on a snapshot: memory, past sessions and notes as t
 REACHED = _SAYS + "this call reaches {path}, a live {kind}." + _SEAT
 WRITTEN = (_SAYS + "this call writes under {snapshot}, the snapshot this session runs on, "
            "which no agent changes." + _SEAT)
+CHANGED = (_SAYS + "this command sets or unsets {name}, which this session was launched with "
+           "to keep it on its snapshot." + _SEAT)
 LOOPBACK = (_SAYS + "this call names {address}, a loopback address, where Moxi's pages "
             "and connector answer with live memory and sessions." + _SEAT)
 BROKEN = (_SAYS + "the guard can't judge this call ({reason}), and in a snapshot seat it "
@@ -143,10 +166,13 @@ def decide(call) -> str | None:
                 return LOOPBACK.format(address=address, notes=notes)
     roots, exceptions, kinds = _roots(protected.entries)
     try:
+        changed = sessions.changed_env(call, _seat_variables())
+        if changed is not None:
+            return CHANGED.format(name=changed, notes=notes)
         reached = sessions.named_under(call, roots, reach=True, escapes=ESCAPES,
-                                       exceptions=exceptions)
-        written = (sessions.named_under(call, [protected.snapshot_dir])
-                   if _writes(call) else ())
+                                       exceptions=exceptions, strict=True)
+        written = (sessions.named_under(call, [protected.snapshot_dir], strict=True)
+                   if tool in WRITES.get(harness, ()) else ())
     except ValueError as exc:
         return BROKEN.format(reason=str(exc))
     if reached:
@@ -209,11 +235,10 @@ def _notes_dir_name() -> str:
     return NOTES_DIR
 
 
-def _writes(call) -> bool:
-    """Whether `call` writes a file, as turns' `touched_files` reads it."""
-    from moxi_turns import touched_files
+def _seat_variables() -> tuple[str, ...]:
+    from .snapshot_seat import seat_variables
 
-    return bool(touched_files(call))
+    return seat_variables()
 
 
 def _texts(value: object) -> Iterable[str]:
@@ -239,6 +264,7 @@ __all__ = [
     "SESSIONS_INTERFACE",
     "SETTING",
     "SNAPSHOT_ENV",
+    "WRITES",
     "decide",
     "in_seat",
     "judge",

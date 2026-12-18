@@ -288,6 +288,30 @@ def test_inside_a_seat_another_snapshot_is_refused(tmp_path):
                                         env=seat_env(outer))
 
 
+def test_inside_a_seat_another_snapshots_run_dir_is_refused(tmp_path):
+    cut("p5")
+    cut("p6")
+    with (snapshot_seat.make_snapshot_run("p5", launch_id="outer", work_dir=tmp_path) as outer,
+          snapshot_seat.make_snapshot_run("p5", launch_id="beside", work_dir=tmp_path) as beside,
+          snapshot_seat.make_snapshot_run("p6", launch_id="other", work_dir=tmp_path) as other):
+        env = seat_env(outer)
+        link = outer.run_dir.parent / "link"
+        link.symlink_to(other.run_dir)
+        climbed = (f"{outer.run_dir}/../../../{other.run_dir.parent.parent.name}"
+                   f"/{snapshot.RUNS_DIR}/other")
+        for run_dir in (other.run_dir, str(other.run_dir), link, climbed):
+            with pytest.raises(snapshot.Refused, match="its own memory snapshot"):
+                snapshot_seat.snapshot_plan(run_dir, launch_id="inner", work_dir=tmp_path,
+                                            env=env)
+            with pytest.raises(snapshot.Refused, match="its own memory snapshot"):
+                snapshot_seat.make_snapshot_run(run_dir, launch_id="inner",
+                                                work_dir=tmp_path, env=env)
+        for run in (outer, beside):
+            plan = snapshot_seat.snapshot_plan(run.run_dir, launch_id="inner",
+                                               work_dir=tmp_path, env=env)
+            assert plan.snapshot_dir == outer.run_dir.parent.parent
+
+
 # -- refusals ---------------------------------------------------------------------------
 
 def test_a_snapshot_that_isnt_there_is_refused_with_the_cut_as_its_fix(tmp_path):
