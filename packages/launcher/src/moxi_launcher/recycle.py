@@ -692,7 +692,10 @@ CACHE_ROOTS: dict[str, str | None] = {
     "pi": None,
 }
 #: The keys of a turns host's session answer that cache's read takes as they are.
-HOST_REPORT_KEYS = ("agent_model", "cache_source")
+HOST_REPORT_KEYS = (
+    "agent_model",
+    "cache_source",
+)
 #: The harnesses whose clear never acts on a `cold` read of code `CHANGED`: a model the
 #: person picked in the window is theirs, and so is its cache.
 CLEAR_SKIPS_CHANGED = frozenset({"opencode"})
@@ -970,12 +973,19 @@ def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-__all__ = ["BLOCKED_REFUSALS", "BUSY_WORDS", "CHANGED", "CLEAR_SKIPS_CHANGED", "COMPACT_OPEN_S", "COMPACT_SHUT_S",
+__all__ = ["BLOCKED_REFUSALS", "BUSY_WORDS",
+           "CHANGED",
+           "CLEAR_SKIPS_CHANGED",
+           "COMPACT_OPEN_S", "COMPACT_SHUT_S",
            "COMPACT_UNKNOWN", "COMPACT_WAIT_S", "CROSSING_BUSY_S", "EXPIRY",
-           "FAILED_REFUSALS", "HOST_REPORT_KEYS", "QUIET_REFUSALS", "RAN", "RELAUNCH_LINE",
+           "FAILED_REFUSALS",
+           "HOST_REPORT_KEYS",
+           "QUIET_REFUSALS", "RAN", "RELAUNCH_LINE",
            "SCRATCH_RECYCLE", "SHELLS_IDLE_S", "STOP_SHELLS", "SWEEP_BUSY_S", "UNCONFIRMED",
            "Asked", "CacheUnloadable", "Stretch", "Verdict", "ask_expiry", "at_work", "cache_read",
            "claude_projects", "clear_expired", "codex_sessions", "compact_due",
-           "crossing_line", "end", "host_report", "is_scratch_relaunch", "on_crossing", "open_log", "resolved",
+           "crossing_line", "end",
+           "host_report",
+           "is_scratch_relaunch", "on_crossing", "open_log", "resolved",
            "stops_shells",
            "stretch_fact", "sweep_log", "swept", "verdict_of"]
