@@ -299,6 +299,8 @@ def test_a_harness_that_does_not_choose_its_length_keeps_every_row(chooser, monk
 def test_a_harness_that_chooses_its_length_has_a_main_limit_and_only_fixed_room_keys():
     assert windows.CHOSEN_LENGTH <= windows.MAIN_LIMIT.keys()
     assert {key for keys in windows.READERS.values() for key in keys} <= {"5h", "7d"}
+    assert all("5h" not in windows.READERS.get(harness, ())
+               for harness in windows.CHOSEN_LENGTH)
 
 
 def test_a_kind_with_no_duration_is_its_own_row_and_keeps_its_dollars():
