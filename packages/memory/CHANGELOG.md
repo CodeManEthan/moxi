@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- `moxi memory snapshot add NAME --at TIME` cuts a memory snapshot: a named, read-only
+  copy of what recall reads as it stood just before a moment, for hand tests whose
+  prompt later sessions have already seen. It holds a copy of the index trimmed to the
+  rows and tool-result tails dated before the moment and purged so no byte of it holds
+  the text the trims took out; sessions' cut list of the Claude Code, Codex and Pi
+  transcript files with the byte each is read to (a record dated before the moment that
+  sits after a later-dated one is left out of both); the session table and recall log as
+  they stood; each notes folder as at the moment; config copies pointed at those parts;
+  and a manifest and `excluded.jsonl` that hold no record text. It lives in the new
+  `snapshots` folder of memory's data folder, declared as a store, and an uninstall's
+  purge asks about it. The cut runs no ingest, writes nothing live, and refuses until
+  the live index has caught up to the moment. Every index writer refuses a snapshot's
+  index (meta `snapshot_at`).
+- Markers: a session whose records before the moment hold a line of a marker file
+  (config `snapshot.marker_files`, `--markers`) or the prompt's opening is cut just
+  before the first, keeping its lead-up, and a notes file holding one is left out;
+  `--sweep-transcripts` also reads the transcript files. A marker in a message the person
+  typed refuses the cut until `--cut-session`, `--keep-session` or `--exclude-session`
+  settles it.
+- `--prompt-file` turns on the review: the records of the days before the moment most
+  likely to carry the prompt or its plan (its opening, and the records sharing most of
+  its words, rarer words weighing more), listed for the person to settle before the cut
+  runs. The manifest keeps a SHA-256 of the prompt, never its text.
+- New settings `snapshot.exclude_notes`, `snapshot.notes_dirs`, `snapshot.marker_files`,
+  `snapshot.marker_min_words` (8), `snapshot.review_days` (7) and
+  `snapshot.review_shown` (30). memory needs moxi-sessions with interface 12 and
+  moxi-notes with interface 3 to cut one.
+
 - A report's `[session <id>]` reference is checked through the index's indexes, so the
   check no longer reads the whole `rows` table and stays quick on a large index. The
   index gains two indexes for it (schema 4): sources by session id, and subagent rows by

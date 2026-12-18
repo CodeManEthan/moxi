@@ -9,8 +9,11 @@
     moxi memory status [--json]
     moxi memory export [--root DIR] [--to DIR] [--no-push]
     moxi memory import DIR
-    moxi memory snapshot add NAME --at TIME [--exclude-notes GLOB]... [--exclude-session ID]...
-                                 [--notes-dir DIR]...
+    moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]...
+                                 [--exclude-notes GLOB]... [--exclude-session ID]...
+                                 [--keep-session ID]... [--cut-session ID]...
+                                 [--keep-notes PATH]... [--notes-dir DIR]...
+                                 [--sweep-transcripts]
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -53,8 +56,9 @@ While the index came from an export, `ingest` and `reindex` say so and exit 1.
 
 `snapshot add` cuts a memory snapshot named NAME as everything stood just before TIME
 (`moxi_memory.snapshot`): it prints a line for each part it froze, then the snapshot's
-folder, and exits 0; a cut it refuses prints why with the fix and exits 3, having left
-nothing behind.
+folder, and exits 0; a cut it refuses prints why, with each record still to settle and
+the fix, and exits 3, having left nothing behind. With `--prompt-file` it reviews the
+records most likely to carry the prompt or its plan (`moxi_memory.snapshot_review`).
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
@@ -553,7 +557,11 @@ def _snapshot(args, out, prog: str) -> int:
         return codes.USAGE
     ask = snapshot.Ask(name=args.name, at=at, exclude_notes=tuple(args.exclude_notes),
                        exclude_sessions=tuple(args.exclude_session),
-                       notes_dirs=tuple(args.notes_dir))
+                       notes_dirs=tuple(args.notes_dir), prompt_file=args.prompt_file,
+                       markers=tuple(args.markers), keep_sessions=tuple(args.keep_session),
+                       cut_sessions=tuple(args.cut_session),
+                       keep_notes=tuple(args.keep_notes),
+                       sweep_transcripts=args.sweep_transcripts)
     try:
         added = snapshot.add(ask, say=lambda line: print(line, file=out))
     except snapshot.Refused as exc:
@@ -694,11 +702,31 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                         "after it left out. Set it at or before the first record that "
                         "planned the test, not at the prompt's own time. A time as Moxi "
                         "shows one, ISO 8601 or epoch seconds")
+    p.add_argument("--prompt-file", metavar="FILE",
+                   help="the test prompt's text: lists the records before TIME most "
+                        "likely to carry it or its plan, each to settle before the cut "
+                        "runs, and marks its opening. Only its SHA-256 is kept")
+    p.add_argument("--markers", action="append", default=[], metavar="FILE",
+                   help="a file of marker lines, beside config snapshot.marker_files: a "
+                        "session holding one is cut just before it, a notes file holding "
+                        "one left out (repeatable)")
+    p.add_argument("--sweep-transcripts", action="store_true",
+                   help="also read every transcript file up to TIME for the markers, not "
+                        "only the index; takes minutes on a large machine")
     p.add_argument("--exclude-notes", action="append", default=[], metavar="GLOB",
                    help="leave out notes files this glob under a notes folder matches, "
                         "beside config snapshot.exclude_notes (repeatable)")
     p.add_argument("--exclude-session", action="append", default=[], metavar="ID",
                    help="leave this session out whole (repeatable)")
+    p.add_argument("--keep-session", action="append", default=[], metavar="ID",
+                   help="settle this session as unrelated: kept up to TIME, a marker in it "
+                        "not applied (repeatable)")
+    p.add_argument("--cut-session", action="append", default=[], metavar="ID",
+                   help="cut this session just before a marker in a message the person "
+                        "typed (repeatable)")
+    p.add_argument("--keep-notes", action="append", default=[], metavar="PATH",
+                   help="settle this notes file as unrelated: its path, or its path under "
+                        "its notes folder (repeatable)")
     p.add_argument("--notes-dir", action="append", default=[], metavar="DIR",
                    help="also freeze this notes folder outside the notes root, beside "
                         "config snapshot.notes_dirs (repeatable)")

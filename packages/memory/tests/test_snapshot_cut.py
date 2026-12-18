@@ -273,17 +273,21 @@ T = api.testing
 START = float(int(time.time()) - 86_400)
 #: The moment the index tests cut at, a little after they start.
 AT = START + 100
-KEPT, EXCLUDED, LATER = ("0190b000-0000-7000-8000-00000000a001",
-                         "0190b000-0000-7000-8000-00000000a002",
-                         "0190b000-0000-7000-8000-00000000a003")
+KEPT, EXCLUDED, LATER, MARKED = ("0190b000-0000-7000-8000-00000000a001",
+                                 "0190b000-0000-7000-8000-00000000a002",
+                                 "0190b000-0000-7000-8000-00000000a003",
+                                 "0190b000-0000-7000-8000-00000000a004")
 #: Words made up for the test that the snapshot must not hold in any byte: text dated at
 #: or after the moment, text dated before it that sits after a later-dated line, a
-#: subagent's file the cut list holds none of, a session left out by name, and a session
-#: begun after the moment.
+#: subagent's file the cut list holds none of, a session left out by name, a session
+#: begun after the moment, and a marker line with what follows it in its session.
 GONE = ("vorplenty", "glimbrask", "skelvane", "quorvex", "fennastrel", "plimsoddle",
-        "drevanick")
-#: Words dated before the moment, which the snapshot's index keeps.
-KEEP = ("brackenfold", "tillowmere")
+        "drevanick", "cindertak", "morrowisk")
+#: Words dated before the moment, which the snapshot's index keeps: the last of them in
+#: the lead-up of the session cut at a marker.
+KEEP = ("brackenfold", "tillowmere", "haspelune")
+#: A marker line, as a hand-test set holds one.
+MARKER = "please compare the cindertak wording against the narrow one we used before"
 
 
 def walk():
@@ -328,6 +332,14 @@ def plant():
     later._count = 3000
     later.user("drevanick began after the moment")
     later.write()
+    marked = T.ClaudeTranscript(root, session_id=MARKED, start=START)
+    marked._count = 4000
+    marked.user("haspelune is the lead-up to the marker")
+    marked.assistant(f"the plan: {MARKER}")
+    request = marked.request()
+    call = request.tool_use("Bash", {"command": "ls"})
+    marked.tool_result(call, "morrowisk followed the marker before the moment")
+    marked.write()
     walk()
 
 
@@ -357,11 +369,14 @@ def frozen_env(added):
     return {**os.environ, "MOXI_MEMORY_CACHE_HOME": str(added.path / snapshot.CACHE_DIR)}
 
 
-def test_no_word_made_at_or_after_the_moment_is_in_any_byte_of_the_snapshot():
+def test_no_word_made_at_or_after_the_moment_is_in_any_byte_of_the_snapshot(tmp_path):
     plant()
     assert {w for w, _ in found_words(index.index_dir(), GONE + KEEP)} == set(GONE + KEEP)
+    markers = tmp_path / "prompts.md"
+    markers.write_text(MARKER + "\n")
     before = live_files()
-    added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED,)))
+    added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED,),
+                             markers=(str(markers),)))
     assert found_words(added.path, GONE) == []
     assert live_files() == before
     with index.open_read(frozen_env(added)) as reader:
@@ -371,7 +386,7 @@ def test_no_word_made_at_or_after_the_moment_is_in_any_byte_of_the_snapshot():
                 "SELECT count(*) FROM tails_fts WHERE tails_fts MATCH ?",
                 (word, word)).fetchall() != [(0,), (0,)], word
         sessions = {r[0] for r in reader.conn.execute("SELECT session_id FROM rows")}
-        assert sessions == {KEPT}
+        assert sessions == {KEPT, MARKED}
         assert reader.conn.execute("SELECT max(time) FROM rows").fetchone()[0] < AT
 
 
@@ -399,7 +414,7 @@ def test_the_index_copy_records_the_moment_and_its_roots_answered_at_it():
         assert float(index.meta_get(conn, "last_walk.claude")) == AT
         assert conn.execute("SELECT max(read) FROM sources").fetchone()[0] <= AT
         held = {r[0] for r in conn.execute("SELECT DISTINCT session_id FROM sources")}
-        assert held == {KEPT}
+        assert held == {KEPT, MARKED}
         claude = roots.read(conn, "claude")
         assert [r.path for r in claude] == [str(api.root("claude"))]
         assert all(r.answered and r.listed_whole and r.last_walk_at == AT and not r.retry
@@ -412,9 +427,9 @@ def test_the_index_copy_records_the_moment_and_its_roots_answered_at_it():
         got = conn.execute("SELECT session_id, newest FROM sessions").fetchall()
     finally:
         conn.close()
-    assert [sid for sid, _ in got] == [KEPT] and got[0][1] < AT
+    assert sorted(sid for sid, _ in got) == [KEPT, MARKED] and all(n < AT for _, n in got)
     got = manifest(added)["index"]
-    assert got["sessions"] == 1 and got["sessions_left_out"] >= 2
+    assert got["sessions"] == 2 and got["sessions_left_out"] >= 2
 
 
 def test_the_snapshots_index_refuses_a_writer():
@@ -480,7 +495,7 @@ def test_a_session_whose_transcript_cant_be_read_again_leaves_the_index_whole(mo
         raise api.Unreadable("gone mid-read")
 
     monkeypatch.setattr(api, "records", unreadable)
-    added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED,)))
+    added = snapshot.add(ask("p5", at=AT, exclude_sessions=(EXCLUDED, MARKED)))
     assert found_words(added.path, GONE + KEEP) == []
     excluded = [json.loads(line) for line in
                 (added.path / snapshot.EXCLUDED).read_text().splitlines()]

@@ -38,11 +38,15 @@ SQLite's online backup over read-only connections, sessions writes the cut list 
 part folder, and notes writes its export there. Before anything is copied, the live index
 must have read everything dated before the moment (`snapshot_index.check_caught_up`).
 
-The steps, in order: the checks; the index copy; the state copy; the cut list; the index
-trims, which read the cut list; the state template, from the trimmed index; the notes;
-the index's records; the config copies; the manifest and `excluded.jsonl`; the purge of
-the index copy and the state template; their seal; the files made read-only; and the
-rename.
+The steps, in order: the checks, with the markers read and, given a prompt file, the
+review's look at the live index (`snapshot_review.prepare`); the index copy; the state
+copy; the notes; the settling (`snapshot_review.settle`): the marker hits in the index
+copy and, when asked, the transcripts, the marked notes files dropped, the review's look
+at the frozen notes, and a refusal while any hit or listed record is unsettled; the cut
+list, with each session cut at a marker cut at its own moment; the index trims, which
+read the cut list; the state template, from the trimmed index; the index's records; the
+config copies; the manifest and `excluded.jsonl`; the purge of the index copy and the
+state template; their seal; the files made read-only; and the rename.
 
 Memory takes `fcntl` locks and runs only on Linux and macOS, so snapshots exist there;
 this module's own locks go through `moxi.files`.
@@ -121,6 +125,12 @@ class Ask:
     exclude_notes: tuple[str, ...] = ()
     exclude_sessions: tuple[str, ...] = ()
     notes_dirs: tuple[str, ...] = ()
+    prompt_file: str | None = None
+    markers: tuple[str, ...] = ()
+    keep_sessions: tuple[str, ...] = ()
+    cut_sessions: tuple[str, ...] = ()
+    keep_notes: tuple[str, ...] = ()
+    sweep_transcripts: bool = False
 
 
 @dataclass(frozen=True)
@@ -225,8 +235,9 @@ def add(ask: Ask, *, env: Mapping[str, str] | None = None,
         raise Refused(f"a snapshot named {ask.name} exists", "choose another name")
     notes_dirs = _notes_dirs(ask, config)
     exclude_notes = (*config["snapshot.exclude_notes"], *ask.exclude_notes)
-    from . import snapshot_index
+    from . import snapshot_index, snapshot_review
 
+    review = snapshot_review.prepare(ask, config, env=env)
     snapshot_index.check_caught_up(ask.at, env=env)
     with _cutting(env) as (snapshot_id, part):
         cut = _Cut(ask, snapshot_id, part, snapshots_dir(env) / snapshot_id, env)
@@ -235,13 +246,22 @@ def add(ask: Ask, *, env: Mapping[str, str] | None = None,
         template = part / STATE_TEMPLATE_DIR / _state_name()
         copy_state(template, env=env)
         runs = ledger_sessions(env)
-        _cut_list(cut, exclude_sessions=(*ask.exclude_sessions, *runs))
+        held = _notes(cut, notes_dirs, exclude_notes)
+        settled = snapshot_review.settle(
+            review, ask, db=db, runs=runs, config=config, say=say,
+            copies=snapshot_review.notes_copies(part, cut.manifest["notes"]))
+        _settled(cut, settled)
+        _cut_list(cut, exclude_sessions=(*ask.exclude_sessions, *runs),
+                  session_cuts=settled.session_cuts)
         trimmed = snapshot_index.trim(db, at=ask.at, cut_list=part / CUT_LIST,
+                                      session_cuts=settled.session_cuts,
                                       exclude_sessions=ask.exclude_sessions, runs=runs)
         _index(cut, trimmed)
         make_state_template(part / STATE_TEMPLATE_DIR, at=ask.at, kept=trimmed.kept,
+                            session_cuts=settled.session_cuts,
+                            left_out=(*ask.exclude_sessions, *runs,
+                                      *(s for _, s in trimmed.left_out)),
                             env=env)
-        held = _notes(cut, notes_dirs, exclude_notes)
         snapshot_index.write_records(db, at=ask.at, name=ask.name, cut_list=part / CUT_LIST)
         write_config_copies(part / CONFIG_DIR, final=cut.final, env=env,
                             notes_root=held)
@@ -369,13 +389,16 @@ def copy_state(dest: Path, *, env: Mapping[str, str] | None = None) -> None:
 
 def make_state_template(template_dir: Path, *, at: float,
                         kept: Mapping[tuple[str, str], float],
+                        session_cuts: Mapping[str, float] | None = None,
+                        left_out: Iterable[str] = (),
                         env: Mapping[str, str] | None = None) -> None:
     """Make the state template in `template_dir` from the state copy already there: the
     session table keeps only the sessions `kept` names (`(harness, session id)` to the
     time of the last row the trimmed index keeps for it), each with `newest` set to that
     time and `written` to no later than `at`; the tables in `EMPTIED_TABLES` are emptied;
-    and the lines of the earlier recalls' log dated before `at` are copied from the live
-    state. A line with no time is left out."""
+    and the lines of the earlier recalls' log dated before `at`, or before the earlier
+    moment `session_cuts` gives the log's session, are copied from the live state, but
+    for the sessions `left_out` names. A line with no time is left out."""
     from moxi import store
 
     from . import state
@@ -397,10 +420,12 @@ def make_state_template(template_dir: Path, *, at: float,
                                  (newest, at, harness, session_id))
     finally:
         conn.close()
-    _copy_recall_log(template_dir, at=at, env=env)
+    _copy_recall_log(template_dir, at=at, cuts=session_cuts or {}, left_out=set(left_out),
+                     env=env)
 
 
-def _copy_recall_log(template_dir: Path, *, at: float, env) -> None:
+def _copy_recall_log(template_dir: Path, *, at: float, cuts: Mapping[str, float],
+                     left_out: set[str], env) -> None:
     from moxi import files
 
     from . import recalls
@@ -411,11 +436,14 @@ def _copy_recall_log(template_dir: Path, *, at: float, env) -> None:
     except OSError:
         return
     for path in found:
+        if path.stem in left_out:
+            continue
+        moment = min(at, cuts.get(path.stem, at))
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:
             continue
-        kept = [raw for raw in text.splitlines() if _dated_before(raw, at)]
+        kept = [raw for raw in text.splitlines() if _dated_before(raw, moment)]
         if kept:
             files.atomic_write(template_dir / recalls.DIR_NAME / recalls.LOG / path.name,
                                "\n".join(kept) + "\n", mode=0o600)
@@ -447,6 +475,25 @@ def _index(cut: _Cut, trimmed) -> None:
                      f"the moment and {trimmed.rows_past_cut + trimmed.tails_past_cut} "
                      f"past a transcript's cut taken out; {len(trimmed.left_out)} "
                      "sessions left out whole")
+
+
+def _settled(cut: _Cut, settled) -> None:
+    """The settling's manifest tables, its notes files left out, and its lines."""
+    from .snapshot_review import MARKER
+
+    cut.manifest["review"] = settled.review
+    cut.manifest["markers"] = settled.markers
+    for path in settled.notes_left_out:
+        cut.excluded.append({"notes": path, "why": MARKER})
+    found = settled.markers["sessions"]
+    if found or settled.notes_left_out:
+        cut.lines.append(f"markers: {len(settled.session_cuts)} sessions cut just before "
+                         f"their first marker, {len(found) - len(settled.session_cuts)} "
+                         f"settled otherwise, {len(settled.notes_left_out)} notes files "
+                         "left out")
+    if settled.review.get("ran"):
+        cut.lines.append(f"review: {len(settled.review['listed'])} records listed, each "
+                         "settled")
 
 
 def _cut_list(cut: _Cut, *, exclude_sessions: Iterable[str],
@@ -592,7 +639,12 @@ def _write_own_files(cut: _Cut, *, exclude_notes: Sequence[str]) -> None:
         "cut_at": time.time(), "schema": len(index.SCHEMA), "versions": _versions(),
         "params": {"exclude_notes": list(exclude_notes),
                    "exclude_sessions": list(ask.exclude_sessions),
-                   "notes_dirs": list(ask.notes_dirs)},
+                   "notes_dirs": list(ask.notes_dirs),
+                   "prompt_file": ask.prompt_file, "markers": list(ask.markers),
+                   "keep_sessions": list(ask.keep_sessions),
+                   "cut_sessions": list(ask.cut_sessions),
+                   "keep_notes": list(ask.keep_notes),
+                   "sweep_transcripts": ask.sweep_transcripts},
         "runs_left_out": len(ledger_sessions(cut.env)),
         **cut.manifest,
     }
