@@ -96,6 +96,8 @@ for line in sys.stdin:
             },
         })
     elif method == "session/new":
+        if delay := os.environ.get("FAKE_ACP_SESSION_NEW_DELAY"):
+            time.sleep(float(delay))
         news += 1
         session_id = str(uuid.uuid4())
         clear_kind = os.environ.get("FAKE_ACP_CLEAR_OPTIONS") if news > 1 else None

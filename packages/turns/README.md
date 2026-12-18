@@ -128,7 +128,17 @@ field does not cover that call; `moxi doctor turns` names the guard and field. `
 not carry usable call input or cannot be distinguished from an outside-folder request. The
 launch and doctor name one only when an enabled call-step guard covers it. OpenCode sends no
 permission request for a subagent's calls; turns' OpenCode plugin judges those where it is
-placed. A refusal ends OpenCode's turn.
+placed. Where an enabled call-step guard covers a call OpenCode makes and that plugin is not
+going to load in the launch — not placed for the launch's config folder, its settings don't
+name this turns' ping, `OPENCODE_PURE` is set, or the command carries `--pure` — the launch
+is refused before anything starts, naming each such guard, saying a subagent's calls would
+go unchecked, and giving the command or setting that fixes it; `moxi doctor turns` reports
+the same refusal in the same words. A placed plugin that doesn't make its first contact
+before the first prompt ends the session with that same reason. The first launch after the
+plugin is placed can take a minute or more while OpenCode gets its own plugins ready. With
+the plugin loaded, a main agent's call that passes is judged twice: once by the plugin
+before it runs, and once by the host at the forced ask. This ACP path is proved on Linux
+only so far. A refusal ends OpenCode's turn.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a

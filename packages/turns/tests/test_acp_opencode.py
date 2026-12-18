@@ -271,6 +271,24 @@ def test_a_guarded_launch_refuses_when_the_plugin_will_not_load(
     assert part in text and way_out in text
 
 
+def test_a_settings_mismatch_refuses_a_guarded_launch(monkeypatch):
+    rules = [*BASE, ("bash", "*", "allow")]
+    ran = Cli({"build": ("primary", rules, {})})
+    monkeypatch.setattr(opencode, "run_opencode", ran)
+    settings = Path("/cfg/opencode/plugins") / opencode_plugin.SETTINGS_FILE
+    monkeypatch.setattr(opencode_plugin, "points", lambda _env=None: {
+        "pre": False, "after": False,
+        "reason": f"{settings} doesn't name this environment's ping",
+    })
+    with pytest.raises(ValueError) as caught:
+        process_config(ProcessLaunch(argv=ARGV, cwd="/work", env={"A": "1"},
+                                     runtime_dir=Path("/runtime"), guards=(BASH,)))
+    text = str(caught.value)
+    assert "guard t.g" in text and "subagent's calls would go unchecked" in text
+    assert "doesn't name this environment's ping" in text
+    assert "moxi install turns" in text
+
+
 def test_a_guard_that_covers_no_reported_call_needs_no_plugin(monkeypatch):
     rules = [*BASE, ("bash", "*", "allow")]
     config, _ = made(monkeypatch, {"build": ("primary", rules, {})},
@@ -327,6 +345,7 @@ def hosted(turns_env, tmp_path, monkeypatch):
 
     def start(*, kind="execute", mode="build", title="bash", deny=(),
               contact: str | None = None, initialize_delay: float | None = None,
+              session_new_delay: float | None = None,
               start_timeout_s: float = 30.0):
         seen = []
 
@@ -355,6 +374,8 @@ def hosted(turns_env, tmp_path, monkeypatch):
             monkeypatch.setenv("FAKE_ACP_PLUGIN_CONTACT", contact)
         if initialize_delay is not None:
             monkeypatch.setenv("FAKE_ACP_INITIALIZE_DELAY", str(initialize_delay))
+        if session_new_delay is not None:
+            monkeypatch.setenv("FAKE_ACP_SESSION_NEW_DELAY", str(session_new_delay))
         profile = replace(PROFILE, command=lambda _s, _e: (sys.executable, str(FAKE)),
                           server_name="moxi-test-acp", process_config=config)
         host, endpoint = launch(profile, cwd=tmp_path, instructions="the seat")
@@ -398,6 +419,12 @@ def test_the_plugins_right_first_contact_opens_the_session(hosted):
 def test_a_slow_initialize_says_opencode_is_getting_plugins_ready(hosted, capsys):
     hosted(contact="right", initialize_delay=5.1, start_timeout_s=6)
     assert "OpenCode is getting its plugins ready" in capsys.readouterr().err
+
+
+def test_a_slow_session_new_has_the_same_plain_reason(hosted):
+    with pytest.raises(TimeoutError) as caught:
+        hosted(contact="right", session_new_delay=0.2, start_timeout_s=0.05)
+    assert str(caught.value) == "plugins need the network once"
 
 
 def test_a_plugin_install_that_misses_the_start_bound_has_a_plain_reason(hosted):

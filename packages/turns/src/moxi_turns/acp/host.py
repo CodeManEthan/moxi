@@ -420,7 +420,13 @@ class AcpHost(Harness):
         with self._lock:
             self._opening_updates = []
         try:
-            response = self._call("session/new", params)
+            response = self._call("session/new", params,
+                                  timeout_s=self.process_config.start_timeout_s)
+        except TimeoutError as exc:
+            reason = self.process_config.start_timeout_failure
+            if reason is not None:
+                raise TimeoutError(reason) from exc
+            raise
         except BaseException:
             with self._lock:
                 self._opening_updates = None
