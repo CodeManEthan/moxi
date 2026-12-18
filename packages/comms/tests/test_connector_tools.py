@@ -763,7 +763,12 @@ def test_send_and_wait_finds_the_reply_in_the_record_past_a_full_window(
     assert got.structured["other_unread"] == 64
     assert "64 other unread messages." in got.text
     reply_id = got.structured["reply"]["id"]
-    # Found through the daemon's `replies_to` read, which never read the operator's mail.
+    # The daemon indexes a reply just after it hands it over, so the wait can take it from
+    # front mail before its own `replies_to` read sees it. The read is asked once more here:
+    # it finds the reply, and no call of it read the operator's mail.
+    query = {"identity": ME, "reply_to": got.structured["message_id"],
+             "author": "planner@proj-a"}
+    assert wait_until(lambda: ask_replies_to(query)["messages"])
     assert any(m["message_id"] == reply_id for a in answers for m in a["messages"])
     assert to_operator and to_operator[0] not in fetched and "history" not in fetched
     got, _ = call(tools, "check_messages", {"limit": 50})
