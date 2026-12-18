@@ -141,7 +141,7 @@ line = "Folders holding Claude Desktop's local-agent-mode-sessions; empty looks 
 [cut_list]
 type = "path"
 default = ""
-doc = "A cut list, the file of transcript files and the byte each is read to that moxi_sessions.api.make_cut_list writes for a moment; empty by default. When set, past sessions are read only from the files it names, each up to its byte, and moxi doctor counts its entries that no longer check out."
+doc = "A cut list, the file of transcript files and the byte each is read to that moxi_sessions.api.make_cut_list writes for a moment; empty by default. When set, moxi doctor sessions counts its entries that no longer check out. sessions' readers do not read through it: a list, read, find or the page still reads every live root."
 read = "use"
 label = "Cut list"
-line = "Read past sessions only as a cut list holds them; not set by default."
+line = "A cut list for moxi doctor sessions to check; not set by default."

@@ -803,12 +803,12 @@ def test_a_search_above_a_root_reaches_it_only_with_reach(spots):
         assert readguard.named_under(searched, roots, reach=True) == (str(spots["kept"]),), tool
 
 
-def test_a_read_of_a_folder_holding_a_root_reaches_nothing(spots):
+def test_a_read_of_a_path_above_a_root_reaches_nothing(spots):
     read = reach_call("Read", {"file_path": str(spots["parent"])}, cwd=spots["beside"])
     assert readguard.named_under(read, [str(spots["kept"])], reach=True) == ()
 
 
-def test_with_reach_a_shell_command_and_a_pathless_grep_search_their_working_folder(spots):
+def test_with_reach_a_shell_command_and_a_pathless_grep_search_where_they_run(spots):
     roots = [str(spots["kept"])]
     for tool, tool_input in (("Bash", {"command": "ls"}), ("Grep", {"pattern": "x"})):
         at_parent = reach_call(tool, tool_input, cwd=spots["parent"])

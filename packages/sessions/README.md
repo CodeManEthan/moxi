@@ -611,6 +611,66 @@ that doesn't, with the fix "make it answer, or take it off
 `claude.archives`/`codex.archives`". `retention()` names each harness's archive folders in
 `archive_dirs` without touching them.
 
+## The cut list
+
+A cut list names the transcript files a reader may read as they stood at a past moment,
+and the byte each is read to. It holds paths, sizes and hashes, never a record's text, so
+it costs one `stat` per file unchanged since the moment and almost no disk. A test that
+must see only what was there before a moment uses one, rather than a copy of the
+transcripts.
+
+`make_cut_list(at, dest, *, exclude_sessions=(), session_cuts=None, harnesses=None)`
+writes one for `at` (an aware datetime or epoch seconds) to `dest`. It lists Claude Code,
+Codex and Pi, whose sessions are append-only line files with a time on each record, across
+every live root, account root, Cowork root and archive folder `corpus` lists, and each
+Claude Code session's `tool-results` files. OpenCode, Muse Code, Grok Build and
+Antigravity are left out, and the list's head names them.
+
+- A file last modified before the moment is read whole.
+- A file changed since is scanned from its start, and its byte is the end of the last
+  record dated before the first record dated at or after the moment. A record with no time
+  stays only when a record dated before the moment follows it, and a last line with no
+  newline is never kept.
+- A `tool-results` file holds no dated record: it is listed whole when last modified before
+  the moment and left out otherwise.
+- `session_cuts` maps a session to an earlier moment of its own, at which each of its files
+  is cut instead. A session whose main file holds no record before its moment, and each
+  session `exclude_sessions` names, gets no entry.
+
+What it returns, `CutListMade`, counts the entries, the files read whole and cut short, the
+sessions held, cut at a moment of their own, excluded and left out as later, and names each
+root, folder or file it couldn't read.
+
+The file is JSON lines. The first line is the head, `{"cut_list": 1, "at": ...,
+"harnesses": [...], "left_out": [...]}`; each later line is one file: its harness, session,
+role (`main`, `subagent` or `tool_result`), agent and workflow, the root it was listed under
+and that root's kind, its path under the root and in full, the same file in an archive
+folder when one holds it, the byte, and the SHA-256 of the up to 4 KiB before the byte.
+
+An entry checks out while its file, or else its archive copy, holds at least its byte and
+the bytes before it hash the same. An append leaves it checking out; a rewrite or a delete
+doesn't. Name a list in sessions' config and `moxi doctor sessions` has a `cut list` row:
+`off` with none named, `ok` when every entry checks out, and `warn` counting the entries
+changed or gone since the cut, or when the file can't be read or isn't a cut list:
+
+    moxi config set sessions cut_list /path/to/cut-list.jsonl
+
+sessions' readers don't read through it: with `cut_list` set, a list, a read, `find` and
+the page still read every live root.
+
+`find_markers(at, markers, *, harnesses=None)` reads every file a cut list for `at` would
+hold, each up to its byte, for marker lines, such as the prompts of a test that must not be
+found. A marker matches when its words, case folded, stand in that order with nothing
+between them inside one text of a record, or in a `tool-results` file; a marker with no
+word is refused. For each session it gives its earliest hit (`MarkerHit`): the time to cut
+the session at (the record's own time, for a record with no time the next dated record's,
+for a `tool-results` file its last-modified time), which marker, the file, and the record's
+kind and `writer`, so a hit in a message the person at the keyboard typed reads `person`.
+Handing those times to `make_cut_list` as `session_cuts` keeps each such session up to just
+before its first marker.
+
+Both read transcript, account and archive files read only, and write nothing but the list.
+
 ## The transcript-read guard
 
 With turns installed (the `turns` extra), sessions offers turns a guard,
@@ -693,6 +753,21 @@ The guard is a nudge, not a boundary. Its known gaps:
   separator, any case), but a command's words by sh's, as Git Bash reads them: an
   unquoted `C:\Users\...` there is `C:Users...` to bash and to the guard, and passes.
   Quoted, or with forward slashes, it is read.
+
+### The roots a call reaches
+
+Another guard can read a call's paths with the same reader. `named_under(call, roots, *,
+reach=False)` takes turns' tool call and a list of absolute roots, and gives, in the order
+given, each root a path the call names is at or under. Beside the calls the transcript-read
+guard judges, it reads the file of a write call: Claude Code's `Write`, `Edit`, `MultiEdit`
+and `NotebookEdit`, and Pi's `write` and `edit`. With `reach`, it also gives each root at
+or under a path the call searches below (a `Grep` or `Glob` path, Pi's `grep`, `find` and
+`ls`, every shell word), and a shell command reaches its working folder too, so a search
+that starts above a root reaches it. Paths and roots are compared as written and by their
+real paths. A tool or harness the reader doesn't know reaches nothing, and so does a
+command the `guard.transcript_read_escapes` verbs let through. A Pi path Pi's reader can't
+place raises ValueError, so a guard that must fail closed can. The transcript-read guard
+doesn't call it, and what it refuses is unchanged.
 
 ## The page
 
@@ -1291,7 +1366,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 11. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 12. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1318,8 +1393,11 @@ Antigravity record interface 9 gave as `other` now comes as `unmapped`, so a cal
 `kinds` names `other` no longer gets it, and one that names `unmapped` does; a module that
 reads it loads sessions with `interface=10`. Interface 11 is interface 10 plus Muse
 Code's full record mapping, `muse.CHECKED_VERSIONS` and `testing.MuseSession`; a module
-that calls them loads sessions with `interface=11`. Every call of interface 7 behaves as
-it did.
+that calls them loads sessions with `interface=11`. Interface 12 is interface 11 plus the
+cut list, `make_cut_list`, `CutListMade`, `find_markers`, `MarkerHits` and `MarkerHit`
+(see [The cut list](#the-cut-list)), and `named_under` (see [The roots a call
+reaches](#the-roots-a-call-reaches)); a module that calls them loads sessions with
+`interface=12`. Every call of interface 7 behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

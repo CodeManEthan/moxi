@@ -794,6 +794,6 @@ def _fail(kind: str, message: str) -> None:
         log.warning(message, exc_info=True)
 
 
-__all__ = ["NAME", "GUARD_ID", "SWITCH", "CALLS", "WRITE_CALLS", "ESCAPES_KEY", "ESCAPES",
-           "DENY", "judge", "decide", "named_under", "transcript_roots", "guard_cowork_roots",
-           "escapes", "commands", "escaped", "own_moxi", "reset"]
+__all__ = ["NAME", "GUARD_ID", "SWITCH", "CALLS", "ESCAPES_KEY", "ESCAPES", "DENY", "judge",
+           "decide", "named_under", "transcript_roots", "guard_cowork_roots", "escapes",
+           "commands", "escaped", "own_moxi", "reset", "WRITE_CALLS"]

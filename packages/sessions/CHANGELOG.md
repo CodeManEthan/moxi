@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The API offers interface 12. `make_cut_list(at, dest, ...)` writes a cut list: the
+  Claude Code, Codex and Pi transcript files as they stood at a moment, each with the byte
+  it is read to and the hash of the 4 KiB before it, and no record's text. A file changed
+  since is cut at the end of its last record dated before the moment; `session_cuts` cuts
+  a session at an earlier moment of its own and `exclude_sessions` leaves one out.
+  `find_markers(at, markers, ...)` reads the files such a list would hold for marker
+  lines and gives each session's earliest hit, its time, file, record kind and writer.
+  The new `cut_list` setting names a list for `moxi doctor sessions`, whose new `cut list`
+  row counts the entries changed or gone since the cut; sessions' readers don't read
+  through it.
+- `named_under(call, roots, *, reach=False)`, also in interface 12, gives the roots a
+  tool call reaches, read by the transcript-read guard's own path reader, write calls'
+  files included; with `reach`, also each root under a path the call searches and a shell
+  command's working folder. The transcript-read guard is unchanged.
 - Muse Code sessions are read in full: each `session.jsonl` under
   `${MUSE_SESSIONS_DIR:-${XDG_DATA_HOME:-~/.local/share}/muse/sessions}` maps to
   messages, reasoning, tool calls and results, turn markers and one request per
