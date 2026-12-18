@@ -409,12 +409,10 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
         return _fail(conn, row, NO_TURNS, "turns can't be loaded", leaving=_CLAIMABLE)
     ready_wait_s, first_wait_s = _waits(ready_wait_s, first_wait_s)
 
-    session = _wait_ready(turns, row, pid, ready_wait_s)
+    session = wait_ready(conn, row, turns=turns, pid=pid, timeout=ready_wait_s)
     if isinstance(session, str):
         return _fail(conn, row, NO_READY, session, leaving=_CLAIMABLE, outcome="no-ready")
     session_id = getattr(session, "session_id", None)
-    if catalog.traits(row.harness).turns == "host" and session_id:
-        store.learn_session(conn, request_id, session_id, "sender")
 
     if not store.set_state(conn, request_id, "sending"):
         now = store.get(conn, request_id)
@@ -444,13 +442,25 @@ def _waits(ready_wait_s: float | None, first_wait_s: float | None) -> tuple[floa
     return float(ready_wait_s), float(first_wait_s)
 
 
+def wait_ready(conn: sqlite3.Connection, row: store.LaunchRow, *, turns: Any,
+               pid: int | None, timeout: float) -> Any:
+    """Launch `row`'s ready `Session`, or a string saying why there is none
+    (`_wait_ready`). A session found by its host's process names its id, which the row
+    learns (`learned_by`)."""
+    session = _wait_ready(turns, row, pid, timeout)
+    session_id = None if isinstance(session, str) else getattr(session, "session_id", None)
+    if session_id and catalog.turns_by(row.harness, row.target) == "host":
+        store.learn_session(conn, row.request_id, session_id, learned_by(row))
+    return session
+
+
 def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
                 timeout: float) -> Any:
     """The ready `Session`, or a string saying why there is none, found as the
-    harness's traits say (`catalog.traits`, `turns`): by the host's pid, by the minted
-    session id, or for `none` (a plain harness's launch among them) not at all, so always
-    a string."""
-    found_by = catalog.traits(row.harness).turns
+    harness's traits say (`catalog.turns_by`): by the host's pid (turns' ACP host's for
+    any launch on the `acp` target), by the minted session id, or for `none` (a plain
+    harness's launch among them) not at all, so always a string."""
+    found_by = catalog.turns_by(row.harness, row.target)
     if found_by == "none":
         return f"turns reads no {row.harness} session"
     if found_by == "host":
@@ -468,6 +478,13 @@ def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
         return f"not ready within {timeout:g} s"
     except Exception as exc:  # noqa: BLE001  (turns could not find the session)
         return _why(exc)
+
+
+def learned_by(row: store.LaunchRow) -> str:
+    """The `session_ids` source of a session id learned from launch `row`'s ready
+    session: `acp` on the `acp` target, where turns' ACP host names the id the agent
+    gave, else `sender`."""
+    return "acp" if row.target == catalog.ACP_TARGET else "sender"
 
 
 def host_where(pid: int) -> dict[str, int]:
@@ -689,6 +706,7 @@ __all__ = ["BRIEF_HEADER", "CACHE_EVENT", "CONTINUING", "EVENT", "HANDOFF_HEADER
            "SESSIONS_READ", "SESSIONS_READ_COMMAND", "TURNS_INTERFACE", "TURNS_ENV",
            "TURN_END_RETRY_S",
            "UNCONFIRMED", "WENT_COLD", "HandoffUnreadable", "Outcome", "actor", "deliver",
-           "deliverer_argv", "ends_with_its_turn", "finish_turn", "host_where", "on_argv",
+           "deliverer_argv", "ends_with_its_turn", "finish_turn", "host_where",
+           "learned_by", "on_argv",
            "read_handoff", "ref", "relaunch_note", "run_log", "send", "start_deliverer",
-           "text", "turns_api", "turns_installed"]
+           "text", "turns_api", "turns_installed", "wait_ready"]

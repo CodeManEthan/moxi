@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -98,6 +99,8 @@ CODEX_START_CEILING = 4500
 CODEX_HOST = "moxi-turns-codex-host"
 #: turns' OpenCode host, which an OpenCode launch with turns runs under.
 OPENCODE_HOST = "moxi-turns-opencode-host"
+#: turns' shared ACP host.
+ACP_HOST = "moxi-turns-acp-host"
 #: The comms interface whose names the launcher calls: `identity_state`, and the Codex
 #: wrapper `moxi comms codex` that ships with it. An older comms offers neither.
 COMMS_INTERFACE = 2
@@ -198,6 +201,12 @@ class NotYet(Refused):
     """A launch shape the links it needs do not take yet."""
 
     code = "not-yet"
+
+
+class LaunchRule(Refused):
+    """An ACP launch its harness's turns profile refuses, with the profile's reason."""
+
+    code = "launch-rule"
 
 
 class ScratchNotes(Refused):
@@ -3149,6 +3158,19 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
     `compose.plain.NoMode` when none does. A harness with no composer of its own and
     not plain raises `ValueError`, as `compose.compose` does."""
+    if target == "acp":
+        avail = _avail(available)
+        if not avail("turns"):
+            raise NotYet("target", "the ACP target needs turns, which is not installed",
+                         f"install {needed('turns')}, or launch with another target")
+        if acp_profile(harness) is None:
+            raise NotYet("target", f"turns has no ACP profile for {harness}",
+                         "launch with another target, or install a turns version that "
+                         f"supports {harness} over ACP")
+        if acp_host() is None:
+            raise NotYet("target", f"turns' ACP host ({ACP_HOST}) is not installed",
+                         f"install {needed('turns')}, or launch with another target")
+        return "acp", True, []
     if catalog.plain(harness):
         from .compose import plain
 
@@ -3186,6 +3208,9 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     if harness == "pi":
         return ("print" if headless else "interactive"), turns, []
     if harness != "codex":
+        if harness in catalog.HARNESSES:
+            raise NotYet("harness", f"{harness} runs over ACP only, so it has no "
+                         f"{target} launch", "launch with --target acp")
         raise ValueError(f"no composer for harness {harness!r}")
     if identity:
         if not comms_codex():
@@ -3343,6 +3368,67 @@ def opencode_host() -> str | None:
     return str(script)
 
 
+def acp_host() -> str | None:
+    """turns' shared ACP host script, or None when it is not installed."""
+    from moxi import paths
+
+    try:
+        return str(paths.script(ACP_HOST))
+    except FileNotFoundError:
+        return None
+
+
+#: The turns interface that gives the ACP host's profile and command (`acp_profile`,
+#: `acp_command`).
+ACP_TURNS_INTERFACE = 7
+
+
+def _turns_acp():
+    """turns' API when it is installed and gives the ACP host's profile and command, else
+    None."""
+    if not modules.available("turns"):
+        return None
+    found = modules.load("turns", interface=ACP_TURNS_INTERFACE)
+    return found.api if found.ok else None
+
+
+def acp_profile(harness: str):
+    """turns' ACP profile for `harness`, or None when turns, an interface that gives it,
+    or the profile is absent. turns is an optional launcher dependency, reached only
+    through its API."""
+    api = _turns_acp()
+    return None if api is None else api.acp_profile(harness)
+
+
+def acp_command(harness: str, env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The command turns' ACP host would start for `harness`, read as the host reads it
+    (turns' `acp_command`: with its `acp.commands` override), so a launch is refused
+    before its row is written rather than when the host starts. Refuses a harness with
+    no profile, one the settings ask ACP v2 of, an empty command, and a command whose
+    first word is not found as the launch's environment would find it (`shutil.which`
+    on that environment's PATH, so a path, a PATH entry and a Windows extension are
+    read as the host's start would read them)."""
+    given = dict(os.environ if env is None else env)
+    profile = acp_profile(harness)
+    api = _turns_acp() if profile is not None else None
+    if profile is None or api is None:
+        raise NotYet("target", f"turns has no ACP profile for {harness}",
+                     "launch with another target, or install a turns version that "
+                     f"supports {harness} over ACP")
+    try:
+        command = tuple(api.acp_command(profile, given))
+    except ValueError as exc:
+        raise NotYet("target", str(exc),
+                     f"set a command for {harness} in turns' acp.commands, take it out of "
+                     "acp.v2_harnesses, or launch with another target") from None
+    if shutil.which(command[0], path=given.get("PATH")) is None:
+        raise NotYet("target", f"the ACP command for {harness} ({command[0]}) is not "
+                     "found on PATH, so turns' ACP host could not start it",
+                     f"install {command[0]}, put it on PATH, or set a command for "
+                     f"{harness} in turns' acp.commands that is installed")
+    return command
+
+
 def _host_installed() -> bool:
     return codex_host() is not None
 
@@ -3491,12 +3577,27 @@ def _posture_default(row, defaults: Mapping[str, object]):
 
 
 def _check_posture_rows(harness, values, sources, defaults, off_posture) -> None:
+    if values.get("target") == "acp":
+        _check_launch_rule(harness, values)
     if off_posture:
         return
     for name in off_posture_rows(harness, values, sources, defaults)[:1]:
         raise OffPosture(name, values[name],
                          _posture_default(catalog.load(harness)[name], defaults),
                          sources[name])
+
+
+def _check_launch_rule(harness: str, values: Mapping[str, object]) -> None:
+    """Refuse an ACP launch its profile's `launch_rule` refuses. `--off-posture` does not
+    lift it; the host checks the same rule again at start, with the sign-in it reads."""
+    profile = acp_profile(harness)
+    rule = getattr(profile, "launch_rule", None)
+    if not callable(rule):
+        return
+    reason = rule(dict(values), None)
+    if reason:
+        raise LaunchRule("target", f"{harness} over ACP refuses this launch: {reason}",
+                         "change the launch, or launch with another target")
 
 
 def _checked(row, value):
@@ -3539,6 +3640,7 @@ __all__ = [
     "INLINE_TEXT",
     "KINDS",
     "LEFT_OUT",
+    "LaunchRule",
     "Layered",
     "NeedsProjects",
     "NotYet",
