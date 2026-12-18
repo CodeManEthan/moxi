@@ -1148,6 +1148,12 @@ tool result. The other late-report values remain `at-once`, `next-prompt`, and `
 `while-running` child's report and findings reach the parent in plain view as
 deliveries of their own, whatever `late_report` says, and `presets check` warns when
 such a child sets `late_report`, or `stream_findings` with its report to the parent.
+`lost_notice` (text, empty by default) is the line the parent is told when the child's
+report does not arrive (it failed, or ended with nothing held, or its post never
+landed); turns adds ` (END: REASON)` to it. Empty, the parent gets turns'
+neutral line naming the child. The launcher passes it with every registration of the
+child, at a prompt, an ask or the feed, as it passes `late_report`, and `presets check`
+refuses a value that is not text.
 
 These keys compose. A helper fork that reads and searches while the parent answers
 fast, and does the parent's recall for it, is one preset:
@@ -1207,7 +1213,14 @@ to change one part; `moxi launcher presets check` checks the whole.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. A caller's child with
-no parent ends with its first turn under `until-report` too. A `with-parent` child (the
+no parent ends with its first turn under `until-report` too. When its first turn ends
+while turns still has its report on the way (the turn event's `report_held`: a report
+held while its check runs, or accepted and still posting), its end waits first: the
+detached `end-child` asks the parent's endpoint for the child's invocation every half
+second and ends the child once it reads ended or unknown, or once the child's
+`report_grace_s` has passed since the turn's end. So a report its turn ended on still
+reaches the parent, and the child never outlives that grace. With nothing held it ends
+at once. A `with-parent` child (the
 default lifetime) lives until its parent's session ends: a later firing finds it running
 and hands it the brief through turns as its next turn. A child that reports to its
 parent gets it carrying the new invocation, so its report duty moves to that invocation
@@ -1401,8 +1414,10 @@ set; a declined brief, a refused launch or a failed one is the result at once, w
 `--child` it is refused `child-no-caller`, and its `[defaults.child.NAME]` turns it on
 for no launch, so that table is where a user changes its keys. `wait_report(request_id, timeout_s=...)` reads
 that child's report through turns (`turns.kept_report`): a `Report` whose `outcome` is
-`passed` with its `text`, `nothing-found`, `failed`, `child-gone` (the launch ended with
-no kept end) or `pending` (still running at the timeout). A kept end read is acked, so
+`passed` with its `text`, `unchecked` with its `text` headed by turns' line saying the
+report's check was not settled (its session or turn ended first, or its check refused it
+or had not finished), `nothing-found`, `failed`, `child-gone` (the launch ended with no
+kept end) or `pending` (still running at the timeout). A kept end read is acked, so
 it is read once. A launch `launch_child` didn't make is refused `not-a-caller-child`.
 
 Interface 5 also answers whether a session still runs: `alive(session_id)` is True or
