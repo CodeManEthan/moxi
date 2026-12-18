@@ -42,7 +42,8 @@ def test_a_row_needing_two_modules_names_the_one_missing(readable):
     assert row.unoffered(without("cache"), "claude")[0] == "keep_warm needs cache"
 
 
-def test_the_cache_rows_are_offered_for_claude_only(readable):
+def test_the_cache_rows_are_offered_for_claude_only(readable, monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
     assert "keep_warm" in catalog.offered("claude", everything)
     assert "keep_warm" not in catalog.offered("codex", everything)
     assert "recycle_on_expiry" not in catalog.offered("codex", everything)

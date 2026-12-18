@@ -381,6 +381,23 @@ then fails included, records a
 slots' `max_slots` cap is reached, slots refuses the new slot and the launch ends
 `failed`, `no-free-slot`, exit 3, with slots' words naming the setting.
 
+**The ACP target.** `--target acp` is one more way in, beside the terminal, headless and
+slot launches, which stay as they are. It starts turns' ACP host
+(`moxi-turns-acp-host`) detached, under a waiter as a headless launch is, and the host
+runs the agent turns' ACP profile names for the harness and serves the session's
+endpoint. It needs turns, and a turns that has an ACP profile for the harness; a profile
+with no command, or a harness turns' settings move to ACP v2, is refused before the
+launch's row is written. The seat's identity block, its instructions and its start
+posture go in the host's instructions file; the brief or handoff is sent as the first
+turn once the session is ready, and a launch that is not ready in time is ended and its
+row fails. The agent names the session id, so the launch learns it at ready (source
+`acp`) rather than minting one, and turns finds the session by the host's process for
+any harness. Resume, exit, steer and the wrap-up reach such a launch whatever the
+harness's own traits say; a resume passes the stored id to the host, and is refused
+only when the profile offers neither resume nor load. A model, flags passed on, a fork
+and a comms name are refused on this target for now, never dropped: the host takes no
+flag for them yet.
+
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in
 `bypassPermissions` the bypass-permissions warning. A Claude slot launch watches for every
@@ -1944,10 +1961,19 @@ makes. `--dry-run` takes its reads and writes nothing, and prints each session's
 the quiet ends as a run would end them, `blocked` with its word, or `would-clear`,
 `would-compact` or `would-nudge` where a run would act. Each exits 1 when a verdict is
 `blocked`, `failed` or `unconfirmed`.
-Keep-warm and recycle on expiry are offered for Claude Code sessions wherever turns and
-cache are installed.
+Keep-warm and recycle on expiry are offered wherever turns and cache are installed, on
+each harness whose sessions cache's timer asks about: cache's `TIMED_HARNESSES`, or
+Claude Code alone with a cache that names none. On OpenCode the launcher reads each
+session's cache with the database and default agent model turns' live OpenCode host
+reports, and grants the host `clear` or `compact` as `recycle_on_expiry` names. An
+OpenCode launch outside turns' host refuses both rows, as nothing asks about its session
+there, and so does one with a window (a terminal or slot target): OpenCode's window
+doesn't show Moxi a half-typed prompt, so turns would hold every clear, compact and
+nudge. A clear never acts on an OpenCode read whose code is `changed` (the next request
+runs on a model picked in the window, whose cache is the session's own); it ends quietly
+`changed`.
 
-**What a timer ask writes.** cache's timer asks about every Claude session it times,
+**What a timer ask writes.** cache's timer asks about every session it times,
 launched or not, and the launcher decides from its launch log whether the session is one
 of its launches and whether that launch wants the act. Each ask writes its verdict line,
 `session <id>: <line>`, into its own output file, whose tail cache copies into its
@@ -1973,7 +1999,7 @@ quiet ones included, for a proof or a diagnosis:
 **What keep-warm costs.** Each nudge is a turn: the session reads its whole cached
 context and writes a short reply. It comes about once per cache lifetime while the
 session waits (every 45 to 54 minutes on an hour lifetime), up to the cap in a row.
-cache's timer asks about every Claude session it times, launched or not, shortly before
+cache's timer asks about every session it times, launched or not, shortly before
 its cache would go cold: at most 5 short `moxi-launcher-job keep-warm` runs per idle
 stretch on an hour lifetime, each ending at its read of the launch log, quietly, when no
 launch holds the session or its launch is off.
@@ -2451,8 +2477,9 @@ first turn has ended, turns counts no agent it started still running (a subagent
 Codex a background terminal; an unread count holds it too), and the session reads quiet;
 a held exit is tried again every 30 seconds. A plain harness's run is read from the harness's own record through sessions
 instead: the waiter exits it only when two reads 30 seconds apart both show its last
-turn ended, with no background command still to come back and the same last record. A
-plain run whose record can't be read that way, and a row with no start time, are read
+turn ended, with no background command still to come back and the same last record and
+tracking links. A plain run whose record can't be read that way, and a row with no start
+time, are read
 not at all and run to their wall clock. With `--keep-open` it stays open until someone ends it (the person or the agent
 in it, `moxi launcher exit-session`, or `queue remove --end`), and so does a slot run
 turns can't reach. Its wall-clock bound ends it either way, and a kept-open run that wrote

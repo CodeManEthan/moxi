@@ -42,6 +42,25 @@ METADATA_UPDATES = frozenset({
 })
 
 
+def _chosen_kind(record: dict, payload: dict) -> str | None:
+    """The kind of what answered an interaction: the chosen permission option's
+    kind, the cancelled outcome, or a question's action. Never its text or input."""
+    if record.get("kind") == "permission":
+        outcome = payload.get("outcome")
+        if not isinstance(outcome, dict):
+            return None
+        if outcome.get("outcome") == "selected":
+            for option in record.get("options") or []:
+                if isinstance(option, dict) and option.get("option") == outcome.get("optionId"):
+                    kind = option.get("kind")
+                    return kind if isinstance(kind, str) else None
+            return None
+        result = outcome.get("outcome")
+        return result if isinstance(result, str) else None
+    action = payload.get("action")
+    return action if isinstance(action, str) else None
+
+
 class AcpHost(Harness):
     """A turns harness backed by one ACP v1 agent process."""
 
@@ -67,6 +86,7 @@ class AcpHost(Harness):
         self.protocol_version: int | None = None
         self.agent_info: dict = {}
         self.agent_capabilities: dict = {}
+        self.auth_methods: tuple[str, ...] = ()
         self.sign_in: str | None = None
         self.late_pieces = 0
         self._proc: subprocess.Popen | None = None
@@ -165,6 +185,10 @@ class AcpHost(Harness):
             if isinstance(initialized.get("agentInfo"), dict) else {}
         self.agent_capabilities = initialized.get("agentCapabilities") \
             if isinstance(initialized.get("agentCapabilities"), dict) else {}
+        auth = initialized.get("authMethods")
+        self.auth_methods = tuple(
+            str(item.get("id")) for item in auth
+            if isinstance(item, dict) and item.get("id")) if isinstance(auth, list) else ()
         if self.profile.server_name and self.agent_info.get("name") != self.profile.server_name:
             raise ProtocolError(f"expected {self.profile.server_name}, got "
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
@@ -201,6 +225,20 @@ class AcpHost(Harness):
             "clientCapabilities": capabilities,
             "clientInfo": {"name": "moxi", "title": "Moxi", "version": package_version()},
         }
+
+    @property
+    def acp_initialize(self) -> dict | None:
+        """The initialize detail a launch log records for this connection: the
+        selected protocol version, the agent info's name, title and version, the
+        capability names only, the auth method ids and the sign-in kind. None
+        before initialize has answered. No credential or agent payload is held."""
+        if self.protocol_version is None:
+            return None
+        info = {key: self.agent_info[key] for key in ("name", "title", "version")
+                if isinstance(self.agent_info.get(key), str)}
+        return {"protocolVersion": self.protocol_version, "agentInfo": info,
+                "capabilities": sorted(str(name) for name in self.agent_capabilities),
+                "authMethods": list(self.auth_methods), "signIn": self.sign_in}
 
     def _plan_mcp(self) -> mcp.Plan:
         """The paths Moxi's MCP servers take on this agent's session calls."""
@@ -646,7 +684,9 @@ class AcpHost(Harness):
             reply = self._replies.get(str(record["interaction"]))
             if reply is not None and not reply.send(payload):
                 return False
-            self._close_interaction(current, how=how, by=by)
+            closed = dict(current)
+            closed["chosen_kind"] = _chosen_kind(current, payload)
+            self._close_interaction(closed, how=how, by=by)
             return True
 
     def answer_interaction(self, interaction: str, answer: dict, *,

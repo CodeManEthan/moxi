@@ -39,7 +39,10 @@ It is refused, with nothing written, when:
 - its harness is no longer one the launcher launches (`not-catalogued`);
 - its harness's traits don't let the launcher resume its sessions (`catalog.traits`,
   `resume`): `plain-harness` for a plain one, whose sessions the launcher doesn't know,
-  `harness-not-reached` for any other; the harness's own command resumes it;
+  `harness-not-reached` for any other; the harness's own command resumes it. A launch
+  on the `acp` target is resumed by turns' ACP host whatever the traits say, and
+  refused `harness-not-reached` only when turns has no ACP profile for the harness any
+  more or the profile offers neither resume nor load (`acp_resumes`);
 - it is a launch with a comms name on a harness that binds its name through comms'
   wrapper (its `identity` trait), and that wrapper here can't resume a session
   (`not-yet`): an older comms' Codex wrapper starts a new thread at every launch;
@@ -241,7 +244,10 @@ def static_refusal(row: store.LaunchRow, session_id: str | None, *,
     if row.harness not in catalog.HARNESSES:
         return Refused("not-catalogued", f"the launcher no longer launches {row.harness}",
                        f"resume it with {row.harness} itself")
-    if not catalog.traits(row.harness).resume:
+    if row.target == catalog.ACP_TARGET:
+        if not acp_resumes(row.harness):
+            return catalog.not_reached(row.harness, "resume")
+    elif not catalog.traits(row.harness).resume:
         return catalog.not_reached(row.harness, "resume")
     if row.target == "headless":
         return Refused("headless", f"launch {row.request_id} ran headless, so there is "
@@ -262,6 +268,19 @@ def static_refusal(row: store.LaunchRow, session_id: str | None, *,
                                   f"{row.identity}, and comms' {label} wrapper here can't "
                                   "resume a thread", "upgrade moxi-comms")
     return None
+
+
+def acp_resumes(harness: str) -> bool:
+    """Whether turns' ACP host can resume a `harness` session: its profile is there and
+    offers `session/resume` or `session/load`, or leaves both to the agent's
+    capabilities, which the host reads at start and refuses there when neither is
+    offered."""
+    profile = presets.acp_profile(harness)
+    if profile is None:
+        return False
+    sessions = getattr(profile, "sessions", None)
+    return not (sessions is not None and sessions.resume is False
+                and sessions.load is False)
 
 
 def _wrapper_resumes(harness: str, codex_resume: Callable[[], bool]) -> bool:
