@@ -49,6 +49,9 @@ MAIN_LIMIT = {CLAUDE: PLAN_LIMIT, CODEX: CODEX_LIMIT, GROK: GROK_LIMIT}
 LABELS = {FIVE_HOUR: "5h", SEVEN_DAY: "7d"}
 
 NO_PERCENT = "the reading has no percent for this window"
+#: A window the harness says does not apply now.
+DISABLED = ("the harness says this window does not apply now; it applies again "
+            "after the weekly reset")
 
 #: The main windows each reader can give. A harness absent from here has no reader.
 #: A reader added later adds its harness to this map and nothing else.
@@ -116,6 +119,6 @@ def label(minutes: int | None, limit_id: str, slot: str | None = None) -> str:
 
 __all__ = ["CLAUDE", "CODEX", "GROK", "PLAN_LIMIT", "CODEX_LIMIT", "GROK_LIMIT",
            "FIVE_HOUR", "SEVEN_DAY",
-           "CLAUDE_KINDS", "FRESH", "RESET", "UNAVAILABLE", "ROW_STATES", "NO_PERCENT",
+           "CLAUDE_KINDS", "DISABLED", "FRESH", "RESET", "UNAVAILABLE", "ROW_STATES", "NO_PERCENT",
            "MAIN_LIMIT", "LABELS", "READERS", "claude_window", "percent", "row_state",
            "windows", "label"]

@@ -1,4 +1,4 @@
-"""A queued run's context marks and commits: the 1x notice and the 1.5x queue stop asked
+"""A queued run's context marks and commits: the 1x notice and harness queue stop asked
 for every Claude run and every build run from queue facts alone, the same run unmarked
 where a part of the mark path is missing, the queue stop's request and stamps, the slice
 words, settlement by the marks that fired inside the run, and the commits a job makes,
@@ -110,14 +110,35 @@ def test_marks_are_asked_for_every_claude_run_and_every_build_run(
     choice = tick.mark_choice(job, entry(harness))
     assert (choice.intended, choice.missing) == (marked, None)
     if marked:
-        assert {row: request.typed[row] for row in MARKS} == MARKS
+        expected = {"warn_at": "1x", "stop_at": tick.queue_stop_at(harness)}
+        assert {row: request.typed[row] for row in MARKS} == expected
         assert request.context_handoff == tick.CONTEXT_HANDOFF
         assert request.queue_stop == request.typed["handoff_to"]
-        assert choice.as_run() == {"marks": MARKS}
+        assert choice.as_run(harness) == {"marks": expected}
     else:
         assert not set(MARKS) & set(request.typed)
         assert request.context_handoff is None and request.queue_stop is None
-        assert choice.as_run() == {}
+        assert choice.as_run(harness) == {}
+
+
+@pytest.mark.parametrize(("harness", "stop_at"), [
+    ("claude", "1.5x"),
+    ("codex", "2.5x"),
+    ("grok", "1.5x"),
+    ("made-up", "1.5x"),
+])
+def test_a_marked_run_uses_and_records_its_harness_queue_stop(
+        brief, tmp_path, harness, stop_at):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    choice = tick.MarkChoice(intended=True)
+    request = tick.launch_request(
+        job, entry(harness), "r", first=True, marks_choice=choice)
+    assert tick.queue_stop_at(harness) == stop_at
+    assert request.typed["warn_at"] == "1x"
+    assert request.typed["stop_at"] == stop_at
+    assert choice.as_run(harness) == {
+        "marks": {"warn_at": "1x", "stop_at": stop_at}}
 
 
 def test_a_continuation_is_marked_with_its_own_hand_off_file(usage, brief, tmp_path):
@@ -323,6 +344,35 @@ def test_a_lost_launch_keeps_its_picked_mark_choice(
     assert (set(MARKS) <= set(request.typed)) is marked
     assert {key: find("j").last_run[key] for key in stored} == stored
     assert seen == []
+
+
+@pytest.mark.parametrize(("recorded_harness", "retry_harness"), [
+    ("claude", "codex"),
+    ("codex", "claude"),
+])
+def test_a_lost_launch_keeps_its_recorded_stop_after_the_entry_changes_harness(
+        usage, brief, tmp_path, recorded_harness, retry_harness):
+    write_rotation(("a1", retry_harness, 1))
+    job = add(brief, tmp_path, "--id", "j", "--work", "build")
+    recorded_marks = {
+        "warn_at": tick.QUEUE_WARN_AT,
+        "stop_at": tick.queue_stop_at(recorded_harness),
+    }
+    run = {"n": 1, "request_id": "rid-1", "entry": "a1",
+           "harness": recorded_harness, "marks": recorded_marks}
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="launching", request_id="rid-1",
+                           entry="a1", runs=[run])
+    finally:
+        conn.close()
+    launcher = Launcher()
+
+    run_tick(usage, launcher)
+
+    request = launcher.requests[0]
+    assert {row: request.typed[row] for row in MARKS} == recorded_marks
+    assert find("j").last_run["marks"] == recorded_marks
 
 
 @pytest.mark.parametrize("harness", ["claude", "grok"])
@@ -551,7 +601,8 @@ def test_a_round_dir_is_not_stamped_without_every_condition(
 def test_the_slice_words_ask_for_the_whole_slice_or_nothing():
     words = tick.CONTEXT_HANDOFF
     assert "the current unit is the whole slice" in words
-    assert "if the slice cannot be finished before the 1.5x stop, commit nothing" in words
+    assert "if the slice cannot be finished before the queue stop, commit nothing" in words
+    assert "1.5x" not in words
     assert "Commit once means once in this run" in words
     assert "make a new commit on top of it" in words
     assert "never amend or rebase a commit an earlier run made" in words
@@ -587,6 +638,30 @@ def test_a_run_with_no_hand_off_continues_only_after_its_queue_stop(
         assert first["wrap_asked"] is True
         assert first["context_handoff"] == tick.MarksFired(notice, stop).as_json()
         assert tick._context_handoffs(job.runs) == 1
+
+
+@pytest.mark.parametrize(("harness", "record_marks", "words"), [
+    ("codex", True, "its 2.5x context mark"),
+    ("claude", True, "its 1.5x context mark"),
+    ("claude", False, "its queue stop"),
+])
+def test_a_context_stop_names_the_run_stop(
+        usage, brief, tmp_path, monkeypatch, harness, record_marks, words):
+    job = started(usage, brief, tmp_path, harness=harness)
+    if not record_marks:
+        runs = [dict(run) for run in job.runs]
+        runs[-1].pop("marks")
+        conn = store.connect()
+        try:
+            queue_store.update(conn, job.seq, runs=runs)
+        finally:
+            conn.close()
+        job = find("j")
+    fire(monkeypatch, stop=2.0)
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    assert any(words in text for _, _, text in comms.sent)
 
 
 @pytest.mark.parametrize(("first_line", "expected"), [

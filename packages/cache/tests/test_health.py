@@ -46,14 +46,15 @@ def _reading(tick_at: float, listed_at: float | None, stale_after: float = 30) -
 
 
 def _record(session: str, *, started: float | None = OLD, clock: bool = True,
-            seen_at: float = NOW - 2) -> None:
+            seen_at: float = NOW - 2, harness: str = "claude", kind: str = "unknown",
+            code: str = "no-request") -> None:
     records_dir = records.record_dir()
     records_dir.mkdir(parents=True, exist_ok=True)
-    rec = {"v": 1, "session": session, "harness": "claude", "pid": 1,
-           "kind": "warm" if clock else "unknown",
+    rec = {"v": 1, "session": session, "harness": harness, "pid": 1,
+           "kind": "warm" if clock else kind,
            "last_request": seen_at - 60 if clock else None, "ttl": 3600 if clock else None,
            "read_at": seen_at, "seen_at": seen_at,
-           "code": None if clock else "no-request", "warn_before": 900, "stale_after": 30,
+           "code": None if clock else code, "warn_before": 900, "stale_after": 30,
            "asks": None, "process_started": started}
     (records_dir / f"{session}.json").write_text(json.dumps(rec))
 
@@ -82,7 +83,8 @@ def test_a_watcher_not_reading_fails_with_the_doctors_words(unit_states):
     assert row.fix == ("journalctl --user -u moxi-cache-watch.service; where Claude Code "
                        "isn't used the watcher has nothing to list: stop it with moxi "
                        "services stop cache/watch until the next login, or turn it off for "
-                       "good with moxi uninstall cache")
+                       "good with moxi uninstall cache; either one also stops keep-warm "
+                       "and recycle on expiry for OpenCode launches")
 
 
 def test_a_watcher_that_never_listed_fails():
@@ -128,6 +130,32 @@ def test_two_old_records_with_no_clock_fail():
                           f"clock (no-request), so the timer asks nothing about them: "
                           f"{SIDS[0]}, {SIDS[1]}")
     assert row.fix == f"moxi cache read {SIDS[0]}"
+
+
+@pytest.mark.parametrize("harness, kind, code", [("opencode", "no-cache", "no-row"),
+                                                  ("opencode", "no-cache", "free"),
+                                                  ("opencode", "unknown", "no-source"),
+                                                  ("opencode", "unknown", "no-pair"),
+                                                  ("claude", "no-cache", "unknown-harness")])
+def test_records_whose_verdict_is_the_models_or_the_hosts_take_no_part(harness, kind, code):
+    _reading(NOW - 2, NOW - 2)
+    _record(SIDS[0], clock=False, harness=harness, kind=kind, code=code)
+    _record(SIDS[1], clock=False, harness=harness, kind=kind, code=code)
+    row = health.check(NOW)
+    assert (row.state, row.detail) == ("ok", "2 live clock record(s), 0 with a clock")
+
+
+def test_an_unknown_claude_record_still_takes_part_beside_an_opencode_one():
+    _reading(NOW - 2, NOW - 2)
+    _record(SIDS[0], clock=False)
+    _record(SIDS[1], clock=False, harness="opencode", code="no-source")
+    row = health.check(NOW)
+    assert row.state == "warn" and row.detail.endswith(f": {SIDS[0]}")
+
+
+def test_the_not_reading_fix_says_what_stopping_the_watcher_turns_off():
+    assert health.NO_CLAUDE_CODE.endswith(
+        "either one also stops keep-warm and recycle on expiry for OpenCode launches")
 
 
 def test_one_old_record_with_no_clock_warns():

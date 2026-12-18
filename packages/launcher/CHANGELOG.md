@@ -17,6 +17,18 @@
 - `wait_report` answers `unchecked` for a caller's child whose report turns kept
   unchecked, with its `text` headed by turns' unchecked line. It answered `failed` with
   no text before. `caller.UNCHECKED` joins `caller.OUTCOMES`.
+- A queued Antigravity slot run now reads the quota card's reset, records no room for
+  that harness and account, tells the run's notify name and ends the run. Both card
+  forms are read: the 1.5.x `Resets in` duration and agy 1.6.0's clock time (for
+  example `Resets 10:47 PM.`), which holds to that time's next occurrence in the
+  machine's local zone. The notice, the event and the no-room line quote the card's
+  own first sentence. The tick and
+  `queue list` hold every matching rotation entry until that reset. An unread reset
+  holds for 24 hours and says so in the notice. `moxi launcher queue release --room
+  ENTRY` clears the hold early. The launcher never runs `agy usage` for this check.
+- Marked Codex queue runs now stop at `2.5x` their restart point. Their `1x` notice is
+  unchanged, and marked runs on every other harness continue to stop at `1.5x`.
+
 - An OpenCode launch with a comms name now runs comms' OpenCode wrapper
   (`moxi comms opencode`), as a Codex launch runs its wrapper: OpenCode's
   `identity` trait is `wrapper`, the composer hands the wrapper the host's

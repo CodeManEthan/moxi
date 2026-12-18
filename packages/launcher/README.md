@@ -2478,7 +2478,15 @@ turns can't reach. Its wall-clock bound ends it either way, and a kept-open run 
 file-access card or any other question card) is marked held in `queue list` and told to
 its notify name once per showing. A general agy card's notice quotes its question; the
 file-access card keeps its screen-name notice. The waiter presses nothing and ends
-nothing.
+nothing. Agy's quota card is different: the waiter reads its reset — a `Resets in`
+duration on the 1.5.x card, or a clock time such as `Resets 10:47 PM.` on agy 1.6.0's
+card, read as that time's next occurrence in the machine's local zone — records that
+the run's harness and account have no room until then, sends one notice quoting the
+card's own first sentence and ends the run, pressing nothing in 1.6.0's picker below
+the input box. A reset it cannot parse holds room for 24 hours and says so in the
+notice. The tick applies that hold to every rotation entry for the same harness and
+account before it asks usage, and `queue list` prints when room is expected. No agy
+usage command runs.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the
@@ -2505,7 +2513,8 @@ destination, and a new declaration for the entry that takes it.
 
 Every queued Claude run, and every run of a `--work build` job on any harness, is meant
 to get two context marks from usage: a notice at `1x` of the run's own restart point and
-the queue stop at `1.5x`. The queue picks them from the entry's harness and the job's
+the harness's queue stop: `2.5x` for Codex, `1.5x` for every other harness. The queue picks
+them from the entry's harness and the job's
 work alone, never from words in the brief, and types them over any preset, so a preset
 can't move them. A run gets them only where every part of the path is installed: usage
 with interface 9, turns with interface 2, a harness catalog that offers `warn_at` and
@@ -2526,7 +2535,7 @@ the stored choice instead of inspecting a newer plugin copy.
 
 A marked run's first turn says: when the 1x notice arrives, finish the current unit and
 commit it; for a build slice the unit is the whole slice, so if it can't be finished
-before the 1.5x stop, commit nothing. Commit once means once in that run: when an earlier
+before the queue stop, commit nothing. Commit once means once in that run: when an earlier
 run of the job already committed, it makes a new commit on top and never amends or rebases
 the earlier run's commit, because rewriting the job's history fails it. The run writes
 `state: done` when the work is finished, or `state: left` with done, left and where when
@@ -2945,7 +2954,9 @@ line, or `none written`) and its events; `--json` gives them as `handoffs`. A co
 no hand-off and instead shows its whole quoted argv, folder, exit status and run log.
 Launching, running and ended jobs have no position.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
-it go. `queue remove JOB` takes out a job with no run going; a running one is refused
+it go. `queue release --room ENTRY` clears an active quota-card hold for that rotation
+entry's harness and account, for example after an upgrade or an early reset. `queue
+remove JOB` takes out a job with no run going; a running one is refused
 (`running`) unless `--end` is given, which ends its run first (the launcher's exit for a
 slot, the tree ender for a headless run). When the run still runs after that, the job
 stays `running` (ended by hand), holding its folder, and is removed at the run's end. `moxi launcher log --table queue` lists the
@@ -3491,7 +3502,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor row `keep-warm.timer` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
-| usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows; a queued run's 1x notice and 1.5x queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
+| usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |

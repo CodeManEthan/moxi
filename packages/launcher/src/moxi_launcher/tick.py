@@ -124,7 +124,7 @@ that reaches it `failed` `context-handoff-loop`), and the third such hand-off in
 that no wrap-up asked for, each from a run with no known commit, `failed` `hand-off-loop`
 (a run that committed breaks the row; a run its run limit stopped counts too); a
 hand-off that reads `state: done`, `done`, whatever mark fired, told that the run limit
-stopped it after it said it was done when the run had a run-limit refusal; no hand-off from a run whose 1.5x queue stop fired inside
+stopped it after it said it was done when the run had a run-limit refusal; no hand-off from a run whose queue stop fired inside
 it, `continuing` `context-stop`, spending `queue.context_handoffs` the same way (a run
 whose 1x notice alone fired goes on below and spends nothing); no hand-off from a run
 with a run-limit refusal (asked of turns' `run_limit_reached` only when the launch set
@@ -154,7 +154,7 @@ reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or `e
 who ended the run).
 
 Marks: every Claude run and every `build` job's run is intended to get the 1x notice
-and the 1.5x queue stop (`mark_choice`), from queue facts alone. It gets them only where
+and its harness's queue stop (`mark_choice`), from queue facts alone. It gets them only where
 usage and turns are installed at the interfaces the marks need, the harness's catalog
 offers `warn_at` and `stop_at`, and usage reads that harness's sessions; otherwise it
 runs unmarked on the same entry and records the missing part as `marks_missing`, a known
@@ -229,7 +229,7 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 
 from . import (accounts, catalog, jobcap, live, presets, queue, queue_store, queued_check,
-               room, rotation, round_pull, round_step, run_limit, store, targets,
+               quota, room, rotation, round_pull, round_step, run_limit, store, targets,
                usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
@@ -346,17 +346,25 @@ def claude_stable_prefix_supported(
 CONTEXT_HANDOFF = (
     "When the 1x context notice arrives, finish the current unit and commit it. For a job "
     "that runs a build slice, the current unit is the whole slice: if the slice cannot be "
-    "finished before the 1.5x stop, commit nothing. Commit once means once in this run: "
+    "finished before the queue stop, commit nothing. Commit once means once in this run: "
     "when an earlier run of this job has already committed, make a new commit on top of "
     "it, and never amend or rebase a commit an earlier run made, since the queue fails a "
     "job whose history was rewritten. If the job's work is finished, write `state: done` "
-    "and return. If the 1.5x stop ends the run with work left, write `state: left` to this "
+    "and return. If the queue stop ends the run with work left, write `state: left` to this "
     "run's hand-off with done, left, and where, then return. The queue starts a fresh run "
     "only for work that remains."
 )
-#: The marks a marked queue run is given: the notice at 1x of its own restart point and
-#: the queue stop at 1.5x. No preset or row shifts them.
+#: The notice and default stop for a marked queue run, as multiples of its restart point.
 QUEUE_WARN_AT, QUEUE_STOP_AT = "1x", "1.5x"
+#: A harness whose marked queue runs stop somewhere other than the default.
+QUEUE_STOP_AT_BY_HARNESS = {"codex": "2.5x"}
+
+
+def queue_stop_at(harness: str) -> str:
+    """The queue stop for a marked run on `harness`."""
+    return QUEUE_STOP_AT_BY_HARNESS.get(harness, QUEUE_STOP_AT)
+
+
 #: The usage interface a marked run needs: the queue stop's stamps, `session_readers` and
 #: `fired_purposes`; and the turns interface that delivers the notice and holds the stop.
 MARK_USAGE_INTERFACE = 9
@@ -1202,6 +1210,15 @@ class _Tick:
                                  why=str(exc))
             self.shown[item.name] = answer
             return answer
+        quota_hold = quota.hold(self.conn, item.harness, account_id, at=self.at)
+        if quota_hold is not None:
+            answer = room.Answer(
+                has_room=False, wrap=False, reason=quota.REASON,
+                why=f"agy's quota card: {quota_hold.card}",
+                room_at=quota_hold.room_at,
+                detail={"event": quota_hold.event.id})
+            self.shown[item.name] = answer
+            return answer
         key = f"{item.name}:{account_id}"
         if key not in self.answers:
             plan = item.limit.get("plan") if item.limit is not None else None
@@ -1522,7 +1539,7 @@ class _Tick:
                          "account_source": choice.source,
                          **({"usage_started_at": time.time()} if selected else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
-                         **marks_choice.as_run()})
+                         **marks_choice.as_run(item.harness)})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
@@ -1705,7 +1722,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     start posture (a plain harness carries none); off-posture only through the entry's
     own preset; and no declaration (the tick writes that after the lane is chosen). A
     marked run (`mark_choice`) is
-    typed `warn_at` 1x and `stop_at` 1.5x over any preset, told the slice words
+    typed `warn_at` 1x and its harness's queue stop over any preset, told the slice words
     (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
     a marked round job also carries its confirmed round directory as usage's stop root;
     an unmarked one carries none of them. Every headless run, marked or not, carries its
@@ -1748,7 +1765,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     if typed.get("model") is None and tier_model is not None:
         typed["model"] = tier_model
     if marked:
-        typed[presets.WARN_AT], typed[catalog.STOP_AT] = QUEUE_WARN_AT, QUEUE_STOP_AT
+        typed.update(chosen_marks.as_marks(item.harness))
     if found.get("cwd"):
         typed["cwd"] = found["cwd"]
     stable_prefix = (claude_stable_prefix_supported()
@@ -1974,22 +1991,34 @@ def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class MarkChoice:
-    """Whether a job's run is asked for the 1x notice and 1.5x queue stop: `intended`
+    """Whether a job's run gets the 1x notice and its harness's queue stop: `intended`
     for every Claude run and every `build` job's run, and `missing`, the capability whose
-    absence leaves an intended run unmarked (None when it is marked, or not intended)."""
+    absence leaves an intended run unmarked (None when it is marked, or not intended).
+    A restored choice carries its recorded mark values so a retry uses the same ones."""
 
     intended: bool
     missing: str | None = None
+    warn_at: str | None = None
+    stop_at: str | None = None
 
     @property
     def marked(self) -> bool:
         return self.intended and self.missing is None
 
-    def as_run(self) -> dict[str, Any]:
+    def as_marks(self, harness: str) -> dict[str, str]:
+        """The marked values, keeping restored values over `harness`'s defaults."""
+        if not self.marked:
+            return {}
+        return {
+            presets.WARN_AT: self.warn_at if self.warn_at is not None else QUEUE_WARN_AT,
+            catalog.STOP_AT: (self.stop_at if self.stop_at is not None
+                              else queue_stop_at(harness)),
+        }
+
+    def as_run(self, harness: str) -> dict[str, Any]:
         """What a run records of the choice: its `marks`, or its `marks_missing` gap."""
         if self.marked:
-            return {"marks": {presets.WARN_AT: QUEUE_WARN_AT,
-                              catalog.STOP_AT: QUEUE_STOP_AT}}
+            return {"marks": self.as_marks(harness)}
         return {"marks_missing": self.missing} if self.intended else {}
 
 
@@ -1998,8 +2027,15 @@ def _run_mark_choice(run: Mapping[str, object] | None) -> MarkChoice | None:
     or unintended run that recorded neither marks nor a missing capability."""
     if not isinstance(run, Mapping):
         return None
-    if isinstance(run.get("marks"), Mapping):
-        return MarkChoice(intended=True)
+    marks = run.get("marks")
+    if isinstance(marks, Mapping):
+        warn_at = marks.get(presets.WARN_AT)
+        stop_at = marks.get(catalog.STOP_AT)
+        return MarkChoice(
+            intended=True,
+            warn_at=warn_at if isinstance(warn_at, str) else None,
+            stop_at=stop_at if isinstance(stop_at, str) else None,
+        )
     missing = run.get("marks_missing")
     return MarkChoice(intended=True, missing=missing) if isinstance(missing, str) else None
 
@@ -2460,6 +2496,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     # Read once, before the outcome: a hand-off from a run that committed is no loop.
     commits = run_commits(run) if run and not job.is_command and not moved else {}
     handoff = HandoffResult(None) if job.is_command else handoff_result(job, run, env)
+    quota_event = quota.for_request(conn, str(request_id)) if request_id else None
     fired = (marks_fired(row, end)
              if not job.is_command and handoff.state in ("left", None) else MarksFired())
     turn_result = None
@@ -2492,6 +2529,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = f"failed (off-branch: {moved}).", True
     elif run.get("ended_by_hand"):
         state, reason, outcome = "removed", "removed by hand", "removed"
+    elif quota_event is not None:
+        state, reason, outcome = "failed", quota.REASON, quota.REASON
     elif job.is_command and end.get("lost"):
         state, reason, outcome = "failed", "lost", "lost"
         tell, behind = "failed (lost: its waiter ended without writing an end).", True
@@ -2574,12 +2613,16 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     elif handoff.state == "done" and not job.is_command:
         state, reason, outcome = "done", None, "done"
     elif handoff.state is None and fired.stop is not None:
-        # The 1.5x queue stop ended the run before it wrote a hand-off: it continues.
+        # The queue stop ended the run before it wrote a hand-off: it continues.
         outcome = "context-stop"
         state, reason = "continuing", "context-stop"
+        marks = run.get("marks")
+        stop_at = marks.get(catalog.STOP_AT) if isinstance(marks, Mapping) else None
+        stopped_at = (f"its {stop_at} context mark"  # noqa: MX7 -- a context mark, not a time
+                      if isinstance(stop_at, str) and stop_at else "its queue stop")
         looped, tell = _settle_context_handoff(
             job, runs, fired, commits,
-            "was stopped at its 1.5x context mark with no hand-off; it continues")
+            f"was stopped at {stopped_at} with no hand-off; it continues")  # noqa: MX7 -- a context mark, not a time
         if looped:
             state, reason, outcome = ("failed", "context-handoff-loop",
                                       "context-handoff-loop")
@@ -2634,6 +2677,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"]["error"] = turn_result.error
         if end.get("cause") == waiter.WALL_CLOCK and not cut:
             run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
+        if quota_event is not None:
+            run["end"]["reason"] = quota.REASON
         if end.get("cause") in (jobcap.MEMORY, jobcap.WAITER_GONE):
             run["end"]["cause"] = end["cause"]
         if limit_refused:
@@ -2849,7 +2894,7 @@ def context_handoffs() -> int:
 @dataclass(frozen=True)
 class MarksFired:
     """The marks that fired inside one run, by usage's reading under its launch row: the
-    1x notice's and the 1.5x queue stop's `fired_at`, each None when it did not fire
+    1x notice's and the queue stop's `fired_at`, each None when it did not fire
     between the row's start and the run's end."""
 
     notice: float | None = None
@@ -3845,6 +3890,7 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "NOTICE_PURPOSE",
            "OWNER_ALONE",
            "QUEUE_STOP_AT",
+           "QUEUE_STOP_AT_BY_HARNESS",
            "QUEUE_STOP_PURPOSE",
            "QUEUE_WARN_AT",
            "Ticked", "bound_for", "cause",
@@ -3856,7 +3902,8 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "marks_fired",
            "marks_missing", "opencode_run_session_id",
            "notices",
-           "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "read_stamp",
+           "off_branch", "on_run_end", "pre_merge", "queue_stamps", "queue_stop_at",
+           "read_room", "read_stamp",
            "row_refused",
            "run_commits",
            "settle", "stamp_path", "write_stamp",

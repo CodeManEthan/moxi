@@ -64,7 +64,7 @@ OPTIONAL = {
              "Without it those rows and Keep warm aren't offered.",
     "usage": "Context warnings and queue observations: warn_at sets the mark where usage "
              "warns the session and stop_at holds a self-relaunching session to wrap up; "
-             "a queued Claude or build run gets a 1x notice and a 1.5x queue stop; "
+             "a queued Claude or build run gets a 1x notice and its harness's queue stop; "
              "a queue rotation entry may select a usage account and bracket its runs in "
              "usage's passive job log. Without usage those context rows aren't offered, "
              "queued runs run unmarked with the gap shown, and accountless queue entries "

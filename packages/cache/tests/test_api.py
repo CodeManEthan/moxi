@@ -15,7 +15,7 @@ import pytest
 
 from moxi import modules, paths as core_paths
 from moxi.config import Schema
-from moxi_cache import api, claude, clock, module, timer
+from moxi_cache import api, claude, clock, module, opencode, timer
 from moxi_sessions import api as sessions_api
 
 from conftest import claude_config, write_cache_config
@@ -51,11 +51,23 @@ def test_interface_1_holds_its_names():
     assert repr(api.MISSING) == "MISSING"
 
 
+@pytest.mark.parametrize("public_module", [api, opencode])
+def test_touched_export_lists_are_sorted_one_entry_per_line(public_module):
+    source = Path(public_module.__file__).read_text(encoding="utf-8")
+    match = re.search(r"^__all__ = \[\n(?P<body>.*?)^\]$", source, re.MULTILINE | re.DOTALL)
+    assert match is not None
+    assert match.group("body").splitlines() == [
+        f'    "{name}",' for name in sorted(public_module.__all__)
+    ]
+
+
 def test_the_last_requests_signature_is_fixed():
     sig = inspect.signature(api.last_requests)
-    assert list(sig.parameters) == ["harness", "session_id", "projects_root", "now"]
+    assert list(sig.parameters) == ["harness", "session_id", "projects_root",
+                                    "cache_source", "now"]
     assert all(sig.parameters[n].kind is inspect.Parameter.KEYWORD_ONLY
-               and sig.parameters[n].default is None for n in ("projects_root", "now"))
+               and sig.parameters[n].default is None
+               for n in ("projects_root", "cache_source", "now"))
     assert list(api.Requests.__dataclass_fields__) == [
         "kind", "main_at", "subagents", "reason", "code"]
     assert list(api.SubagentRequest.__dataclass_fields__) == ["agent_id", "at"]
@@ -223,3 +235,9 @@ def test_asking_starts_no_process_and_writes_no_file(subscribed, monkeypatch, tm
     before = files()
     assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor"}) == ("plain", "stamped")
     assert files() == before
+
+
+def test_cache_publishes_the_harnesses_its_watcher_times():
+    assert api.TIMED_HARNESSES == ("claude", "opencode")
+    assert set(api.TIMED_HARNESSES) <= set(api.HARNESSES)
+    assert "TIMED_HARNESSES" in api.__all__

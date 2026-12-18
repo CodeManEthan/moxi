@@ -448,6 +448,19 @@ def test_it_asks_once_on_the_first_tick_at_or_past_at(tmp_path, exe):
     assert asks(t, live, T0 + TTL + 5000) == []
 
 
+def test_a_held_session_keeps_its_track_and_is_not_asked_about(tmp_path, exe):
+    """A session whose list the watcher could not read this tick is held: the timer asks
+    nothing about it and, once it is live again, does not ask a second time in the same
+    window."""
+    t, _, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0)])
+    assert asks(t, {A: record()}, T0 + TTL) == [("r", A)]
+    assert [(e["subscriber"], e["session"])
+            for e in t.tick({B: record(B, pid=8)}, T0 + TTL + 10, held={A})] == [("r", B)]
+    assert asks(t, {A: record()}, T0 + TTL + 20) == []
+    t.tick({B: record(B, pid=8)}, T0 + TTL + 30)
+    assert asks(t, {A: record()}, T0 + TTL + 40) == [("r", A)], "unheld, its track went"
+
+
 def test_every_repeats_from_the_last_ask_while_the_window_is_open(tmp_path, exe):
     t, _, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0, every=120)])
     live = {A: record()}
@@ -1168,6 +1181,7 @@ def test_run_ticks_the_timer_after_the_watcher_and_closes_it(tmp_path):
         records_dir = tmp_path
         current = {A: record()}
         tick_at = T0
+        held: set = set()
 
         def tick(self):
             calls.append("watch")
@@ -1183,7 +1197,7 @@ def test_run_ticks_the_timer_after_the_watcher_and_closes_it(tmp_path):
         def asking(self, session, pid):
             return ()
 
-        def tick(self, live, now):
+        def tick(self, live, now, *, held=()):
             calls.append(("timer", live, now))
             stop.set()
 
@@ -1204,6 +1218,7 @@ def test_a_failing_timer_tick_is_logged_and_the_watcher_goes_on(tmp_path):
         records_dir = tmp_path
         current = None
         tick_at = T0
+        held: set = set()
         n = 0
 
         def tick(self):
@@ -1223,7 +1238,7 @@ def test_a_failing_timer_tick_is_logged_and_the_watcher_goes_on(tmp_path):
         def asking(self, session, pid):
             return None
 
-        def tick(self, live, now):
+        def tick(self, live, now, *, held=()):
             raise ValueError("boom")
 
         def close(self):
