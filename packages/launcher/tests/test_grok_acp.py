@@ -13,19 +13,21 @@ from moxi_launcher import catalog, compose, presets
 from moxi_launcher.compose import Context, acp, common, plain
 
 HOST = "/bin/moxi-turns-acp-host"
+# An absolute path on every system.
+WORK = str(Path(__file__).resolve().parent)
 
 
 def over_acp(*, chosen=(), **typed):
     ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief="hi",
                   chosen=frozenset(chosen), acp_host=HOST)
-    return compose.compose({"harness": "grok", "cwd": "/work", "target": "acp", **typed},
+    return compose.compose({"harness": "grok", "cwd": WORK, "target": "acp", **typed},
                            ctx)
 
 
 def test_an_acp_launch_runs_turns_host_with_its_cwd_and_its_start_text():
     got = over_acp(posture="go", instructions="keep it short")
     assert (got.mode, got.target) == ("acp", "acp")
-    assert got.argv[:5] == (HOST, "--harness", "grok", "--cwd", "/work")
+    assert got.argv[:5] == (HOST, "--harness", "grok", "--cwd", WORK)
     assert got.argv[5] == "--instructions-file" and len(got.argv) == 7
     assert "start posture: go" in got.instructions_file.text
     assert "hi" in got.first
