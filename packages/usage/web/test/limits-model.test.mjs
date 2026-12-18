@@ -54,6 +54,27 @@ test("Grok's direct credit window is the third main limit", () => {
   assert.equal(found.groups[2].rows[0].route, "limit/grok/credits/10080");
 });
 
+const museWeek = (extra = {}) => row({ harness: "muse", limit_id: "allowance", window_minutes: 10080,
+  label: "7d", used_percent: 58, source: "muse-usage", resets_at: "2026-11-11T19:10:00Z",
+  observed_at: "2026-11-08T18:58:00Z", opened: "2026-11-04T19:10:00Z", ...extra });
+const museWindow = (extra = {}) => museWeek({ window_minutes: null, label: "window", slot: "window",
+  used_percent: 8, resets_at: "2026-11-08T21:31:00Z", opened: null, ...extra });
+
+test("Muse's allowance is its main limit, after Codex, its shorter window labelled as answered", () => {
+  const found = model([grokWeek(), museWeek(), museWindow(), codexWeek(), claudeWeek()]);
+  assert.deepEqual(found.groups.map((group) => [group.name, labels(group)]),
+                   [["Claude", ["Weekly"]], ["Codex", ["Weekly"]], ["Muse", ["Weekly", "window"]],
+                    ["Grok", ["Weekly"]]]);
+  const [week, shorter] = found.groups[2].rows;
+  assert.equal(week.route, "limit/muse/allowance/10080");
+  assert.equal(shorter.route, null);
+  assert.equal(shorter.used, "8% used");
+  assert.equal(limitLabel(museWindow({ window_minutes: 180, label: "180m" })), "180m");
+  assert.equal(limitLabel(museWindow({ window_minutes: 300, label: "5h" })), "5-hour");
+  assert.equal(limitRoute("muse", "allowance", 180), "limit/muse/allowance/180");
+  assert.equal(harnessName("muse"), "Muse");
+});
+
 test("a group's read time follows the last report", () => {
   const found = model([row({ seen_at: "2026-11-08T19:09:40Z" }),
                        claudeWeek({ observed_at: "2026-11-08T19:08:05Z" })]);

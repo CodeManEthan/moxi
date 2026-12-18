@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi usage limits` and the Usage page read Muse's plan limits from `muse usage
+  --json` (Muse 1.5.0 or later): its weekly window, and its shorter window as one row
+  with the length Muse gives, or labelled `window` when it gives none. The read turns
+  Muse's self-update off for that call and drops `META_API_KEY`. New settings
+  `limits.muse_pull_after_s` (600) and `limits.pull_muse` (true); a reply with no usage
+  data reads `no-data`.
+
 - A harness that chooses its shorter window's length gets one shorter row in
   `moxi usage limits` and on the Usage page: the length of its newest reading,
   or `window` when that reading gives none. Readings of another length stay in

@@ -80,9 +80,9 @@ export interface LimitsModel {
 const FIVE_HOUR = 300;
 const WEEK = 10_080;
 /** Each harness's main limit: its windows are labelled by their length alone. */
-const MAIN: Record<string, string> = { claude: "plan", codex: "codex", grok: "credits" };
+const MAIN: Record<string, string> = { claude: "plan", codex: "codex", muse: "allowance", grok: "credits" };
 const NAMES: Record<string, string> = {
-  claude: "Claude", codex: "Codex", opencode: "OpenCode", grok: "Grok",
+  claude: "Claude", codex: "Codex", opencode: "OpenCode", muse: "Muse", grok: "Grok",
 };
 /** The order of groups in which no row fills early; any other harness follows. */
 const ORDER = LIMIT_HARNESSES;

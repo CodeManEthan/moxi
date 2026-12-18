@@ -151,6 +151,15 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   started if the deadline passes or the wait is interrupted. A failed read
   keeps the stored readings and says why; `--no-pull` runs no harness's usage
   command.
+- **Muse** readings come from `muse usage --json`, run when the newest Muse reading is
+  older than `limits.muse_pull_after_s` seconds (600). It needs Muse 1.5.0 or later.
+  The weekly window is `7d`; the shorter window has the length Muse gives (`5h`,
+  `180m`) or, when Muse gives none, is labelled `window`, and it shows as one row once
+  Muse reports it. It is not a room key: a limit rule on Muse names `7d`. Moxi's usage
+  read turns Muse's self-update off for that one call (`MUSE_NO_AUTO_UPDATE=1`) and
+  takes `META_API_KEY` out of its environment, so it reads the subscription; every other
+  Muse run still updates as before. Set `limits.pull_muse = false` to start no `muse`
+  process for limits.
 
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,

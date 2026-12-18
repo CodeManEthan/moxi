@@ -41,7 +41,9 @@ from typing import Any
 
 from moxi import proc
 
+from . import muse_limits
 from . import readings as store
+from .harnesses import MUSE
 from .readings import Reading
 
 log = logging.getLogger("moxi.usage")
@@ -80,10 +82,12 @@ class Refusal:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Decoded:
     """A decoder's answer: the readings it read, and the ids of the parts it
-    left out, by the harness's own window or bucket id."""
+    left out, by the harness's own window or bucket id. `outcome` names one of
+    the reader's own outcomes when the reply says why it holds no reading."""
 
     readings: tuple[Reading, ...] = ()
     left_out: tuple[str, ...] = ()
+    outcome: str | None = None
 
 
 #: A decoder: stdout, when the reply was got, and the account it belongs to.
@@ -112,7 +116,13 @@ class Reader:
 
 
 #: The readers, one per harness. A harness reader adds its row here.
-READERS: tuple[Reader, ...] = ()
+READERS: tuple[Reader, ...] = (
+    Reader(harness=MUSE, args=("usage", "--json"), min_version=(1, 5, 0),
+           pull_after_key="limits.muse_pull_after_s", switch_key="limits.pull_muse",
+           source=muse_limits.SOURCE, decode=muse_limits.decode,
+           extra_env={"MUSE_NO_AUTO_UPDATE": "1"}, drop_env=("META_API_KEY",),
+           refusal_reasons={muse_limits.NO_DATA: muse_limits.NO_DATA_REASON}),
+)
 
 
 def reader_for(harness: str, readers: Sequence[Reader] | None = None) -> Reader | None:
@@ -350,6 +360,9 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
         except Exception:  # noqa: BLE001 - a decoder's failure is its outcome
             log.warning("usage command read failed: %s %s", reader.harness, UNSUPPORTED)
             return failed(UNSUPPORTED, version=version, version_ok=True,
+                          exit_code=run.returncode)
+        if decoded.outcome is not None:
+            return failed(decoded.outcome, version=version, version_ok=True,
                           exit_code=run.returncode)
         if not decoded.readings:
             return failed(UNSUPPORTED, version=version, version_ok=True,
