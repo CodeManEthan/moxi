@@ -45,8 +45,9 @@ def git(cwd: Path, *args: str, check: bool = True, env: dict | None = None,
 
 
 def _text(raw: bytes) -> str:
-    """`raw` decoded as `subprocess.run(text=True)` decodes a child's output."""
-    return io.TextIOWrapper(io.BytesIO(raw), encoding="locale").read()
+    """`raw` decoded as `subprocess.run(text=True)` decodes a child's output: UTF-8 in
+    Python's UTF-8 mode, else the locale's encoding, with universal newlines."""
+    return io.TextIOWrapper(io.BytesIO(raw), encoding=io.text_encoding(None)).read()
 
 
 def token(seed: int = 7) -> str:
