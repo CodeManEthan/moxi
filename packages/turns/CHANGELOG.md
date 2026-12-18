@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `touched_files` reads Claude Code's `MultiEdit` (its `file_path`, and each edit's
+  `new_string` joined by a newline) and `NotebookEdit` (its `notebook_path` and
+  `new_source`), each as one `write` entry, where before they gave none.
 - Every end of a child's invocation now has one outcome row in turns' reports store,
   written by the side that knows the end: the parent's endpoint writes `child-gone`,
   `unchecked`, `capped`, `no-word`, `launch-failed`, `superseded`, `declined`, the flight
