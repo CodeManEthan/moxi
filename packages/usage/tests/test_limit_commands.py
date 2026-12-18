@@ -249,6 +249,14 @@ def test_limits_runs_a_due_reader_once(installed_reader):
     assert next(r for r in second.rows if r.harness == "grok").used_percent == 42.0
 
 
+def test_limits_runs_the_version_check_again_on_a_second_due_read(installed_reader):
+    limits_mod.limits(harness="grok", now=NOW)
+    assert len(installed_reader["calls"]) == 2
+    limits_mod.limits(harness="grok", now=NOW + 3600)
+    assert len(installed_reader["calls"]) == 4
+    assert installed_reader["calls"][2]["argv"][1:] == ["--version"]
+
+
 def test_limits_no_pull_runs_nothing(installed_reader):
     result = limits_mod.limits(harness="grok", now=NOW, pull=False)
     assert installed_reader["calls"] == []
