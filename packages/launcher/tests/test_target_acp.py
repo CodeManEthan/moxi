@@ -15,38 +15,45 @@ SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 class _Profile:
     name = "claude"
 
-    def __init__(self, command=("claude-agent-acp",)):
-        self.command = command
 
-    def argv(self, settings, env):
-        override = (settings.get("acp.commands") or {}).get(self.name)
-        return tuple(override) if override else self.command
+class _Turns:
+    """turns' API as the launcher reaches it for the ACP host: its profile lookup and its
+    command, read as the host reads it."""
+
+    def __init__(self, profile, command=("claude-agent-acp",), refusal=None):
+        self.profile, self.command, self.refusal = profile, command, refusal
+        self.asked = []
+
+    def acp_profile(self, harness):
+        return self.profile
+
+    def acp_command(self, profile, env):
+        self.asked.append((profile, dict(env)))
+        if self.refusal:
+            raise ValueError(self.refusal)
+        return self.command
 
 
-def _settings(monkeypatch, **values):
-    from moxi_turns import config as turns_config
-
-    monkeypatch.setattr(turns_config, "load", lambda _env=None: dict(values))
-
-
-def test_the_profile_command_is_read_with_turns_settings(monkeypatch):
-    monkeypatch.setattr(presets, "acp_profile", lambda _harness: _Profile())
-    _settings(monkeypatch, **{"acp.commands": {"claude": ["/opt/acp", "--x"]}})
-    assert presets.acp_command("claude", {}) == ("/opt/acp", "--x")
+def test_the_command_is_turns_own_read_of_the_profile(monkeypatch):
+    turns = _Turns(_Profile(), command=("/opt/acp", "--x"))
+    monkeypatch.setattr(presets, "_turns_acp", lambda: turns)
+    assert presets.acp_command("claude", {"A": "1"}) == ("/opt/acp", "--x")
+    assert turns.asked == [(turns.profile, {"A": "1"})]
 
 
-@pytest.mark.parametrize("profile, settings", [
-    (None, {}),
-    (_Profile(), {"acp.v2_harnesses": ["claude"]}),
-    (_Profile(command=()), {}),
+@pytest.mark.parametrize("turns", [
+    None,
+    _Turns(None),
+    _Turns(_Profile(), refusal="the turns settings ask ACP v2 of claude"),
+    _Turns(_Profile(), refusal="the claude ACP command is empty"),
 ])
-def test_a_launch_the_host_would_refuse_is_refused_before_its_row(monkeypatch, profile,
-                                                                   settings):
-    monkeypatch.setattr(presets, "acp_profile", lambda _harness: profile)
-    _settings(monkeypatch, **settings)
+def test_a_launch_the_host_would_refuse_is_refused_before_its_row(monkeypatch, turns):
+    monkeypatch.setattr(presets, "_turns_acp", lambda: turns)
     with pytest.raises(presets.NotYet) as caught:
         presets.acp_command("claude", {})
     assert caught.value.row == "target"
+    if turns is not None and turns.refusal:
+        assert turns.refusal in caught.value.problem
 
 
 def test_turns_finds_any_acp_launch_by_its_host():
