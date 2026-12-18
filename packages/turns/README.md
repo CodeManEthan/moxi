@@ -930,9 +930,11 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   event each listener gets says when that is (`deadline`, a `time.monotonic()` time), so
   a listener can hold back what it would lose.
 - `prompt.own_origins`: the prompt origins that count as yours, which question mode and
-  every prompt listener read (a `prompt` event's `own`). Default `["composer", "bridge"]`:
+  every prompt listener read (a `prompt` event's `own`). Default `["composer", "bridge", "page"]`:
   `composer` is a prompt typed at this terminal, `bridge` one sent from the Claude apps
-  through Remote Control. On Codex a prompt typed in the window is `composer`, except
+  through Remote Control, and `page` one sent from the Sessions page to an ACP session.
+  Any program running as you can send a `page` prompt over turns' socket, as it can type
+  into a terminal session. On Codex a prompt typed in the window is `composer`, except
   while a delivery the host handed in is still out and the prompt's text matches none:
   then it carries no origin. On Pi a prompt typed in its window, or passed to `pi -p`, is
   `composer`; a prompt a program sends over Pi's RPC mode is `rpc`, and the extension's
@@ -968,8 +970,9 @@ it is told to set `prompt.own_origins` instead.
 ## The panel
 
 With the `ui` extra (`moxi-ui`), turns has a panel in the browser UI shell at `/m/turns/`:
-the live list of every running session turns can reach. It only reads: nothing on it puts
-input into a session or acts on one. Its page server finds sessions by rescanning turns'
+the live list and chat of every running session turns can reach. The panel can send or
+queue a message, interrupt or cancel a turn, answer an interaction, change an offered
+option and release a self-started turn. Its page server finds sessions by rescanning turns'
 runtime directory every 2 s and holds one watch per session; turns adds no daemon for it.
 With `moxi-sessions` installed, the Sessions page shows each running session's state from
 this list, and `Live sessions` leaves the shell's band of pages; `/m/turns/` still opens

@@ -61,7 +61,8 @@ out of the harness. This package is turns' whole public API, the announcement's
     r = s.command("clear" | "exit" | "compact", *, if_turn_number=None, timeout_s=None,
                   stop_shells=False)              # Ran(new_session_id, shells) | Refused | Failed
     w = s.watch()             # w.facts, then iterate Ready | TurnStarted | TurnSteered |
-                              # TurnEnded, and one Gone; w.close()
+                              # TurnEnded | InteractionOpened | InteractionClosed |
+                              # ChatItems, and one Gone; w.close()
     h = s.handle_stops(on_stop)   # one stop handler per session; h.close()
     s.close()                 # or `with turns.find(...) as s:`
     adds = turns.launch_additions(harness, *, cwd, env, session_id=None, commands=(),
@@ -195,6 +196,43 @@ and must not pay the core, sockets or threads with it (the hooks' law 3).
 
 from __future__ import annotations
 
+_RESULT_EXPORTS = (
+    # keep-sorted start
+    "Agent",
+    "Agents",
+    "CAPABILITIES",
+    "COMMANDS",
+    "COMMAND_REFUSALS",
+    "ChatItems",
+    "DELIVERY_REFUSALS",
+    "DeliveryRef",
+    "Ended",
+    "Facts",
+    "Failed",
+    "Fired",
+    "Gone",
+    "HOLDS",
+    "InteractionClosed",
+    "InteractionOpened",
+    "KeptText",
+    "LeftShell",
+    "Lost",
+    "OUTCOMES",
+    "OpenTurn",
+    "READY_SOURCES",
+    "Ran",
+    "Ready",
+    "Refused",
+    "SessionEvent",
+    "Shells",
+    "Started",
+    "StopFacts",
+    "TurnEnded",
+    "TurnStarted",
+    "TurnSteered",
+    # keep-sorted end
+)
+
 #: Each public name and the submodule that holds it.
 _WHERE = {
     "adapter_capabilities": "adapters",
@@ -217,14 +255,7 @@ _WHERE = {
     "opencode_command_lookup": "opencode_shell",
     "opencode_points": "opencode_plugin",
     "pi_leg_available": "pi_endpoint",
-    **dict.fromkeys(("Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost",
-                     "Ended", "Ran", "Shells", "LeftShell", "Failed", "Ready",
-                     "TurnStarted", "TurnSteered", "TurnEnded", "DeliveryRef", "Gone",
-                     "StopFacts", "SessionEvent", "Fired", "KeptText", "HOLDS",
-                     "CAPABILITIES",
-                     "OUTCOMES",
-                     "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES", "COMMANDS"),
-                    "results"),
+    **dict.fromkeys(_RESULT_EXPORTS, "results"),
     **dict.fromkeys(("Guard", "ToolCall", "Prompt", "Allow", "Deny", "TouchedFile",
                      "touched_files"), "guards"),
     **dict.fromkeys(("DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES", "read_shell",
@@ -257,13 +288,10 @@ __all__ = [
     "SMALLEST_START_CHARS",
     "launch_additions", "mcp_server_names", "LaunchAdditions", "Contribution",
     "AdditionsRequest", "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
-    "Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost", "Ended", "Ran",
-    "Shells", "LeftShell", "Failed", "Ready", "TurnStarted", "TurnSteered", "TurnEnded",
-    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "KeptText", "HOLDS",
+    *_RESULT_EXPORTS,
     "FORK_OF_ENV",
     "REPORT_ENV",
-    "Duty", "CAPABILITIES", "OUTCOMES", "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES",
-    "COMMANDS", "COMMANDS_ENV", "STALE_AFTER_S", "Guard", "ToolCall", "Prompt", "Allow",
+    "Duty", "COMMANDS_ENV", "STALE_AFTER_S", "Guard", "ToolCall", "Prompt", "Allow",
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",

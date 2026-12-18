@@ -23,16 +23,18 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import json
 import logging
 import math
 import threading
 import time
+from collections import OrderedDict
 from typing import Any
 
 from moxi import modules
 
 from . import client
-from .page import TOPIC
+from .page import CHAT_TOPIC, INTERACTIONS_TOPIC, TOPIC
 from .pagereader import Reader
 
 _ui = modules.load("ui", interface=3)
@@ -72,6 +74,234 @@ def sessions(call: Any) -> dict[str, Any]:
     reader = _reader()
     reader.wait_first(FIRST_S)
     return {"now": time.time(), **_named(reader.value())}
+
+
+def _session(session_id: str):
+    found = client.find(session_id=session_id)
+    if found is None or found.session_id != session_id:
+        if found is not None:
+            found.close()
+        raise lb.Refused("that session is no longer live")
+    return found
+
+
+def _interaction_row(record: dict[str, Any]) -> dict[str, Any]:
+    detail = record.get("detail") if isinstance(record.get("detail"), dict) else {}
+    locations = detail.get("locations") if isinstance(detail.get("locations"), list) else []
+    return {
+        "interaction": str(record.get("interaction") or ""),
+        "session_id": record.get("session_id") if isinstance(record.get("session_id"), str)
+        else None,
+        "agent_id": record.get("agent_id") if isinstance(record.get("agent_id"), str)
+        else None,
+        "kind": str(record.get("kind") or "question"),
+        "title": str(record.get("title") or ""),
+        "detail": {
+            "title": detail.get("title") if isinstance(detail.get("title"), str) else None,
+            "kind": detail.get("kind") if isinstance(detail.get("kind"), str) else None,
+            "locations": [{"path": str(one["path"])} for one in locations
+                          if isinstance(one, dict) and isinstance(one.get("path"), str)],
+            "rawInput": json.dumps(detail.get("rawInput"), sort_keys=True)
+            if detail.get("rawInput") is not None else None,
+        },
+        "options": [{"option": str(one.get("option") or ""),
+                     "name": str(one.get("name") or ""),
+                     "kind": str(one.get("kind") or "")}
+                    for one in record.get("options") or () if isinstance(one, dict)],
+        "schema": json.dumps(record.get("schema"), sort_keys=True)
+        if record.get("schema") is not None else None,
+        "turn_id": record.get("turn_id") if isinstance(record.get("turn_id"), str) else None,
+        "opened_at": float(record.get("opened_at") or 0),
+        "closed_at": float(record["closed_at"])
+        if isinstance(record.get("closed_at"), (int, float)) else None,
+        "how": record.get("how") if isinstance(record.get("how"), str) else None,
+        "by": record.get("by") if isinstance(record.get("by"), str) else None,
+    }
+
+
+def _chat_item(item: dict[str, Any]) -> dict[str, Any]:
+    interaction = item.get("interaction")
+    locations = item.get("locations") if isinstance(item.get("locations"), list) else []
+    nullable = ("role", "text", "state", "reason", "by", "session_id", "agent_id",
+                "turn_id", "delivery", "event", "title", "tool_kind", "status")
+    row = {key: item.get(key) if isinstance(item.get(key), str) else None for key in nullable}
+    return {
+        "id": str(item.get("id") or ""),
+        "cursor": int(item.get("cursor") or 0),
+        "kind": str(item.get("kind") or "message"),
+        "at": float(item.get("at") or 0),
+        **row,
+        "input": json.dumps(item.get("input"), sort_keys=True)
+        if item.get("input") is not None else None,
+        "content": json.dumps(item.get("content"), sort_keys=True)
+        if item.get("content") is not None else None,
+        "locations": [{"path": str(one["path"])} for one in locations
+                      if isinstance(one, dict) and isinstance(one.get("path"), str)],
+        "plan": json.dumps(item.get("plan"), sort_keys=True)
+        if item.get("plan") is not None else None,
+        "interaction": _interaction_row(interaction)
+        if isinstance(interaction, dict) else None,
+        "collapsed": item.get("collapsed") if isinstance(item.get("collapsed"), bool)
+        else None,
+    }
+
+
+def _chat_row(value: dict[str, Any]) -> dict[str, Any]:
+    return {"session": value.get("session"),
+            "items": [_chat_item(item) for item in value.get("items") or ()],
+            "cursor": int(value.get("cursor") or 0)}
+
+
+def interactions(call: Any) -> dict[str, Any]:
+    return {"interactions": [_interaction_row(row) for row in _reader().interactions()]}
+
+
+def chat(call: Any) -> dict[str, Any]:
+    return _chat_row(_reader().open_chat(call.query["session"],
+                                         int(call.query.get("since") or 0)))
+
+
+def options(call: Any) -> dict[str, Any]:
+    with _session(call.query["session"]) as found:
+        return {"options": [json.dumps(row, sort_keys=True) for row in found.options()]}
+
+
+def _take_answer(call: Any) -> dict[str, Any]:
+    body = call.body
+    payload: dict[str, Any] = {}
+    if body.get("option") is not None:
+        payload["option"] = body["option"]
+    if body.get("action") is not None:
+        payload["action"] = body["action"]
+    if body.get("content") is not None:
+        try:
+            content = json.loads(body["content"])
+        except (TypeError, ValueError):
+            raise lb.Refused("the question answer is not valid JSON") from None
+        if not isinstance(content, dict):
+            raise lb.Refused("the question answer is not an object")
+        payload["content"] = content
+    with _session(body["session"]) as found:
+        return {"taken": found.answer_interaction(body["interaction"], payload)}
+
+
+_ANSWER_JOBS = 4096
+_answer_jobs: OrderedDict[str, tuple[str, bool]] = OrderedDict()
+_answer_jobs_lock = threading.Lock()
+
+
+def _answer_once(call: Any, route: str) -> bool:
+    assert call.key is not None
+    fingerprint = route + ":" + json.dumps(call.body, sort_keys=True, separators=(",", ":"))
+    with _answer_jobs_lock:
+        previous = _answer_jobs.get(call.key)
+        if previous is not None:
+            if previous[0] != fingerprint:
+                raise lb.Refused("this Idempotency-Key was used for another request")
+            _answer_jobs.move_to_end(call.key)
+            return previous[1]
+        result = _take_answer(call)
+        _answer_jobs[call.key] = (fingerprint, result["taken"])
+        _answer_jobs.move_to_end(call.key)
+        while len(_answer_jobs) > _ANSWER_JOBS:
+            _answer_jobs.popitem(last=False)
+        return result["taken"]
+
+
+def answer(call: Any) -> dict[str, Any]:
+    return {"taken": _answer_once(call, "desk")}
+
+
+def answer_phone(call: Any) -> Any:
+    _answer_once(call, "phone")
+    return lb.Accepted(f"/api/answer-status?job={call.key}")
+
+
+def answer_status(call: Any) -> dict[str, Any]:
+    with _answer_jobs_lock:
+        found = _answer_jobs.get(call.query["job"])
+        return {"taken": None if found is None else found[1]}
+
+
+def _delivery(delivery: Any, *, started: str = "delivered") -> dict[str, Any]:
+    state = "queued"
+    try:
+        value = delivery.wait_started(0)
+    except TimeoutError:
+        pass
+    else:
+        state = "failed" if type(value).__name__ in ("Refused", "Lost") else started
+    return {"delivery": delivery.id, "state": state}
+
+
+def _deliver_after_idle_steer(found: Any, steered: Any, text: str) -> None:
+    try:
+        result = steered.wait_started(None)
+        if type(result).__name__ == "Refused" and getattr(result, "reason", None) == "idle":
+            found.deliver(text, by="page")
+    except Exception:  # noqa: BLE001 -- the request has answered; the feed shows the failure
+        log.exception("could not settle page steer %s", steered.id)
+    finally:
+        found.close()
+
+
+def send(call: Any) -> dict[str, Any]:
+    body = call.body
+    found = _session(body["session"])
+    handed_off = False
+    try:
+        facts = found.facts()
+        if facts.turn_open and "steer" in found.capabilities:
+            steered = found.steer(body["text"], by="page")
+            try:
+                result = steered.wait_started(0)
+            except TimeoutError:
+                worker = threading.Thread(
+                    target=_deliver_after_idle_steer,
+                    args=(found, steered, body["text"]),
+                    daemon=True,
+                    name="moxi-page-steer",
+                )
+                worker.start()
+                handed_off = True
+                return {"delivery": steered.id, "state": "queued"}
+            if type(result).__name__ != "Refused" or getattr(result, "reason", None) != "idle":
+                return _delivery(steered, started="steered")
+        return _delivery(found.deliver(body["text"], by="page"))
+    finally:
+        if not handed_off:
+            found.close()
+
+
+def next_turn(call: Any) -> dict[str, Any]:
+    with _session(call.body["session"]) as found:
+        return _delivery(found.deliver(call.body["text"], by="page"))
+
+
+def interrupt(call: Any) -> dict[str, Any]:
+    with _session(call.body["session"]) as found:
+        found.cancel()
+        return _delivery(found.deliver(call.body["text"], by="page"))
+
+
+def cancel(call: Any) -> dict[str, Any]:
+    with _session(call.body["session"]) as found:
+        return {"result": found.cancel()}
+
+
+def release(call: Any) -> dict[str, Any]:
+    with _session(call.body["session"]) as found:
+        return {"taken": found.turn_end(call.body["turn_id"])}
+
+
+def option_set(call: Any) -> dict[str, Any]:
+    with _session(call.body["session"]) as found:
+        raw = call.body["value"]
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = raw
+        return {"taken": found.option_set(call.body["config_id"], value)}
 
 
 def _named(value: dict[str, Any]) -> dict[str, Any]:
@@ -132,8 +362,12 @@ class _Feed:
     def __init__(self, loop: asyncio.AbstractEventLoop, reader: Reader):
         self.loop = loop
         self.reader = reader
-        self.topics = lb.Topics(TOPIC)
-        self.snapshot = lb.Snapshot(self._gather, self.topics, TOPIC)
+        self.topics = lb.Topics(CHAT_TOPIC, INTERACTIONS_TOPIC, TOPIC)
+        self.snapshots = (
+            lb.Snapshot(self._gather_chats, self.topics, CHAT_TOPIC),
+            lb.Snapshot(self._gather_interactions, self.topics, INTERACTIONS_TOPIC),
+            lb.Snapshot(self._gather, self.topics, TOPIC),
+        )
         self.kick = asyncio.Event()
         self.kick.set()
         self.task = loop.create_task(self._run(), name="turns sessions feed")
@@ -142,6 +376,12 @@ class _Feed:
     async def _gather(self) -> dict[str, Any]:
         # The reader's lock is held only while rows are copied, so this runs on the loop.
         return _named(self.reader.value())
+
+    async def _gather_chats(self) -> list[dict[str, Any]]:
+        return [_chat_row(row) for row in self.reader.chats()]
+
+    async def _gather_interactions(self) -> list[dict[str, Any]]:
+        return [_interaction_row(row) for row in self.reader.interactions()]
 
     def _on_changed(self) -> None:
         # From a reader thread.
@@ -158,7 +398,8 @@ class _Feed:
             if not self.reader.listed:
                 continue
             try:
-                await self.snapshot.on_changed()
+                for snapshot in self.snapshots:
+                    await snapshot.on_changed()
             except Exception as exc:  # noqa: BLE001 - the next change rebuilds again
                 log.warning("turns' page could not rebuild its topic: %s", exc, exc_info=exc)
 
@@ -181,8 +422,20 @@ def _feed() -> _Feed:
 __all__ = [
     # keep-sorted start
     "FIRST_S",
+    "answer",
+    "answer_phone",
+    "answer_status",
+    "cancel",
+    "chat",
     "events",
     "hooks",
+    "interactions",
+    "interrupt",
+    "next_turn",
+    "option_set",
+    "options",
+    "release",
+    "send",
     "sessions",
     "shells",
     # keep-sorted end

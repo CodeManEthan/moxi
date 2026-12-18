@@ -217,11 +217,11 @@ line = "{limit}, {calls}, {seconds} and {handoff} are filled in. Empty, turns' o
 [prompt.own_origins]
 type = "list"
 items = "str"
-default = ["composer", "bridge"]
-doc = "The prompt origins that count as the person's own, which question mode and every prompt listener read (composer is a prompt typed at this terminal, bridge one sent from the Claude apps through Remote Control)."
+default = ["composer", "bridge", "page"]
+doc = "The prompt origins that count as the person's own, which question mode and every prompt listener read (composer is typed at this terminal, bridge comes from the Claude apps through Remote Control, and page from the Sessions page)."
 read = "use"
 label = "Prompts that count as yours"
-line = "composer is a prompt typed at this terminal, bridge one sent from the Claude apps through Remote Control."
+line = "composer is typed at this terminal, bridge comes from the Claude apps through Remote Control, and page from the Sessions page."
 
 [question_mode.prose_words]
 type = "list"

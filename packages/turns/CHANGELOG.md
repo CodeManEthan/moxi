@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- An ACP session keeps a chat in its host's memory: the person's messages with their
+  delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
+  text and thoughts, its plan, its tool calls, its permission prompts and questions, and
+  what Moxi did (a held stop, a cancel, a release). New socket methods `chat`, `options`,
+  `options.set`, `cancel` and `turn.end`, with the capabilities of the same names, and a
+  `chat.items` notification on `watch`; the client gains `Session.chat`, `options`,
+  `option_set`, `cancel`, `turn_end`, `interactions` and `answer_interaction`. A session
+  resumed with `session/load` replays its history into the chat on the first read.
+- turns' page gains the chat and its acts: `/api/chat`, `/api/interactions` and the
+  `chat` and `interactions` topics on `/api/events`; `/api/send` (a steer where the
+  session offers one, else the next turn), `/api/next`, `/api/interrupt` (cancel, then
+  send), `/api/cancel`, `/api/release`, `/api/options` and `/api/options/set`; and
+  `/api/answer` for the desk. The phone reaches the stream, the chat and interactions
+  reads and `/api/answer-phone`, a confirmed act; a tool's input never reaches it, and
+  paths and text are marked for the gateway's redaction.
+- `prompt.own_origins` now includes `page` by default, so a prompt sent from the
+  Sessions page counts as yours.
 - A listed command in a session with a tool list is no longer refused for characters
   inside its quotes. One quoting rule, shared by `moxi turns report` and every other
   listed command, admits single-quoted text holding anything but `'`, and double-quoted
