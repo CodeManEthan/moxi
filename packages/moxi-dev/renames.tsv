@@ -7995,6 +7995,7 @@ rounds	packages/rounds/src/moxi_rounds/watching.py	__all__ = ["NAME", "SWITCH", 
 launcher	packages/launcher/src/moxi_launcher/cachetimers.py	__all__ = ["COMPACT_BEFORE_EXPIRY", "JOB", "KEEP_WARM", "TIMERS"]	keep	KEEP_WARM	KEEP_WARM
 launcher	packages/launcher/src/moxi_launcher/recycle.py	its end), or `unconfirmed` or `error` after its `compact` event (bound at that event	keep	error	error
 launcher	packages/launcher/src/moxi_launcher/recycle.py	"""End `run` `error` on the fault `exc`; raise it again unless it is an `Exception`."""	keep	error	error
+launcher	packages/launcher/src/moxi_launcher/recycle.py	CHANGED = "changed"	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/store.py	`compact` event may have compacted, so it ends `error`, and that event bounds it as a	keep	error	error
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", *argv)	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", *argv, "--json")	keep	set	set

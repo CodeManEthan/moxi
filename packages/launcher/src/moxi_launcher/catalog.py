@@ -468,8 +468,9 @@ GROUPS = ("model", "access", "tools", "seat", "runs-in", "lifecycle", "config")
 FORK_CLASSES = ("copy", "drop", "own")
 #: The fields of one value's table under `when`.
 WHEN_FIELDS = ("requires", "condition", "target", "refused", "hint")
-#: The harnesses whose sessions cache's timer asks about: it keeps clock records for
-#: Claude sessions only, so a row that rides its asks is offered for Claude alone.
+#: The harnesses whose sessions cache's timer asks about when cache does not say
+#: (`cache_timed`): a cache that publishes no `TIMED_HARNESSES` keeps clock records for
+#: Claude sessions only.
 CACHE_TIMED = ("claude",)
 SPELLING_FIELDS = ("flag", "value", "join")
 PLACEHOLDERS = ("{value}", "{toml}", "{cwd_toml}")
@@ -2274,14 +2275,33 @@ def slots_here() -> bool:
         return False
 
 
+def cache_timed() -> tuple[str, ...]:
+    """The harnesses whose sessions cache's timer asks about: cache's own
+    `TIMED_HARNESSES`, else `CACHE_TIMED` when cache is absent, does not load or does
+    not publish it."""
+    from moxi import modules
+
+    try:
+        found = modules.load("cache", interface=1)
+    except Exception:  # noqa: BLE001  (a cache that can't say times what an older one does)
+        return CACHE_TIMED
+    named = getattr(found.api, "TIMED_HARNESSES", None) if found.ok else None
+    if not isinstance(named, (tuple, list)) or not all(isinstance(h, str) for h in named):
+        return CACHE_TIMED
+    return tuple(named)
+
+
 def _cache_timer(harness: str | None) -> str | None:
     """Words for why cache's timer can't ask about a launch's session, or None when it
-    can: it times only `CACHE_TIMED` harnesses' sessions. Its asks read no session's
+    can: it times only the harnesses `cache_timed` names. Its asks read no session's
     environment (the job decides from the launch log), so the condition is the same on
     every system."""
-    if harness is not None and harness not in CACHE_TIMED:
+    if harness is None:
+        return None
+    timed = cache_timed()
+    if harness not in timed:
         return (f"needs cache to time {harness} sessions, and cache times only "
-                f"{', '.join(CACHE_TIMED)} sessions")
+                f"{', '.join(timed)} sessions")
     return None
 
 

@@ -921,8 +921,9 @@ def _check_on(conn: sqlite3.Connection, row: store.LaunchRow, sid: str | None) -
     """Refuse a hold verb unless the launch keeps warm by itself."""
     if launch_on(row):
         return
-    hint = ("launch it with keep_warm on to use holds" if row.harness in catalog.CACHE_TIMED
-            else f"keep-warm keeps only {', '.join(catalog.CACHE_TIMED)} sessions warm")
+    timed = catalog.cache_timed()
+    hint = ("launch it with keep_warm on to use holds" if row.harness in timed
+            else f"keep-warm keeps only {', '.join(timed)} sessions warm")
     raise relaunch.Refused("off", f"launch {row.request_id} does not keep its session "
                                   "warm, so it takes no holds", hint)
 

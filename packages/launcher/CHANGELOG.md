@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- OpenCode launches take `keep_warm` and `recycle_on_expiry` where cache times
+  OpenCode sessions (cache's `TIMED_HARNESSES`; an older cache leaves both rows
+  unoffered, naming the act). OpenCode's `cache` trait is on: the launcher reads its
+  cache, transcripts and request history with the database and agent model turns'
+  live host reports, and grants the host `clear` or `compact` as
+  `recycle_on_expiry` names. Both rows are refused outside turns' host and on a launch
+  with a window, where OpenCode can't show a half-typed prompt. A clear skips an
+  OpenCode read whose code is `changed`.
+
 - An OpenCode launch with a comms name now runs comms' OpenCode wrapper
   (`moxi comms opencode`), as a Codex launch runs its wrapper: OpenCode's
   `identity` trait is `wrapper`, the composer hands the wrapper the host's
