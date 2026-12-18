@@ -389,8 +389,10 @@ environment, so a guard on only in certain sessions reads off there.
 
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
-its order. Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one
-`write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`; Pi's `write`
+its order. Claude Code's `Write`, `Edit` and `NotebookEdit` and OpenCode's `write` and
+`edit` give one `write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's
+`path`; Claude Code's `MultiEdit` gives one from its `file_path` and each of its `edits`'
+`new_string`, joined by a newline; Pi's `write`
 gives one from its `path` and `content`, and Pi's `edit` one from its `path` and each of
 its `edits`' `newText`, joined by a newline; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the
