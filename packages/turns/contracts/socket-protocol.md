@@ -97,7 +97,7 @@ The session's capabilities:
 | `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
 | `steer` | yes | yes | no | yes | yes | no | no | no | yes | yes | `steer` |
 | `stop-handler` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `stops.handle` |
-| `clear` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
+| `clear` | yes | no | yes | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
 | `exit` | yes | no | no | yes | yes | yes | yes | yes | yes | yes | `command` `exit` |
 | `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
 | `agents` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `agents` |

@@ -117,7 +117,7 @@ CAPABILITIES = {
     "only-if-idle": (True, True, True),
     "steer": (True, True, False),
     "stop-handler": (True, True, True),
-    "clear": (True, False, False),
+    "clear": (True, False, True),
     "exit": (True, False, False),
     "compact": (True, True, True),
     "agents": (True, True, True),
