@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 11, the module other Moxi modules import
+"""sessions' interfaces 2 to 12, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -24,6 +24,9 @@ whose `kinds` names `other` gets none of them, and one that names `unmapped` get
 Interface 11 is interface 10 plus Muse Code's full record mapping (interface 10's
 `muse` mapper mapped only a model completion), `muse.CHECKED_VERSIONS`, and
 `testing.MuseSession`.
+Interface 12 is interface 11 plus the cut list (`make_cut_list`, `CutListMade`,
+`find_markers`, `MarkerHits`, `MarkerHit`) and the roots a tool call reaches
+(`named_under`).
 Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
@@ -82,6 +85,29 @@ Archive folders (interface 6; `moxi_sessions.archives` says how a folder answers
   `archives.answer_wait_s`; `fresh` takes no answer this process kept.
 
 sessions never writes, moves, deletes or locks anything in an archive folder.
+
+The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
+
+* `make_cut_list(at, dest, *, exclude_sessions=(), session_cuts=None, harnesses=None)`:
+  write the list of the Claude Code, Codex and Pi transcript files as they stood at the
+  moment `at`, each with the byte it is read to and the hash of the bytes before it, to
+  `dest` (`CutListMade`: the counts, the harnesses left out and what could not be read).
+  `session_cuts` maps a session to an earlier moment it is cut at instead.
+* `find_markers(at, markers, *, harnesses=None)`: for each session, its earliest record
+  before `at` whose text holds one of the `markers` lines, read from every file such a
+  list would hold (`MarkerHits`, `MarkerHit`: the time, the marker, the file, and the
+  record's kind and writer).
+
+The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
+is read):
+
+* `named_under(call, roots, *, reach=False, escapes=())`: the roots of `roots` that
+  turns' tool call `call` reaches, read as the transcript-read guard reads a call's paths,
+  with every file a write call touches as turns' `touched_files` reads them: each root a
+  path it names is at or under; with `reach`, also each root at or under a path it
+  searches below or a shell command's working folder. A shell command running a `moxi`
+  verb named in `escapes` passes. Raises ValueError for a Pi path Pi's reader can't place,
+  and LookupError when a call needs turns' reader and turns can't be loaded.
 
 Each harness's transcript retention (interface 3):
 
@@ -196,6 +222,9 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
     **dict.fromkeys(("cut_local",), "pathcut"),
+    **dict.fromkeys(("named_under",), "readguard"),
+    **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
+                     "MarkerHit"), "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),

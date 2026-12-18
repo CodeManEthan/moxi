@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- An `until-report` child whose first turn ends while turns still has its report on the
+  way (the `turn` event's `report_held`) is no longer ended at once: its detached
+  `end-child` (now with `--report-deadline`) asks the parent's endpoint for the child's
+  invocation every half second and ends the child once it reads ended or unknown, or
+  once the child's `report_grace_s` has passed since the turn's end. Ending it at once
+  revoked its grant under a report still being checked or posted. With nothing held it
+  ends at once, as before.
+- New child key `lost_notice` (text, empty by default): the line the parent is told when
+  the child's report does not arrive, in place of turns' neutral line. It goes with
+  every registration of the child (the prompt row's `Fired`, every ask and feed
+  registration), as `late_report` does; `presets check` refuses a value that is not
+  text. A turns too old to take it registers without it, logged.
+- `wait_report` answers `unchecked` for a caller's child whose report turns kept
+  unchecked, with its `text` headed by turns' unchecked line. It answered `failed` with
+  no text before. `caller.UNCHECKED` joins `caller.OUTCOMES`.
 - An OpenCode launch with a comms name now runs comms' OpenCode wrapper
   (`moxi comms opencode`), as a Codex launch runs its wrapper: OpenCode's
   `identity` trait is `wrapper`, the composer hands the wrapper the host's

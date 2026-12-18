@@ -349,6 +349,21 @@ def test_a_kept_end_is_read_and_acked(end, text):
     assert wait(fake).outcome == "pending"
 
 
+def test_an_unchecked_kept_end_is_read_with_its_text_under_the_unchecked_line():
+    child_row(pid=os.getpid())
+    text = ("[turns: unchecked: recall's report was placed without its check settled: "
+            "its check had not finished]\nfound it")
+    fake = FakeTurns({("inv-1", CHILD_SID): {"end": "unchecked",
+                                             "reason": "its check had not finished",
+                                             "text": text, "child": "recall",
+                                             "settled_at": "t"}})
+    got = wait(fake)
+    assert (got.outcome, got.text, got.reason) == (
+        "unchecked", text, "its check had not finished")
+    assert caller.UNCHECKED in caller.OUTCOMES
+    assert fake.acks == [("inv-1", CHILD_SID)]
+
+
 def test_a_child_still_running_at_the_timeout_is_pending():
     child_row(pid=os.getpid())
     got = wait(FakeTurns(), timeout_s=1.0)

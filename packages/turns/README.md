@@ -286,20 +286,35 @@ example `moxi config set turns guards.removal true`:
   model calls that no guard sees and no list can refuse. A list that names `codemode` is
   refused on a harness with no such tool. Pi's `read` and `search` reach no shell: its
   `bash` is admitted only by a command entry, and its `powershell` by none. A shell call is
-  admitted only when it reads whole as a
-  plain pipeline (no redirection, substitution, chaining, comment or background, only
-  `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
-  `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
-  those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. A listed `moxi turns report` command also admits one text argument,
-  single-quoted or double-quoted with its shell-active characters backslash-escaped (the
-  second form carries apostrophes), and its finding words: `--finding`, `--done`, and
-  `--topic` or `--topics` with a quoted argument or a plain name. A quoted argument may
-  not start with a dash, unless a space follows it or it is a negative number, so a
-  quoted `--file` or a prefix of it is refused like a plain one. No command may follow it. Claude Code exposes this
-  shell call as Bash, including Git Bash on Windows; a Windows host with no Bash refuses
-  command entries at launch. A refused shell call also names the plain-pipeline rule and
-  every admitted shell form, or says that there are none. It fails closed: a broken
+  admitted only when it reads whole as a plain pipeline (no redirection, substitution,
+  chaining, comment or background outside quotes, only `|`) whose every command an entry
+  admits: `read` admits `cat`, `head`, `tail`, `wc` and `cut`, `search` admits `grep` and
+  `ls`, and `command:<words>` a command starting with those words, matched with quotes
+  taken off. Text the shell reads as literal is never refused for its characters: one
+  quoting rule, the same for every listed command, admits single-quoted text holding
+  anything but `'`, and double-quoted text with each backslash, dollar sign, backtick and
+  double quote backslash-escaped, so `moxi launcher child NAME "what did I buy (and
+  when)?"` runs. Outside quotes `; & < > ( ) { } $` and backtick, backslash and `!` are
+  refused as before, and every character must print, quoted or not. Quoting never gets a
+  command past a parent refusal (below): `"moxi" memory search` is refused like `moxi
+  memory search`. Every other call is refused with `not in this session's tool list:
+  <tool>`. A listed `moxi turns report` command also admits one text argument, quoted by
+  that rule (double quotes carry apostrophes), and its finding words: `--finding`,
+  `--done`, and `--topic` or `--topics` with a quoted argument or a plain name. A quoted
+  argument may not start with a dash, unless a space follows it or it is a negative
+  number, so a quoted `--file` or a prefix of it is refused like a plain one. No command
+  may follow it. A listed session's shell call never runs in the background or with a
+  timeout of its own (`run_in_background`, `timeout`), which keeps its run limit
+  enforceable. Claude Code exposes this shell call as Bash, including Git Bash on
+  Windows; a Windows host with no Bash refuses command entries at launch. A refused shell
+  call names every cause it hit, in order, each with the form that would pass:
+  `run_in_background` set, `timeout` set, characters (a refused character outside quotes
+  or unescaped in double quotes, an unclosed quote, a tab or control character), form (a
+  comment, `||`, an assignment, an empty command) and each command no entry admits. Then
+  it names every admitted shell form, or says that there are none. A refused call with no
+  cause the guard can name gets the whole plain-pipeline rule instead. The report
+  command's refusal is headed by the `run_in_background` or `timeout` it hit, then gives
+  the report's form. It fails closed: a broken
   judge refuses, and a stamped session whose guard table lacks it refuses every call.
   Codex's column is written but not yet live, so a tool list on Codex is refused at
   launch.
@@ -374,8 +389,10 @@ environment, so a guard on only in certain sessions reads off there.
 
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
-its order. Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one
-`write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`; Pi's `write`
+its order. Claude Code's `Write`, `Edit` and `NotebookEdit` and OpenCode's `write` and
+`edit` give one `write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's
+`path`; Claude Code's `MultiEdit` gives one from its `file_path` and each of its `edits`'
+`new_string`, joined by a newline; Pi's `write`
 gives one from its `path` and `content`, and Pi's `edit` one from its `path` and each of
 its `edits`' `newText`, joined by a newline; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the
@@ -755,6 +772,18 @@ the first for `failed`, the second for the rest. A registration's `lost_notice`
 followed by ` (END: REASON)`. `passed`, `unchecked`, `nothing-found`, `declined` and
 `superseded` are told in no line: the report itself arrives, is logged as its
 registration chose, or a newer firing took over.
+
+What turns places or tells as a delivery of its own (a report a let-go hold hands in, a
+held copy, a subagent child's report, the lost line) goes through one step that holds no
+lock across it. It steers the text into the running turn; a steer refused `idle` or
+`loading`, because no turn runs, whether the endpoint refuses it at once or the harness
+later, hands the same text in as a turn of its own, once (`steer.fell-back` in the log).
+So a turn that ends just as the text comes loses nothing, and nothing arrives twice: a
+steer the harness took never falls back. A steer refused for any other reason is not
+retried: its text is delivered at most once, and the loss is logged as an error
+(`steer.hand-in-lost`). Nothing is handed in once the endpoint is ending. A harness that
+cannot steer gets the text as a turn of its own. `Endpoint.steer` takes
+`deliver_if_refused` for this fallback.
 
 A reporting child's `turn` event carries `report_held`: true while its report is still on
 its way to its parent, held with its invocation open or accepted and still posting; false

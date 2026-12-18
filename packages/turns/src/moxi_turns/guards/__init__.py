@@ -268,10 +268,12 @@ class Guard:
 TOUCH_KINDS = ("write", "add", "update", "delete", "moved-from", "moved-to")
 
 #: Each write tool's path fields, the first its input holds counting, and its text field,
-#: per harness. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit`,
-#: which holds its new text in a list, is read by `_pi_edit_text`.
+#: per harness. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit` and
+#: Claude Code's `MultiEdit`, which hold their new text in a list, are read by
+#: `_pi_edit_text` and `_multi_edit_text`.
 _WRITE_FIELDS = {("claude", "Write"): (("file_path",), "content"),
                  ("claude", "Edit"): (("file_path",), "new_string"),
+                 ("claude", "NotebookEdit"): (("notebook_path",), "new_source"),
                  ("opencode", "write"): (("filePath", "path"), "content"),
                  ("opencode", "edit"): (("filePath", "path"), "newString"),
                  ("pi", "write"): (("path",), "content")}
@@ -294,8 +296,10 @@ class TouchedFile:
 def touched_files(call: object) -> tuple[TouchedFile, ...]:
     """The files `call` (a `ToolCall`) touches, in the call's order.
 
-    Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one `write`
-    entry, its path from OpenCode 1's `filePath` or OpenCode 2's `path`. Pi's `write`
+    Claude Code's `Write`, `Edit` and `NotebookEdit` (its `notebook_path` and
+    `new_source`) and OpenCode's `write` and `edit` give one `write` entry, its path from
+    OpenCode 1's `filePath` or OpenCode 2's `path`. Claude Code's `MultiEdit` gives one
+    from `file_path` and its edits' `new_string`, each on its own line. Pi's `write`
     gives one `write` entry from `path` and `content`, and Pi's `edit` one from `path`
     and its edits' `newText`, each edit's on its own line in the call's order. A Codex
     `apply_patch` gives one entry per section of its `command`: `add`,
@@ -310,8 +314,11 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
             return ()
         if (harness, tool) == ("codex", "apply_patch"):
             return _patch_files(tool_input.get("command"))
-        if (harness, tool) == ("pi", "edit"):
-            path, text = tool_input.get("path"), _pi_edit_text(tool_input)
+        if (harness, tool) in (("pi", "edit"), ("claude", "MultiEdit")):
+            if harness == "pi":
+                path, text = tool_input.get("path"), _pi_edit_text(tool_input)
+            else:
+                path, text = tool_input.get("file_path"), _multi_edit_text(tool_input)
             if not isinstance(path, str) or not path or text is None:
                 return ()
             return (TouchedFile(path, "write", text),)
@@ -345,6 +352,18 @@ def _pi_edit_text(tool_input: Mapping) -> str | None:
         edits.append({"newText": tool_input["newText"]})
     texts = [e.get("newText") if isinstance(e, Mapping) else None for e in edits]
     if not texts or not all(isinstance(t, str) for t in texts):
+        return None
+    return "\n".join(texts)
+
+
+def _multi_edit_text(tool_input: Mapping) -> str | None:
+    """A Claude Code `MultiEdit`'s new text: each edit's `new_string` joined by a newline,
+    in the call's order, or None when an edit doesn't read."""
+    edits = tool_input.get("edits")
+    if not isinstance(edits, list) or not edits:
+        return None
+    texts = [e.get("new_string") if isinstance(e, Mapping) else None for e in edits]
+    if not all(isinstance(t, str) for t in texts):
         return None
     return "\n".join(texts)
 

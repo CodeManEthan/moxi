@@ -43,23 +43,36 @@ Codex's column is written and not live (`Column.live` false): a list on Codex is
 it names no `codemode` tool.
 
 **The shell part** (`shell_admits`), the same on every harness. A shell call is admitted
-when its text reads whole as a plain pipeline (`plain_pipeline`: every character prints,
-none of `REFUSED_CHARS`, and turns' shell reader gives no mark but a glob, a tilde and a
-lone `|` between commands, so no redirection, substitution, chaining, comment or
-background), and every command of the pipeline is admitted by an entry: `read` admits
-`READ_COMMANDS`, `search` admits `SEARCH_COMMANDS`, and `command:<words>` a command whose
-leading words are those words. A call that asks to run in the background or with a
-timeout of its own (`run_in_background`, `timeout`) is not admitted, nor one whose
-command is not text. One narrow exception lets the listed `moxi turns report` command
-take one quoted argument, its text, and its finding words. A single-quoted argument
-keeps the old form. A double-quoted argument may hold apostrophes and uses a backslash
-before a backslash, dollar sign, backtick or double quote so the shell treats it as
-report text. Its only other words are `--finding`, `--done`, and `--topic` or `--topics`
-followed by a quoted argument or a plain name (letters, digits, `_`, `.` and `-`, not
-starting with `-`). A quoted argument that starts with `-` is refused, unless a space
-follows the dash or it is a negative number, so a quoted `--file`, a prefix of it or
-`--file=PATH` never reaches the command as an option. No other command or argument may
-follow it.
+when its text reads whole as a plain pipeline (`plain_pipeline`) and every command of the
+pipeline is admitted by an entry: `read` admits `READ_COMMANDS`, `search` admits
+`SEARCH_COMMANDS`, and `command:<words>` a command whose leading words are those words,
+matched word for word with quotes taken off. A plain pipeline's every character prints,
+quoted or not. Outside quotes it holds none of `REFUSED_CHARS`, and turns' shell reader
+gives no mark there but a glob, a tilde and a lone `|` between commands, so no
+redirection, substitution, chaining, comment or background; no command is empty or
+starts with an assignment. Text the shell reads as literal is never refused for its
+characters.
+
+**The quoting rule**, one rule for the plain pipeline and the report command (`_QUOTED`):
+a quoted part is `'...'` holding any character but `'`, or `"..."` holding any character
+but `"`, a backslash, `$` and a backtick, each of those four written backslash-escaped.
+So text holding `;`, `&`, parentheses or `!` passes inside either quotes, and `$`, a
+backtick and a backslash pass in double quotes only escaped. A `!` in double quotes is
+literal: a harness runs its shell call non-interactively, where bash and zsh expand no
+history. Only the `sh` dialect is read: PowerShell is in no column, so no list admits a
+PowerShell call. The refusal check below reads every command with its quotes taken off,
+so quoting never gets a refused command past it.
+
+A call that asks to run in the background or with a timeout of its own
+(`run_in_background`, `timeout`) is not admitted, nor one whose command is not text. One
+narrow exception lets the listed `moxi turns report` command take one quoted argument, its
+text, and its finding words. A single-quoted argument keeps the old form. A double-quoted
+argument may hold apostrophes. Its only other words are `--finding`, `--done`, and
+`--topic` or `--topics` followed by a quoted argument or a plain name (letters, digits,
+`_`, `.` and `-`, not starting with `-`). A quoted argument that starts with `-` is
+refused, unless a space follows the dash or it is a negative number, so a quoted `--file`,
+a prefix of it or `--file=PATH` never reaches the command as an option. No other command
+or argument may follow it.
 
 **Paths.** `edit` admits a write call only when every file it touches (`touched_files`,
 and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, inside
@@ -84,8 +97,15 @@ its text. A `tool:<name>` refusal matches that exact harness tool name. The refu
 the child and the command that asks it instead.
 
 After the refusal check, the admit list refuses every call it does not admit with `not in
-this session's tool list: <tool>`. A refused shell call also names the shell forms the list
-admits (`admitted_forms`, which a Claude Code fork's start note shares). A stamp of either
+this session's tool list: <tool>`. A refused shell call also names every cause it hit, in
+this order, each with the form that would pass: `run_in_background` set, `timeout` set,
+characters (a refused character outside quotes or unescaped in double quotes, an unclosed
+quote, a character that does not print), form (a comment, `||`, an assignment, an empty
+command) and each command no entry admits, by its first word. Then it names the shell
+forms the list admits (`admitted_forms`, which a Claude Code fork's start note shares). A
+refused call with no cause the guard can name gets the whole plain-pipeline rule instead.
+The report command's refusal is headed by the `run_in_background` or `timeout` it hit,
+then gives its form (`REPORT_REFUSAL`). A stamp of either
 kind that does not read refuses every call. The guard fails closed:
 `on_error = "deny"`, and a stamped session whose table lacks the guard refuses every
 call by its stand-in (`guards.run.GuardRunner`, and the Claude runner's own copy).
@@ -95,6 +115,7 @@ Standard library at import; turns' shell reader is imported at use.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -124,7 +145,7 @@ READ_ONLY = ("read", "search")
 #: The shell commands `read` and `search` admit, each as a command's first word.
 READ_COMMANDS = ("cat", "head", "tail", "wc", "cut")
 SEARCH_COMMANDS = ("grep", "ls")
-#: Characters a plain pipeline never holds, quoted or not.
+#: Characters a plain pipeline never holds outside quotes.
 REFUSED_CHARS = frozenset(";&<>(){}`$\\!")
 #: The refusals.
 REFUSAL = "not in this session's tool list: {tool}"
@@ -133,6 +154,21 @@ REPORT_REFUSAL = ("a report's text goes in one quoted argument: single quotes, o
                   "backslash-escaped; the only other words are --finding, --done, and "
                   "--topic or --topics with a quoted or plain name; a quoted argument "
                   "may not start with a dash")
+#: The causes a shell refusal names, each with the form that would pass, in the order it
+#: names them; the command cause, which names each command, is built where it is found.
+_BACKGROUND = "run it in the foreground: leave out run_in_background"
+_TIMEOUT = "leave out timeout: a listed command runs under the harness's own"
+_CHARACTERS = ("text holding ; & < > ( ) { } $ ` \\ ! goes inside quotes: single quotes, "
+               "or double quotes with each backslash, dollar sign, backtick and double "
+               "quote backslash-escaped")
+_UNCLOSED = "close each quote"
+_UNPRINTABLE = "write the command on one line, with no tab or control character"
+_FORM = "use only a lone '|' between commands, with no comment and no assignment"
+_NOT_TEXT = "the command must be text"
+#: The whole rule, which a shell refusal gives when it hits no cause the guard can name.
+_RULE = ("plain pipelines only: start each command with the bare words shown, not an "
+         "executable path; use only '|' between commands, never ';', with no redirection, "
+         "substitution, comment, or background operator")
 BAD_STAMP = "this session's tool list does not read, so every call is refused"
 BAD_REFUSE_STAMP = "this session's parent refusal list does not read, so every call is refused"
 NO_GUARD = ("turns' tool-list guard didn't load, so this session's tool list can't be "
@@ -145,9 +181,11 @@ NOT_YET = "not-yet"
 #: The marks of turns' shell reader a plain pipeline may hold: a glob and a tilde, which the
 #: shell expands to names only. A lone `|` is the one operator.
 _PLAIN_MARKS = frozenset({"glob", "tilde"})
-#: A literal single-quoted argument, or a double-quoted one whose shell-active characters
-#: are backslash-escaped.
+#: A quoted part, by the one quoting rule the plain pipeline and the report command share:
+#: a literal single-quoted part, or a double-quoted one whose shell-active characters are
+#: backslash-escaped.
 _QUOTED = r'''(?:'[^']*'|"(?:[^"\\$`]|\\["\\$`])*")'''
+_QUOTED_RE = re.compile(_QUOTED)
 #: The listed report command's leading words.
 _REPORT_HEAD_RE = re.compile(r"[ \t]*moxi[ \t]+turns[ \t]+report")
 #: One word of the report command: `--finding`, `--done`, `--topic`/`--topics` with a
@@ -441,21 +479,89 @@ def stamped(env: Mapping[str, str]) -> bool:
 
 # -- the shell part ----------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class _Scan:
+    """Shell text scanned from its start by the quoting rule: the spans of its quoted
+    parts, and what of it the rule refuses. Text that scans whole refuses nothing."""
+
+    quoted: tuple[tuple[int, int], ...]
+    #: A refused character outside quotes, or an unescaped `$`, backtick or `\` inside
+    #: double quotes.
+    refused: bool
+    unclosed: bool
+    unprintable: bool
+
+    def whole(self) -> bool:
+        """Whether the text scans whole."""
+        return not (self.refused or self.unclosed or self.unprintable)
+
+    def inside(self, position: int) -> bool:
+        """Whether `position` lies inside a quoted part."""
+        return any(start <= position < end for start, end in self.quoted)
+
+
+def _scan(text: str) -> _Scan:
+    """`text` scanned once from its start: blanks, a lone `|`, a quoted part (`_QUOTED`),
+    or bare characters that are none of `REFUSED_CHARS`, a quote or a blank. Past a part
+    the rule refuses it scans on, so every cause in the text is found."""
+    quoted: list[tuple[int, int]] = []
+    refused = unclosed = False
+    position, end = 0, len(text)
+    while position < end:
+        char = text[position]
+        if char not in "'\"":
+            refused = refused or char in REFUSED_CHARS
+            position += 1
+            continue
+        part = _QUOTED_RE.match(text, position)
+        if part is not None:
+            quoted.append((position, part.end()))
+            position = part.end()
+            continue
+        close = _double_close(text, position) if char == '"' else -1
+        if close < 0:
+            unclosed = True
+            quoted.append((position, end))
+            break
+        refused = True
+        quoted.append((position, close + 1))
+        position = close + 1
+    return _Scan(tuple(quoted), refused=refused, unclosed=unclosed,
+                 unprintable=not text.isprintable())
+
+
+def _double_close(text: str, start: int) -> int:
+    """Where the double-quoted part that opens at `start` closes, as `sh` reads it, or -1
+    when it never closes."""
+    position = start + 1
+    while position < len(text):
+        char = text[position]
+        if char == '"':
+            return position
+        position += 2 if char == "\\" else 1
+    return -1
+
+
+def _lone_pipe(command: str, mark) -> bool:
+    """Whether the shell reader's `mark` is a lone `|` between commands."""
+    return mark.kind == "operator" and command[mark.position] == "|" \
+        and command[mark.position + 1:mark.position + 2] not in ("|", "&")
+
+
 def plain_pipeline(command: object) -> list[list[str]] | None:
     """The commands of shell text `command` as word lists when it reads whole as a plain
     pipeline, else None. See the module's docstring."""
     if not isinstance(command, str) or not command.strip():
         return None
-    if not command.isprintable() or any(c in REFUSED_CHARS for c in command):
+    scan = _scan(command)
+    if not scan.whole():
         return None
     from .guards.shell import read_shell
 
     read = read_shell(command)
     for mark in read.marks:
-        if mark.kind in _PLAIN_MARKS:
-            continue
-        if mark.kind == "operator" and command[mark.position] == "|" \
-                and command[mark.position + 1:mark.position + 2] != "|":
+        if mark.kind in _PLAIN_MARKS or scan.inside(mark.position) \
+                or _lone_pipe(command, mark):
             continue
         return None
     out: list[list[str]] = []
@@ -562,13 +668,95 @@ def admitted_forms(entries: Iterable[str]) -> str:
     return "; ".join(forms) if forms else "none"
 
 
-def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
-    """A shell refusal that names its plain-pipeline rule and admitted forms."""
-    rule = ("plain pipelines only: start each command with the bare words shown, not "
-            "an executable path; use only '|' between commands, never ';', with no "
-            "redirection, substitution, comment, or background operator")
-    return (f"{REFUSAL.format(tool=tool)}; admitted shell forms ({rule}): "
-            + admitted_forms(entries))
+def _field_causes(tool_input: Mapping[str, object]) -> list[str]:
+    """The causes a shell call's own fields hit: background, then timeout."""
+    causes = []
+    if tool_input.get("run_in_background"):
+        causes.append(_BACKGROUND)
+    if tool_input.get("timeout") is not None:
+        causes.append(_TIMEOUT)
+    return causes
+
+
+def _shell_causes(tool_input: Mapping[str, object], entries: Iterable[str]) -> list[str]:
+    """Every cause a refused shell call hit, in order (background, timeout, characters,
+    form, each command no entry admits), each with the form that would pass. Found apart
+    from the admit decision: the fields from the call's input, the characters from the
+    scan, the rest from what turns' shell reader reads, which it reads even when the scan
+    fails."""
+    causes = _field_causes(tool_input)
+    command = tool_input.get("command")
+    if not isinstance(command, str):
+        return [*causes, _NOT_TEXT]
+    if not command.strip():
+        return [*causes, _FORM]
+    scan = _scan(command)
+    causes += [cause for hit, cause in ((scan.refused, _CHARACTERS),
+                                        (scan.unclosed, _UNCLOSED),
+                                        (scan.unprintable, _UNPRINTABLE)) if hit]
+    from .guards.shell import read_shell
+
+    read = read_shell(command)
+    form = any(_form_mark(command, mark, scan) for mark in read.marks)
+    entries = list(entries)
+    unadmitted: list[str] = []
+    before = ""
+    for one in read.commands:
+        argv = [w.text for w in one.words]
+        if not argv:
+            # Empty beside a `|`; one beside `;` or `&` is the characters cause's.
+            form = form or "|" in (before, one.ended_by)
+            before = one.ended_by
+            continue
+        before = one.ended_by
+        if "=" in argv[0]:
+            form = True
+        rest = list(itertools.dropwhile(lambda word: "=" in word, argv))
+        rest = list(itertools.dropwhile(_refused_only, rest))
+        if rest and not _command_admitted(rest, entries) and rest[0] not in unadmitted:
+            unadmitted.append(rest[0])
+    if form:
+        causes.append(_FORM)
+    if unadmitted:
+        verb = "is not an admitted command" if len(unadmitted) == 1 \
+            else "are not admitted commands"
+        causes.append(f"{', '.join(unadmitted)} {verb}; start each command with the bare "
+                      "words shown, not an executable path")
+    return causes
+
+
+def _form_mark(command: str, mark, scan: _Scan) -> bool:
+    """Whether the shell reader's `mark` refuses the text for its form (a comment, `||`)
+    and not for a character the characters cause names."""
+    if mark.kind in _PLAIN_MARKS or mark.kind == "unclosed" or scan.inside(mark.position) \
+            or _lone_pipe(command, mark):
+        return False
+    char = command[mark.position:mark.position + 1]
+    return bool(char) and char.isprintable() and char not in REFUSED_CHARS
+
+
+def _refused_only(word: str) -> bool:
+    """Whether `word` is made of refused characters alone (`{`, `!`), which the
+    characters cause names."""
+    return bool(word) and all(char in REFUSED_CHARS for char in word)
+
+
+def _shell_refusal(tool: str, entries: Iterable[str],
+                   tool_input: Mapping[str, object]) -> str:
+    """A shell refusal that names every cause the call hit, then the admitted forms; the
+    whole plain-pipeline rule when it hit no cause the guard can name."""
+    entries = list(entries)
+    causes = _shell_causes(tool_input, entries)
+    if not causes:
+        return (f"{REFUSAL.format(tool=tool)}; admitted shell forms ({_RULE}): "
+                + admitted_forms(entries))
+    return (f"{REFUSAL.format(tool=tool)}; " + "; ".join(causes)
+            + "; admitted shell forms: " + admitted_forms(entries))
+
+
+def _report_refusal(tool_input: Mapping[str, object]) -> str:
+    """The report command's refusal, headed by the field causes it hit."""
+    return "; ".join([*_field_causes(tool_input), REPORT_REFUSAL])
 
 
 # -- the parent refusal -----------------------------------------------------------------
@@ -775,11 +963,13 @@ def judge(call):
         return Deny(BAD_STAMP)
     column = tool_map(call.harness, env=call.env)
     if column is None or not admits(call, the_stamp, column):
+        tool_input = call.input or {}
         if column is not None and call.tool == column.shell \
-                and report_attempt((call.input or {}).get("command"), the_stamp.entries):
-            return Deny(REPORT_REFUSAL)
+                and report_attempt(tool_input.get("command"), the_stamp.entries):
+            return Deny(_report_refusal(tool_input))
         if column is not None and call.tool == column.shell:
-            return Deny(_shell_refusal(call.tool, column.shell_entries(the_stamp.entries)))
+            return Deny(_shell_refusal(call.tool, column.shell_entries(the_stamp.entries),
+                                       tool_input))
         return Deny(REFUSAL.format(tool=call.tool))
     return None
 
