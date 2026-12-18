@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Interface 3 adds `tree_at`, which writes a read-only copy of a notes folder as it stood
+  just before a moment: from the last commit before it by `git archive` for a folder in
+  a git work tree, with the gap to that commit, else the files last changed before it,
+  less the globs it is given to leave out. See "A notes folder as it stood at a moment".
 - A new `sets` setting names the secrets sets that judge files and commit authors,
   as loadout's push does; it defaults to credentials and private-names. When it
   leaves out private-names, the push gate judges a push whose remote reads without
