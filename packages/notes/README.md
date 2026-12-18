@@ -611,15 +611,16 @@ that the copy lacks is listed with why.
   work tree with no such commit is refused, and so is a folder in a work tree where git
   can't be run or fails: it is never copied as a plain folder.
 - **A folder in no git work tree** is copied file by file. A file is copied only when every
-  time the system keeps for it is before the moment: its modification time, its ctime
-  (the last change of any kind on Linux and macOS, which a copy or a move into the folder
-  sets; the creation time on Windows, which a copy sets but a move keeps) and its
-  creation time where the system keeps one. Any other file is left out as `changed`,
-  since its earlier text is unknown. Two routes still copy a file put in the folder
-  after the moment, because all its times are older: a file moved in from elsewhere on
-  the same drive on Windows, and a whole folder moved in on any system, which changes
-  the moved folder's times but not its files'. Such a file's bytes date from before the
-  moment; only its place in the folder is later.
+  time the system keeps for it is before the moment: its modification time, its last
+  change of any kind (which a copy into the folder sets, and a move too on the common
+  file systems, NTFS included) and its creation time where the system keeps one. Any
+  other file is left out as `changed`, since its earlier text is unknown, and so is one
+  that changes or is replaced while it is copied. So a file only renamed, or whose
+  attributes changed, after the moment is left out as well. Two routes still copy a file
+  put in the folder after the moment, because all its times are older: a whole folder
+  moved in, on any system, which changes the moved folder's times but not its files', and
+  a file moved in on a file system where a move sets no time. Such a file's bytes date
+  from before the moment; only its place in the folder is later.
 
 `exclude` takes globs under the folder, as an export row's `exclude` does. Excluded files,
 symbolic links, anything that isn't a plain file (a submodule, a pipe) and names this

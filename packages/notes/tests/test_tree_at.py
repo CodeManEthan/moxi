@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import moxi.files
 import moxi_repo.api
@@ -25,6 +26,8 @@ from notes_kit import git, git_env
 AT = 4_000_000_000.0
 BEFORE = int(AT) - 3600
 AFTER = int(AT) + 60
+#: A wait longer than the steps of any system's file clock, so two changes get two times.
+GAP_S = 0.3
 
 posix = pytest.mark.skipif(sys.platform == "win32",
                            reason="Windows keeps no read-only bit on a folder")
@@ -46,10 +49,11 @@ def commit_at(root: Path, when: int, message: str) -> str:
 
 
 def write(root: Path, files: dict[str, str]) -> None:
+    """Write each text as it is given, with no line ending changed on any system."""
     for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode())
 
 
 def tree(dest: Path) -> dict[str, str]:
@@ -488,22 +492,128 @@ def test_a_pipe_in_a_dir_in_no_work_tree_is_left_out_as_special(tmp_path):
 
 def test_a_file_changed_while_it_is_read_is_taken_back(tmp_path, monkeypatch):
     source_dir = plain_source_dir(tmp_path)
-    real = moxi.files.atomic_write
+    real = os.read
+    changed = []
 
-    def write_then_change(path, data, **kw):
-        real(path, data, **kw)
-        if Path(path).name == "old.md":
-            with open(source_dir / "old.md", "a", encoding="utf-8") as fh:
-                fh.write("more\n")
+    def read_then_change(fd, size):
+        data = real(fd, size)
+        if not changed and os.path.samestat(os.fstat(fd), os.stat(source_dir / "old.md")):
+            changed.append(data)
+            with open(source_dir / "old.md", "ab") as fh:
+                fh.write(b"more\n")
+        return data
 
-    monkeypatch.setattr(moxi.files, "atomic_write", write_then_change)
+    monkeypatch.setattr(os, "read", read_then_change)
 
     made = api.tree_at(AT, source_dir, tmp_path / "out")
 
+    assert changed == [b"old\n"]
     assert ("old.md", "changed") in made.left_out
     assert tree(tmp_path / "out") == {"deep/older.md": "older\n", "hand-tests/p.md":
                                       "a test prompt\n"}
     assert made.files == 2
+
+
+def test_a_file_changed_some_time_after_it_was_made_is_copied(tmp_path):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"old.md": "first\n"})
+    time.sleep(GAP_S)
+    write(source_dir, {"old.md": "second\n"})
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert made.left_out == ()
+    assert tree(tmp_path / "out") == {"old.md": "second\n"}
+
+
+def after_lstat(monkeypatch, path: Path, then) -> None:
+    """Have the first look at `path` itself, not at its open file, give `then(found)`."""
+    real = Path.lstat
+    looked = []
+
+    def lstat(self):
+        found = real(self)
+        if self != path or looked:
+            return found
+        looked.append(self)
+        return then(found)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+
+def test_a_path_s_ctime_unlike_its_open_file_s_is_no_change(tmp_path, monkeypatch):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"old.md": "old\n"})
+
+    def with_creation_time_as_ctime(found):
+        fields = {name: getattr(found, name) for name in dir(found) if name.startswith("st_")}
+        return SimpleNamespace(**fields | {"st_ctime": found.st_ctime - 60,
+                                           "st_ctime_ns": found.st_ctime_ns - 60 * 10**9})
+
+    after_lstat(monkeypatch, source_dir / "old.md", with_creation_time_as_ctime)
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert made.left_out == ()
+    assert tree(tmp_path / "out") == {"old.md": "old\n"}
+
+
+@pytest.mark.parametrize(("put", "why"), [
+    ("link", "symlink"), ("pipe", "special"), ("file", "changed")])
+def test_what_is_put_at_a_path_after_the_first_look_is_left_out(
+        tmp_path, monkeypatch, put, why):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"old.md": "old\n"})
+    write(tmp_path / "elsewhere", {"other.md": "odd\n"})
+    other, new = tmp_path / "elsewhere" / "other.md", tmp_path / "elsewhere" / "new"
+    if put == "link":
+        try:
+            os.symlink(other, new)
+        except OSError:
+            pytest.skip("this Windows account can't make symbolic links")
+    elif put == "pipe":
+        if sys.platform == "win32":
+            pytest.skip("Windows has no named pipe in a folder")
+        os.mkfifo(new)
+    else:
+        os.rename(other, new)
+
+    def replaced(found):
+        os.replace(new, source_dir / "old.md")
+        return found
+
+    after_lstat(monkeypatch, source_dir / "old.md", replaced)
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert made.left_out == (("old.md", why),)
+    assert (made.files, tree(tmp_path / "out")) == (0, {})
+
+
+@pytest.mark.parametrize("how", ["mtime set back", "moved in", "renamed"])
+def test_a_file_changed_after_the_moment_with_older_times_is_left_out(tmp_path, how):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"old.md": "old\n", "same.md": "same\n"})
+    write(tmp_path / "elsewhere", {"in.md": "older text\n"})
+    time.sleep(GAP_S)
+    at = time.time()
+    time.sleep(GAP_S)
+    if how == "mtime set back":
+        write(source_dir, {"old.md": "new\n"})
+        os.utime(source_dir / "old.md", (at - 3600, at - 3600))
+        rel = "old.md"
+    elif how == "moved in":
+        os.rename(tmp_path / "elsewhere" / "in.md", source_dir / "in.md")
+        rel = "in.md"
+    else:
+        os.rename(source_dir / "old.md", source_dir / "new-name.md")
+        rel = "new-name.md"
+    assert (source_dir / rel).stat().st_mtime < at
+
+    made = api.tree_at(at, source_dir, tmp_path / "out")
+
+    assert made.left_out == ((rel, "changed"),)
+    assert "same.md" in tree(tmp_path / "out")
 
 
 # -- odd trees --------------------------------------------------------------------------

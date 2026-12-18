@@ -25,15 +25,17 @@ file the folder holds that the copy lacks is listed in `left_out` with why.
 - **A folder in no git work tree** is copied file by file: a file is copied when every
   time this system keeps for it is before `at`, and left out as `changed` otherwise,
   since its text at `at` is unknown. Those times are its last change of text (mtime),
-  its ctime and its creation time where the system keeps one. On Linux and macOS the
-  ctime is the last change of any kind, which a copy into the folder sets and a move
-  sets too on the common file systems; macOS keeps a creation time as well. On Windows
-  the ctime is the creation time, which a copy sets but a move keeps. So a file whose
-  times all predate the moment is copied though it was put in the folder after it, by
-  two routes: a file moved in within one drive on Windows, and a whole folder moved in
-  on any system, which changes the moved folder's times but not its files'. Such a
-  file's bytes date from before the moment; only its place in the folder is later. A
-  `.git` entry is never copied.
+  its ctime and its creation time where the system keeps one (macOS and Windows do),
+  read from the open file before its text is read. They are read again after, and a file
+  that changed in between is left out as `changed`. The open file's ctime is its last
+  change of any kind, on Windows too, where a path's own can be the creation time. A copy
+  into the folder sets it, and a move sets it too on the common file systems, NTFS
+  included. So a file whose times all predate the moment is copied though it was put in
+  the folder after it, by two routes: a whole folder moved in, on any system, which
+  changes the moved folder's times but not its files', and a file moved in on a file
+  system where a move sets no time. Such a file's bytes date from before the moment; only
+  its place in the folder is later. A link, a pipe or another file put at a file's path
+  while the folder is copied is left out too. A `.git` entry is never copied.
 
 Either way, a path one of the `exclude` globs matches is left out as `excluded` (globs
 under the folder, `/` between names, as the exports table's `exclude`: `**` any run of
@@ -51,6 +53,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -324,27 +327,47 @@ def _times(found: os.stat_result) -> tuple[float, ...]:
     return (found.st_mtime, found.st_ctime, *(() if birth is None else (birth,)))
 
 
-def _copy_one(at: float, path: Path, rel: str, written: _Written) -> None:
-    """Copy one file when every time kept for it is before `at`, checked again once it
-    is copied, so a file changed while it was read is left out as `changed`."""
-    found = path.lstat()
+def _odd(found: os.stat_result) -> str | None:
+    """Why a file of this kind is left out, or None for a plain file."""
     if stat.S_ISLNK(found.st_mode):
-        written.leave(rel, "symlink")
+        return "symlink"
+    return None if stat.S_ISREG(found.st_mode) else "special"
+
+
+def _copy_one(at: float, path: Path, rel: str, written: _Written) -> None:
+    """Copy one file when every time kept for it is before `at`.
+
+    The open file decides: its kind, its times before and after the read, and that it is
+    the file first seen at `path`, so a link, a pipe or another file put there since is
+    left out. The path's own times can only leave a file out. They are never compared
+    with the open file's: on Windows a path's ctime can be the creation time where the
+    open file's is the last change."""
+    from moxi import files
+
+    found = path.lstat()
+    why = _odd(found) or ("changed" if max(_times(found)) >= at else None)
+    if why is None:
+        try:
+            data, held = files.read_checked(path, cap_bytes=sys.maxsize, expected=found,
+                                            follow_symlinks=False)
+        except files.ReadError as exc:
+            if exc.reason == "read-failed":
+                raise exc.__cause__ from None
+            why = ("symlink" if path.is_symlink()
+                   else "special" if exc.reason == "not-regular" else "changed")
+        except OSError:
+            # A link is refused by the open itself where the system can, and so is a
+            # socket or a folder.
+            why = _odd(path.lstat())
+            if why is None:
+                raise
+        else:
+            if max(_times(held)) >= at:
+                why = "changed"
+    if why is not None:
+        written.leave(rel, why)
         return
-    if not stat.S_ISREG(found.st_mode):
-        written.leave(rel, "special")
-        return
-    if max(_times(found)) >= at:
-        written.leave(rel, "changed")
-        return
-    with open(path, "rb") as fh:
-        if not written.file(rel, fh.read(), executable=bool(found.st_mode & 0o111)):
-            return
-        after = os.fstat(fh.fileno())
-    if ((after.st_mtime_ns, after.st_ctime_ns, after.st_size)
-            != (found.st_mtime_ns, found.st_ctime_ns, found.st_size)):
-        written.take_back(rel)
-        written.leave(rel, "changed")
+    written.file(rel, data, executable=bool(held.st_mode & 0o111))
 
 
 # -- writing ----------------------------------------------------------------------------
@@ -391,10 +414,6 @@ class _Written:
             return False
         self.files += 1
         return True
-
-    def take_back(self, rel: str) -> None:
-        self.dest.joinpath(*rel.split("/")).unlink()
-        self.files -= 1
 
 
 def _make_read_only(dest: Path) -> None:
