@@ -367,6 +367,26 @@ def test_interrupt_before_command_starts_does_not_wait_for_its_deadline(tmp_path
     assert elapsed < 2.0
 
 
+def test_limits_interrupted_read_is_not_stored(installed_reader, monkeypatch):
+    first = limits_mod.limits(harness="grok", now=NOW)
+    assert next(r for r in first.rows if r.harness == "grok").used_percent == 42.0
+
+    def interrupted(_reader, **kw):
+        return CommandRead(harness="grok", outcome=limit_commands.INTERRUPTED)
+
+    monkeypatch.setattr(limit_commands, "read_one", interrupted)
+    later = limits_mod.limits(harness="grok", now=NOW + 3600)
+    row = next(r for r in later.rows if r.harness == "grok")
+    assert row.used_percent == 42.0 and row.note is None
+    conn = readings.open_store(installed_reader["env"])
+    try:
+        stored = readings.command_read(conn, usage_account_id="grok", harness="grok")
+    finally:
+        conn.close()
+    assert stored is not None and stored["outcome"] == "ok"
+    assert stored["tried_at"] == NOW
+
+
 def test_limits_name_column_is_as_wide_as_the_longest_name():
     rows = (
         Row(harness="claude", limit_id="plan", label="7d", state="unavailable",

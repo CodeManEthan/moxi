@@ -1002,6 +1002,8 @@ def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: f
                 _reader, usage_account_id=_account.id,
                 source_root=_account.source_root, now=now, days=days, env=env,
                 on_start=on_start, on_done=on_done)
+            if result.outcome == limit_commands.INTERRUPTED:
+                return (_account.id, _account.harness), result
             noted = store.open_store(env)
             try:
                 store.note_command_read(
@@ -1016,6 +1018,8 @@ def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: f
         job_keys.append(key)
     if jobs:
         for key, result in limit_commands.run_due(jobs):
+            if result.outcome == limit_commands.INTERRUPTED:
+                continue
             outcomes[key] = result
     return outcomes, notes
 
