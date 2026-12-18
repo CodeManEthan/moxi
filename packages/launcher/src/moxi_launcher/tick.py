@@ -1756,8 +1756,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     if typed.get("model") is None and tier_model is not None:
         typed["model"] = tier_model
     if marked:
-        typed[presets.WARN_AT] = QUEUE_WARN_AT
-        typed[catalog.STOP_AT] = queue_stop_at(item.harness)
+        typed.update(chosen_marks.as_marks(item.harness))
     if found.get("cwd"):
         typed["cwd"] = found["cwd"]
     stable_prefix = (claude_stable_prefix_supported()
@@ -1985,20 +1984,32 @@ def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:
 class MarkChoice:
     """Whether a job's run gets the 1x notice and its harness's queue stop: `intended`
     for every Claude run and every `build` job's run, and `missing`, the capability whose
-    absence leaves an intended run unmarked (None when it is marked, or not intended)."""
+    absence leaves an intended run unmarked (None when it is marked, or not intended).
+    A restored choice carries its recorded mark values so a retry uses the same ones."""
 
     intended: bool
     missing: str | None = None
+    warn_at: str | None = None
+    stop_at: str | None = None
 
     @property
     def marked(self) -> bool:
         return self.intended and self.missing is None
 
+    def as_marks(self, harness: str) -> dict[str, str]:
+        """The marked values, keeping restored values over `harness`'s defaults."""
+        if not self.marked:
+            return {}
+        return {
+            presets.WARN_AT: self.warn_at if self.warn_at is not None else QUEUE_WARN_AT,
+            catalog.STOP_AT: (self.stop_at if self.stop_at is not None
+                              else queue_stop_at(harness)),
+        }
+
     def as_run(self, harness: str) -> dict[str, Any]:
         """What a run records of the choice: its `marks`, or its `marks_missing` gap."""
         if self.marked:
-            return {"marks": {presets.WARN_AT: QUEUE_WARN_AT,
-                              catalog.STOP_AT: queue_stop_at(harness)}}
+            return {"marks": self.as_marks(harness)}
         return {"marks_missing": self.missing} if self.intended else {}
 
 
@@ -2007,8 +2018,15 @@ def _run_mark_choice(run: Mapping[str, object] | None) -> MarkChoice | None:
     or unintended run that recorded neither marks nor a missing capability."""
     if not isinstance(run, Mapping):
         return None
-    if isinstance(run.get("marks"), Mapping):
-        return MarkChoice(intended=True)
+    marks = run.get("marks")
+    if isinstance(marks, Mapping):
+        warn_at = marks.get(presets.WARN_AT)
+        stop_at = marks.get(catalog.STOP_AT)
+        return MarkChoice(
+            intended=True,
+            warn_at=warn_at if isinstance(warn_at, str) else None,
+            stop_at=stop_at if isinstance(stop_at, str) else None,
+        )
     missing = run.get("marks_missing")
     return MarkChoice(intended=True, missing=missing) if isinstance(missing, str) else None
 
@@ -3870,8 +3888,8 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "marks_fired",
            "marks_missing", "opencode_run_session_id",
            "notices",
-           "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "read_stamp",
-           "queue_stop_at",
+           "off_branch", "on_run_end", "pre_merge", "queue_stamps", "queue_stop_at",
+           "read_room", "read_stamp",
            "row_refused",
            "run_commits",
            "settle", "stamp_path", "write_stamp",

@@ -346,6 +346,35 @@ def test_a_lost_launch_keeps_its_picked_mark_choice(
     assert seen == []
 
 
+@pytest.mark.parametrize(("recorded_harness", "retry_harness"), [
+    ("claude", "codex"),
+    ("codex", "claude"),
+])
+def test_a_lost_launch_keeps_its_recorded_stop_after_the_entry_changes_harness(
+        usage, brief, tmp_path, recorded_harness, retry_harness):
+    write_rotation(("a1", retry_harness, 1))
+    job = add(brief, tmp_path, "--id", "j", "--work", "build")
+    recorded_marks = {
+        "warn_at": tick.QUEUE_WARN_AT,
+        "stop_at": tick.queue_stop_at(recorded_harness),
+    }
+    run = {"n": 1, "request_id": "rid-1", "entry": "a1",
+           "harness": recorded_harness, "marks": recorded_marks}
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="launching", request_id="rid-1",
+                           entry="a1", runs=[run])
+    finally:
+        conn.close()
+    launcher = Launcher()
+
+    run_tick(usage, launcher)
+
+    request = launcher.requests[0]
+    assert {row: request.typed[row] for row in MARKS} == recorded_marks
+    assert find("j").last_run["marks"] == recorded_marks
+
+
 @pytest.mark.parametrize("harness", ["claude", "grok"])
 def test_an_unmarked_run_launches_on_the_same_entry_with_its_gap_shown(
         usage, brief, tmp_path, monkeypatch, harness):
