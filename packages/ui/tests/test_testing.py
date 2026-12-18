@@ -320,6 +320,48 @@ def test_a_shell_keeps_a_tests_fake_harness_ahead_of_its_stand_in(
     assert os.path.samefile(shutil.which("claude", path=env["PATH"]), fake)
 
 
+def test_a_shell_without_a_harness_program_finds_no_fake_or_outer_program(
+        tmp_path_factory, monkeypatch):
+    from moxi import harnesses, proc
+    from moxi_ui.testing.shell import shell_env, write_stand_ins
+
+    home = tmp_path_factory.mktemp("without-harness-shell")
+    programs = tuple(dict.fromkeys(
+        program for facts in harnesses.built_in().values() for program in facts.programs))
+    assert "claude" in programs
+    with short_dir("outer-harnesses-") as outer:
+        called = outer / "called"
+        for program in programs:
+            console_script(outer, program,
+                           f"open({str(called)!r}, 'a').write({program!r} + '\\n')\n")
+        monkeypatch.setenv("PATH", os.pathsep.join((str(outer), os.environ["PATH"])))
+        write_stand_ins(home)
+        assert shutil.which("claude", path=str(home / "bin")) is not None
+        write_stand_ins(home, without=("claude",))
+        env = shell_env(home, without=("claude",))
+        assert str(outer) not in env["PATH"].split(os.pathsep)
+        assert shutil.which("claude", path=env["PATH"]) is None
+        for program in programs:
+            if program == "claude":
+                continue
+            found = shutil.which(program, path=env["PATH"])
+            assert found is not None and Path(found).parent == home / "bin"
+            if os.name == "nt":
+                done = subprocess.run([env["COMSPEC"], "/d", "/c", program], env=env,
+                                      capture_output=True, text=True, timeout=30)
+                assert done.returncode == 1
+            else:
+                assert proc.run([program], env=env, timeout_s=30).returncode == 1
+        assert not called.exists()
+
+
+def test_a_shell_without_refuses_a_name_no_built_in_harness_uses(tmp_path):
+    from moxi_ui.testing.shell import TestShell
+
+    with pytest.raises(ValueError, match="built-in harness programs"):
+        TestShell(tmp_path, without=("not-a-harness-program",))
+
+
 def test_a_shell_given_a_home_keeps_its_files_there(ui_shells, fixture_site):
     with short_dir("th-") as home:
         shell = ui_shells(site=[fixture_site], home=home)
