@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `moxi sessions list` and the sessions page count an Antigravity conversation's
+  subagents and no longer list each one as a session of its own. The link is the
+  conversation's own tracking files (`tracking_links`, no content read): a conversation
+  that another listed one names is its subagent, marked `subagent` in `sources` and
+  `corpus` with the new `Listed.parent_id`, and one whose parent isn't there stays a main
+  session. `subagents()` lists an Antigravity conversation's direct children, where it
+  answered `unsupported`; a child whose transcript isn't there, and an entry that names no
+  child, is in `unreadable_parts`. A conversation whose tracking folder can't be listed
+  has no subagent count, and the list says a part could not be read.
 - `turn_end` holds an Antigravity session's turn for its subagents: the children
   are the tracking files in the conversation's `.system_generated/subagents/`
   folder (a regular `*.json` file's presence is the link, its stem the child's

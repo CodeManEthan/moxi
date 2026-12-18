@@ -171,10 +171,12 @@ class TrackingLink:
 class Tracking:
     """A conversation's tracking links, in name order: every `entries` entry the rule
     looks at, the `links` among them that name a child, and the `holds` among them that
-    aren't links. `files` is the links' `linked` forms."""
+    aren't links. `files` is the links' `linked` forms. `unreadable` says why the folder
+    could not be listed, None when it was listed or isn't there."""
 
-    def __init__(self, entries: list[TrackingLink]):
+    def __init__(self, entries: list[TrackingLink], unreadable: str | None = None):
         self.entries = entries
+        self.unreadable = unreadable
         self.links = [entry for entry in entries if entry.child_id is not None]
         self.holds = [entry for entry in entries if entry.child_id is None]
         self.files = [entry.linked for entry in self.links]
@@ -195,13 +197,16 @@ _ID_SHAPED = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 def tracking_links(session_dir: Path) -> Tracking:
     """A conversation's tracking links, by the rule the module docstring gives; a
-    folder that is missing or can't be listed has none. No entry's content is read,
-    and there is no cap: every entry is looked at."""
+    folder that is missing or can't be listed has none, and one that can't be listed
+    says why in `unreadable`. No entry's content is read, and there is no cap: every
+    entry is looked at."""
     subagents_dir = session_dir / ".system_generated" / "subagents"
     try:
         items = sorted(subagents_dir.iterdir(), key=lambda item: item.name)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return Tracking([])
+    except OSError as exc:
+        return Tracking([], exc.strerror or str(exc))
     entries: list[TrackingLink] = []
     for item in items:
         name = item.name
