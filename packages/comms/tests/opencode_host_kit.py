@@ -25,28 +25,60 @@ DEFAULT_MODEL = {"agent": "build", "model": "opencode/minimax-m3.1-flash-free"}
 
 
 class OpenCodeSession(FakeSession):
-    """A fake turns session of the OpenCode harness, with the host's report."""
+    """A fake turns session of the OpenCode harness, with the host's report.
+
+    Assigning to `cache_source` or `agent_model` stages the host's next answer;
+    the values the adapter reads change only when `refresh()` is called, as a
+    real turns session's last `session` answer does."""
 
     harness = "opencode"
 
     def __init__(self, session_id="ses-1", *, turn_open=False, capabilities=OPENCODE,
                  cache_source="opencode.db", agent_model=DEFAULT_MODEL):
         super().__init__(session_id, turn_open=turn_open, capabilities=capabilities)
-        #: The host's report, as its `session` answer carries it.
-        self.cache_source = cache_source
-        self.agent_model = agent_model
+        #: The host's report, as its last `session` answer carries it, and the
+        #: report its next answer will carry.
+        self._reported: dict = {}
+        self._staged: dict = {}
+        if cache_source:
+            self._reported["cache_source"] = cache_source
+            self._staged["cache_source"] = cache_source
+        if agent_model is not None:
+            self._reported["agent_model"] = dict(agent_model)
+            self._staged["agent_model"] = dict(agent_model)
         #: How many times the session was asked for its answer again.
         self.refresh_calls = 0
 
+    @property
+    def cache_source(self):
+        return self._reported.get("cache_source")
+
+    @cache_source.setter
+    def cache_source(self, value):
+        if value:
+            self._staged["cache_source"] = value
+        else:
+            self._staged.pop("cache_source", None)
+
+    @property
+    def agent_model(self):
+        value = self._reported.get("agent_model")
+        return dict(value) if isinstance(value, dict) else None
+
+    @agent_model.setter
+    def agent_model(self, value):
+        if value is not None:
+            self._staged["agent_model"] = dict(value)
+        else:
+            self._staged.pop("agent_model", None)
+
     def refresh(self):
-        """The `session` answer again: the report as it stands now."""
+        """The `session` answer again: the staged report becomes the last answer."""
         self.refresh_calls += 1
-        info = {}
-        if self.cache_source:
-            info["cache_source"] = self.cache_source
-        if self.agent_model is not None:
-            info["agent_model"] = self.agent_model
-        return info
+        self._reported = {
+            key: (dict(value) if isinstance(value, dict) else value)
+            for key, value in self._staged.items()}
+        return dict(self._reported)
 
     def clear(self, session_id="ses-2"):
         """A window's `/new`: a new session, reported as a clear ready."""

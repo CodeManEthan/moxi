@@ -254,6 +254,11 @@ def test_register_takes_the_cache_facts_from_the_turns_report(rig, tmp_path):
     assert session.refresh_calls == 1
     session.cache_source = "newer.db"
     session.agent_model = {"agent": "plan", "model": None}
+    # The staged facts are not read until a register refreshes the answer.
+    report = adapter.session_report(register=False)
+    assert report["cache_source"] == "host.db"
+    assert report["agent_model"] == {"agent": "build", "model": "fakeprovider/fake-model"}
+    assert session.refresh_calls == 1
     report = adapter.session_report(register=True)
     assert report["cache_source"] == "newer.db"
     assert report["agent_model"] == {"agent": "plan", "model": None}

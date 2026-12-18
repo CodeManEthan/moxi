@@ -665,8 +665,10 @@ reports that id from its first `bind`, with
 says whether the thread has had a turn: a thread can be resumed before its first turn,
 and then reads as one with no turn until a turn of this launch ends.
 The OpenCode adapter adds `agent_model`, `{"agent": <name>, "model": "<provider>/<model>"
-or null}`, the default agent it named from `opencode debug config` and that agent's model,
-or `null` when it could not name one (which withdraws an earlier report). A `ready` with
+or null}`, the default agent and its model as turns' host reports them in its `session`
+answer, or `null` when the host could not name one or the session has not been found yet,
+so a first `bind` before the session is found reports `agent_model: null` (which withdraws
+an earlier report). A `ready` with
 no `source` only carries a new report; it releases nothing.
 
 Errors use comms' codes, outside JSON-RPC's reserved range: refusals 1101-1149
