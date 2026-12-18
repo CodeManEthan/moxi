@@ -37,8 +37,7 @@
   setting `guard.snapshot_read` is on (by default, and in every snapshot's config copy), it
   refuses a call that names or searches above a protected place, a write anywhere in the
   snapshot, and a loopback address outside the file tools, and refuses a call it can't
-  judge. memory now needs moxi-sessions 0.2.11, with `named_under`'s `exceptions` and
-  `find_loopback` from its interface 12.
+  judge. It needs moxi-sessions' interface 12, for `named_under` and `find_loopback`.
 - In a seat memory's listener records the session in `snapshots/runs.jsonl`, which every
   later snapshot leaves out, and starts no ingest.
 - New settings `snapshot.exclude_notes`, `snapshot.notes_dirs`, `snapshot.marker_files`,

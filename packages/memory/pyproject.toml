@@ -28,12 +28,12 @@ classifiers = [
 # the only way memory reads a transcript (it needs the release that says which messages
 # the harness injected, the one with `retention()`, the one with archive folders and
 # `corpus`, interface 7, with `writer` and `opening`, and interface 12, with the cut list
-# and the `named_under` and `find_loopback` the snapshot-read guard reads; the floor is the
-# latest release, and no released version carries interface 12 yet); secrets' sets redact
-# every text memory stores. The core's floor is the release with `moxi.times`, which every
-# time memory shows goes through.
-dependencies = ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.8,<0.3",
-                "moxi-sessions>=0.2.11,<0.3", "moxi-secrets>=0.1,<0.2"]
+# and the `named_under` and `find_loopback` the snapshot-read guard reads; no released
+# version carries interface 12 yet, and the release that ships both raises this floor);
+# secrets' sets redact every text memory stores. The core's floor is the release with
+# `moxi.times`, which every time memory shows goes through.
+dependencies = ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.8,<0.3", "moxi-sessions>=0.2.6,<0.3",
+                "moxi-secrets>=0.1,<0.2"]
 
 [project.optional-dependencies]
 # Each session's identity at start, read from comms' claim socket. memory reaches comms
