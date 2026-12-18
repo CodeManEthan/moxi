@@ -96,7 +96,7 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
     }
     assert {key.name for key in retired} == set(RETIRED)
     assert all(key.read == "use" and key.env is None for key in live)
-    assert not hasattr(module, "INTERNAL_ENV") and not hasattr(module, "SESSION_ENV")
+    assert set(module.INTERNAL_ENV) == set(module.SESSION_ENV) == {"MOXI_MEMORY_SNAPSHOT"}
 
 
 def test_an_edit_takes_effect_at_the_next_read():

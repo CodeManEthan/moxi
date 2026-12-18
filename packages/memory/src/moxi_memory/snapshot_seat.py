@@ -69,9 +69,8 @@ from typing import Any
 
 from . import settings, snapshot
 from .snapshot import Refused
+from .snapshot_guard import SNAPSHOT_ENV
 
-#: The variable that names a seat's run folder; set, the process runs in a snapshot seat.
-SNAPSHOT_ENV = "MOXI_MEMORY_SNAPSHOT"
 #: A run folder's parts.
 RUN_STATE_DIR = "state"
 RUN_DATA_DIR = "data"

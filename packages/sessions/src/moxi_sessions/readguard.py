@@ -84,7 +84,8 @@ substitution, the text before its first one is judged, and so is the text after 
 up to the next, when that starts with `/`, `~`, `$HOME` or `${HOME}`.
 
 **The roots a call reaches (`named_under`).** The same reader, opened to other guards: it
-gives the roots of a list that a call's paths are at or under. Beside the guard's own
+gives the roots of a list that a call's paths are at or under, less any folder the caller
+names as an exception of a root. Beside the guard's own
 calls it reads every file a write call touches as turns' `touched_files` reads them
 (Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, OpenCode's and Pi's
 `write` and `edit`, and each file of a Codex `apply_patch`, both ends of a move), which
@@ -279,7 +280,9 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
 
 
 def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False,
-                escapes: Iterable[str] = ()) -> tuple[str, ...]:
+                escapes: Iterable[str] = (),
+                exceptions: Mapping[str, Iterable[str | os.PathLike]] | None = None
+                ) -> tuple[str, ...]:
     """The roots of `roots` that `call` (turns' `ToolCall`) reaches, in the order given,
     each once, as the transcript-read guard reads a call's paths: each root a path the
     call names is at or under, and for any other call each root a file it touches is at
@@ -289,9 +292,18 @@ def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False
     named in `escapes` (none by default) passes, as `escaped` reads it; the guard's own
     setting is not read. A path and a root are compared as written and by their real
     paths, and on Windows and macOS in any case; a root that isn't absolute is never
-    reached. A call of a tool or harness neither reader knows reaches nothing. Raises
-    ValueError for a Pi path its reader can't place, since where it points can't be told,
-    and LookupError when a call the guard doesn't read needs turns and turns can't be
+    reached.
+
+    `exceptions` maps a root, keyed by its text as `roots` gives it, to folders under it
+    that don't count: a path reaches that root only through a form of it, as written or
+    real, that is at or under the root and at or under none of the root's exceptions,
+    each compared as written and by its real path. A search below a path that holds the
+    root (`reach`) reaches it whatever its exceptions, since the search reaches the rest
+    of the root too. An exception that isn't absolute is never matched.
+
+    A call of a tool or harness neither reader knows reaches nothing. Raises ValueError
+    for a Pi path its reader can't place, since where it points can't be told, and
+    LookupError when a call the guard doesn't read needs turns and turns can't be
     loaded."""
     tool = getattr(call, "tool", None)
     harness = getattr(call, "harness", None)
@@ -326,15 +338,28 @@ def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False
         text = os.fspath(root)
         if not isinstance(text, str) or not _isabs(text) or text in found:
             continue
-        forms = {_normpath(text), os.path.realpath(_normpath(text))}
+        forms = _forms(text)
+        outs = tuple(form for each in (exceptions or {}).get(text, ())
+                     for form in _forms(os.fspath(each)))
         for path, below in named:
             paths = {path, os.path.realpath(path)}
-            if (any(_within(p, f, fold=_MACOS) for p in paths for f in forms)
+            if (any(_within(p, f, fold=_MACOS)
+                    and not any(_within(p, out, fold=_MACOS) for out in outs)
+                    for p in paths for f in forms)
                     or (reach and below
                         and any(_within(f, p, fold=_MACOS) for p in paths for f in forms))):
                 found.append(text)
                 break
     return tuple(found)
+
+
+def _forms(text: object) -> set[str]:
+    """An absolute path's two forms compared: as written, normalized, and real; none
+    for anything else."""
+    if not isinstance(text, str) or not _isabs(text):
+        return set()
+    written = _normpath(text)
+    return {written, os.path.realpath(written)}
 
 
 def _pi_write(value: object, cwd: str | None, env: Mapping[str, str]) -> str | None:

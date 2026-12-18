@@ -101,13 +101,17 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
 The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
 is read):
 
-* `named_under(call, roots, *, reach=False, escapes=())`: the roots of `roots` that
-  turns' tool call `call` reaches, read as the transcript-read guard reads a call's paths,
-  with every file a write call touches as turns' `touched_files` reads them: each root a
-  path it names is at or under; with `reach`, also each root at or under a path it
-  searches below or a shell command's working folder. A shell command running a `moxi`
-  verb named in `escapes` passes. Raises ValueError for a Pi path Pi's reader can't place,
-  and LookupError when a call needs turns' reader and turns can't be loaded.
+* `named_under(call, roots, *, reach=False, escapes=(), exceptions=None)`: the roots of
+  `roots` that turns' tool call `call` reaches, read as the transcript-read guard reads a
+  call's paths, with every file a write call touches as turns' `touched_files` reads
+  them: each root a path it names is at or under, through a form, as written or real,
+  under none of the folders `exceptions` maps that root to; with `reach`, also each root
+  at or under a path it searches below or a shell command's working folder, whatever its
+  exceptions. A shell command running a `moxi` verb named in `escapes` passes. Raises
+  ValueError for a Pi path Pi's reader can't place, and LookupError when a call needs
+  turns' reader and turns can't be loaded.
+* `find_loopback(text)`: the first loopback origin in `text`, read as `cut_local` reads
+  one, or None.
 
 Each harness's transcript retention (interface 3):
 
@@ -221,7 +225,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("read_back",), "reader"),
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
-    **dict.fromkeys(("cut_local",), "pathcut"),
+    **dict.fromkeys(("cut_local", "find_loopback"), "pathcut"),
     **dict.fromkeys(("named_under",), "readguard"),
     **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
                      "MarkerHit"), "cutlist"),

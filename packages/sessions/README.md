@@ -807,8 +807,8 @@ The guard is a nudge, not a boundary. Its known gaps:
 ### The roots a call reaches
 
 Another guard can read a call's paths with the same reader. `named_under(call, roots, *,
-reach=False, escapes=())` takes turns' tool call and a list of absolute roots, and gives,
-in the order given, each root a path the call names is at or under. Any call the
+reach=False, escapes=(), exceptions=None)` takes turns' tool call and a list of absolute
+roots, and gives, in the order given, each root a path the call names is at or under. Any call the
 transcript-read guard doesn't judge is read by turns' `touched_files`, so every file a
 write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`,
 OpenCode's and Pi's `write` and `edit`, and each file of a Codex `apply_patch`, both ends
@@ -819,7 +819,11 @@ reaches it. Paths and roots are compared as written and by their real paths, and
 Windows and macOS in any case, since their default volumes name a file in any case. A
 tool or harness neither reader knows reaches nothing. A simple command running one of this
 environment's own `moxi` verbs passes only when the caller names the verb in `escapes`;
-the guard's `guard.transcript_read_escapes` setting is not read. A Pi path Pi's reader
+the guard's `guard.transcript_read_escapes` setting is not read. `exceptions` maps a root,
+as `roots` gives it, to folders under it that don't count: a path reaches the root only
+through a form, as written or real, under none of them, while a search from a folder
+holding the root reaches it whatever its exceptions. `find_loopback(text)` gives the first
+loopback origin in a text, read as the local-path cut reads one, or None. A Pi path Pi's reader
 can't place raises ValueError, so a guard that must fail closed can, and a call that needs
 turns' reader raises LookupError when turns can't be loaded. The transcript-read guard
 doesn't call it, and what it refuses is unchanged.

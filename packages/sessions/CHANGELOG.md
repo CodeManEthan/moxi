@@ -29,13 +29,17 @@
   path, and `moxi doctor sessions`' `guard` row warns. `moxi sessions root` prints the list's folders. `moxi doctor sessions`' new `cut
   list` row counts the entries changed or gone since the cut and those in an archive
   folder that doesn't answer, testing each archive folder before it opens anything there.
-- `named_under(call, roots, *, reach=False, escapes=())`, also in interface 12, gives the
-  roots a tool call reaches, read by the transcript-read guard's own path reader, with
-  every file a write call touches read by turns' `touched_files` (a Codex patch's files
-  included); with `reach`, also each root under a path the call searches and a shell
-  command's working folder. On Windows and macOS paths are compared in any case. Only the
-  `moxi` verbs the caller names in `escapes` pass. The transcript-read guard is
-  unchanged.
+- `named_under(call, roots, *, reach=False, escapes=(), exceptions=None)`, also in
+  interface 12, gives the roots a tool call reaches, read by the transcript-read guard's
+  own path reader, with every file a write call touches read by turns' `touched_files` (a
+  Codex patch's files included); with `reach`, also each root under a path the call
+  searches and a shell command's working folder. On Windows and macOS paths are compared
+  in any case. Only the `moxi` verbs the caller names in `escapes` pass. `exceptions`
+  names folders under a root that don't count: a path in one, as written and as its real
+  path, doesn't reach that root, while a search from above the root still does. The
+  transcript-read guard is unchanged.
+- `find_loopback(text)`, also in interface 12, gives the first loopback origin in a text,
+  read as `cut_local` reads one, so a guard can refuse a call that names one.
 - Muse Code sessions are read in full: each `session.jsonl` under
   `${MUSE_SESSIONS_DIR:-${XDG_DATA_HOME:-~/.local/share}/muse/sessions}` maps to
   messages, reasoning, tool calls and results, turn markers and one request per
