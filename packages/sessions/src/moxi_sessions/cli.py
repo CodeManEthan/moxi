@@ -65,6 +65,12 @@ didn't answer, it reads the one it found and names the folder it couldn't ask. A
 no folder holds, or a source that can't be read, exits 1 with the reason; a session no
 folder holds while one didn't answer is unknown, and the read says so, names the folder,
 and exits 1.
+
+While sessions' config names a cut list (`cut_list`), past sessions are read only from it:
+`find`, `list` and `read` ask its folders alone, `read` prints a session only up to its
+entry's byte, and `root` prints the list's folders for each harness. A session the list
+doesn't hold, and one whose entry no longer checks out (its file changed since the
+snapshot, or its archive folder is offline), exits 1 naming the list and why.
 """
 
 from __future__ import annotations
@@ -84,7 +90,8 @@ from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
 from .shape import CLAUDE, CODEX, GROK, HARNESSES, document
-from .source import ARCHIVE, COWORK, LIVE, root, root_origin, roots as harness_roots
+from .source import (ARCHIVE, COWORK, CUT, LIVE, configured_cut, root, root_origin,
+                     roots as harness_roots)
 
 #: Epoch second 0. `parse_time` checks a TIME's year by `datetime`, not the system's
 #: `gmtime`, which stops at year 3000 on Windows.
@@ -252,6 +259,9 @@ def _root_entries(harness: str, origin) -> list[dict]:
         elif hr.held_in == ARCHIVE:
             entries.append({"root": str(hr.path), "held_in": ARCHIVE,
                             "from": f"{harness}.archives"})
+        elif hr.held_in == CUT:
+            entries.append({"root": str(hr.path), "held_in": CUT, "from": "cut_list",
+                            "cut_from": hr.cut_from})
         else:
             entries.append({"root": str(hr.path), "held_in": hr.held_in, "from": hr.held_in})
     return entries
@@ -268,6 +278,10 @@ def _root(args) -> int:
                                                       "archives": kept[origin.harness],
                                                       "roots": all_entries[origin.harness]}
                                      for origin in origins}), indent=2))
+        return 0
+    cut_list = configured_cut()
+    if cut_list is not None:
+        _cut_root_lines(cut_list, all_entries)
         return 0
     for origin in origins:
         entries = all_entries[origin.harness]
@@ -291,6 +305,21 @@ def _root(args) -> int:
                 print(f"  {kind}: {item['root']}")
             print(f"    from: {item['from']}")
     return 0
+
+
+def _cut_root_lines(cut_list, all_entries: dict[str, list[dict]]) -> None:
+    """`root`'s lines while a cut list is configured: each harness's folders in it."""
+    for harness, entries in all_entries.items():
+        if not entries:
+            how = "leaves it out" if harness in cut_list.left_out else "holds none of it"
+            print(f"{harness}: read only from the cut list {cut_list.path} (cut_list), "
+                  f"which {how}")
+            continue
+        print(f"{harness}: read only from the cut list {cut_list.path} (cut_list)")
+        for item in entries:
+            print(f"  {item['held_in']}: {item['root']}")
+            was = f", listed when it was {item['cut_from']}" if item.get("cut_from") else ""
+            print(f"    from: {item['from']}{was}")
 
 
 # --- list -----------------------------------------------------------------------------
@@ -396,9 +425,10 @@ def _unknown(prog: str, session: str, offline: list[str]) -> str:
 
 
 def _source(harness: str | None, session: str, prog: str):
-    """The harness and source to read, or the reason and the exit code when there is none.
+    """The harness and what to read, or the reason and the exit code when there is none.
     `locate` says which roots are asked; the one harness that holds the session is read,
-    and more than one is refused."""
+    and more than one is refused. What is read is the located entry itself when it
+    carries a bound (a cut-list entry's byte), so the read keeps it, else its source."""
     at = locate(harness, session)
     offline = [f"{archive_dir} ({why})" for archive_dir, why in at.offline]
     if at.source is not None:
@@ -406,11 +436,14 @@ def _source(harness: str | None, session: str, prog: str):
             print(f"{prog} read: {at.harness} holds session {session}; "
                   f"{'; '.join(offline)} didn't answer, so whether another harness holds "
                   "it too is not known", file=sys.stderr)
-        return at.harness, at.source, at.held_in, None, 0
+        return at.harness, (at if at.size is not None else at.source), at.held_in, None, 0
     if len(at.held) > 1:
         names = " and ".join(at.held)
         return None, None, None, (f"{prog} read: session {session} is held by {names}; give "
                                   "--harness to say which to read"), 2
+    cut_list = configured_cut()
+    if cut_list is not None:
+        return None, None, None, _not_in_cut(prog, session, at, cut_list), 1
     if offline:
         return None, None, None, _unknown(prog, session, offline), 1
     if harness is not None:
@@ -418,6 +451,16 @@ def _source(harness: str | None, session: str, prog: str):
                                   f"({at.probed})"), 1
     return None, None, None, (f"{prog} read: no session {session} was found in any harness "
                               f"({at.probed})"), 1
+
+
+def _not_in_cut(prog: str, session: str, located, cut_list) -> str:
+    """Why a session is not read while a cut list is configured: its entry no longer
+    checks out, or the list holds none for it."""
+    if located.refused:
+        why = "; ".join(f"{root_dir}: {reason}" for root_dir, reason in located.refused)
+        return (f"{prog} read: session {session} is in the cut list {cut_list.path} "
+                f"(cut_list) but can't be read: {why}")
+    return f"{prog} read: {cut_list.not_held(f'session {session}')}"
 
 
 def _shown_line(shown: view.Shown, count: int) -> str:
@@ -470,10 +513,11 @@ def _read(args, prog: str) -> int:
                   "run moxi install secrets", file=sys.stderr)
             return 3
         outputs = view.Outputs(redactor.secret_path)
-    harness, source, held_in, why, code = _source(args.harness, session, prog)
-    if source is None:
+    harness, item, held_in, why, code = _source(args.harness, session, prog)
+    if item is None:
         print(why, file=sys.stderr)
         return code
+    source = getattr(item, "source", item)
     args.harness = harness
     redactor = redactor or view.redactor()
     if redactor.redact is None:
@@ -481,11 +525,11 @@ def _read(args, prog: str) -> int:
               "to redact what this prints", file=sys.stderr)
     try:
         if args.all:
-            shown = view.whole(source, redactor.redact, outputs=outputs)
+            shown = view.whole(item, redactor.redact, outputs=outputs)
         elif at is not None:
-            shown = view.around(source, at, turns, redactor.redact, outputs=outputs)
+            shown = view.around(item, at, turns, redactor.redact, outputs=outputs)
         else:
-            shown = view.last(source, turns, redactor.redact, outputs=outputs)
+            shown = view.last(item, turns, redactor.redact, outputs=outputs)
         if args.json:
             _read_json(args, session, source, shown, redactor, held_in=held_in)
         else:

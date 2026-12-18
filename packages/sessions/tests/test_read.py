@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from moxi import files
-from moxi_sessions import claude, codex
+from moxi_sessions import claude, cli, codex, locate
 from moxi_sessions.errors import Unreadable
 from moxi_sessions.opencode import MissingSession
 from moxi_sessions import read as read_module
@@ -26,6 +26,8 @@ from moxi_sessions.source import Source
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
 from moxi_sessions.testing.claude import usage
 from moxi_sessions.testing.codex import CONTEXT_WINDOW, token_usage
+
+from test_cut_read import AT, SESSION_A, SESSION_B, claude_session, cut, own_roots
 
 
 # --- helpers -------------------------------------------------------------------------------
@@ -1521,3 +1523,70 @@ def test_a_last_turn_its_lines_cannot_settle_is_answered_by_its_window(projects,
                   a_broken_line_names_the_last_turn):
         read(shape)
     assert windows == [{"turns": 1, "limit": read_module.WINDOW_LIMIT}] * 3
+
+
+# --- through a cut list ---------------------------------------------------------------------
+
+@pytest.fixture
+def cut_roots(tmp_path, monkeypatch, own_config):
+    return own_roots(tmp_path, monkeypatch, own_config)
+
+
+def said(recs) -> list[str]:
+    return [r.text for r in recs if r.kind == "message"]
+
+
+def test_a_located_entry_keeps_its_bound_in_every_read(cut_roots):
+    t = claude_session(cut_roots["claude"])       # one, two | three, four after the moment
+    t.write()
+    cut(cut_roots)
+    located = locate.locate(None, SESSION_A)
+    assert located.size == t.offset(3)
+
+    with records(located) as forward:
+        assert said(forward) == ["one", "two"]
+    with records_back(located) as back:
+        assert said(back) == ["two", "one"]
+    assert said(window(located, turns=5).records) == ["one", "two"]
+    assert last_request(located).request.time < AT
+    batch = records_since(located)
+    assert said(batch.records) == ["one", "two"]
+    assert said(records_since(located, batch.cursor).records) == []
+    assert last_turn_title(located) is None
+
+
+def read_cli(capsys, *argv) -> tuple[int, str, str]:
+    code = cli.main(["read", *argv], prog="moxi sessions")
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_sessions_read_by_id_prints_only_up_to_the_entrys_byte(cut_roots, capsys):
+    path = claude_session(cut_roots["claude"]).write()
+    cut(cut_roots)
+
+    code, out, _err = read_cli(capsys, SESSION_A, "--all")
+    assert code == 0
+    assert "one" in out and "two" in out and "after the moment" not in out
+    code, out, _err = read_cli(capsys, SESSION_A, "--json")
+    shown = json.loads(out)
+    assert code == 0 and shown["header"]["held_in"] == "cut"
+    assert shown["path"] == str(path)
+    assert [row.get("text") for row in shown["records"] if row["kind"] == "message"] == [
+        "one", "two"]
+
+
+def test_sessions_read_by_id_refuses_an_entry_that_changed_and_a_session_not_in_the_list(
+        cut_roots, capsys):
+    path = claude_session(cut_roots["claude"]).write()
+    claude_session(cut_roots["claude"], SESSION_B, start=AT + 10).write()
+    cut(cut_roots)
+
+    code, out, err = read_cli(capsys, SESSION_B)
+    assert (code, out) == (1, "")
+    assert f"is not in the cut list {cut_roots['list']}" in err
+    path.write_bytes(path.read_bytes().replace(b'"one"', b'"ONE"'))
+    code, out, err = read_cli(capsys, SESSION_A)
+    assert (code, out) == (1, "")
+    assert f"session {SESSION_A} is in the cut list {cut_roots['list']}" in err
+    assert "changed since the snapshot: the file's bytes before its cut differ" in err

@@ -18,7 +18,9 @@ from conftest import write_config
 from moxi import config, modules
 from moxi.paths import Layout
 from moxi.units import switch_problem
-from moxi_sessions import doctor, readguard, settings
+from moxi_sessions import api, doctor, readguard, settings
+from moxi_sessions.testing import ClaudeTranscript
+from moxi_sessions.testing.claude import START
 
 turns = modules.load("turns").api
 
@@ -416,6 +418,30 @@ def test_the_refusal_names_the_path_its_root_and_the_reader(home):
     assert transcript(home) in answer.reason
     assert str(home / ".claude/projects") in answer.reason
     assert "moxi sessions read <session>" in answer.reason
+
+
+def test_a_cut_lists_roots_are_guarded_beside_the_live_roots(home, own_config, tmp_path,
+                                                              monkeypatch):
+    """A cut list's folder no root of the seat's config names any more is still a root
+    the guard refuses reads under, and the live roots stay covered."""
+    old = tmp_path / "an-earlier-claude-home"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(old))
+    t = ClaudeTranscript(old / "projects", session_id=SESSION)
+    t.user("one")
+    t.assistant("two")
+    kept = t.write()
+    listed = tmp_path / "snap" / "cut-list.jsonl"
+    api.make_cut_list(START + 10, listed)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    assert not refused("Read", {"file_path": str(kept)}, home)
+
+    write_config(own_config, f"cut_list = {toml_string(str(listed))}\n")
+    readguard.reset()
+    assert refused("Read", {"file_path": str(kept)}, home)
+    assert refused("Bash", {"command": f"cat {word(kept)}"}, home)
+    assert refused("Grep", {"pattern": "one", "path": str(old / "projects")}, home)
+    assert refused("Read", {"file_path": transcript(home)}, home)
+    assert refused("Bash", {"command": f"cat {word(kept)}"}, home, harness="codex")
 
 
 # --- Windows' paths, read by Windows' rules on every system -----------------------------

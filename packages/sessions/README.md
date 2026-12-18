@@ -34,7 +34,8 @@ other account folders in `claude.account_dirs`. Claude Desktop's local Cowork fo
 follow when `cowork.enabled` is on (see [Cowork](#cowork)), then archive folders, older
 transcripts kept outside the harness's root (see [Archive folders](#archive-folders)),
 only for a caller that asks for them. A session held by an earlier root is read from that
-root only.
+root only. While sessions' config names a cut list, the roots are its folders instead, of
+kind `cut` (see [Reading through the list](#reading-through-the-list)).
 
 It finds a session's records, asking each root in turn and saying for each whether it held
 the session, held none, could not be read, or was not asked because the id is not one; only
@@ -663,8 +664,38 @@ changed or gone since the cut, or when the file can't be read or isn't a cut lis
 
     moxi config set sessions cut_list /path/to/cut-list.jsonl
 
-sessions' readers don't read through it: with `cut_list` set, a list, a read, `find` and
-the page still read every live root.
+### Reading through the list
+
+When `cut_list` is set, past sessions are read only from the list, never from the live
+roots, and each file only up to its byte:
+
+- `roots()` gives the folders the list's entries were listed under, each a root of kind
+  `cut` whose `cut_from` is the kind it had when the list was cut; a harness the list
+  leaves out has none.
+- `sources`, `corpus`, `find` and `subagents` answer from the list alone and walk no
+  folder. Each entry is listed with its byte as its size and a change time no later than
+  the list's moment, and a hit carries its byte as `size`. A root handed in that is none of
+  the list's folders, and a harness the list leaves out, is refused.
+- `locate`, which `moxi sessions read ID` uses, gives the session's entry with its byte as
+  `size`, and the read keeps that bound. The catalog behind `moxi sessions list` and the
+  page lists the list's entries, and every read it makes of one (its head, last turn,
+  prompt, start hooks, and its subagents' ends and times) stops at the entry's byte. A
+  subagent's sidecar is not read for whether it finished.
+- Every read of a source stops at its entry's byte, whoever hands it in. A source the list
+  doesn't hold is refused.
+
+An entry is read only while it checks out, from its live file or else its archive copy.
+Before any file in an archive folder is opened, every archive folder the entries need is
+tested together, one wait of at most `archives.answer_wait_s`, so an archive that doesn't
+answer is a refusal naming it, never a hang. An entry that no longer checks out is refused
+as `changed since the snapshot` with why, never read whole: a listing names it among its
+unreadable parts, `find` probes it as `unreadable`, and `moxi sessions read` exits 1
+naming the list. A list that can't be read, or isn't a cut list, refuses every read
+rather than fall back to the live roots. `moxi sessions root` prints the list's folders.
+
+The transcript-read guard keeps covering every live root and adds each of the list's
+folders that is none of them, so a folder the list names is guarded however the seat's
+own roots are set.
 
 `find_markers(at, markers, *, harnesses=None)` reads every file a cut list for `at` would
 hold, each up to its byte, for marker lines, such as the prompts of a test that must not be
@@ -712,7 +743,8 @@ same way, in that shell's language: a `-c` argument (`bash -lc`, `bash --login -
 `bash -co pipefail`), a heredoc or here-string fed to a shell, literal text `echo` or
 `cat` pipes into one, and `pwsh -Command` and `cmd /c` scripts. The refusal points the agent to `moxi sessions read <session>` (adding `--harness <harness>`
 for every harness other than `claude`). The roots are each harness's live roots (Claude's
-configured account folders included), any enabled Cowork roots, and each archive folder. An archive
+configured account folders included), any enabled Cowork roots, each archive folder, and
+each folder of a configured cut list. An archive
 folder is compared by its path as written, with a trailing `/`, `//`, `.` and `x/..` folded
 by the text alone, and is never resolved, so judging a call touches no archive folder. In a
 Cowork root, judging is also text-only and opens no Desktop folder: `Read` refuses only a
@@ -1412,7 +1444,9 @@ that calls them loads sessions with `interface=11`. Interface 12 is interface 11
 cut list, `make_cut_list`, `CutListMade`, `find_markers`, `MarkerHits` and `MarkerHit`
 (see [The cut list](#the-cut-list)), and `named_under` (see [The roots a call
 reaches](#the-roots-a-call-reaches)); a module that calls them loads sessions with
-`interface=12`. Every call of interface 7 behaves as it did.
+`interface=12`. `HELD_IN` has a sixth kind, `cut`, which a root has only while
+`cut_list` is set (see [Reading through the list](#reading-through-the-list)). Every call
+of interface 7 behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

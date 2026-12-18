@@ -5,6 +5,7 @@ opened."""
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -15,7 +16,7 @@ from conftest import write_config
 
 from moxi import archives as core_archives
 from moxi.config import ConfigError
-from moxi_sessions import api, archives, find, locate, read, readguard, source
+from moxi_sessions import api, archives, cli, find, locate, read, readguard, source
 from moxi_sessions.errors import Unreadable
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout
 from moxi_sessions.testing.claude import START
@@ -43,6 +44,12 @@ def fresh():
 def roots(tmp_path, monkeypatch, own_config):
     """Each harness's live root under the test's own folders, and an archive folder for
     Claude Code configured."""
+    return own_roots(tmp_path, monkeypatch, own_config)
+
+
+def own_roots(tmp_path, monkeypatch, own_config) -> dict:
+    """`roots` for a test file of its own: the roots, the archive folder, the cut list's
+    path and the config root, by name."""
     home = tmp_path / "own-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -285,3 +292,18 @@ def test_a_cut_list_that_cant_be_read_refuses_every_read_and_the_guard_keeps_the
     with pytest.raises(Unreadable, match="not a cut list"):
         texts(source.Source("claude", str(path), SESSION_A))
     assert ("claude", str(roots["claude"])) in readguard.transcript_roots()
+
+
+def test_sessions_root_prints_the_lists_roots_while_it_is_set(roots, capsys):
+    claude_session(roots["claude"]).write()
+    cut(roots)
+
+    assert cli.main(["root"], prog="moxi sessions") == 0
+    out = capsys.readouterr().out
+    assert f"claude: read only from the cut list {roots['list']} (cut_list)\n" in out
+    assert f"  cut: {roots['claude']}\n    from: cut_list, listed when it was live\n" in out
+    assert "opencode: read only from the cut list" in out
+    assert cli.main(["root", "--json"], prog="moxi sessions") == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["claude"]["roots"] == [{"root": str(roots["claude"]), "held_in": "cut",
+                                         "from": "cut_list", "cut_from": "live"}]
