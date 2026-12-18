@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
 import sys
 from pathlib import Path
 
@@ -217,6 +218,25 @@ def test_a_command_that_writes_a_set_records_it_and_copies_its_index(opened, wor
     assert "{" not in " ".join(rendered.argv)
     # The set waits for its judge: the step is still owed.
     assert row(opened).state == steps.READY
+
+
+def test_a_render_run_recreates_its_missing_scratch_dir(opened, work):
+    state = folded(opened)
+    build = _build(opened)
+    commissioned = checking.commission_of(state, build)
+    scratch = Path(places.expand_home(commissioned["scratch"]))
+    shutil.rmtree(scratch)
+    said = []
+
+    rendered = shoot(say=said.append)
+
+    marker = places.read_marker(scratch / places.SCRATCH_MARKER)
+    assert marker is not None
+    assert marker.names(round=ROUND, stage="B1", repo="proj-a", branch="work")
+    assert rendered.has_set and rendered.output.parent == scratch
+    assert said == [
+        f"the scratch folder {scratch} of B1 was missing; made it again, empty. "
+        "rounds removes it when the build ends; never remove it yourself"]
 
 
 def test_the_placeholders_are_filled_for_the_build(opened, work, fenced, monkeypatch):
