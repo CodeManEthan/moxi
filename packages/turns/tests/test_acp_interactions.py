@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import queue
 import sys
 import threading
@@ -83,15 +85,27 @@ def test_question_accept_through_the_socket(turns_env, tmp_path):
 
 
 def test_cancel_answers_every_open_interaction_as_policy(turns_env, tmp_path):
-    host, endpoint = launch_test_host(cwd=tmp_path)
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = launch_test_host(cwd=tmp_path,
+                                      env={**os.environ, "FAKE_ACP_LOG": str(log)})
     try:
         delivery = endpoint.deliver("ask-permission", by="test")
         record = wait_open(endpoint)
-        host.cancel()
+        assert host.cancel() == "sent"
         closed = endpoint._interactions[record["interaction"]]  # noqa: SLF001
         assert closed["how"] == "cancelled" and closed["by"] == "policy"
-        ended = endpoint.wait(delivery.id, "ended", 5)
-        assert '"outcome": "cancelled"' in (ended.answer or "")
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "aborted"
+        deadline = time.monotonic() + 5
+        frames: list[dict] = []
+        while time.monotonic() < deadline:
+            frames = [json.loads(line) for line in log.read_text().splitlines()]
+            if any(frame.get("id") == "perm-1" for frame in frames):
+                break
+            time.sleep(0.01)
+        order = [frame.get("method") or frame.get("id") for frame in frames]
+        assert order.index("session/cancel") < order.index("perm-1")
+        reply = next(frame for frame in frames if frame.get("id") == "perm-1")
+        assert reply["result"] == {"outcome": {"outcome": "cancelled"}}
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)

@@ -191,7 +191,8 @@ CHAT_TOPIC = "chat"
 INTERACTIONS_TOPIC = "interactions"
 
 LOCATION = lb.Out("table", items={"path": lb.Out("string", mark="path")})
-INTERACTION = lb.Out("table", items={
+#: One interaction's fields, shared by its own rows and the chat item that holds it.
+_INTERACTION_FIELDS = {
     "interaction": _TEXT,
     "session_id": _MAYBE,
     "agent_id": _MAYBE,
@@ -212,7 +213,8 @@ INTERACTION = lb.Out("table", items={
     "closed_at": _MAYBE_WHEN,
     "how": _MAYBE,
     "by": _MAYBE,
-})
+}
+INTERACTION = lb.Out("table", items=_INTERACTION_FIELDS)
 
 CHAT_ITEM = lb.Out("table", items={
     "id": _TEXT,
@@ -236,7 +238,7 @@ CHAT_ITEM = lb.Out("table", items={
     "content": lb.Out("string", mark="scrub", nullable=True),
     "locations": lb.Out("list", items=LOCATION),
     "plan": lb.Out("string", mark="scrub", nullable=True),
-    "interaction": lb.Out("table", nullable=True, items=INTERACTION),
+    "interaction": lb.Out("table", nullable=True, items=_INTERACTION_FIELDS),
     "collapsed": lb.Out("bool", nullable=True),
 })
 
