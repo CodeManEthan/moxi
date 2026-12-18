@@ -115,10 +115,11 @@ def _turns() -> Any | None:
 
 
 def session_of(row: store.LaunchRow, turns: Any) -> Any | None:
-    """turns' live session for launch `row`, or None: by session id, or for a launch of a
-    harness turns reaches through its host (`catalog.traits`, `turns` of `host`) by the
-    row's pid, as the first turn's sender finds it (`first.host_where`)."""
-    if catalog.traits(row.harness).turns == "host":
+    """turns' live session for launch `row`, or None: by session id, or for a launch turns
+    reaches through its host (`catalog.turns_by`: a harness whose `turns` trait is `host`,
+    and any launch on the `acp` target) by the row's pid, as the first turn's sender
+    finds it (`first.host_where`)."""
+    if catalog.turns_by(row.harness, row.target) == "host":
         return turns.find(**first.host_where(int(row.pid))) if row.pid else None
     name = row.newest_session_id or row.session_id
     return turns.find(session_id=name) if name else None
@@ -208,7 +209,7 @@ def _steer(row: store.LaunchRow | None, why: str, *, turns: Any | None
     when turns can't reach the session."""
     if row is None:
         return "unreachable", "the launch is gone", {}
-    if catalog.traits(row.harness).turns == "none":
+    if catalog.turns_by(row.harness, row.target) == "none":
         return "unreachable", f"turns reaches no {row.harness} session", {}
     turns = _turns() if turns is None else turns
     if turns is None:
@@ -771,7 +772,7 @@ def first_turn_ended(row: store.LaunchRow, *, turns: Any | None = None) -> bool:
     it started still running (turns' `agents` at 0), read through turns; False when turns
     can't read it, and while the agent count is unread (None) or above 0."""
     turns = _turns() if turns is None else turns
-    if turns is None or catalog.traits(row.harness).turns == "none":
+    if turns is None or catalog.turns_by(row.harness, row.target) == "none":
         return False
     session = session_of(row, turns)
     if session is None:
