@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Muse Code sessions are read in full: each `session.jsonl` under
+  `${MUSE_SESSIONS_DIR:-${XDG_DATA_HOME:-~/.local/share}/muse/sessions}` maps to
+  messages, reasoning, tool calls and results, turn markers and one request per
+  model completion, with a prompt held until its run's started line names its
+  turn. The API offers interface 11 (`muse.CHECKED_VERSIONS`,
+  `testing.MuseSession`); picking a session up again is `muse resume <id>`, and
+  retention reads `session_retention_days` from Muse's settings file.
+
 - Times follow the core's time settings, `time.zone` and `time.clock`: `moxi sessions
   list`'s start and change, each `read` line and its `around` line show the zone and
   clock set (`2026-11-06 2:03:22 PM`), not UTC, and the list's days are cut in that

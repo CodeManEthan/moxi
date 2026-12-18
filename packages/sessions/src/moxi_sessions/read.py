@@ -348,7 +348,7 @@ FEEDS = {CLAUDE: "file", CODEX: "file", OPENCODE: "database", MUSE: "file",
 
 def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, prompt_id: str | None = None, open_key: str | None = None,
             state: codex.State | None = None, loads: claude.SkillLoads | None = None,
-            linked: bool = False):
+            linked: bool = False, provider: Any = None):
     """The mapper for one read of `source`. `linked` marks a whole forward read: only it
     hands Antigravity's mapper the transcript's path, so only it reads the subagent
     tracking files beside it."""
@@ -368,9 +368,12 @@ def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, pr
     if mapper is antigravity.Mapper:
         return antigravity.Mapper(session_id=source.session_id, agent_id=source.agent_id,
                                   keep_raw=keep_raw, path=source.path if linked else None)
-    if mapper in (muse.Mapper, grok.Mapper):
-        return mapper(session_id=source.session_id, agent_id=source.agent_id,
-                      keep_raw=keep_raw)
+    if mapper is muse.Mapper:
+        return muse.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                           keep_raw=keep_raw, provider=provider)
+    if mapper is grok.Mapper:
+        return grok.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                           keep_raw=keep_raw)
     if mapper is pi.Mapper:
         # The path lets a read that starts past line 1 read the head a fork is read by.
         return pi.Mapper(session_id=source.session_id, agent_id=source.agent_id,
@@ -838,6 +841,47 @@ def _merged(loads: list[Record], others: Iterator[Record]) -> Iterator[Record]:
     yield from loads[at:]
 
 
+def _muse_provider_before(src: Source, *, window_start: int, block: int,
+                          fallback: Any) -> Any:
+    """The Muse provider in force at `window_start`: the newest provider line before
+    it, or `fallback` (the header's provider) when there is none.
+
+    The scan reads backward in `block`-byte blocks and stops at the first
+    `run.model.configured` or `runtime.session.metadata` line whose record names a
+    provider, so in a session whose runs configure their model it stops just before
+    the window; only a session with no such line before the window is scanned back
+    to its start, where the fallback applies anyway.
+    """
+    if window_start <= 0:
+        return fallback
+    try:
+        scan = read_back(src.path, block=block, limit=window_start,
+                         end=window_start, offsets=True)
+    except OSError as exc:
+        raise _cannot(src, exc) from exc
+    try:
+        for raw, _unterminated, _offset in scan:
+            if b"run.model.configured" not in raw \
+                    and b"runtime.session.metadata" not in raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(entry, dict) \
+                    or entry.get("payload_type") not in (
+                        "run.model.configured", "runtime.session.metadata"):
+                continue
+            payload = entry.get("payload")
+            record = payload.get("record") if isinstance(payload, dict) else None
+            provider = record.get("provider_id") if isinstance(record, dict) else None
+            if isinstance(provider, str):
+                return provider
+    finally:
+        scan.close()
+    return fallback
+
+
 def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
                block: int, limit: int, read_head: bool, keep_raw: bool) -> Back:
     if src.harness in (MUSE, GROK, ANTIGRAVITY, PI):
@@ -853,7 +897,19 @@ def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
         def simple_stream() -> Iterator[Record]:
             try:
                 lines = list(reader)
-                mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
+                provider = None
+                if src.harness == MUSE and reader.ended != START:
+                    # The limit stopped before line 1, so the mapper never meets
+                    # the lines that name the provider; seed it with the provider
+                    # in force at the window's first line.
+                    fallback = header.get().extra.get("provider_id")
+                    provider = _muse_provider_before(
+                        src, window_start=min(
+                            (offset for _raw, _unterminated, offset in lines),
+                            default=0),
+                        block=block, fallback=fallback) if lines else fallback
+                mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted,
+                                 provider=provider)
                 mapped: list[Record] = []
                 for raw, unterminated, offset in reversed(lines):
                     mapped.extend(mapper.feed(raw, line=numbers.number(offset),
@@ -967,7 +1023,11 @@ def records_back(source: Any, *, kinds: Iterable[str] | None = None, block: int 
     line.
 
     A Claude request's `final` is true when a newer line belongs to another request or ends
-    the turn. With `read_head`, line 1 is read first and its records are `Back.first`. An
+    the turn. A Muse request carries the provider a whole read gives it even when `limit`
+    stops the read before line 1: the seed is the newest provider line before the window
+    (the head's metadata line, or a later model-configured line), with the header's
+    provider when there is none.
+    With `read_head`, line 1 is read first and its records are `Back.first`. An
     unterminated last line that does not decode is a `malformed` record with
     `unterminated` true. An OpenCode session is read whole, in one read transaction, and
     its records come in the exact reverse of a forward read's order. Raises Unreadable
@@ -1107,7 +1167,11 @@ def _file_cursor(obj: dict, harness: str) -> dict | None:
         out = dict(obj)
         out["loads"] = claude.SkillLoads.from_json(obj.get("loads"))
         return out
-    if harness in (MUSE, GROK, ANTIGRAVITY, PI):
+    if harness == MUSE:
+        if not _optional_str(obj.get("provider", 0)):
+            return None
+        return dict(obj)
+    if harness in (GROK, ANTIGRAVITY, PI):
         return dict(obj)
     try:
         state = codex.State.from_json(obj.get("state"))
@@ -1148,6 +1212,10 @@ def records_since(source: Any, cursor: str | None = None, *,
     cursor written by a read that did not ask for loads holds none of that, so a read
     asking for them from it starts over, with `reset` true. A Cowork `audit.jsonl` log
     gives no loads, so its cursor is kept.
+
+    A Muse cursor carries the session's provider, so a resumed batch's requests carry
+    the provider a whole read gives; a Muse cursor that holds none starts over, with
+    `reset` true.
 
     OpenCode: the source is the database, and the session when `session_id` is set (None
     reads the whole database). A batch returns, whole, every message new or changed since
@@ -1214,6 +1282,10 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
     elif src.harness == CODEX:
         number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, state=fields["state"])
+    elif src.harness == MUSE:
+        number = fields["line"]
+        mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted,
+                         provider=fields.get("provider"))
     else:
         number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
@@ -1231,7 +1303,7 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
         if got:
             out.extend(got if wanted is None else [r for r in got if r.kind in wanted])
     offset, complete = onward.position, onward.complete
-    if src.harness == GROK and mapper.held:
+    if src.harness in (GROK, MUSE) and mapper.held:
         offset = mapper.held_offset
         number = mapper.held_line - 1
         complete = False
@@ -1255,6 +1327,8 @@ def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset
         prompt_ids = tuple(mapper.started)
     elif src.harness == CODEX:
         new["state"] = mapper.state.to_json()
+    elif src.harness == MUSE:
+        new["provider"] = mapper.provider if isinstance(mapper.provider, str) else None
     return Batch(records=tuple(out), cursor=_encode(new), reset=reset, complete=complete,
                  closed=closed, gone=None,
                  header=_Once(_lazy_header(src, st.st_dev, st.st_ino, end)),

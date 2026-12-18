@@ -1,8 +1,8 @@
 # moxi-sessions
 
-Moxi's sessions module reads the records Claude Code, Codex, OpenCode, Grok Build and Pi
-keep of their own sessions, and turns each into one set of record kinds with one set of field
-names. It never changes a harness record. It keeps one bounded state file: an ended Claude Code
+Moxi's sessions module reads the records Claude Code, Codex, OpenCode, Muse Code, Grok
+Build and Pi keep of their own sessions, and turns each into one set of record kinds with
+one set of field names. It never changes a harness record. It keeps one bounded state file: an ended Claude Code
 shell's output tail, copied because Claude Code can clean that temporary output file before
 its transcript. It leaves what a record or a miss means to the caller.
 
@@ -14,6 +14,11 @@ It starts from one root per harness:
   more rollout files (a compressed `.jsonl.zst` one is found and marked, but not read);
 - OpenCode's database, `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`, which it
   opens read only and reads only the session, message and part tables of;
+- Muse Code's sessions root, `${MUSE_SESSIONS_DIR:-${XDG_DATA_HOME:-~/.local/share}/muse/sessions}`,
+  where each session is `YYYY/MM/DD/<session>/session.jsonl`. The folder was observed
+  on Linux; Muse's own binary names the same XDG rule and `muse resume <session-id>`
+  on every system, and no other folder. Its `session-index.db` and `tool-outputs/`
+  folders are not read;
 - Grok Build's sessions root, `${GROK_HOME:-~/.grok}/sessions` (under `%USERPROFILE%`
   on Windows), where each session folder has `updates.jsonl` and may have
   `summary.json`. The default was observed on Linux; the macOS and Windows locations
@@ -130,6 +135,14 @@ or failed tool update to `tool_result`, compaction updates to `marker`, and each
 output and reasoning token counts Grok wrote. It holds a prompt and any lines after it
 until the next update names the prompt's turn. `summary.json` supplies the session's
 title, folder, start and whether Grok says it was headless.
+
+Muse Code's `session.jsonl` is a stream of envelopes. A user intent becomes the
+prompt of its turn, held until the run's started line names that turn; run events become
+assistant and reasoning `message`s, `tool_call`s, `tool_result`s, turn markers and one
+`request` per model completion, carrying the input, cache-read, cache-write, output and
+reasoning token counts Muse wrote (its `cached_tokens` is not mapped: it duplicates
+the cache-read count). A session name Muse made itself is the header's title. The
+mapping was checked against Muse Code 1.4.25 (`muse.CHECKED_VERSIONS`).
 
 Pi keeps one JSONL file per session, `<time>_<session id>.jsonl`, in one of two layouts:
 with no session folder set, in its agent dir's `sessions` folder under a folder named for
@@ -366,7 +379,7 @@ have no `prompt` because their records do not say who submitted a message.
 A harness that is not on the machine is not a failure. When a harness's root is its
 default one and does not exist, the list holds nothing for that harness: no count and no
 reason. When a root you set (`claude.projects`, `claude.account_dirs`, `codex.sessions`,
-`opencode.database`, `grok.sessions`)
+`opencode.database`, `muse.sessions`, `grok.sessions`)
 does not exist, or any root exists and cannot be read, the answer names it under `roots`
 with the reason, gives no count for that harness, and still lists the others. When a
 root was listed but a folder or a file under it could not be, its sessions are missing
@@ -462,6 +475,10 @@ shell's kept output tail, nothing outlives a harness's own cleanup. `retention()
   compresses rollouts to `.jsonl.zst`, which sessions finds but can't read, and an
   archived thread's rollout moves under `archived_sessions/`, which sessions doesn't read.
 - OpenCode: sessions reads no retention setting for it.
+- Muse Code: `session_retention_days` in
+  `${XDG_CONFIG_HOME:-~/.config}/muse/settings.json` on Unix; unset keeps sessions.
+  On Windows Muse Code does not apply the setting, because its session retention
+  runs on Unix only, so sessions are kept there.
 - Grok Build: `storage.cleanup_ttl_days` in `${GROK_HOME:-~/.grok}/config.toml`;
   unset or zero keeps idle sessions, and a positive value deletes sessions idle for that
   many days.
@@ -1274,7 +1291,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 9. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 11. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1299,7 +1316,10 @@ has ended from its own transcript; a module that calls it loads sessions with
 `interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an
 Antigravity record interface 9 gave as `other` now comes as `unmapped`, so a caller whose
 `kinds` names `other` no longer gets it, and one that names `unmapped` does; a module that
-reads it loads sessions with `interface=10`. Every call of interface 7 behaves as it did.
+reads it loads sessions with `interface=10`. Interface 11 is interface 10 plus Muse
+Code's full record mapping, `muse.CHECKED_VERSIONS` and `testing.MuseSession`; a module
+that calls them loads sessions with `interface=11`. Every call of interface 7 behaves as
+it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
