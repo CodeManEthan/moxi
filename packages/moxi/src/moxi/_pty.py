@@ -311,8 +311,8 @@ def _look(screen: Screen, watch, keys) -> tuple[bool, bytes]:
 
 def _typed(given) -> bytes:
     """What a `keys` callback gave, as the bytes to write: bytes as they are, text as
-    UTF-8, nothing for None or empty."""
-    if not given:
+    UTF-8, nothing for None or empty. Any other type raises, an empty one too."""
+    if given is None:
         return b""
     if isinstance(given, str):
         return given.encode("utf-8")

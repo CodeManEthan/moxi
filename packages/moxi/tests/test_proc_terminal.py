@@ -444,7 +444,7 @@ def test_keys_is_called_after_watch_and_not_once_watch_ends_the_run(keys_child):
     assert calls[:-1] == ["watch", "keys"] * (len(calls) // 2)
 
 
-@pytest.mark.parametrize("given", [LookupError("keys failed"), 42])
+@pytest.mark.parametrize("given", [LookupError("keys failed"), 42, False, 0, []])
 def test_a_keys_that_raises_or_gives_something_else_ends_the_run_and_raises(keys_child,
                                                                            given):
     def keys(text: str):
