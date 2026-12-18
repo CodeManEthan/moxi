@@ -19,7 +19,7 @@ from moxi_turns.acp.hookcmd import form_command
 from moxi_turns.acp.host import launch
 from moxi_turns.acp.profiles import test_profile as make_test_profile
 from moxi_turns.guards import Allow, Found, Guard, Loaded, On
-from moxi_turns.guards.run import GuardRunner
+from moxi_turns.guards.run import GuardRunner, entry_for
 from moxi_turns.harness import Live
 from moxi_turns.results import Agent, Passed
 
@@ -325,6 +325,20 @@ def test_patterns_for_prefers_the_harness_entry_only_when_a_name_is_read():
     assert guard.patterns_for("claude", reads_name=True) == ("Bash",)
     assert guard.patterns_for("claude", reads_name=False) == ("execute",)
     assert guard.patterns_for("copilot", reads_name=True) == ("execute",)
+
+
+def entry(calls, **more):
+    given = {"name": "g", "calls": calls, "deny": "no", **more}
+    on = On(Found("t.g", Guard(**given), "py", path="/g/t.py"), ("list",))
+    return entry_for(on, "opencode", 3000, reads_name=True, acp_match=True)
+
+
+def test_a_guard_with_only_acp_kinds_is_matched_by_kind():
+    by_kind = entry({"acp": ("execute",)})
+    assert by_kind.covers("bash", None, {}, kind="execute")
+    assert not by_kind.covers("execute", None, {}, kind="edit")
+    own = entry({"acp": ("execute",), "opencode": ("write",)})
+    assert not own.covers("bash", None, {}, kind="execute")
 
 
 def test_an_allow_at_the_interaction_point_is_a_verdict():

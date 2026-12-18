@@ -197,10 +197,14 @@ class Entry:
     #: Its `calls.acp` patterns, matched per call when no harness name was read.
     acp_calls: tuple[str, ...] = ()
     _acp_names: tuple[re.Pattern, ...] = field(default=(), repr=False, compare=False)
+    #: Whether only its `calls.acp` patterns apply, matched against the call's ACP kind:
+    #: the guard has no entry for a harness whose tool names are read.
+    by_kind: bool = False
 
     @classmethod
     def of(cls, guard_id: str, data: Mapping[str, Any], *, found: Found | None = None,
-           by: tuple[str, ...] = (), acp_calls: tuple[str, ...] = ()) -> "Entry":
+           by: tuple[str, ...] = (), acp_calls: tuple[str, ...] = (),
+           by_kind: bool = False) -> "Entry":
         """An entry from its leg form (`to_leg`'s keys, `id` given apart). Raises
         `re.error` when a `match` regex does not compile."""
         calls = tuple(data.get("calls") or ())
@@ -214,7 +218,7 @@ class Entry:
                    tuple(glob_regex(p) for p in calls),
                    {k: re.compile(v, rx) for k, v in (match or {}).items()},
                    data.get("step") or "call", tuple(acp_calls),
-                   tuple(glob_regex(p) for p in acp_calls))
+                   tuple(glob_regex(p) for p in acp_calls), by_kind)
 
     def to_leg(self) -> dict[str, Any]:
         """The entry as the leg carries it: plain JSON."""
@@ -224,14 +228,20 @@ class Entry:
                 "wants": list(self.wants), "on_error": self.on_error,
                 "deadline_ms": self.deadline_ms, "step": self.step}
 
+    def names(self, tool: str, kind: str | None = None) -> bool:
+        """Whether its patterns name `tool`, or the call's ACP `kind` when `by_kind`."""
+        if self.by_kind:
+            return kind is not None and any(p.fullmatch(kind) for p in self._acp_names)
+        return any(p.fullmatch(tool) for p in self._names)
+
     def covers(self, tool: str, agent_id: str | None, tool_input: Mapping[str, Any],
-               *, fallback_tool: str | None = None) -> bool:
+               *, fallback_tool: str | None = None, kind: str | None = None) -> bool:
         """Whether this guard covers the call (the module's docstring has the rule).
         With `fallback_tool`, only its `calls.acp` patterns are matched, against it."""
         if fallback_tool is not None:
             if not any(p.fullmatch(fallback_tool) for p in self._acp_names):
                 return False
-        elif not any(p.fullmatch(tool) for p in self._names):
+        elif not self.names(tool, kind):
             return False
         if self.who == "main" and agent_id:
             return False
@@ -264,7 +274,8 @@ def entry_for(on, harness: str, max_wait_ms: int, *, reads_name: bool = False,
         "calls": patterns, "who": g.who, "match": g.match, "match_flags": g.match_flags,
         "judge": g.judge is not None, "deny": g.deny, "wants": g.wants,
         "on_error": g.on_error, "deadline_ms": g.deadline(max_wait_ms), "step": g.step},
-        found=on.found, by=on.by, acp_calls=acp_calls)
+        found=on.found, by=on.by, acp_calls=acp_calls,
+        by_kind=bool(acp_match and reads_name and acp_calls and not g.patterns(harness)))
 
 
 @dataclass(frozen=True)
@@ -284,11 +295,13 @@ class Decision:
 
 def decide(entries: Iterable[Entry], tool: str, agent_id: str | None,
            tool_input: Mapping[str, Any], step: str = "call",
-           *, fallback_tool: str | None = None) -> Decision:
+           *, fallback_tool: str | None = None, kind: str | None = None) -> Decision:
     """The decision for one call against a table, by the entries of `step`. With
-    `fallback_tool`, each entry is matched by its `calls.acp` patterns alone."""
+    `fallback_tool`, each entry is matched by its `calls.acp` patterns alone. `kind` is
+    the call's ACP kind, for the entries matched by it."""
     covering = [e for e in entries if e.step == step
-                and e.covers(tool, agent_id, tool_input, fallback_tool=fallback_tool)]
+                and e.covers(tool, agent_id, tool_input, fallback_tool=fallback_tool,
+                             kind=kind)]
     ids = tuple(e.id for e in covering)
     for e in covering:
         if not e.judge:
