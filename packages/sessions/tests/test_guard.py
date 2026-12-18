@@ -780,6 +780,25 @@ def test_the_doctor_row_warns_when_the_switch_cannot_be_read(home, own_config):
     assert row.state == "warn" and "cannot be read" in row.detail
 
 
+def test_the_doctor_row_warns_while_the_cut_list_cannot_be_loaded(home, own_config,
+                                                                  tmp_path):
+    listed = tmp_path / "snap" / "cut-list.jsonl"
+    api.make_cut_list(START + 10, listed)
+    write_config(own_config, f"cut_list = {toml_string(str(listed))}\n"
+                             "[guard]\ntranscript_read = true\n")
+    readguard.reset()
+    assert doctor.guard_row().state == "ok"
+
+    listed.write_text("not a cut list\n", encoding="utf-8")
+    readguard.reset()
+    row = doctor.guard_row()
+    assert row.state == "warn", row.detail
+    assert f"cut list {listed} (cut_list) can't be loaded" in row.detail
+    assert "refuses every call that names a path until it can" in row.detail
+    assert row.fix == "moxi config sessions"
+    assert refused("Read", {"file_path": transcript(home)}, home)
+
+
 # --- the roots a call reaches (named_under) ---------------------------------------------
 
 @pytest.fixture

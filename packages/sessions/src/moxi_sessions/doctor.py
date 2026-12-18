@@ -248,10 +248,10 @@ GUARD_FIX = "moxi install sessions --with turns"
 
 def guard_row(env=None) -> Row:
     """The transcript-read guard: `off`, `ok` when on and turns enforces it, `warn` when
-    on and nothing does, or on a fault."""
+    on and nothing does, while the configured cut list can't be loaded, or on a fault."""
     import moxi.modules
 
-    from .readguard import (GUARD_ID, SWITCH, archive_roots, guard_cowork_roots,
+    from .readguard import (GUARD_ID, SWITCH, _cut_fault, archive_roots, guard_cowork_roots,
                             transcript_roots)
     from .settings import current
 
@@ -283,10 +283,16 @@ def guard_row(env=None) -> Row:
         roots = sorted({r for _, r in transcript_roots(env)})
         roots += [croot for _, croot in guard_cowork_roots(env) if croot not in roots]
         roots += [archive_dir for _, archive_dir in archive_roots() if archive_dir not in roots]
+        fault = _cut_fault()
     except ConfigError as exc:
         return Row(MODULE, "guard", "warn",
                    f"the transcript-read guard is on ({on}) but its roots cannot be named: "
                    f"{exc}; it lets every call through", "moxi config sessions")
+    if fault is not None:
+        return Row(MODULE, "guard", "warn",
+                   f"the transcript-read guard is on ({on}) but sessions' cut list "
+                   f"{fault[0]} (cut_list) can't be loaded ({fault[1]}), so it refuses every "
+                   "call that names a path until it can", "moxi config sessions")
     return Row(MODULE, "guard", "ok",
                f"the transcript-read guard is on ({on}); turns refuses agents' reads under "
                + ", ".join(roots))

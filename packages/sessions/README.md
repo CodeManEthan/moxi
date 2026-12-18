@@ -772,7 +772,8 @@ A call it can't judge runs, so one fault never refuses every read; `moxi doctor 
 shows the fault in its `guard` row. The one exception is a configured cut list that can't
 be read (above). That row is `off` when the guard is off, `ok` when it
 is on and turns is there to enforce it, and `warn` when it is on and turns is not
-installed, since then nothing enforces it.
+installed, since then nothing enforces it, or while the configured cut list can't be
+loaded, since then it refuses every call that names a path.
 
 The guard is a nudge, not a boundary. Its known gaps:
 

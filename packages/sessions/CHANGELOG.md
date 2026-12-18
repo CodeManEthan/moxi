@@ -26,7 +26,7 @@
   be read refuses every read. The transcript-read guard covers the list's folders beside
   the live roots, a folder listed from an archive folder compared as written, never
   resolved, and while the list can't be read it refuses every call it judges that names a
-  path. `moxi sessions root` prints the list's folders. `moxi doctor sessions`' new `cut
+  path, and `moxi doctor sessions`' `guard` row warns. `moxi sessions root` prints the list's folders. `moxi doctor sessions`' new `cut
   list` row counts the entries changed or gone since the cut and those in an archive
   folder that doesn't answer, testing each archive folder before it opens anything there.
 - `named_under(call, roots, *, reach=False, escapes=())`, also in interface 12, gives the
