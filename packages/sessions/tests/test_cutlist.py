@@ -120,6 +120,33 @@ def test_a_file_last_modified_before_the_moment_is_read_whole_with_one_stat(
     assert (made.whole, made.cut) == (1, 0)
 
 
+def test_a_file_modified_within_two_seconds_before_the_moment_is_scanned_not_read_whole(
+        roots, tmp_path):
+    # A filesystem that keeps whole seconds floors a write at START + 1.6 to START + 1.
+    t = ClaudeTranscript(roots["claude"], session_id=SESSION_A)
+    t.user("before")                                                 # START
+    t.clock = START + 1.6
+    t.user("AFTERWORD")
+    path = t.write()
+    set_mtime(path, START + 1)
+    results = t.path.parent / SESSION_A / "tool-results"
+    results.mkdir(parents=True)
+    saved = results / "toolu_1.txt"
+    saved.write_text("saved at START + 1.6", encoding="utf-8")
+    set_mtime(saved, START + 1)
+
+    made = api.make_cut_list(START + 1.3, tmp_path / "c.jsonl")
+
+    listed = cutlist.load(tmp_path / "c.jsonl").entries
+    assert [(e.role, e.byte) for e in listed] == [("main", t.offset(2))]
+    assert (made.whole, made.cut) == (0, 1)
+    # Two seconds before the moment or more, a file is read whole and saved output listed.
+    made = api.make_cut_list(START + 3, tmp_path / "d.jsonl")
+    listed = cutlist.load(tmp_path / "d.jsonl").entries
+    assert [(e.role, e.byte) for e in listed] == [("main", path.stat().st_size),
+                                                  ("tool_result", saved.stat().st_size)]
+
+
 def test_a_session_whose_first_record_is_at_or_after_the_moment_gets_no_entry(
         roots, tmp_path):
     claude_session(roots["claude"], SESSION_A).write()
@@ -146,6 +173,46 @@ def test_an_undated_line_stays_only_when_a_record_dated_before_the_moment_follow
 
     _, entries = entries_of(tmp_path / "c.jsonl")
     assert entries[0]["byte"] == t.offset(4)
+
+
+def stamp(epoch: float) -> str:
+    """A Claude Code line's time for `epoch`."""
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def test_the_cut_stops_at_the_first_record_dated_at_or_after_the_moment_when_times_fall(
+        roots, tmp_path):
+    moment = START + 10
+    # A bookkeeping line dated after the moment, then an assistant line dated before it.
+    a = ClaudeTranscript(roots["claude"], session_id=SESSION_A)
+    a.user("before")                                                 # START
+    a.other("call-started", timestamp=stamp(moment + 5), text="QUEUED-AFTER")
+    a.clock = moment - 2
+    a.assistant("DROPPED-BEFORE")
+    a.clock = moment + 20
+    a.user("AFTER")
+    a.write()
+    # Conversation records falling by 0.3 s across the moment.
+    b = ClaudeTranscript(roots["claude"], session_id=SESSION_B)
+    b.user("before")                                                 # START
+    b.clock = moment + 0.1
+    b.assistant("AT-OR-AFTER")
+    b.clock = moment - 0.2
+    b.user("FALLEN-BEFORE")
+    b.clock = moment + 5
+    b.assistant("AFTER")
+    b.write()
+
+    api.make_cut_list(moment, tmp_path / "c.jsonl")
+
+    by_session = {e.session: e for e in cutlist.load(tmp_path / "c.jsonl").entries}
+    for t, later_line, texts in ((a, 2, ("QUEUED-AFTER", "DROPPED-BEFORE", "AFTER")),
+                                 (b, 2, ("AT-OR-AFTER", "FALLEN-BEFORE", "AFTER"))):
+        entry = by_session[t.session_id]
+        assert entry.byte == t.offset(later_line), t.session_id
+        kept = t.path.read_bytes()[:entry.byte]
+        assert b"before" in kept
+        assert not any(text.encode() in kept for text in texts), t.session_id
 
 
 def test_a_last_line_with_no_newline_is_never_kept(roots, tmp_path):
@@ -356,6 +423,22 @@ def test_an_undated_hit_takes_the_next_dated_records_time(roots):
     set_mtime(path, START + 30)
     hit = api.find_markers(START + 60, [MARKER]).hits[SESSION_B]
     assert hit.time == pytest.approx(START + 1e-6, abs=1e-7) and hit.time > START
+
+
+def test_an_undated_hit_with_no_dated_record_around_it_cuts_at_the_files_time(
+        roots, tmp_path):
+    t = ClaudeTranscript(roots["claude"], session_id=SESSION_A)
+    t.add({"type": "summary", "summary": MARKER, "leafUuid": "x"})
+    path = t.write()
+    set_mtime(path, START + 10)
+
+    hit = api.find_markers(START + 60, [MARKER]).hits[SESSION_A]
+
+    assert hit.time == pytest.approx(START + 10, abs=1e-6)
+    made = api.make_cut_list(START + 60, tmp_path / "c.jsonl",
+                             session_cuts={SESSION_A: hit.time})
+    assert cutlist.load(tmp_path / "c.jsonl").entries == ()
+    assert (made.sessions, made.later) == (0, 1)
 
 
 def test_a_marker_in_a_tool_results_file_gives_the_files_time(roots):

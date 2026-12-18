@@ -4,18 +4,25 @@
 
 - The API offers interface 12. `make_cut_list(at, dest, ...)` writes a cut list: the
   Claude Code, Codex and Pi transcript files as they stood at a moment, each with the byte
-  it is read to and the hash of the 4 KiB before it, and no record's text. A file changed
-  since is cut at the end of its last record dated before the moment; `session_cuts` cuts
-  a session at an earlier moment of its own and `exclude_sessions` leaves one out.
+  it is read to and the hash of the 4 KiB before it, and no record's text. A file last
+  modified 2 seconds or more before the moment is read whole. Any other file is cut
+  before its first record dated at or after the moment, whatever its kind, so nothing
+  dated at or after the moment is listed, and a record dated before the moment that sits
+  after a later-dated one is left out (on Claude Code, the last records before the moment
+  of nearly every session that spans it). `session_cuts` cuts a session at an earlier
+  moment of its own and `exclude_sessions` leaves one out.
   `find_markers(at, markers, ...)` reads the files such a list would hold for marker
   lines and gives each session's earliest hit, its time, file, record kind and writer.
   The new `cut_list` setting names a list for `moxi doctor sessions`, whose new `cut list`
   row counts the entries changed or gone since the cut; sessions' readers don't read
   through it.
-- `named_under(call, roots, *, reach=False)`, also in interface 12, gives the roots a
-  tool call reaches, read by the transcript-read guard's own path reader, write calls'
-  files included; with `reach`, also each root under a path the call searches and a shell
-  command's working folder. The transcript-read guard is unchanged.
+- `named_under(call, roots, *, reach=False, escapes=())`, also in interface 12, gives the
+  roots a tool call reaches, read by the transcript-read guard's own path reader, with
+  every file a write call touches read by turns' `touched_files` (a Codex patch's files
+  included); with `reach`, also each root under a path the call searches and a shell
+  command's working folder. On Windows and macOS paths are compared in any case. Only the
+  `moxi` verbs the caller names in `escapes` pass. The transcript-read guard is
+  unchanged.
 - Muse Code sessions are read in full: each `session.jsonl` under
   `${MUSE_SESSIONS_DIR:-${XDG_DATA_HOME:-~/.local/share}/muse/sessions}` maps to
   messages, reasoning, tool calls and results, turn markers and one request per

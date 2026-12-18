@@ -21,13 +21,18 @@ It holds paths, sizes and hashes, never a record's text.
 each record), across each harness's live roots, account roots, Cowork roots and archive
 folders, plus each Claude Code session's `tool-results` files:
 
-* A file last modified before its moment is read whole: its byte is its size.
-* A file modified at or after it is scanned from its start: its byte is the end of the
-  last record dated before the moment that comes before the first record dated at or
-  after it. A record with no time is kept only when a record dated before the moment
-  follows it. A last line with no newline is not a whole record and is never kept.
+* A file last modified at least `MTIME_SLACK_S` before its moment is read whole: its
+  byte is its size.
+* Any other file is scanned from its start up to its first record dated at or after the
+  moment, of whatever kind: its byte is the end of the last record dated before the
+  moment ahead of that record. So nothing dated at or after the moment is inside the
+  byte, and a record dated before the moment that sits after a later-dated one is left
+  out (on Claude Code a bookkeeping line often carries a later time than the
+  conversation lines written after it). A record with no time is kept only when a record
+  dated before the moment follows it. A last line with no newline is not a whole record
+  and is never kept.
 * A `tool-results` file holds no dated record: it is listed whole when it was last
-  modified before the moment, and left out otherwise.
+  modified at least `MTIME_SLACK_S` before the moment, and left out otherwise.
 * A session's moment is the cut's, or the earlier moment `session_cuts` gives it (a
   session cut at a marker). A session whose main file holds no record before its moment,
   and a session `exclude_sessions` names, gets no entry for any of its files.
@@ -36,14 +41,16 @@ folders, plus each Claude Code session's `tool-results` files:
 **The end check (`check_entry`).** An entry checks out while its live file, or else its
 archive copy, is at least `byte` long and the `TAIL_BYTES` before `byte` hash to
 `tail_sha256`. Otherwise it reads as `changed` (a file is there and differs) or `gone`
-(neither is there).
+(neither is there). A change further than `TAIL_BYTES` before `byte` is not seen.
 
 **The marker sweep (`find_markers`).** Reads every file a cut list for the moment would
 hold, each up to its byte, for marker lines: a marker matches when its words, case folded,
 stand in that order with nothing between them in one text of a record (any string a
 decoded line holds) or in a `tool-results` file. For each session it gives its earliest
-hit: the hit record's time, or for a record with no time the time of the next dated record
-in its file, or for a `tool-results` file the file's last-modified time.
+hit: the hit record's time; for a record with no time the time of the next dated record
+in its file, or with none after it just after the last dated record before it, or with
+none in the file the file's last-modified time; for a `tool-results` file the file's
+last-modified time. Cut at that time, a session keeps no hit's line.
 
 Nothing here writes anywhere but the cut list's own path; every transcript, account and
 archive file is opened read only.
@@ -74,6 +81,10 @@ VERSION = 1
 CUT_HARNESSES = (CLAUDE, CODEX, PI)
 #: How many bytes before an entry's byte its hash covers.
 TAIL_BYTES = 4096
+#: How long before its moment a file must have been last modified to be read whole, or
+#: listed whole for saved tool output: the coarsest time a common filesystem keeps (FAT
+#: keeps 2 s), so a write after the moment never reads as one before it.
+MTIME_SLACK_S = 2
 
 #: An entry's role.
 MAIN = "main"
@@ -275,6 +286,12 @@ def cut_byte(path: str | os.PathLike, moment: float, *, size: int | None = None)
     return byte
 
 
+def _settled(mtime_ns: int, moment: float) -> bool:
+    """Whether a file last modified at `mtime_ns` was last written before `moment`: at
+    least `MTIME_SLACK_S` before it."""
+    return mtime_ns <= (moment - MTIME_SLACK_S) * 1_000_000_000
+
+
 def tail_sha256(path: str | os.PathLike, byte: int) -> str:
     """The SHA-256 of the up to `TAIL_BYTES` bytes before `byte` in the file at `path`.
     Raises OSError when the file can't be read, and ValueError when it is shorter than
@@ -341,7 +358,7 @@ def _entry(listed, *, role: str, root: str, held_in: str, moment: float,
     """The planned entry for one listed file, or None when it holds no record before
     `moment` or can't be read (noted)."""
     src: Source = listed.source
-    whole = listed.mtime_ns < moment * 1_000_000_000
+    whole = _settled(listed.mtime_ns, moment)
     try:
         byte = listed.size if whole else cut_byte(src.path, moment, size=listed.size)
         if byte <= 0:
@@ -361,8 +378,8 @@ def _entry(listed, *, role: str, root: str, held_in: str, moment: float,
 
 def _tool_results(main: _Planned, *, moment: float, archive_roots: Sequence[str],
                   plan: _Plan) -> list[_Planned]:
-    """A Claude Code session's `tool-results` files last modified before `moment`, each
-    whole, in path order."""
+    """A Claude Code session's `tool-results` files last modified at least
+    `MTIME_SLACK_S` before `moment`, each whole, in path order."""
     entry = main.entry
     main_path = Path(entry.path)
     if main_path.name != f"{entry.session}.jsonl":
@@ -384,7 +401,7 @@ def _tool_results(main: _Planned, *, moment: float, archive_roots: Sequence[str]
         except OSError as exc:
             plan.problems.append((str(path), exc.strerror or str(exc)))
             continue
-        if st.st_size <= 0 or st.st_mtime_ns >= moment * 1_000_000_000:
+        if st.st_size <= 0 or not _settled(st.st_mtime_ns, moment):
             continue
         rel = path.relative_to(main_path.parent).as_posix()
         rel_path = f"{rel_base}/{rel}" if rel_base else rel
@@ -477,6 +494,10 @@ def make_cut_list(at: Any, dest: str | os.PathLike, *,
                   harnesses: Iterable[str] | None = None) -> CutListMade:
     """Write the cut list for the moment `at` (an aware datetime or epoch seconds) to
     `dest`, in one step; see the module's docstring for what it holds.
+
+    A file is cut before its first record dated at or after its moment, whatever that
+    record's kind, so no record dated at or after the moment is listed. Its cost: a
+    record dated before the moment that sits after a later-dated one is left out too.
 
     `exclude_sessions` names sessions left out whole; `session_cuts` maps a session id
     to an earlier moment of its own, at which its files are cut instead (a later one
@@ -651,16 +672,17 @@ def _sweep_lines(item: _Planned, markers: _Markers) -> _Hit | None:
     if pending is None:
         return None
     # An undated hit with no dated record after it: just after the last dated record
-    # before it, so that record stays and the hit goes.
+    # before it, so that record stays and the hit goes. With none before it either, the
+    # file's last-modified time: the file was read whole, so that is at least
+    # `MTIME_SLACK_S` before the moment, and cut there it holds no dated record and keeps
+    # no byte.
     before = None
     with open(entry.path, "rb") as fh:
         for _start, raw in _lines(fh, pending.offset):
             stamp = _line_time(raw)
             if stamp is not None:
                 before = stamp
-    if before is None:
-        return None
-    pending.time = before + 1e-6
+    pending.time = item.mtime_ns / 1_000_000_000 if before is None else before + 1e-6
     return pending
 
 
@@ -731,7 +753,7 @@ def find_markers(at: Any, markers: Sequence[str], *,
 
 
 __all__ = ["BadCutList", "CHANGED", "CUT_HARNESSES", "CutEntry", "CutList", "CutListMade",
-           "EntryCheck", "GONE", "MAIN", "MarkerHit", "MarkerHits", "ROLES", "SUBAGENT",
-           "TAIL_BYTES", "TOOL_RESULT", "TOOL_RESULTS_DIR", "VERSION", "check_entry",
-           "cut_byte", "find_markers", "load", "make_cut_list", "moment_of",
+           "EntryCheck", "GONE", "MAIN", "MTIME_SLACK_S", "MarkerHit", "MarkerHits", "ROLES",
+           "SUBAGENT", "TAIL_BYTES", "TOOL_RESULT", "TOOL_RESULTS_DIR", "VERSION",
+           "check_entry", "cut_byte", "find_markers", "load", "make_cut_list", "moment_of",
            "tail_sha256"]

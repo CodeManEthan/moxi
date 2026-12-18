@@ -101,11 +101,13 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
 The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
 is read):
 
-* `named_under(call, roots, *, reach=False)`: the roots of `roots` that turns' tool call
-  `call` reaches, read as the transcript-read guard reads a call's paths, write calls'
-  files included: each root a path it names is at or under; with `reach`, also each root
-  at or under a path it searches below or a shell command's working folder. Raises
-  ValueError for a Pi path Pi's reader can't place.
+* `named_under(call, roots, *, reach=False, escapes=())`: the roots of `roots` that
+  turns' tool call `call` reaches, read as the transcript-read guard reads a call's paths,
+  with every file a write call touches as turns' `touched_files` reads them: each root a
+  path it names is at or under; with `reach`, also each root at or under a path it
+  searches below or a shell command's working folder. A shell command running a `moxi`
+  verb named in `escapes` passes. Raises ValueError for a Pi path Pi's reader can't place,
+  and LookupError when a call needs turns' reader and turns can't be loaded.
 
 Each harness's transcript retention (interface 3):
 

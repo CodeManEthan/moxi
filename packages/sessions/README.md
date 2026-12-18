@@ -626,13 +626,20 @@ every live root, account root, Cowork root and archive folder `corpus` lists, an
 Claude Code session's `tool-results` files. OpenCode, Muse Code, Grok Build and
 Antigravity are left out, and the list's head names them.
 
-- A file last modified before the moment is read whole.
-- A file changed since is scanned from its start, and its byte is the end of the last
-  record dated before the first record dated at or after the moment. A record with no time
-  stays only when a record dated before the moment follows it, and a last line with no
-  newline is never kept.
-- A `tool-results` file holds no dated record: it is listed whole when last modified before
-  the moment and left out otherwise.
+- A file last modified 2 seconds or more before the moment is read whole. The 2 seconds
+  cover a filesystem that keeps coarse times (FAT keeps 2 s, HFS+ 1 s), where a write just
+  after the moment can carry a time just before it.
+- Any other file is scanned from its start and stops at its first record dated at or after
+  the moment, of whatever kind. Its byte is the end of the last record dated before the
+  moment ahead of that stop, so nothing dated at or after the moment is ever inside it.
+  The cost: a record dated before the moment that sits after a later-dated one is left
+  out. On Claude Code this happens in nearly every session that spans the moment, since a
+  bookkeeping line (a `call-started` line, a queued prompt) often carries a later time
+  than the conversation lines written after it, so such a session loses its last records
+  before the moment. A record with no time stays only when a record dated before the
+  moment follows it, and a last line with no newline is never kept.
+- A `tool-results` file holds no dated record: it is listed whole when last modified 2
+  seconds or more before the moment and left out otherwise.
 - `session_cuts` maps a session to an earlier moment of its own, at which each of its files
   is cut instead. A session whose main file holds no record before its moment, and each
   session `exclude_sessions` names, gets no entry.
@@ -648,8 +655,9 @@ and that root's kind, its path under the root and in full, the same file in an a
 folder when one holds it, the byte, and the SHA-256 of the up to 4 KiB before the byte.
 
 An entry checks out while its file, or else its archive copy, holds at least its byte and
-the bytes before it hash the same. An append leaves it checking out; a rewrite or a delete
-doesn't. Name a list in sessions' config and `moxi doctor sessions` has a `cut list` row:
+the up to 4 KiB before the byte hash the same. The check covers only those 4 KiB: an
+append leaves an entry checking out, and so does a change further back in the file, while
+a change within them, a truncation or a delete doesn't. Name a list in sessions' config and `moxi doctor sessions` has a `cut list` row:
 `off` with none named, `ok` when every entry checks out, and `warn` counting the entries
 changed or gone since the cut, or when the file can't be read or isn't a cut list:
 
@@ -663,8 +671,10 @@ hold, each up to its byte, for marker lines, such as the prompts of a test that 
 found. A marker matches when its words, case folded, stand in that order with nothing
 between them inside one text of a record, or in a `tool-results` file; a marker with no
 word is refused. For each session it gives its earliest hit (`MarkerHit`): the time to cut
-the session at (the record's own time, for a record with no time the next dated record's,
-for a `tool-results` file its last-modified time), which marker, the file, and the record's
+the session at (the record's own time; for a record with no time the next dated record's,
+or with none after it just after the last dated one before it, or with none in the file
+the file's last-modified time; for a `tool-results` file its last-modified time), which
+marker, the file, and the record's
 kind and `writer`, so a hit in a message the person at the keyboard typed reads `person`.
 Handing those times to `make_cut_list` as `session_cuts` keeps each such session up to just
 before its first marker.
@@ -757,16 +767,21 @@ The guard is a nudge, not a boundary. Its known gaps:
 ### The roots a call reaches
 
 Another guard can read a call's paths with the same reader. `named_under(call, roots, *,
-reach=False)` takes turns' tool call and a list of absolute roots, and gives, in the order
-given, each root a path the call names is at or under. Beside the calls the transcript-read
-guard judges, it reads the file of a write call: Claude Code's `Write`, `Edit`, `MultiEdit`
-and `NotebookEdit`, and Pi's `write` and `edit`. With `reach`, it also gives each root at
-or under a path the call searches below (a `Grep` or `Glob` path, Pi's `grep`, `find` and
-`ls`, every shell word), and a shell command reaches its working folder too, so a search
-that starts above a root reaches it. Paths and roots are compared as written and by their
-real paths. A tool or harness the reader doesn't know reaches nothing, and so does a
-command the `guard.transcript_read_escapes` verbs let through. A Pi path Pi's reader can't
-place raises ValueError, so a guard that must fail closed can. The transcript-read guard
+reach=False, escapes=())` takes turns' tool call and a list of absolute roots, and gives,
+in the order given, each root a path the call names is at or under. Any call the
+transcript-read guard doesn't judge is read by turns' `touched_files`, so every file a
+write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`,
+OpenCode's and Pi's `write` and `edit`, and each file of a Codex `apply_patch`, both ends
+of a move. With `reach`, it also gives each root at or under a path the call searches
+below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, every shell word), and a
+shell command reaches its working folder too, so a search that starts above a root
+reaches it. Paths and roots are compared as written and by their real paths, and on
+Windows and macOS in any case, since their default volumes name a file in any case. A
+tool or harness neither reader knows reaches nothing. A simple command running one of this
+environment's own `moxi` verbs passes only when the caller names the verb in `escapes`;
+the guard's `guard.transcript_read_escapes` setting is not read. A Pi path Pi's reader
+can't place raises ValueError, so a guard that must fail closed can, and a call that needs
+turns' reader raises LookupError when turns can't be loaded. The transcript-read guard
 doesn't call it, and what it refuses is unchanged.
 
 ## The page
