@@ -140,7 +140,7 @@ OPEN_WAIT_S = 10.0
 #: every delivery and command has settled.
 ANSWER_WAIT_S = 1.0
 #: How long a reporting child's endpoint goes on asking, at its start, whether its
-#: parent's endpoint can count its life bound again, and telling it once a steer started
+#: parent's endpoint can count its life bound again, and telling it that a steer started
 #: the run limit again, while no answer comes; and how often it asks.
 RENEW_FOR_S = 5.0
 RENEW_STEP_S = 0.5
@@ -548,6 +548,9 @@ class Endpoint:
         #: Whether the parent's endpoint can count this child's life bound again. False
         #: until it is known, and no steer starts the run limit again while it is.
         self.parent_renews_life = False
+        #: The invocations whose parent is being told that the time limit started again,
+        #: one thread each, with whether it owes the parent another word.
+        self._renewing: dict[str, bool] = {}
         #: The turn the run limit's line was steered into (`at_limit` `as-is`).
         self._limit_told: Turn | None = None
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
@@ -1889,7 +1892,7 @@ class Endpoint:
         resolved without a deny; Codex: `turn/steer` answered). The delivery reads
         `Started` on the turn it was recorded against, the turn lists it, and watchers get
         `turn.steered`. A steer that started the run limit again is told to the parent
-        from here (`_renew_at_parent`). A word on a steer that has settled meanwhile
+        again from here (`_renew_at_parent`). A word on a steer that has settled meanwhile
         (expired, the endpoint ending) changes nothing."""
         with self._lock:
             d = self._deliveries.get(delivery_id)
@@ -2173,28 +2176,58 @@ class Endpoint:
                      else "its turns is too old to move the life bound")
 
     def _renew_at_parent(self, d: Handed) -> None:
-        """Outside the lock, once the harness took steer `d`: when it started the run limit
-        again, tell the parent on a thread of its own, so the child's life bound there
-        counts again too. The old bound lies past the old limit, by the time the parent
-        gives a report to arrive, so the tries before an answer are covered."""
+        """Outside the lock, when steer `d` was admitted, when the harness took it and when
+        it was held for a turn of its own: if it started the run limit again, tell the
+        parent, so the child's life bound there counts again too. The admission tells it at
+        once because a harness may take the steer only after a tool call that outlasts the
+        old bound. A steer then not taken leaves the bound later than it need be; the
+        child's own limit still ends it.
+
+        One thread tells for an invocation, one word at a time (`_tell_renewals`); asked
+        while it runs, it sends one more word after the one in flight."""
         reporter = self.reporter
         if not d.limit_restarted or reporter is None or not reporter.owes:
             return
         invocation = reporter.duty.invocation
+        with self._lock:
+            running = invocation in self._renewing
+            self._renewing[invocation] = True
+        if not running:
+            threading.Thread(target=self._tell_renewals, args=(invocation,), daemon=True,
+                             name="turns-endpoint-renew").start()
 
-        def tell() -> None:
+    def _tell_renewals(self, invocation: str) -> None:
+        """On a thread of its own: tell the parent that the time limit of `invocation`
+        started again, and again for as long as a newer word came meanwhile."""
+        reporter = self.reporter
+        while True:
+            with self._lock:
+                if not self._renewing[invocation]:
+                    del self._renewing[invocation]
+                    return
+                self._renewing[invocation] = False
             answer = self._until_answered(lambda: reporter.renew_life(invocation))
+            with self._lock:
+                newer = self._renewing[invocation]
             if answer is None:
-                log.warning("run-limit.parent-untold session=%s invocation=%s: the parent was "
-                            "not told that the time limit started again; its older life bound "
-                            "stands", self.ledger.session_id, invocation)
-            elif answer.get("end") is not None and reporter.owes:
-                log.warning("run-limit.parent-ended session=%s invocation=%s: the invocation "
-                            "had ended %s before the parent was told that the time limit "
-                            "started again", self.ledger.session_id, invocation,
-                            answer.get("end"))
+                if not newer:
+                    log.warning("run-limit.parent-untold session=%s invocation=%s: the parent "
+                                "was not told that the time limit started again; its older "
+                                "life bound stands", self.ledger.session_id, invocation)
+            elif answer.get("taken") is not True and reporter.owes:
+                self._log_not_renewed(invocation, answer)
 
-        threading.Thread(target=tell, daemon=True, name="turns-endpoint-renew").start()
+    def _log_not_renewed(self, invocation: str, answer: Mapping[str, Any]) -> None:
+        """The parent's `answer` moved no life bound while the child still owes a report:
+        the invocation had ended, or it is open with no bound to move or one just passed."""
+        if answer.get("end") is not None:
+            log.warning("run-limit.parent-ended session=%s invocation=%s: the invocation had "
+                        "ended %s before the parent was told that the time limit started "
+                        "again", self.ledger.session_id, invocation, answer.get("end"))
+        else:
+            log.info("run-limit.parent-not-renewed session=%s invocation=%s: the parent holds "
+                     "it %s and moved no life bound when told that the time limit started "
+                     "again", self.ledger.session_id, invocation, answer.get("state"))
 
     def _until_answered(self, ask: Callable[[], Any]) -> Any:
         """`ask()` again every `RENEW_STEP_S` while it answers None, for `RENEW_FOR_S` at
@@ -2659,7 +2692,8 @@ class Endpoint:
                 log.exception("the adapter failed to note steer %s", d.id)
             self._worker.put(self._handoff(d, self.harness.append))
             self._chat_delivery(d, "queued")
-            return d
+        self._renew_at_parent(d)
+        return d
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
              round_timeout_s: float | None = None, name: str | None = None,

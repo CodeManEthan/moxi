@@ -151,23 +151,163 @@ def test_with_a_parent_that_cannot_take_the_word_the_child_runs_as_before(
     assert life_by(parent) == bound
 
 
-def test_the_parent_is_told_once_the_harness_took_the_steer(pair, clock):  # noqa: F811
+def renewing():
+    """The threads now telling a parent that a time limit started again."""
+    return [t for t in threading.enumerate() if t.name == "turns-endpoint-renew"]
+
+
+def told(ep):
+    """Every word `ep` sends its parent from here on, by invocation."""
+    words = []
+    real = ep.reporter.renew_life
+    ep.reporter.renew_life = lambda invocation: words.append(invocation) or real(invocation)
+    return words
+
+
+def test_the_parent_is_told_at_the_admission_and_again_once_the_harness_took_the_steer(
+        pair, clock):  # noqa: F811
+    parent, _, child = pair
+    ep, _ = child(harness=FakeHarness(auto_steer=False))
+    words = told(ep)
+    clock.now += 50
+    d = ep.steer("a new question", by="launcher", restart_limit=True)
+    assert until(lambda: life_by(parent) == clock.now + LIFE_S)
+    assert until(lambda: not renewing()) and words == ["i1"]
+    reply = ep.steer("a reply", by="reply")
+    ep.on_steered(reply.id)
+    assert not renewing() and words == ["i1"]
+    clock.now += 20
+    ep.on_steered(d.id)
+    assert until(lambda: life_by(parent) == clock.now + LIFE_S)
+    assert until(lambda: not renewing()) and words == ["i1", "i1"]
+
+
+def test_a_harness_that_takes_the_steer_after_the_old_bound_still_has_its_child(
+        pair, clock):  # noqa: F811
+    parent, parent_harness, child = pair
+    ep, _ = child(harness=FakeHarness(auto_steer=False))
+    began = clock.now
+    tick(parent, clock, 170)
+    d = ep.steer("a new question", by="launcher", restart_limit=True)
+    assert until(lambda: life_by(parent) == began + 170 + LIFE_S)
+    tick(parent, clock, 130)                        # a tool call ran past the old bound
+    assert ep._past_limit() is False
+    ep.on_steered(d.id)
+    assert until(lambda: life_by(parent) == began + 300 + LIFE_S)
+    ep.reporter.hold("Found: the answer to both")
+    assert ep.reporter.wait_verdict(10)
+    assert until(lambda: ep.on_stop(StopFacts(turn_id="t1")) is None)
+    assert until(lambda: parent.invocations.state("i1")["state"] == ENDED)
+    assert parent.invocations.state("i1")["end"] == "passed"
+    assert until(lambda: parent_harness.submitted)
+
+
+def test_a_steer_told_and_then_not_taken_leaves_the_child_its_own_limit(pair, clock):  # noqa: F811
+    parent, _, child = pair
+    ep, _ = child(harness=FakeHarness(auto_steer=False))
+    began = clock.now
+    tick(parent, clock, 100)
+    d = ep.steer("a new question", by="launcher", restart_limit=True)
+    assert until(lambda: life_by(parent) == began + 100 + LIFE_S)
+    ep.on_refused(d.id, "idle")
+    tick(parent, clock, LIMIT_S - 100)
+    assert ep._past_limit() is True
+    assert ep.steer("another", by="launcher", restart_limit=True).early == Refused("idle")
+    assert life_by(parent) == began + 100 + LIFE_S  # later than needed, and harmless
+    ep.reporter.hold("Found: the first answer")
+    assert ep.reporter.wait_verdict(10)
+    assert until(lambda: ep.on_stop(StopFacts(turn_id="t1")) is None)
+    assert until(lambda: parent.invocations.state("i1")["end"] == "passed")
+
+
+def test_prompts_close_together_send_one_word_at_a_time_and_the_last_counts(
+        pair, clock):  # noqa: F811
+    parent, _, child = pair
+    ep, _ = child(harness=FakeHarness(auto_steer=False))
+    real, words, answer = ep.reporter.renew_life, [], threading.Event()
+
+    def slow(invocation):
+        words.append(invocation)
+        assert answer.wait(10)
+        return real(invocation)
+
+    ep.reporter.renew_life = slow
+    assert until(lambda: not renewing())
+    clock.now += 50
+    one = ep.steer("one", by="launcher", restart_limit=True)
+    assert until(lambda: words)                     # the first word is in flight
+    clock.now += 5
+    two = ep.steer("two", by="launcher", restart_limit=True)
+    ep.on_steered(one.id)
+    ep.on_steered(two.id)
+    assert len(renewing()) == 1 and words == ["i1"]
+    answer.set()
+    assert until(lambda: not renewing())
+    assert words == ["i1", "i1"]                    # one more word for all three
+    assert life_by(parent) == clock.now + LIFE_S
+
+
+def test_an_older_word_left_unanswered_gives_way_to_the_newer(
+        pair, clock, caplog, monkeypatch):  # noqa: F811
+    parent, _, child = pair
+    ep, _ = child(harness=FakeHarness(auto_steer=False))
+    monkeypatch.setattr(endpoint_mod, "RENEW_FOR_S", 0)     # one try for each word
+    caplog.set_level(logging.INFO, logger="moxi.turns")
+    real, words, answer = ep.reporter.renew_life, [], threading.Event()
+
+    def first_unanswered(invocation):
+        words.append(invocation)
+        if len(words) > 1:
+            return real(invocation)
+        assert answer.wait(10)
+        return None
+
+    ep.reporter.renew_life = first_unanswered
+    clock.now += 50
+    ep.steer("one", by="launcher", restart_limit=True)
+    assert until(lambda: words)
+    clock.now += 5
+    ep.steer("two", by="launcher", restart_limit=True)
+    answer.set()
+    assert until(lambda: life_by(parent) == clock.now + LIFE_S)
+    assert until(lambda: not renewing()) and len(words) == 2
+    assert "was not told" not in caplog.text
+
+
+def test_a_child_that_owes_nothing_by_the_time_the_steer_is_taken_tells_no_more(
+        pair, clock):  # noqa: F811
+    _, _, child = pair
+    ep, _ = child(harness=FakeHarness(auto_steer=False))
+    words = told(ep)
+    d = ep.steer("a new question", by="launcher", restart_limit=True)
+    assert until(lambda: words and not renewing())
+    ep.reporter._s.state = "announced"
+    ep.on_steered(d.id)
+    assert until(lambda: not renewing()) and words == ["i1"]
+
+
+def test_a_word_the_parent_takes_nothing_from_is_logged_while_a_report_is_owed(
+        pair, clock, caplog):  # noqa: F811
     parent, _, child = pair
     ep, _ = child(harness=FakeHarness(auto_steer=False))
     bound = life_by(parent)
+    parent.invocations.get("i1").ending = True      # its timer is ending it at its bound
+    caplog.set_level(logging.INFO, logger="moxi.turns")
     clock.now += 50
-    told = []
-    real = ep.reporter.renew_life
-    ep.reporter.renew_life = lambda invocation: told.append(invocation) or real(invocation)
-    one = ep.steer("one", by="launcher", restart_limit=True)
-    two = ep.steer("two", by="launcher", restart_limit=True)
-    reply = ep.steer("a reply", by="reply")
-    ep.on_refused(one.id, "idle")
-    ep.on_steered(reply.id)
-    assert life_by(parent) == bound and told == []
-    ep.on_steered(two.id)
-    assert until(lambda: life_by(parent) == clock.now + LIFE_S)
-    assert told == ["i1"]
+    ep.steer("a new question", by="launcher", restart_limit=True)
+    assert until(lambda: "moved no life bound" in caplog.text)
+    assert life_by(parent) == bound
+    assert until(lambda: not renewing())
+    caplog.clear()
+
+    def reported_meanwhile(invocation):
+        ep.reporter._s.state = "announced"
+        return {"taken": False, "state": ENDED, "end": "passed"}
+
+    ep.reporter.renew_life = reported_meanwhile
+    ep.steer("another", by="launcher", restart_limit=True)
+    assert until(lambda: not ep.reporter.owes and not renewing())
+    assert "run-limit.parent" not in caplog.text
 
 
 def test_a_steer_held_at_the_turns_end_opens_a_turn_with_its_own_start(pair, clock):  # noqa: F811
@@ -188,7 +328,7 @@ def test_a_steer_held_at_the_turns_end_opens_a_turn_with_its_own_start(pair, clo
 
 def test_a_word_the_parent_does_not_answer_is_sent_again_then_logged(pair, clock, caplog):  # noqa: F811
     parent, _, child = pair
-    ep, _ = child()
+    ep, _ = child(harness=FakeHarness(auto_steer=False))    # the admission's word alone
     find, tries = ep.reporter._parent, []
 
     def flaky():

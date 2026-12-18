@@ -181,6 +181,31 @@ def test_renewing_changes_nothing_for_an_invocation_with_no_bound_to_move(made):
     assert invs.get("i2").life_by == bound
 
 
+def test_renewing_takes_nothing_while_the_passed_bound_is_ending_the_invocation(made):
+    now = [100.0]
+    ending, go = threading.Event(), threading.Event()
+
+    def copy_step(invocation, end, reason, by):
+        ending.set()
+        go.wait(WAIT_S)
+        return invs.ended(invocation, end, reason, by=by, settling=True)
+
+    invs, told = made(clock=lambda: now[0], on_copy_end=copy_step)
+    invs.register("i1", "sub", launch_s=30, life_s=240)
+    invs.launched("i1", "launch-1")
+    now[0] = 340.0
+    with invs._lock:
+        invs._cond.notify_all()
+    assert ending.wait(WAIT_S)
+    try:
+        assert invs.renew_life("i1") == {"taken": False, "state": OPEN, "end": None}
+        assert invs.get("i1").life_by == 340.0
+    finally:
+        go.set()
+    assert _until(lambda: told)
+    assert told[0].end == "capped" and "from launch" in told[0].reason
+
+
 def test_a_newer_firing_supersedes_an_open_one_of_the_same_child(made):
     invs, told = made()
     invs.register("i1", "sub", launch_s=30)

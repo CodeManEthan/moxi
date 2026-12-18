@@ -687,10 +687,10 @@ run past its run limit's seconds.
 
 `Session.steer(text, restart_limit=True)` says the text is a prompt the person typed. The
 child's run limit then counts its whole seconds again from that steer, each time, and the
-child reads one line saying so and how many seconds it has. Its parent's endpoint is told,
-so the life bound it keeps for the child counts again too. Nothing else restarts the
-seconds, and the calls used stay counted. The delivery's `limit_restarted` says whether
-they started again:
+child reads one line saying so and how many seconds it has. Its parent's endpoint is told
+at once, and again when the harness takes the steer, so the life bound it keeps for the
+child counts again too. Nothing else restarts the seconds, and the calls used stay
+counted. The delivery's `limit_restarted` says whether they started again:
 
 - They do in a Claude Code or Pi session with an endpoint of its own that owes its parent
   a report and has a seconds limit.

@@ -919,7 +919,9 @@ removed is never written again.
 - `invocation.renew_life {invocation, check_only?}`: the child's time limit started again
   (`steer` with `restart_limit`), so the life bound of its `open`, launched invocation
   counts its whole length again from now, as `launched` first set it. The child's endpoint
-  sends it once the harness took the steer, again for a few seconds while no answer comes.
+  sends it when it admits the steer, since the harness may take one only after a long tool
+  call, and again once the harness took it; each is sent again for a few seconds while no
+  answer comes. A steer then not taken leaves the bound where the first one put it.
   `taken` is false, and nothing changes, for an invocation in flight, ended or unknown, and
   for one not launched yet or with no life bound. With `check_only` true nothing changes
   whatever the state: the child's endpoint asks it so at its start, and an endpoint older
