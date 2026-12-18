@@ -705,8 +705,9 @@ does not take no longer counts: the earlier start comes back.
 
 Whether or not the seconds started again, the child is asked to search for that prompt: in
 the answer to its next report (above), and in the stop's refusal when it quotes a prompt
-the child had not seen. Neither asks once the run limit refuses the child's tools. No check
-enforces the search.
+the child had not seen. Neither asks once the run limit refuses the child's tools, as far as
+the child's endpoint knows: for a child run headless on a Claude host it knows only the
+seconds, so one with its calls spent is still asked. No check enforces the search.
 
 A child that lives with its parent owes one report per firing. A later firing is handed
 in as a turn of its own carrying its invocation id (`Session.deliver(text,

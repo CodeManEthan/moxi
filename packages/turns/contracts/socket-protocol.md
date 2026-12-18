@@ -1009,7 +1009,9 @@ outlives the child's process. It answers `{held: true, reason, invocation}`, wit
 person's next prompt reached you while you worked. If you have not searched for it, do that
 now and send a new report; else stop now."` (`end with one word.` in a Claude Code fork),
 unless the harness did not take that steer or the run limit refuses the turn's tools; a Stop
-that quotes such a steer says the same. It answers `{held:
+that quotes such a steer says the same. For a child run headless on a Claude host the
+endpoint knows only the limit's seconds, so one with its calls spent is still asked. The call
+answers `{held:
 false, reason: "no-report-owed", invocation}` when the session owes no report now (no
 `MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is sent
 anywhere by this call. `text` is non-empty and at most 200000 characters. The `moxi turns

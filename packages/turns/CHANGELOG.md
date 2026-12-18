@@ -18,7 +18,8 @@
 - The first report a child hands in after such a steer is answered with a request to
   search for the prompt and send a new report, where before it was only told to stop, and
   a Stop that quotes such a steer asks the same. Neither does once the run limit refuses
-  the child's tools.
+  the child's tools, except that a child run headless on a Claude host is still asked with
+  its calls spent: its endpoint knows only the seconds.
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and
