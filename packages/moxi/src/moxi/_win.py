@@ -36,7 +36,7 @@ calls it needs when first called, so importing this module costs nothing anywher
 - `process_handle(pid)`, `wait_process(handle, timeout_ms)`, `terminate_process(handle)`
   and `close_handle(handle)` open, wait on, end and close one process's handle.
 - `PseudoConsole` is a pseudo-console (ConPTY) of a given size with one process started
-  on it inside a `Job`, and `pseudo_console_here()` says whether this Windows has one
+  on it inside a `Job`, whose output it reads and to whose input it writes keys, and `pseudo_console_here()` says whether this Windows has one
   (Windows 10 1809 and later). Its calls are bound apart from the rest, so a Windows
   without them loses nothing else.
 
@@ -1288,6 +1288,8 @@ def _bind_console():
                               ctypes.POINTER(PROCESS_INFORMATION))
     api.ReadFile = bind("ReadFile", w.BOOL, w.HANDLE, ctypes.c_void_p, w.DWORD,
                         ctypes.POINTER(w.DWORD), ctypes.c_void_p)
+    api.WriteFile = bind("WriteFile", w.BOOL, w.HANDLE, ctypes.c_void_p, w.DWORD,
+                         ctypes.POINTER(w.DWORD), ctypes.c_void_p)
     api.GetExitCodeProcess = bind("GetExitCodeProcess", w.BOOL, w.HANDLE,
                                   ctypes.POINTER(w.DWORD))
     api.CancelSynchronousIo = bind("CancelSynchronousIo", w.BOOL, w.HANDLE)
@@ -1307,11 +1309,15 @@ class PseudoConsole:
     while it runs (or before it started), and `wait(timeout_ms)` says whether it ended in
     that time (true when none was started); `terminate()` ends it with exit code 1.
     `close_console()` closes the console (`ClosePseudoConsole`), which ends what is still
-    attached to it; `cancel_read(thread_id)` stops a `read` another thread is blocked in;
-    `close()` closes the console and lets go of every handle.
+    attached to it; `cancel_io(thread_id)` stops a `read` or `write` another thread is
+    blocked in; `close()` closes the console and lets go of every handle.
 
-    Nothing is ever written to the console's input. Its write end is held open, unused,
-    until `close`, so the console never sees its input end.
+    `write(data)` writes bytes to the console's input, which the console reads as keys
+    (`\r` Enter, `\x1b` Esc, `\x03` Ctrl+C), and returns how many it took. It waits
+    while the input pipe is full, so a caller that must not wait writes from a thread of
+    its own; a console that no longer reads its input raises `OSError`. Nothing else is
+    ever written there: the input's write end is held open until `close`, so the console
+    never sees its input end.
     """
 
     def __init__(self, columns: int, rows: int):
@@ -1326,6 +1332,7 @@ class PseudoConsole:
         if not api.CreatePipe(ctypes.byref(in_read), ctypes.byref(in_write), None, 0):
             raise _error("CreatePipe")
         self._handles.append(in_write.value)
+        self._in_write = in_write.value
         try:
             if not api.CreatePipe(ctypes.byref(out_read), ctypes.byref(out_write), None, 0):
                 raise _error("CreatePipe")
@@ -1412,6 +1419,15 @@ class PseudoConsole:
             return b""
         raise _error("ReadFile", code)
 
+    def write(self, data: bytes) -> int:
+        api = _bind_console()
+        ctypes = api.ctypes
+        buffer = ctypes.create_string_buffer(data, len(data))
+        took = api.w.DWORD()
+        if not api.WriteFile(self._in_write, buffer, len(data), ctypes.byref(took), None):
+            raise _error("WriteFile", ctypes.get_last_error())
+        return took.value
+
     def exit_code(self) -> int | None:
         api = _bind_console()
         if not self._process:
@@ -1436,7 +1452,7 @@ class PseudoConsole:
         if console:
             _bind_console().ClosePseudoConsole(console)
 
-    def cancel_read(self, thread_id: int) -> None:
+    def cancel_io(self, thread_id: int) -> None:
         api = _bind_console()
         thread = api.OpenThread(_THREAD_TERMINATE, False, thread_id)  # noqa: FBT003 -- Win32 API arguments are positional
         if thread:

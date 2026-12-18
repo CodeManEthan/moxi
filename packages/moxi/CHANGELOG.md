@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi.proc.run(..., terminal=True)` takes `keys`, a callable shown the terminal's plain
+  text that returns what to type into its input (bytes, or text as UTF-8): on Linux and
+  macOS through the pseudo-terminal, written non-blocking, and on Windows through the
+  pseudo-console's input, written from a thread of its own. A write never holds the run
+  past its deadline, nothing is written at or after it, and what is left unwritten when
+  the run ends is dropped. `watch` and `keys` are now also called after each 0.25 s with
+  nothing read, so they see a still screen. `keys` without `terminal=True` raises
+  `ValueError`; without `keys` nothing is written, as before.
 - `moxi.proc.run` takes `leave_tree=True` for a command whose own process is the only
   one the run may end. It waits on that process through temporary output files, leaving
   every process the command started alone after an exit, timeout or interrupt. On
