@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.12 (2026-12-18)
+
 - The API offers interface 12. `make_cut_list(at, dest, ...)` writes a cut list: the
   Claude Code, Codex and Pi transcript files as they stood at a moment, each with the byte
   it is read to and the hash of the 4 KiB before it, and no record's text. A file last

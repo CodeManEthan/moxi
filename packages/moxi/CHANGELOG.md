@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.14 (2026-12-18)
+
 - `moxi.proc.run(..., terminal=True)` takes `keys`, a callable shown the terminal's plain
   text that returns what to type into its input (bytes, or text as UTF-8): on Linux and
   macOS through the pseudo-terminal, written non-blocking, and on Windows through the

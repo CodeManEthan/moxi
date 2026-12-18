@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.2 (2026-12-18)
+
 - The OpenCode hosted adapter takes its cache source and default agent's model from
   turns' host's report at each register, instead of running `opencode db path` and
   `opencode debug config` itself. `default_agent_model` now lives in turns; comms

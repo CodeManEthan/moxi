@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.11 (2026-12-18)
+
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and

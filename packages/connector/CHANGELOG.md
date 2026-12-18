@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2 (2026-12-18)
+
 - The test environment installs every module connector's tests reach (the cache, the
   secrets engines, and the notes, projects, rounds, launcher and usage providers), so a
   scoped run matches CI.

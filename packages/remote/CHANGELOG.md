@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
+
+## 0.1.0 (2026-12-18)
 
 - Add `moxi remote run`: ship a git worktree or an empty tree to a recorded machine,
   stream one command's output, and return its exit status.

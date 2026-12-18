@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.5 (2026-12-18)
+
 - A queued slot run held at a screen nobody answers is now ended by its waiter after
   `queue.held_screen_end_s` (1800 seconds by default; 0 only tells, otherwise read as
   60 to 86400) and its job fails `held-screen`, naming the screen, never later than

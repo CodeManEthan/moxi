@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-18)
+
 - Status-line detection takes Claude Code's home-variable name from the core harness
   table when it sanitizes the test script's environment. The sandboxed environment is
   unchanged.
