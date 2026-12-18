@@ -9,7 +9,8 @@
   A caller may tag the run, hear its first process once it starts, and have everything
   the run started ended on every end, not only a timeout. With `terminal=True` the
   command runs on a pseudo-terminal of its own instead (a pseudo-console on Windows),
-  nothing is ever written to its input, and `run` returns a `TerminalRun`: the exit code,
+  only what a `keys` callback gives is written to its input, and `run` returns a
+  `TerminalRun`: the exit code,
   the output as plain text, and whether it ended by itself, by a `watch` callback or at
   the deadline (`ENDED_EXIT`, `ENDED_WATCH`, `ENDED_DEADLINE`). `terminal_here` says
   whether this system can open one (`NoTerminal` where it can't), and `plain_text`
@@ -169,7 +170,8 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         end_tree: bool = False, leave_tree: bool = False, tag: str | None = None,
         on_start: Callable[[ProcId], None] | None = None,
         end_leftovers: bool = False, cap=None, terminal: bool = False,
-        watch: Callable[[str], bool] | None = None
+        watch: Callable[[str], bool] | None = None,
+        keys: Callable[[str], bytes | str | None] | None = None
         ) -> subprocess.CompletedProcess | TerminalRun:
     """Run `argv` to its end, or kill everything it started once `timeout_s` seconds pass.
 
@@ -207,8 +209,9 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     waits `grace_s` (`KILL_GRACE` when None), then sends SIGKILL if it is still running.
     On Windows it terminates that process only. An interrupt ends that process at once.
     Whatever the command started is always left alone, including after a normal exit.
-    The process still starts in a new session on POSIX and a new process group on
-    Windows, but Windows makes no Job Object. `leave_tree` takes no `stdin_data`,
+    The process still starts in a new session on POSIX. On Windows it starts with
+    `CREATE_NEW_PROCESS_GROUP` and `CREATE_NO_WINDOW`, and makes no Job Object.
+    `leave_tree` takes no `stdin_data`,
     `capture=False`, `output`, `end_tree`, `end_leftovers`, `cap` or `terminal`.
 
     On timeout `subprocess.TimeoutExpired` is raised, carrying what was captured. Any
@@ -267,24 +270,36 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
       pseudo-console (`CreatePseudoConsole`, through `moxi._win.PseudoConsole`), the
       child started suspended and put in the run's Job Object before it runs, as above;
       a Windows with none raises `NoTerminal`, which `terminal_here()` says beforehand.
-    - Nothing is ever written to the terminal's input. A child that asks the terminal
-      something (a cursor position report, its device attributes) gets no answer from
-      this side, and one that waits for it, or for a key, ends at the deadline.
-    - `watch`, when given, is called with the plain text read so far after each read
-      while the first process runs; when it returns true the run is ended at once, as at
+    - `watch`, when given, is called with the plain text read so far while the first
+      process runs: after each read, and after each 0.25 s with nothing read, so it is
+      called on a still screen too. When it returns true the run is ended at once, as at
       the deadline, and `ended` is `ENDED_WATCH`. What the command writes after that
       moment is not waited for: a watch that matches part of a line the command writes
       in two pieces may end it before the rest is written. One that raises ends the run
       as an interrupt does, and its exception is raised. What is read once the first
       process has exited is not shown to it.
+    - `keys`, when given, is called with the same plain text at the same times, after
+      `watch` (not once `watch` has said to end the run). What it returns, bytes or text
+      (written as UTF-8; None or empty is nothing), is typed into the terminal's input,
+      as keys: `\r` is Enter, `\x1b` Esc, `\x03` Ctrl+C. The write never holds the run:
+      POSIX writes the terminal non-blocking, as much as it takes at once and the rest as
+      it drains; Windows writes the pseudo-console's input from a thread of its own that
+      the run doesn't wait on. Nothing is written at or after the deadline; what is still
+      unwritten when the run ends is dropped, and so is a write the closed terminal
+      refuses, the run then ending by exit or deadline as before. A `keys` that raises,
+      or returns something else, ends the run as a raising `watch` does.
+    - Without `keys` nothing is ever written to the terminal's input. A child that asks
+      the terminal something (a cursor position report, its device attributes) gets no
+      answer from this side, and one that waits for it, or for a key nothing types, ends
+      at the deadline.
     - The deadline and `watch` end the tree as a timeout does above (POSIX: the group
       gets `first_signal`, up to `grace_s` while the terminal is still read, then
       SIGKILL; Windows: the job is terminated). When the first process exits by itself,
       what it left in its group (POSIX) or job (Windows) is ended at once, as `end_tree`
       does, whatever `end_tree` says, and what the terminal still holds is read.
     - `env`, `cwd`, `tag`, `on_start` and `end_leftovers` work as above. `stdin_data`,
-      `capture=False`, `output` and `cap` raise `ValueError`, and so does `watch` without
-      `terminal=True`.
+      `capture=False`, `output` and `cap` raise `ValueError`, and so do `watch` and `keys`
+      without `terminal=True`.
     """
     if leave_tree and terminal:
         raise ValueError("run(..., leave_tree=True) takes no terminal: it waits on the "
@@ -300,9 +315,11 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
 
         return _pty.run(argv, timeout_s=timeout_s, watch=watch, env=env, cwd=cwd,
                         first_signal=first_signal, grace_s=grace_s, tag=tag,
-                        on_start=on_start, end_leftovers=end_leftovers)
+                        on_start=on_start, end_leftovers=end_leftovers, keys=keys)
     if watch is not None:
         raise ValueError("run takes watch only with terminal=True")
+    if keys is not None:
+        raise ValueError("run takes keys only with terminal=True")
     if leave_tree:
         for refused, given in (("stdin_data", stdin_data is not None),
                                ("capture=False", not capture),
@@ -342,7 +359,8 @@ def _run_leaving_tree(argv: Argv, *, timeout_s: float, env, cwd, first_signal: s
 
     options: dict = {}
     if _WINDOWS:
-        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        options["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
+                                    | subprocess.CREATE_NO_WINDOW)
     else:
         options["start_new_session"] = True
     child_env = _lifeline_env(env, None)

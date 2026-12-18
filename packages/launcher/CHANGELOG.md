@@ -9,6 +9,14 @@
   still to come, and the end notice says the worktree is left as it is. Agy's quota
   card keeps its own path.
 
+- A queue run's hand-off instruction now says what done means: `state: done` once this
+  job's own brief is carried out, so a check is done once its report is written,
+  whatever it found, and what it leaves open is for whoever asked for it; `state: left`
+  only for work the job's own brief still asks of it. The marked run's slice words say
+  the same. A run that carries the last run's hand-off is told that if the last run
+  already finished the job's brief, it writes `state: done` and returns. A
+  `hand-off-loop` notice names the three hand-off files. A finished check whose run
+  wrote `state: left` three times failed its job `hand-off-loop` before.
 - An `until-report` child whose first turn ends while turns still has its report on the
   way (the `turn` event's `report_held`) is no longer ended at once: its detached
   `end-child` (now with `--report-deadline`) asks the parent's endpoint for the child's

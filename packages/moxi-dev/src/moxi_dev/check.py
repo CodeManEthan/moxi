@@ -344,8 +344,8 @@ from moxi import config, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs,
-               release, rename, ruff_check, scope, stamp, tags, temp, times)
+from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs, rename,
+               ruff_check, scope, stamp, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
                         STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
@@ -1599,6 +1599,11 @@ class _Steps:
                       flush=True)
 
     def tags(self) -> bool:
+        # Imported here, not at the top, as `release` is: each imports moxi-publishing,
+        # which a release test's fence (moxi-dev installed without its requirements)
+        # lacks, and that fence's tests import this module.
+        from . import tags
+
         try:
             hits = tags.scan(self.root)
         except (OSError, subprocess.CalledProcessError) as exc:
@@ -1611,6 +1616,8 @@ class _Steps:
     def release(self) -> bool:
         """The release step; where the check reads changed paths, it also compares each
         member's version and floors with the fork point's."""
+        from . import release  # here, not at the top: see the tag step
+
         fork = None if self.changed is None else fork_point(self.root, self.base)
         problems, exceptions = release.audit(self.root, fork=fork)
         for exception in exceptions:
@@ -1636,6 +1643,8 @@ class _Steps:
             hits = machine_text.scan(self.root)
         except (OSError, subprocess.SubprocessError) as exc:
             raise CheckError(f"the machine-text step could not list the files ({exc})") from exc
+        except machine_text.SecretsMissing as exc:
+            raise CheckError(str(exc)) from exc
         except machine_text.SetUnavailable as exc:
             raise CheckError(machine_text.unreadable(exc)) from exc
         for hit in hits:
@@ -1914,6 +1923,9 @@ def only(root: Path, step: str, paths: Sequence[str] = ()) -> int:
         hits = scanner(root)
     except (rename.RenameError, OSError, subprocess.SubprocessError) as exc:
         print(f"moxi-dev check: {step} could not read the tree ({exc})", file=sys.stderr)
+        return 2
+    except machine_text.SecretsMissing as exc:
+        print(f"moxi-dev check: {exc}", file=sys.stderr)
         return 2
     except machine_text.SetUnavailable as exc:
         print(f"moxi-dev check: {machine_text.unreadable(exc)}", file=sys.stderr)

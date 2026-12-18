@@ -1941,6 +1941,9 @@ def test_the_loop_s_words_say_no_run_had_a_known_commit(usage, brief, tmp_path):
         job = find("j")
     assert any("hand-off-loop: 3 runs in a row handed off without being asked, none "
                "with a known commit" in text for _, _, text in comms.sent)
+    paths = ", ".join(str(tick.handoff_path(job, run)) for run in job.runs)
+    assert any(f"Read their hand-offs first: {paths}." in text
+               for _, _, text in comms.sent)
 
 
 @pytest.mark.parametrize("earlier", [
