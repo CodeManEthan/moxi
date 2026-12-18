@@ -471,6 +471,29 @@ def test_a_held_reports_grace_is_the_default_when_the_parent_lists_no_such_child
     assert before + grace <= seen[0] <= time.time() + grace
 
 
+def test_a_held_reports_end_starts_with_the_default_grace_when_the_parent_read_fails(
+        conn, monkeypatch, caplog):
+    parent(conn, kids=[child("sub", report_grace_s=7)])
+    child_launch(conn, "c1")
+    seen = []
+    monkeypatch.setattr(firing, "start_end",
+                        lambda row, env=None, report_deadline=None: seen.append(
+                            (row.request_id, report_deadline)))
+
+    def broken(conn, request_id):
+        raise RuntimeError("store unreadable")
+
+    monkeypatch.setattr(store, "resolve", broken)
+    before = time.time()
+    listen_children.turn(Event("turn", "claude", CHILD_SID, {listeners.REQUEST_ENV: "c1"},
+                               report_held=True))
+    grace = children.KEYS["report_grace_s"].default
+    [(rid, deadline)] = seen
+    assert rid == "c1"
+    assert before + grace <= deadline <= time.time() + grace
+    assert "child.grace-unread launch=c1" in caplog.text
+
+
 def _end_held(conn, monkeypatch, fake, *, deadline=7.0, request_id="c1"):
     """Run the detached end of child `request_id` in place, with a report deadline on a
     clock that starts at 0: the times `end_child` was called at."""

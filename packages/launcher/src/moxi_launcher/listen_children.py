@@ -39,12 +39,15 @@ Each runs in the session's turns endpoint, for a launch this endpoint holds
   hold among its children that fire at prompts, in milliseconds (a `timed` child's
   `hold_s`; an `until-report` child's `hold_cap_s` plus turns' flight bound).
 - `turn`, in a child with `lifetime = "until-report"`, a parent's or a caller's with no
-  parent: its turn ended, so the child ends (`firing.start_end`). When turns' event says
-  its report is still on its way (`report_held`: a candidate held, or accepted and still
-  posting), the detached end first waits, asking the parent's endpoint for the child's
-  invocation every half second, until it reads ended or unknown, or the child's
-  `report_grace_s` has passed since the turn's end; with `report_held` false or absent it
-  ends at once. In every session it starts the reminder count again.
+  parent: its turn ended, so the child ends (`firing.start_end`). When a child that
+  reports to its parent has its report still on its way by turns' event (`report_held`:
+  a candidate held, or accepted and still posting), the detached end first waits, asking
+  the parent's endpoint for the child's invocation every half second, until it reads
+  ended or unknown, or the child's `report_grace_s` has passed since the turn's end; with
+  `report_held` false or absent it ends at once. A caller's child never waits: no
+  parent's endpoint holds its invocation, so it ends at once, and a report it still
+  holds is kept by its own endpoint as `unchecked`, or `passed` if its check passed
+  first. In every session it starts the reminder count again.
 - `invocation`, in a parent: an invocation ended; under `until-report` its child ends.
 - `gone`, in a parent: each of its children still running ends.
 
@@ -529,21 +532,30 @@ def _end(row, event, *, report_deadline: float | None = None) -> None:
 
 def _report_grace_s(row, conn) -> float:
     """The child launch `row`'s `report_grace_s`, as its parent's launch lists the child;
-    the key's default when the parent lists no such child."""
+    the key's default when the parent lists no such child or the read fails, so the
+    child's end always starts."""
     from . import store
 
-    parent = store.resolve(conn, row.child_of) if row.child_of else None
-    for child in _children(parent) if parent is not None else []:
-        if _name(child) == row.child and child.get("report_grace_s") is not None:
-            return float(child["report_grace_s"])
-    return float(children.KEYS["report_grace_s"].default)
+    default = float(children.KEYS["report_grace_s"].default)
+    try:
+        parent = store.resolve(conn, row.child_of) if row.child_of else None
+        for child in _children(parent) if parent is not None else []:
+            if _name(child) == row.child and child.get("report_grace_s") is not None:
+                return float(child["report_grace_s"])
+    except Exception as exc:  # noqa: BLE001 -- the key's default stands in
+        log.warning("child.grace-unread launch=%s: %s; %ss stands", row.request_id, exc,
+                    default)
+    return default
 
 
 def turn(event) -> None:
     """The `turn` row: a child that lives until its report ends with its turn, a caller's
-    child with no parent among them. When turns says its report is still on its way
-    (`report_held`), its end first waits for the parent's invocation to end, at most the
-    child's `report_grace_s` from now (`firing.wait_for_report`). Every session's
+    child with no parent among them. When turns says the report of a child that reports
+    to its parent is still on its way (`report_held`), its end first waits for the
+    parent's invocation to end, at most the child's `report_grace_s` from now
+    (`firing.wait_for_report`). A caller's child never waits: no parent's endpoint holds
+    its invocation, so it ends at once, and a report it still holds is kept by its own
+    endpoint as `unchecked`, or `passed` if its check passed first. Every session's
     reminder count starts again."""
     _restart_count(getattr(event, "session_id", None))
     _reply(event, ending=True)

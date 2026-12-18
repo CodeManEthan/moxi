@@ -1212,15 +1212,17 @@ seconds of grace is ended. A `brief_from` builder can stand in for `brief`. Chan
 to change one part; `moxi launcher presets check` checks the whole.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
-when its parent's session ends; every child ends with its parent. A caller's child with
-no parent ends with its first turn under `until-report` too. When its first turn ends
-while turns still has its report on the way (the turn event's `report_held`: a report
-held while its check runs, or accepted and still posting), its end waits first: the
-detached `end-child` asks the parent's endpoint for the child's invocation every half
-second and ends the child once it reads ended or unknown, or once the child's
-`report_grace_s` has passed since the turn's end. So a report its turn ended on still
-reaches the parent, and the child never outlives that grace. With nothing held it ends
-at once. A `with-parent` child (the
+when its parent's session ends; every child ends with its parent. When the first turn
+of a child that reports to its parent ends while turns still has its report on the way
+(the turn event's `report_held`: a report held while its check runs, or accepted and
+still posting), its end waits first: the detached `end-child` asks the parent's endpoint
+for the child's invocation every half second and ends the child once it reads ended or
+unknown, or once the child's `report_grace_s` has passed since the turn's end. So a
+report its turn ended on still reaches the parent, and the child never outlives that
+grace. With nothing held it ends at once. A caller's child with no parent ends with its
+first turn under `until-report` too. A caller's child never waits: no parent's endpoint
+holds its invocation, so it ends at once, and a report it still holds is kept by its own
+endpoint as `unchecked`, or `passed` if its check passed first. A `with-parent` child (the
 default lifetime) lives until its parent's session ends: a later firing finds it running
 and hands it the brief through turns as its next turn. A child that reports to its
 parent gets it carrying the new invocation, so its report duty moves to that invocation
