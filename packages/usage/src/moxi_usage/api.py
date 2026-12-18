@@ -58,7 +58,8 @@ Limits (`moxi_usage.limits`):
   is filling, `full_at`, the time it
   reaches 100% at the recent rate, and, under interface 2, `opened`, when the window
   started (None when the readings cannot say). With `pull`, a Codex reading older than
-  `limits.codex_pull_after_s` is refreshed through turns when turns is installed. Returns
+  `limits.codex_pull_after_s` is refreshed through turns when turns is installed, and
+  each harness's usage-command reader runs when its reading is due. Returns
   `Limits`, whose `pull` says what the pull did. What a reading did not say, and every
   fact of a window with no reading, is `UNKNOWN`; the state's reason says which.
 * Under interface 5, `readings(harness, limit_id, minutes, *, now=None, env=None)`: one
