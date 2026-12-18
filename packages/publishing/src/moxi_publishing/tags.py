@@ -14,8 +14,10 @@ so each reading has one owner: `read_changelog` (the `## Unreleased` headings, t
 section under the first, the version headings above the newest dated one, and that
 dated heading), `requirement_floor` (a requirement's floor, and whether it has a clause
 other than `>=` and `<`), `release_commit` (the commit of a member's release tag at a
-version among the repo's local tags; without one the version is not released here) and
-`why_not_ready` (check 4's reading, which check 4 calls).
+version among the repo's local tags; without one the version is not released here),
+`why_not_ready` (check 4's reading, which check 4 calls) and `release_siblings` (the
+siblings the release test installs, and which of them it builds from the tagged tree,
+which check 5's notes and `moxi publishing ci notes` read too).
 
 The repo's release settings sit in its root `pyproject.toml`, so the workflow reads the
 same values the local gate does:
@@ -1122,26 +1124,166 @@ def admitted(req, published) -> list[str]:
     return list(req.specifier.filter(published, prereleases=True))
 
 
-def _siblings(*, ws, member, web, verdict, **_):
+@dataclass
+class FromTree:
+    """A sibling the release test builds from the tagged tree, since the index has no
+    version of it that the requirement admits."""
+
+    dist: str
+    version: str
+    extras: set[str] = field(default_factory=set)   # the extras requirements name on it
+
+
+@dataclass
+class ReleaseSiblings:
+    """What the release test of one member installs besides its wheel, as
+    `release_siblings` reads it."""
+
+    required: list = field(default_factory=list)    # `dependencies` on members, admitted
+    missing: list[str] = field(default_factory=list)    # those no published version admits
+    extras: list[str] = field(default_factory=list)     # the extras installed, sorted
+    indexed: list = field(default_factory=list)     # their requirements the index serves
+    own: set[str] = field(default_factory=set)      # the member's own extras they name
+    tree: dict[str, FromTree] = field(default_factory=dict)  # built from the tagged tree
+    taken: dict[str, list[str]] = field(default_factory=dict)  # extra: `name version`s
+    left_out: dict[str, list[str]] = field(default_factory=dict)  # extra: what it lacks
+
+    def lines(self) -> list[str]:
+        """A line per extra, in name order: installed, with the siblings it takes from the
+        tagged tree, or left out, with what no published version serves."""
+        out = []
+        for extra in sorted([*self.extras, *self.left_out]):
+            if extra in self.left_out:
+                out.append(f"extra {extra}: left out, no published "
+                           + ", ".join(self.left_out[extra]))
+            elif self.taken.get(extra):
+                out.append(f"extra {extra}: installed, with {', '.join(self.taken[extra])} "
+                           "from the tagged tree")
+            else:
+                out.append(f"extra {extra}: installed")
+        return out
+
+
+def _buildable(ws: Workspace, req, published: list[str]) -> bool:
+    """Whether the release test builds `req`'s member from the tagged tree: the member
+    is ready there, at a `project.version` that `req` admits and the index (`published`)
+    lacks."""
+    from packaging.version import InvalidVersion, Version
+
+    member = ws.members[_canonical(req.name)]
+    if why_not_ready(ws, member.dist) is not None:
+        return False
+    try:
+        version = Version(member.version or "")
+    except InvalidVersion:
+        return False
+    return (not any(same_version(v, str(version)) for v in published)
+            and req.specifier.contains(version, prereleases=True))
+
+
+def _canonical(name: str) -> str:
     from packaging.utils import canonicalize_name
 
-    missing = []
-    seen = []
+    return canonicalize_name(name)
+
+
+def _optional(member: Member) -> dict:
+    groups = member.project.get("optional-dependencies", {})
+    return groups if isinstance(groups, dict) else {}
+
+
+def release_siblings(ws: Workspace, member: Member, version: str, web: Web
+                     ) -> ReleaseSiblings:
+    """The siblings the release test of `member` at `version` installs. A requirement in
+    `dependencies` comes from the index; one no published version admits is `missing`.
+    An extra is installed when each requirement it places on a member is served:
+
+    - by the index, when a published version of the member admits it;
+    - by `member`'s own wheel, when it names `member` at a version it admits; the extras
+      it names on `member` are then served the same way;
+    - from the tagged tree, when the member is ready there, at a `project.version` the
+      index lacks and the requirement admits (`FromTree`). Each requirement that
+      member places on another, in its `dependencies` and in the extras named on it, is
+      then served the same way.
+
+    Otherwise the extra is left out, and each requirement not served is named. The index
+    is read once per member. Raises `ReleaseError` when it can't be read."""
+    from packaging.version import Version
+
+    published: dict[str, list[str]] = {}
+
+    def index(name: str) -> list[str]:
+        if name not in published:
+            published[name] = web.published(name)
+        return published[name]
+
+    found = ReleaseSiblings()
     for req in _member_requirements(ws, member.project.get("dependencies", [])):
-        name = canonicalize_name(req.name)
-        if not admitted(req, web.published(name)):
-            missing.append(f"{name}{req.specifier}")
-        seen.append(name)
-    extras = member.project.get("optional-dependencies", {})
-    for extra, reqs in sorted(extras.items()) if isinstance(extras, dict) else []:
-        for req in _member_requirements(ws, reqs):
-            name = canonicalize_name(req.name)
-            if not admitted(req, web.published(name)):
-                verdict.notes.append(f"extra {extra}: no published {name}{req.specifier}; "
-                                     "it is left out of the release tests")
-    if missing:
-        return False, ("no published version admits " + ", ".join(missing)
+        name = _canonical(req.name)
+        if admitted(req, index(name)):
+            found.required.append(req)
+        else:
+            found.missing.append(f"{name}{req.specifier}")
+    groups = _optional(member)
+    for extra in sorted(groups):
+        indexed, own, tree, lacking = [], set(), {}, []
+        todo = [(req, "") for req in _member_requirements(ws, groups[extra])]
+        while todo:
+            req, via = todo.pop(0)
+            name = _canonical(req.name)
+            if name == member.dist:
+                if not req.specifier.contains(Version(version), prereleases=True):
+                    lacking.append(f"{name}{req.specifier}{via}")
+                    continue
+                new = sorted(set(req.extras) - own)
+                own.update(new)
+                todo += [(r, "") for r in _member_requirements(
+                    ws, [text for e in new for text in groups.get(e, [])])]
+            elif name in tree and not req.specifier.contains(Version(tree[name].version),
+                                                              prereleases=True):
+                lacking.append(f"{name}{req.specifier}{via}")
+            elif name not in tree and admitted(req, index(name)):
+                if not via:
+                    indexed.append(req)
+            elif name not in tree and not _buildable(ws, req, index(name)):
+                lacking.append(f"{name}{req.specifier}{via}")
+            else:  # its wheel built from the tree serves every requirement on it
+                sibling = ws.members[name]
+                first = name not in tree
+                taken = tree.setdefault(name, FromTree(name, sibling.version or ""))
+                new = sorted(set(req.extras) - taken.extras)
+                taken.extras.update(new)
+                theirs = _optional(sibling)
+                texts = list(sibling.project.get("dependencies", [])) if first else []
+                texts += [text for e in new for text in theirs.get(e, [])]
+                todo += [(r, f", which {name} from the tagged tree requires")
+                         for r in _member_requirements(ws, texts)]
+        if lacking:
+            found.left_out[extra] = lacking
+            continue
+        found.extras.append(extra)
+        found.indexed += indexed
+        found.own |= own
+        found.taken[extra] = [f"{n} {tree[n].version}" for n in sorted(tree)]
+        for name, taken in tree.items():
+            found.tree.setdefault(name, FromTree(name, taken.version)).extras |= taken.extras
+    found.tree = dict(sorted(found.tree.items()))
+    return found
+
+
+def _siblings(*, ws, member, version, web, verdict, **_):
+    found = release_siblings(ws, member, version, web)
+    for extra, lacking in sorted(found.left_out.items()):
+        verdict.notes.append(f"extra {extra}: no published {', '.join(lacking)}; it is "
+                             "left out of the release tests")
+    for extra, taken in sorted(found.taken.items()):
+        if taken:
+            verdict.notes.append(f"extra {extra}: the release tests build "
+                                 f"{', '.join(taken)} from the tagged tree")
+    if found.missing:
+        return False, ("no published version admits " + ", ".join(found.missing)
                        + "; release those first")
+    seen = [_canonical(req.name) for req in found.required]
     return True, (f"every sibling {member.dist} requires has a published version it admits"
                   + (f" ({', '.join(seen)})" if seen else " (it requires none)"))
 
@@ -1238,6 +1380,7 @@ __all__ = [
     "EXCUSABLE_SYSTEMS",
     "EXCUSED",
     "Floor",
+    "FromTree",
     "GITHUB_API_ENV",
     "HOSTED_LABELS",
     "Heading",
@@ -1247,6 +1390,7 @@ __all__ = [
     "READY",
     "READ_TIMEOUT_S",
     "ReleaseError",
+    "ReleaseSiblings",
     "SELF_HOSTED_LABELS",
     "SEPARATOR",
     "SYSTEMS",
@@ -1272,6 +1416,7 @@ __all__ = [
     "read_excuses",
     "read_file",
     "release_commit",
+    "release_siblings",
     "release_table",
     "released",
     "repo_git",

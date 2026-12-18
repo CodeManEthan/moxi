@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `ci siblings` installs an extra whose sibling is ready in the tagged tree at a
+  `project.version` the index lacks, where it used to leave it out: it builds that
+  sibling, and each member the sibling requires that meets the same test, from the
+  checkout into a temporary folder (never the artifact folder) and installs each by its
+  wheel at both resolutions. A sibling the index admits still comes from the index, a
+  sibling that is not ready still leaves its extra out, and a required sibling with no
+  published version still refuses. The siblings built are printed, added to the step
+  summary in GitHub Actions, and listed by `ci notes` under
+  `### Siblings tested from the tagged tree`; check 5's notes name them too. A
+  requirement in an extra on the package itself is met by its own wheel.
 - `[tool.moxi-publishing]` takes `excusable-systems`, the systems (`linux`, `macos`,
   `windows`) on which a tag may excuse a `full-jobs` job that did not pass. It defaults
   to none, which leaves the gate as it was; `check-job` is never excusable. Check 3
