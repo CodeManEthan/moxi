@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A harness that chooses its shorter window's length gets one shorter row in
+  `moxi usage limits` and on the Usage page: the length of its newest reading,
+  or `window` when that reading gives none. Readings of another length stay in
+  the store until the history cap prunes them. Such a window is never a room
+  key; the rows read the harnesses in `windows.CHOSEN_LENGTH`, which no harness
+  joins yet.
+
 - Usage gains the shared runner for a harness's own usage command: a version
   check before every run, the command run in an empty folder beside the
   readings store with a 10-second deadline, readers claimed in the store so

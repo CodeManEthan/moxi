@@ -13,6 +13,8 @@ always have.
   a reason for the last two. Times are epoch seconds.
 * `windows(harness)` gives the main windows that harness's reader can give, or none
   when it has no reader.
+* `CHOSEN_LENGTH` names the harnesses that choose their shorter window's length; each
+  gets one shorter row, never a room key.
 """
 
 from __future__ import annotations
@@ -56,6 +58,12 @@ DISABLED = ("the harness says this window does not apply now; it applies again "
 #: The main windows each reader can give. A harness absent from here has no reader.
 #: A reader added later adds its harness to this map and nothing else.
 READERS = {CLAUDE: ("5h", "7d"), CODEX: ("5h", "7d"), GROK: ("7d",)}
+
+#: The harnesses that choose their shorter window's length, which can change between
+#: reports or be left unsaid. Each gets one shorter row of its main limit, from its
+#: newest reading's length (`limits.harness_rows`). Such a window is never a room key:
+#: `READERS` names only `5h` and `7d`.
+CHOSEN_LENGTH: frozenset[str] = frozenset()
 
 
 def claude_window(kind: str) -> tuple[str, int | None]:
@@ -119,6 +127,7 @@ def label(minutes: int | None, limit_id: str, slot: str | None = None) -> str:
 
 __all__ = ["CLAUDE", "CODEX", "GROK", "PLAN_LIMIT", "CODEX_LIMIT", "GROK_LIMIT",
            "FIVE_HOUR", "SEVEN_DAY",
+           "CHOSEN_LENGTH",
            "CLAUDE_KINDS", "DISABLED", "FRESH", "RESET", "UNAVAILABLE", "ROW_STATES", "NO_PERCENT",
            "MAIN_LIMIT", "LABELS", "READERS", "claude_window", "percent", "row_state",
            "windows", "label"]
