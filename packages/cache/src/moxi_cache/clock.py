@@ -22,6 +22,8 @@ the request, so `response_s` is never shorter than the response, and a reader th
 it to `age_s` reads the cache's age from the request's start rather than its end. An
 input written among the request's own lines (a tool that ran while the response streamed)
 is not the one it answered and is passed over. None where the read finds no such input.
+An OpenCode clock with a lifetime carries 0.0: its stamp is already at or before the
+request's start.
 
 **One skew rule for every clock.** A last request stamped more than `SKEW_LIMIT` seconds
 after now is `unknown`: the system clock may have stepped back, and a negative age read as
@@ -154,7 +156,8 @@ class Clock:
     `judged`, (thread id, the newest turn the drift scan judged).
 
     A Claude or Codex clock carries `response_s`, the length of the last response
-    measured from the input it answered (above), or None where the read found none."""
+    measured from the input it answered (above), or None where the read found none; an
+    OpenCode clock with a lifetime carries 0.0."""
 
     kind: str
     age_s: float | None = None
