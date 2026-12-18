@@ -7,9 +7,11 @@
   requirements) has it: `moxi_dev.keep_sorted` reads Markdown's prose lines from the new
   `moxi_dev.prose`, not from the release step, `moxi_dev.check` imports the release and
   tag steps where they run, `moxi_dev.ruff_check` imports Ruff where it runs it, and
-  `moxi_dev.machine_text` imports secrets where it reads the private-names list. Without moxi-secrets installed there is no list, and the
-  machine-text rules find no private name. The two fence tests that need moxi-launcher
-  and moxi-memory, which only the dev group installs, skip without them.
+  `moxi_dev.machine_text` imports secrets where it reads the private-names list. Without
+  moxi-secrets installed there is no list: one file's check (`check_text`) finds no
+  private name, and the machine-text step stops with exit 2. The two fence tests that
+  need moxi-launcher and moxi-memory, which only the dev group installs, skip without
+  them.
 - `moxi-dev check`'s web step runs every web workspace's Node tests (`npm test
   --workspaces --if-present`, the merge queue's web job's line) after a passing `npm run
   check`, in a scoped check whose changed paths hold a web input and in a `--full` check.

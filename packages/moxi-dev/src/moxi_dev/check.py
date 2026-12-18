@@ -1643,6 +1643,8 @@ class _Steps:
             hits = machine_text.scan(self.root)
         except (OSError, subprocess.SubprocessError) as exc:
             raise CheckError(f"the machine-text step could not list the files ({exc})") from exc
+        except machine_text.SecretsMissing as exc:
+            raise CheckError(str(exc)) from exc
         except machine_text.SetUnavailable as exc:
             raise CheckError(machine_text.unreadable(exc)) from exc
         for hit in hits:
@@ -1921,6 +1923,9 @@ def only(root: Path, step: str, paths: Sequence[str] = ()) -> int:
         hits = scanner(root)
     except (rename.RenameError, OSError, subprocess.SubprocessError) as exc:
         print(f"moxi-dev check: {step} could not read the tree ({exc})", file=sys.stderr)
+        return 2
+    except machine_text.SecretsMissing as exc:
+        print(f"moxi-dev check: {exc}", file=sys.stderr)
         return 2
     except machine_text.SetUnavailable as exc:
         print(f"moxi-dev check: {machine_text.unreadable(exc)}", file=sys.stderr)

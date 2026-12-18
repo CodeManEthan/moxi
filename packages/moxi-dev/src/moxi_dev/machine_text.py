@@ -22,8 +22,9 @@ machine only:
   names it: the private-name line names no text, on a line that holds one the
   home-folder line names the root alone, and a segment of a file's path that holds one
   prints as `<private name>`. A list secrets can't read raises
-  `moxi_secrets.SetUnavailable`; an empty one finds nothing, and so does a missing one
-  where moxi-secrets is not installed.
+  `moxi_secrets.SetUnavailable`; an empty one finds nothing. Where moxi-secrets is not
+  installed, one file's check finds no private name, and the whole-tree scan raises
+  `SecretsMissing`, so the step never passes with this rule off.
 - a package-manager command: one of `MANAGERS`, called by its name or from a folder
   (`/usr/bin/apt-get`, `C:\\...\\choco.exe`), followed by one of `VERBS` (options allowed
   between, with their values: `-o K=V`, `-t <release>`, `--setopt=x`), or pacman with
@@ -238,6 +239,14 @@ class Hit:
         return f"{where}the {CODE} mark lets nothing stand; remove it"
 
 
+class SecretsMissing(Exception):
+    """moxi-secrets, which reads the private-names list, is not installed."""
+
+    def __str__(self) -> str:
+        return ("the machine-text step needs moxi-secrets to read your private-names list, "
+                "and it is not installed; install moxi-dev with its requirements")
+
+
 def unreadable(exc: Exception) -> str:
     """The line for a private-names list secrets can't read."""
     return (f"the machine-text step could not read your private-names list ({exc}); "
@@ -388,7 +397,10 @@ def check_text(path: str, text: str) -> list[Hit]:
 
 def scan(root: Path | str) -> list[Hit]:
     """Every refused text, mark with no reason and unused mark in the repository at
-    `root`. A private-names list secrets can't read raises `SetUnavailable`."""
+    `root`. A private-names list secrets can't read raises `SetUnavailable`, and where
+    moxi-secrets is not installed it raises `SecretsMissing`."""
+    if find_spec("moxi_secrets") is None:
+        raise SecretsMissing
     root = Path(root)
     hits = []
     for path in _files(root):
@@ -415,7 +427,8 @@ def __getattr__(name: str) -> type[Exception]:
 
 
 __all__ = ["ARGV", "CODE", "COMMAND", "HIDDEN", "HOME_FIX", "HOME_ROOT", "Hit", "MANAGERS",
-           "MANAGER_FIX", "NAME_FIX", "PLACED_ARGV", "PLACED_COMMAND", "SetUnavailable",
+           "MANAGER_FIX", "NAME_FIX", "PLACED_ARGV", "PLACED_COMMAND", "SecretsMissing",
+           "SetUnavailable",
            "VERBS", "WORD_MANAGERS", "check_text",
            "is_scanned", "is_test", "manager_commands", "private_lines", "private_spans",
            "scan", "shown_path", "unreadable", "user_dirs"]
