@@ -22,7 +22,9 @@ letter; a shell word or a `Glob` pattern is also read up to its first wildcard.
 **Every spelling in a shell word** (`spellings`): the bare word; each word a brace list
 makes; the value of `NAME=value`; each part of a word that `:`, `,`, `;`, `=`, `|` or `@`
 divides and that starts as a path does; the rest of a short option (`-f/<path>`); a
-`file:` URL, decoded; and `~name`. The text of an `eval` and of `env -S` is read as
+`file:` URL, decoded; and `~name`. On Windows a path with no drive is on the working
+directory's, and Git Bash's and WSL's `/c/...`, `/mnt/c/...` and `/cygdrive/c/...` are read
+as `C:\\...` too. The text of an `eval` and of `env -S` is read as
 commands of its own.
 
 **What can't be read raises ValueError**, which a caller that fails closed refuses: shell
@@ -92,13 +94,15 @@ _BLANK = re.compile(r"\s")
 #: What divides a word into parts that may each be a path (a URL's `://` doesn't).
 _DIVIDER = re.compile(r"[,;=|@]|:(?!//)")
 _DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+#: A drive as Git Bash, Cygwin and WSL write it, and what follows it.
+_SHELL_DRIVE = re.compile(r"/(?:(?:mnt|cygdrive)/)?([A-Za-z])(/.*)?\Z", re.DOTALL)
 _SHORT_OPTION = re.compile(r"-[A-Za-z0-9]")
 #: Where a path starts inside a short option's word.
 _GLUED = re.compile(r"(?:\.\.?)?/|~|\$HOME|\$\{HOME\}|\.\.\Z")
 _GLUED_WINDOWS = re.compile(r"[A-Za-z]:[\\/]|(?:\.\.?)?[\\/]|~|\$HOME|\$\{HOME\}|\.\.\Z")
 #: What a path that starts a part of a word starts with.
 _PART = re.compile(r"/|(?:~(?:[+\-]|[A-Za-z_][\w.\-]*)?|\$HOME|\$\{HOME\}|\.\.?)(?=/|\Z)")
-_PART_WINDOWS = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}|(?:~(?:[+\-]|[A-Za-z_][\w.\-]*)?|\$HOME"
+_PART_WINDOWS = re.compile(r"[A-Za-z]:[\\/]|[\\/]|(?:~(?:[+\-]|[A-Za-z_][\w.\-]*)?|\$HOME"
                            r"|\$\{HOME\}|\.\.?)(?=[\\/]|\Z)")
 #: Where a URL that names a file here ends its scheme: `file:` with any host, another
 #: scheme with none.
@@ -189,6 +193,8 @@ class _Reading:
             self.env.get("HOME")
             or (self.env.get("USERPROFILE") if readguard._WINDOWS else None))
         self.found: dict[str, bool] = {}
+        #: Whether the words being read are a Unix shell's, where a bare `/c` is a drive.
+        self.unix_words = False
         self.budget = _Budget()
         #: Whether each path looked up is there, the real path of each resolved, and the
         #: home each `~name` gives.
@@ -303,6 +309,8 @@ class _Reading:
                 raise ValueError(f"{value!r} is relative and the call has no working "
                                  "directory")
             return None
+        if readguard._WINDOWS and value[0] in readguard._SEPS:
+            return ntpath.splitdrive(base)[0] + value
         return base + readguard._SEP + value
 
     def exact(self, value: object, base: str | None, *, below: bool) -> None:
@@ -348,6 +356,9 @@ class _Reading:
             self.budget.take_text(len(text))
             pathlike = readguard._pathlike(text) and not _WEB_URL.match(text)
             self.pattern(text, base, must=must and (names_path or pathlike))
+            drive = _SHELL_DRIVE.match(text) if readguard._WINDOWS else None
+            if drive and (drive[2] or self.unix_words):
+                self.pattern(f"{drive[1]}:{drive[2] or '/'}", base)
 
     # -- each kind of tool -------------------------------------------------------------
 
@@ -416,8 +427,10 @@ class _Reading:
             self.put(base, below=True)
         for dialect in dialects:
             for command in _simple_commands(text, dialect, self.budget):
+                self.unix_words = command.dialect == "sh"
                 for word in dict.fromkeys(_judged(command, self.home, self.escapes)):
                     self.word(word, base)
+        self.unix_words = False
 
     def any_input(self, value: object, *, key: str, depth: int = 0) -> None:
         """Every path in the input of a tool no reader knows."""
@@ -473,8 +486,9 @@ def _starts(value: str, prefix: str) -> bool:
 
 
 def _rooted(text: str) -> bool:
-    """Whether `text` starts as an absolute or a home path does."""
-    return (readguard._isabs(text)
+    """Whether `text` starts as an absolute or a home path does, on Windows one with no
+    drive included."""
+    return (readguard._isabs(text) or text[:1] in tuple(readguard._SEPS)
             or any(_starts(text, prefix) for prefix in readguard._HOME_PREFIXES)
             or (text[:1] == "~" and _divided_after_user(text)))
 

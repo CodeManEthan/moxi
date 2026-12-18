@@ -840,7 +840,7 @@ string under a key that names a path, and any other string that is wholly an abs
 not read as one. A path is compared by its real path too, worked out before any `..` is
 folded, and a shell word is one however it is spelled: a bare word, each word of a brace
 list, a `file:` URL, the rest of a short option (`-f/<path>`), and each part that `:`,
-`,`, `;`, `=`, `|` or `@` sets off. A command that passes by `escapes` passes for its own
+`,`, `;`, `=`, `|` or `@` sets off; on Windows Git Bash's `/c/<path>` is `C:\<path>`. A command that passes by `escapes` passes for its own
 arguments; its leading assignments and its redirects are judged. What can't be read raises
 ValueError: a command nested too deep, a relative path with no working folder, a `~` with
 no home, a `..` after a wildcard, a brace list too long to write out that goes up a

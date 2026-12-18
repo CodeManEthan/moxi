@@ -523,6 +523,29 @@ def test_on_windows_every_tool_and_spelling_is_read(windows_rules):
         hit("Glob", {"pattern": "sub\\*\\..\\..\\..\\Users\\Some One\\notes\\*"})
 
 
+def test_on_windows_a_path_with_no_drive_and_git_bashs_drives_are_read(windows_rules):
+    kept = "C:\\Users\\me\\notes"
+
+    def hit(command, *, tool="Bash", cwd="C:\\work"):
+        got = turns.ToolCall(harness="claude", session_id="s", agent_id=None, tool=tool,
+                             tool_use_id="t", input={"command": command}, cwd=cwd,
+                             env={"USERPROFILE": "C:\\Users\\me"})
+        return bool(api.named_under(got, [kept], reach=True, strict=True))
+
+    for command in ("cat /c/Users/me/notes/a.md", "cat /C/users/ME/notes/a.md",
+                    "cat /mnt/c/Users/me/notes/a.md", "ls /cygdrive/c/Users/me",
+                    "cat /Users/me/notes/a.md", "grep -f/c/Users/me/notes/a.md b",
+                    "docker run -v /c/Users/me/notes:/m x", "PATH=/bin:/c/Users/me/notes ls",
+                    "tar -C/ -c .", "grep -r x /c", "cat /c/Users/{me,x}/notes/a.md"):
+        assert hit(command), command
+    assert hit("gc \\Users\\me\\notes\\a.md", tool="PowerShell")
+    for command in ("cat /c/work/a.md", "cat /d/Users/me/notes/a.md", "ls /usr/bin > /dev/null",
+                    "cut -d/ -f1 a.md", "sed 's,/x,/y,' a.md"):
+        assert not hit(command), command
+    assert not hit("cat /Users/me/notes/a.md", cwd="D:\\work")
+    assert not hit("taskkill /f /im a.exe", tool="PowerShell")
+
+
 def test_on_macos_every_spelling_is_read_in_any_case(spots, monkeypatch):
     monkeypatch.setattr(readguard, "_MACOS", True)
     other = word(spots["home"] / "KEPT")
