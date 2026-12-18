@@ -98,6 +98,8 @@ CODEX_START_CEILING = 4500
 CODEX_HOST = "moxi-turns-codex-host"
 #: turns' OpenCode host, which an OpenCode launch with turns runs under.
 OPENCODE_HOST = "moxi-turns-opencode-host"
+#: turns' shared ACP host.
+ACP_HOST = "moxi-turns-acp-host"
 #: The comms interface whose names the launcher calls: `identity_state`, and the Codex
 #: wrapper `moxi comms codex` that ships with it. An older comms offers neither.
 COMMS_INTERFACE = 2
@@ -198,6 +200,12 @@ class NotYet(Refused):
     """A launch shape the links it needs do not take yet."""
 
     code = "not-yet"
+
+
+class LaunchRule(Refused):
+    """An ACP launch its harness's turns profile refuses, with the profile's reason."""
+
+    code = "launch-rule"
 
 
 class ScratchNotes(Refused):
@@ -3149,6 +3157,19 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
     `compose.plain.NoMode` when none does. A harness with no composer of its own and
     not plain raises `ValueError`, as `compose.compose` does."""
+    if target == "acp":
+        avail = _avail(available)
+        if not avail("turns"):
+            raise NotYet("target", "the ACP target needs turns, which is not installed",
+                         f"install {needed('turns')}, or launch with another target")
+        if acp_profile(harness) is None:
+            raise NotYet("target", f"turns has no ACP profile for {harness}",
+                         "launch with another target, or install a turns version that "
+                         f"supports {harness} over ACP")
+        if acp_host() is None:
+            raise NotYet("target", f"turns' ACP host ({ACP_HOST}) is not installed",
+                         f"install {needed('turns')}, or launch with another target")
+        return "acp", True, []
     if catalog.plain(harness):
         from .compose import plain
 
@@ -3343,6 +3364,31 @@ def opencode_host() -> str | None:
     return str(script)
 
 
+def acp_host() -> str | None:
+    """turns' shared ACP host script, or None when it is not installed."""
+    from moxi import paths
+
+    try:
+        return str(paths.script(ACP_HOST))
+    except FileNotFoundError:
+        return None
+
+
+def acp_profile(harness: str):
+    """turns' ACP profile for `harness`, or None when turns or the profile is absent.
+
+    The import stays guarded because turns is an optional launcher dependency.
+    """
+    try:
+        from moxi_turns.acp import profiles
+    except ImportError:
+        return None
+    try:
+        return profiles.get(harness)
+    except ValueError:
+        return None
+
+
 def _host_installed() -> bool:
     return codex_host() is not None
 
@@ -3491,12 +3537,27 @@ def _posture_default(row, defaults: Mapping[str, object]):
 
 
 def _check_posture_rows(harness, values, sources, defaults, off_posture) -> None:
+    if values.get("target") == "acp":
+        _check_launch_rule(harness, values)
     if off_posture:
         return
     for name in off_posture_rows(harness, values, sources, defaults)[:1]:
         raise OffPosture(name, values[name],
                          _posture_default(catalog.load(harness)[name], defaults),
                          sources[name])
+
+
+def _check_launch_rule(harness: str, values: Mapping[str, object]) -> None:
+    """Refuse an ACP launch its profile's `launch_rule` refuses. `--off-posture` does not
+    lift it; the host checks the same rule again at start, with the sign-in it reads."""
+    profile = acp_profile(harness)
+    rule = getattr(profile, "launch_rule", None)
+    if not callable(rule):
+        return
+    reason = rule(dict(values), None)
+    if reason:
+        raise LaunchRule("target", f"{harness} over ACP refuses this launch: {reason}",
+                         "change the launch, or launch with another target")
 
 
 def _checked(row, value):
@@ -3539,6 +3600,7 @@ __all__ = [
     "INLINE_TEXT",
     "KINDS",
     "LEFT_OUT",
+    "LaunchRule",
     "Layered",
     "NeedsProjects",
     "NotYet",

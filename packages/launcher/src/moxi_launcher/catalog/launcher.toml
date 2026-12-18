@@ -184,7 +184,7 @@ typed_with = "comms"
 [target]
 type = "enum"
 default = "terminal"
-values = ["terminal", "headless", "slot"]
+values = ["terminal", "headless", "slot", "acp"]
 doc = "Where the session runs: this terminal, headless, or a slot."
 fork = "own"
 label = "Where it runs"

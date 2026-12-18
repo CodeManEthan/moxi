@@ -64,6 +64,9 @@ needed its lane or place), and adds `queue_base_demand`, one row per fork-base k
 job sent fresh asked a base for: why (`first`, `expiry`, `generation`, `retry`), the job
 that asked and its notify name, and when.
 
+Schema version 11 rebuilds `launches` so its target may also be `acp`, the detached turns
+ACP host. Every row and every foreign-key reference to it is kept.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -112,7 +115,7 @@ MINTED = ("claude", "pi")
 #: harnesses. `command` is the run queue's headless command process, not a harness the
 #: launch command offers.
 ROW_ONLY_HARNESSES = ("command",)
-TARGETS = ("terminal", "headless", "slot")
+TARGETS = ("terminal", "headless", "slot", "acp")
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.
 KINDS = ("fork", "child", "scratch", "seat", "project", "one-off")
@@ -137,7 +140,8 @@ LEAVES = {
 UNDER_WAY = ("spawning", "sending")
 #: Where a session id came from. `load` is an id first learned when a new endpoint of the
 #: session loaded (the session was cleared or compacted while its endpoint was replaced).
-SOURCES = ("minted", "sender", "startup", "resume", "clear", "compact", "load")
+SOURCES = ("minted", "sender", "startup", "resume", "clear", "compact", "load", "acp",
+           "harness")
 #: How a handoff was picked: handed to a launch at insert (`given`), taken by its seat
 #: (`taken`), or shown at a seat's start by an older launcher (`shown`, still read).
 HOWS = ("given", "shown", "taken")
@@ -490,9 +494,88 @@ CREATE TABLE queue_base_demand (
 );
 """
 
+SCHEMA_11 = """
+CREATE TABLE launches_new (
+  request_id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  harness TEXT NOT NULL,
+  preset_kind TEXT CHECK (preset_kind IN ('seat','project') OR preset_kind IS NULL),
+  preset_name TEXT,
+  target TEXT NOT NULL CHECK (target IN ('terminal','headless','slot','acp')),
+  slot TEXT,
+  pane_id TEXT,
+  cwd TEXT NOT NULL,
+  project_key TEXT,
+  identity TEXT,
+  scope TEXT,
+  session_id TEXT,
+  values_json TEXT NOT NULL,
+  argv_json TEXT NOT NULL,
+  env_json TEXT NOT NULL,
+  posture TEXT NOT NULL,
+  brief TEXT,
+  handoff_path TEXT,
+  relaunch_of TEXT,
+  resume_of TEXT,
+  pid INTEGER,
+  pid_started REAL,
+  endpoint TEXT,
+  state TEXT NOT NULL,
+  reason TEXT,
+  updated_at TEXT NOT NULL,
+  base_env_json TEXT,
+  fork_of TEXT,
+  declaration TEXT,
+  child_of TEXT,
+  child TEXT,
+  lifetime TEXT
+);
+INSERT INTO launches_new (
+  rowid, request_id, created_at, actor, harness, preset_kind, preset_name, target, slot,
+  pane_id, cwd, project_key, identity, scope, session_id, values_json, argv_json, env_json,
+  posture, brief, handoff_path, relaunch_of, resume_of, pid, pid_started, endpoint, state,
+  reason, updated_at, base_env_json, fork_of, declaration, child_of, child, lifetime)
+  SELECT rowid, request_id, created_at, actor, harness, preset_kind, preset_name, target, slot,
+  pane_id, cwd, project_key, identity, scope, session_id, values_json, argv_json, env_json,
+  posture, brief, handoff_path, relaunch_of, resume_of, pid, pid_started, endpoint, state,
+  reason, updated_at, base_env_json, fork_of, declaration, child_of, child, lifetime
+  FROM launches ORDER BY rowid;
+DROP TABLE launches;
+ALTER TABLE launches_new RENAME TO launches;
+CREATE INDEX launches_session_id ON launches(session_id);
+CREATE INDEX launches_created_at ON launches(created_at);
+CREATE INDEX launches_relaunch_of ON launches(relaunch_of);
+CREATE INDEX launches_resume_of ON launches(resume_of);
+CREATE INDEX launches_fork_of ON launches(fork_of);
+CREATE INDEX launches_child_of ON launches(child_of);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Run `STEPS` with foreign keys off, as a table rebuild needs (`SCHEMA_11` drops and
+    renames `launches`, which other tables reference), then restore them and check that no
+    reference broke on the way. A reference an older launcher left broken stays as it was.
+    A store already at the last step is left alone."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] == len(STEPS):
+        return
+    foreign_keys = bool(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+    if foreign_keys:
+        conn.execute("PRAGMA foreign_keys = OFF")
+    broken = set(conn.execute("PRAGMA foreign_key_check"))
+    try:
+        store.migrate(conn, STEPS)
+    finally:
+        if foreign_keys:
+            conn.execute("PRAGMA foreign_keys = ON")
+    for row in conn.execute("PRAGMA foreign_key_check"):
+        if row not in broken:
+            raise store.StoreError(
+                f"the launch log's migration left a broken reference in {row[0]}")
 
 
 class TooLarge(store.StoreError):
@@ -733,7 +816,7 @@ def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = Non
     try:
         if not create and conn.execute("PRAGMA user_version").fetchone()[0] == 0:
             raise NoLaunchLog(f"{where} holds no launch log yet")
-        store.migrate(conn, STEPS)
+        _migrate(conn)
     except BaseException:
         conn.close()
         raise
@@ -850,7 +933,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
         raise ValueError(f"unknown target {target!r}")
     if preset_kind is not None and preset_kind not in PRESET_KINDS:
         raise ValueError(f"unknown preset kind {preset_kind!r}")
-    if harness in MINTED and not session_id:
+    if harness in MINTED and target != "acp" and not session_id:
         raise ValueError(f"a {harness} launch needs the session id minted for it")
     values_json = _encode(dict(values))
     argv_json = _encode(list(argv))
@@ -904,7 +987,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
                     "WHERE declaration_id = ? AND request_id IS NULL",
                     (request_id, at, declaration)).rowcount != 1:
                 raise DeclarationUsed(declaration)
-            if session_id and (harness in MINTED or resume_of is not None):
+            if session_id and ((harness in MINTED and target != "acp")
+                               or resume_of is not None):
                 conn.execute("INSERT INTO session_ids (session_id, request_id, source, "
                              "seen_at) VALUES (?, ?, ?, ?)",
                              (session_id, request_id,
@@ -1096,13 +1180,19 @@ def claim(conn: sqlite3.Connection, request_id: str, *, harness: str,
         conn.execute(
             "UPDATE launches SET endpoint = ?, updated_at = ? "
             "WHERE request_id = ? AND harness = ? AND endpoint IS NULL "
-            "AND (harness <> 'codex' OR json_extract(values_json, '$.mode') = 'host') "
-            "AND (session_id = ? OR (session_id IS NULL AND harness = 'codex'))",
+            "AND (target = 'acp' OR harness <> 'codex' "
+            "     OR json_extract(values_json, '$.mode') = 'host') "
+            "AND (target = 'acp' OR session_id = ? "
+            "     OR (session_id IS NULL AND harness = 'codex'))",
             (endpoint, moment, request_id, harness, session_id))
         row = get(conn, request_id)
         held = row.endpoint if row is not None else None
         if held is not None and held != endpoint and row.harness == harness:
-            if harness == "claude":
+            if row.target == "acp":
+                moves = (session_id is not None and _known_by(conn, row, session_id)
+                         and endpoint_gone(held))
+                detail = {"endpoint": endpoint, "was": held}
+            elif harness == "claude":
                 moves = is_launch_parent(row, parent) and endpoint_gone(held)
                 detail = {"endpoint": endpoint, "was": held, "by": "parent"}
             else:
@@ -1147,7 +1237,7 @@ def held_by_sibling(row: LaunchRow, endpoint: str, parent: Any) -> str | None:
     from moxi import proc
 
     held = row.endpoint
-    if (row.harness != "claude" or held is None or held == endpoint
+    if (row.harness != "claude" or row.target == "acp" or held is None or held == endpoint
             or not is_launch_parent(row, parent) or endpoint_gone(held)):
         return None
     parsed = parse_endpoint(held)
