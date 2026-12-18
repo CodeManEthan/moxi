@@ -302,6 +302,71 @@ def test_disabled_window_reason():
                           "it applies again after the weekly reset")
 
 
+def test_read_one_stopped_before_version_starts_nothing(fake_run):
+    stopped = threading.Event()
+    stopped.set()
+    result = limit_commands.read_one(
+        reader(), usage_account_id="grok", source_root="/example/grok",
+        now=NOW, days=8, env=fake_run["env"], stopped=stopped)
+    assert result.outcome == "interrupted"
+    assert fake_run["calls"] == []
+
+
+def test_read_one_stopped_between_version_and_usage_starts_no_usage(
+        fake_run, monkeypatch):
+    stopped = threading.Event()
+    calls = fake_run["calls"]
+    fixture_run = limit_commands.proc.run
+
+    def wrapping(argv, *, timeout_s, env=None, cwd=None, leave_tree=False,
+                 on_start=None):
+        out = fixture_run(argv, timeout_s=timeout_s, env=env, cwd=cwd,
+                          leave_tree=leave_tree, on_start=on_start)
+        if argv[1] == "--version":
+            stopped.set()
+        return out
+
+    monkeypatch.setattr(limit_commands.proc, "run", wrapping)
+    result = limit_commands.read_one(
+        reader(), usage_account_id="grok", source_root="/example/grok",
+        now=NOW, days=8, env=fake_run["env"], stopped=stopped)
+    assert result.outcome == "interrupted"
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a signal to this process is POSIX here")
+def test_interrupt_before_command_starts_does_not_wait_for_its_deadline(tmp_path):
+    pid_file = tmp_path / "grandchild.pid"
+
+    def job(on_start, on_done):
+        time.sleep(0.4)
+        try:
+            return limit_commands._run(
+                [sys.executable, "-c", _SLEEPER, str(pid_file)], timeout_s=3.0,
+                env=dict(os.environ), cwd=tmp_path, on_start=on_start)
+        finally:
+            on_done()
+
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    timer = threading.Timer(0.1, lambda: os.kill(os.getpid(), signal.SIGINT))
+    started_at = time.monotonic()
+    timer.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            limit_commands.run_due([job])
+    finally:
+        timer.cancel()
+        signal.signal(signal.SIGINT, previous)
+    elapsed = time.monotonic() - started_at
+    if pid_file.exists():
+        try:
+            os.kill(int(pid_file.read_text(encoding="utf-8")),
+                    getattr(signal, "SIGKILL", signal.SIGTERM))
+        except OSError:
+            pass
+    assert elapsed < 2.0
+
+
 def test_limits_name_column_is_as_wide_as_the_longest_name():
     rows = (
         Row(harness="claude", limit_id="plan", label="7d", state="unavailable",

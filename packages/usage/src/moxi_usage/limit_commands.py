@@ -17,8 +17,11 @@ reader's refusals and then dropped.
 
 `run_due` runs the claimed readers side by side on worker threads, each
 reader's version check and usage command in turn. On an interrupt the main
-thread stops waiting, ends each running command's own process (never what it
-started) and joins the pool, then raises the interrupt again.
+thread sets a stop flag, ends each running command's own process (never what
+it started) and joins the pool, then raises the interrupt again. The flag is
+checked when a command starts and before each command a reader runs, so a
+reader that has not started its next command starts none. A read the flag
+stops has the `interrupted` outcome.
 """
 
 from __future__ import annotations
@@ -62,6 +65,7 @@ TIMED_OUT = "timed-out"
 FAILED = "failed"
 UNSUPPORTED = "unsupported"
 OTHER_ACCOUNT = "other-account"
+INTERRUPTED = "interrupted"
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -244,17 +248,44 @@ def _run(argv: list[str], *, timeout_s: float, env: Mapping[str, str],
                     leave_tree=True, on_start=on_start)
 
 
+def _is_stopped(stopped: Any) -> bool:
+    if stopped is None:
+        return False
+    is_set = getattr(stopped, "is_set", None)
+    if callable(is_set):
+        return bool(is_set())
+    if callable(stopped):
+        return bool(stopped())
+    return bool(stopped)
+
+
 def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
              now: float, days: float, env: Mapping[str, str] | None = None,
              on_start: Callable[[Any], None] | None = None,
-             on_done: Callable[[], None] | None = None) -> CommandRead:
+             on_done: Callable[[], None] | None = None,
+             stopped: Any = None) -> CommandRead:
     """Run one reader for one account and store what it reads. Never raises
-    for a reader: any problem becomes its outcome."""
+    for a reader: any problem becomes its outcome. When `stopped` is set, no
+    further command is started and the outcome is `interrupted`."""
+
+    stop_flag = stopped if stopped is not None else getattr(on_start, "stopped", None)
+
+    def is_stopped() -> bool:
+        return _is_stopped(stop_flag)
+
+    def guarded_on_start(started: Any) -> None:
+        if on_start is not None:
+            on_start(started)
+        if is_stopped():
+            _end_one_process(started)
 
     def done(result: CommandRead) -> CommandRead:
         if on_done is not None:
             on_done()
         return result
+
+    def interrupted() -> CommandRead:
+        return done(CommandRead(harness=reader.harness, outcome=INTERRUPTED))
 
     def failed(outcome: str, **kw: Any) -> CommandRead:
         return done(CommandRead(
@@ -272,13 +303,17 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
             return failed(NOT_INSTALLED)
         child_env = _child_env(reader, env)
         cwd = commands_dir(env)
+        if is_stopped():
+            return interrupted()
         try:
             version_run = _run([found, "--version"], timeout_s=VERSION_TIMEOUT_S,
-                               env=child_env, cwd=cwd, on_start=on_start)
+                               env=child_env, cwd=cwd, on_start=guarded_on_start)
         except subprocess.TimeoutExpired:
-            return failed(VERSION_TIMED_OUT)
+            return interrupted() if is_stopped() else failed(VERSION_TIMED_OUT)
         except OSError:
-            return failed(VERSION_NOT_STARTED)
+            return interrupted() if is_stopped() else failed(VERSION_NOT_STARTED)
+        if is_stopped():
+            return interrupted()
         match = _VERSION.search(_text(version_run.stdout))
         if match is None:
             return failed(VERSION_UNREAD)
@@ -286,14 +321,20 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
         parsed = tuple(int(part) for part in match.groups())
         if parsed < reader.min_version:
             return failed(TOO_OLD, version=version, version_ok=False)
+        if is_stopped():
+            return interrupted()
         argv = [found, *reader.args, *reader.extra_flags]
         try:
             run = _run(argv, timeout_s=COMMAND_TIMEOUT_S, env=child_env, cwd=cwd,
-                       on_start=on_start)
+                       on_start=guarded_on_start)
         except subprocess.TimeoutExpired:
-            return failed(TIMED_OUT, version=version, version_ok=True)
+            return interrupted() if is_stopped() else failed(
+                TIMED_OUT, version=version, version_ok=True)
         except OSError:
-            return failed(NOT_STARTED, version=version, version_ok=True)
+            return interrupted() if is_stopped() else failed(
+                NOT_STARTED, version=version, version_ok=True)
+        if is_stopped():
+            return interrupted()
         stderr = _text(run.stderr)
         refused = _refused(reader, stderr, env=env, version=version,
                            exit_code=run.returncode)
@@ -326,6 +367,8 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
                                 exit_code=run.returncode, version=version,
                                 version_ok=True, added=added, notes=notes))
     except Exception:  # noqa: BLE001 - limits() never raises for a reader
+        if is_stopped():
+            return interrupted()
         log.warning("usage command read failed: %s %s", reader.harness, UNSUPPORTED)
         return failed(UNSUPPORTED)
 
@@ -364,6 +407,7 @@ def run_due(jobs: Sequence[Callable[..., Any]]) -> list[Any]:
     active: dict[int, Any] = {}
     lock = threading.Lock()
     counter = [0]
+    stopped = threading.Event()
 
     def callbacks() -> tuple[Callable[[Any], None], Callable[[], None]]:
         with lock:
@@ -373,6 +417,10 @@ def run_due(jobs: Sequence[Callable[..., Any]]) -> list[Any]:
         def on_start(started: Any, *, _key: int = key) -> None:
             with lock:
                 active[_key] = started
+            if stopped.is_set():
+                _end_one_process(started)
+
+        on_start.stopped = stopped  # type: ignore[attr-defined]
 
         def on_done(*, _key: int = key) -> None:
             with lock:
@@ -387,6 +435,7 @@ def run_due(jobs: Sequence[Callable[..., Any]]) -> list[Any]:
         futures = [pool.submit(job, *callbacks()) for job in jobs]
         results = [future.result() for future in as_completed(futures)]
     except KeyboardInterrupt:
+        stopped.set()
         with lock:
             running = list(active.values())
         for started in running:
@@ -406,6 +455,7 @@ __all__ = [
     # keep-sorted start
     "COMMAND_TIMEOUT_S",
     "FAILED",
+    "INTERRUPTED",
     "NOT_INSTALLED",
     "NOT_STARTED",
     "OK",
