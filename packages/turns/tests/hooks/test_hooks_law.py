@@ -24,7 +24,6 @@ from moxi_turns import hooks
 from hooks_support import Collector, Recorder, drive
 
 SRC = pathlib.Path(hooks.__file__).parent
-ROOT = SRC.parents[2]
 # `rglob`, not `glob`: a future subpackage is not a blind spot in any of the source pins
 # below.
 MODULES = sorted(p for p in SRC.rglob("*.py") if p.name != "__init__.py")
@@ -197,7 +196,8 @@ def test_l3_the_package_is_no_ones_command_and_no_ones_api():
     distribution promises about it: no console script runs a module of the kit itself
     (a library has no CLI, and this one selects no exit code), and the announcement's
     `API` is not the kit, so no other module may import it."""
-    parsed = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
+    parsed = tomllib.loads((pathlib.Path(__file__).resolve().parents[2] / "pyproject.toml")
+                           .read_text("utf-8"))
     for group in ("scripts", "gui-scripts"):
         for name, target in (parsed["project"].get(group) or {}).items():
             assert not target.split(":")[0].startswith(PACKAGE), (

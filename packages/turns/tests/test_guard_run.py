@@ -30,8 +30,8 @@ from moxi_turns.guards.run import (GUARD_WORKERS, STILL_JUDGING, Answer, Entry, 
                                    break_deny, break_line, decide, entry_for, load_line)
 from moxi_turns.listeners import Registry
 
-CASES_PATH = (Path(moxi_turns.__file__).parent / "claude" / "moxi-turns" / "tests"
-              / "guard-cases.json")
+CASES_PATH = (Path(__file__).resolve().parents[1] / "src" / "moxi_turns" / "claude"
+              / "moxi-turns" / "tests" / "guard-cases.json")
 CASES = json.loads(CASES_PATH.read_text())
 DECLARED = {d["id"]: d for d in CASES["guards"]}
 ORDER = [d["id"] for d in CASES["guards"]]
