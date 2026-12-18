@@ -84,6 +84,12 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
         "recall.scope",
         "redact.sets",
         "reminder.enabled",
+        "snapshot.exclude_notes",
+        "snapshot.marker_files",
+        "snapshot.marker_min_words",
+        "snapshot.notes_dirs",
+        "snapshot.review_days",
+        "snapshot.review_shown",
         "weigh.glue",
     }
     assert {key.name for key in retired} == set(RETIRED)
@@ -115,6 +121,11 @@ def test_an_edit_takes_effect_at_the_next_read():
     ("[recall.chat]\ndrop_after_s = 86401\n", "recall.chat.drop_after_s"),
     ("[prompt_note]\nwait_ms = 99\n", "prompt_note.wait_ms"),
     ("[prompt_note]\nwait_ms = 1501\n", "prompt_note.wait_ms"),
+    ('[snapshot]\nmarker_files = ["prompts.md"]\n', "snapshot.marker_files"),
+    ('[snapshot]\nnotes_dirs = ["notes"]\n', "snapshot.notes_dirs"),
+    ("[snapshot]\nmarker_min_words = 0\n", "snapshot.marker_min_words"),
+    ("[snapshot]\nreview_days = 0\n", "snapshot.review_days"),
+    ("[snapshot]\nreview_shown = 0\n", "snapshot.review_shown"),
 ])
 def test_the_check_refuses_what_memory_cant_use(text, key):
     with pytest.raises(ConfigError) as caught:

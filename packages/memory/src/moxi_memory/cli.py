@@ -9,6 +9,8 @@
     moxi memory status [--json]
     moxi memory export [--root DIR] [--to DIR] [--no-push]
     moxi memory import DIR
+    moxi memory snapshot add NAME --at TIME [--exclude-notes GLOB]... [--exclude-session ID]...
+                                 [--notes-dir DIR]...
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -48,6 +50,11 @@ exit 0, or 1 when it was refused or its commit or push failed.
 `import` builds the index from an export folder instead of from transcripts and turns
 ingest off (`moxi_memory.importer`): its line, then exit 0, or 1 when it was refused.
 While the index came from an export, `ingest` and `reindex` say so and exit 1.
+
+`snapshot add` cuts a memory snapshot named NAME as everything stood just before TIME
+(`moxi_memory.snapshot`): it prints a line for each part it froze, then the snapshot's
+folder, and exits 0; a cut it refuses prints why with the fix and exits 3, having left
+nothing behind.
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
@@ -536,12 +543,39 @@ def _import(args, out, prog: str) -> int:
     return done.code
 
 
+def _snapshot(args, out, prog: str) -> int:
+    from . import snapshot
+
+    try:
+        at = times.read_local(args.at)
+    except (ValueError, OverflowError, OSError) as exc:
+        print(f"{prog} snapshot add: --at {exc}", file=sys.stderr)
+        return codes.USAGE
+    ask = snapshot.Ask(name=args.name, at=at, exclude_notes=tuple(args.exclude_notes),
+                       exclude_sessions=tuple(args.exclude_session),
+                       notes_dirs=tuple(args.notes_dir))
+    try:
+        added = snapshot.add(ask, say=lambda line: print(line, file=out))
+    except snapshot.Refused as exc:
+        print(f"{prog} snapshot add: {exc.what}", file=sys.stderr)
+        for line in exc.lines:
+            print(f"  {line}", file=sys.stderr)
+        if exc.fix:
+            print(f"  fix: {exc.fix}", file=sys.stderr)
+        return codes.REFUSED
+    for line in added.lines:
+        print(line, file=out)
+    print(f"snapshot {added.name} cut at {show(added.at)}: {added.path}", file=out)
+    return codes.OK
+
+
 _VERBS = {
     "export": _export,
     "import": _import,
     "ingest": _ingest,
     "reindex": _reindex,
     "search": _search,
+    "snapshot": _snapshot,
     "status": _status,
     "weigh": _weigh,
 }
@@ -640,6 +674,34 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "transcripts, switch to it, and turn ingest off "
                                      "while config import.from names the folder.")
     p.add_argument("export_dir", metavar="DIR", help="the export folder")
+
+    p = verbs.add_parser("snapshot", help="cut a memory snapshot",
+                         description="Memory snapshots: frozen copies of the index, the "
+                                     "session table, the transcripts and the notes as they "
+                                     "stood just before a moment.")
+    snapshot_verbs = p.add_subparsers(dest="snapshot_verb", metavar="VERB")
+    snapshot_verbs.required = True
+    p = snapshot_verbs.add_parser(
+        "add", help="cut a memory snapshot",
+        description="Cut a memory snapshot named NAME of everything dated before TIME: a "
+                    "trimmed copy of the index and the session table, a list of the "
+                    "transcript files up to TIME, and the notes as they stood then. It "
+                    "runs no ingest and writes nothing outside memory's snapshots folder.")
+    p.add_argument("name", metavar="NAME",
+                   help="the snapshot's name: lower-case letters, digits and -")
+    p.add_argument("--at", required=True, metavar="TIME",
+                   help="the moment: everything dated before it is kept, everything at or "
+                        "after it left out. Set it at or before the first record that "
+                        "planned the test, not at the prompt's own time. A time as Moxi "
+                        "shows one, ISO 8601 or epoch seconds")
+    p.add_argument("--exclude-notes", action="append", default=[], metavar="GLOB",
+                   help="leave out notes files this glob under a notes folder matches, "
+                        "beside config snapshot.exclude_notes (repeatable)")
+    p.add_argument("--exclude-session", action="append", default=[], metavar="ID",
+                   help="leave this session out whole (repeatable)")
+    p.add_argument("--notes-dir", action="append", default=[], metavar="DIR",
+                   help="also freeze this notes folder outside the notes root, beside "
+                        "config snapshot.notes_dirs (repeatable)")
     return parser
 
 
