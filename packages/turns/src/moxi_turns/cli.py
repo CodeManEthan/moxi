@@ -18,7 +18,7 @@ line for each finished topic; a refused step exits 3 with its reason. It refuses
 is sent anywhere until the Stop accepts it. `reports` lists the recorded
 outcomes of SESSION's children (default: this session's, or every session's outside
 one), oldest first; `--json` prints them as a list of objects with `at`, `parent`,
-`child`, `session`, `invocation`, `outcome`, `tries` and `reason`.
+`child`, `session`, `invocation`, `outcome`, `tries`, `reason`, `by` and `check_ms`.
 Exit 1 when no session's endpoint can be reached, 2 for usage.
 """
 
@@ -150,7 +150,9 @@ def _reports(args, out) -> int:
         at = r.get("at")
         when = times.moment(at, show_seconds=True) if isinstance(at, (int, float)) else "?"
         reason = f"  {r['reason']}" if r.get("reason") else ""
-        print(f"{when}  {r.get('child')}  {r.get('outcome')}  tries {r.get('tries')}  "
+        tries = f"  tries {r['tries']}" if r.get("tries") is not None else ""
+        by = f"  by {r['by']}" if r.get("by") else ""
+        print(f"{when}  {r.get('child')}  {r.get('outcome')}{tries}{by}  "
               f"{r.get('invocation')}{reason}", file=out)
     return codes.OK
 

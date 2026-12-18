@@ -728,6 +728,10 @@ class SessionEvent:
     reply_text: str | None = None
     #: On `interaction`: the interaction's record as it opened.
     interaction: dict[str, Any] | None = None
+    #: On `turn`, for a session that owes a report: true while its report is still on
+    #: its way to the parent (held with its invocation open, or accepted and posting),
+    #: false once the duty has ended; None for a session that owes none.
+    report_held: bool | None = None
 
 
 #: How a prompt waits for a child it fired: not at all, up to `wait_s`, or until the
@@ -744,8 +748,10 @@ class Fired:
     else `wait_s`; `lifetime`, `until-report` (a newer firing of the same child supersedes
     an open one) or `with-parent`; `delivery`, `with-prompt` or `while-running`, and
     `late_report`, where a `with-prompt` report that arrives after its prompt has gone
-    goes; and `life_s`, the open invocation's bound from `launched`. turns registers the
-    invocation whatever the hold, and keeps the prompt until each hold has ended."""
+    goes; `life_s`, the open invocation's bound from `launched`; and `lost_notice`, the
+    line the session is told in place of turns' own when the invocation ends with no
+    report placed (empty for turns' own). turns registers the invocation whatever the
+    hold, and keeps the prompt until each hold has ended."""
 
     invocation: str
     child: str
@@ -757,6 +763,7 @@ class Fired:
     late_report: str = "at-once"
     #: Once `launched` arrives, how long the invocation may stay open; None for no bound.
     life_s: float | None = None
+    lost_notice: str = ""
 
 
 @dataclass(frozen=True)
