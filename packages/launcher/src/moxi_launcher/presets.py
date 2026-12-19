@@ -199,6 +199,21 @@ class OffPosture(Refused):
                          "launch with --off-posture to allow it, or set it in [defaults]")
 
 
+class OffSettings(OffPosture):
+    """A `settings` row holding a key the launcher cannot judge, or that could not be
+    read, without `--off-posture`."""
+
+    def __init__(self, settings: catalog.Settings, source: str):
+        self.value, self.default, self.source = settings.value, "", source
+        whose = {TYPED: "typed", DEFAULTS: "from [defaults]"}.get(source, "the preset's")
+        key = settings.unjudged[0]
+        why = (settings.problem if key == catalog.COULDNT_BE_READ
+               else f"{key} is a key Moxi does not know")
+        Refused.__init__(self, "settings", f"settings {_show(settings.value)} ({whose}): "
+                                           f"{why}",
+                         "launch with --off-posture to allow it, or leave it out")
+
+
 class NotYet(Refused):
     """A launch shape the links it needs do not take yet."""
 
@@ -909,12 +924,13 @@ def _bare_launch(defaults: Mapping[str, object], avail, *,
     return [*account_problems.values(), *out]
 
 
-def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Problem]]:
+def _check_defaults(table: Mapping[str, object], avail, *,
+                    launching: bool = False) -> tuple[dict, list[Problem]]:
     """`[defaults]`: each key a launcher row or a row of some harness, its value checked
     against each such row; a row in `PER_SEAT` is refused by name (`per-seat`). A retired
     row or value (code `retired`) is a warning, not an error: `[defaults]` serves every
     launch, so it is left out of each launch with a warning naming the fix
-    (`layered`)."""
+    (`layered`). `launching` is as in `_passed_on_problem`."""
     values: dict = {}
     problems: list[Problem] = []
     where = "defaults"
@@ -949,8 +965,8 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
                 harnesses = [h for h in harnesses if h != "muse"]
             if key == catalog.EXTRA:
                 refusing = [h for h in harnesses
-                            if _passed_on_problem(where, key, values[key],
-                                                  (h,)) is not None]
+                            if _passed_on_problem(where, key, values[key], (h,),
+                                                  launching=launching) is not None]
                 if refusing and len(refusing) < len(harnesses):
                     problems.append(Problem(
                         where, key,
@@ -961,7 +977,8 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
                         f"{key} = [] on each {refusing[0]} preset that must "
                         "not carry it", "passed-prompt", WARNING))
                 elif refusing:
-                    found = [_passed_on_problem(where, key, values[key], (h,))
+                    found = [_passed_on_problem(where, key, values[key], (h,),
+                                                launching=launching)
                              for h in harnesses]
                     problem = next(
                         (one for one in found if one is not None
@@ -969,7 +986,9 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
                         next(one for one in found if one is not None))
             else:
                 problem = _passed_on_problem(where, key, values[key],
-                                             harnesses)
+                                             harnesses, launching=launching)
+            if problem is None and not launching:
+                problems += _judged_at_launch(where, key, values[key])
         if problem is not None:
             values.pop(key, None)
             if problem.code == RETIRED:
@@ -979,31 +998,46 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
     return values, problems
 
 
-def _passed_on_problem(where: str, key: str, value: object,
-                       harnesses: Sequence[str]) -> Problem | None:
+def _judged_at_launch(where: str, key: str, value: object) -> list[Problem]:
+    """The warning of settings a check leaves to the launch: a file whose name is
+    relative, or that is not there to read."""
+    given = catalog.read_settings("claude", {key: value}, cwd=None) if key in (
+        "settings", catalog.EXTRA) else None
+    if given is None or given.judged:
+        return []
+    return [Problem(where, key, f"the settings file {given.value} is judged at the launch, "
+                                "from the launch's own folder",
+                    "nothing to do, or name the file by its whole path to have it "
+                    "judged here", "judged-at-launch", WARNING)]
+
+
+def _passed_on_problem(where: str, key: str, value: object, harnesses: Sequence[str], *,
+                       launching: bool = False) -> Problem | None:
     """The refusal every launch of one of `harnesses` would meet at compose for `value`
     of `key`: flags passed on (`extra_flags`) that spell an owned or a posture row, or
     stand in for one, and config overrides (`config`) keyed as a posture row, with a
     key the harness holds (`catalog.HELD_KEYS`), or at a path a row, the posture or
-    an owner sets in the config object (`catalog.refuse_config_keys`)."""
+    an owner sets in the config object (`catalog.refuse_config_keys`). `launching` is
+    True for a launch's own reading of its layers, which leaves each word the launcher
+    cannot judge, and the launch's settings, to the launch's checks: they know the
+    launch's folder and whether it allows such words."""
+    source = "[defaults]" if where == DEFAULTS else f"preset {where}"
     for harness in harnesses:
         try:
             if key == catalog.EXTRA:
-                source = "[defaults]" if where == DEFAULTS else f"preset {where}"
-                catalog.refuse_passthrough(harness, value, source=source)
+                settings = (catalog.SETTINGS_AT_LAUNCH if launching else
+                            catalog.read_settings(harness, {key: value}, cwd=None))
+                catalog.refuse_passthrough(harness, value, source=source,
+                                           off_posture=launching, settings=settings)
             elif key == CONFIG:
                 catalog.refuse_held_keys(harness, value)
                 catalog.refuse_posture_keys(harness, value)
                 catalog.refuse_config_keys(harness, value)
-            elif key == "settings":
-                row = catalog.row(harness, key)
-                if (row is not None
-                        and _row_off_posture(harness, row, value, row.default,
-                                             defer_missing=True)):
-                    source = "[defaults]" if where == DEFAULTS else f"preset {where}"
-                    catalog.refuse_posture_settings(
-                        harness, str(value), defer_missing=True, source=source,
-                        allow_off_posture=where != DEFAULTS)
+            elif key == "settings" and not launching:
+                settings = catalog.read_settings(harness, {key: value}, cwd=None)
+                if settings is not None:
+                    settings.refuse(harness, source=source,
+                                    allow_off_posture=where != DEFAULTS)
         except (Owned, catalog.NoPassthrough, catalog.ConfigKey,
                 catalog.PassedPrompt, catalog.UnjudgedFlag) as exc:
             return Problem.of(where, key, exc)
@@ -1069,9 +1103,11 @@ def _contextual_default_problem(defaults: Mapping[str, object],
 
 
 def _check_preset(preset: Preset, base_harness: str, avail,
-                  harness: str | None = None) -> tuple[dict, list[Problem]]:
+                  harness: str | None = None, *,
+                  launching: bool = False) -> tuple[dict, list[Problem]]:
     """One preset's keys against its harness's rows and the launcher's. `harness`, when
-    given, is the harness the launch uses, which may differ from the preset's own."""
+    given, is the harness the launch uses, which may differ from the preset's own.
+    `launching` is as in `_passed_on_problem`."""
     where = preset.where
     problems: list[Problem] = []
     if not _NAME.fullmatch(preset.name):
@@ -1107,9 +1143,12 @@ def _check_preset(preset: Preset, base_harness: str, avail,
             continue
         values[key] = _checked(row, value)
         problem = (_not_carried_problem(where, key, values[key], harness)
-                   or _passed_on_problem(where, key, values[key], (harness,)))
+                   or _passed_on_problem(where, key, values[key], (harness,),
+                                         launching=launching))
         if problem is not None:
             problems.append(problem)
+        elif not launching and harness in catalog.POSTURE_SETTINGS:
+            problems += _judged_at_launch(where, key, values[key])
     for inline, from_file in TWO_SPELLINGS:
         if values.get(inline) and values.get(from_file):
             problems.append(Problem(where, inline, f"both {inline} and {from_file} are "
@@ -2578,6 +2617,9 @@ class Resolved:
     #: The key of the name sequence a filled `identity` was drawn from
     #: (`agent_names.sequence_key`), None when the launch drew no name.
     name_sequence: str | None = None
+    #: The launch's settings as they were read once and judged (`catalog.Settings`),
+    #: which the composer builds the run file from; None when it gives none.
+    settings: catalog.Settings | None = None
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
@@ -2658,7 +2700,7 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     left_out = _left_out([n for n in getattr(request, "left_out", None) or ()
                           if not n.startswith(CHILD_PREFIX)], typed)
 
-    defaults, problems = _check_defaults(found.defaults, avail)
+    defaults, problems = _check_defaults(found.defaults, avail, launching=True)
     errors = [p for p in problems if p.level == ERROR and p.code != "needs-module"]
     if errors:
         raise BadPreset(errors[0])
@@ -2692,7 +2734,8 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
                         f"{contextual_left_out.problem}; {contextual_left_out.hint}")
     if preset is not None:
         chosen_preset, problems = _check_preset(preset, defaults.get("harness")
-                                                or shipped_harness, avail, harness=harness)
+                                                or shipped_harness, avail, harness=harness,
+                                                launching=True)
         errors = [p for p in problems if p.level == ERROR]
         if errors:
             raise BadPreset(errors[0])
@@ -2833,7 +2876,8 @@ def resolve(request, *, presets: Presets | None = None,
     warnings += _settle_stop(harness, values, sources, cwd=cwd, available=avail,
                              queue_stop=bool(getattr(request, "queue_stop", None)))
 
-    _check_posture_rows(harness, values, sources, laid.defaults, off_posture, cwd=cwd)
+    given = _launch_settings(harness, values, request, cwd)
+    _check_posture_rows(harness, values, sources, laid.defaults, off_posture, given=given)
     catalog.refuse_values(harness, values, chosen=chosen, available=avail)
 
     posture = values.get("posture") or ""
@@ -2895,7 +2939,24 @@ def resolve(request, *, presets: Presets | None = None,
         agents=tuple(project.agents) if project is not None else (),
         identity=identity, scope=scope, posture=str(posture), target=target,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
-        children=tuple(kids), name_sequence=name_sequence)
+        children=tuple(kids), name_sequence=name_sequence, settings=given)
+
+
+def _launch_settings(harness: str, values: Mapping[str, object], request,
+                     cwd: str | None) -> catalog.Settings | None:
+    """The settings a launch of `values` gives, read once from the launch's working
+    folder `cwd` (a scratch launch's is the one its name makes) and judged
+    (`catalog.read_settings`); None for a harness whose settings the launcher does not
+    judge by what they hold."""
+    if harness not in catalog.POSTURE_SETTINGS:
+        return None
+    if cwd is None:
+        from .compose.common import scratch_dir
+
+        cwd = str(scratch_dir(str(values.get("name") or "")))
+    extra = [*(values.get(catalog.EXTRA) or ()),  # type: ignore[misc]
+             *(getattr(request, "append_flags", None) or ())]
+    return catalog.read_settings(harness, {**values, catalog.EXTRA: extra}, cwd=cwd)
 
 
 def _children_on(request, *, found: Presets | None, preset: Preset | None, harness: str,
@@ -3588,31 +3649,28 @@ def _home_path(home: str, what: str, problems: list | None) -> str | None:
 def off_posture_rows(harness: str, values: Mapping[str, object],
                      sources: Mapping[str, str],
                      defaults: Mapping[str, object], *,
-                     cwd: str | None = None,
-                     defer_missing: bool = False) -> list[str]:
-    """The posture rows of a `harness` launch whose value, from the preset, typed or left
-    out, differs from its effective default: `defaults`' value (`Layered.defaults`), else
-    the shipped one. A launch without `off_posture` is refused on the first."""
-    return [row.name for row in catalog.load(harness)
+                     given: catalog.Settings | None = None) -> list[str]:
+    """The rows of a `harness` launch that need `off_posture`: each posture row whose
+    value, from the preset, typed or left out, differs from its effective default
+    (`defaults`' value (`Layered.defaults`), else the shipped one), and the row that
+    gives the launch's settings when what they hold is off posture (`given`,
+    `catalog.Settings`), whichever layer they come from. A launch without `off_posture`
+    is refused on the first."""
+    rows = [row.name for row in catalog.load(harness)
             if row.name in values
             and sources[row.name] in (PRESET, TYPED, LEFT_OUT)
-            and _row_off_posture(harness, row, values[row.name],
-                                 _posture_default(row, defaults), cwd=cwd,
-                                 defer_missing=defer_missing)]
+            and row_off_posture(harness, row, values[row.name],
+                                _posture_default(row, defaults))]
+    return rows + ([given.row] if given is not None and given.off_posture else [])
 
 
-def _row_off_posture(harness: str, row: catalog.Row, value: object,
-                     default: object, *, cwd: str | None = None,
-                     defer_missing: bool = False) -> bool:
-    """Whether one row value is off the launch's effective posture."""
-    if not row.posture or value == default:
-        return False
-    if row.name != "settings" or harness not in catalog.POSTURE_SETTINGS:
-        return True
-    text = str(value)
-    return (catalog.settings_sets_posture(harness, text, cwd=cwd)
-            or bool(catalog.settings_unjudged(
-                harness, text, cwd=cwd, defer_missing=defer_missing)))
+def row_off_posture(harness: str, row: catalog.Row, value: object,
+                    default: object) -> bool:
+    """Whether one posture row's value is off its effective default. A `settings` row is
+    judged by what it holds instead where the launcher knows its keys
+    (`catalog.POSTURE_SETTINGS`), so it is never off posture here."""
+    return bool(row.posture) and value != default and not (
+        row.name == "settings" and harness in catalog.POSTURE_SETTINGS)
 
 
 def _posture_default(row, defaults: Mapping[str, object]):
@@ -3620,15 +3678,20 @@ def _posture_default(row, defaults: Mapping[str, object]):
 
 
 def _check_posture_rows(harness, values, sources, defaults, off_posture, *,
-                        cwd=None) -> None:
+                        given: catalog.Settings | None = None) -> None:
     if values.get("target") == "acp":
         _check_launch_rule(harness, values)
+    in_row = given if given is not None and given.row == "settings" else None
+    if in_row is not None and in_row.posture:
+        in_row.refuse(harness)
     if off_posture:
         return
-    for name in off_posture_rows(harness, values, sources, defaults, cwd=cwd)[:1]:
+    for name in off_posture_rows(harness, values, sources, defaults)[:1]:
         raise OffPosture(name, values[name],
                          _posture_default(catalog.load(harness)[name], defaults),
                          sources[name])
+    if in_row is not None and in_row.unjudged:
+        raise OffSettings(in_row, sources["settings"])
 
 
 def _check_launch_rule(harness: str, values: Mapping[str, object]) -> None:

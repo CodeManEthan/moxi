@@ -67,11 +67,24 @@ permission row sets is refused always, a key Moxi knows passes, and a key Moxi c
 judge passes only with `--off-posture` and is printed and recorded as such. A passed-on
 `--settings` is judged the same way; it is not a separate way to give settings. The
 `settings` row follows that key-by-key judgment: known harmless content needs no extra
-consent, while unknown or unreadable content needs `--off-posture`. Codex's `profile`
-row remains a posture row, so setting it off its default needs `--off-posture` unless
-it is your own `[defaults]` value. Claude is always given the
-launcher's own run file holding the settings that were judged, never the file you
+consent, while unknown or unreadable content needs `--off-posture`, from `[defaults]` as
+from anywhere else. Codex's `profile` and `search`
+rows are posture rows, so setting one off its default needs `--off-posture` unless
+it is your own `[defaults]` value. A launch reads its settings file once, a relative name
+from the launch's own folder, and what it read is what is judged and what Claude is
+given, in the launcher's own run file. Claude never gets the file you
 named, so a later change to that file changes nothing for the launch.
+Where there is no launch yet (`presets check`, saving a preset, a rotation entry, `queue
+add`), a settings text is judged, and so is a file named by its whole path or under `~`
+that is there to read. Any other file is judged at the launch, and the check says so.
+A relaunch, resume or fork reads the file again from the launch's folder: settings with a
+key Moxi cannot judge are kept, and named, and settings that now set what a permission row
+sets are left out, with a warning.
+
+Each flag Moxi passes on without `--off-posture` has its reason on record: it was tried
+with a scripted model and calls were still asked about, its help says that it only denies,
+narrows, names or logs something, or its help says nothing of asking. A flag with no such
+reason is one Moxi cannot judge.
 
 Claude presets can set `settings` to a settings file or inline JSON and
 `strict_mcp_config = true` to load only the servers named by their `mcp_config` row;

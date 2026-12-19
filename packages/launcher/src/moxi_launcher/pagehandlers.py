@@ -2839,7 +2839,7 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     if refused:
         return _not_again(refused[0])
     off = presets.off_posture_rows(resolved.harness, resolved.values, resolved.sources,
-                                   defaults, cwd=resolved.cwd)
+                                   defaults, given=resolved.settings)
     return _up(
         request={"seat": handed["seat"], "project_preset": handed["project_preset"],
                  "values": handed_rows(values), "leave_out": leave_out,

@@ -409,7 +409,7 @@ LAUNCHES = [
     ("claude in this terminal", {"brief": "b", "model": "opus"}, False),
     ("claude in this terminal, with turns", {"brief": "b", "effort": "high"}, True),
     ("claude headless", {"target": "headless", "brief": "b"}, True),
-    ("codex in this terminal", {"harness": "codex", "brief": "b", "search": True}, False),
+    ("codex in this terminal", {"harness": "codex", "brief": "b", "model": "m"}, False),
     ("codex headless, scratch", {"harness": "codex", "target": "headless", "brief": "b",
                                  "scratch": True}, False),
     ("claude under comms", {"identity": "planner", "brief": "b"}, True),

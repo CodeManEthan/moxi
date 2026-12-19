@@ -201,16 +201,16 @@ def test_a_bypass_slot_launch_is_refused_both_settings_before_either_is_read(tmp
 def test_settings_that_are_not_a_json_object_are_refused(tmp_path, given):
     path = tmp_path / "s.json"
     path.write_text(given)
-    with pytest.raises(common.Unreadable):
-        common.read_settings(str(path), str(tmp_path))
-    if given.startswith("{"):
+    for value in (str(path), *([given] if given.startswith("{") else [])):
+        found = catalog.read_settings("claude", {"settings": value}, cwd=str(tmp_path))
         with pytest.raises(common.Unreadable):
-            common.read_settings(given, str(tmp_path))
+            common.settings_content(found)
 
 
 def test_a_relative_settings_file_is_read_from_the_launch_cwd(tmp_path):
     (tmp_path / "s.json").write_text('{"model": "opus"}')
-    assert common.read_settings("s.json", str(tmp_path)) == {"model": "opus"}
+    found = catalog.read_settings("claude", {"settings": "s.json"}, cwd=str(tmp_path))
+    assert common.settings_content(found) == {"model": "opus"}
 
 
 # -- launched -----------------------------------------------------------------------------------

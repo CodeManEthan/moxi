@@ -62,7 +62,8 @@ modes = ["interactive", "exec"]
 [search]
 type = "bool"
 default = false
-doc = "Turn on live web search."
+posture = true
+doc = "Turn on live web search. Moxi can't judge what it does to asking, so it is a posture row."
 fork = "copy"
 group = "tools"
 sub = "Web & browser"
@@ -218,5 +219,5 @@ others = [
   "--dangerously-bypass-hook-trust", "--disable", "--enable", "--ephemeral", "--help",
   "--ignore-rules", "--ignore-user-config", "--image", "--json", "--local-provider",
   "--oss", "--output-last-message", "--output-schema", "--strict-config",
-  "--thread-source", "--version", "-V", "-h", "-i", "-o",
+  "--thread-source", "--trust", "--version", "-V", "-h", "-i", "-o",
 ]

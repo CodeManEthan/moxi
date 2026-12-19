@@ -646,22 +646,38 @@ def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
 
 def off_posture_rows(preset: presets.Preset, defaults: Mapping[str, object],
                      harness: str) -> list[str]:
-    """The posture rows `preset` sets to a value other than its effective default (the
-    `[defaults]` value, else the catalog's)."""
+    """The rows of `preset` a launch would need `off_posture` for: each posture row set
+    to a value other than its effective default (the `[defaults]` value, else the
+    catalog's), and the row that gives the launch's settings, the preset's or else
+    `[defaults]`', when they hold a key that is off posture. There is no launch yet, so a
+    settings file the check can't place or find is left to the launch
+    (`catalog.read_settings`), and is not among them."""
     out = []
-    cwd = str(preset.values.get("cwd") or defaults.get("cwd") or ".")
     for key, value in preset.values.items():
         try:
             row = catalog.row(harness, key)
         except ValueError:
             row = None
-        if row is None:
-            continue
-        if presets._row_off_posture(harness, row, value,
-                                    defaults.get(key, row.default),
-                                    cwd=cwd):
+        if row is not None and presets.row_off_posture(
+                harness, row, value, defaults.get(key, row.default)):
             out.append(key)
+    given = preset_settings(preset, defaults, harness)
+    if given is not None and given.off_posture:
+        out.append(given.row)
     return out
+
+
+def preset_settings(preset: presets.Preset, defaults: Mapping[str, object],
+                    harness: str) -> catalog.Settings | None:
+    """The settings a launch of `preset` would give, the preset's or else `[defaults]`',
+    judged with no launch yet (`catalog.read_settings`). None when it gives none, gives
+    them twice (which the launch refuses), or its harness's are not judged by key."""
+    if harness not in catalog.POSTURE_SETTINGS:
+        return None
+    try:
+        return catalog.read_settings(harness, {**defaults, **preset.values}, cwd=None)
+    except catalog.Refused:
+        return None
 
 
 # -- writing ----------------------------------------------------------------------------
@@ -874,6 +890,7 @@ __all__ = [
     "parse_value",
     "preset_run_limit",
     "preset_run_limits",
+    "preset_settings",
     "ref_commit",
     "remove",
     "run_limit_of",

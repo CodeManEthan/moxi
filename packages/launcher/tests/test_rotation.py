@@ -146,7 +146,7 @@ def test_an_entry_takes_a_preset_with_known_settings_content(tmp_path):
     assert rotation.off_posture_rows(found.projects["helper"], found.defaults,
                                      "claude") == []
     assert rotation.off_posture_rows(found.projects["unknown"], found.defaults,
-                                     "claude") == ["settings"]
+                                     "claude") == []  # judged at the launch
 
 
 def test_usage_checks_the_rule_and_its_absence_is_a_warning():

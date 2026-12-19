@@ -265,16 +265,24 @@ POSTURE_FLAGS = {
     "opencode": {"--dangerously-skip-permissions": "auto_approve",
                  "--yolo": "auto_approve"},
 }
-#: Passed-on flags whose value the launcher cannot judge from what it knows of the
-#: flag: the value is supplied content of its own, so what it does depends on that
-#: content. Such a flag passes only where the launch allows words the launcher
-#: cannot judge, and each one it lets through is named with that reason.
+#: Passed-on flags the launcher cannot judge: what one does depends on content supplied
+#: with it, on what the person's own configuration holds, or on something its help speaks
+#: of and nobody has tried. Such a flag passes only where the launch allows words the
+#: launcher cannot judge, and each one it lets through is named with that reason.
 UNJUDGED_FLAGS = {
-    "claude": {"--agents", "--plugin-url"},
-    "codex": {"--dangerously-bypass-hook-trust", "--disable", "--enable",
-              "--ignore-rules"},
-    "grok": {"--agents"},
-    "muse": {"--agents"},
+    "claude": {
+        "--agents", "--plugin-url", "--print", "--setting-sources", "-p",
+    },
+    "codex": {
+        "--dangerously-bypass-hook-trust", "--disable", "--enable", "--ignore-rules",
+        "--ignore-user-config", "--search", "--trust",
+    },
+    "grok": {
+        "--agents", "--tools",
+    },
+    "muse": {
+        "--agents", "--enable-shell-tool",
+    },
 }
 #: Flags a launch never passes on, though the harness's command takes them, per harness,
 #: each with what to do instead; `HELD_OWNERS` names whose flags they are. Of turns'
@@ -447,6 +455,7 @@ PASSTHROUGH_FLAG_CLASSES = {
         "--remote-auth-token-env": "one",
         "--strict-config": "none",
         "--thread-source": "one",
+        "--trust": "none",
         "--version": "none",
         "-V": "none",
         "-h": "none",
@@ -582,6 +591,93 @@ PASSTHROUGH_FLAG_CLASSES = {
     "pi": {},
 }
 
+#: Why each flag of `PASSTHROUGH_FLAG_CLASSES` passes on, per harness, by one of three
+#: reasons. `tried`: the installed harness was run with it against a scripted model, and
+#: a call it asks about was still asked about. `narrows`: its help says that it only
+#: denies, narrows, names or logs something. `silent`: its help says nothing of asking.
+#: A flag of the table in none of them, in no row and in no table of refused flags is one
+#: the launcher cannot judge (`_unreasoned`).
+PASSTHROUGH_REASONS = {
+    "claude": {
+        "tried": frozenset({
+            "--bare", "--permission-prompts",
+        }),
+        "narrows": frozenset({
+            "--background", "--bg", "--brief", "--debug", "--forward-subagent-text",
+            "--include-hook-events", "--restricted", "--safe-mode", "--verbose", "-d",
+        }),
+        "silent": frozenset({
+            "--allow-account-switch", "--append-system-prompt", "--autocompact",
+            "--ax-screen-reader", "--betas", "--chrome", "--cloud", "--continue",
+            "--debug-file", "--desktop", "--disable-slash-commands", "--environment",
+            "--exclude-dynamic-system-prompt-sections", "--fallback-model", "--file",
+            "--fork-session", "--from-pr", "--help", "--ide",
+            "--include-partial-messages", "--input-format", "--json-schema",
+            "--no-chrome", "--no-session-persistence", "--output-format",
+            "--prompt-suggestions", "--remote-control-session-name-prefix",
+            "--replay-user-messages", "--system-prompt", "--system-prompt-snapshot",
+            "--teleport", "--tmux", "--version", "--worktree", "-c", "-h", "-v", "-w",
+        }),
+    },
+    "codex": {
+        "tried": frozenset(),
+        "narrows": frozenset({
+            "--color", "--local-provider", "--output-last-message", "--strict-config",
+            "-o",
+        }),
+        "silent": frozenset({
+            "--ephemeral", "--help", "--image", "--json", "--no-alt-screen", "--oss",
+            "--output-schema", "--remote", "--remote-auth-token-env", "--thread-source",
+            "--version", "-V", "-h", "-i",
+        }),
+    },
+    "grok": {
+        "tried": frozenset({
+            "--agent", "--rules", "--system-prompt", "--system-prompt-file",
+            "--system-prompt-override",
+        }),
+        "narrows": frozenset({
+            "--deny", "--disable-web-search", "--disallowedTools",
+        }),
+        "silent": frozenset({
+            "--continue", "--debug", "--debug-file", "--fork-session", "--fullscreen",
+            "--help", "--include-partial-messages", "--json-schema", "--leader-socket",
+            "--memory-flush", "--no-alt-screen", "--no-plan", "--oauth", "--ref",
+            "--restore-code", "--resume", "--session-id", "--verbatim", "--version",
+            "--worktree", "--worktree-ref", "-c", "-h", "-r", "-s", "-v", "-w",
+        }),
+    },
+    "muse": {
+        "tried": frozenset({
+            "--user-input-auto-resolve", "--workspace",
+        }),
+        "narrows": frozenset({
+            "--disable-reminders", "--disable-shell", "--disable-web-tools",
+            "--disable-write", "--max-tool-output-bytes",
+            "--no-foreign-personal-context", "--no-parallel-tool-calls",
+            "--parallel-tool-calls", "--subagent-worktree-isolation",
+        }),
+        "silent": frozenset({
+            "--allow-workspace-switch", "--api-key-stdin", "--base-url",
+            "--context-compaction-hard-threshold",
+            "--context-compaction-soft-threshold", "--context-compaction-strategy",
+            "--contributor-mode", "--echo-delay-ms", "--help", "--image",
+            "--list-models", "--no-session-log", "--output-schema", "--preset",
+            "--provider", "--session-id", "--version", "--worktree", "--worktree-base",
+            "--worktree-existing", "-V", "-h", "-w",
+        }),
+    },
+    "opencode": {
+        "tried": frozenset(),
+        "narrows": frozenset(),
+        "silent": frozenset({
+            "--file", "--help", "--interactive", "--log-level", "--mini", "--no-replay",
+            "--print-logs", "--replay-limit", "--thinking", "--version", "-f", "-h",
+            "-i", "-v",
+        }),
+    },
+}
+
 PASSTHROUGH_CLASSES = frozenset({"none", "one", "optional", "prompt", "several"})
 
 
@@ -703,8 +799,8 @@ CONFIG_OWNED_KEYS = {
                  "server": "turns' host's server"},
 }
 #: Claude's `--settings` (a file or a JSON string) takes a `permissions` table whose
-#: entries set what these posture rows set. A JSON string holding one is refused like the
-#: row; a file is not read here.
+#: entries set what these posture rows set. Settings holding one are refused like the
+#: row, in a text as in a file (`read_settings`).
 SETTINGS_FLAG = "--settings"
 POSTURE_SETTINGS = {"claude": {"defaultMode": "permission_mode", "allow": "allowed_tools",
                                "deny": "disallowed_tools"}}
@@ -2825,9 +2921,10 @@ def parse(argv: Sequence[str], harness: str, *,
             continue
         found = row(harness, name)
         values[name] = found.check(value) if found is not None else value
-        if harness == "claude" and name == "settings":
-            refuse_posture_settings(harness, str(values[name]), off_posture=True,
-                                    source=source)
+        if name == "settings" and settings_text(str(values[name])):
+            typed = read_settings(harness, {name: values[name]}, cwd=None)
+            if typed is not None:
+                typed.refuse(harness, off_posture=True, source=source)
     extra = [*unknown, *tail]
     refuse_passthrough(harness, extra, prompt_words=False, off_posture=off_posture,
                        source=source)
@@ -2847,14 +2944,30 @@ def typed_harness(argv: Sequence[str]) -> str | None:
     return namespace.harness
 
 
-def unjudged_passed_words(harness: str, tokens: Sequence[str],
-                          mode: str | None = None, *,
-                          cwd: str | None = None) -> tuple[tuple[str, str], ...]:
+def _unreasoned(harness: str) -> set[str]:
+    """The flags of `PASSTHROUGH_FLAG_CLASSES` with no reason on record to pass on: in no
+    set of `PASSTHROUGH_REASONS`, in no row, and not refused or classed elsewhere."""
+    table = PASSTHROUGH_FLAG_CLASSES.get(harness, {})
+    placed = set().union(*PASSTHROUGH_REASONS.get(harness, {}).values(),
+                         POSTURE_FLAGS.get(harness, ()), HELD_FLAGS.get(harness, ()),
+                         UNJUDGED_FLAGS.get(harness, ()))
+    left = {flag for flag, class_ in table.items()
+            if class_ != "prompt" and flag not in placed}
+    if left:
+        for row_ in load(harness):
+            left -= {row_.flag, *row_.aliases, *(one.flag for one in row_.modes.values())}
+    return left
+
+
+def unjudged_passed_words(harness: str, tokens: Sequence[str], *,
+                          settings: Settings | None = None) -> tuple[tuple[str, str], ...]:
     """Every passed-on word of `tokens` the launcher cannot judge, as (word,
     reason) pairs in the order they stand: a flag in `UNJUDGED_FLAGS`, a flag the
-    table does not hold standing alone, and each settings key it cannot judge.
+    table does not hold standing alone, and each settings key it cannot judge
+    (`settings` as in `refuse_passthrough`).
     A word known to set what a posture row sets is not one of these."""
     tokens = [str(token) for token in tokens]
+    unjudged_flags = UNJUDGED_FLAGS.get(harness, set()) | _unreasoned(harness)
     found: list[tuple[str, str]] = []
     i = 0
     while i < len(tokens):
@@ -2868,9 +2981,9 @@ def unjudged_passed_words(harness: str, tokens: Sequence[str],
         value = attached if attached is not None else (
             tokens[i + 1] if i + 1 < len(tokens) else None)
         if flag == SETTINGS_FLAG and value is not None:
-            for key in settings_unjudged(harness, value, cwd=cwd):
-                found.append((SETTINGS_FLAG if key == "couldn't be read" else key, key))
-        elif flag in UNJUDGED_FLAGS.get(harness, set()):
+            passed = _passed_settings(harness, value, settings)
+            found += passed.pairs if passed is not None else ()
+        elif flag in unjudged_flags:
             found.append((flag, "unknown to Moxi"))
         elif _passthrough_flag_class(harness, flag) is None:
             # Standing alone only: with a value the walk refuses it as unclear.
@@ -2887,7 +3000,7 @@ def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = N
                        source: str = "the API", rewritten: str | None = None,
                        prompt_words: bool = True, off_posture: bool = False,
                        unjudged: list | None = None,
-                       cwd: str | None = None) -> None:
+                       settings: Settings | None = None) -> None:
     """Raise `Owned` when a token of `tokens`, flags passed on to `harness`, spells an
     owned or a posture row in any of its modes, `PostureFlag` when it is a flag with
     no row that sets what a posture row sets (`POSTURE_FLAGS`), `HeldFlag` when it is a
@@ -2902,7 +3015,8 @@ def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = N
     when it is known, for the refusal's hint; a mode that reads its first word as a
     subcommand or a folder (`HELD_POSITIONALS`) raises `HeldPositional` when that word is
     a held subcommand or no subcommand. A harness that passes nothing on (`passes_on`)
-    refuses any token, `NoPassthrough`."""
+    refuses any token, `NoPassthrough`. `settings` is what the launch read of a passed-on
+    `--settings` (`read_settings`); without it a text is judged and a file is not."""
     tokens = list(tokens)
     if tokens and not passes_on(harness):
         raise NoPassthrough(harness, [str(token) for token in tokens])
@@ -2953,32 +3067,27 @@ def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = N
             refuse_held_keys(harness, [value])
         for row_ in rows:
             if _spells(harness, row_, flag, value):
-                if flag == SETTINGS_FLAG and row_.name == "settings":
+                if (flag == SETTINGS_FLAG and row_.name == "settings"
+                        or flag in UNJUDGED_FLAGS.get(harness, ())):
                     continue
                 raise Owned(row_, flag, mode)
         if value is not None and any(key in key_flags for key in keys):
             refuse_posture_keys(harness, [value], mode)
         if value is not None and flag == SETTINGS_FLAG:
-            refuse_posture_settings(harness, value, mode, off_posture=off_posture,
-                                    cwd=cwd, unjudged=unjudged, source=source)
+            passed = _passed_settings(harness, value, settings)
+            if passed is not None:
+                passed.refuse(harness, mode, off_posture=off_posture, source=source)
     words = HELD_POSITIONALS.get(harness, {}).get(mode or "")
     if words is not None:
         word = _first_word(harness, tokens, words.switches)
         if word is not None and word not in words.commands:
             raise HeldPositional(word, harness, str(mode))
-    flag_words = tuple(pair for pair in unjudged_passed_words(harness, tokens, mode,
-                                                             cwd=cwd)
-                       if pair[0] != SETTINGS_FLAG and pair[1] != "couldn't be read"
-                       and not pair[0].startswith("permissions.")
-                       and pair[0] not in SETTINGS_UNJUDGED)
-    if flag_words:
-        if off_posture:
-            if unjudged is not None:
-                for pair in flag_words:
-                    if pair not in unjudged:
-                        unjudged.append(pair)
-        else:
-            raise UnjudgedFlag(flag_words[0][0], source)
+    # A launch that does not allow such words has no settings key left to name here.
+    found = unjudged_passed_words(harness, tokens, settings=settings)
+    if found and not off_posture:
+        raise UnjudgedFlag(found[0][0], source)
+    if unjudged is not None:
+        unjudged += [pair for pair in found if pair not in unjudged]
     if prompt_words:
         issues = passthrough_issues(harness, tokens, mode)
         if issues:
@@ -3187,106 +3296,161 @@ def refuse_held_keys(harness: str, items: Iterable[object]) -> None:
                 raise HeldValue(harness, key)
 
 
-def _read_settings_value(value: str, cwd: str | None) -> dict | None:
-    """The settings object a `--settings` value gives, or None when it cannot be
-    read as one: a JSON text as itself, else the file it names, read relative to
-    `cwd` when it is not absolute."""
-    text = value.strip()
-    if text.startswith("{"):
+#: How a settings value that could not be read is named among the keys the launcher
+#: cannot judge.
+COULDNT_BE_READ = "couldn't be read"
+
+
+@dataclass(frozen=True)
+class Settings:
+    """The settings a launch gives its harness, as they were read once
+    (`read_settings`), with what the launcher knows of each key. Every later step takes
+    this value: the posture check, the composer, the run file and the lines a launch
+    prints. None of them opens the file again.
+
+    `row` is where the launch gives them: the `settings` row, or `extra_flags` for a
+    passed-on `--settings`. `value` is what was given, a JSON text or a file's name.
+    `content` is the object read, None when there is none, with `problem` saying why.
+    `judged` is False for a file that is judged at the launch instead. `posture` holds
+    each key that sets what a posture row sets, with that row, and `unjudged` each key
+    the launcher cannot judge."""
+
+    row: str
+    value: str
+    content: Mapping[str, object] | None = None
+    problem: str | None = None
+    judged: bool = True
+    posture: tuple[tuple[str, str], ...] = ()
+    unjudged: tuple[str, ...] = ()
+
+    @property
+    def off_posture(self) -> bool:
+        """Whether a launch with these settings needs more than its default posture."""
+        return bool(self.posture or self.unjudged)
+
+    @property
+    def pairs(self) -> tuple[tuple[str, str], ...]:
+        """Each (word, reason) a launch that lets these settings through names."""
+        return tuple((SETTINGS_FLAG if key == COULDNT_BE_READ else key, key)
+                     for key in self.unjudged)
+
+    def refuse(self, harness: str, mode: str | None = None, *, off_posture: bool = False,
+               source: str = "the API", allow_off_posture: bool = True) -> None:
+        """Raise `PostureKey` for a key that sets what a posture row sets, and
+        `UnjudgedFlag` for one the launcher cannot judge unless `off_posture`."""
+        for key, row_name in self.posture:
+            raise PostureKey(row_name, key, harness, mode)
+        if not off_posture:
+            for word, _ in self.pairs:
+                raise UnjudgedFlag(word, source, allow_off_posture=allow_off_posture)
+
+
+#: Settings a check leaves to the launch that follows it.
+SETTINGS_AT_LAUNCH = Settings("", "", judged=False)
+
+
+def given_settings(values: Mapping[str, object]) -> tuple[str, str] | None:
+    """Where a launch's values give its settings, and what they give: the `settings` row,
+    or the `--settings` its passed-on flags carry; None when they give neither. `Refused`
+    when they give both, since Claude reads only one of them."""
+    row = str(values.get("settings") or "") or None
+    passed = None
+    extra = values.get(EXTRA)
+    tokens = [str(token) for token in extra] if isinstance(extra, (list, tuple)) else []
+    for i, token in enumerate(tokens):
+        if token.startswith(SETTINGS_FLAG + "="):
+            passed = token.split("=", 1)[1]
+            break
+        if token == SETTINGS_FLAG and i + 1 < len(tokens):
+            passed = tokens[i + 1]
+            break
+    if row is not None and passed is not None:
+        raise Refused("settings", f"the settings row {row} and the passed-on "
+                      f"--settings {passed} both give this launch's settings, "
+                      "and Claude reads only one",
+                      "give the settings once: in the settings row, or as a "
+                      "passed-on --settings")
+    if row is not None:
+        return "settings", row
+    return None if passed is None else (EXTRA, passed)
+
+
+def settings_text(value: str) -> bool:
+    """Whether a `--settings` value is a JSON text, not a file's name."""
+    return value.lstrip().startswith("{")
+
+
+def read_settings(harness: str, values: Mapping[str, object], *,
+                  cwd: str | None) -> Settings | None:
+    """The settings `values` give a `harness` launch, read and judged: the one place a
+    settings file is opened. `cwd` is the launch's working folder, which a relative name
+    is read against. None says that there is no launch yet: a text is judged, and a file
+    whose name is absolute or under `~` and that is there to read; any other file is left
+    to the launch (`judged` False). None when `values` give no settings."""
+    given = given_settings(values)
+    if given is None:
+        return None
+    row_name, value = given
+    if settings_text(value):
         try:
-            given = json.loads(text)
-        except ValueError:
-            return None
-        return given if isinstance(given, dict) else None
+            content = json.loads(value)
+        except ValueError as exc:
+            return _unread(row_name, value, f"--settings {value} is not JSON: {exc}")
+        return _judged(harness, row_name, value, content)
     path = Path(value).expanduser()
     if not path.is_absolute():
-        path = Path(cwd or ".") / path
+        if cwd is None:
+            return Settings(row_name, value, judged=False)
+        path = Path(cwd) / path
     try:
-        given = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
-        return None
-    return given if isinstance(given, dict) else None
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        if cwd is None and isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            return Settings(row_name, value, judged=False)
+        return _unread(row_name, value,
+                       f"the --settings file {path} can't be read as JSON: {exc}")
+    if not isinstance(content, dict):
+        return _unread(row_name, value, f"the --settings file {path} is not a JSON object")
+    return _judged(harness, row_name, value, content)
 
 
-def settings_unjudged(harness: str, value: str, *,
-                      cwd: str | None = None,
-                      defer_missing: bool = False) -> tuple[str, ...]:
-    """The keys of a settings value the launcher cannot judge, in the order they
-    stand: each top-level key, and each key under `permissions`, that is in neither
-    the known set nor the set that sets what a posture row sets. A value that
-    cannot be read as a settings object is itself one such word, unless
-    `defer_missing` and it names a file that is not there to read, which is
-    judged where the launch is composed instead."""
+def _unread(row_name: str, value: str, problem: str) -> Settings:
+    return Settings(row_name, value, problem=problem, unjudged=(COULDNT_BE_READ,))
+
+
+def _judged(harness: str, row_name: str, value: str,
+            content: Mapping[str, object]) -> Settings:
+    """`content` judged key by key: each top-level key, and each under `permissions`."""
+    entries = POSTURE_SETTINGS.get(harness)
+    if entries is None:
+        return Settings(row_name, value, content)
+    posture: list[tuple[str, str]] = []
+    unjudged: list[str] = []
+    for key, inner in content.items():
+        if key != "permissions":
+            if key not in SETTINGS_KNOWN:
+                unjudged.append(str(key))
+        elif isinstance(inner, dict):
+            posture += [(f"permissions.{sub}", entries[sub]) for sub in inner
+                        if sub in entries]
+            unjudged += [f"permissions.{sub}" for sub in inner
+                         if sub not in entries and sub not in SETTINGS_PERMISSIONS_KNOWN]
+    return Settings(row_name, value, content, posture=tuple(posture),
+                    unjudged=tuple(unjudged))
+
+
+def _passed_settings(harness: str, value: str, settings: Settings | None
+                     ) -> Settings | None:
+    """What is known of one passed-on `--settings` value: the launch's own `settings`
+    when it is theirs, else a text judged here. A file is never opened here, so one that
+    `settings` does not hold is None: the launch that reads it judges it."""
     if harness not in POSTURE_SETTINGS:
-        return ()
-    if defer_missing and not value.strip().startswith("{"):
-        path = Path(value).expanduser()
-        if not path.is_absolute():
-            path = Path(cwd or ".") / path
-        if not path.exists():
-            return ()
-    settings = _read_settings_value(value, cwd)
-    if settings is None:
-        return ("couldn't be read",)
-    found: list[str] = []
-    entries = POSTURE_SETTINGS.get(harness, {})
-    for key, inner in settings.items():
-        if key == "permissions":
-            if not isinstance(inner, dict):
-                continue
-            for sub in inner:
-                if sub in entries or sub in SETTINGS_PERMISSIONS_KNOWN:
-                    continue
-                found.append(f"permissions.{sub}")
-            continue
-        if key in SETTINGS_KNOWN:
-            continue
-        found.append(str(key))
-    return tuple(found)
-
-
-def settings_sets_posture(harness: str, value: str, *,
-                          cwd: str | None = None) -> bool:
-    """Whether a settings value holds a key that sets what a posture row sets."""
-    settings = _read_settings_value(value, cwd)
-    if not isinstance(settings, dict):
-        return False
-    permissions = settings.get("permissions")
-    if not isinstance(permissions, dict):
-        return False
-    return any(entry in permissions for entry in POSTURE_SETTINGS.get(harness, {}))
-
-
-def refuse_posture_settings(harness: str, value: str, mode: str | None = None, *,
-                            off_posture: bool = False,
-                            cwd: str | None = None,
-                            unjudged: list | None = None,
-                            defer_missing: bool = False,
-                            source: str = "the API",
-                            allow_off_posture: bool = True) -> None:
-    """Judge a settings value key by key: raise `PostureKey` when a key under its
-    `permissions` table sets what a posture row sets (`POSTURE_SETTINGS`), in a
-    text as in a file, and `UnjudgedFlag` for a key the launcher cannot judge
-    unless the launch allows such words, which are then collected in `unjudged`
-    as (word, reason) pairs."""
-    entries = POSTURE_SETTINGS.get(harness, {})
-    if not entries:
-        return
-    settings = _read_settings_value(value, cwd)
-    if isinstance(settings, dict):
-        permissions = settings.get("permissions")
-        if isinstance(permissions, dict):
-            for entry, row_name in entries.items():
-                if entry in permissions:
-                    raise PostureKey(row_name, f"permissions.{entry}", harness, mode)
-    for key in settings_unjudged(harness, value, cwd=cwd,
-                                 defer_missing=defer_missing):
-        word = SETTINGS_FLAG if key == "couldn't be read" else key
-        if off_posture:
-            if unjudged is not None:
-                unjudged.append((word, key))
-            continue
-        raise UnjudgedFlag(word, source, allow_off_posture=allow_off_posture)
+        return None
+    if settings is not None and (not settings.judged or settings.value == value):
+        return settings if settings.judged else None
+    if settings_text(value):
+        return read_settings(harness, {EXTRA: [f"{SETTINGS_FLAG}={value}"]}, cwd=None)
+    return None
 
 
 _YARGS_NUMBER = re.compile(r"-(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?", re.IGNORECASE)

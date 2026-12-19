@@ -1134,7 +1134,7 @@ def _refuse_passed_words(request, resolved, *, rewritten_allowed: bool = True) -
         rewritten=rewritten,
         off_posture=bool(getattr(resolved, "off_posture", False)
                          or getattr(request, "off_posture", False)),
-        cwd=str(resolved.cwd or "") or None,
+        settings=getattr(resolved, "settings", None),
     )
 
 
@@ -1204,7 +1204,13 @@ def _parent_sequences(resolved, parent_values: Mapping[str, object]
 def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
                    env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """Compared rows on which `request` differs from its reuse parent."""
-    resolved = _resolve(request, env)
+    return _mismatches(request, _resolve(request, env), parent_request_id, env=env)
+
+
+def _mismatches(request: LaunchRequest, resolved, parent_request_id: str, *,
+                env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """`reuse_mismatch` for a request already `resolved`, so a launch that compares
+    itself resolves, and reads its settings, once."""
     with store.reading(env=env) as conn:
         parent = store.get(conn, parent_request_id) if conn is not None else None
     if parent is None:
@@ -1273,7 +1279,7 @@ def _reuse_parent(request: Any, resolved: Any,
     if resolved.harness != "claude" or parent.harness != "claude":
         raise ReuseRefused("reuse", "headless reuse is available only for Claude Code",
                            "start this request fresh")
-    mismatches = reuse_mismatch(request, parent.request_id, env=env)
+    mismatches = _mismatches(request, resolved, parent.request_id, env=env)
     if mismatches:
         raise ReuseMismatch(mismatches)
     return parent
@@ -1568,10 +1574,10 @@ def _forked(request: ReplayRequest) -> Replayed:
         identity_ = scope = None
         mode, turns, more = presets.mode_of(row.harness, target, identity=None)
     warnings += more
-    passed_words_left_out, passed_words_kept = _drop_passed_prompt_words(
-        row.harness, mode, values)
-    if passed_words_left_out:
-        warnings.append(_passed_words_warning(passed_words_left_out))
+    own_settings = request.child is not None and "settings" in dict(request.child.rows)
+    passed_words_left_out, passed_words_kept, given, said = _drop_passed_words(
+        row.harness, mode, values, row.cwd, recorded_settings=not own_settings)
+    warnings += said
     warnings += [f"the passed-on word {word} from the earlier launch is kept as "
                  f"one Moxi does not know ({reason})"
                  for word, reason in passed_words_kept]
@@ -1589,7 +1595,7 @@ def _forked(request: ReplayRequest) -> Replayed:
         or bool(passed_words_kept),
         links=frozenset(links), warnings=tuple(warnings), hold=request.hold,
         model_pin=model_pin, passed_words_left_out=passed_words_left_out,
-        passed_words_kept=passed_words_kept)
+        passed_words_kept=passed_words_kept, settings=given)
 
 
 def _replayed(request: ReplayRequest) -> Replayed:
@@ -1636,10 +1642,9 @@ def _replayed(request: ReplayRequest) -> Replayed:
                         f"{recycle.SCRATCH_RECYCLE[0]}")
     mode, turns, more = presets.mode_of(harness, target, identity=identity)
     warnings += more
-    passed_words_left_out, passed_words_kept = _drop_passed_prompt_words(
-        harness, mode, values)
-    if passed_words_left_out:
-        warnings.append(_passed_words_warning(passed_words_left_out))
+    passed_words_left_out, passed_words_kept, given, said = _drop_passed_words(
+        harness, mode, values, row.cwd)
+    warnings += said
     warnings += [f"the passed-on word {word} from the earlier launch is kept as "
                  f"one Moxi does not know ({reason})"
                  for word, reason in passed_words_kept]
@@ -1668,19 +1673,34 @@ def _replayed(request: ReplayRequest) -> Replayed:
         replacing=request.replacing,
         replacing_pane=row.pane_id if request.replacing else None,
         passed_words_left_out=passed_words_left_out,
-        passed_words_kept=passed_words_kept)
+        passed_words_kept=passed_words_kept, settings=given)
 
 
-def _drop_passed_prompt_words(harness: str, mode: str,
-                              values: dict[str, object]) -> tuple[int, tuple]:
-    """Remove every complete unsafe span from a replay's pass-through words.
+def _drop_passed_words(
+        harness: str, mode: str, values: dict[str, object], cwd: str, *,
+        recorded_settings: bool = True,
+) -> tuple[int, tuple, catalog.Settings | None, list[str]]:
+    """Remove every complete unsafe span from a replay's pass-through words, and its
+    settings when they now hold a key that sets what a posture row sets.
 
-    Return the number of original words removed and each word kept as one the
-    launcher cannot judge, with its reason. A word known to set what a posture
-    row sets is removed with its value, whole; a word the launcher cannot judge
-    is kept. The cleaned value is what the new row records, so another replay
-    has nothing to remove.
+    Return the number of original words removed, each word kept as one the
+    launcher cannot judge, with its reason, the settings the replay runs on, read once
+    from the launch's folder `cwd` (`catalog.read_settings`), and the warning lines. A
+    word known to set what a posture row sets is removed with its value, whole; a word
+    the launcher cannot judge is kept. The cleaned value is what the new row records, so
+    another replay has nothing to remove. `recorded_settings` is False when the replay
+    gives a `settings` row of its own, which is refused like any launch's.
     """
+    given = (catalog.read_settings(harness, values, cwd=cwd)
+             if harness in catalog.POSTURE_SETTINGS else None)
+    said: list[str] = []
+    off = given if given is not None and given.posture else None
+    in_row = off is not None and off.row == "settings" and recorded_settings
+    if off is not None and in_row:
+        values["settings"], given = "", None
+        said.append("the earlier launch's settings are left out of this replay: "
+                    + ", ".join(f"{key} is set with the launcher's own {row_name} row"
+                                for key, row_name in off.posture))
     extra = [str(word) for word in values.get(catalog.EXTRA) or ()]
     issues = catalog.passthrough_issues(harness, extra, mode)
     omitted = {position for issue in issues
@@ -1698,10 +1718,12 @@ def _drop_passed_prompt_words(harness: str, mode: str,
             continue
         value = attached if attached is not None else (
             extra[i + 1] if i + 1 < len(extra) else None)
-        known_off = flag in posture_flags or any(
-            catalog._spells(harness, row_, flag, value) for row_ in rows)
-        if flag == catalog.SETTINGS_FLAG and value is not None:
-            known_off = known_off or catalog.settings_sets_posture(harness, value)
+        known_off = flag in posture_flags or (
+            flag not in catalog.UNJUDGED_FLAGS.get(harness, ())
+            and any(catalog._spells(harness, row_, flag, value) for row_ in rows))
+        if flag == catalog.SETTINGS_FLAG and harness in catalog.POSTURE_SETTINGS:
+            # `settings` is a posture row judged by what it holds, not by its flag.
+            known_off = off is not None
         if known_off:
             omitted.add(i)
             if attached is None and value is not None and i + 1 < len(extra):
@@ -1711,10 +1733,15 @@ def _drop_passed_prompt_words(harness: str, mode: str,
         i += 1
     kept_words = [word for position, word in enumerate(extra)
                   if position not in omitted]
-    kept = catalog.unjudged_passed_words(harness, kept_words, mode)
+    if off is not None and off.row == catalog.EXTRA:
+        given = None
+    kept = catalog.unjudged_passed_words(harness, kept_words, settings=given)
+    if given is not None and given.row == "settings":
+        kept += given.pairs
     if omitted:
         values[catalog.EXTRA] = kept_words
-    return len(omitted), kept
+        said.append(_passed_words_warning(len(omitted)))
+    return len(omitted) + int(in_row), kept, given, said
 
 
 def _passed_words_warning(count: int) -> str:
@@ -1956,18 +1983,13 @@ def _with_ids(request, harness: str, target: str = ""):
 def _unjudged_pairs(resolved) -> tuple[tuple[str, str], ...]:
     """Each passed-on word this launch lets through as one the launcher cannot
     judge, with its reason, or none where it allows none."""
-    pairs: list[tuple[str, str]] = []
-    if getattr(resolved, "off_posture", False):
-        extra = [str(word) for word in resolved.values.get(catalog.EXTRA) or ()]
-        pairs += catalog.unjudged_passed_words(
-            resolved.harness, extra, resolved.mode,
-            cwd=str(resolved.cwd or "") or None)
-    settings = resolved.values.get("settings")
-    if settings and (getattr(resolved, "off_posture", False)
-                     or resolved.sources.get("settings") == presets.DEFAULTS):
-        pairs += [(key, key) for key in catalog.settings_unjudged(
-            resolved.harness, str(settings),
-            cwd=str(resolved.cwd or "") or None)]
+    if not getattr(resolved, "off_posture", False):
+        return ()
+    given = getattr(resolved, "settings", None)
+    extra = [str(word) for word in resolved.values.get(catalog.EXTRA) or ()]
+    pairs = catalog.unjudged_passed_words(resolved.harness, extra, settings=given)
+    if given is not None and given.row == "settings":
+        pairs += given.pairs
     return tuple(dict.fromkeys(pairs))
 
 

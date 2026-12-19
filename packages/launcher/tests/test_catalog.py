@@ -3,6 +3,7 @@ the modes rule, the generated parser, pass-through refusals and the `--help` dif
 
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from pathlib import Path
@@ -128,7 +129,8 @@ def test_only_the_posture_rows_are_posture():
     assert posture == {("claude", "permission_mode"), ("claude", "allowed_tools"),
                        ("claude", "disallowed_tools"), ("claude", "settings"),
                        ("codex", "sandbox"), ("codex", "profile"),
-                       ("codex", "approval"), ("grok", "permission_mode"),
+                       ("codex", "approval"), ("codex", "search"),
+                       ("grok", "permission_mode"),
                        ("grok", "sandbox_profile"), ("muse", "approval_mode"),
                        ("muse", "permission_profile"), ("muse", "disable_approval"),
                        ("muse", "disable_sandbox"), ("muse", "sandbox_network"),
@@ -780,13 +782,17 @@ def test_claude_settings_without_a_posture_entry_pass(settings):
     assert passed.extra == ("--settings", settings)
 
 
-@pytest.mark.parametrize("settings", ["/home/someone/settings.json", "[1]"])
-def test_claude_settings_the_launcher_cannot_read_need_the_launchs_word(settings):
+def test_the_parser_leaves_a_settings_file_to_the_launch(tmp_path):
+    given = tmp_path / "given.json"
+    given.write_text('{"hooks": {}}', encoding="utf-8")
+    passed = catalog.parse(["--", "--settings", str(given)], "claude",
+                           available=everything)
+    assert passed.extra == ("--settings", str(given))
+    found = catalog.read_settings("claude", {"extra_flags": passed.extra},
+                                  cwd=str(tmp_path))
     with pytest.raises(catalog.UnjudgedFlag):
-        catalog.parse(["--", "--settings", settings], "claude", available=everything)
-    passed = catalog.parse(["--", "--settings", settings], "claude",
-                           available=everything, off_posture=True)
-    assert passed.extra == ("--settings", settings)
+        catalog.refuse_passthrough("claude", passed.extra, settings=found)
+    catalog.refuse_passthrough("claude", passed.extra, settings=found, off_posture=True)
 
 
 PI_HELD = {"--agent-dir", "--approve", "--continue", "--export", "--fork", "--mode",
@@ -1436,21 +1442,23 @@ def test_an_unknown_word_names_the_place_that_supplied_it(source):
 
 
 def test_settings_are_judged_key_by_key_in_text_and_file(tmp_path):
-    catalog.refuse_posture_settings("claude", '{"apiKeyHelper": "helper"}')
-    with pytest.raises(catalog.UnjudgedFlag):
-        catalog.refuse_posture_settings("claude", '{"hooks": {}}')
-    collected: list = []
-    catalog.refuse_posture_settings("claude", '{"hooks": {}}', off_posture=True,
-                                    unjudged=collected)
-    assert collected == [("hooks", "hooks")]
+    def judged(value):
+        return catalog.read_settings("claude", {"settings": value}, cwd=str(tmp_path))
+
     given = tmp_path / "given.json"
-    given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
-    catalog.refuse_posture_settings("claude", str(given))
-    given.write_text('{"permissions": {"defaultMode": "plan"}}', encoding="utf-8")
-    with pytest.raises(catalog.PostureKey):
-        catalog.refuse_posture_settings("claude", str(given))
-    with pytest.raises(catalog.UnjudgedFlag):
-        catalog.refuse_posture_settings("claude", str(tmp_path / "missing.json"))
+    for text, posture, unjudged in (
+            ('{"apiKeyHelper": "helper"}', (), ()),
+            ('{"hooks": {}}', (), ("hooks",)),
+            ('{"permissions": {"defaultMode": "plan", "new": 1}}',
+             (("permissions.defaultMode", "permission_mode"),), ("permissions.new",))):
+        given.write_text(text, encoding="utf-8")
+        for value in (text, str(given), "given.json"):
+            found = judged(value)
+            assert (found.posture, found.unjudged) == (posture, unjudged)
+            assert found.content == json.loads(text)
+    missing = judged("missing.json")
+    assert missing.pairs == (("--settings", catalog.COULDNT_BE_READ),)
+    assert missing.content is None and "missing.json" in missing.problem
 
 
 def test_the_window_does_not_pass_its_run_word_on():

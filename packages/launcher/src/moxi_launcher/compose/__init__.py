@@ -11,7 +11,7 @@ holds everything else a composer reads.
 
 `context(...)` gathers that `ctx` for one launch: the installed modules, the texts the
 launch names (its brief, handoff and instructions files are read here, and the settings
-its own `--settings` gives when the launcher merges per-run settings), a Codex
+its own `--settings` gives, taken from the resolver that read and judged them), a Codex
 or Pi launch's folder trust (`codex_trust`, which reads Codex's config or Pi's
 `trust.json`, or `folder_trust`, which reads a plain harness's saved JSON), a Pi fork's
 parent session file (`fork.recorded_file`) and full model window
@@ -122,7 +122,8 @@ def context(values: Mapping[str, object], *, request_id: str,
             env: Mapping[str, str] | None = None,
             child_env: Mapping[str, str] | None = None,
             modules: frozenset[str] | None = None, create: bool = False,
-            replay: Mapping[str, object] | None = None) -> Context:
+            replay: Mapping[str, object] | None = None,
+            given: catalog.Settings | None = None) -> Context:
     """Gather the context of one launch. `mode` is the resolver's, None to let the
     composer work it out. `create` lets notes make its handoff folder when it is missing
     (a launch); `preview` leaves it alone. The launcher's own handoff folder is never made
@@ -131,7 +132,8 @@ def context(values: Mapping[str, object], *, request_id: str,
     `environ` is the caller's environment; `child_environ` the one the child's is built
     from, which turns' launch additions are asked with (default `environ`; a replay's
     differs). `replay` holds the `Context` fields a replay sets (`posture`, `resume`,
-    `fork_of`, `relaunched`, `extra_stamps`). A harness whose catalog names its `links`
+    `fork_of`, `relaunched`, `extra_stamps`). `given` is the launch's settings as its
+    resolver read them, which are read here only when it did not. A harness whose catalog names its `links`
     sees only those of the installed modules."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
@@ -170,22 +172,19 @@ def context(values: Mapping[str, object], *, request_id: str,
             git_dirs, git_line = folder_trust.git_dirs(str(values["cwd"]))
 
     user_settings = None
-    given_settings = common.given_settings(values) if harness == "claude" else None
-    if ((not compaction_enabled and harness == "claude")
-            or common.skip_key_owed(harness, defaults)
-            or (keeps and harness == "claude") or trust_slot
-            or given_settings is not None):
-        given = common.given_settings(values)
-        if given is not None:
-            try:
-                user_settings = common.read_settings(given, str(values.get("cwd") or "."))
-            except Unreadable as exc:
-                if not trust_slot:
-                    raise
-                raise folder_trust.TrustUnsettled(
-                    "settings", f"your settings value can't be read as a JSON object "
-                    f"({exc.problem}), so the launcher can't add this folder's trust to "
-                    "it", "fix the value, or launch agy in a terminal") from exc
+    if given is None and (harness in catalog.POSTURE_SETTINGS or trust_slot):
+        given = catalog.read_settings(str(harness), values,
+                                      cwd=str(values.get("cwd") or "."))
+    if given is not None:
+        try:
+            user_settings = common.settings_content(given)
+        except Unreadable as exc:
+            if not trust_slot:
+                raise
+            raise folder_trust.TrustUnsettled(
+                "settings", f"your settings value can't be read as a JSON object "
+                f"({exc.problem}), so the launcher can't add this folder's trust to "
+                "it", "fix the value, or launch agy in a terminal") from exc
 
     trust = None
     if harness == "codex" and values.get("cwd"):
@@ -249,7 +248,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
-                   user_settings=user_settings, compaction_enabled=compaction_enabled,
+                   settings=given, user_settings=user_settings,
+                   compaction_enabled=compaction_enabled,
                    codex_context_window=codex_context_window, codex_trust=trust,
                    pi_trust=pi_trust, pi_fork_file=pi_fork_file,
                    plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,
@@ -364,7 +364,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                   preset_name=getattr(resolved, "preset_name", None),
                   env=env, child_env=child_env, modules=modules,
                   create=create, replay=_with_fork_name(
-                      replay if replay is not None else _stamped(request), fork_of_name))
+                      replay if replay is not None else _stamped(request), fork_of_name),
+                  given=getattr(resolved, "settings", None))
     return compose(values, ctx)
 
 

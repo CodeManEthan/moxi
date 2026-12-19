@@ -288,11 +288,14 @@ def test_claude_launch_config_rows_follow_the_normal_layers():
 
 
 def test_a_settings_row_with_a_posture_entry_is_refused_in_a_preset():
-    with pytest.raises(presets.BadPreset) as caught:
-        resolve('[seat.s]\nsettings = \'{"permissions":{"defaultMode":"plan"}}\'\n',
-                seat="s")
-    assert caught.value.found.key == "settings"
-    assert caught.value.found.code == "owned"
+    text = '[seat.s]\nsettings = \'{"permissions":{"defaultMode":"plan"}}\'\n'
+    for off_posture in (False, True):
+        with pytest.raises(catalog.PostureKey) as caught:
+            resolve(text, seat="s", off_posture=off_posture)
+        assert caught.value.row == "permission_mode"
+    [problem] = problems(text)
+    assert (problem.key, problem.code, problem.level) == ("settings", "owned",
+                                                          presets.ERROR)
 
 
 def test_typed_flags_win_over_the_preset_through_the_parser():

@@ -198,12 +198,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             raise ValueError("a launch is a resume or a fork, not both")
         owned["resume"] = ctx.fork_of
     shown_as = display_name(values)
-    common.given_settings(values)
+    catalog.given_settings(values)
     if values.get("settings"):
         # The row's own posture gate is the resolver's; here only a key that sets
-        # what a posture row sets is refused, in a text as in a file.
-        catalog.refuse_posture_settings(
-            HARNESS, str(values["settings"]), mode_, off_posture=True, cwd=cwd)
+        # what a posture row sets is refused, in the settings the run file is built from.
+        if ctx.settings is not None:
+            ctx.settings.refuse(HARNESS, mode_, off_posture=True)
         values = {**values, "settings": common.settings_arg(str(values["settings"]))}
     fit = catalog.fit(HARNESS, mode_, {**values, "native_name": shown_as, **owned},
                       ctx.chosen)
@@ -211,7 +211,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(HARNESS, extra, mode_,
                                off_posture=bool(values.get("off_posture")),
-                               cwd=cwd)
+                               settings=ctx.settings)
     managed_settings: dict[str, object] = {}
     if not ctx.compaction_enabled:
         managed_settings.update({"autoCompactEnabled": False, "idleCompaction": False})

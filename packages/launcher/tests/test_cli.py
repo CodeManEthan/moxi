@@ -540,7 +540,7 @@ def test_a_go_preview_starts_on_a_typed_handoff_or_on_words_after_the_dashes(
     (["preview", "--model"], codes.USAGE, "bad-value"),
     (["preview", "--", "--resume", "x"], codes.REFUSED, "owned"),
     (["preview", "--harness", "codex", "--target", "headless", "--brief", "b",
-      "--search"], codes.REFUSED, "not-taken"),
+      "--search", "--off-posture"], codes.REFUSED, "not-taken"),
     (["preview", "--harness", "codex", "-a", "never"], codes.REFUSED, "owned"),
 ])
 def test_preview_refuses_with_the_launchs_code(work, argv, code, short, capsys):
