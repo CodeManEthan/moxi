@@ -297,3 +297,17 @@ def test_the_launchs_word_opens_a_presets_unknown_flag(work):
     got = api.preview(LaunchRequest(**asked, off_posture=True))
     assert "--brand-new" in got.argv
     assert any("--brand-new" in line for line in got.warnings)
+
+
+@pytest.mark.parametrize("content", [None, "{not json", "[1, 2]"])
+@pytest.mark.parametrize("source", SOURCES)
+def test_settings_that_cannot_be_read_are_never_offered_the_launchs_word(
+        work, source, content):
+    path = work / "unread.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    for word in (False, True):
+        with pytest.raises(catalog.Refused) as caught:
+            api.preview(request(work, source, str(path), off_posture=word))
+        assert "unread.json" in caught.value.problem
+        assert caught.value.hint == "fix the file, or leave --settings out"

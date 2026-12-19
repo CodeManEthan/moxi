@@ -90,7 +90,8 @@ def test_a_flag_moxi_cannot_judge_needs_the_launchs_word(harness, flag):
 
 
 def test_the_flags_nobody_has_shown_harmless_are_named():
-    assert {"--setting-sources", "--print", "-p"} <= catalog.UNJUDGED_FLAGS["claude"]
+    assert {"--restricted", "--safe-mode", "--setting-sources", "--print", "-p"} <= (
+        catalog.UNJUDGED_FLAGS["claude"])
     assert {"--search", "--trust", "--ignore-user-config"} <= catalog.UNJUDGED_FLAGS["codex"]
     assert "--tools" in catalog.UNJUDGED_FLAGS["grok"]
     assert "--enable-shell-tool" in catalog.UNJUDGED_FLAGS["muse"]

@@ -207,10 +207,11 @@ class OffSettings(OffPosture):
         self.value, self.default, self.source = settings.value, "", source
         whose = {TYPED: "typed", DEFAULTS: "from [defaults]"}.get(source, "the preset's")
         key = settings.unjudged[0]
-        why = (settings.problem if key == catalog.COULDNT_BE_READ
-               else f"{key} is a key Moxi does not know")
+        unread = key == catalog.COULDNT_BE_READ
+        why = settings.problem if unread else f"{key} is a key Moxi does not know"
         Refused.__init__(self, "settings", f"settings {_show(settings.value)} ({whose}): "
                                            f"{why}",
+                         catalog.unread_hint(settings.value) if unread else
                          "launch with --off-posture to allow it, or leave it out")
 
 

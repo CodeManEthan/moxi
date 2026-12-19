@@ -623,10 +623,7 @@ def settings_content(given: catalog.Settings) -> dict[str, object]:
     """The settings object `given` holds. `Unreadable` when it could not be read."""
     if given.content is None:
         raise Unreadable(catalog.EXTRA, given.problem or f"--settings {given.value} was "
-                         "not read",
-                         "pass a JSON object or a settings file"
-                         if catalog.settings_text(given.value)
-                         else "fix the file, or leave --settings out")
+                         "not read", catalog.unread_hint(given.value))
     return dict(given.content)
 
 

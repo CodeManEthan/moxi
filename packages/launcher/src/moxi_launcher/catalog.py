@@ -271,7 +271,8 @@ POSTURE_FLAGS = {
 #: launcher cannot judge, and each one it lets through is named with that reason.
 UNJUDGED_FLAGS = {
     "claude": {
-        "--agents", "--plugin-url", "--print", "--setting-sources", "-p",
+        "--agents", "--plugin-url", "--print", "--restricted", "--safe-mode",
+        "--setting-sources", "-p",
     },
     "codex": {
         "--dangerously-bypass-hook-trust", "--disable", "--enable", "--ignore-rules",
@@ -604,7 +605,7 @@ PASSTHROUGH_REASONS = {
         }),
         "narrows": frozenset({
             "--background", "--bg", "--brief", "--debug", "--forward-subagent-text",
-            "--include-hook-events", "--restricted", "--safe-mode", "--verbose", "-d",
+            "--include-hook-events", "--verbose", "-d",
         }),
         "silent": frozenset({
             "--allow-account-switch", "--append-system-prompt", "--autocompact",
@@ -958,8 +959,13 @@ class UnjudgedFlag(Refused):
     code = "passed-prompt"
 
     def __init__(self, token: str, source: str = "the API", *,
-                 allow_off_posture: bool = True):
+                 allow_off_posture: bool = True, unread: "Settings | None" = None):
         self.token = token
+        if unread is not None:
+            # `--off-posture` opens nothing here: the launch has no settings to write.
+            Refused.__init__(self, EXTRA, f"{unread.problem} (from {source})",
+                             unread_hint(unread.value))
+            return
         hint = ("leave it out, or add --off-posture to pass a word Moxi does not know"
                 if allow_off_posture else
                 "leave it out of [defaults]; set it on the launches that need it instead")
@@ -3341,8 +3347,9 @@ class Settings:
         for key, row_name in self.posture:
             raise PostureKey(row_name, key, harness, mode)
         if not off_posture:
-            for word, _ in self.pairs:
-                raise UnjudgedFlag(word, source, allow_off_posture=allow_off_posture)
+            for word, why in self.pairs:
+                raise UnjudgedFlag(word, source, allow_off_posture=allow_off_posture,
+                                   unread=self if why == COULDNT_BE_READ else None)
 
 
 #: Settings a check leaves to the launch that follows it.
@@ -3378,6 +3385,12 @@ def given_settings(values: Mapping[str, object]) -> tuple[str, str] | None:
 def settings_text(value: str) -> bool:
     """Whether a `--settings` value is a JSON text, not a file's name."""
     return value.lstrip().startswith("{")
+
+
+def unread_hint(value: str) -> str:
+    """What to do about a `--settings` value that could not be read."""
+    return ("pass a JSON object or a settings file, or leave --settings out"
+            if settings_text(value) else "fix the file, or leave --settings out")
 
 
 def read_settings(harness: str, values: Mapping[str, object], *,
