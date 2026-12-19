@@ -43,7 +43,7 @@ read.
   given empty `-wal` and `-shm` files, so it opens and reads with no journal-mode warning
   once its folder is read-only.
 
-Memory runs only on Linux and macOS (the index's locks are `fcntl` locks), so this does.
+Like the cut it serves (`moxi_memory.snapshot`), this runs on Linux and macOS only.
 """
 
 from __future__ import annotations

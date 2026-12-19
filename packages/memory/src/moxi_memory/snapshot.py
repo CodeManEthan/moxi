@@ -48,8 +48,8 @@ read the cut list; the state template, from the trimmed index; the index's recor
 config copies; the manifest and `excluded.jsonl`; the purge of the index copy and the
 state template; their seal; the files made read-only; and the rename.
 
-Memory takes `fcntl` locks and runs only on Linux and macOS, so snapshots exist there;
-this module's own locks go through `moxi.files`.
+Snapshots run on Linux and macOS only: a cut removes its lock file while it holds it,
+which Windows refuses. Its locks go through `moxi.files`.
 """
 
 from __future__ import annotations

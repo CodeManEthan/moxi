@@ -342,7 +342,8 @@ the doctor work on the imported index as on any. `moxi config unset memory impor
 turns ingest back on; `moxi memory reindex` then builds the index from the machine's own
 transcripts.
 
-Export and import run where memory runs, Linux and macOS.
+Export and import run on Linux and macOS only; ingest, search and the doctor run on
+Windows too.
 
 ### Memory snapshots
 
@@ -410,7 +411,7 @@ is an aid, not a proof: a plan that shares few of the prompt's words can go unli
 The manifest keeps how each listed record was settled and a SHA-256 of the prompt, never
 its text.
 
-Memory runs on Linux and macOS, so snapshots do.
+Snapshots run on Linux and macOS only.
 
 ## What each session gets
 
@@ -1247,7 +1248,7 @@ Read it before you turn the tools on.
 
 ## Install
 
-Linux, Python 3.12 or later with an `sqlite3` module that has FTS5, and
+Linux, macOS or Windows, Python 3.12 or later with an `sqlite3` module that has FTS5, and
 [uv](https://docs.astral.sh/uv/).
 
 ```sh

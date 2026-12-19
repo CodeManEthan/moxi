@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- memory's index locks with the core's shared lock, so search, status, the doctor, weigh
+  and the ingest child run on Windows too; export, import and snapshots still run on Linux
+  and macOS only.
+
 ## 0.1.1 (2026-12-18)
 
 - `moxi memory snapshot add NAME --at TIME` cuts a memory snapshot: a named, read-only
