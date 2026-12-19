@@ -430,7 +430,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `agents` | `{}` | `<agents>` |
 | `shells` | `{}` | `{entries, complete, at}` |
 | `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?, invocation?}` | `{delivery, ref, result?}` |
-| `steer` | `{text, ref?}` | `{delivery, ref, result?}` |
+| `steer` | `{text, ref?, restart_limit?}` | `{delivery, ref, result?, limit_restarted?}` |
 | `fork` | `{text, by, ref?, keep?, round_timeout_ms?, name?, fresh?, report?}` | `{delivery, ref, result?}` |
 | `fork.continue` | `{delivery, text, ref?, keep?, round_timeout_ms?}` | `{delivery, ref, result?}` |
 | `wait` | `delivery` or `ref`, `until`, `timeout_ms` | `{result}` or `{pending: true}`, with `delivery` when asked by `ref` |
@@ -447,6 +447,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
 | `invocation` | `{invocation}` | `{state, end}` |
 | `invocation.register` | `{invocation, child, hold?, wait_s?, launch_s?, lifetime?, delivery?, late_report?, keep_open?, lost_notice?}` | `{state, end}`, or `{state, invocation}` when owed |
+| `invocation.renew_life` | `{invocation, check_only?}` | `{taken, state, end}` |
 | `report` | `{text}` | `{held, reason, invocation}` |
 | `interactions` | `{}` | `{interactions}` |
 | `interaction.answer` | `{interaction, option?, action?, content?}` | `{taken}` |
@@ -461,6 +462,7 @@ or null.
 
 **No loop handler waits on the harness.** `session`, `shells`, `deliver`, `steer`, `fork`,
 `fork.continue`, `environ`, `report.accepted`, `report.ended`, `launched`, `invocation`,
+`invocation.renew_life`,
 `report`, `options`, `interactions`, `interaction.answer`, `turn.end` and a `wait` with
 `timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its record
 and turns' state folder. `facts` and `agents` answer within the harness's live bound
@@ -568,8 +570,8 @@ answer refuses the delivery; that refusal settles it `refused`.
 
 ### `steer`
 
-Params: `text`, `ref`, `by`, `senders` (`by` and `senders` as `deliver`'s). Needs
-`steer`.
+Params: `text`, `ref`, `by`, `senders` (`by` and `senders` as `deliver`'s) and
+`restart_limit`, a boolean, false when absent. Needs `steer`.
 
 The text into the running turn. The endpoint records the delivery and answers as
 `deliver` does: `{delivery, ref, result?}`, with `result` present only when a check the
@@ -588,6 +590,18 @@ A caller that wants a steer where the session can take one, and a turn of its ow
 cannot, calls `steer` and, on a `refused` `idle` or `loading` it received (in the answer's
 `result` or from `wait`), calls `deliver` with the same text. It falls back only on a
 refusal it received; on an unknown outcome it waits for the steer's value.
+
+`restart_limit: true` says the text is a prompt the person typed. In a child session that
+owes its parent a report and has a seconds run limit, the limit's seconds count again from
+this steer, from the moment the endpoint admits it, and the endpoint adds one line to the
+text saying so and how many seconds that gives (left out once the turn's calls are
+spent). The answer then carries `limit_restarted`, true when the seconds started again. It
+is false, and the text goes in as any steer's, in any other session, where the harness's
+guards cannot read the restart, and until the endpoint knows that the parent's endpoint
+takes `invocation.renew_life`. A steer the harness then does not take (refused, lost or
+expired) no longer counts: the seconds count from the latest restart still standing in that
+turn, else from the turn's start. The turn's call count never starts again. An endpoint older
+than this option ignores it and answers no `limit_restarted`.
 
 ### `fork`
 
@@ -848,7 +862,7 @@ joins it; one that comes later waits for it and then for one more settle, which 
 until then joins. So a call answers within 10 s, or within 20 s when it waited; a caller's
 request timeout is above 20 s (the library's `Session.mcp_reload` uses 22 s).
 
-### `report.accepted`, `report.ended`, `launched`, `invocation` and `invocation.register`
+### `report.accepted`, `report.ended`, `launched`, `invocation`, `invocation.register` and `invocation.renew_life`
 
 The calls between endpoints that keep a child's invocation. A session that fires a child
 (a launcher's child preset at a prompt) holds an **invocation** for each firing: an id
@@ -902,6 +916,16 @@ removed is never written again.
   registration ignores it. `lost_notice`, a string, empty when absent, is the line the
   session is told in place of turns' own when the invocation ends with no report placed
   (below); a value that is not a string is invalid params.
+- `invocation.renew_life {invocation, check_only?}`: the child's time limit started again
+  (`steer` with `restart_limit`), so the life bound of its `open`, launched invocation
+  counts its whole length again from now, as `launched` first set it. The child's endpoint
+  sends it when it admits the steer, since the harness may take one only after a long tool
+  call, and again once the harness took it; each is sent again for a few seconds while no
+  answer comes. A steer then not taken leaves the bound where the first one put it.
+  `taken` is false, and nothing changes, for an invocation in flight, ended or unknown, and
+  for one not launched yet or with no life bound. With `check_only` true nothing changes
+  whatever the state: the child's endpoint asks it so at its start, and an endpoint older
+  than this call answers method not found, so the child's limit never starts again there.
 
 The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
 flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an
@@ -980,7 +1004,14 @@ refuses with `"your report is still being checked; stop again"`. For a child rep
 its parent the endpoint first writes the text as the invocation's held copy, so the report
 outlives the child's process. It answers `{held: true, reason, invocation}`, with `reason`
 `"report held: the check runs when you stop. Stop now."`, or, in a Claude Code fork,
-`"report held: the check runs when you stop. End with one word."`. It answers `{held:
+`"report held: the check runs when you stop. End with one word."`. The first report after a
+`steer` with `restart_limit` is answered `"report held: the check runs when you stop. The
+person's next prompt reached you while you worked. If you have not searched for it, do that
+now and send a new report; else stop now."` (`end with one word.` in a Claude Code fork),
+unless the harness did not take that steer or the run limit refuses the turn's tools; a Stop
+that quotes such a steer says the same. For a child run headless on a Claude host the
+endpoint knows only the limit's seconds, so one with its calls spent is still asked. The call
+answers `{held:
 false, reason: "no-report-owed", invocation}` when the session owes no report now (no
 `MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is sent
 anywhere by this call. `text` is non-empty and at most 200000 characters. The `moxi turns

@@ -10,6 +10,12 @@
   send left to try, holds a result the queue file lacks, a row was never submitted, or
   comms can't say what it keeps. A pass with nothing owed reads each repo's queue file
   and comms' record of its notices once.
+- A lander pass reads the queue's record once, however many notices are kept: the lander
+  keeps the events it has parsed and parses only what was appended since, and folding
+  them takes time in step with the file. A notice's result is written only after a second
+  look under the file's lock, and after `--drop-undelivered` only a result that reached
+  someone is, so a dropped notice is not listed as undelivered again. Nothing is appended
+  to a queue file that ends in a line with no line end.
 
 ## 0.1.6 (2026-12-18)
 

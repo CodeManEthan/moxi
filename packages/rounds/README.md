@@ -1850,7 +1850,13 @@ running batch, which the lander builds again without it. A direct finish in a qu
 project is refused: `land is queue: finish enqueues`.
 
 **The queue file** is `queue/<repo>/queue.jsonl` in rounds' state directory, one event a
-line, appended under its lock. The queue's state is read from it and nowhere else. Each
+line, appended under its lock. The queue's state is read from it and nowhere else. A
+running lander keeps the events it has parsed and parses only what was appended since, so
+no pass after its first parses the whole file. Stop the lander before you edit the file by
+hand: an edit further back that comes together with an append is not seen until the lander
+starts again. A file that ends in half a line, cut short by a crash or a full disk, takes
+no append until that line is mended or removed: a lander says so and looks again at its
+next pass, landing nothing meanwhile, and `moxi rounds doctor` names the file. Each
 event about a member is mirrored into the member's round log (`queue.join`,
 `queue.batch`, `queue.landed`, `queue.ejected`, `queue.left`, and `queue.requeued` when
 its batch ends without it), which `next` and the gates read: while the build is queued at its tip, its finish step waits on the lander,
@@ -2246,7 +2252,9 @@ record. A failed copy remains there even when another copy succeeded or a later 
 notice was delivered. After an upgrade, old refused, errored, unbound and cold-held rows
 are handed to the first configured owner once, with their full source details. The source
 is not acknowledged automatically. `--drop-undelivered` is that explicit resolution: it
-appends a dropped row for every listed source without deleting history.
+appends a dropped row for every listed source without deleting history. After a drop, only
+a result that reached someone is still recorded, so a later refusal doesn't list the
+notice again.
 
 The 15-minute rounds notice timer also watches the read-only result of `moxi
 rounds next`. Each round or stage obligation has its own semantic clock. After
