@@ -154,7 +154,8 @@ def test_a_headless_only_row_is_not_taken_in_a_terminal(work, row, value):
 
 @pytest.mark.parametrize("target", ["terminal", "headless"])
 @pytest.mark.parametrize(("row", "value"), [
-    ("approval_mode", "never"), ("permission_profile", "p"),
+    ("approval_mode", "never"), ("approval_judge", "off"),
+    ("permission_profile", "p"),
     ("disable_approval", True), ("disable_sandbox", True),
     ("sandbox_network", "enabled"),
 ])

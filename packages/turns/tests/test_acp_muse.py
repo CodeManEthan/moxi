@@ -21,6 +21,7 @@ from moxi_turns.acp.profiles import HookLaunch, HookUnplaced
 from moxi_turns.guards import Found, Guard, Loaded, On
 from moxi_turns.guards import removal
 from moxi_turns.guards import run as guard_run
+from moxi_turns.harness import CommandRequest
 
 FAKE = str(Path(__file__).with_name("fake_muse_acp.py"))
 REAL_RUNNER = guard_run.GuardRunner
@@ -57,9 +58,10 @@ def ended(endpoint, text):
     return endpoint.wait(endpoint.deliver(text, by="test").id, "ended", 10)
 
 
-def frame(host, event, **given):
+def frame(host, event, *, session_id=None, **given):
     return host.hook_server.answer({"event": event, "input": {
-        "session_id": host.session_id, "hook_event_name": event, **given}})
+        "session_id": host.session_id if session_id is None else session_id,
+        "hook_event_name": event, **given}})
 
 
 def test_the_profile_ships_and_offers_guards_with_its_hooks(start):
@@ -81,6 +83,47 @@ def test_the_hook_judges_a_subagents_write_and_takes_the_start_context_once(star
     assert frame(host, "PreToolUse", tool_name="read_file", tool_input={})["line"] is None
 
 
+def test_a_hook_from_the_session_replaced_by_clear_is_still_judged(start):
+    host, _ = start(guard=DENY, env={"FAKE_MUSE_NEW_IDS": "1"})
+    old = host.session_id
+    host.command(CommandRequest("c-clear", "clear"))
+    assert host.session_id != old
+    line = frame(host, "PreToolUse", session_id=old,
+                 tool_name="write_file", tool_input={})["line"]
+    assert json.loads(line)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_clear_resets_whether_the_new_sessions_hook_was_heard(start):
+    host, _ = start(guard=DENY, env={"FAKE_MUSE_NEW_IDS": "1"})
+    host.hook_heard = True
+    host.command(CommandRequest("c-clear", "clear"))
+    assert host.hook_heard is False
+
+
+def test_a_changed_hook_file_at_clear_ends_the_session(start):
+    host, endpoint = start(guard=DENY)
+    (host.endpoint.dir / muse.HOOKS_FILE).write_text("not the placed file")
+    host.command(CommandRequest("c-clear", "clear"))
+    assert endpoint.is_gone
+    assert "managed hook file changed" in endpoint.gone_reason
+
+
+def test_a_missing_ping_before_a_prompt_sends_no_prompt_and_ends_the_session(start, tmp_path):
+    host, endpoint = start(guard=DENY)
+    asked = []
+    request = host._request  # noqa: SLF001 -- record the protocol seam
+
+    def seen(method, params=None):
+        asked.append(method)
+        return request(method, params)
+
+    host._request = seen  # noqa: SLF001 -- simulate the installed ping disappearing
+    host._hook_ping = tmp_path / "gone-ping"  # noqa: SLF001 -- no real script is changed
+    got = ended(endpoint, "hello")
+    assert got.outcome == "error" and "hook ping" in got.error
+    assert "session/prompt" not in asked and endpoint.is_gone
+
+
 def test_a_turn_whose_hooks_never_ran_ends_with_the_reason(start):
     _, endpoint = start(guard=DENY)
     got = ended(endpoint, "hello")
@@ -98,6 +141,12 @@ def test_where_hooks_are_not_proved_a_covered_launch_is_refused_and_names_the_gu
         start(guard=DENY, systems=())
     _, endpoint = start(systems=())
     assert "interaction-guards" in endpoint.capabilities
+
+
+def test_an_unproved_macos_launch_names_macos_in_the_refusal(start, monkeypatch):
+    monkeypatch.setattr(acp_host, "_system_name", lambda _system: "macOS")
+    with pytest.raises(ValueError, match="not proved on macOS"):
+        start(guard=DENY, systems=())
 
 
 def test_a_guard_that_names_no_muse_tool_is_named_and_refuses_nothing(start, capfd):
@@ -176,6 +225,16 @@ def test_a_refused_start_says_why(start, env, resume, said):
         start(env=env, resume=resume)
 
 
+def test_a_silent_start_timeout_has_a_plain_reason(start, monkeypatch):
+    def silent(_conn, method, _params=None, *, timeout_s=30):
+        assert method == "initialize"
+        raise TimeoutError
+
+    monkeypatch.setattr(acp_host.Connection, "call", silent)
+    with pytest.raises(TimeoutError, match="ACP initialize timed out after 30 s"):
+        start()
+
+
 def launch_of(tmp_path, **env):
     return HookLaunch({"XDG_CONFIG_HOME": str(tmp_path), **env}, str(tmp_path),
                       (("PreToolUse", "ping", 8),))
@@ -219,7 +278,7 @@ def test_a_cmd_command_has_no_quotes_and_escapes_its_spaces():
 @pytest.mark.parametrize("tool, denied", [("write_file", True), ("read_file", False)])
 def test_a_ping_with_no_host_refuses_what_a_deny_guard_covers(turns_env, tool, denied):
     table = codex_hooks.refuse_table([SimpleNamespace(
-        calls=("write_file",), who="any", match=None, match_flags="", on_error="deny")])
+        calls=("write_file",), who=DENY.who, match=None, match_flags="", on_error="deny")])
     got = subprocess.run(
         [sys.executable, "-c", "from moxi_turns.codex_hooks import main; main()",
          "PreToolUse", "--hooks", "nobody-hooks", "--wait-s", "5",
@@ -235,7 +294,7 @@ def test_text_typed_into_a_live_shell_is_read_as_a_command():
     assert muse.tool_input("write_file", {"chars": "a"}) == {"chars": "a"}
 
 
-def test_moxis_servers_are_noted_where_the_folder_is_not_trusted():
+def test_moxis_servers_are_noted_where_the_workspace_is_not_trusted():
     assert "trust_cwd" in muse.mcp_note(()) and muse.mcp_note(("--trust-workspace",)) is None
 
 
@@ -246,3 +305,11 @@ def test_the_doctor_rows_read_contributor_mode_and_change_nothing(tmp_path):
     assert "off in Muse's settings" in rows["ACP muse contributor mode"]
     assert "MUSE_EXPERIMENTAL_ACP" in rows["ACP muse switch"]
     assert "without asking Moxi" in rows["ACP muse approvals"]
+
+
+def test_the_doctor_warns_a_key_only_muse_user(tmp_path):
+    rows = {name: (state, detail) for name, state, detail in
+            muse.doctor_rows({"XDG_CONFIG_HOME": str(tmp_path), "PATH": "",
+                              "META_API_KEY": "secret"})}
+    state, detail = rows["ACP muse API key"]
+    assert state == "warn" and "key-only account cannot use Muse over ACP" in detail

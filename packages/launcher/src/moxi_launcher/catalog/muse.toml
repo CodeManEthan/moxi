@@ -62,6 +62,7 @@ modes = ["acp"]
 type = "enum"
 default = "on"
 values = ["off", "on"]
+posture = true
 doc = "Whether Muse's model judge answers the calls that would ask (on) or a person does (off). The judge's escalation can hang a headless run, so a headless run sets it off with approval_mode never."
 fork = "copy"
 group = "access"

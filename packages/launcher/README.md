@@ -265,11 +265,14 @@ refused. On Windows, where `muse` is the batch file
 `muse.cmd`, a terminal launch with a brief is refused (`batch-prompt`): launch it
 headless, or in the terminal without a brief. Muse has no folder flag: it works in the
 folder it starts in. `META_API_KEY` is taken out of every Muse launch's environment and
-of the doctor's help runs, so a run bills your Muse subscription. A passed-on
+of the doctor's help runs, so a run bills your Muse subscription. A person with only a
+Meta API key cannot use Muse over ACP through Moxi; Muse must also have an account sign-in.
+A passed-on
 `--contributor-mode off`, or a `-c`/`--config` key that starts with `contributor`, is
 refused: contributor mode stays as you set it in Muse, and `--contributor-mode on`
 passes on. Muse's approval and sandbox are posture rows (`approval_mode`,
-`permission_profile`, `disable_approval`, `disable_sandbox`, `sandbox_network`), so a
+`approval_judge`, `permission_profile`, `disable_approval`, `disable_sandbox`,
+`sandbox_network`), so a
 launch that sets one off its default needs `--off-posture`; `--yolo` and a `-c` key that
 starts with `permissions.`, `approval` or `sandbox` are refused when passed on, as the
 posture rows they stand in for. The `config` row (`--config KEY=VALUE`, repeatable; a

@@ -54,6 +54,15 @@ HOOK_WAIT_S, HOOK_MARGIN_S = 3.0, 5.0
 CALL_FIELDS = ("name", "title", "kind", "rawInput", "locations")
 
 
+class _GuardHooksLost(RuntimeError):
+    """A covering guard lost the hook path that lets it judge calls."""
+
+
+def _system_name(system: str) -> str:
+    """A `sys.platform` value in words for a person."""
+    return {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}.get(system, system)
+
+
 class _HookServer(codex_hooks.IpcHookServer):
     """The host's hook server: `PreToolUse` is judged by the guards, and `SessionStart`
     takes the start context the host holds for the session it just opened."""
@@ -121,6 +130,9 @@ class AcpHost(Harness):
         self.hook_server: _HookServer | None = None
         #: Whether a hook of this launch has reached the host.
         self.hook_heard = False
+        self._hook_launch: HookLaunch | None = None
+        self._hook_ping: Path | None = None
+        self._hook_snapshot: bytes | None = None
         self._hook_context: str | None = None
         #: Why the session ends once its turn does: its hooks never ran.
         self._unguarded: str | None = None
@@ -254,23 +266,25 @@ class AcpHost(Harness):
             return ()
         try:
             if sys.platform not in path.systems:
-                raise HookUnplaced(f"turns' hooks are not proved on {sys.platform}")
+                raise HookUnplaced(f"turns' hooks are not proved on {_system_name(sys.platform)}")
             from moxi.paths import script
 
             entries = self.guards.entries if self.guards is not None else ()
             wait_s = max([HOOK_WAIT_S, *(e.deadline_ms / 1000 + 1 for e in entries)])
             name = codex_hooks.hooks_name(self.endpoint.name)
             table = codex_hooks.refuse_table([e for e in entries if e.step == "call"])
+            ping = script(codex_hooks.PING_SCRIPT)
             commands = []
             for event in ("SessionStart", "PreToolUse"):
-                words = [str(script(codex_hooks.PING_SCRIPT)), event, "--hooks", name,
+                words = [str(ping), event, "--hooks", name,
                          "--wait-s", f"{wait_s:g}"]
                 if event == "PreToolUse" and table is not None:
                     words += ["--refuse-unanswered", table]
                 commands.append((event, form_command(words, shell=path.shell),
                                  math.ceil(wait_s + HOOK_MARGIN_S)))
-            flags = path.place(HookLaunch(self.env, str(self.endpoint.dir),
-                                          tuple(commands)))
+            launch = HookLaunch(self.env, str(self.endpoint.dir), tuple(commands))
+            flags = path.place(launch)
+            snapshot = path.snapshot(launch) if path.snapshot is not None else None
             server = _HookServer(self, name)
             server.start()
         except (HookUnplaced, OSError, ValueError) as exc:
@@ -282,7 +296,42 @@ class AcpHost(Harness):
                   flush=True)
             return ()
         self.hook_server = server
+        self._hook_launch = launch
+        self._hook_ping = ping
+        self._hook_snapshot = snapshot
         return tuple(flags)
+
+    def _guard_hook_reason(self, detail: str) -> str | None:
+        """Why losing a hook path is fatal where a guard covers this harness."""
+        covering = self._covering()
+        if not covering:
+            return None
+        return (f"{self.profile.title} would run calls that {', '.join(covering)} covers "
+                f"without asking it: {detail}")
+
+    def _check_hook_file(self) -> None:
+        """Check that a file-backed hook path still holds exactly what was placed."""
+        path = self.profile.hooks
+        launch = self._hook_launch
+        if not isinstance(path, HookPath) or path.snapshot is None or launch is None:
+            return
+        try:
+            found = path.snapshot(launch)
+            detail = None if found == self._hook_snapshot else \
+                "turns' managed hook file changed after it was placed"
+        except (HookUnplaced, OSError, ValueError) as exc:
+            detail = str(exc)
+        if detail is not None and (reason := self._guard_hook_reason(detail)) is not None:
+            raise _GuardHooksLost(reason)
+
+    def _check_hook_ping(self) -> None:
+        """Check that the exact ping named in this session's hook file can still run."""
+        ping = self._hook_ping
+        if ping is None or (ping.is_file() and os.access(ping, os.X_OK)):
+            return
+        detail = f"turns' hook ping ({ping}) is no longer installed"
+        if (reason := self._guard_hook_reason(detail)) is not None:
+            raise _GuardHooksLost(reason)
 
     def _start(self) -> str:
         from moxi import proc
@@ -422,6 +471,7 @@ class AcpHost(Harness):
         return session_caps.get("systemPrompt") is not None
 
     def _open_session(self, start_context: str | None, *, resume: bool) -> dict:
+        self._check_hook_file()
         params: dict[str, object] = {"cwd": self.cwd, "mcpServers": self.mcp.servers(self.env)}
         way = self.profile.start_context
         if way == "hook":
@@ -467,9 +517,11 @@ class AcpHost(Harness):
                 self._chat_replay_needed = True
             self._replaying = True
             try:
-                return self._call(method, params)
+                response = self._call(method, params)
             finally:
                 self._replaying = False
+            self._check_hook_file()
+            return response
         with self._lock:
             self._opening_updates = []
         try:
@@ -478,6 +530,7 @@ class AcpHost(Harness):
             with self._lock:
                 self._opening_updates = None
             raise
+        self._check_hook_file()
         session_id = response.get("sessionId") if isinstance(response, dict) else None
         with self._lock:
             if isinstance(session_id, str) and session_id:
@@ -600,6 +653,16 @@ class AcpHost(Harness):
         self._send_blocks()
 
     def _send_blocks(self) -> None:
+        try:
+            self._check_hook_ping()
+        except _GuardHooksLost as exc:
+            with self._lock:
+                self._unguarded = str(exc)
+                turn_id = self._turn_id
+            self._chat.add("moxi", text=str(exc), event="unguarded",
+                           session_id=self.session_id, turn_id=turn_id)
+            self._end_prompt("error", error=str(exc))
+            return
         future = self._request("session/prompt", {"sessionId": self.session_id,
                                                    "prompt": self._blocks})
         self._pending = future
@@ -753,16 +816,23 @@ class AcpHost(Harness):
                 if self._sessions.close:
                     self._call("session/close", {"sessionId": self.session_id})
                 self._first_prompt_context = None
+                with self._lock:
+                    self.hook_heard = False
                 response = self._open_session(self._start_context, resume=False)
                 self._remember_options(response, replace=True)
                 session_id = response.get("sessionId")
                 if not isinstance(session_id, str) or not session_id:
                     raise ProtocolError("session/new returned no sessionId")
-                self.session_id = session_id
+                with self._lock:
+                    self.session_id = session_id
+                    self.hook_heard = False
                 self._apply_mode()
                 self._write_agent_record()
                 self.endpoint.ready("clear", session_id)
                 self.endpoint.command_settled(request.id, Ran(session_id))
+            except _GuardHooksLost as exc:
+                self.endpoint.command_settled(request.id, Refused(str(exc)))
+                self.endpoint.on_gone(str(exc))
             except Exception as exc:  # noqa: BLE001 -- a command failure is its result
                 self.endpoint.command_settled(request.id, Refused(str(exc)))
         elif request.name == "exit":
@@ -814,6 +884,11 @@ class AcpHost(Harness):
 
     def foreign_hook(self, _event: object, _session_id: object) -> None:
         return
+
+    def owns_session(self, session_id: object) -> bool:
+        """Whether this process opened `session_id`, including one replaced by clear."""
+        with self._lock:
+            return isinstance(session_id, str) and session_id in self._own_session_ids
 
     def take_start_context(self) -> str | None:
         """The start context a `SessionStart` hook carries, once per session."""
@@ -1405,7 +1480,10 @@ class AcpHost(Harness):
             self.endpoint.on_gone(self._ended(code))
 
     def _call(self, method: str, params: object = None, *, timeout_s: float = 30):
-        return self._connection.call(method, params, timeout_s=timeout_s)
+        try:
+            return self._connection.call(method, params, timeout_s=timeout_s)
+        except TimeoutError as exc:
+            raise TimeoutError(f"ACP {method} timed out after {timeout_s:g} s") from exc
 
     def _request(self, method: str, params: object = None) -> Future:
         return self._connection.request(method, params)

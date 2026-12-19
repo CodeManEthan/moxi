@@ -7,11 +7,11 @@ who names a `managed_hooks_path` or `managed_hooks_env_vars` in Muse's settings 
 theirs: `place` copies that file's hooks into turns' own ahead of turns' hooks, and adds
 turns' variables to their list. Settings or a file that can't be read place no hook.
 
-Muse runs a hook command in `/bin/sh` on Linux and in `cmd.exe` on Windows, with a cleared
-environment but for `managed_hooks_env_vars`. A hook that fails, or that Muse drops, lets
-the call run, and Muse says nothing. So the ping itself refuses a call a deny guard covers
-when the host gives no answer, and the host ends a turn whose agent works before any of
-its hooks was heard (`AcpHost`).
+Muse runs a hook command in `/bin/sh` on Linux and macOS and in `cmd.exe` on Windows, with
+a cleared environment but for `managed_hooks_env_vars`. A hook that fails, or that Muse
+drops, lets the call run, and Muse says nothing. So the ping itself refuses a call a deny
+guard covers when the host gives no answer, and the host ends a turn whose agent works
+before any of its hooks was heard (`AcpHost`).
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from .profiles import HookLaunch, HookPath, HookUnplaced, Mcp, Profile
 
 
 #: The systems a deny was seen to stop every kind of call on.
-SYSTEMS = ("linux", "win32")
+SYSTEMS = ("darwin", "linux", "win32")
 #: Muse's code for a prompt it refused because the session is busy, and its reason.
 BUSY_CODE, BUSY_REASON = -32030, "runtime_busy"
 #: Muse's code for a session another process holds.
@@ -107,11 +107,20 @@ def place(launch: HookLaunch) -> tuple[str, ...]:
             {"hooks": [{"type": "command", "command": command, "timeout": timeout}]})
     from moxi.files import atomic_write
 
-    out = Path(launch.directory) / HOOKS_FILE
+    out = Path(launch.hooks_dir) / HOOKS_FILE
     atomic_write(out, json.dumps({"hooks": table}, indent=1) + "\n", mode=0o600)
     names = list(dict.fromkeys([*names, *(n for n in HOOK_ENV if launch.env.get(n))]))
     return ("-c", f"managed_hooks_path={json.dumps(str(out))}",
             "-c", f"managed_hooks_env_vars={json.dumps(names)}")
+
+
+def snapshot(launch: HookLaunch) -> bytes:
+    """The exact managed hook file this launch placed."""
+    path = Path(launch.hooks_dir) / HOOKS_FILE
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise HookUnplaced(f"turns' managed hook file ({path}) does not read: {exc}") from exc
 
 
 def tool_input(tool: str, given: Mapping[str, object]) -> Mapping[str, object]:
@@ -172,6 +181,10 @@ def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
            "in \"on request\" Muse's own reviewer can approve a call, one outside the "
            "sandbox included, without asking Moxi; an approval open when a session was "
            "closed is not asked again over ACP, and may wait in Muse's own screen")
+    if env.get("META_API_KEY"):
+        yield ("ACP muse API key", "warn",
+               "META_API_KEY is set, but Moxi removes it from Muse launches; an account "
+               "sign-in is required, so a key-only account cannot use Muse over ACP")
     try:
         path = settings_path(env)
         given = _object(path, "Muse's settings file") if path.exists() else {}
@@ -195,7 +208,8 @@ PROFILE = Profile(
     start_context="hook",
     self_start=True,
     hooks=HookPath(systems=SYSTEMS, place=place,
-                   shell="cmd-bare" if sys.platform == "win32" else "posix"),
+                   shell="cmd-bare" if sys.platform == "win32" else "posix",
+                   snapshot=snapshot),
     mcp=Mcp(bridge=False, stdin=True),
     tool_name=lambda call: call.get("name") if isinstance(call.get("name"), str) else None,
     tool_input=tool_input,
@@ -209,8 +223,9 @@ PROFILE = Profile(
     exit_codes=EXIT_CODES,
     mcp_note=mcp_note,
     doctor_rows=doctor_rows,
+    version_from_command=True,
 )
 
 
 __all__ = ["MODES", "PROFILE", "SYSTEMS", "doctor_rows", "is_busy", "is_hook_run", "mcp_note",
-           "place", "refused", "settings_path", "tool_input"]
+           "place", "refused", "settings_path", "snapshot", "tool_input"]

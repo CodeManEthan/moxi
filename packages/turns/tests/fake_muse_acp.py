@@ -10,6 +10,8 @@ if code := os.environ.get("FAKE_MUSE_EXIT"):
 mode = os.environ.get("FAKE_MUSE_MODE", "onRequest")
 busy = int(os.environ.get("FAKE_MUSE_BUSY", "0"))
 asked = None
+session_number = 0
+session_id = "m-1"
 
 
 def send(**fields):
@@ -17,7 +19,7 @@ def send(**fields):
 
 
 def update(**fields):
-    send(method="session/update", params={"sessionId": "m-1", "update": fields})
+    send(method="session/update", params={"sessionId": session_id, "update": fields})
 
 
 def options():
@@ -34,7 +36,10 @@ for line in sys.stdin:
                            "agentCapabilities": {"loadSession": True,
                                                  "mcpCapabilities": {"http": True}}})
     elif method == "session/new":
-        send(id=n, result={"sessionId": "m-1", **options()})
+        if os.environ.get("FAKE_MUSE_NEW_IDS"):
+            session_number += 1
+            session_id = f"m-{session_number}"
+        send(id=n, result={"sessionId": session_id, **options()})
     elif method == "session/load":
         send(id=n, error={"code": -32021, "message": "in use", "data": {}})
     elif method == "session/set_config_option":

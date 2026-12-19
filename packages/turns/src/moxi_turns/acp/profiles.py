@@ -59,11 +59,11 @@ class HookUnplaced(Exception):
 
 @dataclass(frozen=True)
 class HookLaunch:
-    """What a hook path reads of one launch: the agent's environment, the folder the host
+    """What a hook path reads of one launch: the agent's environment, the hook folder the host
     may write in, and each hook as (event, command, timeout in seconds)."""
 
     env: Mapping[str, str]
-    directory: str
+    hooks_dir: str
     commands: tuple[tuple[str, str, int], ...]
 
 
@@ -71,13 +71,15 @@ class HookLaunch:
 class HookPath:
     """How turns' command hooks reach a harness for one launch. `place` returns the flags
     that name them, or raises `HookUnplaced`; `systems` holds the `sys.platform` values
-    they were proved on, and `shell` the shell that runs them (`hookcmd.form_command`)."""
+    they were proved on, `shell` the shell that runs them (`hookcmd.form_command`), and
+    `snapshot`, where present, reads the placed file so the host can tell if it changed."""
 
     systems: tuple[str, ...]
     place: Callable[[HookLaunch], tuple[str, ...]]
     shell: str = "posix"
     pre: bool = True
     after: bool = False
+    snapshot: Callable[[HookLaunch], bytes] | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,9 @@ class Profile:
     command: Command
     tested: str
     version_cmd: tuple[str, ...]
+    #: Read `version_cmd`'s flags from the resolved launch command, for a profile whose
+    #: platform command may name another executable (Muse's Windows batch launcher).
+    version_from_command: bool = False
     server_name: str | None = None
     client_meta: Mapping[str, object] = field(default_factory=dict)
     session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
