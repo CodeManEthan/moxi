@@ -560,7 +560,8 @@ class Queue:
 def read(repo: str, env=None) -> Queue:
     """The repo's queue as its file reads now; empty when there is no file. While
     `kept` is open for the repo, the kept events are brought up to date and folded;
-    otherwise the whole file is parsed."""
+    otherwise the whole file is parsed. A line ends at its line end only: a text may
+    hold another mark that `str.splitlines` would split at."""
     path = queue_file(repo, env)
     entry = _kept_open.get(str(path))
     if entry is not None:
@@ -571,7 +572,7 @@ def read(repo: str, env=None) -> Queue:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         text = ""
-    return fold(repo, [json.loads(line) for line in text.splitlines() if line.strip()])
+    return fold(repo, [json.loads(line) for line in text.split("\n") if line.strip()])
 
 
 def fold(repo: str, events: list[dict]) -> Queue:
@@ -702,7 +703,7 @@ def appending(repo: str, env=None) -> Iterator[tuple[Queue, Callable[[dict], dic
         queue = read(repo, env)
         entry = _kept_open.get(str(path))
         if (entry.partial if entry is not None else _ends_partly(path)):
-            raise ValueError(f"{path.name} ends in a line with no line end: "
+            raise ValueError(f"{repo}'s {path.name} ends in a line with no line end: "
                              "nothing is appended")
 
         def add(event: dict) -> dict:

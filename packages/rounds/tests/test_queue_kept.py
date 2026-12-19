@@ -149,6 +149,15 @@ def test_an_append_over_a_line_with_no_line_end_is_refused_without_kept():
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("mark", ["\u2028", "\u2029", "\u0085"])
+def test_a_line_mark_inside_a_text_does_not_split_an_event(mark):
+    event = {**_join("round-a", "tip-1"), "by": f"one{mark}two"}
+    queue_file.append(REPO, event)
+    with queue_file.kept(REPO):
+        assert queue_file.read(REPO).events == [event]
+    assert queue_file.read(REPO).events == [event]
+
+
 def test_a_half_written_line_is_read_once_its_writer_finishes_it():
     path = queue_file.queue_file(REPO)
     path.parent.mkdir(parents=True, exist_ok=True)

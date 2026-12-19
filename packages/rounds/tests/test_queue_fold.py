@@ -233,12 +233,14 @@ def test_a_batch_id_seen_twice_gives_its_first_batch_and_puts_back_its_members()
     events = [
         {"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B1",
          "tip": "t1", "main": "m0", "urgent": False, "by": "tester"},
+        {"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B2",
+         "tip": "t2", "main": "m0", "urgent": False, "by": "tester"},
         {"event": queue_file.BATCH, "at": AT, "state": "built", "id": "B-1", "n": 1,
          "main": "m0", "branch": "queue-B-1",
          "members": [{"round": "r", "stage": "B1", "tip": "t1"}], "candidate": "c1"},
         {"event": queue_file.BATCH, "at": AT, "state": "built", "id": "B-1", "n": 2,
          "main": "m0", "branch": "queue-B-1",
-         "members": [{"round": "r", "stage": "B1", "tip": "t1"}], "candidate": "c2"},
+         "members": [{"round": "r", "stage": "B2", "tip": "t2"}], "candidate": "c2"},
         {"event": queue_file.BATCH, "at": AT, "state": "ended", "id": "B-1",
          "why": "red", "regroups": []},
     ]
@@ -248,4 +250,5 @@ def test_a_batch_id_seen_twice_gives_its_first_batch_and_puts_back_its_members()
     assert queue.batch("B-1") is queue.batches[0]
     assert queue.batches[0].ended is True
     assert queue.member("r", "B1").state == queue_file.QUEUED
+    assert queue.member("r", "B2").state == queue_file.QUEUED
     _same(queue, _reference_fold("proj-a", copy.deepcopy(events)))

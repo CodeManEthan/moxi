@@ -587,6 +587,10 @@ class _Pass:
     # -- the pass ------------------------------------------------------------------------
 
     def run(self) -> None:
+        # A file that takes no event is refused here, before the pass pushes or lands
+        # what it then couldn't record.
+        with queue_file.appending(self.repo, self.env):
+            pass
         if self.ci is not None and not self.recover_move_route():
             return
         self.retry_owed_finishes()
