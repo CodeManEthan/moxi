@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import tomllib
 from importlib import metadata
 from pathlib import Path
@@ -15,7 +16,7 @@ import pytest
 
 from moxi import modules, paths as core_paths
 from moxi.config import Schema
-from moxi_cache import api, claude, clock, module, opencode, timer
+from moxi_cache import api, claude, clock, module, opencode, records, timer
 from moxi_sessions import api as sessions_api
 
 from conftest import claude_config, write_cache_config
@@ -44,7 +45,7 @@ def test_load_finds_the_module_and_its_api():
 def test_interface_1_holds_its_names():
     assert {"read", "KINDS", "CODES", "MISSING", "open_store", "projects_root",
             "clock_records", "asking", "last_requests", "Requests", "SubagentRequest",
-            "REQUESTS_KINDS"} <= set(api.__all__)
+            "REQUESTS_KINDS", "uncovered"} <= set(api.__all__)
     assert api.REQUESTS_KINDS == ("read", "unknown")
     assert "subagents-unreadable" in api.CODES
     assert api.KINDS == ("warm", "cold", "fresh", "no-cache", "unknown")
@@ -241,3 +242,31 @@ def test_cache_publishes_the_harnesses_its_watcher_times():
     assert api.TIMED_HARNESSES == ("claude", "opencode")
     assert set(api.TIMED_HARNESSES) <= set(api.HARNESSES)
     assert "TIMED_HARNESSES" in api.__all__
+
+
+# --- uncovered --------------------------------------------------------------------------------
+
+def put_reading(*, tick_at: float, listed_at: float | None, **more) -> None:
+    path = records.reading_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"v": 1, "pid": 7, "tick_at": tick_at, "listed_at": listed_at,
+                                "stale_after": 30, **more}))
+
+
+def test_uncovered_is_the_readings_while_the_watcher_reads():
+    now = time.time()
+    entry = {"session": "s", "pid": 7, "folder": None}
+    put_reading(tick_at=now, listed_at=now, uncovered=[entry])
+    assert api.uncovered() == [entry]
+    put_reading(tick_at=now, listed_at=now, uncovered=[])
+    assert api.uncovered() == []
+
+
+def test_uncovered_is_none_while_the_watcher_does_not_read():
+    """Whether it covers a session isn't known then, which an empty list would hide."""
+    assert api.uncovered() is None
+    now = time.time()
+    entry = {"session": "s", "pid": 7, "folder": None}
+    for tick_at, listed_at in ((now, now - 600), (now, None), (now - 600, now - 600)):
+        put_reading(tick_at=tick_at, listed_at=listed_at, uncovered=[entry])
+        assert api.uncovered() is None

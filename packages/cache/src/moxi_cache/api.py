@@ -21,6 +21,8 @@ that has cache as an optional module reaches this module only through
   for, so the timer asks about them.
 * `clock_records()`: every clock record the watcher keeps, as written, for display
   (`moxi cache timers` and cache's page both list them through it).
+* `uncovered()`: the live Claude sessions with no clock that no account the watcher
+  watches covers, or None while the watcher isn't reading.
 * `asking(env)`: the names of the timer subscriptions a watcher started now would ask
   about a process with this environment, the list it would write as a clock record's
   `asks`. Starts nothing, writes nothing.
@@ -176,6 +178,21 @@ def clock_records() -> list[dict]:
     return sorted(found, key=lambda record: record["session"])
 
 
+def uncovered() -> list[dict] | None:
+    """The live Claude sessions turns lists that have no clock and that no watched account
+    holds, as the watcher's reading names them, so nothing the timer starts acts on them:
+    `{"session", "pid", "folder"}` each, `folder` the Claude folder the session uses, or
+    None when it can't be read. A list, empty when there is none, while the watcher reads
+    (`records.watching` says `fresh`); None when it has stopped, isn't reading or has
+    written no reading, since whether it covers a session isn't known then.
+    """
+    found = records.reading()
+    if found is None or (records.watching(found, clock_records(), time.time()).outcome
+                         != records.FRESH):
+        return None
+    return found[records.UNCOVERED]
+
+
 def asking(env) -> tuple[str, ...]:
     """What a watcher started now would write as `asks` for a process whose environment is
     `env`: the sorted names of the subscriptions the timer's own check (`timer.load`)
@@ -226,4 +243,5 @@ __all__ = [
     "projects_root",
     "read",
     "segment",
+    "uncovered",
 ]
