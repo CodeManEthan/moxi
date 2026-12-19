@@ -350,7 +350,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     fit = catalog.fit(HARNESS, mode, {**values, "cwd": cwd}, ctx.chosen)
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_wrapper_flags(HARNESS, identity, extra)
-    catalog.refuse_passthrough(HARNESS, extra, mode)
+    catalog.refuse_passthrough(HARNESS, extra, mode,
+                               off_posture=bool(values.get("off_posture")))
     if host and extra and not identity:
         raise NotCarried(catalog.EXTRA,
                          "an OpenCode launch under turns' host takes no flags "

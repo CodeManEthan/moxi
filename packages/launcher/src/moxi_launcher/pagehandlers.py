@@ -2166,7 +2166,9 @@ def launch_request(body: Mapping[str, Any], request_id: str):
             asked_out.append(name)
 
     words, direct = tokens(values, harness, available)
-    parsed = catalog.parse(words, harness, available=available)
+    parsed = catalog.parse(words, harness, available=available,
+                           off_posture=bool(body.get("off_posture", False)),
+                           source="the page")
     sent: dict[str, object] = {**parsed.values, **direct}
     if parsed.extra:
         sent[catalog.EXTRA] = list(parsed.extra)
@@ -2198,6 +2200,7 @@ def launch_request(body: Mapping[str, Any], request_id: str):
                    if name in typed or (name == catalog.EXTRA and extra))
     request = api.LaunchRequest(seat=seat, project_preset=project_preset, typed=typed,
                                 extra=tuple(extra), off_posture=off_posture,
+                                extra_source="the page",
                                 left_out=left_out, filled=filled, request_id=request_id)
     command = ["moxi", "launcher", "run"]
     if seat:
@@ -2836,7 +2839,7 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     if refused:
         return _not_again(refused[0])
     off = presets.off_posture_rows(resolved.harness, resolved.values, resolved.sources,
-                                   defaults)
+                                   defaults, given=resolved.settings)
     return _up(
         request={"seat": handed["seat"], "project_preset": handed["project_preset"],
                  "values": handed_rows(values), "leave_out": leave_out,

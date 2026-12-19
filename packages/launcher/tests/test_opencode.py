@@ -769,7 +769,8 @@ def test_an_opencode_flag_form_the_classifier_does_not_cover_is_refused():
 
 
 def test_a_harness_whose_command_reads_no_camelcase_compares_flags_as_spelled():
-    catalog.refuse_passthrough("codex", ["--dangerouslyBypassApprovalsAndSandbox"])
+    catalog.refuse_passthrough(
+        "codex", ["--dangerouslyBypassApprovalsAndSandbox"], off_posture=True)
     with pytest.raises(catalog.PostureFlag):
         catalog.refuse_passthrough("codex", ["--dangerously-bypass-approvals-and-sandbox"])
 
@@ -840,9 +841,9 @@ def test_a_command_after_a_known_switch_is_still_refused(work, spelled):
 
 
 @pytest.mark.parametrize("extra", [
-    ["--log-level", "DEBUG"], ["--prompt", "fix the build"], ["--mini", "false"],
-    ["--replay-limit", "5", "--mini"], ["models"], ["pr", "12"], ["--", "/some/other"],
-    ["--mini", "--", "serve"], ["--PRINT-LOGS", "/some/other"],
+    ["--log-level", "DEBUG"], ["--mini", "false"],
+    ["--replay-limit", "5", "--mini"], ["models"],
+    ["--PRINT-LOGS", "/some/other"],
     ["--print-Logs", "serve"], ["-vm", "/some/other"],
 ])
 def test_a_flags_value_another_command_or_a_word_after_a_dash_dash_passes_on_in_the_tui(
@@ -851,15 +852,19 @@ def test_a_flags_value_another_command_or_a_word_after_a_dash_dash_passes_on_in_
     assert list(got.argv) == ["opencode", str(work), *extra]
 
 
-def test_a_held_flag_after_dash_dash_sets_no_yargs_key_and_passes_on(work):
-    got = composed(work, target="terminal", extra=["--", "--yolo"])
-    assert list(got.argv) == ["opencode", str(work), "--", "--yolo"]
+@pytest.mark.parametrize("extra", [
+    ["--prompt", "fix the build"], ["pr", "12"], ["--", "/some/other"],
+    ["--mini", "--", "serve"], ["--", "--yolo"],
+])
+def test_a_prompt_or_second_separator_is_refused_in_the_tui(work, extra):
+    with pytest.raises(catalog.PassedPrompt):
+        composed(work, target="terminal", extra=extra)
 
 
 @pytest.mark.parametrize("word", ["/some/other", "serve", "web", "attach"])
-def test_a_headless_launch_passes_a_word_on_as_the_messages(work, word):
-    got = composed(work, brief="hi", target="headless", extra=[word])
-    assert got.mode == "run" and list(got.argv)[-1] == word
+def test_a_headless_launch_refuses_a_passed_on_message(work, word):
+    with pytest.raises(catalog.PassedPrompt):
+        composed(work, brief="hi", target="headless", extra=[word])
 
 
 def test_the_held_and_passed_commands_are_the_ones_opencodes_help_lists():
