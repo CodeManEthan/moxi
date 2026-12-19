@@ -269,6 +269,15 @@ def test_each_output_has_the_id_of_its_call_in_one_read_and_across_small_batches
     assert batches == len(PAIRED) and tuple(got) == whole_read.records
 
 
+@pytest.mark.parametrize("kind", ["SYSTEM_MESSAGE", "CHECKPOINT", "user_input", "NEW_KIND"])
+def test_a_record_of_any_other_type_shows_no_content(kind):
+    [record] = _feed({**RESPONSE, "type": kind, "content": SECRET, "thinking": SECRET,
+                      "tool_calls": [{"name": SECRET, "args": {"command": SECRET}}]})
+    assert isinstance(record, Unmapped) and record.raw_kind == kind
+    assert {"content", "thinking", "tool_calls"} <= set(record.keys)
+    assert SECRET not in json.dumps(to_json(record))
+
+
 def test_the_unmapped_record_survives_its_json_form():
     [record] = _feed(ENTRIES[2])
     back = from_json(to_json(record))
