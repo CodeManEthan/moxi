@@ -374,7 +374,10 @@ under turns' Codex host, with no window, wherever the host can start (turns' `co
 extra installed), so turns reaches it and a steer can go into its turn: the host takes no
 prompt, so the launch's deliverer sends the brief as its first turn, waits for that turn
 to end, records how it ended, and ends the host. Where the host can't start it is
-`codex exec`, and the launch says so in a warning line; `presets check` warns of a
+`codex exec`, and the launch says so in a warning line. On Windows the host can't start
+yet, so with turns' `codex` extra installed a Codex launch in this terminal, or one with a
+comms identity, fails there; a headless one with an identity can still say it started, and
+the error is in its run log. `presets check` warns of a
 rotation entry whose `limit.wrap_marks` can't reach its runs (`wrap-unreachable`). With a
 comms identity it runs comms' wrapper instead (below). `--target slot` starts the session in a tmux slot, and needs
 the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a launch with

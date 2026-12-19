@@ -56,8 +56,9 @@ Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows the daemo
 and the `moxi comms` commands run, and you start the daemon yourself (`moxi-comms-daemon`;
 no service is written, and Ctrl+Break in its console stops it cleanly). A Claude Code
 session there reads the roster at its start, but no mail is delivered into it yet:
-delivery goes through turns' Claude leg, which is POSIX only. The Codex and OpenCode
-wrappers run on Linux, macOS and Windows.
+delivery goes through turns' Claude leg, which is POSIX only. The OpenCode wrapper runs
+on Linux, macOS and Windows. The Codex wrapper runs on Linux and macOS; on Windows it
+doesn't work yet, because turns' Codex host can't start there.
 
 ```sh
 uv tool install moxi
@@ -187,7 +188,8 @@ mark, and that read clears the message's wait.
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
 | Windows: the daemon (started by hand) and the `moxi comms` commands, sending from your own terminal | supported |
 | Windows: delivery into Claude Code sessions | not yet |
-| Windows: the Codex and OpenCode wrappers | experimental |
+| Windows: the Codex wrapper | not yet: turns' Codex host can't start there |
+| Windows: the OpenCode wrapper | experimental |
 | macOS: the daemon, commands, and Codex and OpenCode wrappers | experimental |
 
 ## Commands
@@ -215,7 +217,7 @@ mark, and that read clears the message's wait.
 | `moxi comms reserved renew <name>` | mint a fresh token for a send-only name a module reserved, into this process's credential chain; with `--word`, `<name>` is a word a module declares for scoped senders |
 | `moxi comms migrate [--dry-run]` | move an older comms' files into `comms.db` now (the daemon's start does it too) |
 | `moxi comms claude` | launch a named Claude Code session (also `"$(uv tool dir)/moxi/bin/moxi-comms-claude"`); `--headless` runs one with no window and nobody in it |
-| `moxi comms codex` | launch a named Codex session through Moxi turns' Codex host (experimental) |
+| `moxi comms codex` | launch a named Codex session through Moxi turns' Codex host (experimental; not on Windows yet) |
 | `moxi comms opencode` | launch a named OpenCode session through Moxi turns' OpenCode host, or launch a roster identity (also `"$(uv tool dir)/moxi/bin/moxi-comms-opencode"`; experimental) |
 | `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"` | the daemon, in the foreground |
 | `"$(uv tool dir)/moxi/bin/moxi-comms-provision"` | provision standing identities |
