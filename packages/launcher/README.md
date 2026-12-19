@@ -1971,7 +1971,10 @@ there, and so does one with a window (a terminal or slot target): OpenCode's win
 doesn't show Moxi a half-typed prompt, so turns would hold every clear, compact and
 nudge. A clear never acts on an OpenCode read whose code is `changed` (the next request
 runs on a model picked in the window, whose cache is the session's own); it ends quietly
-`changed`.
+`changed`. An OpenCode launch that names its `model` gets one warning line, and goes on,
+when a row it sets can never act on that model: cache has no lifetime for it (a
+`[[lifetime]]` row in cache's config adds one), it is free, or its cache lasts 360 s or
+less, which leaves `keep_warm` and `compact` no window.
 
 **What a timer ask writes.** cache's timer asks about every session it times,
 launched or not, and the launcher decides from its launch log whether the session is one

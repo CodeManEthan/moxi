@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1108,3 +1109,111 @@ def test_the_cache_rows_off_are_taken_in_every_mode_and_window(work):
     for mode, target in (("interactive", "terminal"), ("run", "headless"),
                          ("host", "terminal"), ("host", "slot")):
         direct(work, mode=mode, target=target, keep_warm="off", recycle_on_expiry="off")
+
+
+# -- the line for a model the cache rows can't act on ---------------------------------------
+
+
+@pytest.fixture
+def lifetimes(monkeypatch):
+    """cache's answers by model: no row, a free row, a short lifetime and a long one. The
+    list returned holds each call."""
+    table = {("google", "gemini-a"): None, ("openrouter", "maker/model-a"): None,
+             ("opencode", "free-a"): 0, ("anthropic", "claude-a"): 300,
+             ("edge", "at-360"): 360, ("openai", "gpt-a"): 1800}
+    asked = []
+
+    def lifetime_s(harness, provider, model):
+        asked.append((harness, provider, model))
+        return table[provider, model]
+
+    cache_is(monkeypatch, SimpleNamespace(lifetime_s=lifetime_s))
+    return asked
+
+
+def cache_is(monkeypatch, api, *, ok: bool = True) -> None:
+    """Make `api` the cache a composer loads; every other module loads as it is."""
+    real = modules.load
+
+    def load(name, **kwargs):
+        if name == "cache":
+            return SimpleNamespace(ok=ok, api=api, reason="")
+        return real(name, **kwargs)
+
+    monkeypatch.setattr(modules, "load", load)
+
+
+BOTH = {"keep_warm": "on", "recycle_on_expiry": "clear"}
+NO_ROW = ("cache has no lifetime for that model (a [[lifetime]] row in cache's config "
+          "adds one)")
+FREE = "the model is free, so cache counts no lifetime for it"
+
+
+def short(seconds: int) -> str:
+    return (f"its cache lasts {seconds} s, and acting before it expires needs more than "
+            "360 s")
+
+
+@pytest.mark.parametrize("model, rows, named_rows, why", [
+    ("google/gemini-a", {"keep_warm": "on"}, "keep_warm", NO_ROW),
+    ("google/gemini-a", {"recycle_on_expiry": "clear"}, "recycle_on_expiry", NO_ROW),
+    ("google/gemini-a", {"recycle_on_expiry": "compact"}, "recycle_on_expiry", NO_ROW),
+    ("openrouter/maker/model-a", BOTH, "keep_warm and recycle_on_expiry", NO_ROW),
+    ("opencode/free-a", {"keep_warm": "on"}, "keep_warm", FREE),
+    ("opencode/free-a", BOTH, "keep_warm and recycle_on_expiry", FREE),
+    ("anthropic/claude-a", {"keep_warm": "on"}, "keep_warm", short(300)),
+    ("anthropic/claude-a", {"recycle_on_expiry": "compact"}, "recycle_on_expiry compact",
+     short(300)),
+    ("anthropic/claude-a", {"keep_warm": "on", "recycle_on_expiry": "compact"},
+     "keep_warm and recycle_on_expiry compact", short(300)),
+    ("anthropic/claude-a", BOTH, "keep_warm", short(300)),
+    ("edge/at-360", {"keep_warm": "on"}, "keep_warm", short(360)),
+])
+def test_a_model_a_cache_row_cant_act_on_gets_one_line_and_launches(
+        work, lifetimes, model, rows, named_rows, why):
+    got = direct(work, model=model, **rows)
+    assert got.warnings == (f"{named_rows} can't act on {model}: {why}",)
+    assert got.mode == "host" and model in got.argv
+    assert {name: got.values[name] for name in rows} == rows
+    provider, _, name = model.partition("/")
+    assert lifetimes == [(HARNESS, provider, name)]
+
+
+@pytest.mark.parametrize("typed", [
+    {"model": "openai/gpt-a", "keep_warm": "on", "recycle_on_expiry": "compact"},
+    {"model": "openai/gpt-a", **BOTH},
+    {"model": "anthropic/claude-a", "recycle_on_expiry": "clear"},
+    {"model": "google/gemini-a", "keep_warm": "off", "recycle_on_expiry": "off"},
+    {"model": "google/gemini-a"},
+    BOTH,
+])
+def test_a_launch_whose_cache_rows_can_act_are_off_or_name_no_model_gets_no_line(
+        work, lifetimes, typed):
+    assert direct(work, **typed).warnings == ()
+
+
+def test_a_named_headless_launch_gets_the_line_too(work, lifetimes):
+    got = named(work, brief="do it", target="headless", headless_exit=["done"],
+                keep_warm="on", model="google/gemini-a")
+    assert got.warnings == (f"keep_warm can't act on google/gemini-a: {NO_ROW}",)
+
+
+def unreadable(harness, provider, model):
+    raise ValueError("the table does not load")
+
+
+@pytest.mark.parametrize("api, ok", [
+    (None, False), (SimpleNamespace(), True), (SimpleNamespace(lifetime_s=unreadable), True),
+], ids=["absent", "older", "unreadable-table"])
+def test_a_cache_that_cant_say_gives_no_line(work, monkeypatch, api, ok):
+    cache_is(monkeypatch, api, ok=ok)
+    assert direct(work, model="google/gemini-a", keep_warm="on").warnings == ()
+
+
+def test_the_line_reads_the_installed_caches_own_table(work):
+    modules.reset()
+    for model, why in (("google/no-such-model", NO_ROW), ("opencode/big-pickle", FREE),
+                       ("anthropic/any-model", short(300))):
+        got = direct(work, model=model, keep_warm="on")
+        assert got.warnings == (f"keep_warm can't act on {model}: {why}",)
+    assert direct(work, model="openai/gpt-6-astra", keep_warm="on").warnings == ()
