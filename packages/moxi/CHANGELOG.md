@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On Windows, Moxi commands started together on a new machine no longer fail with
+  "Permission denied" on the device-id file.
+
 ## 0.1.14 (2026-12-18)
 
 - GitHub's Copilot CLI is a harness the core ships a row for, `copilot`: the agent test
