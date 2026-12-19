@@ -20,6 +20,7 @@
   a Stop that quotes such a steer asks the same. Neither does once the run limit refuses
   the child's tools, except that a child run headless on a Claude host is still asked with
   its calls spent: its endpoint knows only the seconds.
+
 ## 0.2.11 (2026-12-18)
 
 - Known problem: the Codex host doesn't start on Windows yet. It reaches Codex's
