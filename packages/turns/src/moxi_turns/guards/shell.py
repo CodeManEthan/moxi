@@ -484,8 +484,12 @@ _RUNS_NOTHING = frozenset({"}", "fi", "done", "esac", "for", "select", "case", "
 
 
 class _Sh(_Reader):
-    def __init__(self, text: str, marks: list[ShellMark], end: int, lines=None):
+    def __init__(self, text: str, marks: list[ShellMark], end: int, lines=None, *,
+                 discarded: bool = False):
         super().__init__(text, marks, end, lines)
+        #: Whether this reader is only finding where a substitution ends, so no
+        #: one reads the bodies it takes.
+        self.discarded = discarded
         self.restart()
         self.heredocs: list[tuple[_Redir, str, bool]] = []
         #: The open `case`s: "subject", "in", "pattern" or "body" each.
@@ -803,7 +807,8 @@ class _Sh(_Reader):
     def closing(self, i: int) -> int:
         """Where the `)` closing a substitution whose text starts at `i` is, read as the
         shell reads it; the end when none closes it."""
-        return _Sh(self.t, self.marks, self.n, self.lines).read(i, close=True)
+        return _Sh(self.t, self.marks, self.n, self.lines,
+                   discarded=True).read(i, close=True)
 
     def backtick(self, i: int, *, in_double: bool) -> int:
         self.mark("backtick", i)
@@ -883,19 +888,21 @@ class _Sh(_Reader):
         return n, "".join(out)
 
     def value(self, open_position: int, i: int, subs: list[str],
-              split: list[tuple[list[str], str]] | None = None) -> tuple[int, str]:
+              split: list[_Split] | None = None) -> tuple[int, str]:
         """A `${...}` opened at `open_position`, from just inside its brace: where it ends
         and its text from `i` as written, each substitution in it a NUL (its text joins
         `subs`).
 
         Given a `split` list, a closed `${...}` whose operator bash splits its default or
-        alternate for (`_SPLIT_VALUE`) adds to it that text's words and the text itself,
-        quotes taken off and each substitution a NUL. The words are split at its unquoted
-        blanks; one that starts or ends with a blank comes with an empty word there, so
-        the word around it is joined only where bash joins it. With `=` or `:=` bash
-        splits the value it assigned, so a quoted blank splits too. A `${...}` of this kind
-        inside it gives its own words where it stands outside quotes, and its text as one
-        piece inside them; any other `${...}` inside it is kept as written."""
+        alternate for (`_SPLIT_VALUE`) adds to it a `_Split` that holds the parts of that
+        text in order, each a (kind, text) pair, a `_Split` or a list of pairs, with
+        quotes taken off and each substitution a NUL. Its blanks are parts of their own
+        kind; one that starts or ends with a blank comes with an empty word there when
+        its words are made, so the word around it is joined only where bash joins it.
+        With `=` or `:=` bash splits the value it assigned, so a quoted blank splits
+        too. A `${...}` of this kind inside it stands as its own `_Split` where it
+        stands outside quotes, and as one part of a quoted run's list inside them; any
+        other `${...}` inside it is kept as written."""
         t, n = self.t, self.n
         out: list[str] = []
         found, words_from = None, n
@@ -943,7 +950,7 @@ class _Sh(_Reader):
                 i = j + 1
                 continue
             if c == '"':
-                piece: list = []
+                piece: list[tuple[str, str | _Split]] = []
                 i = self.value_double(i, subs, out, piece if reading else None)
                 if reading:
                     parts.append(("quoted", piece))
@@ -960,12 +967,13 @@ class _Sh(_Reader):
         return n, "".join(out)
 
     def value_double(self, i: int, subs: list[str], out: list[str],
-                     piece: list[str] | None = None) -> int:
+                     piece: list[tuple[str, str | _Split]] | None = None) -> int:
         """A `"..."` inside `${...}` at `i`, read as `double` reads one, so a `'` or `}`
         in it is an ordinary character: where it ends, with its text as written on `out`
-        and each substitution's text on `subs`. Given a `piece` list, its text as bash
-        gives it goes there too: escapes taken off, each substitution a NUL, and a
-        `${...}` whose default bash splits given as that default's text, unsplit."""
+        and each substitution's text on `subs`. Given a `piece` list, the parts of its
+        text as bash gives it go there too, each a (kind, text) pair whose text is a
+        string or a `_Split`: escapes taken off, each substitution a NUL, and a
+        `${...}` whose default bash splits standing as its own `_Split`."""
         t, n = self.t, self.n
         out.append('"')
         i += 1
@@ -1102,8 +1110,10 @@ class _Sh(_Reader):
         t = self.t
         r.body = t[start:end]
         # For `<<-` the shell drops the leading tabs of each body line before it reads it.
+        # A reader only finding a substitution's end keeps its bodies unread, so it
+        # leaves that work undone.
         if quoted:
-            r.input = _untab(r.body) if r.strip else r.body
+            r.input = _untab(r.body) if r.strip and not self.discarded else r.body
             return
         # An unquoted body as the shell expands it: only `$`, backticks and `\\` act. Its
         # substitutions are found by a reader of the body alone, which marks nothing.
@@ -1127,7 +1137,7 @@ class _Sh(_Reader):
                 out.append(c)
                 i += 1
                 continue
-            out.append(_untab(t[i:j]) if r.strip else t[i:j])
+            out.append(_untab(t[i:j]) if r.strip and not self.discarded else t[i:j])
             i = j
         r.input = "".join(out)
 
