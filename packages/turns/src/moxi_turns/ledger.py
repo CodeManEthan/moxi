@@ -86,6 +86,15 @@ class Turn:
     reply_text: str | None = None
     #: The `id()`s of `turn` rows that asked for `reply_text` at this turn's end.
     reply_text_askers: frozenset[int] = field(default_factory=frozenset, repr=False)
+    #: When each steer that started the run limit's seconds again did so (wall clock), by
+    #: delivery id. A steer the harness does not take is removed from it.
+    limit_restarts: dict[str, float] = field(default_factory=dict, repr=False)
+
+    @property
+    def limit_started_at(self) -> float | None:
+        """The latest time the run limit's seconds started again in this turn, or None
+        when they count from `started_at`."""
+        return max(self.limit_restarts.values(), default=None)
 
 
 class TurnLedger:
