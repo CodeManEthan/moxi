@@ -3,13 +3,16 @@ tests of what memory does beside one: its announcement names no interface 13, it
 lacks interface 13's names, and its `named_under` takes neither `exceptions` nor
 `strict`."""
 
+import importlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
 from moxi import modules
-from moxi_sessions import api, module
+from moxi_sessions import api
 
+#: sessions' announcement, where `moxi.modules` reads the interfaces it offers.
+announcement = importlib.import_module("moxi_sessions.module")
 #: The names interface 13 adds to sessions' API.
 ADDED = ("changed_env", "find_loopback")
 
@@ -23,7 +26,7 @@ def sessions_at_12() -> Iterator[None]:
         return real(call, roots, reach=reach, escapes=escapes)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(module, "INTERFACES", frozenset(range(2, 13)))
+        patch.setattr(announcement, "INTERFACES", frozenset(range(2, 13)))
         for name in ADDED:
             patch.delitem(api._HOMES, name, raising=False)
             patch.delattr(api, name, raising=False)
