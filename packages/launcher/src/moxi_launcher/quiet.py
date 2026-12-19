@@ -423,14 +423,15 @@ class Watch:
 
     Opens turns' `watch()` on the session and reads its events on a thread of its own, so
     a caller can re-read the pane between events (turns' iteration blocks with no bound).
-    It keeps the latest turn number, the latest turn no delivery opened (its number,
-    `person_turn_number`, and its time, `person_turn_at`: its end, or its start while it is open),
+    It keeps the latest turn number, the latest turn it saw end (`ended_number`), the latest
+    turn no delivery opened (its number, `person_turn_number`, and its time,
+    `person_turn_at`: its end, or its start while it is open),
     and `gone` (the reason, once the session or the watch ended). `wait(seen, timeout)`
     blocks until an event past the count `seen` arrives, or the timeout. Raises turns'
     error when the watch can't start. Close it, or use it as a context manager.
 
-    `person_turn_number` names a turn the caller knows no delivery opened, which may have ended
-    before the watch began, and `person_turn_at` the time of one an earlier watch saw.
+    `person_turn_number` names a turn the caller counts as one no delivery opened, which may
+    have ended before the watch began, and `person_turn_at` the time of one an earlier watch saw.
     """
 
     def __init__(self, session: Any, *, clock: Callable[[], float] = time.time,
@@ -450,6 +451,8 @@ class Watch:
         if self._person_open:
             self.person_turn_number = self.turn_number
             self.person_turn_at = _latest(self.person_turn_at, facts.turn.started_at)
+        #: The number of the latest turn the watch saw end, else None.
+        self.ended_number: int | None = None
         self.gone: str | None = None
         self.events = 0
         self._changed = threading.Condition()
@@ -488,8 +491,8 @@ class Watch:
                     self.person_turn_number = event.turn_number
                     self.person_turn_at = self._clock()
             elif kind == "TurnEnded":
-                self.turn_number = event.turn_number
-                if self._person_open:
+                self.turn_number = self.ended_number = event.turn_number
+                if self._person_open or event.turn_number == self.person_turn_number:
                     self._person_open = False
                     self.person_turn_at = self._clock()
             elif kind == "Gone":

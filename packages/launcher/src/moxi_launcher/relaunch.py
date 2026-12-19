@@ -46,7 +46,7 @@ background shell never refuses: the exit dialog stops it). Then it prints the ar
 and the agent ends its turn, making no further tool call; the job waits for the session
 to be quiet. The run records the turn the agent asked in and whether a delivery opened it
 (the event `ASKED_IN`), since the job may start after that turn has ended: where none did,
-the person has `relaunch.person_s` from its end. Any later turn calls the run off, and the
+or turns can't say yet, the person has `relaunch.person_s` from its end. Any later turn calls the run off, and the
 agent brings its handoff up to date and arms again. The armed text names the model the session comes back on.
 
 **A director's call** needs comms: the caller's identity, proven by its session's claim
@@ -221,7 +221,8 @@ def arm_self(handoff: str, *, dry_run: bool = False,
                 gone=lambda j: job.gone(j, slots_api=api), run_id=run_id)
             store.add_run_event(c, run.run_id, ASKED_IN,
                                 {"turn_number": number,
-                                 "no_delivery": quiet.person_turn(facts.turn)})
+                                 "no_delivery": None if facts.turn is None
+                                 else quiet.person_turn(facts.turn)})
             failed = start_job(c, run, "relaunch", api, env)
             if failed is not None:
                 return failed
@@ -785,7 +786,8 @@ def run_next(run: store.Run) -> str | None:
 #: The run event naming an entry turns judged stale that the relaunch went past.
 PASSED_STALE = "passed-stale"
 #: The run event naming the turn a self relaunch was asked in, and whether it is one no
-#: delivery opened.
+#: delivery opened (`no_delivery`; None when turns could not say: the turn not yet tied to
+#: what opened it, or none open).
 ASKED_IN = "asked-in"
 
 

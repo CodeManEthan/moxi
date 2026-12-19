@@ -359,6 +359,14 @@ def test_a_self_arm_records_whether_a_delivery_opened_the_turn_it_was_asked_in(
     assert event.detail == {"turn_number": 4, "no_delivery": no_delivery}
 
 
+@pytest.mark.parametrize("turn_open", [True, False])
+def test_a_self_arm_whose_turn_is_not_tied_yet_records_its_opener_as_not_known(
+        conn, tmp_path, turn_open):
+    result = arm(conn, handoff(tmp_path), session=FakeSession(turn_open=turn_open))
+    [event] = store.run_events(conn, result.run.run_id)
+    assert event.detail == {"turn_number": 4, "no_delivery": None}
+
+
 def test_a_dry_run_arm_writes_nothing(conn, tmp_path):
     slots_api = FakeSlots()
     result = arm(conn, handoff(tmp_path), slots_api=slots_api, dry_run=True)

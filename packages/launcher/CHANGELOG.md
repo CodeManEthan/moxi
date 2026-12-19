@@ -6,7 +6,7 @@
   delivery opened, where it counted from that turn's start and could exit right after a
   long answer. Any turn after the one the agent asked in now calls the relaunch off: the
   run ends `changed`, word `later-turn`, and the session is told to bring its handoff up
-  to date and run the command again.
+  to date and run the command again, once no turn is open and unless it already has.
 
 ## 0.1.5 (2026-12-18)
 

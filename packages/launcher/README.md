@@ -1571,7 +1571,12 @@ harness opened itself, so a turn no delivery opened counts as a person's. Any tu
 the one the agent asked in calls the relaunch off: a message, a person's prompt, or the
 completion notice of a background shell or a subagent. The handoff doesn't know of it, so
 the run ends `changed` (`later-turn`) with the session left as it was, and the session is
-told to bring its handoff up to date and run the command again.
+told to bring its handoff up to date and run the command again. That note waits until no
+turn is open, for up to `relaunch.wait_s`, and isn't sent once the agent has asked again, so
+the launcher's own word never calls off the next relaunch. One gap is left: when the
+session's turns endpoint is replaced while the turn the agent asked in is still open, and
+that turn ends before the new endpoint is up, the next turn is taken for the one the agent
+asked in and doesn't call the relaunch off.
 
 Before it touches the session, a relaunch checks that its own launch, on the model it
 comes back on, would be accepted now: at the arm, at a director's call, again in the job
