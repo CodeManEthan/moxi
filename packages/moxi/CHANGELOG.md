@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.14 (2026-12-18)
+
+- GitHub's Copilot CLI is a harness the core ships a row for, `copilot`: the agent test
+  names a command its tools run, lines and pages call it Copilot CLI,
+  `moxi.harnesses.own_dir("copilot")` finds its folder (`COPILOT_HOME`, else
+  `~/.copilot`), and the terminal record holds `COPILOT_HOME`.
 - `moxi.proc.run(..., terminal=True)` takes `keys`, a callable shown the terminal's plain
   text that returns what to type into its input (bytes, or text as UTF-8): on Linux and
   macOS through the pseudo-terminal, written non-blocking, and on Windows through the
