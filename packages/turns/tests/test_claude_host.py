@@ -418,6 +418,159 @@ def test_a_new_session_runs_its_first_turn_with_the_text_on_stdin(host):
     assert message["parent_tool_use_id"] is None and uuid.UUID(message["uuid"])
 
 
+@pytest.mark.parametrize("text,written", [
+    ("a plain note", "a plain note"),
+    ("see /home/you/log, a@b.co and @types/node", "see /home/you/log, a@b.co and @types/node"),
+    ("@decorator and a path with no mark: /home/you/x", "@decorator and a path with no mark: /home/you/x"),
+    ("/some words", "Message from page:\n\n/some words"),
+    ("  /some words", "Message from page:\n\n  /some words"),
+    ("\ufeff/some words", "Message from page:\n\n\ufeff/some words"),
+    ("\n\t/some words", "Message from page:\n\n\n\t/some words"),
+    ("/home/you/log is the log", "Message from page:\n\n/home/you/log is the log"),
+])
+def test_the_text_the_host_writes(text, written):
+    harness = ClaudeHostHarness.__new__(ClaudeHostHarness)
+    msg = claude_host._Msg("u1", "d1", "deliver", text, by="page")
+    message = harness._message(msg, "later")
+    assert message["text_not_typed"] is True
+    assert message["message"] == {"role": "user", "content": written}
+
+
+def test_a_sender_name_for_the_first_line_is_cleaned_and_cut():
+    harness = ClaudeHostHarness.__new__(ClaudeHostHarness)
+    by = "a\nb\rc\x01d\x85e\x9bf\u2028g\u2029h" + "x" * 80
+    msg = claude_host._Msg("u1", "d1", "deliver", "/words", by=by)
+    content = harness._message(msg, "later")["message"]["content"]
+    assert content == f"Message from {'abcdefgh' + 'x' * 56}:\n\n/words"
+    plain = claude_host._Msg("u2", "d2", "deliver", "/words")
+    assert harness._message(plain, "later")["message"]["content"] == \
+        "Message:\n\n/words"
+
+
+def _field_harness(tmp_path, monkeypatch, rows, *, version="2.1.999"):
+    harness = ClaudeHostHarness.__new__(ClaudeHostHarness)
+    harness.session_id = SID
+    harness.env = dict(os.environ)
+    harness.trouble = None
+    harness._field_done = False
+    harness._field_version = version
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("".join(json.dumps(row) + "\n" for row in rows),
+                          encoding="utf-8")
+    written = []
+    monkeypatch.setattr("moxi_turns.claude_endpoint.find_record",
+                        lambda session_id, env=None: [transcript])
+    monkeypatch.setattr(claude_host, "_write_field_record",
+                        lambda v, *, marked, env: written.append((v, marked)))
+    turn = claude_host._Turn("r1t1", "d1")
+    turn.uuids = {"u1"}
+    return harness, turn, written
+
+
+def test_the_transcript_mark_reads_each_case(tmp_path):
+    marked = tmp_path / "marked.jsonl"
+    marked.write_text(json.dumps({"uuid": "u1", "textNotTyped": True}) + "\n")
+    plain = tmp_path / "plain.jsonl"
+    plain.write_text(json.dumps({"uuid": "u1"}) + "\n")
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text(json.dumps({"uuid": "other"}) + "\n")
+    assert claude_host.transcript_mark([marked], {"u1"}) == "marked"
+    assert claude_host.transcript_mark([plain], {"u1"}) == "unmarked"
+    assert claude_host.transcript_mark([empty], {"u1"}) == "none"
+    assert claude_host.transcript_mark([tmp_path], {"u1"}) == "unreadable"
+
+
+def test_a_marked_row_is_recorded_without_a_warning(tmp_path, monkeypatch, caplog):
+    harness, turn, written = _field_harness(
+        tmp_path, monkeypatch, [{"uuid": "u1", "textNotTyped": True}])
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude.host"):
+        harness._check_field(turn)
+    assert written == [("2.1.999", True)]
+    assert harness.trouble is None
+    assert not caplog.records
+
+
+def test_an_unmarked_row_warns_once(tmp_path, monkeypatch, caplog):
+    harness, turn, written = _field_harness(tmp_path, monkeypatch, [{"uuid": "u1"}])
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude.host"):
+        harness._check_field(turn)
+        harness._check_field(turn)
+    assert written == [("2.1.999", False)]
+    assert harness.trouble is not None and "2.1.999" in harness.trouble
+    assert len(caplog.records) == 1
+
+
+def test_no_row_and_an_unreadable_transcript_say_nothing(tmp_path, monkeypatch):
+    harness, turn, written = _field_harness(
+        tmp_path, monkeypatch, [{"uuid": "other", "textNotTyped": True}])
+    harness._check_field(turn)
+    assert written == [] and harness.trouble is None and not harness._field_done
+    monkeypatch.setattr("moxi_turns.claude_endpoint.find_record",
+                        lambda session_id, env=None: [tmp_path])
+    harness._check_field(turn)
+    assert written == [] and harness.trouble is None and not harness._field_done
+
+
+def test_the_field_record_round_trips(tmp_path):
+    env = {"MOXI_TURNS_STATE_HOME": str(tmp_path)}
+    claude_host._write_field_record("2.1.999", marked=True, env=env)
+    record = claude_host.read_field_record(env)
+    assert record["version"] == "2.1.999" and record["marked"] is True
+    assert claude_host.read_field_record({"MOXI_TURNS_STATE_HOME": str(tmp_path / "no")}) is None
+
+
+@needs_endpoint
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_turns_end_checks_the_transcript_and_publishes_what_it_warns(
+        host, tmp_path, monkeypatch, marked):
+    hosted = host()
+    transcript = tmp_path / "transcript.jsonl"
+
+    def rows_of_what_was_written(session_id, env=None):
+        mark = {"textNotTyped": True} if marked else {}
+        transcript.write_text("".join(
+            json.dumps({"uuid": line["uuid"], **mark}) + "\n"
+            for line in hosted.written() if line.get("uuid")), encoding="utf-8")
+        return [transcript]
+
+    monkeypatch.setattr("moxi_turns.claude_endpoint.find_record",
+                        rows_of_what_was_written)
+    hosted.ended(hosted.deliver("some words", by="page"))
+    # The check follows the turn's end, so its record is waited for.
+    record = _until(lambda: claude_host.read_field_record(hosted.harness.env))
+    assert record and record["marked"] is marked
+
+    def published():
+        return json.loads(hosted.endpoint.hello_path.read_text(encoding="utf-8")).get("trouble")
+
+    if marked:
+        assert "trouble" not in hosted.endpoint.session() and published() is None
+    else:
+        line = _until(published)
+        assert line and "left no mark" in line
+        assert hosted.endpoint.session()["trouble"] == line
+
+
+@needs_endpoint
+def test_a_delivery_and_a_steer_are_each_written_as_plain_text(host):
+    hosted = host()
+    handed = hosted.deliver("/some words [[sleep 1.5]]", by="page")
+    assert isinstance(hosted.endpoint.wait(handed.id, "started", WAIT_S), Started)
+    steer = hosted.endpoint.steer("/more words", by="page")
+    assert isinstance(hosted.endpoint.wait(steer.id, "started", WAIT_S), Started)
+    assert hosted.ended(handed).outcome == "answer"
+    assert hosted.ended(steer).outcome == "answer"
+    written = [m for m in hosted.written() if m["type"] == "user"]
+    assert [m["text_not_typed"] for m in written] == [True, True]
+    assert [m["message"]["content"] for m in written] == [
+        "Message from page:\n\n/some words [[sleep 1.5]]",
+        "Message from page:\n\n/more words"]
+    assert hosted.endpoint.delivery_text(handed.id) == "/some words [[sleep 1.5]]"
+    assert [p.opens for p in hosted.named("prompt")] == [True, False]
+    assert [p.text for p in hosted.named("prompt")] == [
+        "/some words [[sleep 1.5]]", "/more words"]
+
+
 @needs_endpoint
 def test_load_and_ready_come_once_with_the_first_runs_source_and_its_context(host):
     hosted = host(hold_s=0.2)
@@ -1176,11 +1329,13 @@ def test_a_run_that_exits_before_taking_a_delivery_in_hands_it_to_the_next(strea
                                                                           monkeypatch):
     harness, run, ep, written, clock = stream
     msg = _write(harness, run, "mail")
+    msg.by = "page"
     carried = []
     monkeypatch.setattr(harness, "_write_in_a_run", carried.append)
     harness._on_exit(run, 0)
     assert _until(lambda: carried, 5)
     assert carried[0].delivery_id == "mail" and carried[0].uuid == msg.uuid
+    assert carried[0].by == "page"
     assert ep.named("lost") == []
 
 

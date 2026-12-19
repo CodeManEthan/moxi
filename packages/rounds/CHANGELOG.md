@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A lander pass reads the queue's record once, however many notices are kept: the lander
+  keeps the events it has parsed and parses only what was appended since, and folding
+  them takes time in step with the file. A notice's result is written only after a second
+  look under the file's lock, and after `--drop-undelivered` only a result that reached
+  someone is, so a dropped notice is not listed as undelivered again. Nothing is appended
+  to a queue file that ends in a line with no line end.
+
 ## 0.1.6 (2026-12-18)
 
 - A round's own step gets a scratch folder at `<cache dir>/step-scratch/<project>/<slug>/<step>`,

@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- A delivery to an ACP session that isn't from the Sessions page and starts with `/` goes
+  in as plain text, under a line naming its sender. What you type on the page goes as typed.
+  A prompt that ends with nothing from the agent is reported to its sender as unanswered.
+- OpenCode runs under the shared ACP host. Its profile lays the session's instructions, MCP
+  servers and guarded permissions over the `OPENCODE_CONFIG_CONTENT` you export and loosens
+  no ask or deny of yours; a value that isn't a JSON object refuses the launch. Permission
+  answers carry ACP's `optionId`. Call-step guards match OpenCode's tools by name, and a
+  guard with only an `acp` row by the call's kind.
+- An OpenCode ACP launch is refused before anything starts when a call-step guard covers one
+  of OpenCode's own tools and turns' OpenCode plugin won't load in it. The launch and
+  `moxi doctor turns` give the same reason and the way out. A launch waits up to 180 seconds
+  for OpenCode to install what its plugins need.
+- A time limit on an OpenCode command ends everything the command started, on Windows too.
+
+## 0.2.12 (2026-12-19)
+
+- `Session.steer` and the wire's `steer` take `restart_limit`, which says the text is a
+  prompt the person typed. In a child that owes its parent a report, the run limit's
+  seconds count again from that steer, for the run-limit guard, the child's Stop and the
+  refusal of late steers alike; the child reads one line naming its seconds, and the
+  seconds' warning can come again. The calls used stay counted. `Delivery.limit_restarted`
+  says whether the seconds started again. They do on Claude Code and Pi sessions with an
+  endpoint of their own; not for a child run headless on a Claude host, nor for one that
+  reports to its caller. A steer the harness does not take brings the earlier start back.
+- The child's endpoint then tells its parent's, through the new call
+  `invocation.renew_life` (`Session.renew_life`), so the child's life bound there counts
+  again too: at once, and again when the harness takes the steer. Where the parent's
+  endpoint is too old for the call, or has not answered, nothing restarts and the steer
+  goes in as before. The module's interface number is 8.
+- The first report a child hands in after such a steer is answered with a request to
+  search for the prompt and send a new report, where before it was only told to stop, and
+  a Stop that quotes such a steer asks the same. Neither does once the run limit refuses
+  the child's tools, except that a child run headless on a Claude host is still asked with
+  its calls spent: its endpoint knows only the seconds.
+
 ## 0.2.11 (2026-12-18)
 
 - Known problem: the Codex host doesn't start on Windows yet. It reaches Codex's

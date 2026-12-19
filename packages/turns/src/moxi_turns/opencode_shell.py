@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import PurePath
@@ -100,24 +99,23 @@ def pinned_shell(config: Mapping[str, object], env: Mapping[str, str], *,
     return None
 
 
-def _config(binary: str, env: Mapping[str, str], *, run=subprocess.run,
+def _config(binary: str, env: Mapping[str, str], *, run=None,
             timeout_s: float = CONFIG_WAIT_S) -> dict | None:
-    try:
-        proc = run([binary, "debug", "config"], capture_output=True, text=True,
-                   env=dict(env), timeout=timeout_s, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
+    from .opencode import run_opencode
+
+    code, text = (run or run_opencode)(binary, ["debug", "config"], env=env,
+                                       cwd=os.getcwd(), timeout_s=timeout_s)
+    if code != 0:
         return None
-    if proc.returncode != 0:
-        return None
     try:
-        value = json.loads(proc.stdout)
+        value = json.loads(text)
     except (TypeError, ValueError):
         return None
     return value if isinstance(value, dict) else None
 
 
 def command_lookup(binary: str, version: str, env: Mapping[str, str] | None = None, *,
-                   config_run=subprocess.run, lookup_run=None,
+                   config_run=None, lookup_run=None,
                    system: str | None = None, which=shutil.which,
                    isfile=os.path.isfile) -> codex_shell.CommandLookup:
     """Resolve bare ``moxi`` in the shell an OpenCode agent command will use."""

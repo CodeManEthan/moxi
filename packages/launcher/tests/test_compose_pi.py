@@ -139,7 +139,8 @@ def test_the_order_covers_every_row_pi_s_catalog_spells():
 
 
 def test_extra_flags_go_after_the_rows_and_before_the_message():
-    got = compose.compose(values(extra_flags=["--offline"]), ctx(brief="hi"))
+    got = compose.compose(values(extra_flags=["--offline"], off_posture=True),
+                          ctx(brief="hi"))
     assert list(got.argv[-4:-1]) == ["--offline", "--", pi.FIRST_TURN_LINE]
 
 

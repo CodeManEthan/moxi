@@ -239,12 +239,83 @@ def verb(capsys, label="phone"):
 def test_the_registry_loads_comms_with_its_gate_from_the_entry_point(registry):
     entry = comms_entry(registry)
     assert entry.state == "started" and entry.distribution == "moxi-comms"
+    assert entry.provider.reply_key == "wake" and callable(entry.provider.reply_line)
+    assert comms("connector").COMMS.tools.tells_wake is False
     gates = dict(registry.gates())
     assert gates["comms"] is entry.provider.gate
     gate = comms("connector.gate")
     assert (gates["comms"].peer, gates["comms"].shell) == (gate.peer, gate.shell)
     assert [name for name, (module, _) in registry.tools().items()
             if module == "comms"] == NAMES
+
+
+def test_comms_reply_line_names_its_identity_and_no_other_call_chat(registry):
+    line = comms_entry(registry).provider.reply_line(None)
+    assert line is not None and f"startup identifier is {ME}" in line
+    assert comms_entry(registry).provider.reply_line("call-chat") is None
+
+
+@pytest.mark.parametrize("word", ["failing", "fell-back", "missing", "stale"])
+@pytest.mark.parametrize("length", [10, 64, 1000])
+def test_comms_line_reaches_an_answer_in_every_state_whatever_its_identitys_length(
+        rig, word, length):
+    """64 characters is the longest identifier `startup` takes, and is shown whole. The
+    config sets no limit, so a longer name is cut and the rest of the line still comes."""
+    from moxi_connector.provider import IDENTIFIER_MAX_CHARS, Provider
+    from moxi_connector.providers import Registry
+
+    address, config = comms("chat_address"), comms("config")
+    me = "a" * length
+    config.check_text(f'[connector]\nidentity = "{me}"\n')
+    first, second = "session_" + "d4" * 12, "session_" + "a1" * 12
+    if word != "missing":
+        address.record_session(me, first)
+
+    def change(doc):
+        if word == "fell-back":
+            address.ended(doc, first, address.ACCEPTED, 0)
+            doc = address.with_session(doc, me, second, 0)
+        address.ended(doc, doc["session"],
+                      address.BAD if word == "failing" else address.GONE, 0, "archived")
+        return doc
+
+    if word != "missing":
+        address.update(change)
+    assert address.wake_state(address.read(), me) == word
+    state, provider = comms("connector").build()
+    state.config, state.env = config.ConnectorConfig(identity=me), dict(os.environ)
+    asked = Registry.of({"comms": Provider(reply_key=provider.reply_key,
+                                           reply_line=provider.reply_line)})
+
+    async def main():
+        await asked.start({})
+        got = await asked.reply_lines(None)
+        await asked.stop()
+        return got
+
+    line = asyncio.run(main())["wake"]
+    before, _, after = address.wake_line(me).partition(me)
+    assert line.startswith(before) and line.endswith(after)
+    shown = line[len(before):len(line) - len(after)]
+    if length <= IDENTIFIER_MAX_CHARS:
+        assert shown == me
+    else:
+        assert shown.endswith("a…") and me.startswith(shown[:-1])
+
+
+def test_new_comms_keeps_its_own_line_with_an_older_connector():
+    connector = comms("connector")
+    current = modules.load("connector", interface=9).api
+
+    class OldApi:
+        def __getattr__(self, name):
+            if name == "REPLY_LINE_MAX_CHARS":
+                raise AttributeError(name)
+            return getattr(current, name)
+
+    state, provider = connector.build(OldApi())
+    assert provider.reply_key is None and provider.reply_line is None
+    assert not connector.has_reply_line(state.api)
 
 
 @pytest.mark.parametrize("where", ["inside", "unplaced"])
@@ -436,7 +507,8 @@ def test_the_full_sign_in_then_comms_tools_reach_the_daemon(running, walk, regis
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=6)),
                               schemas, "check_messages")
         assert got["structuredContent"]["messages"] == []
-        assert got["content"][0]["text"] == "No unread messages."
+        wake = got["structuredContent"]["wake"]
+        assert got["content"][0]["text"] == f"No unread messages.\n\n{wake}"
     calls = [r for r in d.host.calllog.rows if r.get("kind") == "request"
              and r.get("route") == "mcp" and r.get("tool")]
     assert {r["tool"] for r in calls} == {"agents", "send", "check_messages"}
@@ -653,7 +725,9 @@ def test_arguments_outside_comms_schema_never_reach_comms(door, registry, rig):
             result = got.json()["result"]
             assert result["isError"], (name, args)
             assert result["structuredContent"]["refusal"] == "invalid-arguments", (name, args)
-            assert result["structuredContent"]["message"] == result["content"][0]["text"]
+            structured = result["structuredContent"]
+            assert result["content"][0]["text"] == \
+                f'{structured["message"]}\n\n{structured["wake"]}'
             jsonschema.validate(result["structuredContent"], schemas[name])
         await d.close()
         return d

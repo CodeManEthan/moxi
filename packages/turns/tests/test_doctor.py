@@ -68,11 +68,27 @@ def registry(monkeypatch):
     return holder
 
 
+def test_the_transcript_mark_row_reads_the_last_record(monkeypatch):
+    from moxi_turns import claude_host
+
+    monkeypatch.setattr(claude_host, "read_field_record", lambda env=None: None)
+    row = doctor._field_row()
+    assert (row.state, row.detail) == ("ok", "not seen yet")
+    monkeypatch.setattr(claude_host, "read_field_record",
+                        lambda env=None: {"version": "2.1.999", "marked": True})
+    row = doctor._field_row()
+    assert row.state == "ok" and "2.1.999" in row.detail
+    monkeypatch.setattr(claude_host, "read_field_record",
+                        lambda env=None: {"version": "2.1.999", "marked": False})
+    row = doctor._field_row()
+    assert row.state == "warn" and "2.1.999" in row.detail
+
+
 def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -127,6 +143,12 @@ def test_an_endpoint_that_dropped_a_tools_input_and_result_gets_a_warn_row(
     assert "a.rows:after 1, cloud.rows:after 2" in row.detail and "4 MiB" in row.detail
 
 
+def only_profile(monkeypatch, profile):
+    """Make `profile` the one ACP profile, without the ones turns ships."""
+    monkeypatch.setattr(profiles, "_load", lambda: None)
+    monkeypatch.setattr(profiles, "_PROFILES", {profile.name: profile})
+
+
 def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     profile = profiles.Profile(
         name="sample",
@@ -135,7 +157,7 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
         tested="1.2.3",
         version_cmd=("sample-acp", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/sample-acp")
     monkeypatch.setattr(
         moxi_proc, "run",
@@ -169,7 +191,7 @@ def test_the_base_acp_row_versions_the_command_in_use(
         tested="9.9",
         version_cmd=("npx", "-y", "@example/acp@1.0.0", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: found)
     seen = []
 
@@ -201,11 +223,13 @@ def test_an_override_replaces_a_separate_default_version_command(
         tested="9.9",
         version_cmd=("python", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(
         doctor, "_found_command",
         lambda word: word if os.path.dirname(word) else f"/tools/{word}",
     )
+    monkeypatch.setattr(profiles.shutil, "which", lambda word, path=None: word
+                        if os.path.dirname(word) else f"/tools/{word}")
     seen = []
 
     def run(cmd, **_kwargs):

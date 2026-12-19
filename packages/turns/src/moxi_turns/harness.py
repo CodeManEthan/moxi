@@ -330,6 +330,10 @@ class Harness:
     #: when it sets none. The endpoint keeps its Stop bound, plus the `STOP_MARGIN_S`
     #: each layer above it waits, within it.
     stop_ceiling_s: float | None = None
+    #: Whether the calls this harness gives turns' guards read when the run limit's
+    #: seconds last started (`ToolCall.limit_started_at`). Where they don't, the guard
+    #: counts from the turn's start, so the endpoint never starts the limit again.
+    guards_read_restarts: bool = False
 
     def attach(self, endpoint) -> None:
         self.endpoint = endpoint
