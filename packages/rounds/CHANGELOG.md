@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `notices.tell_stalls` (true by default) turns off the stall part of the notice timer
+  alone. While it is false the timer closes install steps, retries notices and starts
+  ready stages, but reads no round for stalls, and `next`, the list and the page show
+  none, those found before included.
+- The notice timer retries a repo's lander notices only when one is owed: comms has a
+  send left to try, holds a result the queue file lacks, a row was never submitted, or
+  comms can't say what it keeps. A pass with nothing owed reads each repo's queue file
+  and comms' record of its notices once.
+
 ## 0.1.6 (2026-12-18)
 
 - A round's own step gets a scratch folder at `<cache dir>/step-scratch/<project>/<slug>/<step>`,
