@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.12 (2026-12-18)
+
 - With turns installed, the Sessions page gains `Waiting on you` above the list and
   each session page, and a live chat before a main session's stored transcript: every
   permission option the agent offers, questions drawn from their schema and checked
