@@ -6,6 +6,8 @@
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.
 
+## 0.3.3 (2026-12-19)
+
 - When mail can no longer wake the chat in the Claude apps, comms says so. Each answer of
   its four connector tools ends with one line telling that chat to call `startup` with its
   own current session id; a send to the name answers `waiting` with the reason, where it
@@ -20,6 +22,8 @@
   session id the chat gave: that mail can wake the chat, that the id was refused before,
   that the `claude` command can't be found or started, or that the id isn't tested yet. It
   rings nothing to find out.
+- 0.3.2 never reached PyPI: one of its tests was out of date and stopped the release. This
+  version holds its changes too.
 
 ## 0.3.2 (2026-12-18)
 
