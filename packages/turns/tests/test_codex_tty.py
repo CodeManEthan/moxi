@@ -36,7 +36,7 @@ def test_a_codex_that_lists_no_such_feature_is_absent(fake, tmp_path):
     assert got == Answer(ABSENT)
 
 
-def test_it_is_asked_with_the_callers_flags_and_folder(fake, tmp_path):
+def test_it_is_asked_with_the_callers_flags_and_cwd(fake, tmp_path):
     program, env, _ = fake
     project = tmp_path / "project"
     project.mkdir()

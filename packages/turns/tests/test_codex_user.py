@@ -1029,7 +1029,7 @@ def test_the_row_gives_codexs_reason_when_it_cannot_be_asked(turns_env, monkeypa
     assert state_ == "warn" and "couldn't be asked" in detail and "did not start" in detail
 
 
-def test_codex_is_asked_in_an_empty_folder_with_no_flags(turns_env, tty_codex, monkeypatch,
+def test_codex_is_asked_in_an_empty_cwd_with_no_flags(turns_env, tty_codex, monkeypatch,
                                                          tmp_path):
     monkeypatch.setenv("FAKE_CODEX_DIR", str(tmp_path))
     write_config(turns_env, REMOVAL_ON)
