@@ -436,7 +436,7 @@ def test_reply_providers_run_together_and_one_hung_call_is_never_overlapped(capl
 
     with caplog.at_level(logging.WARNING, logger="moxi.connector.providers"):
         first, elapsed, second, again_elapsed, running = asyncio.run(main())
-    assert {"a_line": "a", "b_line": "b"} in first
+    assert first == [{"a_line": "a", "b_line": "b"}] * 20
     assert elapsed < 0.35
     assert second == {"a_line": "a", "b_line": "b"}
     assert again_elapsed < 0.35 and calls == ["called"]
@@ -444,13 +444,140 @@ def test_reply_providers_run_together_and_one_hung_call_is_never_overlapped(capl
     assert sum("reply line of hung" in record.message for record in caplog.records) == 1
 
 
-@pytest.mark.parametrize("answer", [lambda _identity: 7,
-                                     lambda _identity: "two\nlines"])
-def test_junk_reply_lines_add_nothing_and_are_logged(answer, caplog):
+def _asked(registry, *identities):
+    """`registry`'s reply lines for each of `identities`, asked at the same time."""
+
+    async def main():
+        await registry.start({})
+        got = await asyncio.gather(*(registry.reply_lines(i) for i in identities))
+        await registry.stop()
+        return got
+
+    return asyncio.run(main())
+
+
+@pytest.mark.parametrize("takes_s", [0, 0.001, 0.02])
+def test_every_answer_given_at_the_same_time_carries_the_line(takes_s):
+    from moxi_connector.providers import Registry
+
+    def line(_identity):
+        time.sleep(takes_s)
+        return "the line"
+
+    registry = Registry.of({"demo": Provider(reply_key="wake", reply_line=line)})
+    assert _asked(registry, *[None] * 20) == [{"wake": "the line"}] * 20
+
+
+def test_answers_share_a_run_of_their_own_identity_only():
+    from moxi_connector.providers import Registry
+
+    calls = []
+    all_asked = threading.Event()
+
+    def line(identity):
+        calls.append(identity)
+        all_asked.wait()
+        return None if identity else "the line"
+
+    async def main():
+        registry = Registry.of({"demo": Provider(reply_key="wake", reply_line=line)})
+        await registry.start({})
+
+        async def release():
+            all_asked.set()
+
+        # `gather` starts them in order, so every answer has asked before the release.
+        *got, _ = await asyncio.gather(
+            *(registry.reply_lines(i) for i in ("call-chat", None, "call-chat", None)),
+            release())
+        await registry.stop()
+        return got
+
+    assert asyncio.run(main()) == [{}, {"wake": "the line"}] * 2
+    assert sorted(calls, key=str) == [None, "call-chat"]
+
+
+def test_a_function_hung_for_one_identity_leaves_the_others_their_line_up_to_a_bound():
+    from moxi_connector.providers import REPLY_LATE_MAX, Registry
+
+    gate = threading.Event()
+    calls = []
+
+    def line(identity):
+        calls.append(identity)
+        if identity is not None:
+            gate.wait()
+        return "the line"
+
+    async def main():
+        registry = Registry.of({"demo": Provider(reply_key="wake", reply_line=line)})
+        await registry.start({})
+        try:
+            hung = [await registry.reply_lines("chat-0", wait_s=0.05)]
+            other = await registry.reply_lines(None)
+            hung += [await registry.reply_lines(f"chat-{n}", wait_s=0.05)
+                     for n in range(1, REPLY_LATE_MAX + 2)]
+        finally:
+            gate.set()
+        await registry.stop()
+        return hung, other
+
+    hung, other = asyncio.run(main())
+    assert other == {"wake": "the line"}
+    assert hung == [{}] * (REPLY_LATE_MAX + 2)
+    assert calls == ["chat-0", None, *(f"chat-{n}" for n in range(1, REPLY_LATE_MAX))]
+
+
+def test_a_function_that_keeps_raising_is_logged_once(caplog):
+    from moxi_connector.providers import Registry
+
+    calls = []
+
+    def raises(_identity):
+        calls.append("called")
+        raise RuntimeError("reply failed")
+
+    async def main():
+        registry = Registry.of({"demo": Provider(reply_key="wake", reply_line=raises)})
+        await registry.start({})
+        for _ in range(5):
+            assert await registry.reply_lines(None) == {}
+        await registry.stop()
+
+    with caplog.at_level(logging.WARNING, logger="moxi.connector.providers"):
+        asyncio.run(main())
+    assert len(calls) == 5 and caplog.text.count("raised RuntimeError") == 1
+
+
+@pytest.mark.parametrize("key", ["facilitate", "message", "refusal"])
+def test_a_key_the_connector_writes_itself_is_refused_as_a_reply_key(key):
+    from moxi_connector.providers import Registry
+
+    registry = Registry.of({"demo": Provider(reply_key=key,
+                                             reply_line=lambda _identity: "a line")})
+    assert _asked(registry, None) == [{}]
+    registry.entries[0].state = "started"
+    assert registry.reply_keys() == ()
+    [row] = [row for row in registry.status_rows() if row.name == "demo reply line"]
+    assert row.level == "warn" and "reserved" in row.text
+
+
+def test_the_longest_line_is_taken_and_one_character_more_is_not():
+    from moxi_connector.provider import REPLY_LINE_MAX_CHARS, reply_line_problem
+
+    assert reply_line_problem("x" * REPLY_LINE_MAX_CHARS) is None
+    assert "over" in reply_line_problem("x" * (REPLY_LINE_MAX_CHARS + 1))
+
+
+@pytest.mark.parametrize("value", [
+    7, "two\nlines", "ends in a break\n", "a\rb", "a\x0bb", "a\x0cb", "a\x1cb", "a\x85b",
+    "a\u2028b", "a\u2029b", "", "  ", "\u200b", "\u200b \ufeff", "\u3164", "\ufe0f"])
+def test_junk_reply_lines_add_nothing_and_are_logged(value, caplog):
     from moxi_connector.providers import Registry
 
     async def main():
-        registry = Registry.of({"demo": Provider(reply_key="wake", reply_line=answer)})
+        registry = Registry.of({"demo": Provider(reply_key="wake",
+                                                 reply_line=lambda _identity: value)})
         await registry.start({})
         got = await registry.reply_lines(None)
         await registry.stop()

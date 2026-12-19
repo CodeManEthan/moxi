@@ -177,7 +177,8 @@ class Comms:
             return None
         if identity is not None and identity != self.config.identity:
             return None
-        return address_mod.wake_line(self.config.identity, self.env)
+        return address_mod.wake_line(self.config.identity, self.env,
+                                     max_chars=self.api.REPLY_LINE_MAX_CHARS)
 
     def tool(self, name: str):
         async def call(args, ctx):

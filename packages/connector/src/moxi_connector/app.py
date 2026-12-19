@@ -865,11 +865,11 @@ class Front:
                 watcher.cancel()
             app.leave()
             await _settle(call, written=False)
-            names_body = bytes(call.body)
             if keep_body:
                 call.rpc = _rpc_method(call.body)
-                call.fields.update(self._name_fields(names_body,
-                                                     scope.get("headers", ())))
+                if call.grant is not None:
+                    call.fields.update(self._name_fields(bytes(call.body),
+                                                         scope.get("headers", ())))
             call.body = bytearray()
             await self._log(call)
             call.done.set()
@@ -886,7 +886,8 @@ class Front:
 
     def _name_fields(self, body: bytes,
                      headers: tuple[tuple[bytes, bytes], ...] | list) -> dict[str, Any]:
-        """Add names to one request row per new shape, at most twenty per process."""
+        """The names of one signed-in call for its request row, when their set is new: at
+        most `CALL_NAME_SETS_MAX` sets a process."""
         header_names, meta_names, hidden = _call_names(body, headers)
         shape = (header_names, meta_names, hidden)
         if shape in self._call_name_sets or len(self._call_name_sets) >= CALL_NAME_SETS_MAX:
@@ -963,11 +964,11 @@ def _call_names(body: bytes, headers) -> tuple[tuple[str, ...], tuple[str, ...],
         nonlocal hidden
         out = []
         for value in values:
-            name = clean(value, CALL_NAME_CHARS)
+            name = clean(value, len(value))
             if not name or _opaque_name(name):
                 hidden += 1
             else:
-                out.append(name)
+                out.append(name[:CALL_NAME_CHARS])
         return sorted(set(out))
 
     header_names = kept(raw_headers)
@@ -982,11 +983,40 @@ def _call_names(body: bytes, headers) -> tuple[tuple[str, ...], tuple[str, ...],
 
 
 def _opaque_name(name: str) -> bool:
-    """Whether a field name itself has the shape of a session id or opaque token."""
-    from .startup import SESSION_PATTERN
+    """Whether a field name holds a session id or an opaque token: one of its parts, cut at
+    everything but letters and digits, looks random, or follows `session_` or `cse_` as an
+    id does. A name made of words is none, however long."""
+    return (any(_random_part(part) for part in re.findall(r"[0-9A-Za-z]+", name))
+            or any(len(tail) >= 12 or (len(tail) >= 4 and re.search(r"[0-9]", tail))
+                   for tail in re.findall(r"(?:session|cse)_([0-9A-Za-z]+)", name,
+                                          flags=re.IGNORECASE)))
 
-    return (re.fullmatch(SESSION_PATTERN, name) is not None
-            or re.fullmatch(r"[A-Za-z0-9_-]{24,}", name) is not None)
+
+def _random_part(part: str) -> bool:
+    """Whether a run of letters and digits looks random rather than like words.
+
+    - Digits alone: 8 or more.
+    - Letters and digits, 8 or more: unless a word holds one short number (`base64url`,
+      `protocol2`). 12 or more are always random, and so is hex.
+    - Letters alone: 12 or more that are hex or change case like no camel-cased name; 16
+      or more without the vowels of words; 40 or more."""
+    size = len(part)
+    if size < 8:
+        return False
+    if part.isdigit():
+        return True
+    hexed = re.fullmatch(r"[0-9A-Fa-f]+", part) is not None
+    numbers = re.findall(r"[0-9]+", part)
+    if numbers:
+        return size >= 12 or hexed or len(numbers) > 1 or len(numbers[0]) > 3
+    if size < 12:
+        return False
+    humps = re.findall(r"[A-Z]+[a-z]*|[a-z]+", part)
+    if hexed or len(humps) * 3 > size:
+        return True
+    vowels = len(re.findall(r"[aeiouy]", part, flags=re.IGNORECASE))
+    return size >= 16 and (size >= 40 or vowels * 4 < size or re.search(
+        r"[^aeiouy]{5}", part, flags=re.IGNORECASE) is not None)
 
 
 async def _lifespan(receive, send) -> None:

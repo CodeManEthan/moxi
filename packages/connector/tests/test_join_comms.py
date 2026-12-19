@@ -255,6 +255,54 @@ def test_comms_reply_line_names_its_identity_and_no_other_call_chat(registry):
     assert comms_entry(registry).provider.reply_line("call-chat") is None
 
 
+@pytest.mark.parametrize("word", ["failing", "fell-back", "missing", "stale"])
+@pytest.mark.parametrize("length", [10, 64, 1000])
+def test_comms_line_reaches_an_answer_in_every_state_whatever_its_identitys_length(
+        rig, word, length):
+    """64 characters is the longest identifier `startup` takes, and is shown whole. The
+    config sets no limit, so a longer name is cut and the rest of the line still comes."""
+    from moxi_connector.provider import IDENTIFIER_MAX_CHARS, Provider
+    from moxi_connector.providers import Registry
+
+    address, config = comms("chat_address"), comms("config")
+    me = "a" * length
+    config.check_text(f'[connector]\nidentity = "{me}"\n')
+    first, second = "session_" + "d4" * 12, "session_" + "a1" * 12
+    if word != "missing":
+        address.record_session(me, first)
+
+    def change(doc):
+        if word == "fell-back":
+            address.ended(doc, first, address.ACCEPTED, 0)
+            doc = address.with_session(doc, me, second, 0)
+        address.ended(doc, doc["session"],
+                      address.BAD if word == "failing" else address.GONE, 0, "archived")
+        return doc
+
+    if word != "missing":
+        address.update(change)
+    assert address.wake_state(address.read(), me) == word
+    state, provider = comms("connector").build()
+    state.config, state.env = config.ConnectorConfig(identity=me), dict(os.environ)
+    asked = Registry.of({"comms": Provider(reply_key=provider.reply_key,
+                                           reply_line=provider.reply_line)})
+
+    async def main():
+        await asked.start({})
+        got = await asked.reply_lines(None)
+        await asked.stop()
+        return got
+
+    line = asyncio.run(main())["wake"]
+    before, _, after = address.wake_line(me).partition(me)
+    assert line.startswith(before) and line.endswith(after)
+    shown = line[len(before):len(line) - len(after)]
+    if length <= IDENTIFIER_MAX_CHARS:
+        assert shown == me
+    else:
+        assert shown.endswith("a…") and me.startswith(shown[:-1])
+
+
 def test_new_comms_keeps_its_own_line_with_an_older_connector():
     connector = comms("connector")
     current = modules.load("connector", interface=9).api

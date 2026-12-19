@@ -504,9 +504,13 @@ A `Provider` holds:
 - `reply_key` and `reply_line(identity)`, interface 9: one fixed structured-value key
   and a plain function that returns one line to add to every answer, or None. The
   connector asks all started providers together after the tool answers, waits 0.2
-  seconds in all, and scrubs each line like the rest of the answer. A late, raised or
-  invalid result adds nothing. A function still running is not started again. A line is
-  not added when the tool's own value already has its key, and `facilitate` is reserved.
+  seconds in all, and scrubs each line like the rest of the answer. The line is one line
+  of at most 400 characters with something visible in it. Answers given at the same time
+  under one identity may share one call of the function; identities never share. A late,
+  raised or invalid result adds nothing, and each such fault is logged once in one
+  connector run. A function past its 0.2 seconds is not started again for that identity
+  until it ends. A line is not added when the tool's own value already has its key, and
+  the keys `facilitate`, `message` and `refusal` are reserved.
 
 If a tool declares an output schema, its structured value carries everything a model
 needs and its text repeats that value. The provider declares only the success schema and
@@ -522,9 +526,10 @@ not see the fields. A tool with no output schema carries no structured value on 
 as `startup` does.
 
 The call log adds names to one request row for each new set of header names and top-level
-`_meta` field names an MCP request carries, up to 20 sets in one connector run. It keeps
-at most 64 names of 80 characters each, after the log's cleaning, and counts rather than
-writes a name shaped like a session id or token. These fields never hold a header or
+`_meta` field names a signed-in MCP request carries, up to 20 sets in one connector run. It
+keeps at most 64 names of 80 characters each, after the log's cleaning, and counts rather
+than writes a name with a session id or token anywhere in it. A name made of words, such as
+`x-claude-code-session-id`, is written. These fields never hold a header or
 `_meta` value.
 
 Provider tests call `moxi_connector.testing.check_answer` on every answer. It checks the

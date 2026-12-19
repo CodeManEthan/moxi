@@ -34,7 +34,10 @@ when interface 8 is offered, as it sets `section` only under interface 2.
 Interface 9 adds `Provider.reply_key` and `Provider.reply_line`. A provider declares one
 fixed structured-value key and a plain function of the grant's identity that returns one
 line of text or None. The connector asks every started provider after a tool answers,
-bounds the calls together, and adds each line to the answer under its declared key.
+bounds the calls together, and adds each line to the answer under its declared key. The
+line is one line of at most `REPLY_LINE_MAX_CHARS` characters with something visible in
+it (`reply_line_problem`), and the key is none of `RESERVED_KEYS`. Answers given at the
+same time under one identity may share one call of the function.
 
 **Identities (interface 8).** A grant (a sign-in or a key) may name an identity, a name
 of `IDENTITY_PATTERN`; the connector gives it no other meaning. A call gets it as
@@ -212,6 +215,7 @@ import asyncio
 import collections
 import re
 import threading
+import unicodedata
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
@@ -245,7 +249,11 @@ WHY_MAX_CHARS = 120
 NOTE_MAX_CHARS = 160
 #: Interface 9: a reply line's fixed key and longest text.
 REPLY_KEY_PATTERN = r"[a-z][a-z0-9_]{0,31}"
-REPLY_LINE_MAX_CHARS = 200
+REPLY_LINE_MAX_CHARS = 400
+#: The structured value's keys the connector writes itself, so no provider declares one.
+RESERVED_KEYS = frozenset({"facilitate", "message", "refusal"})
+#: Letters and symbols that show as blank space.
+_BLANK = frozenset("\u115f\u1160\u2800\u3164\uffa0")
 #: Keyless effects one call keeps before one final omission line.
 _DID_MAX_LINES = 16
 #: The final effect line after a call records more than `_DID_MAX_LINES` keyless effects.
@@ -511,10 +519,28 @@ def reply_problem(provider: object) -> str | None:
     if (not isinstance(key, str)
             or re.fullmatch(REPLY_KEY_PATTERN, key, flags=re.ASCII) is None):
         return f"its reply key isn't a short name ({REPLY_KEY_PATTERN})"
-    if key == "facilitate":
+    if key in RESERVED_KEYS:
         return "its reply key is reserved by the connector"
     if not callable(line):
         return "its reply line can't be called"
+    return None
+
+
+def reply_line_problem(line: object) -> str | None:
+    """Why the connector adds nothing for what a `reply_line` returned, or None: it isn't
+    text, it holds a line break of any kind, it is longer than `REPLY_LINE_MAX_CHARS`, or
+    nothing in it is visible once it is scrubbed."""
+    from .scrub import scrub_text
+
+    if not isinstance(line, str):
+        return "it didn't return text or nothing"
+    if len(line) > REPLY_LINE_MAX_CHARS:
+        return f"its line is over {REPLY_LINE_MAX_CHARS} characters"
+    if line and line.splitlines() != [line]:
+        return "it returned more than one line"
+    if not any(unicodedata.category(ch)[0] in "LNPS" and ch not in _BLANK
+               for ch in scrub_text(line)):
+        return "its line shows nothing"
     return None
 
 
@@ -731,9 +757,10 @@ __all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS",
            "IDENTITY_PATTERN", "KIND_MAX_CHARS",
            "KIND_PATTERN", "LEVELS", "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S",
            "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "REPLY_KEY_PATTERN",
-           "REPLY_LINE_MAX_CHARS", "Reading", "Result",
+           "REPLY_LINE_MAX_CHARS", "RESERVED_KEYS", "Reading", "Result",
            "SECTION_KINDS", "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS",
            "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier",
            "check_identity_name", "declares_identity", "filekit", "identifier_component",
-           "identity_problem", "note_problem", "refused_field", "reply_problem",
+           "identity_problem", "note_problem", "refused_field", "reply_line_problem",
+           "reply_problem",
            "section_problem"]

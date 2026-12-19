@@ -190,6 +190,52 @@ def test_session_and_token_shaped_names_are_counted_and_never_written(front):
     assert "meta marker" not in written and "header marker" not in written
 
 
+Q16, HEX = "q" * 16, "0123456789abcdef"
+
+
+@pytest.mark.parametrize(("name", "opaque"), [
+    *((name, True) for name in (
+        f"session_{Q16}", f"chat/session_{Q16}", f"session:cse_{Q16}", f"x.session_{Q16}",
+        "session_" + "q" * 15, "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl", f"id:{HEX}",
+        "tok=" + "Z9" * 16, HEX * 2, "01234567-0123-0123-0123-0123456789ab", "q" * 23,
+        "id-20250618123456", "x-a8f3kq92", "chat-deadbeefcafe", "key.QwErTyUiOpAsDf",
+        "x" * 78 + "-" + HEX)),
+    *((name, False) for name in (
+        "x-claude-code-session-id", "anthropic-conversation-id",
+        "x-anthropic-conversation-id", "strict-transport-security",
+        "upgrade-insecure-requests", "openai-conversation-id", "anthropic/conversation-id",
+        "mcp-protocol-version", "mcp-session-id", "session_id", "session_identifier",
+        "x-cloud-trace-context-value", "sec-websocket-extensions", "x-b3-traceid",
+        "progressToken", "io.modelcontextprotocol/clientCapabilities",
+        "access-control-allow-credentials", "x-base64url-protocol2")),
+])
+def test_a_name_is_hidden_for_an_id_or_token_in_it_and_written_when_made_of_words(
+        name, opaque):
+    from moxi_connector.app import _call_names
+
+    body = json.dumps({"params": {"_meta": {name: "value"}}}).encode()
+    assert _call_names(body, []) == ((), () if opaque else (name,), int(opaque))
+
+
+def test_calls_without_a_grant_use_up_no_name_set(front):
+    from moxi_connector.app import CALL_NAME_SETS_MAX
+
+    async def main():
+        f = await front()
+        for number in range(CALL_NAME_SETS_MAX + 5):
+            got = await request(f, "POST", "/mcp", call("echo", {"say": "hi"}),
+                                headers=[(f"x-scan-{number}", "value")])
+            assert got.status == 401
+        await request(f, "POST", "/mcp", call("echo", {"say": "hi"}),
+                      headers=[*bearer(), ("x-real-field", "value")])
+        await f.close()
+        return f.host.calllog.rows
+
+    rows = asyncio.run(main())
+    [named] = [row for row in rows if "header_names" in row]
+    assert named["grant"] and "x-real-field" in named["header_names"]
+
+
 def test_call_shape_rows_keep_sixty_four_names_and_twenty_shapes(front):
     from moxi_connector.app import CALL_NAMES_MAX, CALL_NAME_SETS_MAX
 
