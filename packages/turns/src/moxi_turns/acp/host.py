@@ -11,9 +11,10 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
-from collections.abc import Mapping
-from concurrent.futures import Future
+from collections.abc import Iterable, Mapping
+from concurrent.futures import Future, wait as wait_for
 from pathlib import Path
 
 from moxi_turns import protocol
@@ -34,6 +35,17 @@ OUTCOMES = {
     "refusal": "refusal",
 }
 WORK_UPDATES = frozenset({"agent_message_chunk", "agent_thought_chunk", "plan", "tool_call"})
+#: The updates that show the agent acted on the open prompt. A new usage reading does too.
+ANSWER_UPDATES = WORK_UPDATES | {"subagent_update", "tool_call_update"}
+#: What a sender reads of a prompt that ended with nothing from the agent.
+NO_ANSWER = "the agent gave no answer to it"
+#: Who a delivery is from when a person typed it: the Sessions page.
+PAGE = "page"
+#: How long a step of the start waits where the profile sets no deadline, and the least a
+#: session open gets, in seconds.
+STEP_WAIT_S = 30.0
+#: How long the start is quiet before it says what it waits for, in seconds.
+WAITING_AFTER_S = 5.0
 METADATA_UPDATES = frozenset({
     "available_commands_update",
     "config_option_update",
@@ -41,6 +53,41 @@ METADATA_UPDATES = frozenset({
     "session_info_update",
     "usage_update",
 })
+
+
+def _starts_with_slash(text: str) -> bool:
+    """Whether `text` starts with `/` once white space and byte order marks are past: what
+    a harness can read as one of the person's commands."""
+    first = next((c for c in text if not c.isspace() and c != "\ufeff"), "")
+    return first == "/"
+
+
+def _as_plain_text(text: str, by: str | None) -> str:
+    """`text` under a line of the host's own, so that it can't be read as a command."""
+    name = "".join(c for c in by or ""
+                   if unicodedata.category(c) not in ("Cc", "Zl", "Zp")).strip()
+    return f"Message from {name}:\n\n{text}" if name else f"Message:\n\n{text}"
+
+
+def _prompt_texts(text: str, by: str | None, context: Iterable[str]) -> list[str]:
+    """The texts of one prompt: what was sent, then Moxi's own `context`. An agent may read
+    them joined, so the first that isn't blank goes in as plain text where it starts with a
+    slash, unless a person typed it on the page."""
+    texts = [text, *context]
+    for at, one in enumerate(texts):
+        if not one.replace("\ufeff", "").strip():
+            continue
+        if _starts_with_slash(one) and (at > 0 or by != PAGE):
+            texts[at] = _as_plain_text(one, by if at == 0 else None)
+        break
+    return texts
+
+
+def _counted(usage: object) -> bool:
+    """Whether a usage reading holds any number above zero."""
+    if isinstance(usage, Mapping):
+        return any(_counted(one) for one in usage.values())
+    return isinstance(usage, (int, float)) and not isinstance(usage, bool) and usage > 0
 
 
 def _option(given: dict) -> dict:
@@ -105,12 +152,17 @@ class AcpHost(Harness):
         self._lock = threading.RLock()
         self._pending: Future | None = None
         self._turn_id: str | None = None
+        self._delivery_id: str | None = None
+        self._turn_activity = False
+        #: The last usage the agent gave: it gives it again after a prompt it dropped.
+        self._usage: dict | None = None
         self._turn_self_started = False
         self._last_closed_at: float | None = None
         self._answer: list[str] = []
         self._first_prompt_context: str | None = None
         self._start_context: str | None = None
         self._closed = False
+        self._started = False
         self._stop_held = False
         self._replaying = False
         self._recording_replay = False
@@ -205,7 +257,8 @@ class AcpHost(Harness):
         self.agent_started = None if identity is None else identity.started
         self._conn = Connection(process.stdout, process.stdin, handler=self._incoming)
         self._write_agent_record()
-        initialized = self._initialize()
+        initialized = self._start_call("initialize", self._initialize_params(),
+                                       self._start_left_s())
         if not isinstance(initialized, dict):
             raise ProtocolError("initialize returned no object")
         selected = initialized.get("protocolVersion")
@@ -242,32 +295,31 @@ class AcpHost(Harness):
             if not isinstance(session_id, str) or not session_id:
                 raise ProtocolError("the session response has no sessionId")
         self.session_id = session_id
+        self._started = True
         self.endpoint.identify(session_id, ready="startup" if self.resume is None else "resume")
         self._set_capabilities()
         threading.Thread(target=self._watch_agent, name="moxi-acp-agent-wait",
                          daemon=True).start()
         return session_id
 
-    def _initialize(self):
-        """Initialize within the profile's start bound, telling after five seconds when
-        a plugin may be doing its first install."""
-        timeout_s = self.process_config.start_timeout_s
-        future = self._connection.request("initialize", self._initialize_params())
-        try:
-            return future.result(timeout=min(5.0, timeout_s))
-        except TimeoutError as exc:
-            if timeout_s <= 5:
-                reason = self.process_config.start_timeout_failure
-                raise TimeoutError(reason or f"ACP initialize timed out after {timeout_s:g} s") \
-                    from exc
-            print("moxi-turns-acp-host: OpenCode is getting its plugins ready",
-                  file=sys.stderr, flush=True)
-        try:
-            return future.result(timeout=timeout_s - 5.0)
-        except TimeoutError as exc:
-            reason = self.process_config.start_timeout_failure
-            raise TimeoutError(reason or f"ACP initialize timed out after {timeout_s:g} s") \
-                from exc
+    def _start_left_s(self) -> float:
+        """What is left of the profile's start deadline, or one step's wait without one."""
+        deadline = self.process_config.start_deadline
+        return STEP_WAIT_S if deadline is None else max(0.05, deadline - time.monotonic())
+
+    def _start_call(self, method: str, params: object, timeout_s: float) -> object:
+        """One call of the start. It says what the profile says it waits for once the call
+        has taken `WAITING_AFTER_S`, and gives the profile's reason past `timeout_s`."""
+        future = self._request(method, params)
+        waiting = self.process_config.start_waiting
+        ends = time.monotonic() + timeout_s
+        if waiting is not None and timeout_s > WAITING_AFTER_S:
+            if wait_for([future], timeout=WAITING_AFTER_S).not_done:
+                print(waiting, file=sys.stderr, flush=True)
+        if wait_for([future], timeout=max(0.0, ends - time.monotonic())).not_done:
+            raise TimeoutError(self.process_config.start_timeout_failure
+                               or f"the agent did not answer {method} within {timeout_s:g} s")
+        return future.result()
 
     def _confirm_plugin(self) -> None:
         """Read and remove the per-launch mark turns' OpenCode plugin wrote at load."""
@@ -332,7 +384,9 @@ class AcpHost(Harness):
         if made.unforced:
             detail = "; ".join(f"{tool} ({why})"
                                for tool, why in sorted(made.unforced.items()))
-            print(f"moxi-turns-acp-host: unguarded in this launch: {detail}",
+            how = "unguarded" if made.plugin_contact is None \
+                else "judged only by turns' plugin"
+            print(f"moxi-turns-acp-host: {how} in this launch: {detail}",
                   file=sys.stderr, flush=True)
         env = {name: value for name, value in self.env.items() if name not in made.unset}
         return {**env, **made.env}
@@ -414,19 +468,13 @@ class AcpHost(Harness):
                 self._chat_replay_needed = True
             self._replaying = True
             try:
-                return self._call(method, params)
+                return self._open_call(method, params)
             finally:
                 self._replaying = False
         with self._lock:
             self._opening_updates = []
         try:
-            response = self._call("session/new", params,
-                                  timeout_s=self.process_config.start_timeout_s)
-        except TimeoutError as exc:
-            reason = self.process_config.start_timeout_failure
-            if reason is not None:
-                raise TimeoutError(reason) from exc
-            raise
+            response = self._open_call("session/new", params)
         except BaseException:
             with self._lock:
                 self._opening_updates = None
@@ -441,6 +489,13 @@ class AcpHost(Harness):
         for queued_update, queued_session_id in queued:
             self._update(queued_update, session_id=queued_session_id)
         return response
+
+    def _open_call(self, method: str, params: dict):
+        """Open a session: within the start's own limit, or as any other call once the
+        first session is up."""
+        if self._started:
+            return self._call(method, params)
+        return self._start_call(method, params, max(STEP_WAIT_S, self._start_left_s()))
 
     def _hooks_registered(self) -> bool:
         hooks = self.profile.hooks
@@ -482,7 +537,9 @@ class AcpHost(Harness):
             record["mcp"] = self.mcp.paths()
             record["mcp_notes"] = list(self.mcp.notes)
         if self.process_config.unforced:
-            record["unguarded"] = dict(self.process_config.unforced)
+            key = "unguarded" if self.process_config.plugin_contact is None \
+                else "plugin_judged"
+            record[key] = dict(self.process_config.unforced)
         data = json.dumps(record, sort_keys=True) + "\n"
         atomic_write(path, data)
 
@@ -518,13 +575,15 @@ class AcpHost(Harness):
             context = self.endpoint.prompt(delivery.text, delivery.by,
                                            delivery_id=delivery.id)
             self._turn_id = turn_id
+            self._delivery_id = delivery.id
+            self._turn_activity = False
             self._turn_self_started = False
             self._stop_held = False
             self._answer = []
             self.chat_delivery(delivery, "delivered")
             self._chat.change(f"delivery:{delivery.id}", turn_id=turn_id)
             self.endpoint.turn_started(turn_id, delivery.id)
-            self._send_prompt(delivery.text, context)
+            self._send_prompt(delivery.text, context, by=delivery.by)
 
     def chat_delivery(self, delivery: Delivery, state: str,
                       reason: str | None = None) -> None:
@@ -537,13 +596,17 @@ class AcpHost(Harness):
                        delivery=delivery.id, state=state, reason=reason, by=delivery.by,
                        session_id=self.session_id, turn_id=self._turn_id)
 
-    def _send_prompt(self, text: str, context: str | None) -> None:
-        blocks = [{"type": "text", "text": text}]
-        if self._first_prompt_context is not None:
-            blocks.append({"type": "text", "text": self._first_prompt_context})
-            self._first_prompt_context = None
+    def _send_prompt(self, text: str, context: str | None, *, by: str | None = None) -> None:
+        more = [] if self._first_prompt_context is None else [self._first_prompt_context]
         if context and self.profile.prompt_context(self.sign_in) == "inline":
-            blocks.append({"type": "text", "text": context})
+            more.append(context)
+        self._first_prompt_context = None
+        if more and by == PAGE and _starts_with_slash(text):
+            # An agent reads a prompt's texts joined, so Moxi's would become part of the
+            # command the person typed, or its arguments. It goes with the next prompt.
+            self._first_prompt_context = "\n\n".join(more)
+            more = []
+        blocks = [{"type": "text", "text": one} for one in _prompt_texts(text, by, more)]
         future = self._request("session/prompt", {"sessionId": self.session_id,
                                                    "prompt": blocks})
         self._pending = future
@@ -560,6 +623,12 @@ class AcpHost(Harness):
         if outcome == "answer":
             with self._lock:
                 held = self._stop_held
+                # A prompt the agent ran answers with its usage, if only of no tokens.
+                unanswered = None if self._turn_activity or "usage" in response \
+                    else self._delivery_id
+                self._delivery_id = None
+            if unanswered is not None:
+                self.endpoint.lost(unanswered, NO_ANSWER)
             facts = StopFacts(turn_id=self._turn_id, session_id=self.session_id,
                               stop_hook_active=held)
             reason = self.endpoint.on_stop(facts)
@@ -582,6 +651,8 @@ class AcpHost(Harness):
             answer = "".join(self._answer) or None
             self._pending = None
             self._turn_id = None
+            self._delivery_id = None
+            self._turn_activity = False
             self._stop_held = False
             self._last_closed_at = time.monotonic()
         self.endpoint.turn_ended(turn_id, outcome, answer=answer, error=error,
@@ -698,17 +769,21 @@ class AcpHost(Harness):
             self._conn.close()
         if self.hook_server is not None:
             self.hook_server.stop()
+        if self.process_config.plugin_contact is not None:
+            with contextlib.suppress(OSError):
+                self.process_config.plugin_contact[0].unlink()
         if process is not None:
             with contextlib.suppress(OSError):
                 (self.endpoint.dir / "agent.json").unlink()
 
     def owns_session(self, session_id) -> bool:
-        """Every session in this agent process is this host's; no other process inherits
-        its private hook address."""
+        """Every session that reaches the private hook address is judged by this host: the
+        agent process holds only its own sessions, and reports a subagent's to no one. What
+        the agent's own shells start inherits the address and is judged here too."""
         return isinstance(session_id, str) and bool(session_id)
 
     def foreign_hook(self, _event, _session_id) -> None:
-        """The private hook address makes a foreign OpenCode session impossible."""
+        """No session is foreign here (`owns_session`)."""
 
     def pre_tool(self, frame: dict) -> dict:
         """Judge the plugin's exact call against this host's loaded guard table."""
@@ -721,8 +796,13 @@ class AcpHost(Harness):
         agent_id = frame.get("agent_id") or None
         given = frame.get("tool_input")
         given = dict(given) if isinstance(given, dict) else {}
-        decision = decide(self.guards.entries, tool, agent_id, given)
+        kind = None if self.profile.tool_kind is None else self.profile.tool_kind(tool)
+        decision = decide(self.guards.entries, tool, agent_id, given, kind=kind)
         if decision.deny is not None:
+            from moxi_turns import run_limit
+
+            if decision.deny == run_limit.NO_GUARD:
+                run_limit.mark_refused(self.name, self.session_id, env=self.endpoint.env)
             return {"deny": decision.deny}
         if not decision.ask:
             return {}
@@ -805,6 +885,8 @@ class AcpHost(Harness):
             record["schema"] = schema or {}
         with self._lock:
             self._interactions[interaction_id] = record
+            if turn_id is not None:
+                self._turn_activity = True
         self.endpoint.interaction_opened(record)
         self._chat.add("interaction", item_id=f"interaction:{interaction_id}",
                        interaction=copy.deepcopy(record), state="open",
@@ -914,7 +996,7 @@ class AcpHost(Harness):
         deny = call_step.deny
         if deny is None and tc.agent_id is None and reads_name \
                 and self.profile.policy_allows is not None \
-                and self.profile.policy_allows(self.process_config, self._mode(), tool, kind):
+                and self.profile.policy_allows(self.process_config, tool, kind):
             # The person's config allows this call: no ask-step guard judges it.
             return self._allow_interaction(record)
         allowed = False
@@ -1050,11 +1132,17 @@ class AcpHost(Harness):
         if update.get("status") in ("completed", "failed"):
             self._call_tools.pop(call_id, None)
 
-    def _mode(self) -> str | None:
-        """The session's current mode, as its options give it."""
-        value = next((row.get("currentValue") for row in self.options()
-                      if row.get("category") == "mode"), None)
-        return value if isinstance(value, str) else None
+    def _note_answer(self, update: dict, kind: object) -> None:
+        """Note that the agent acted on the open prompt, where `update` shows it. Holds
+        the lock."""
+        acted = kind in ANSWER_UPDATES
+        if kind == "usage_update":
+            usage = {key: value for key, value in update.items()
+                     if key not in ("_meta", "sessionUpdate", "size")}
+            acted = usage != self._usage and _counted(usage)
+            self._usage = usage
+        if acted and self._turn_id is not None and not self._replaying:
+            self._turn_activity = True
 
     def _route_update(self, update: dict, *, session_id: object = None,
                       ) -> tuple[bool, str | None]:
@@ -1067,6 +1155,7 @@ class AcpHost(Harness):
         kind = update.get("sessionUpdate")
         with self._lock:
             turn_id = self._turn_id
+            self._note_answer(update, kind)
             if self._replaying:
                 return False, turn_id
             if kind == "subagent_update":

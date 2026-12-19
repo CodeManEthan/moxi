@@ -306,12 +306,13 @@ def _overlay_config(base: Mapping, additions: Mapping) -> dict:
 
 def config_content(env: Mapping[str, str], *, variable: str = "OPENCODE_CONFIG_CONTENT"
                    ) -> dict:
-    """The JSON object `variable` exports, or an empty object when it is absent.
+    """The JSON object `variable` exports, or an empty object when it is absent or
+    empty, as OpenCode reads it.
 
     The error deliberately names only the variable, never its value.
     """
     text = env.get(variable)
-    if text is None:
+    if not text:
         return {}
     try:
         value = json.loads(text)
@@ -419,12 +420,18 @@ def default_agent_model(config) -> dict | None:
     return {"agent": name, "model": model}
 
 
+#: What `run_opencode` gives as the exit code of a command that didn't end.
+COULD_NOT_RUN, TIMED_OUT = -1001, -1002
+
+
 def run_opencode(binary: str, args: Sequence[str], *, env: Mapping, cwd: str,
-                 timeout_s: float = READ_TIMEOUT_S, waiting: str | None = None
+                 timeout_s: float = READ_TIMEOUT_S, waiting: str | None = None,
+                 include_stderr: bool = False,
                  ) -> tuple[int, str]:
-    """`binary args` with `env` in `cwd`, within `timeout_s`: its exit code and stdout,
-    ``(-1, "")`` when it could not run, or ``(-2, "")`` on timeout. When `waiting` is
-    set, print it once the command has taken five seconds."""
+    """`binary args` with `env` in `cwd`, within `timeout_s`: its exit code and stdout (after
+    its stderr with `include_stderr`), `(COULD_NOT_RUN, "")`, or `(TIMED_OUT, "")` once the
+    time is up and everything the command started has been ended. `waiting` is printed once
+    the command has taken five seconds."""
     from moxi import proc
 
     timer = threading.Timer(5, lambda: print(waiting, file=sys.stderr, flush=True)) \
@@ -435,16 +442,21 @@ def run_opencode(binary: str, args: Sequence[str], *, env: Mapping, cwd: str,
         done = proc.run([binary, *args], timeout_s=timeout_s, env=dict(env), cwd=cwd,
                         end_tree=True)
     except subprocess.TimeoutExpired:
-        return -2, ""
+        return TIMED_OUT, ""
     except (OSError, subprocess.SubprocessError) as exc:
         log.warning("opencode %s could not be run: %s", " ".join(args), exc)
-        return -1, ""
+        return COULD_NOT_RUN, ""
     finally:
         if timer is not None:
             timer.cancel()
-    stdout = done.stdout.decode("utf-8", errors="replace") \
-        if isinstance(done.stdout, bytes) else (done.stdout or "")
-    return done.returncode, stdout
+
+    def text(value) -> str:
+        return value.decode("utf-8", errors="replace") \
+            if isinstance(value, bytes) else (value or "")
+
+    stdout = text(done.stdout)
+    output = f"{text(done.stderr)}\n{stdout}" if include_stderr else stdout
+    return done.returncode, output
 
 
 def resolve_binary(path: str | None = None) -> str | None:
@@ -462,14 +474,10 @@ def version_text(binary: str) -> str | None:
     """The first line `binary --version` prints, stripped: `1.18.34` on OpenCode 1,
     `opencode v2.4.3` on OpenCode 2. None when it can't be run, exits non-zero or
     prints nothing."""
-    try:
-        done = subprocess.run([binary, "--version"], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", check=False,
-                              timeout=VERSION_TIMEOUT_S, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    lines = done.stdout.strip().splitlines()
-    return lines[0].strip() if done.returncode == 0 and lines else None
+    code, output = run_opencode(binary, ["--version"], env=os.environ,
+                                cwd=os.getcwd(), timeout_s=VERSION_TIMEOUT_S)
+    lines = output.strip().splitlines()
+    return lines[0].strip() if code == 0 and lines else None
 
 
 def major_version(text: str | None) -> int | None:

@@ -400,12 +400,10 @@ flag for them yet. A harness with an `acp` mode in its catalog (OpenCode and Cop
 has its other rows checked against it: one you chose that the mode doesn't take is
 refused, and one that is only a default is left out and recorded on the launch.
 OpenCode's takes none of its rows but the directory; with `compaction.enabled` off, it
-also turns OpenCode's automatic compaction off. An OpenCode ACP launch is refused before
-anything starts, in turns' words, when an enabled call-step guard covers a call OpenCode
-makes and turns' OpenCode plugin is not going to load in that launch, because a subagent's
-calls would go unchecked; the first such launch after the plugin is placed can take a
-minute or more while OpenCode gets its own plugins ready. This path is proved on Linux
-only so far.
+also turns OpenCode's automatic compaction off. turns refuses an OpenCode ACP
+launch before anything starts when a call-step guard that is on covers one of OpenCode's own
+tools and turns' OpenCode plugin won't load in it; turns' README has the rule. The first
+launch after the plugin is placed can take a minute or more.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in

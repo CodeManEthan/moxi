@@ -212,6 +212,8 @@ def test_an_override_replaces_a_separate_default_version_command(
         doctor, "_found_command",
         lambda word: word if os.path.dirname(word) else f"/tools/{word}",
     )
+    monkeypatch.setattr(profiles.shutil, "which", lambda word, path=None: word
+                        if os.path.dirname(word) else f"/tools/{word}")
     seen = []
 
     def run(cmd, **_kwargs):

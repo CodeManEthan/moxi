@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,16 +75,20 @@ class ProcessConfig:
     """A process-wide config for one launch: the variables to take out of the agent's
     environment (`unset`), then those to set (`env`). `forced` holds the permissions set
     to ask only so the guards see the call, by the harness's agent; `unforced` each tool a
-    guard covers that runs without one, with why. `start_timeout_s` bounds both a
-    pre-start CLI read and ACP initialize where this config needs longer than the usual
-    30 seconds. `plugin_contact` is a path and random value the agent's plugin must write
-    before the host opens a session; `plugin_failure` is the refusal when it does not."""
+    guard covers that has no such ask, with why. `start_deadline` is the monotonic time the
+    whole start must be done by, where it needs longer than the usual 30 seconds a step;
+    `start_waiting` is the line said once a step has taken five seconds and
+    `start_timeout_failure` the reason given past the deadline. `plugin_contact` is a path
+    and a random value the agent's plugin must write before the host opens a session, and
+    with one the plugin judges every call; `plugin_failure` is the refusal when it does
+    not."""
 
     env: Mapping[str, str] = field(default_factory=dict)
     unset: tuple[str, ...] = ()
     forced: Mapping[str, frozenset[str]] = field(default_factory=dict)
     unforced: Mapping[str, str] = field(default_factory=dict)
-    start_timeout_s: float = 30.0
+    start_deadline: float | None = None
+    start_waiting: str | None = None
     start_timeout_failure: str | None = None
     plugin_contact: tuple[Path, str] | None = None
     plugin_failure: str | None = None
@@ -102,9 +107,9 @@ class Profile:
     #: The process-wide config the harness reads, made before the agent starts.
     process_config: Callable[[ProcessLaunch], ProcessConfig] | None = None
     #: Whether a permission request is one `process_config` forced, from its answer, the
-    #: session's mode, the tool's name and the request's kind. The host allows such a
-    #: request once the call-step guards pass.
-    policy_allows: Callable[[ProcessConfig, str | None, str, object], bool] | None = None
+    #: tool's name and the request's kind. The host allows such a request once the
+    #: call-step guards pass.
+    policy_allows: Callable[[ProcessConfig, str, object], bool] | None = None
     client_meta: Mapping[str, object] = field(default_factory=dict)
     session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
         lambda _launch: {}
@@ -127,10 +132,15 @@ class Profile:
     names_call_by_title: bool = False
     #: A permission request's `rawInput` under the names the harness's tool uses.
     tool_input: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None
+    #: The ACP kind of a call by the harness's tool name, for the guards matched by kind.
+    tool_kind: Callable[[str], str] | None = None
     #: What the doctor says about the calls the guards don't see.
     guard_note: str | None = None
     #: A pre-launch guard refusal the doctor can read in its own environment.
     guard_check: Callable[[ProcessLaunch], str | None] | None = None
+    #: The covered tools no permission request can be judged for, with why, and whether
+    #: turns' plugin judges them in such a launch.
+    guard_gaps: Callable[[ProcessLaunch], tuple[Mapping[str, str], bool]] | None = None
     #: The tool name a question is judged as at the ask step.
     question_tool: str | None = None
     #: What a deny answers when no `reject_once` option is offered.
@@ -154,7 +164,8 @@ class Profile:
             override = commands.get(self.name)
             if isinstance(override, (list, tuple)) and override \
                     and all(isinstance(word, str) and word for word in override):
-                return tuple(override)
+                resolved = shutil.which(override[0], path=env.get("PATH"))
+                return (resolved or override[0], *override[1:])
         return self.command(settings, env)
 
 

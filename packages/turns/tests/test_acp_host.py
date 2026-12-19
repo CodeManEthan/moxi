@@ -439,6 +439,14 @@ def test_the_api_gives_the_profile_and_the_command_as_the_host_reads_them(turns_
         moxi_turns.acp_command(replace(profile, command=lambda _s, _e: ()), env)
 
 
+def test_a_bare_acp_override_resolves_the_platform_command(monkeypatch):
+    profile = make_test_profile(("fake-acp", "--stdio"))
+    monkeypatch.setattr("moxi_turns.acp.profiles.shutil.which",
+                        lambda command, *, path: f"/resolved/{command}")
+    settings = {"acp.commands": {profile.name: ["fake-acp", "--x"]}}
+    assert profile.argv(settings, {"PATH": "/bin"}) == ("/resolved/fake-acp", "--x")
+
+
 def test_the_host_gives_its_initialize_detail_for_a_launch_log(turns_env, tmp_path):
     host, endpoint = launch_test_host(cwd=tmp_path)
     try:

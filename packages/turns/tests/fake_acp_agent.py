@@ -127,6 +127,29 @@ for line in sys.stdin:
         result(request_id, {})
     elif method == "session/prompt":
         text = "".join(part.get("text", "") for part in params.get("prompt", []))
+        if silent := os.environ.get("FAKE_ACP_SILENT"):
+            if silent == "usage":
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "usage_update", "used": 1},
+                }})
+            elif silent == "metadata":
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "available_commands_update",
+                               "availableCommands": []},
+                }})
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "usage_update", "used": 0,
+                               "size": 1000},
+                }})
+            elif silent == "response-usage":
+                result(request_id, {"stopReason": "end_turn",
+                                    "usage": {"totalTokens": 0}})
+                continue
+            result(request_id, {"stopReason": "end_turn"})
+            continue
         if "hold-me" in text:
             pending_prompt = request_id
             continue

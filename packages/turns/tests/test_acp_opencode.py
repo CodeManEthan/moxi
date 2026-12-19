@@ -104,8 +104,12 @@ def test_the_config_carries_the_instructions_and_servers_and_never_a_token(monke
     assert sent["instructions"] == [str(Path("/run/i.md"))]
     assert sent["mcp"]["comms"]["headers"] == {"Authorization": "Bearer {env:TOKEN}"}
     assert "s3cret" not in config.env[CONFIG_ENV] and "agent" not in sent
-    assert config.unset == (CONFIG_ENV, opencode_plugin.CONTACT_ENV) \
-        and not config.unforced
+    assert config.unset == (CONFIG_ENV, opencode_plugin.CONTACT_ENV,
+                            opencode_plugin.HOST_ENV) and not config.unforced
+
+
+def test_an_empty_export_is_no_export():
+    assert process_config(ProcessLaunch(argv=ARGV, cwd="/work", env={CONFIG_ENV: ""})).env == {}
 
 
 def test_the_config_lays_moxis_keys_over_the_exported_object(monkeypatch):
@@ -117,7 +121,7 @@ def test_the_config_lays_moxis_keys_over_the_exported_object(monkeypatch):
         instructions=Path("/run/i.md"),
         servers={"comms": additions.McpServer("http://127.0.0.1:1/mcp", "TOKEN")}))
     sent = json.loads(config.env[CONFIG_ENV])
-    assert sent["instructions"] == [str(Path("/run/i.md"))]
+    assert sent["instructions"] == [str(Path("/run/i.md")), "/person.md"]
     assert sent["mcp"]["mine"] == {"type": "local"}
     assert sent["permission"]["bash"] == {"*": "deny"}
     assert sent["theme"] == "mine"
@@ -172,7 +176,7 @@ def test_an_ask_of_another_runnable_agent_prevents_any_policy_answer(monkeypatch
     config, _ = made(monkeypatch, agents, BASH)
     assert not config.forced
     assert "plan agent already asks" in config.unforced["bash"]
-    assert not profile_of.policy_allows(config, "build", "bash", "execute")
+    assert not profile_of.policy_allows(config, "bash", "execute")
 
 
 def test_a_plain_subagents_ask_does_not_prevent_safe_primary_asks(monkeypatch):
@@ -188,6 +192,8 @@ def test_a_plain_subagents_ask_does_not_prevent_safe_primary_asks(monkeypatch):
 
 @pytest.mark.parametrize("agents, why", [
     ({"build": ("primary", [*BASE, ("bash", "rm *", "ask")], {})}, "already asks"),
+    ({"build": ("primary", [*BASE, ("bash", "*", "deny")], {}),
+      "mine": ("all", [*BASE, ("bash", "rm *", "ask")], {})}, "mine agent already asks"),
     ({"mine": ("all", BASE, {})}, "may run as a subagent"),
     # Merged after the agent's own deny, a `*` would lift it.
     ({"build": ("primary", BASE, {"bash": {"git push *": "deny"}})}, "would change"),
@@ -233,12 +239,14 @@ def test_covered_tools_no_ask_can_stand_in_for_are_named(monkeypatch):
                                        "turns' OpenCode plugin"}
 
 
-def test_a_tool_name_the_running_opencode_does_not_report_is_left_out(monkeypatch):
-    rules = [*BASE, ("bash", "*", "allow")]
-    config, _ = made(monkeypatch, {"build": ("primary", rules, {})},
-                     entry({"opencode": ("bash", "shell")}, match={"command": "rm"}))
+def test_a_name_opencode_2_gives_a_tool_is_left_out_unless_it_is_reported(monkeypatch):
+    both = entry({"opencode": ("bash", "shell")}, match={"command": "rm"})
+    config, _ = made(monkeypatch, {"build": ("primary", BASE, {})}, both)
     assert config.forced == {"build": frozenset({"bash"})}
-    assert "shell" not in config.unforced
+    assert not config.unforced
+    config, _ = made(monkeypatch, {
+        "build": ("primary", [*BASE, ("shell", "*", "allow")], {})}, both)
+    assert config.unforced == {"shell": profile_of.NO_KIND_WHY}
 
 
 @pytest.mark.parametrize(("tool", "field"), [("bash", "workdir"),
@@ -269,6 +277,82 @@ def test_a_guarded_launch_refuses_when_the_plugin_will_not_load(
     text = str(caught.value)
     assert "guard t.g" in text and "subagent's calls would go unchecked" in text
     assert part in text and way_out in text
+
+
+def refusal(env, *entries, argv=ARGV, cwd="/work"):
+    """The launch's refusal and the doctor's, with no OpenCode started; None for neither."""
+    given = ProcessLaunch(argv=argv, cwd=cwd, env=env, guards=entries)
+    said = profile_of.plugin_problem(given)
+    try:
+        process_config(replace(given, runtime_dir=Path("/runtime")))
+    except ValueError as exc:
+        assert str(exc) == said
+    return said
+
+
+@pytest.fixture
+def placed(monkeypatch, tmp_path):
+    """An environment with turns' plugin placed for it, and no OpenCode to run."""
+    monkeypatch.setattr(opencode, "run_opencode", lambda *_a, **_k: (opencode.COULD_NOT_RUN, ""))
+    monkeypatch.setattr(opencode_plugin, "ping_argv", lambda: ["/x/ping"])
+    env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+           "MOXI_HOME": str(tmp_path / "mx")}
+    opencode_plugin.place(env)
+    return env
+
+
+def test_a_placed_plugin_lets_the_launch_go_whatever_the_configs_plugin_list_says(placed):
+    assert refusal(placed, BASH) is None
+    # OpenCode adds every plugin list and folder together, so a list never takes one out.
+    assert refusal({**placed, CONFIG_ENV: '{"plugin": []}'}, BASH) is None
+    assert refusal({**placed, "OPENCODE_PURE": "0"}, BASH) is None
+
+
+@pytest.mark.parametrize("more", [
+    {"XDG_CONFIG_HOME": "/elsewhere"}, {"OPENCODE_PURE": "1"}, {"OPENCODE_PURE": "true"}])
+def test_the_launchs_own_env_decides_whether_the_plugin_loads(
+        placed, monkeypatch, more):
+    monkeypatch.setattr(opencode, "run_opencode", lambda *_a, **_k: pytest.fail("started"))
+    said = refusal({**placed, **more}, BASH)
+    [(name, value)] = more.items()
+    assert name in said and (name == "OPENCODE_PURE" or f"set to {value} to place it" in said)
+
+
+def test_a_changed_plugin_file_is_not_counted_on(placed):
+    target = opencode_plugin.plugin_dir(placed) / opencode_plugin.PLUGIN_FILE
+    target.write_text("export default {}", encoding="utf-8")
+    assert "differs from the plugin this turns ships" in refusal(placed, BASH)
+
+
+def test_every_guard_that_needs_the_plugin_is_named(monkeypatch):
+    monkeypatch.setattr(opencode, "run_opencode", lambda *_a, **_k: pytest.fail("started"))
+    other = replace(entry({"opencode": ("task",)}, who="agents"), id="t.other")
+    kinds = replace(entry({"acp": ("read",)}), id="t.kinds")
+    said = refusal({"HOME": "/nowhere"}, BASH, other, kinds)
+    assert said.startswith("guards t.g, t.kinds, t.other need turns' OpenCode plugin")
+
+
+def test_one_limit_covers_every_step_of_a_launch(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(profile_of.time, "monotonic", lambda: now[0])
+    ran = Cli({"build": ("primary", BASE, {})})
+
+    def slow(*args, **kwargs):
+        now[0] += 70
+        return ran(*args, **kwargs)
+
+    monkeypatch.setattr(opencode_plugin, "points", lambda _env=None: {"pre": True})
+    monkeypatch.setattr(opencode, "run_opencode", slow)
+    config = process_config(ProcessLaunch(argv=ARGV, cwd="/work", env={}, guards=(BASH,),
+                                          runtime_dir=Path("/runtime")))
+    assert [run[4] for run in ran.runs] == [180, 110]
+    assert config.start_deadline - now[0] == 40
+
+
+def test_a_list_that_passes_the_limit_ends_the_launch_with_a_plain_reason(monkeypatch):
+    with pytest.raises(TimeoutError) as caught:
+        made(monkeypatch, {"build": ("primary", BASE, {})}, BASH, code=opencode.TIMED_OUT)
+    assert "needs the network" in str(caught.value) and "Error" not in str(caught.value)
 
 
 def test_a_settings_mismatch_refuses_a_guarded_launch(monkeypatch):
@@ -309,7 +393,7 @@ def test_a_guarded_launch_gets_a_fresh_plugin_contact(monkeypatch):
     assert path == Path("/runtime/opencode-plugin-contact") and value
     sent = json.loads(config.env[opencode_plugin.CONTACT_ENV])
     assert sent == {"path": str(path), "value": value}
-    assert all(run[4] == profile_of.PLUGIN_WAIT for run in ran.runs)
+    assert all(run[5] == profile_of.PLUGIN_READY_LINE for run in ran.runs)
 
 
 def test_a_guard_with_only_acp_kinds_is_matched_by_kind():
@@ -346,12 +430,12 @@ def hosted(turns_env, tmp_path, monkeypatch):
     def start(*, kind="execute", mode="build", title="bash", deny=(),
               contact: str | None = None, initialize_delay: float | None = None,
               session_new_delay: float | None = None,
-              start_timeout_s: float = 30.0):
+              start_timeout_s: float = 30.0, agent_env=None):
         seen = []
 
         def config(given):
             seen.append(given)
-            env = {"FAKE_ACP_OPTIONS": "config"}
+            env = {"FAKE_ACP_OPTIONS": "config", **(agent_env or {})}
             plugin_contact = None
             if contact is not None:
                 path = tmp_path / f"contact-{len(started)}"
@@ -361,7 +445,8 @@ def hosted(turns_env, tmp_path, monkeypatch):
             return ProcessConfig(env=env, unset=(CONFIG_ENV,),
                                  forced={"build": frozenset({"bash"})},
                                  unforced={"read": "why"},
-                                 start_timeout_s=start_timeout_s,
+                                 start_deadline=time.monotonic() + start_timeout_s,
+                                 start_waiting=profile_of.PLUGIN_READY_LINE,
                                  start_timeout_failure="plugins need the network once",
                                  plugin_contact=plugin_contact,
                                  plugin_failure="guard t.g needs the plugin; the plugin is "
@@ -416,20 +501,23 @@ def test_the_plugins_right_first_contact_opens_the_session(hosted):
     assert host.session_id
 
 
-def test_a_slow_initialize_says_opencode_is_getting_plugins_ready(hosted, capsys):
-    hosted(contact="right", initialize_delay=5.1, start_timeout_s=6)
+def test_a_slow_initialize_says_opencode_is_getting_plugins_ready(
+        hosted, capsys, monkeypatch):
+    monkeypatch.setattr("moxi_turns.acp.host.WAITING_AFTER_S", 0.1)
+    hosted(contact="right", initialize_delay=1)
     assert "OpenCode is getting its plugins ready" in capsys.readouterr().err
 
 
-def test_a_slow_session_new_has_the_same_plain_reason(hosted):
+def test_a_slow_session_new_has_the_same_plain_reason(hosted, monkeypatch):
+    monkeypatch.setattr("moxi_turns.acp.host.STEP_WAIT_S", 0.2)
     with pytest.raises(TimeoutError) as caught:
-        hosted(contact="right", session_new_delay=0.2, start_timeout_s=0.05)
+        hosted(contact="right", session_new_delay=3, start_timeout_s=1)
     assert str(caught.value) == "plugins need the network once"
 
 
 def test_a_plugin_install_that_misses_the_start_bound_has_a_plain_reason(hosted):
     with pytest.raises(TimeoutError) as caught:
-        hosted(contact="right", initialize_delay=0.2, start_timeout_s=0.05)
+        hosted(contact="right", initialize_delay=3, start_timeout_s=0.1)
     assert str(caught.value) == "plugins need the network once"
 
 
@@ -451,8 +539,30 @@ def test_a_guard_refuses_a_forced_ask_by_the_tools_own_name(hosted):
     assert '"optionId": "no"' in ended.answer
 
 
+def test_the_plugins_call_is_judged_by_a_guard_matched_by_kind(hosted):
+    host, _, _ = hosted(contact="right", deny=[found({"acp": ("execute",)})])
+    frame = {"tool_name": "bash", "tool_input": {"command": "ls"}, "session_id": "child-1",
+             "agent_id": "child-1"}
+    assert host.pre_tool(frame) == {"deny": "no"}
+    assert host.pre_tool({**frame, "tool_name": "read"}) == {}
+
+
+def test_tools_only_the_plugin_judges_are_not_called_unguarded(hosted, capsys):
+    _, endpoint, _ = hosted(contact="right")
+    assert "judged only by turns' plugin in this launch: read (why)" in capsys.readouterr().err
+    record = json.loads((endpoint.dir / "agent.json").read_text(encoding="utf-8"))
+    assert record["plugin_judged"] == {"read": "why"} and "unguarded" not in record
+
+
+def test_a_mode_switch_while_a_turn_runs_leaves_a_forced_ask_to_the_guards(hosted):
+    # A permission is forced only where no agent asks for it, so the mode says nothing more.
+    host, endpoint, _ = hosted(mode="plan")
+    ended = endpoint.wait(endpoint.deliver("ask-permission", by="test").id, "ended", 5)
+    assert '"optionId": "once"' in ended.answer
+    assert [r["by"] for r in host._interactions.values()] == ["policy"]  # noqa: SLF001
+
+
 @pytest.mark.parametrize("given", [
-    {"mode": "plan"},                       # nothing forced for the running agent
     {"kind": "other"},                      # a folder outside the project
     {"title": "webfetch", "kind": "fetch"},  # a tool with no forced ask
 ])
@@ -472,7 +582,7 @@ def test_an_ask_the_host_did_not_force_is_the_persons(hosted, given):
 def test_the_doctor_names_the_unguarded_tools(monkeypatch):
     monkeypatch.setattr(profiles, "_load", lambda: None)
     monkeypatch.setattr(profiles, "_PROFILES",
-                        {"opencode": replace(PROFILE, guard_check=None)})
+                        {"opencode": replace(PROFILE, guard_check=None, guard_gaps=None)})
     monkeypatch.setattr(doctor, "_found_command", lambda _word: "/x/opencode")
     ran = []
     from moxi import proc
@@ -491,9 +601,37 @@ def test_the_doctor_names_the_unguarded_tools(monkeypatch):
     record = {"harness": "opencode", "started": 1.0, "unguarded": {"read": "no input"}}
     warned = rows([(object(), {}, record)])["ACP opencode guards"]
     assert warned.state == "warn" and "read (no input)" in warned.detail
+    record = {"harness": "opencode", "started": 1.0, "plugin_judged": {"read": "no input"}}
+    judged = rows([(object(), {}, record)])["ACP opencode guards"]
+    assert judged.state == "ok" and "by turns' plugin: read (no input)" in judged.detail
+
+
+@pytest.mark.parametrize(("loads", "state", "how"), [
+    (True, "ok", "judged only by turns' plugin"), (False, "warn", "unguarded")])
+def test_the_doctor_names_a_gap_before_any_launch(monkeypatch, loads, state, how):
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    monkeypatch.setattr(opencode_plugin, "points",
+                        lambda _env=None: {"pre": loads, "reason": "not placed"})
+    monkeypatch.setattr("moxi_turns.guards.load", lambda env=None: Loaded(
+        on=(found({"opencode": ("comms_*", "shell")}),)))
+    row = doctor._acp_guard_row(PROFILE, {})  # noqa: SLF001
+    assert row.state == state and f"{how}" in row.detail and "comms_* (" in row.detail
+    assert "shell" not in row.detail
+
+
+def test_the_doctor_names_a_field_mismatch_and_reads_the_commands_flags(monkeypatch):
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    monkeypatch.setattr(opencode_plugin, "points", lambda _env=None: {"pre": True})
+    monkeypatch.setattr("moxi_turns.guards.load", lambda env=None: Loaded(
+        on=(found({"opencode": ("bash",)}, match={"workdir": "x"}),)))
+    assert "matches workdir" in doctor._acp_guard_row(PROFILE, {}).detail  # noqa: SLF001
+    settings = {"acp.commands": {"opencode": ["/x/opencode", "--pure", "acp"]}}
+    row = doctor._acp_guard_row(PROFILE, {}, {}, settings)  # noqa: SLF001
+    assert row.state == "fail" and "remove --pure" in row.detail
 
 
 def test_the_doctor_uses_the_launchs_plugin_refusal(monkeypatch):
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
     reason = ("guard t.g needs turns' OpenCode plugin because a subagent's calls would "
               "go unchecked; run `moxi install turns`")
     profile = replace(PROFILE, guard_check=lambda _launch: reason)

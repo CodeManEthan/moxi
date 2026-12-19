@@ -2,11 +2,19 @@
 
 ## Unreleased
 
-- OpenCode can run under the shared ACP host. The profile composes instructions, MCP
-  servers and guarded permissions over the person's exported config without loosening an
-  ask or deny; it refuses a non-object export before starting OpenCode. Permission answers
-  use ACP's `optionId`, and call-step guards match OpenCode tools by name and ACP-only rows
-  by request kind. The host names calls it cannot guard.
+- A delivery to an ACP session that isn't from the Sessions page and starts with `/` goes
+  in as plain text, under a line naming its sender. What you type on the page goes as typed.
+  A prompt that ends with nothing from the agent is reported to its sender as unanswered.
+- OpenCode runs under the shared ACP host. Its profile lays the session's instructions, MCP
+  servers and guarded permissions over the `OPENCODE_CONFIG_CONTENT` you export and loosens
+  no ask or deny of yours; a value that isn't a JSON object refuses the launch. Permission
+  answers carry ACP's `optionId`. Call-step guards match OpenCode's tools by name, and a
+  guard with only an `acp` row by the call's kind.
+- An OpenCode ACP launch is refused before anything starts when a call-step guard covers one
+  of OpenCode's own tools and turns' OpenCode plugin won't load in it. The launch and
+  `moxi doctor turns` give the same reason and the way out. A launch waits up to 180 seconds
+  for OpenCode to install what its plugins need.
+- A time limit on an OpenCode command ends everything the command started, on Windows too.
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and
