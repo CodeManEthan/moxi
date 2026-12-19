@@ -24,7 +24,10 @@ as one JSON object; flags beside it replace its keys, and `--sandbox` or
 `--permissions` replaces the file's choice of either. The sandbox has one spelling,
 `--sandbox` (or the file's `sandbox`), so `sandbox_mode` in `config` is refused; a
 thread that names a sandbox has its load answers checked by
-`turns.codex.verify_options`. A key turns owns is refused before anything starts.
+`turns.codex.verify_options`. A key turns owns is refused before anything starts, and so,
+while the removal guard is on, is `features.unified_exec_tty` set to true: the host then
+starts Codex with it off. Where Codex doesn't answer that it is off, the host says so in
+one line on stderr, with a window again once it has closed.
 
 The host ends on a lifeline only when it was given one, which it learns from
 `moxi.proc.lifeline_kind()`: a Moxi parent that spawned it with `lifeline="fd"` ends it
