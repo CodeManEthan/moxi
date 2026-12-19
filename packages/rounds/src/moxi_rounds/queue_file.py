@@ -5,7 +5,9 @@ A queue project (`land = "queue"`) keeps one file per repo, `queue.jsonl` in the
 object with `event` (its kind, one of `KINDS`) and `at`; every write appends under the
 file's lock (`append`, `appending`), and the file never rolls, since the queue is read
 from the whole of it. Nothing else holds the queue's state: `read` folds the file into a
-`Queue` each time.
+`Queue` each time. While `kept` is open for a repo, this process keeps the events it has
+parsed and parses only what was appended since, and `read` folds those; a process that
+reads the file once opens nothing.
 
 The kinds:
 
@@ -103,6 +105,7 @@ all the same: its `landed`, naming `left_late`, follows the `left`. Waiting memb
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -190,6 +193,92 @@ def queue_dir(repo: str, env=None) -> Path:
 
 def queue_file(repo: str, env=None) -> Path:
     return queue_dir(repo, env) / QUEUE_FILE
+
+
+@dataclass
+class _Kept:
+    """The events one process keeps of one queue file while `kept` is open: the parsed
+    `events`, the onward read's `mark` at their end, the file's `(size, time of change)`
+    then (`stamp`), and whether the file ends in a line with no line end (`partial`)."""
+
+    events: list[dict] = field(default_factory=list)
+    mark: files.Mark | None = None
+    stamp: tuple[int, int] | None = None
+    partial: bool = False
+
+    def reset(self) -> None:
+        self.events, self.mark, self.stamp, self.partial = [], None, None, False
+
+
+#: The kept events of each open queue file, by its path, and how many `kept` blocks
+#: hold each; `_kept_lock` guards both, so two threads of one process can read.
+_kept_lock = threading.Lock()
+_kept_open: dict[str, _Kept] = {}
+_kept_depth: dict[str, int] = {}
+
+
+@contextmanager
+def kept(repo: str, env=None) -> Iterator[None]:
+    """Keep the parsed events of the repo's queue file in this process for the block:
+    while it is open, `read` and `appending` parse only what was appended since the
+    last read, through the core's onward read, and each call still folds its own
+    `Queue`. The events are shared between those queues, so nothing may change one.
+    Outside the block every read parses the whole file, as before."""
+    key = str(queue_file(repo, env))
+    with _kept_lock:
+        if key not in _kept_open:
+            _kept_open[key] = _Kept()
+            _kept_depth[key] = 0
+        _kept_depth[key] += 1
+    try:
+        yield
+    finally:
+        with _kept_lock:
+            _kept_depth[key] -= 1
+            if _kept_depth[key] <= 0:
+                del _kept_open[key], _kept_depth[key]
+
+
+def _refresh(entry: _Kept, path: Path) -> None:
+    """Bring `entry`'s events up to the file at `path`, under `_kept_lock`: parse only
+    what was appended since `entry`'s mark, or the whole file when the onward read's
+    checks refuse the mark or the file kept its size with another time of change. A
+    last line with no line end is left for the next read (`entry.partial`); a file
+    taken away reads as no events."""
+    try:
+        before = path.stat()
+    except FileNotFoundError:
+        entry.reset()
+        return
+    mark = entry.mark
+    if entry.stamp is not None and before.st_size == entry.stamp[0] \
+            and before.st_mtime_ns != entry.stamp[1]:
+        mark = None
+    try:
+        with files.open_onward(path, mark) as onward:
+            whole = not onward.same
+            new = [json.loads(raw) for _start, raw in onward.lines() if raw.strip()]
+            new_mark = onward.mark()
+            new_stamp = (onward.end, onward.stat.st_mtime_ns)
+            partial = onward.position < onward.end
+    except FileNotFoundError:
+        entry.reset()
+        return
+    entry.events = new if whole else entry.events + new
+    entry.mark, entry.stamp, entry.partial = new_mark, new_stamp, partial
+
+
+def _ends_partly(path: Path) -> bool:
+    """Whether the file at `path` ends in a line with no line end."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, 2)
+            if fh.tell() == 0:
+                return False
+            fh.seek(-1, 2)
+            return fh.read(1) != b"\n"
+    except FileNotFoundError:
+        return False
 
 
 @dataclass
@@ -469,8 +558,15 @@ class Queue:
 
 
 def read(repo: str, env=None) -> Queue:
-    """The repo's queue as its file reads now; empty when there is no file."""
+    """The repo's queue as its file reads now; empty when there is no file. While
+    `kept` is open for the repo, the kept events are brought up to date and folded;
+    otherwise the whole file is parsed."""
     path = queue_file(repo, env)
+    entry = _kept_open.get(str(path))
+    if entry is not None:
+        with _kept_lock:
+            _refresh(entry, path)
+            return fold(repo, entry.events)
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -606,7 +702,10 @@ def appending(repo: str, env=None) -> Iterator[tuple[Queue, Callable[[dict], dic
     path.parent.mkdir(parents=True, exist_ok=True)
     with files.lock(path.with_name(path.name + ".lock"), timeout_s=60):
         queue = read(repo, env)
-
+        entry = _kept_open.get(str(path))
+        if (entry.partial if entry is not None else _ends_partly(path)):
+            raise ValueError(f"{path.name} ends in a line with no line end: "
+                             "nothing is appended")
         def add(event: dict) -> dict:
             if event.get("event") not in KINDS:
                 raise ValueError(f"{event.get('event')!r} is not a queue event")
@@ -614,6 +713,9 @@ def appending(repo: str, env=None) -> Iterator[tuple[Queue, Callable[[dict], dic
                        **{key: value for key, value in event.items()
                           if key not in ("event", "at")}}
             files.append_record(path, written, max_bytes=None, durable=True)
+            if entry is not None:
+                with _kept_lock:
+                    _refresh(entry, path)
             queue.events.append(written)
             _apply(queue, written, len(queue.events))
             return written
@@ -669,6 +771,7 @@ __all__ = [
     "append",
     "appending",
     "fold",
+    "kept",
     "queue_dir",
     "queue_file",
     "read",

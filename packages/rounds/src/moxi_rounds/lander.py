@@ -40,7 +40,9 @@ it takes the lock again and goes on. A `finish` that appends after that read sta
 own lander, which finds the lock free. So while a member waits, a lander
 runs, or the next command that reads the queue starts one.
 
-Each pass of its loop is `step`, run every `POLL_S` while it holds the lock.
+Each pass of its loop is `step`, run every `POLL_S` while it holds the lock. For its
+whole run it keeps the queue file's parsed events (`queue_file.kept`), so each pass
+parses only what was appended since the last one.
 
 **A carry's check** runs in a thread of the lander, beside its passes
 (`batching._Pass.start_carry`), in the carry worktree `batching.CARRY_PLACE`, its tag in that
@@ -222,24 +224,25 @@ def run(repo: str, *, say: Callable[[str], None] = print,
     """Run the lander for `repo` until nothing keeps it; why it stopped, in words.
     `step(repo)` is one pass of its work, run every `poll_s` while it holds the lock."""
     step = step or (lambda _repo: None)
-    with holding(repo, env=env) as taken:
-        if not taken:
-            say(f"another lander holds {repo}'s lock: nothing to do")
-            return "held"
-        say(f"lander of {repo}: started, pid {os.getpid()}")
-        _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env)
-    while True:
-        # Read again after the release: a member that joined while this lander was on
-        # its way out is taken now, or by the lander its finish started.
-        if settled(repo, queue_file.read(repo, env), env=env):
-            say(f"lander of {repo}: nothing waits, exiting")
-            return "settled"
-        with holding(repo, timeout_s=0, env=env) as taken:
+    with queue_file.kept(repo, env):
+        with holding(repo, env=env) as taken:
             if not taken:
-                say(f"lander of {repo}: another lander took the lock, exiting")
-                return "handed"
-            say(f"lander of {repo}: a member joined as it exited; going on")
+                say(f"another lander holds {repo}'s lock: nothing to do")
+                return "held"
+            say(f"lander of {repo}: started, pid {os.getpid()}")
             _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env)
+        while True:
+            # Read again after the release: a member that joined while this lander was
+            # on its way out is taken now, or by the lander its finish started.
+            if settled(repo, queue_file.read(repo, env), env=env):
+                say(f"lander of {repo}: nothing waits, exiting")
+                return "settled"
+            with holding(repo, timeout_s=0, env=env) as taken:
+                if not taken:
+                    say(f"lander of {repo}: another lander took the lock, exiting")
+                    return "handed"
+                say(f"lander of {repo}: a member joined as it exited; going on")
+                _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env)
 
 
 def _work(repo, *, step, poll_s, sleep, env) -> None:
