@@ -88,6 +88,7 @@ import { folderWords, rowName, timeWords } from "./list.ts";
 import { boxResumeRoute, COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./opened.ts";
 import { canResume, notLaunched, pastPath, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
 import { BASE, VIEW } from "./styles.ts";
+import "./acp.ts";
 import { LIVE_PATH, LIVE_TOPIC, parseLive } from "./live.ts";
 import type { Live, LiveSession } from "./live.ts";
 import {
@@ -1585,6 +1586,8 @@ export class SessionThread extends SessionView {
       <section data-part="window" data-state=${windowView(feed).state}>
         ${status !== null ? html`<p class=${status.state === "waiting" ? "st dim" : "st"} data-line=${status.state}
           role="status">${status.line}</p>` : nothing}
+        ${target.agent === null && installed("turns")
+          ? html`<moxi-sessions-chat .session=${target.session} .harness=${target.harness}></moxi-sessions-chat>` : nothing}
         ${turns}
         ${working !== null ? html`<p class="working" data-line="working" aria-live="polite">${working}</p>` : nothing}
       </section>

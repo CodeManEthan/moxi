@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.2.12 (2026-12-18)
+
+- With turns installed, the Sessions page gains `Waiting on you` above the list and
+  each session page, and a live chat before a main session's stored transcript: every
+  permission option the agent offers, questions drawn from their schema and checked
+  against it before an answer is sent, mode, model and thought pickers, and Send, Next
+  turn, Interrupt, Cancel and, for a turn the agent began by itself, Release. On a
+  paired phone the page shows only the waiting list and a session's live chat, and
+  answers through the gateway's confirmed answer where acts are mounted; sessions'
+  own reads stay desk-only, its one gateway read (`/api/phone`) returning only the
+  shape version.
+
 - `turn_end` holds an Antigravity session's turn for its subagents: the children
   are the tracking files in the conversation's `.system_generated/subagents/`
   folder (a regular `*.json` file's presence is the link, its stem the child's

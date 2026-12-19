@@ -149,7 +149,8 @@ def _chat_item(item: dict[str, Any]) -> dict[str, Any]:
 def _chat_row(value: dict[str, Any]) -> dict[str, Any]:
     return {"session": value.get("session"),
             "items": [_chat_item(item) for item in value.get("items") or ()],
-            "cursor": int(value.get("cursor") or 0)}
+            "cursor": int(value.get("cursor") or 0),
+            "turn_self_started": value.get("turn_self_started") is True}
 
 
 def interactions(call: Any) -> dict[str, Any]:

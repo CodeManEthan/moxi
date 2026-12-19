@@ -7,6 +7,7 @@
   main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,
   "Claude and GPT"). The read sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for that call. New
   settings `limits.antigravity_pull_after_s` (600) and `limits.pull_antigravity` (true).
+## 0.2.2 (2026-12-18)
 
 - A harness that chooses its shorter window's length gets one shorter row in
   `moxi usage limits` and on the Usage page: the length of its newest reading,

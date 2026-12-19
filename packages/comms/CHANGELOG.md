@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.3.2 (2026-12-18)
+
+- Known problem: `moxi comms codex` doesn't work on Windows yet. Turns' Codex host needs a
+  Unix socket, which Python doesn't have there, so the host ends at its start. A headless
+  launch through moxi-launcher can still say it started; the error is in the run's log.
 - The OpenCode hosted adapter takes its cache source and default agent's model from
   turns' host's report at each register, instead of running `opencode db path` and
   `opencode debug config` itself. `default_agent_model` now lives in turns; comms
@@ -105,13 +110,15 @@
   session's wrapper replaces it, at most three times in ten minutes, writing what it
   did to the session's log; past that the session's note says mail has stopped and to
   relaunch. The daemon and the listener start none there.
-- `moxi comms codex` (`moxi-comms-codex`) runs on Windows, with a person and headless.
-  The wrapper stays for the session: it starts the adapter, waits for its bind, starts
-  turns' Codex host through its console-script launcher as a plain child in the same
-  console, in a job that ends it if the wrapper is killed, and exits with the host's
-  code. The adapter finds the host's session by its place just under that launcher. A
-  headless host ends when its adapter does. `moxi comms doctor` says, under its `codex`
-  row on Windows, that Codex's sandbox reaching comms' pipe is not proved yet.
+- `moxi comms codex` (`moxi-comms-codex`) has its Windows side, with a person and
+  headless, but doesn't work there until turns' Codex host can start on Windows (the
+  known problem above). The wrapper stays for the session: it starts the adapter, waits
+  for its bind, starts turns' Codex host through its console-script launcher as a plain
+  child in the same console, in a job that ends it if the wrapper is killed, and exits
+  with the host's code. The adapter finds the host's session by its place just under
+  that launcher. A headless host ends when its adapter does. `moxi comms doctor` says,
+  under its `codex` row on Windows, that Codex's sandbox reaching comms' pipe is not
+  proved yet.
 - `moxi comms claude` runs on Windows. The wrapper stays for the session: it starts the
   adapter, waits for its bind, starts `claude` (a `claude.cmd` shim included) as a plain
   child in the same console, in a job that ends it if the wrapper is killed, and exits
