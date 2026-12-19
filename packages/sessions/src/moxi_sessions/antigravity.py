@@ -4,7 +4,17 @@ A record's `type` says how it maps:
 
 * `USER_INPUT` is a user message whose text is what the person asked (`request_text`).
   The store doesn't say who typed it, so `injected` is unknown.
-* `PLANNER_RESPONSE` is a request with its model and tokens.
+* `PLANNER_RESPONSE` is, in this order, its `thinking` as a thought, its `content` as an
+  assistant message, each of its `tool_calls` as a tool call, and one request with its
+  model and tokens. The request comes last, so a response's calls stand between the
+  request before it and its own. A response whose model or token counts can't be read
+  gives a malformed record in the request's place.
+
+The store gives a tool output no call id, but the output of a response's i-th call (from
+0) is the record i + 1 steps after the response. So the id of that call is
+`step:<response's step + 1 + i>` (`step_id`), made from its own line alone. An entry of
+`tool_calls` that isn't an object keeps its place, as a call with no known name. Without
+a step number the ids are unknown.
 
 A `USER_INPUT` whose `content` is neither text nor missing isn't recognised. That one, and
 every record of another type, is kept as an `unmapped` record (`shape.Unmapped`) that
@@ -53,7 +63,7 @@ from typing import Any
 
 from .claude import parse_timestamp
 from .shape import (BAD_STRUCTURE, NOT_OBJECT, UNDECODABLE, UNKNOWN, Malformed, Message,
-                    Request, Unmapped)
+                    Request, ToolCall, Unmapped, tool_summary)
 
 #: The most key names a record gives, and an object in it.
 TOP_KEYS_MAX = 64
@@ -126,25 +136,34 @@ class Mapper:
                             injected=UNKNOWN)]
         if kind != "PLANNER_RESPONSE":
             return [Unmapped(**common, keys=names(entry), meta=metadata(entry))]
+        return [*_said(entry, common), *_calls(entry, common),
+                self._request(entry, common, data, unterminated=unterminated)]
+
+    def _request(self, entry: dict[str, Any], common: dict[str, Any], data: bytes, *,
+                 unterminated: bool) -> Request | Malformed:
+        """The model request of a planner response, Malformed when its model or its token
+        counts can't be read."""
+        at = common["at"]
+        line = at["line"]
         model = entry.get("model")
         fresh = entry.get("input_tokens")
         cache_read = (entry["cache_read_tokens"]
                       if "cache_read_tokens" in entry else UNKNOWN)
         if (not isinstance(model, str) or not _count(fresh)
                 or (cache_read is not UNKNOWN and not _count(cache_read))):
-            return [Malformed(harness="antigravity", session_id=self.session_id,
-                              agent_id=self.agent_id, at=at,
-                              raw=entry if self.keep_raw else data,
-                              unterminated=unterminated, why=BAD_STRUCTURE)]
+            return Malformed(harness="antigravity", session_id=self.session_id,
+                             agent_id=self.agent_id, at=at,
+                             raw=entry if self.keep_raw else data,
+                             unterminated=unterminated, why=BAD_STRUCTURE)
         output = entry.get("output_tokens", UNKNOWN)
         request_id = f"planner:{entry.get('step_index', line)}:{line}"
-        return [Request(**common, request_id=request_id, model=model, response_model=model,
-                        provider="google", input_tokens=(fresh + cache_read
-                                                         if cache_read is not UNKNOWN
-                                                         else fresh),
-                        cache_read_input_tokens=cache_read,
-                        cache_creation_input_tokens=UNKNOWN, output_tokens=output,
-                        reasoning_output_tokens=UNKNOWN)]
+        return Request(**common, request_id=request_id, model=model, response_model=model,
+                       provider="google", input_tokens=(fresh + cache_read
+                                                        if cache_read is not UNKNOWN
+                                                        else fresh),
+                       cache_read_input_tokens=cache_read,
+                       cache_creation_input_tokens=UNKNOWN, output_tokens=output,
+                       reasoning_output_tokens=UNKNOWN)
 
     def finish(self) -> list[Any]:
         if self.path is None:
@@ -261,6 +280,41 @@ def request_text(content: str) -> str:
     return "\n\n".join(block for block in asked if block)
 
 
+def step_id(step: Any, after: int = 0) -> Any:
+    """The call id of the tool output `after` steps past `step`, unknown when `step` isn't
+    a step number."""
+    return f"step:{step + after}" if _count(step) else UNKNOWN
+
+
+def _said(entry: dict[str, Any], common: dict[str, Any]) -> list[Message]:
+    """A planner response's thought and its answer, each only when it has text."""
+    thinking = entry.get("thinking")
+    content = _content(entry)
+    out: list[Message] = []
+    if isinstance(thinking, str) and thinking:
+        out.append(Message(**common, role="assistant", text=thinking, reasoning=True,
+                           injected=False))
+    if content:
+        out.append(Message(**common, role="assistant", text=content, injected=False))
+    return out
+
+
+def _calls(entry: dict[str, Any], common: dict[str, Any]) -> list[ToolCall]:
+    """A planner response's tool calls, each with the id its output has."""
+    calls = entry.get("tool_calls")
+    out: list[ToolCall] = []
+    for place, call in enumerate(calls if isinstance(calls, list) else []):
+        name: Any = UNKNOWN
+        tool_input: Any = call
+        if isinstance(call, dict):
+            name = call.get("name", UNKNOWN)
+            tool_input = call.get("args")
+        out.append(ToolCall(**common, call_id=step_id(entry.get("step_index"), place + 1),
+                            name=name, input=tool_input,
+                            summary=tool_summary(name, tool_input)))
+    return out
+
+
 def _content(entry: dict[str, Any]) -> str | None:
     """A record's `content`: empty when it is missing or null, None when it isn't text."""
     content = entry.get("content")
@@ -321,4 +375,4 @@ def _count(value: Any) -> bool:
 
 __all__ = ["KEYS_MAX", "TOP_KEYS_MAX", "TRACKING_FILES_MAX",
            "TRACKING_NONE", "TRACKING_SKIPPED", "WORD_MAX_CHARS", "Mapper", "Tracking", "TrackingLink", "conversation_dir",
-           "metadata", "names", "request_text", "tracking_files", "tracking_links"]
+           "metadata", "names", "request_text", "step_id", "tracking_files", "tracking_links"]

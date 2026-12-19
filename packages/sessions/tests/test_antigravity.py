@@ -1,4 +1,5 @@
-"""Antigravity's reader gives a prompt as a message, keeps every record it doesn't map as an
+"""Antigravity's reader gives a prompt and a model's response as messages, tool
+calls and a request, keeps every record it doesn't map as an
 `unmapped` record with no content, and reads a conversation's subagent tracking files on a
 whole read. Every fixture is shaped like what Antigravity writes; none is a real
 conversation."""
@@ -12,11 +13,11 @@ import pytest
 
 from moxi_sessions import antigravity
 from moxi_sessions.find import sources
-from moxi_sessions.read import records, records_back, window
-from moxi_sessions.shape import (ANTIGRAVITY, UNKNOWN, Message, Request, Unmapped, from_json,
-                                 to_json)
+from moxi_sessions.read import records, records_back, records_since, window
+from moxi_sessions.shape import (ANTIGRAVITY, UNKNOWN, Malformed, Message, Request,
+                                 ToolCall, Unmapped, from_json, to_json)
 from moxi_sessions.view import view_row, whole
-from moxi_sessions.writer import UNKNOWN_WRITER, writer
+from moxi_sessions.writer import MODEL, UNKNOWN_WRITER, writer
 
 SECRET = "the quick brown fox writes a secret line"
 
@@ -140,9 +141,76 @@ def test_an_object_gives_at_most_its_cap_of_key_names():
     assert len(below) == antigravity.KEYS_MAX
 
 
-def test_a_planner_response_still_maps_to_a_request():
-    [record] = _feed(ENTRIES[1])
-    assert isinstance(record, Request) and record.model == "model-a"
+RESPONSE = {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:04Z", "step_index": 4,
+            "source": "MODEL", "status": "DONE", "model": "model-a", "input_tokens": 3,
+            "cache_read_tokens": 5, "output_tokens": 2, "thinking": "look first",
+            "content": "I'll look.",
+            "tool_calls": [{"name": "view_file", "args": {"path": "/srv/a.txt"}},
+                           {"name": "run_command", "args": {"command": "ls"}}]}
+
+
+def test_a_response_gives_its_thought_answer_and_calls_and_then_its_request():
+    thought, answer, view, run, request = _feed(RESPONSE)
+    assert isinstance(thought, Message) and thought.reasoning is True
+    assert thought.text == "look first"
+    assert isinstance(answer, Message) and answer.reasoning is False
+    assert answer.text == "I'll look."
+    for said in (thought, answer):
+        assert said.role == "assistant" and said.injected is False and writer(said) == MODEL
+    assert isinstance(view, ToolCall) and isinstance(run, ToolCall)
+    assert (view.call_id, view.name, view.input, view.summary) == (
+        "step:5", "view_file", {"path": "/srv/a.txt"}, "view_file(/srv/a.txt)")
+    assert (run.call_id, run.name, run.summary) == ("step:6", "run_command",
+                                                    "run_command(ls)")
+    assert isinstance(request, Request) and request.request_id == "planner:4:3"
+    assert (request.model, request.input_tokens, request.cache_read_input_tokens,
+            request.output_tokens) == ("model-a", 8, 5, 2)
+    assert {(r.turn_id, r.raw_kind, r.at["line"], r.time)
+            for r in (thought, answer, view, run, request)} == {
+        (4, "PLANNER_RESPONSE", 3, 1796086924.0)}
+
+
+def test_a_response_with_nothing_said_and_no_call_is_its_request_alone():
+    bare = {key: value for key, value in RESPONSE.items()
+            if key not in ("thinking", "content", "tool_calls")}
+    for more in ({}, {"thinking": "", "content": "", "tool_calls": []},
+                 {"thinking": None, "content": None, "tool_calls": None}):
+        [record] = _feed({**bare, **more})
+        assert isinstance(record, Request)
+
+
+@pytest.mark.parametrize("bad", [{"input_tokens": "3"}, {"input_tokens": None},
+                                 {"cache_read_tokens": -1}, {"model": None}])
+def test_a_response_whose_tokens_cant_be_read_still_gives_what_it_said_and_called(bad):
+    *given, last = _feed({**RESPONSE, **bad})
+    assert given == _feed(RESPONSE)[:-1]
+    assert isinstance(last, Malformed) and last.why == "bad_structure"
+
+
+def test_a_call_that_isnt_an_object_keeps_its_place():
+    records = _feed({**RESPONSE, "tool_calls": ["odd", {"name": "run_command"}]})
+    odd, run = [r for r in records if isinstance(r, ToolCall)]
+    assert odd.call_id == "step:5" and odd.name is UNKNOWN and odd.input == "odd"
+    assert run.call_id == "step:6" and run.input is None and run.summary == "run_command()"
+
+
+@pytest.mark.parametrize("step", [None, "4", -1, True])
+def test_a_response_with_no_step_number_gives_calls_with_no_known_id(step):
+    calls = [r for r in _feed({**RESPONSE, "step_index": step}) if isinstance(r, ToolCall)]
+    assert [call.call_id for call in calls] == [UNKNOWN, UNKNOWN]
+
+
+def test_a_responses_calls_come_after_the_request_before_and_before_their_own(tmp_path):
+    later = {**RESPONSE, "step_index": 7, "tool_calls": [{"name": "run_command", "args": {}}]}
+    _conversation(tmp_path, [RESPONSE, later])
+    kinds = {"request", "tool_call"}
+    with records(_source(tmp_path), kinds=kinds) as read:
+        got = [getattr(r, "request_id", None) or r.call_id for r in read]
+    assert got == ["step:5", "step:6", "planner:4:1", "step:8", "planner:7:2"]
+    with records_back(_source(tmp_path), kinds=kinds) as back:
+        assert [getattr(r, "request_id", None) or r.call_id for r in back] == got[::-1]
+    batch = records_since(_source(tmp_path), kinds=kinds)
+    assert [getattr(r, "request_id", None) or r.call_id for r in batch.records] == got
 
 
 def test_the_unmapped_record_survives_its_json_form():
@@ -156,7 +224,8 @@ def test_a_conversation_with_no_tracking_file_says_so_and_the_read_goes_on(tmp_p
     _conversation(tmp_path, ENTRIES)
     with records(_source(tmp_path)) as read:
         got = list(read)
-    assert [r.kind for r in got] == ["message", "request", "unmapped", "unmapped"]
+    assert [r.kind for r in got] == ["message", "message", "request", "unmapped",
+                                     "unmapped"]
     assert got[-1].raw_kind == antigravity.TRACKING_NONE and got[-1].linked is None
 
 
