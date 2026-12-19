@@ -311,3 +311,29 @@ def test_settings_that_cannot_be_read_are_never_offered_the_launchs_word(
             api.preview(request(work, source, str(path), off_posture=word))
         assert "unread.json" in caught.value.problem
         assert caught.value.hint == "fix the file, or leave --settings out"
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]"])
+@pytest.mark.parametrize("source", ["preset", "defaults", "passed"])
+def test_an_entry_and_the_queue_never_offer_the_word_for_settings_that_cannot_be_read(
+        work, capsys, source, content):
+    path = work / "unread.json"
+    path.write_text(content, encoding="utf-8")
+    for word in ("", "off_posture = true\n"):
+        write(source, str(path))
+        with presets.path().open("a", encoding="utf-8") as file:
+            file.write('preset = "project.p"\n' + word)
+        found = presets.read()
+        [entry] = rotation.entries(found)
+        [problem] = [one for one in rotation.check_entry(entry, found)
+                     if one.level == presets.ERROR]
+        assert problem.code == "settings-unread" and "unread.json" in problem.problem
+        assert problem.hint == "fix the file, or leave --settings out"
+
+    write(source, str(path))
+    brief = work / "brief.md"
+    brief.write_text("Fix the typo.\n", encoding="utf-8")
+    assert cli.main(["queue", "add", "--brief-file", str(brief), "--harness", "claude",
+                     "--preset", "project.p", "--notify", "ann"]) != codes.OK
+    said = capsys.readouterr().err
+    assert "unread.json" in said and "fix the file" in said and "posture" not in said

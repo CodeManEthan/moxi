@@ -774,6 +774,10 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None
             "a queued job's --preset applies wherever it lands; leave --preset out, so "
             "the entry that takes it supplies its own; for an --again copy, queue a new "
             "job without --again", row="preset")
+    given = rotation.preset_settings(held, found.defaults, str(own))
+    if given is not None and given.problem is not None:
+        raise QueueRefused("settings-unread", f"preset {preset}: {given.problem}",
+                           catalog.unread_hint(given.value), row="preset")
     if rotation.off_posture_rows(held, found.defaults, str(own)):
         raise off_posture(preset)
     extra = (held.values.get(catalog.EXTRA) if catalog.EXTRA in held.values
@@ -785,7 +789,6 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None
         except (catalog.PassedPrompt, catalog.UnjudgedFlag) as exc:
             raise QueueRefused(exc.code, exc.problem, exc.hint, row="preset",
                                exit_code=exc.exit_code) from None
-    given = rotation.preset_settings(held, found.defaults, str(own))
     if given is None or given.judged:
         return []
     return [{"code": "judged-at-launch",

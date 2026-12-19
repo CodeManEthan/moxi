@@ -244,7 +244,8 @@ def check_entry(item: Entry, found: presets.Presets, *,
     """One entry's problems: an unknown key, a harness the catalog lacks
     (`unknown-harness`), a preset that is missing or of another harness, a preset whose
     posture rows differ from `[defaults]` without
-    `off_posture` (`off-posture-preset`), a value of the wrong type or out of range, and
+    `off_posture` (`off-posture-preset`), one whose settings can't be read, which no launch
+    of it takes (`settings-unread`), a value of the wrong type or out of range, and
     what `check_rule` says of the limit rule. A `check_rule` that raises `LookupError`
     (usage missing) gives the warning `usage-missing`, any other raise `usage-error`.
     `wrap_marks` whose steer can't reach the entry's runs (`steer_unreachable`) give the
@@ -635,6 +636,10 @@ def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
     if harness is not None and own != harness:
         return [Problem(where, "preset", f"preset {value} launches {own}, not {harness}",
                         "name a preset of the entry's harness", "preset-harness")]
+    given = preset_settings(held, found.defaults, harness or str(own))
+    if given is not None and given.problem is not None:
+        return [Problem(where, "preset", f"preset {value}: {given.problem}",
+                        catalog.unread_hint(given.value), "settings-unread")]
     off = off_posture_rows(held, found.defaults, harness or str(own))
     if off and not item.off_posture:
         return [Problem(where, "preset", f"preset {value} sets posture row(s) "
