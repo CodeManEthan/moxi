@@ -362,7 +362,7 @@ def _catalog_diff_row(diff: catalog.Diff) -> Row:
     if said:
         return Row(MODULE, name, "warn", "; ".join(said) + _version(diff),
                    "nothing to do now: an unknown flag "
-                   + ("passes on after --" if catalog.passes_on(diff.harness)
+                   + ("needs --off-posture" if catalog.passes_on(diff.harness)
                       else "is refused"))
     helps = " and ".join(h.command for h in diff.helps)
     return Row(MODULE, name, "ok", f"the catalog matches {helps}{_version(diff)}")

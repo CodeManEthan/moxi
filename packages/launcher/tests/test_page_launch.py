@@ -574,7 +574,7 @@ def _sample(row: catalog.Row, work: Path, harness: str = "") -> tuple[object, di
         return (shared or values)[0], {}
     if row.name == catalog.EXTRA:
         known = {"codex": "--ephemeral", "grok": "--debug",
-                 "muse": "--disable-web-tools", "opencode": "--share"}
+                 "muse": "--disable-web-tools", "opencode": "--mini"}
         return [known.get(harness, "--verbose")], {}
     if row.type == "list" or row.repeatable:
         if row.items == "setting" or row.name == "config":
@@ -609,7 +609,10 @@ EVERY_ROW = [(harness, name, layer)
              # A plain harness's seat keeping skills is refused at check, and so
              # is an OpenCode seat's.
              if not (layer == "seat" and name in presets.REFUSED_UNCARRIED
-                     and (catalog.plain(harness) or harness == "opencode"))]
+                     and (catalog.plain(harness) or harness == "opencode"))
+             # A plain seat form cannot fill an unclassified passed-on sample.
+             if not (layer == "seat" and name == catalog.EXTRA
+                     and not catalog.PASSTHROUGH_FLAG_CLASSES.get(harness))]
 
 
 def _resolved(request) -> tuple:
@@ -792,6 +795,12 @@ def test_the_page_preview_names_its_extra_flags_field_and_issues_no_ticket(work,
     assert "from the page" in said["refused"][0]["problem"]
     assert said["refused"][0]["hint"] == "move the text from Extra flags to Brief"
     assert said["ticket"] is None and said["request_id"] is None
+
+
+def test_the_page_names_where_an_unknown_word_came_from(work, harness):
+    said = previewed(headless(work, extra_flags=["--brand-new"]))
+    assert codes(said) == ["passed-prompt"]
+    assert "from the page" in said["refused"][0]["problem"]
 
 
 def test_a_preview_shows_the_launch_and_issues_a_ticket(work, harness):

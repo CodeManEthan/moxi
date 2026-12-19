@@ -764,21 +764,29 @@ def test_claude_settings_json_that_sets_a_posture_row_is_refused(settings, entry
     with pytest.raises(catalog.PostureKey) as raised:
         catalog.parse([f"--settings={settings}"], "claude", available=everything)
     assert (raised.value.row, raised.value.token) == (row, f"permissions.{entry}")
-    # Passed on, --settings spells the posture row itself, whatever it holds.
-    with pytest.raises(catalog.Owned) as raised:
+    with pytest.raises(catalog.PostureKey) as raised:
         catalog.parse(["--", "--settings", settings], "claude", available=everything)
-    assert raised.value.row == "settings"
+    assert (raised.value.row, raised.value.token) == (row, f"permissions.{entry}")
 
 
 @pytest.mark.parametrize("settings", [
     '{"env": {"A": "1"}}', '{"permissions": {"additionalDirectories": ["/a"]}}',
-    "/home/someone/settings.json", "[1]", '{"permissions": "x"}'])
+    '{"permissions": "x"}'])
 def test_claude_settings_without_a_posture_entry_pass(settings):
     parsed = catalog.parse([f"--settings={settings}"], "claude", available=everything)
     assert parsed.values["settings"] == settings
-    with pytest.raises(catalog.Owned) as raised:
+    passed = catalog.parse(["--", "--settings", settings], "claude",
+                           available=everything)
+    assert passed.extra == ("--settings", settings)
+
+
+@pytest.mark.parametrize("settings", ["/home/someone/settings.json", "[1]"])
+def test_claude_settings_the_launcher_cannot_read_need_the_launchs_word(settings):
+    with pytest.raises(catalog.UnjudgedFlag):
         catalog.parse(["--", "--settings", settings], "claude", available=everything)
-    assert raised.value.row == "settings"
+    passed = catalog.parse(["--", "--settings", settings], "claude",
+                           available=everything, off_posture=True)
+    assert passed.extra == ("--settings", settings)
 
 
 PI_HELD = {"--agent-dir", "--approve", "--continue", "--export", "--fork", "--mode",
@@ -1384,16 +1392,47 @@ def test_every_word_the_launcher_cannot_judge_needs_the_launchs_word():
             assert collected == [(flag, "unknown to Moxi")]
 
 
-def test_a_word_the_table_does_not_hold_needs_the_launchs_word():
+@pytest.mark.parametrize("harness", ["claude", "copilot", "pi"])
+def test_a_word_the_table_does_not_hold_needs_the_launchs_word(harness):
     with pytest.raises(catalog.UnjudgedFlag) as caught:
-        catalog.refuse_passthrough("claude", ["--brand-new"])
+        catalog.refuse_passthrough(harness, ["--brand-new"])
     assert "does not know" in caught.value.problem
     collected: list = []
-    catalog.refuse_passthrough("claude", ["--brand-new"], off_posture=True,
+    catalog.refuse_passthrough(harness, ["--brand-new"], off_posture=True,
                                unjudged=collected)
     assert collected == [("--brand-new", "unknown to Moxi")]
-    assert catalog.unjudged_passed_words("claude", ["--brand-new"]) == (
+    assert catalog.unjudged_passed_words(harness, ["--brand-new"]) == (
         ("--brand-new", "unknown to Moxi"),)
+
+
+def test_a_harness_without_a_table_still_treats_a_new_word_as_unknown(monkeypatch):
+    monkeypatch.delitem(catalog.PASSTHROUGH_FLAG_CLASSES, "pi")
+    with pytest.raises(catalog.UnjudgedFlag):
+        catalog.refuse_passthrough("pi", ["--brand-new"])
+
+
+def test_the_walk_visits_each_start_once(monkeypatch):
+    real = catalog._short_group_class
+    calls = 0
+
+    def counted(harness, flag):
+        nonlocal calls
+        calls += 1
+        assert calls <= 100
+        return real(harness, flag)
+
+    monkeypatch.setattr(catalog, "_short_group_class", counted)
+    tokens = ["--system-prompt"] * 40 + ["--model", "x"]
+    assert catalog.passthrough_issues("claude", tokens)
+    assert calls <= len(tokens) * 2
+
+
+@pytest.mark.parametrize("source", ["the command line", "the page"])
+def test_an_unknown_word_names_the_place_that_supplied_it(source):
+    with pytest.raises(catalog.UnjudgedFlag) as caught:
+        catalog.parse(["--", "--brand-new"], "claude", available=everything,
+                      source=source)
+    assert source in caught.value.problem
 
 
 def test_settings_are_judged_key_by_key_in_text_and_file(tmp_path):

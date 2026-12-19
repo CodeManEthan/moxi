@@ -73,9 +73,9 @@ def test_a_defaults_value_is_judged_for_the_launchs_own_harness():
     got = resolve(text, typed={"harness": "claude"})
     assert got.values["extra_flags"] == ["--append-system-prompt=be brief"]
     posture = '[defaults]\nextra_flags = ["--dangerously-skip-permissions"]\n'
-    assert errors(posture) == []
+    assert len(errors(posture)) == 1
     assert [p.level for p in problems(posture) if p.key == "extra_flags"] == [
-        presets.WARNING]
+        presets.ERROR]
 
 
 # -- a fake projects module ---------------------------------------------------------------
@@ -685,6 +685,21 @@ def test_a_settings_file_and_a_codex_profile_need_off_posture():
     got = resolve('[seat.c]\nharness = "codex"\nprofile = "work"\n', seat="c",
                   off_posture=True)
     assert got.values["profile"] == "work"
+
+
+def test_known_settings_content_keeps_a_launch_on_its_posture(tmp_path):
+    given = tmp_path / "settings.json"
+    given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
+    text = f'[seat.s]\nsettings = {toml_string(given)}\n'
+    assert resolve(text, seat="s").values["settings"] == str(given)
+    assert resolve(typed={"settings": str(given)}).values["settings"] == str(given)
+    assert problems(text) == []
+
+
+def test_an_unknown_defaults_setting_names_its_source_without_a_launch_flag():
+    [problem] = problems('[defaults]\nsettings = \'{"hooks": {}}\'\n')
+    assert "from [defaults]" in problem.problem
+    assert "--off-posture" not in problem.hint
 
 
 def test_check_warns_of_a_preset_that_needs_off_posture():

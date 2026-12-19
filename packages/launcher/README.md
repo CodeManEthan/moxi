@@ -66,16 +66,16 @@ text as in a file, given in the `settings` row or passed on: a key that sets wha
 permission row sets is refused always, a key Moxi knows passes, and a key Moxi cannot
 judge passes only with `--off-posture` and is printed and recorded as such. A passed-on
 `--settings` is judged the same way; it is not a separate way to give settings. The
-`settings` row and Codex's
-`profile` row are posture rows: setting either one off its default needs
-`--off-posture` unless it is your own `[defaults]` value. Claude is always given the
+`settings` row follows that key-by-key judgment: known harmless content needs no extra
+consent, while unknown or unreadable content needs `--off-posture`. Codex's `profile`
+row remains a posture row, so setting it off its default needs `--off-posture` unless
+it is your own `[defaults]` value. Claude is always given the
 launcher's own run file holding the settings that were judged, never the file you
 named, so a later change to that file changes nothing for the launch.
 
 Claude presets can set `settings` to a settings file or inline JSON and
 `strict_mcp_config = true` to load only the servers named by their `mcp_config` row;
-the launch that uses such a preset still needs `--off-posture` for that row unless
-the value is your own `[defaults]` value. A
+the launch applies the same key-by-key judgment to that value. A
 `~` in a settings file's name is expanded for Claude. A launch gives its settings once: a
 `settings` row together with a passed-on `--settings` (in `extra_flags` or after `--`) is
 refused, since Claude reads only one of them. Antigravity's `settings` row has the same

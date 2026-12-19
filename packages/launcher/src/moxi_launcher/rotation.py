@@ -649,14 +649,17 @@ def off_posture_rows(preset: presets.Preset, defaults: Mapping[str, object],
     """The posture rows `preset` sets to a value other than its effective default (the
     `[defaults]` value, else the catalog's)."""
     out = []
+    cwd = str(preset.values.get("cwd") or defaults.get("cwd") or ".")
     for key, value in preset.values.items():
         try:
             row = catalog.row(harness, key)
         except ValueError:
             row = None
-        if row is None or not getattr(row, "posture", False):
+        if row is None:
             continue
-        if value != defaults.get(key, row.default):
+        if presets._row_off_posture(harness, row, value,
+                                    defaults.get(key, row.default),
+                                    cwd=cwd):
             out.append(key)
     return out
 

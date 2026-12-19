@@ -566,7 +566,6 @@ PASSTHROUGH_FLAG_CLASSES = {
         "--pure": "none",
         "--replay-limit": "one",
         "--session": "one",
-        "--share": "none",
         "--thinking": "none",
         "--username": "one",
         "--version": "none",
@@ -636,6 +635,7 @@ HELD_POSITIONALS = {
             }),
             held={
                 "attach": "a launch starts its own OpenCode; leave attach out",
+                "run": "a launch chooses OpenCode's command from its target; leave run out",
                 "serve": "where OpenCode's server listens is turns' host's; leave serve "
                          "out",
                 "web": "where OpenCode's server listens is turns' host's; leave web out",
@@ -861,13 +861,17 @@ class UnjudgedFlag(Refused):
 
     code = "passed-prompt"
 
-    def __init__(self, token: str, source: str = "the API"):
+    def __init__(self, token: str, source: str = "the API", *,
+                 allow_off_posture: bool = True):
         self.token = token
+        hint = ("leave it out, or add --off-posture to pass a word Moxi does not know"
+                if allow_off_posture else
+                "leave it out of [defaults]; set it on the launches that need it instead")
         Refused.__init__(
             self, EXTRA,
             f"the word {_shown_passed_word(token)} from {source} is one Moxi "
             "does not know",
-            "leave it out, or add --off-posture to pass a word Moxi does not know")
+            hint)
 
 
 class HeldPositional(Owned):
@@ -2799,7 +2803,8 @@ class Parsed:
 
 def parse(argv: Sequence[str], harness: str, *,
           available: Callable[[str], bool] | None = None,
-          off_posture: bool = False) -> Parsed:
+          off_posture: bool = False,
+          source: str = "the API") -> Parsed:
     """Read a launch's flags for `harness`. Words after the first `--` are passed on as
     given; unknown flags before it are passed on too, after one warning. A passed-on flag
     that spells an owned or a posture row raises `Owned`; a flag of a row this install
@@ -2821,9 +2826,11 @@ def parse(argv: Sequence[str], harness: str, *,
         found = row(harness, name)
         values[name] = found.check(value) if found is not None else value
         if harness == "claude" and name == "settings":
-            refuse_posture_settings(harness, str(values[name]), off_posture=True)
+            refuse_posture_settings(harness, str(values[name]), off_posture=True,
+                                    source=source)
     extra = [*unknown, *tail]
-    refuse_passthrough(harness, extra, prompt_words=False, off_posture=off_posture)
+    refuse_passthrough(harness, extra, prompt_words=False, off_posture=off_posture,
+                       source=source)
     return Parsed(harness, MappingProxyType(values), tuple(unknown), tuple(extra),
                   tuple(tail))
 
@@ -2865,8 +2872,7 @@ def unjudged_passed_words(harness: str, tokens: Sequence[str],
                 found.append((SETTINGS_FLAG if key == "couldn't be read" else key, key))
         elif flag in UNJUDGED_FLAGS.get(harness, set()):
             found.append((flag, "unknown to Moxi"))
-        elif (PASSTHROUGH_FLAG_CLASSES.get(harness)
-              and _passthrough_flag_class(harness, flag) is None):
+        elif _passthrough_flag_class(harness, flag) is None:
             # Standing alone only: with a value the walk refuses it as unclear.
             following = tokens[i + 1] if i + 1 < len(tokens) else None
             if attached is None and (following is None or following == "--"
@@ -2947,12 +2953,14 @@ def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = N
             refuse_held_keys(harness, [value])
         for row_ in rows:
             if _spells(harness, row_, flag, value):
+                if flag == SETTINGS_FLAG and row_.name == "settings":
+                    continue
                 raise Owned(row_, flag, mode)
         if value is not None and any(key in key_flags for key in keys):
             refuse_posture_keys(harness, [value], mode)
         if value is not None and flag == SETTINGS_FLAG:
             refuse_posture_settings(harness, value, mode, off_posture=off_posture,
-                                    cwd=cwd, unjudged=unjudged)
+                                    cwd=cwd, unjudged=unjudged, source=source)
     words = HELD_POSITIONALS.get(harness, {}).get(mode or "")
     if words is not None:
         word = _first_word(harness, tokens, words.switches)
@@ -3253,7 +3261,9 @@ def refuse_posture_settings(harness: str, value: str, mode: str | None = None, *
                             off_posture: bool = False,
                             cwd: str | None = None,
                             unjudged: list | None = None,
-                            defer_missing: bool = False) -> None:
+                            defer_missing: bool = False,
+                            source: str = "the API",
+                            allow_off_posture: bool = True) -> None:
     """Judge a settings value key by key: raise `PostureKey` when a key under its
     `permissions` table sets what a posture row sets (`POSTURE_SETTINGS`), in a
     text as in a file, and `UnjudgedFlag` for a key the launcher cannot judge
@@ -3276,7 +3286,7 @@ def refuse_posture_settings(harness: str, value: str, mode: str | None = None, *
             if unjudged is not None:
                 unjudged.append((word, key))
             continue
-        raise UnjudgedFlag(word)
+        raise UnjudgedFlag(word, source, allow_off_posture=allow_off_posture)
 
 
 _YARGS_NUMBER = re.compile(r"-(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?", re.IGNORECASE)
@@ -3449,10 +3459,8 @@ def passthrough_issues(harness: str, tokens: Sequence[str],
     """Walk passed-on `tokens` as the harness does and return every prompt position or
     span whose place cannot be known. This does not apply the refusal; replays use the
     same walk to leave complete spans out."""
-    tokens = [str(token) for token in tokens]
-    issues: list[PassthroughIssue] = []
+    tokens = tuple(str(token) for token in tokens)
     positionals = HELD_POSITIONALS.get(harness, {}).get(mode or "")
-    first_position_seen = False
 
     def split(token: str) -> tuple[str | None, str | None]:
         if token == "-":
@@ -3462,68 +3470,86 @@ def passthrough_issues(harness: str, tokens: Sequence[str],
             return token, None
         return flag, attached
 
-    i = 0
-    while i < len(tokens):
+    states = (False, True) if positionals is not None else (False,)
+    memo: dict[tuple[int, bool], tuple[PassthroughIssue, ...]] = {
+        (len(tokens), seen): () for seen in states
+    }
+    for i in range(len(tokens) - 1, -1, -1):
         token = tokens[i]
-        if token == "--":
-            issues.append(PassthroughIssue(i, len(tokens), "separator", token))
-            break
-        flag, attached = split(token)
-        if flag is None:
-            if positionals is not None and not first_position_seen:
-                first_position_seen = True
-                if token in positionals.commands or token in positionals.held:
-                    i += 1
-                    continue
-                # The existing held-position refusal gives a folder its precise words.
-                i += 1
+        for first_position_seen in states:
+            next_issues = memo[(i + 1, first_position_seen)]
+            if token == "--":
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, len(tokens), "separator", token),)
                 continue
-            issues.append(PassthroughIssue(i, i + 1, "prompt", token))
-            i += 1
-            continue
+            flag, attached = split(token)
+            if flag is None:
+                if positionals is not None and not first_position_seen:
+                    # The held-position refusal gives a command or folder its precise
+                    # words; this walk only remembers that the position was consumed.
+                    memo[(i, first_position_seen)] = memo[(i + 1, True)]
+                else:
+                    memo[(i, first_position_seen)] = (
+                        PassthroughIssue(i, i + 1, "prompt", token), *next_issues)
+                continue
 
-        class_, bad_group = _short_group_class(harness, flag)
-        if bad_group:
-            issues.append(PassthroughIssue(i, i + 1, "unclear", token, flag))
-            i += 1
-            continue
-        if class_ == "prompt":
-            stop = i + 1
-            if attached is None and stop < len(tokens):
-                next_flag, _ = split(tokens[stop])
-                if next_flag is None and tokens[stop] != "--":
-                    stop += 1
-            issues.append(PassthroughIssue(i, stop, "prompt", token, flag))
-            i = stop
-            continue
-        if class_ == "none":
-            if attached is not None:
-                issues.append(PassthroughIssue(i, i + 1, "unclear", token, flag))
-            i += 1
-            continue
-        if class_ == "one":
-            if attached is not None:
-                i += 1
+            class_, bad_group = _short_group_class(harness, flag)
+            if bad_group:
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, i + 1, "unclear", token, flag), *next_issues)
                 continue
-            if i + 1 < len(tokens):
+            if class_ == "prompt":
+                stop = i + 1
+                if attached is None and stop < len(tokens):
+                    next_flag, _ = split(tokens[stop])
+                    if next_flag is None and tokens[stop] != "--":
+                        stop += 1
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, stop, "prompt", token, flag),
+                    *memo[(stop, first_position_seen)])
+                continue
+            if class_ == "none":
+                memo[(i, first_position_seen)] = ((
+                    PassthroughIssue(i, i + 1, "unclear", token, flag), *next_issues)
+                    if attached is not None else next_issues)
+                continue
+            if class_ == "one":
+                if attached is not None or i + 1 == len(tokens):
+                    memo[(i, first_position_seen)] = next_issues
+                    continue
                 next_flag, _ = split(tokens[i + 1])
                 if next_flag is None and tokens[i + 1] != "--":
-                    i += 2
+                    memo[(i, first_position_seen)] = memo[(i + 2, first_position_seen)]
                     continue
-                if next_flag is not None:
-                    # The next word has two readings: this flag's value, or a flag
-                    # of its own. Both must be safe, so the words after it are
-                    # walked again with it taken as the value.
-                    for later in passthrough_issues(harness, tokens[i + 2:], mode):
-                        issues.append(PassthroughIssue(
-                            later.start + i + 2, later.stop + i + 2, later.reason,
-                            later.word, later.flag))
-            i += 1
-            continue
-        if class_ in {"optional", "several"} and attached is not None:
-            i += 1
-            continue
-        if class_ in {"optional", "several"}:
+                # The next word has two readings: this flag's value, or a flag of its
+                # own. Keep the answer for each start so later branches reuse it.
+                memo[(i, first_position_seen)] = (
+                    *memo[(i + 2, first_position_seen)], *next_issues)
+                continue
+            if class_ in {"optional", "several"} and attached is not None:
+                memo[(i, first_position_seen)] = next_issues
+                continue
+            if class_ in {"optional", "several"}:
+                stop = i + 1
+                while stop < len(tokens):
+                    next_flag, _ = split(tokens[stop])
+                    if next_flag is not None or tokens[stop] == "--":
+                        break
+                    stop += 1
+                if stop > i + 1:
+                    memo[(i, first_position_seen)] = (
+                        PassthroughIssue(i, stop, "unclear", tokens[i + 1], flag),
+                        *memo[(stop, first_position_seen)])
+                else:
+                    memo[(i, first_position_seen)] = next_issues
+                continue
+
+            # An unknown flag passes only by itself. An attached or following value has
+            # no safe boundary, so the whole contiguous span stays together.
+            if attached is not None:
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, i + 1, "unclear", token, flag), *next_issues)
+                continue
             stop = i + 1
             while stop < len(tokens):
                 next_flag, _ = split(tokens[stop])
@@ -3531,30 +3557,12 @@ def passthrough_issues(harness: str, tokens: Sequence[str],
                     break
                 stop += 1
             if stop > i + 1:
-                issues.append(PassthroughIssue(i, stop, "unclear", tokens[i + 1], flag))
-                i = stop
-                continue
-            i += 1
-            continue
-
-        # An unknown flag passes only by itself. An attached or following value has no
-        # safe boundary, so the whole contiguous span stays together.
-        if attached is not None:
-            issues.append(PassthroughIssue(i, i + 1, "unclear", token, flag))
-            i += 1
-            continue
-        stop = i + 1
-        while stop < len(tokens):
-            next_flag, _ = split(tokens[stop])
-            if next_flag is not None or tokens[stop] == "--":
-                break
-            stop += 1
-        if stop > i + 1:
-            issues.append(PassthroughIssue(i, stop, "unclear", tokens[i + 1], flag))
-            i = stop
-            continue
-        i += 1
-    return tuple(dict.fromkeys(issues))
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, stop, "unclear", tokens[i + 1], flag),
+                    *memo[(stop, first_position_seen)])
+            else:
+                memo[(i, first_position_seen)] = next_issues
+    return tuple(dict.fromkeys(memo.get((0, False), ())))
 
 
 def _flag_value_state(harness: str, flag: str,

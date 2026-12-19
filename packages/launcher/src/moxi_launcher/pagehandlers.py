@@ -2167,7 +2167,8 @@ def launch_request(body: Mapping[str, Any], request_id: str):
 
     words, direct = tokens(values, harness, available)
     parsed = catalog.parse(words, harness, available=available,
-                           off_posture=bool(body.get("off_posture", False)))
+                           off_posture=bool(body.get("off_posture", False)),
+                           source="the page")
     sent: dict[str, object] = {**parsed.values, **direct}
     if parsed.extra:
         sent[catalog.EXTRA] = list(parsed.extra)
@@ -2838,7 +2839,7 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     if refused:
         return _not_again(refused[0])
     off = presets.off_posture_rows(resolved.harness, resolved.values, resolved.sources,
-                                   defaults)
+                                   defaults, cwd=resolved.cwd)
     return _up(
         request={"seat": handed["seat"], "project_preset": handed["project_preset"],
                  "values": handed_rows(values), "leave_out": leave_out,

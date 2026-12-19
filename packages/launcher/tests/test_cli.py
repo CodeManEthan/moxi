@@ -323,6 +323,12 @@ def test_run_hands_launch_the_typed_flags_and_the_warn_line_printer(work, monkey
         "warning: identity planner is ignored"]
 
 
+def test_the_command_line_names_where_an_unknown_word_came_from(work, capsys):
+    code, out, err = run(["preview", "--", "--brand-new"], capsys)
+    assert code == codes.REFUSED and out == ""
+    assert "from the command line" in err
+
+
 def test_run_reads_the_flags_against_the_presets_harness(work, monkeypatch, capsys):
     write_presets('[seat.coder]\nharness = "codex"\n')
     seen = {}

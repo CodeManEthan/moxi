@@ -996,8 +996,14 @@ def _passed_on_problem(where: str, key: str, value: object,
                 catalog.refuse_posture_keys(harness, value)
                 catalog.refuse_config_keys(harness, value)
             elif key == "settings":
-                catalog.refuse_posture_settings(harness, str(value),
-                                                defer_missing=True)
+                row = catalog.row(harness, key)
+                if (row is not None
+                        and _row_off_posture(harness, row, value, row.default,
+                                             defer_missing=True)):
+                    source = "[defaults]" if where == DEFAULTS else f"preset {where}"
+                    catalog.refuse_posture_settings(
+                        harness, str(value), defer_missing=True, source=source,
+                        allow_off_posture=where != DEFAULTS)
         except (Owned, catalog.NoPassthrough, catalog.ConfigKey,
                 catalog.PassedPrompt, catalog.UnjudgedFlag) as exc:
             return Problem.of(where, key, exc)
@@ -2827,7 +2833,7 @@ def resolve(request, *, presets: Presets | None = None,
     warnings += _settle_stop(harness, values, sources, cwd=cwd, available=avail,
                              queue_stop=bool(getattr(request, "queue_stop", None)))
 
-    _check_posture_rows(harness, values, sources, laid.defaults, off_posture)
+    _check_posture_rows(harness, values, sources, laid.defaults, off_posture, cwd=cwd)
     catalog.refuse_values(harness, values, chosen=chosen, available=avail)
 
     posture = values.get("posture") or ""
@@ -3581,26 +3587,45 @@ def _home_path(home: str, what: str, problems: list | None) -> str | None:
 
 def off_posture_rows(harness: str, values: Mapping[str, object],
                      sources: Mapping[str, str],
-                     defaults: Mapping[str, object]) -> list[str]:
+                     defaults: Mapping[str, object], *,
+                     cwd: str | None = None,
+                     defer_missing: bool = False) -> list[str]:
     """The posture rows of a `harness` launch whose value, from the preset, typed or left
     out, differs from its effective default: `defaults`' value (`Layered.defaults`), else
     the shipped one. A launch without `off_posture` is refused on the first."""
     return [row.name for row in catalog.load(harness)
-            if row.posture and row.name in values
+            if row.name in values
             and sources[row.name] in (PRESET, TYPED, LEFT_OUT)
-            and values[row.name] != _posture_default(row, defaults)]
+            and _row_off_posture(harness, row, values[row.name],
+                                 _posture_default(row, defaults), cwd=cwd,
+                                 defer_missing=defer_missing)]
+
+
+def _row_off_posture(harness: str, row: catalog.Row, value: object,
+                     default: object, *, cwd: str | None = None,
+                     defer_missing: bool = False) -> bool:
+    """Whether one row value is off the launch's effective posture."""
+    if not row.posture or value == default:
+        return False
+    if row.name != "settings" or harness not in catalog.POSTURE_SETTINGS:
+        return True
+    text = str(value)
+    return (catalog.settings_sets_posture(harness, text, cwd=cwd)
+            or bool(catalog.settings_unjudged(
+                harness, text, cwd=cwd, defer_missing=defer_missing)))
 
 
 def _posture_default(row, defaults: Mapping[str, object]):
     return _checked(row, defaults[row.name]) if row.name in defaults else row.default
 
 
-def _check_posture_rows(harness, values, sources, defaults, off_posture) -> None:
+def _check_posture_rows(harness, values, sources, defaults, off_posture, *,
+                        cwd=None) -> None:
     if values.get("target") == "acp":
         _check_launch_rule(harness, values)
     if off_posture:
         return
-    for name in off_posture_rows(harness, values, sources, defaults)[:1]:
+    for name in off_posture_rows(harness, values, sources, defaults, cwd=cwd)[:1]:
         raise OffPosture(name, values[name],
                          _posture_default(catalog.load(harness)[name], defaults),
                          sources[name])

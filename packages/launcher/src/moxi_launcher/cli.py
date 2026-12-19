@@ -259,7 +259,8 @@ def _request(args: argparse.Namespace):
     asked = presets.Request(seat=args.seat, project_preset=args.project_preset,
                             left_out=left_out)
     harness = catalog.typed_harness(args.rest) or presets.harness_of(asked)
-    parsed = catalog.parse(args.rest, harness, off_posture=args.off_posture)
+    parsed = catalog.parse(args.rest, harness, off_posture=args.off_posture,
+                           source="the command line")
     if parsed.warning:
         _warn(parsed.warning)
     typed = dict(parsed.values)

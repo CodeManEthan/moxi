@@ -1880,12 +1880,19 @@ def test_a_launch_prints_and_records_each_word_it_cannot_judge(work, harness, no
 def test_the_settings_a_launch_was_judged_on_are_the_ones_it_gets(work, tmp_path):
     given = tmp_path / "given.json"
     given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
-    composition = api.preview(LaunchRequest(
-        typed={"settings": str(given)}, off_posture=True, cwd=str(work),
-        request_id="r9"))
-    assert composition.settings_file is not None
-    assert composition.settings_file.path != str(given)
-    assert json.loads(composition.settings_file.text)["apiKeyHelper"] == "helper"
-    argv = list(composition.argv)
-    assert str(given) not in argv
-    assert composition.settings_file.path in argv
+    presets.path().parent.mkdir(parents=True, exist_ok=True)
+    presets.path().write_text(
+        f"[project.helper]\nsettings = {toml_string(given)}\n", encoding="utf-8")
+    requests = (
+        LaunchRequest(typed={"settings": str(given)}, cwd=str(work), request_id="r7"),
+        LaunchRequest(project_preset="helper", cwd=str(work), request_id="r8"),
+        LaunchRequest(extra=("--settings", str(given)), cwd=str(work), request_id="r9"),
+    )
+    for request_ in requests:
+        composition = api.preview(request_)
+        assert composition.settings_file is not None
+        assert composition.settings_file.path != str(given)
+        assert json.loads(composition.settings_file.text)["apiKeyHelper"] == "helper"
+        argv = list(composition.argv)
+        assert str(given) not in argv
+        assert composition.settings_file.path in argv

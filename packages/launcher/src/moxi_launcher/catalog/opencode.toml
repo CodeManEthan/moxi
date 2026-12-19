@@ -238,7 +238,6 @@ others = [
   "--attach", "--command", "--continue", "--dir", "--file", "--fork", "--help",
   "--interactive", "--log-level", "--password", "--port", "--print-logs", "--pure",
   "--session",
-  "--share",
   "--thinking", "--username", "--version", "-c", "-f", "-h", "-i", "-p",
   "-s", "-u", "-v",
 ]
