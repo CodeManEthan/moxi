@@ -1,6 +1,6 @@
 """One timer pass: close the install steps this environment carries, retry lander
-notices and Landed lines, start the stages the self-start finds ready, then
-record and tell round stalls.
+notices and Landed lines, start the stages the self-start finds ready, then, while
+`notices.tell_stalls` is true, record and tell round stalls.
 
 A stall is told to the queue owner with the round's lead as a named copy. Where comms
 offers the heads-up (`telling.HEADS_UP_INTERFACE`), the tell passes the stall's subject,
@@ -183,7 +183,8 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
          interface: int = telling.HEADS_UP_INTERFACE, clock=time.time) -> list[dict]:
     """Run one pass: close the install steps this environment carries, retry lander
     notices, start the stages the self-start finds ready, then record the round
-    stalls and tell the due ones; return the notice events this pass appended.
+    stalls and tell the due ones; return the notice events this pass appended. While
+    `notices.tell_stalls` is false it reads no round for stalls and records none.
     `comms` is comms' API at `interface` (None for none), `LOAD` to load it."""
     settings = own.load() if settings is None else settings
     now = clock()
@@ -192,6 +193,8 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
     _lander_retries(env=env, comms=api, settings=settings)
     written = _retry_stalls(api, env=env, now=now)
     _start_ready(settings=settings, env=env, comms=api)
+    if not settings["notices.tell_stalls"]:
+        return written
     current: dict[tuple[str, str, str], tuple[dict, object, object]] = {}
     for home in folders.homes(settings)[0]:
         for slug in folders.slugs(home.rounds_dir):
