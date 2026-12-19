@@ -816,9 +816,10 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
   - A send to the name answers `waiting`, not `live`, and says the chat can't be woken and
     reads the message when it next checks. The mail is handed over as before.
   - `policy.queue_owner` and the names in `connector.ring_alert_to` get one message, also
-    when an earlier id took a refused one's place. The next one goes only after the chat
-    has been woken again or has given a new id. An id never given sends none, and the chat's
-    own name is never told.
+    when an earlier id took a refused one's place. Each kind of trouble sends one: the chat's
+    session, rings that go to the earlier chat, or the `claude` command. The same kind is
+    told again only after the chat has been woken or has given a new id. An id never given
+    sends none, and the chat's own name is never told.
 - **What you see.** In the app where this was tested, a ring's line didn't show in the
   chat: a rung turn may be one you don't see. The chat answers it as it answers mail,
   and may reply through `send`. A ring asks for no handoff, though if your own

@@ -261,8 +261,13 @@ def test_the_last_refused_id_is_remembered_until_it_works():
     ((*WORKING, B, GONE_B, OK_A), ["fell-back"]),
     ((*WORKING, False, False, True, False), ["no-command", "no-command"]),
     ((A, DEAD_A, DEAD_A), ["no-command"]),
+    # another kind of trouble is told too, each kind once until the address works
+    ((*WORKING, B, GONE_B, GONE_A), ["fell-back", "stale"]),
+    ((*WORKING, B, GONE_B, False), ["fell-back", "no-command"]),
+    ((A, False, True, GONE_A), ["no-command", "stale"]),
+    ((A, DEAD_A, BAD_A, DEAD_A, BAD_A, GONE_A), ["no-command", "failing"]),
 ])
-def test_each_time_owes_one_alert(steps, alerts):
+def test_each_time_owes_one_alert_for_each_kind_of_trouble(steps, alerts):
     doc, owed = None, []
     for n, step in enumerate(steps):
         doc = after(step, doc=doc, t=T0 + 60 * n)
@@ -270,6 +275,16 @@ def test_each_time_owes_one_alert(steps, alerts):
             owed.append(doc["alert"]["state"])
             doc["alert"] = None                              # posted
     assert owed == alerts
+
+
+@pytest.mark.parametrize(("steps", "word", "minute"), [
+    ((*WORKING, B, GONE_B, GONE_A), "stale", 4),
+    ((A, BAD_A, GONE_A), "stale", 2),
+    ((A, BAD_A, BAD_A), "failing", 1),                       # since its first bad end
+    ((A, GONE_A, B), "stale", 1)])
+def test_an_alert_not_yet_posted_says_the_last_trouble(steps, word, minute):
+    alert = after(*steps)["alert"]
+    assert (alert["state"], alert["at"]) == (word, address.stamp(T0 + 60 * minute))
 
 
 @pytest.mark.parametrize(("steps", "said"), [

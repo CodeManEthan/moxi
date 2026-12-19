@@ -36,7 +36,7 @@ fields behind it: `wake`, the word (`stale` and `missing` are read from `stale` 
 ever accepted; `bad`, its ends in a row that weren't; `lost`, the word to return to when
 a command that couldn't be found is found again; `kept`, the id that works, held beside
 one that hasn't yet; `refused`, the last id refused as archived or not found; `alert`,
-the alert still to be posted; and `alerted`, whether this time has raised one. `ended`
+the alert still to be posted; and `alerted`, the kinds of trouble told this time. `ended`
 writes how a ring ended, and counts it only when the ring went to the id now recorded or
 to the kept one.
 
@@ -71,7 +71,7 @@ log = logging.getLogger("comms.chat_address")
 FILE = "chat-address.json"
 #: The wake state's fields, with what a first id starts them at.
 WAKE_DEFAULTS = {"wake": "untried", "worked": False, "bad": 0, "lost": None, "kept": None,
-                 "refused": None, "alert": None, "alerted": False}
+                 "refused": None, "alert": None, "alerted": []}
 WAKE_FIELDS = tuple(WAKE_DEFAULTS)
 #: The address fields startup writes; every other field is the ring's.
 ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale", *WAKE_FIELDS)
@@ -82,6 +82,10 @@ FELL_BACK, MISSING, NO_COMMAND = "fell-back", "missing", "no-command"
 CANT_WAKE = frozenset({FAILING, MISSING, NO_COMMAND, STALE})
 #: The states that raise an alert when the address comes to one.
 ALERTS = frozenset({FAILING, FELL_BACK, NO_COMMAND, STALE})
+#: What each of them is about. An alert of one kind says nothing of another, but two
+#: states of one kind ask for the same thing.
+ALERT_KINDS = {FAILING: "session", STALE: "session", FELL_BACK: "other chat",
+               NO_COMMAND: "command"}
 #: How a ring may end, for `ended`: accepted; refused as archived or not found; any other
 #: end of a `claude` that ran; and a `claude` that couldn't be started.
 ENDS = (ACCEPTED, GONE, BAD, NO_START) = ("accepted", "gone", "bad", "no-start")
@@ -208,14 +212,19 @@ def _worked(doc: dict) -> bool:
 
 
 def _become(doc: dict, word: str, now: float) -> None:
-    """Put `doc` in state `word`. The first state of `ALERTS` since the address last
-    worked, or since startup gave a new id, owes one alert."""
+    """Put `doc` in state `word`. Each kind of trouble (`ALERT_KINDS`) owes one alert
+    until the address works or startup gives a new id. An alert still to be posted when
+    the trouble changes says the new one."""
     doc.update(wake=word, lost=None)
     if word == WORKS:
-        doc["alerted"] = False
-    elif word in ALERTS and not doc.get("alerted"):
-        doc.update(alerted=True, alert={"state": word, "at": stamp(now),
-                                       "seq": int(doc.get("seq") or 0)})
+        doc["alerted"] = []
+    elif word in ALERTS:
+        told, owed = list(doc.get("alerted") or ()), doc.get("alert")
+        kind = ALERT_KINDS[word]
+        if kind not in told or (owed and owed.get("state") != word):
+            doc.update(alerted=told if kind in told else [*told, kind],
+                       alert={"state": word, "at": stamp(now),
+                              "seq": int(doc.get("seq") or 0)})
 
 
 def with_session(old: dict | None, identity: str, session: str, now: float) -> dict:
@@ -257,7 +266,7 @@ def with_session(old: dict | None, identity: str, session: str, now: float) -> d
     doc.update(worked=False, bad=0)
     _become(doc, UNTRIED, now)
     if not (refused and same_session(refused.get("session"), session)):
-        doc["alerted"] = False
+        doc["alerted"] = []
     return doc
 
 
