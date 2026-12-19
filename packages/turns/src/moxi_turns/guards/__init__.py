@@ -991,7 +991,8 @@ NO_NESTED_AGENTS_DENY = (
 #: `subagent`; the names don't collide, so each guard names both. Pi's shell tools are
 #: `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
 #: question tool, so no-nested-agents and question mode name nothing there. Antigravity's
-#: names are the ones its ACP calls carry.
+#: subagent call never asks, so no-nested-agents names no Antigravity call; its question
+#: name is the one its ACP call carries.
 GUARDS = (
     Guard(name="removal",
           calls={"antigravity": ("run_command",),
@@ -1003,8 +1004,7 @@ GUARDS = (
               "for the user's approval even in bypass mode, and which with nobody watching "
               "can delete files in a folder nobody checked."),
     Guard(name="no-nested-agents",
-          calls={"antigravity": ("invoke_subagent",),
-                 "claude": ("Agent", "Task"),
+          calls={"claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
                  "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",

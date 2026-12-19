@@ -70,8 +70,7 @@ def test_the_declarations_match_the_design():
     assert (REMOVAL.judge, REMOVAL.on_error, REMOVAL.switch) == (
         "moxi_turns.guards.removal:judge", "allow", "guards.removal")
     nested = BY_NAME["no-nested-agents"]
-    assert nested.calls == {"antigravity": ("invoke_subagent",),
-                            "claude": ("Agent", "Task"),
+    assert nested.calls == {"claude": ("Agent", "Task"),
                             "codex": ("spawn_agent", "collaborationspawn_agent"),
                             "opencode": ("task", "subagent")}
     assert (nested.who, nested.judge, nested.switch) == ("agents", None,
@@ -79,7 +78,8 @@ def test_the_declarations_match_the_design():
     assert nested.deny == guards.NO_NESTED_AGENTS_DENY
     q = BY_NAME["question-mode"]
     assert (q.calls, q.who, q.wants, q.on_error, q.switch) == (
-        {"antigravity": ("ask_question",), "claude": ("AskUserQuestion",)}, "any", ("prompts",), "deny", "guards.question_mode")
+        {"antigravity": ("ask_question",), "claude": ("AskUserQuestion",)},
+        guards.WHO[0], ("prompts",), "deny", "guards.question_mode")
     assert q.judge == "moxi_turns.guards.question:judge"
     assert q.deadline_ms == 3000
     assert guards.LISTENERS == ((("prompt",), "moxi_turns.guards.question:on_prompt"),

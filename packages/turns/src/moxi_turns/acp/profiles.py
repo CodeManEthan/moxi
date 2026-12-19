@@ -103,9 +103,13 @@ class Profile:
     tool_input: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None
     #: The subagent a call belongs to, where the harness sends it under its parent's session.
     call_agent: Callable[[Mapping[str, object]], str | None] | None = None
-    #: The guards among the entries given that would miss calls in a mode and environment,
-    #: by id, with which calls and why. The host refuses a launch that has any.
+    #: The guards among the entries given that would miss otherwise askable calls in a
+    #: mode and environment, by id, with which calls and why. The host refuses a launch
+    #: that has any.
     guard_gaps: Callable[[Iterable, str, Mapping[str, str]], Mapping[str, str]] | None = None
+    #: One plain line shown at launch and by the doctor about calls interaction-time
+    #: guards cannot inspect.
+    guard_notice: str | None = None
     #: What the doctor says of the harness beyond its command and version.
     notes: tuple[str, ...] = ()
     #: The tool name a question is judged as at the ask step.

@@ -115,14 +115,23 @@ has no public channel for them; a launch that brings instructions is refused.
 
 Antigravity gives an ACP client no point before a tool call, only its permission request,
 so turns' guards judge only the calls it asks about: `run_command`, `edit_file`,
-`write_file` and `call_mcp_tool` in the modes `default` and `plan`, all but the two file
-tools in `accept-edits`, and none in `auto`. A subagent's calls ask in the same way.
-`read_file` and `invoke_subagent` never ask, and neither does a call your own allow rules
-cover. Where a guard that is on would miss calls, the launch is refused before agy starts,
-and so is a switch to such a mode; the refusal names the guard and the calls. So with
-`guards.no_nested_agents` on, Antigravity doesn't launch over ACP. turns reads your rules in
+`write_file`, `call_mcp_tool` and `run_workflow` in the modes `default` and `plan`, all
+but the two file tools in `accept-edits`, and none in `auto`. A subagent's calls ask in
+the same way. Guards do not see text sent to a running shell through `manage_task`
+`send_input`; calls to `define_subagent`, `invoke_subagent`, `manage_subagents`,
+`manage_task`, `read_file`, `schedule`, `search_web`, `send_message`, `swarm` or
+`update_steps`; or the script inside `run_workflow`. The host says so in one line when it
+starts. `guards.no_nested_agents` therefore declares no Antigravity call and does not stop
+one from launching.
+
+Where your mode or settings keep an otherwise askable call from a guard that is on, the
+launch is refused before agy starts, and so is a switch to such a mode; the refusal names
+the guard and the exact mode, setting or allow rule. This includes `toolPermission` set to
+`always-proceed`, `proceed-in-sandbox` with `enableTerminalSandbox` on, and `command(...)`
+or `unsandboxed(...)` allow rules. turns reads your rules in
 `~/.gemini/antigravity-cli/settings.json` and `~/.gemini/config/config.json`, not a
-project's. Moxi answers a request itself only when a guard refuses or approves it.
+project's. Moxi answers a request itself only when a guard refuses or approves it; a bare
+shell start that no guard refuses waits for you.
 
 A message sent while Antigravity works joins that work, but agy ends the first turn at
 once and gives no sign that it took the message in. The message therefore reads held, and

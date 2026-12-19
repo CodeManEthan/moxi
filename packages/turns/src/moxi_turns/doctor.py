@@ -527,7 +527,8 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
 
 def _acp_note_rows(profile) -> Iterator[moxi_doctor.Row]:
     """What `profile` says of its harness, and the guards on here that would miss calls in
-    the mode a launch gets by default: a launch with one of them on is refused."""
+    the mode a launch gets by default. An avoidable gap refuses the launch; an inherent
+    interaction-time limit is reported without refusing it."""
     if profile.notes:
         yield moxi_doctor.Row(MODULE, f"ACP {profile.name} notes", "ok",
                               "; ".join(profile.notes))
@@ -547,14 +548,16 @@ def _acp_note_rows(profile) -> Iterator[moxi_doctor.Row]:
                   detail=f"could not be checked: {type(exc).__name__}: {exc}")
         return
     if gaps:
+        notice = f"; {profile.guard_notice}" if profile.guard_notice else ""
         yield moxi_doctor.Row(
             MODULE, f"ACP {profile.name} guards", "warn",
             "an ACP launch is refused while these are on: " + "; ".join(
-                f"{one} would miss {calls}" for one, calls in gaps.items()))
+                f"{one} would miss {calls}" for one, calls in gaps.items()) + notice)
     else:
         yield Row(f"ACP {profile.name} guards", ok=True,
-                  detail="no guard that is on would miss a call in mode "
-                         f"{profile.default_mode}")
+                  detail=profile.guard_notice or
+                  "no guard that is on would miss a call in mode "
+                  f"{profile.default_mode}")
 
 
 def _acp_mcp_row(profile, last: object) -> moxi_doctor.Row:

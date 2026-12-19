@@ -77,11 +77,15 @@ for line in sys.stdin:
         send({"id": request_id, "result": {"configOptions": options()}})
     elif method == "session/prompt":
         text = params["prompt"][0]["text"]
-        if text in ("work", "more work"):
+        if text in ("work", "more work", "child work"):
             # A prompt sent while one is open takes the work over: the open one returns.
             if open_prompts:
                 send({"id": open_prompts.pop()[1], "result": {"stopReason": "end_turn"}})
             open_prompts.append((session_id, request_id))
+            if text == "child work":
+                update(session_id, sessionUpdate="tool_call", toolCallId="kid-2:call-4",
+                       name="read_file", kind="read", title="child reads",
+                       status="in_progress", rawInput={"Path": "work.txt"})
         elif text == "finish":
             if open_prompts:
                 send({"id": open_prompts.pop()[1], "result": {"stopReason": "end_turn"}})

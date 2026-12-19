@@ -4,12 +4,13 @@
 
 - Antigravity can run under the shared ACP host (`agy acp`, tested on 1.6.0). A launch
   that names no mode runs where commands, file writes and MCP calls ask. turns' removal,
-  no-nested-agents and question-mode guards cover its tools, a subagent's calls included.
-  The host refuses a launch, and a change of mode, in which a guard that is on would miss
-  calls, and names the guard and the calls. A steer goes in as a prompt and reads held,
-  then opens its own turn without being sent twice; `compact` goes as `/compact`. The
-  model, thinking level and mode are set again after each load, resume and clear. It gets
-  no Moxi start context, instructions or per-prompt context.
+  and question-mode guards cover the calls Antigravity asks about, a subagent's calls
+  included. The host refuses a mode or personal setting that keeps an otherwise askable
+  call from a guard, naming the exact cause, and says which calls Antigravity never asks
+  about without refusing them. A steer goes in as a prompt and reads held, then opens its
+  own turn without being sent twice or marking an active subagent done; `compact` goes as
+  `/compact`. The model, thinking level and mode are set again after each load, resume and
+  clear. It gets no Moxi start context, instructions or per-prompt context.
 - `moxi-turns-acp-host` takes `--model`, `--effort`, `--mode` and `--add-dir`. A value the
   agent doesn't offer ends the launch and names what it offers.
 - An ACP session keeps a chat in its host's memory: the person's messages with their

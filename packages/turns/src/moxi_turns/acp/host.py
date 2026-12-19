@@ -196,6 +196,9 @@ class AcpHost(Harness):
         if self.instructions and self.profile.instructions == "none":
             raise ValueError(f"{self.profile.title} takes no instructions from Moxi, so a "
                              "launch that brings some is refused")
+        if self.profile.guard_notice is not None:
+            print(f"moxi-turns-acp-host: {self.profile.guard_notice}", file=sys.stderr,
+                  flush=True)
         missed = self._guard_gaps(self._wanted.get("mode", ""))
         if missed is not None:
             raise ValueError(missed)
@@ -291,8 +294,8 @@ class AcpHost(Harness):
         return logs_dir / f"{self.name}-{self.endpoint.name}.log"
 
     def _guard_gaps(self, mode: str) -> str | None:
-        """Why the guards that are on would miss calls in `mode`, or None when they see
-        every call they cover."""
+        """Why the guards that are on would miss otherwise askable calls in `mode`, or
+        None when the mode and settings leave their asks intact."""
         if self.profile.guard_gaps is None or self.guards is None:
             return None
         gaps = self.profile.guard_gaps(self.guards.entries, mode, self.env)
@@ -581,10 +584,12 @@ class AcpHost(Harness):
                 return
         self._end_prompt(outcome, error=None if stop_reason in OUTCOMES
                          else f"unknown ACP stopReason {stop_reason!r}",
-                         stop_reason=stop_reason if isinstance(stop_reason, str) else None)
+                         stop_reason=stop_reason if isinstance(stop_reason, str) else None,
+                         agents_continue=goes_on)
 
     def _end_prompt(self, outcome: str, *, error: str | None = None,
-                    stop_reason: str | None = None) -> None:
+                    stop_reason: str | None = None,
+                    agents_continue: bool = False) -> None:
         with self._lock:
             turn_id = self._turn_id
             answer = "".join(self._answer) or None
@@ -592,7 +597,7 @@ class AcpHost(Harness):
             self._turn_id = None
             self._stop_held = False
             self._last_closed_at = time.monotonic()
-            if self.profile.call_agent is not None:
+            if self.profile.call_agent is not None and not agents_continue:
                 # The harness reports no subagent's end: none outlives its turn's prompt.
                 for child_id, child in self._children.items():
                     if not child.final:

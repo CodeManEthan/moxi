@@ -3,8 +3,9 @@
 Read on agy 1.6.0. Each tool call carries the harness's own tool name in `name` and the
 tool's own input in `rawInput`. A call is asked about by the session's mode (`ASKS`) and by
 the person's permission rules; turns has no point before a call, so its guards judge only
-the calls Antigravity asks about. `guard_gaps` names each guard that is on and covers a
-call the launch would run without asking, and the host refuses such a launch.
+the calls Antigravity asks about. `guard_gaps` names each guard that is on and covers an
+ask the person's mode or settings disabled, and the host refuses such a launch. Calls no
+mode asks about are disclosed instead.
 
 Moxi gives Antigravity no start context and no per-prompt context: the one channel Google
 names for a client's instructions is a private field, which turns doesn't send.
@@ -23,20 +24,28 @@ from .profiles import Profile
 TOOLS = {
     "ask_question": "other",
     "call_mcp_tool": "execute",
+    "define_subagent": "other",
     "edit_file": "edit",
     "invoke_subagent": "other",
+    "manage_subagents": "other",
+    "manage_task": "execute",
     "read_file": "read",
     "run_command": "execute",
+    "run_workflow": "execute",
+    "schedule": "other",
+    "search_web": "read",
     "send_message": "other",
+    "swarm": "other",
     "update_steps": "other",
     "write_file": "edit",
 }
 #: The mode a launch that names none runs in: shell commands, file writes and MCP calls ask.
 DEFAULT_MODE = "default"
-_DEFAULT_ASKS = frozenset({"call_mcp_tool", "edit_file", "run_command", "write_file"})
+_DEFAULT_ASKS = frozenset(
+    {"call_mcp_tool", "edit_file", "run_command", "run_workflow", "write_file"})
 #: The tools each mode asks about. A mode not named here is read as asking about none.
 ASKS = {
-    "accept-edits": frozenset({"call_mcp_tool", "run_command"}),
+    "accept-edits": frozenset({"call_mcp_tool", "run_command", "run_workflow"}),
     "default": _DEFAULT_ASKS,
     "plan": _DEFAULT_ASKS,
 }
@@ -45,12 +54,21 @@ RULE_TOOLS = {
     "command": ("run_command",),
     "edit_file": ("edit_file",),
     "mcp": ("call_mcp_tool",),
+    "unsandboxed": ("run_command",),
     "write_file": ("edit_file", "write_file"),
 }
 #: The person's files that hold permission rules, under the home folder.
 RULE_FILES = (".gemini/antigravity-cli/settings.json", ".gemini/config/config.json")
 #: The `toolPermission` setting that approves every call.
 ALWAYS_PROCEED = "always-proceed"
+PROCEED_IN_SANDBOX = "proceed-in-sandbox"
+
+GUARD_NOTICE = (
+    "Antigravity guards do not see text sent to a running shell through manage_task "
+    "send_input; calls to define_subagent, invoke_subagent, manage_subagents, manage_task, "
+    "read_file, schedule, search_web, send_message, swarm or update_steps; or the script "
+    "inside run_workflow."
+)
 
 
 def command(_settings: Mapping[str, object], _env: Mapping[str, str]) -> tuple[str, ...]:
@@ -101,7 +119,12 @@ def _home(env: Mapping[str, str]) -> Path:
 def unasked(env: Mapping[str, str]) -> dict[str, str]:
     """The tools the person's own settings let run without an ask, each with why. A file
     that can't be read as settings counts against every tool a rule can cover."""
-    out: dict[str, str] = {}
+    reasons: dict[str, list[str]] = {}
+
+    def add(tool: str, why: str) -> None:
+        if why not in reasons.setdefault(tool, []):
+            reasons[tool].append(why)
+
     for name in RULE_FILES:
         path = _home(env) / name
         try:
@@ -112,24 +135,30 @@ def unasked(env: Mapping[str, str]) -> dict[str, str]:
             data = None
         if not isinstance(data, dict):
             for tool in _DEFAULT_ASKS:
-                out.setdefault(tool, f"{path} can't be read, so its allow rules aren't known")
+                add(tool, f"{path} can't be read, so its allow rules aren't known")
             continue
         if data.get("toolPermission") == ALWAYS_PROCEED:
             for tool in _DEFAULT_ASKS:
-                out.setdefault(tool, f"{path} sets toolPermission to {ALWAYS_PROCEED}")
+                add(tool, f"{path} sets toolPermission to {ALWAYS_PROCEED!r}")
+        if data.get("toolPermission") == PROCEED_IN_SANDBOX \
+                and data.get("enableTerminalSandbox") is True:
+            add("run_command", f"{path} sets toolPermission to {PROCEED_IN_SANDBOX!r} "
+                "with enableTerminalSandbox true")
         rules = data.get("permissions")
         allowed = rules.get("allow") if isinstance(rules, dict) else None
         for rule in allowed if isinstance(allowed, list) else ():
             kind = rule.partition("(")[0].strip() if isinstance(rule, str) else ""
             for tool in RULE_TOOLS.get(kind, ()):
-                out.setdefault(tool, f"an allow rule in {path} covers some of its calls")
-    return out
+                add(tool, f"allow rule {rule!r} in {path} covers some of its calls")
+    return {tool: "; ".join(why) for tool, why in reasons.items()}
 
 
 def guard_gaps(entries: Iterable, mode: str, env: Mapping[str, str]) -> dict[str, str]:
-    """Each guard in `entries` that covers a call this launch would run without asking, by
-    id, with the tools and why. A question always comes to the host, so it is never one."""
+    """Each guard in `entries` that covers an ask this launch's mode or settings disable,
+    by id, with the tools and why. Calls that Antigravity never asks about are disclosed by
+    `GUARD_NOTICE`, not refused. A question always comes to the host, so it is never one."""
     asks = ASKS.get(mode, frozenset())
+    asks_in_some_mode = frozenset().union(*ASKS.values())
     allowed = unasked(env)
     out: dict[str, str] = {}
     for entry in entries:
@@ -137,7 +166,8 @@ def guard_gaps(entries: Iterable, mode: str, env: Mapping[str, str]) -> dict[str
             continue
         missed = []
         for tool, kind in TOOLS.items():
-            if tool == "ask_question" or not entry.names(tool, kind):
+            if tool == "ask_question" or tool not in asks_in_some_mode \
+                    or not entry.names(tool, kind):
                 continue
             if tool not in asks:
                 missed.append(f"{tool} (never asked about in mode {mode})")
@@ -171,14 +201,14 @@ PROFILE = Profile(
     tool_input=tool_input,
     call_agent=call_agent,
     guard_gaps=guard_gaps,
+    guard_notice=GUARD_NOTICE,
     question_tool="ask_question",
     agents=("shell",),
     notes=(
         "gets no Moxi start context, instructions or per-prompt context: turns doesn't send "
         "the private field Google names for them",
-        "guards judge only the calls Antigravity asks about, never read_file, "
-        "invoke_subagent, or a call your own allow rules cover; a launch where a guard that "
-        "is on would miss calls is refused",
+        "guards judge only the calls Antigravity asks about; a launch is refused when your "
+        "mode or settings keep an otherwise askable call from them",
         "a version before 1.5.30 ignores your permission rules over ACP",
         "mode auto is offered only where Antigravity lists it, which needs its OS sandbox",
         "background commands aren't reported: a session reads idle once its turn ends",
@@ -189,6 +219,7 @@ PROFILE = Profile(
 __all__ = [
     "ASKS",
     "DEFAULT_MODE",
+    "GUARD_NOTICE",
     "PROFILE",
     "TOOLS",
     "call_agent",

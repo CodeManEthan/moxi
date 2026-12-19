@@ -15,9 +15,9 @@ import pytest
 
 from conftest import write_config
 from moxi_turns import doctor
-from moxi_turns.acp import antigravity, profiles
+from moxi_turns.acp import antigravity, host as acp_host, profiles
 from moxi_turns.acp.host import launch
-from moxi_turns.guards import GUARDS, Found, On, ToolCall, touched_files
+from moxi_turns.guards import GUARDS, Found, Guard, On, ToolCall, touched_files
 from moxi_turns.guards.run import entry_for
 from moxi_turns.results import Ended
 
@@ -60,9 +60,10 @@ def until(check):
 
 
 def guard_on(*names):
-    return tuple(entry_for(On(Found(f"turns.{g.name}", g, "module", "turns"), ("list",)),
-                           "antigravity", 3000, reads_name=True, acp_match=True)
-                 for g in GUARDS if g.name in names)
+    entries = (entry_for(On(Found(f"turns.{g.name}", g, "module", "turns"), ("list",)),
+                         "antigravity", 3000, reads_name=True, acp_match=True)
+               for g in GUARDS if g.name in names)
+    return tuple(entry for entry in entries if entry is not None)
 
 
 def settings_file(home: Path, name: str, data: object) -> None:
@@ -89,6 +90,14 @@ def test_a_start_turns_self_update_off_names_its_log_and_sets_the_asking_mode(
         assert sets(log()) == [("mode", "default")]
         assert {"steer", "compact", "clear", "turn-end", "interaction-guards"} <= host.can
         assert "guards" not in host.can
+
+
+def test_a_start_says_in_one_line_what_interaction_guards_do_not_see(
+        turns_env, home, tmp_path, capsys):
+    with hosted(tmp_path):
+        pass
+    assert capsys.readouterr().err.splitlines() == [
+        f"moxi-turns-acp-host: {antigravity.GUARD_NOTICE}"]
 
 
 def test_options_are_set_in_order_and_again_after_a_clear_with_the_persons_pick(
@@ -121,6 +130,18 @@ def test_a_launch_it_cannot_carry_ends_with_a_plain_reason(turns_env, home, tmp_
                                                            words):
     with pytest.raises(ValueError, match=words), hosted(tmp_path, **kw):
         pass
+
+
+def test_a_launch_timeout_has_a_plain_reason(turns_env, home, tmp_path, monkeypatch,
+                                             capsys):
+    def timed_out(*_args, **_kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(acp_host, "launch", timed_out)
+    assert acp_host.main(["--harness", "antigravity", "--cwd", str(tmp_path)]) == 1
+    said = capsys.readouterr().err
+    assert "the ACP launch failed: the request did not answer in time" in said
+    assert "TimeoutError" not in said
 
 
 def test_no_prompt_carries_moxis_context(turns_env, home, tmp_path):
@@ -163,6 +184,23 @@ def test_two_steers_each_open_a_turn_in_order(turns_env, home, tmp_path):
         two = endpoint.steer("finish", by="page")
         turns = [endpoint.wait(d.id, "ended", WAIT_S).turn_id for d in (first, one, two)]
         assert len(set(turns)) == 3
+
+
+def test_a_steer_keeps_a_working_subagent_running_until_the_work_ends(
+        turns_env, home, tmp_path):
+    with hosted(tmp_path) as (host, endpoint, _log):
+        first = endpoint.deliver("child work", by="page")
+        until(lambda: host.agents().entries)
+        continuing = endpoint.steer("more work", by="page")
+        assert endpoint.wait(first.id, "ended", WAIT_S).outcome == "answer"
+        until(lambda: host._pending is not None and host._turn_id is not None)  # noqa: SLF001
+        [child] = host.agents().entries
+        assert (child.id, child.state, child.final) == ("kid-2", "running", False)
+        ending = endpoint.steer("finish", by="page")
+        assert endpoint.wait(continuing.id, "ended", WAIT_S).outcome == "answer"
+        assert endpoint.wait(ending.id, "ended", WAIT_S).outcome == "answer"
+        [child] = host.agents().entries
+        assert (child.state, child.final) == ("done", True)
 
 
 def test_a_steer_with_no_turn_open_is_refused_idle(turns_env, home, tmp_path):
@@ -218,6 +256,13 @@ def test_a_guard_that_would_miss_calls_refuses_the_launch_before_the_agent_start
     assert not (tmp_path / "agy.jsonl").exists()
 
 
+def test_a_launch_that_needs_pre_tool_guards_is_still_refused(
+        turns_env, home, tmp_path):
+    with pytest.raises(ValueError, match="interaction-guards"), \
+            hosted(tmp_path, needs_guards=True):
+        pass
+
+
 def test_a_mode_where_a_guard_would_miss_calls_is_refused_and_the_chat_says_why(
         turns_env, home, tmp_path):
     write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
@@ -231,32 +276,58 @@ def test_a_mode_where_a_guard_would_miss_calls_is_refused_and_the_chat_says_why(
 
 def test_guard_gaps_by_mode(home):
     env = {"HOME": str(home), "USERPROFILE": str(home)}
-    removal, nested, question = (guard_on(n) for n in
-                                 ("removal", "no-nested-agents", "question-mode"))
+    removal, question = (guard_on(n) for n in ("removal", "question-mode"))
     for mode in ("default", "accept-edits", "plan"):
         assert antigravity.guard_gaps(removal, mode, env) == {}
     for mode in ("auto", "a-later-mode"):
         assert "run_command" in antigravity.guard_gaps(removal, mode, env)["turns.removal"]
-    assert "invoke_subagent" in antigravity.guard_gaps(
-        nested, "default", env)["turns.no-nested-agents"]
     assert antigravity.guard_gaps(question, "auto", env) == {}
 
 
+def test_tools_no_mode_asks_about_are_disclosed_and_never_refuse(home):
+    never_asked = {
+        "define_subagent", "invoke_subagent", "manage_subagents", "manage_task",
+        "read_file", "schedule", "search_web", "send_message", "swarm", "update_steps",
+    }
+    assert set(antigravity.TOOLS) == never_asked | {
+        "ask_question", "call_mcp_tool", "edit_file", "run_command", "run_workflow",
+        "write_file",
+    }
+    assert all(tool in antigravity.GUARD_NOTICE for tool in never_asked)
+    assert "run_workflow" in antigravity.GUARD_NOTICE
+    guard = Guard(name="never", calls={"antigravity": ("manage_task",)}, deny="no")
+    entry = entry_for(On(Found("t.never", guard, "test", "/g.py"), ("list",)),
+                      "antigravity", 3000, reads_name=True, acp_match=True)
+    assert entry is not None
+    env = {"HOME": str(home), "USERPROFILE": str(home)}
+    assert antigravity.guard_gaps((entry,), "default", env) == {}
+
+
 @pytest.mark.parametrize("name", antigravity.RULE_FILES)
-@pytest.mark.parametrize("data, missed", [
-    ({"permissions": {"allow": ["command(git status)"]}}, True),
-    ({"toolPermission": "always-proceed"}, True),
-    ("{not json", True),
-    ({"permissions": {"allow": ["read_file(/x)"], "deny": ["command(x)"]}}, False),
-    ({"permissions": None}, False),
+@pytest.mark.parametrize("data, missed, named", [
+    ({"permissions": {"allow": ["command(git status)"]}}, True,
+     "allow rule 'command(git status)'"),
+    ({"permissions": {"allow": ["unsandboxed(make release)"]}}, True,
+     "allow rule 'unsandboxed(make release)'"),
+    ({"toolPermission": "always-proceed"}, True,
+     "toolPermission to 'always-proceed'"),
+    ({"toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": True}, True,
+     "toolPermission to 'proceed-in-sandbox' with enableTerminalSandbox true"),
+    ({"toolPermission": "proceed-in-sandbox"}, False, None),
+    ("{not json", True, "can't be read"),
+    ({"permissions": {"allow": ["read_file(/x)"], "deny": ["command(x)"]}}, False,
+     None),
+    ({"permissions": None}, False, None),
 ])
-def test_the_persons_own_rules_count_as_calls_a_guard_misses(home, name, data, missed):
+def test_the_persons_own_rules_count_as_calls_a_guard_misses(
+        home, name, data, missed, named):
     settings_file(home, name, data)
     env = {"HOME": str(home), "USERPROFILE": str(home)}
     gaps = antigravity.guard_gaps(guard_on("removal"), "default", env)
     assert bool(gaps) is missed
     if missed:
         assert str(home / name) in gaps["turns.removal"]
+        assert named in gaps["turns.removal"]
 
 
 @pytest.mark.parametrize("tool, given, text", [
@@ -286,13 +357,20 @@ def test_compact_goes_as_prompt_text_and_opens_no_turn(turns_env, home, tmp_path
         assert texts == ["/compact", "hello"]
 
 
-def test_the_doctor_says_what_antigravity_gets_and_which_guards_stop_a_launch(
+def test_the_doctor_says_what_guards_cannot_see_and_which_settings_stop_a_launch(
         turns_env, home):
     assert "antigravity" in profiles.names()
     rows = {row.name: row for row in doctor._acp_note_rows(antigravity.PROFILE)}  # noqa: SLF001
     assert "no Moxi start context" in rows["ACP antigravity notes"].detail
     assert rows["ACP antigravity guards"].state == "ok"
+    assert rows["ACP antigravity guards"].detail == antigravity.GUARD_NOTICE
     write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\n')
     rows = {row.name: row for row in doctor._acp_note_rows(antigravity.PROFILE)}  # noqa: SLF001
+    assert rows["ACP antigravity guards"].state == "ok"
+    settings_file(home, antigravity.RULE_FILES[0], {
+        "permissions": {"allow": ["command(git status)"]}})
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    rows = {row.name: row for row in doctor._acp_note_rows(antigravity.PROFILE)}  # noqa: SLF001
     assert rows["ACP antigravity guards"].state == "warn"
-    assert "turns.no-nested-agents would miss" in rows["ACP antigravity guards"].detail
+    assert "allow rule 'command(git status)'" in rows["ACP antigravity guards"].detail
+    assert antigravity.GUARD_NOTICE in rows["ACP antigravity guards"].detail
