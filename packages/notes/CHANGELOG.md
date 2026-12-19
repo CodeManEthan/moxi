@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2 (2026-12-18)
+
 - Interface 3 adds `tree_at`, which writes a read-only copy of a notes folder as it stood
   just before a moment: from the last commit before it, with no later commit beneath it,
   for a folder in a git work tree, with the gap to that commit, else the files with every
