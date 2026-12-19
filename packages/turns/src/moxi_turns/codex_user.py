@@ -56,7 +56,9 @@ turns' state directory records each config file turns wrote the line in and whet
 made the `[features]` table; without a record the line is the user's. A record goes as
 soon as turns finds its file without the key, or with another value than false. turns
 takes its line out when the guard is off or this Codex no longer lists the feature, and
-uninstall takes out every line on record.
+uninstall takes out every line on record. The file is the one Codex reads, every link
+followed (`_config_file`), and each read, write, record and removal of the line names that
+file. What decides a write or the drop of a record is read under the lock it holds.
 
 The run check starts the written command through Codex's hook shell. Setup runs it after
 each write, and the doctor's "Codex hook runs" row runs it on every doctor pass, because
@@ -346,26 +348,32 @@ def files_status(env: Mapping[str, str] | None = None) -> tuple[Placed | None, s
 # -- writing -------------------------------------------------------------------------------
 
 
-def _edit(env: Mapping[str, str] | None, change, *, config_dir: Path | None = None) -> bool:
-    """Run `change(doc, config_dir)` in one edit of the user's `config.toml`, or the one
-    in `config_dir`, under turns' lock. `change` returns whether it changed the document;
-    when it didn't, nothing is written. Returns that."""
+def _edit(env: Mapping[str, str] | None, change) -> bool:
+    """Run `change(doc, config_dir)` in one edit of the user's `config.toml`, as
+    `_edit_file` does, making Codex's config folder when it is missing."""
+    config_dir = codex_dir(env)
+    config_dir.mkdir(parents=True, exist_ok=True)
+    return _edit_file(env, config_dir / CONFIG_FILE, lambda doc: change(doc, config_dir))
+
+
+def _edit_file(env: Mapping[str, str] | None, path: Path, change) -> bool:
+    """Run `change(doc)` in one edit of the Codex config file `path`, under turns' lock.
+    `change` returns whether it changed the document; when it didn't, nothing is written.
+    Returns that."""
     from moxi.files import edit_toml
 
-    config_dir = codex_dir(env) if config_dir is None else config_dir
-    config_dir.mkdir(parents=True, exist_ok=True)
     lock = lock_path(env)
     lock.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with edit_toml(config_dir / CONFIG_FILE, lock=lock) as doc:
-            if not change(doc, config_dir):
+        with edit_toml(path, lock=lock) as doc:
+            if not change(doc):
                 raise _Unchanged
     except _Unchanged:
         return False
     except ValueError as exc:
-        raise CodexConfigError(f"{config_dir / CONFIG_FILE} is not valid TOML: {exc}") from exc
+        raise CodexConfigError(f"{path} is not valid TOML: {exc}") from exc
     except OSError as exc:
-        raise CodexConfigError(f"cannot write {config_dir / CONFIG_FILE}: {exc}") from exc
+        raise CodexConfigError(f"cannot write {path}: {exc}") from exc
     return True
 
 
@@ -623,7 +631,8 @@ def _record_switch(env: Mapping[str, str] | None, path: Path, record: dict | Non
 
 
 def _config_file(env: Mapping[str, str] | None) -> Path:
-    """The user's `config.toml`, links resolved, as `SWITCH_FILE` names it."""
+    """The file Codex reads as the user's `config.toml`, every link followed, so its name
+    may be another: the one `SWITCH_FILE` names and the terminal-shell line goes in."""
     return Path(os.path.realpath(codex_dir(env) / CONFIG_FILE))
 
 
@@ -635,42 +644,51 @@ def _switch_value(data) -> object:
 
 def _switch_standing(env: Mapping[str, str] | None, path: Path) -> tuple[object, bool]:
     """The feature's value in config file `path`, and whether the line is turns'. Drops a
-    record whose file no longer says false."""
+    record whose file, read again under the lock, doesn't say false."""
     from moxi.files import lock
 
     value = _switch_value(_read_toml(path))
     ours = str(path) in _switch_records(env)
     if ours and value is not False:
         with lock(lock_path(env), timeout_s=10.0):
-            _record_switch(env, path, None)
-        ours = False
+            value = _switch_value(_read_toml(path))
+            if value is not False:
+                _record_switch(env, path, None)
+            ours = str(path) in _switch_records(env)
     return value, ours
 
 
-def _write_switch(env: Mapping[str, str] | None, path: Path) -> None:
-    """Write turns' line into config file `path`, whose key is not there, and its record."""
+def _write_switch(env: Mapping[str, str] | None, path: Path) -> bool:
+    """Write turns' line into config file `path`, and its record, unless the file names the
+    feature by now. A record already there still says turns made the table if it did.
+    Returns whether it wrote."""
 
-    def change(doc, _config_dir: Path) -> bool:
-        made = codex_tty.TABLE not in doc
+    def change(doc) -> bool:
+        table = doc.get(codex_tty.TABLE)
+        if table is not None and (not isinstance(table, Mapping)
+                                  or codex_tty.FEATURE in table):
+            return False
+        made = table is None \
+            or bool(_switch_records(env).get(str(path), {}).get("made_table"))
         # Recorded first: a record with no line is dropped at the next look, and a line
         # with no record would be taken for the user's.
         _record_switch(env, path, {"made_table": made})
-        if made:
+        if table is None:
             doc[codex_tty.TABLE] = {}
         doc[codex_tty.TABLE][codex_tty.FEATURE] = False
         return True
 
-    _edit(env, change, config_dir=path.parent)
+    return _edit_file(env, path, change)
 
 
 def _take_switch(env: Mapping[str, str] | None, path: Path) -> bool:
     """Take turns' line out of config file `path` and drop its record. The `[features]`
     table goes too when turns made it and it holds nothing else, a comment included.
     Returns whether there was a line of turns' to take."""
-    if not _switch_standing(env, path)[1]:
+    if str(path) not in _switch_records(env):
         return False
 
-    def change(doc, _config_dir: Path) -> bool:
+    def change(doc) -> bool:
         record = _switch_records(env).get(str(path))
         if record is None or _switch_value(doc.unwrap()) is not False:
             return False
@@ -680,9 +698,10 @@ def _take_switch(env: Mapping[str, str] | None, path: Path) -> bool:
             del doc[codex_tty.TABLE]
         return True
 
-    _edit(env, change, config_dir=path.parent)
+    took = _edit_file(env, path, change)
+    # The record goes after the line is out of the file, so a write that fails keeps it.
     _switch_standing(env, path)
-    return True
+    return took
 
 
 def ask_switch(env: Mapping[str, str] | None = None) -> codex_tty.Answer | None:
@@ -724,27 +743,33 @@ def follow_guard(env: Mapping[str, str] | None = None) -> list[str]:
     `LookupError` with no home folder."""
     is_on, why = removal_guard(env)
     if is_on is None:
-        return [f"left the Codex config as it is, since turns' config can't be read: {why}"]
+        return [f"left the Codex config as it is, since turns' config can't be read: {why}"] \
+            if _codex_here(env) else []
     path = _config_file(env)
     if not is_on:
         return [f"the removal guard is off, so took {codex_tty.KEY} = false out of {path}; "
                 "agents can open terminal shells again"] if _take_switch(env, path) else []
+    # Read before Codex is asked, so its answer is never older than the value.
+    value, _ = _switch_standing(env, path)
     answer = ask_switch(env)
     if answer is None or answer.state == codex_tty.OFF:
         return []
-    value, _ = _switch_standing(env, path)
     lines = []
     if answer.state == codex_tty.ABSENT and _take_switch(env, path):
         lines.append(f"took {codex_tty.KEY} = false out of {path}: this Codex doesn't have it")
     elif answer.state == codex_tty.ON and value is None:
-        _write_switch(env, path)
+        wrote = _write_switch(env, path)
         answer = ask_switch(env) or answer
+        if answer.state == codex_tty.OFF and not wrote:
+            return []       # the file came to say false since the look
         if answer.state == codex_tty.OFF:
             return [f"the removal guard is on, so wrote {codex_tty.KEY} = false into {path}: "
                     "agents in Codex runs you start by hand can't answer a prompt or use a "
                     "terminal program from now on. To take it back, run moxi config set "
                     f"turns guards.removal false, then {_FIX}"]
-        _take_switch(env, path)
+        if wrote:
+            _take_switch(env, path)
+        value, _ = _switch_standing(env, path)
     return [*lines, _unjudged(answer, value, path)]
 
 
@@ -761,9 +786,9 @@ SWITCH_ROW = "Codex terminal shells"
 
 def switch_row(env: Mapping[str, str] | None = None):
     """The doctor's row for terminal shells in runs that use the user's own Codex config,
-    asked of Codex on every run, or None when there is nothing to say: the guard is off
-    and no line of turns' is left, or the guard is on and Codex isn't installed. It writes
-    nothing but the dropping of a record whose line is gone."""
+    asked of Codex on every run, or None when there is nothing to say: Codex isn't here, or
+    the guard is off and no line of turns' is left. It writes nothing but the dropping of a
+    record whose line is gone."""
     from moxi.doctor import Row
 
     from .config import MODULE
@@ -771,6 +796,8 @@ def switch_row(env: Mapping[str, str] | None = None):
     def warn(detail: str):
         return Row(MODULE, SWITCH_ROW, "warn", detail, _FIX)
 
+    if not _codex_here(env):
+        return None
     is_on, why = removal_guard(env)
     if is_on is None:
         return Row(MODULE, SWITCH_ROW, "warn", "whether the removal guard is on can't be "
@@ -779,7 +806,7 @@ def switch_row(env: Mapping[str, str] | None = None):
         path = _config_file(env)
         value, ours = _switch_standing(env, path)
     except (CodexConfigError, LookupError, OSError) as exc:
-        return warn(str(exc)) if is_on and installed(env) else None
+        return warn(str(exc)) if is_on else None
     if not is_on:
         return warn(f"the removal guard is off and turns' line {codex_tty.KEY} = false is "
                     f"still in {path}") if ours else None
@@ -817,6 +844,22 @@ def installed(env: Mapping[str, str] | None = None) -> bool:
     here, and the doctor's "Codex binary" row names what is wrong."""
     try:
         return find_program(env) is not None
+    except Exception:  # noqa: BLE001 - a codex.program that fails: Codex may be here
+        return True
+
+
+def _codex_here(env: Mapping[str, str] | None = None) -> bool:
+    """`installed`, but with a turns config that won't read, by `codex` on PATH alone, since
+    `codex.program` can't be known then."""
+    from moxi.config import ConfigError
+
+    from .codex_appserver import BINARY
+
+    try:
+        return find_program(env) is not None
+    except ConfigError:
+        path = (os.environ if env is None else env).get("PATH")
+        return shutil.which(BINARY, path=path) is not None
     except Exception:  # noqa: BLE001 - a codex.program that fails: Codex may be here
         return True
 

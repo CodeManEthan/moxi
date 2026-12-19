@@ -28,7 +28,7 @@ from moxi_turns.codex_window import RESTORE_SCREEN
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.guards import seen
 
-from conftest import end_endpoint, write_config
+from conftest import SHELL_GUARD, end_endpoint, write_config
 from fake_codex import calls, events, install
 from test_codex_host import FakeAppServer, FakeClient
 
@@ -780,6 +780,24 @@ def test_the_guard_runners_own_answer_says_whether_the_guard_is_on(turns_env, co
     try:
         assert (argv[-2:] == SWITCH) is is_set
         assert (SWITCH[1] in argv) is is_set
+    finally:
+        end_endpoint(endpoint)
+
+
+@NO_UNIX
+def test_another_guard_on_the_shell_tool_sets_and_asks_nothing(turns_env, monkeypatch,
+                                                               tmp_path):
+    monkeypatch.setattr(codex_module, "terminal_shells",
+                        lambda *args, **given: pytest.fail("asked"))
+    guard = tmp_path / "shell.toml"
+    guard.write_text(SHELL_GUARD)
+    write_config(turns_env, f"[guards]\nrun = [{json.dumps(str(guard))}]\n")
+    endpoint, harness, argv = _started(
+        turns_env, options={"config": {"features": {"unified_exec_tty": True}}})
+    try:
+        assert "Bash" in {p for on in harness.guards.loaded.on
+                          for p in on.guard.patterns("codex")}
+        assert SWITCH[1] not in argv and harness.unjudged is None
     finally:
         end_endpoint(endpoint)
 

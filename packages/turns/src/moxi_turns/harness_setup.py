@@ -72,13 +72,18 @@ def _codex_step() -> bool:
 def on_install(module: str, found=None) -> None:
     """Bring the user's Codex config in line with the removal guard once turns' install
     questions are answered. Does nothing for another module's install. Raises
-    `CodexConfigError` when it can't, which fails the install with the reason."""
+    `CodexConfigError` or `OSError` when it can't, which fails the install with the
+    reason; with no Codex installed it says and fails nothing then, as setup does."""
     if module != "turns":
         return
     try:
         lines = codex_user.follow_guard()
     except LookupError:
         return          # no home folder: setup has said so
+    except (codex_user.CodexConfigError, OSError):
+        if not codex_user.installed():
+            return
+        raise
     for line in lines:
         if line not in _said:
             print(f"turns: {line}")

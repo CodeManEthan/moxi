@@ -175,6 +175,11 @@ def opener(event):
     return None
 
 
+#: A guard file of a person's own that covers Codex's shell tool.
+SHELL_GUARD = ('[[guard]]\nname = "shell"\ndeny = "not this one"\n'
+               '[guard.calls]\ncodex = ["Bash"]\n')
+
+
 def write_config(root: Path, text: str) -> None:
     (root / "cfg" / "turns").mkdir(parents=True, exist_ok=True)
     (root / "cfg" / "turns" / "config.toml").write_text(text)

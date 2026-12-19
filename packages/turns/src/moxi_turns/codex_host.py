@@ -24,10 +24,12 @@ as one JSON object; flags beside it replace its keys, and `--sandbox` or
 `--permissions` replaces the file's choice of either. The sandbox has one spelling,
 `--sandbox` (or the file's `sandbox`), so `sandbox_mode` in `config` is refused; a
 thread that names a sandbox has its load answers checked by
-`turns.codex.verify_options`. A key turns owns is refused before anything starts, and so,
-while the removal guard is on, is `features.unified_exec_tty` set to true: the host then
-starts Codex with it off. Where Codex doesn't answer that it is off, the host says so in
-one line on stderr, with a window again once it has closed.
+`turns.codex.verify_options`. A key turns owns is refused before anything starts. These
+refusals rest on the flags alone, so the host exits 2 for them. While the removal guard is
+on, `features.unified_exec_tty` set to true is refused before Codex starts too, with exit
+1, since that rests on a setting: the host then starts Codex with it off. Where Codex
+doesn't answer that it is off, the host says so in one line on stderr, with a window again
+once it has closed.
 
 The host ends on a lifeline only when it was given one, which it learns from
 `moxi.proc.lifeline_kind()`: a Moxi parent that spawned it with `lifeline="fd"` ends it
@@ -37,11 +39,11 @@ is gone, and on SIGTERM, SIGINT or SIGHUP (CTRL_BREAK on Windows). Its environme
 passes through unchanged to the app-server, and so to the agent's shell.
 
 Exit status: 0 once the session has ended (the endpoint stopped), 1 when the launch
-failed (the reason on stderr), 2 for a bad flag. A stop that comes once the first load
-is accepted ends the session with 0, even while the launch is still finishing; one
-before that point exits 1. With a window, the host's log goes to
-`codex-host.log` in turns' state folder, since the terminal belongs to the window;
-without one, to stderr.
+failed or a setting refuses it (the reason on stderr), 2 for a bad flag. A stop that comes
+once the first load is accepted ends the session with 0, even while the launch is still
+finishing; one before that point exits 1. With a window, the host's log goes to
+`codex-host.log` in turns' state folder, since the terminal belongs to the window; without
+one, to stderr.
 """
 
 from __future__ import annotations
