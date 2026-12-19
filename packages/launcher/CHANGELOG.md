@@ -5,6 +5,19 @@
 - Muse launches on the `acp` target. `trust_cwd` and `disable_request_user_input` reach it
   there, and the new posture row `session_mode` sets when Muse asks before a tool runs. A
   row a harness's `acp` mode doesn't take is refused when you chose it.
+- A launch set to relaunch itself is told so at its mark even when the launch log is busy
+  (usage asks again; needs a usage with this change) or was moved on by a newer launcher
+  while the session's endpoint ran (the log is then read without a write).
+- A prompt you typed, steered into a running child (`refire = "feed"`), now asks turns to
+  start the child's time limit again: the feeder passes turns' `restart_limit` with it.
+  turns does so for a Claude Code or Pi child in a session of its own that reports to its
+  parent; its README lists the cases where it doesn't, such as a Codex child. Either way
+  the prompt ends with a line telling the child it is a new question to search for and cover
+  in its final report, sending a new report if one is already held. Replies, asks, the
+  rest of a brief and the deliveries `own-and-deliveries` admits do neither, and a prompt
+  that starts a new child has no such line. With a turns older than interface
+  8 prompts are steered as before, and the feeder's log says so once a run.
+
 ## 0.1.5 (2026-12-18)
 
 - Known problem: with turns' `codex` extra installed, a Codex launch on Windows fails in a

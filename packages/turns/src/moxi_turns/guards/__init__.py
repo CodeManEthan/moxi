@@ -166,7 +166,10 @@ class ToolCall:
     when the guard `wants` them, else nothing. `permission_mode` is the session's
     permission mode as an ask carries it (`bypassPermissions`, `plan`, ...), None at the
     call step. `turn_started_at` is the endpoint ledger's wall-clock start of the open
-    main turn, or None when no start was reported.
+    main turn, or None when no start was reported. `limit_started_at` is when the run
+    limit's seconds last started again in that turn, or None when nothing restarted them;
+    `limit_start` reads it now, for a judge that decides some time after the call was
+    asked, and is None where the harness cannot.
     """
 
     harness: str
@@ -183,6 +186,9 @@ class ToolCall:
     #: The endpoint ledger's wall-clock start of the open main turn, or None when no turn
     #: is open or its start was not reported.
     turn_started_at: float | None = None
+    limit_started_at: float | None = None
+    limit_start: Callable[[], float | None] | None = field(default=None, repr=False,
+                                                           compare=False)
 
 
 @dataclass(frozen=True)

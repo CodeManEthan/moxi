@@ -376,9 +376,12 @@ example `moxi config set turns guards.removal true`:
   `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; a call counts
   only after every guard admits it. At either bound every later call is refused with
   `run limit reached (<calls> calls, <seconds> s): finish now`. A new turn starts both
-  again. A reporting child's listed `moxi turns report` shell command remains available
+  again, and a prompt the person typed, steered into a reporting child, can start the
+  seconds again within its turn ("A child's report", below); the calls stay counted. A
+  reporting child's listed `moxi turns report` shell command remains available
   after the bound. The guard fails closed when its stamp or turn start cannot be read.
-  Before the bound it warns once a turn: the call that crosses `run_limit.warn_percent`
+  Before the bound it warns once a turn, and again for the seconds each time they start
+  again: the call that crosses `run_limit.warn_percent`
   (default 80; 0 is no warning) of either bound runs with one added line,
   `run_limit.warning_text`. Its default names the bounds and says to finish the smallest
   safe unit, commit it, write the hand-off and stop: to the launch's hand-off file and
@@ -640,6 +643,10 @@ text as the invocation's held copy, a file in turns' state folder (`held/`, priv
 its owner), so the report outlives the child's process.
 A Claude Code fork is told `End with one word.` in place of `Stop now.`, so its closing
 reply is as short as it can be.
+The first report after the person's next prompt reached the child is answered `report
+held: the check runs when you stop. The person's next prompt reached you while you worked.
+If you have not searched for it, do that now and send a new report; else stop now.` (or
+`end with one word.`); the one after it gets the usual answer.
 With `stream_findings` in the stamp, `--finding` posts one unchecked finding at once
 without changing the held final report, its tries or the invocation's state. A report
 route without a finding post refuses it. With `group_by_topic` in the stamp as well, the
@@ -693,6 +700,30 @@ kept, or not yet confirmed by the harness then) refuses the stop once, quoting i
 counting. A stop let through marks the turn ending before the parent is told, and every
 later steer is refused `idle`, as is every steer from another session once the turn has
 run past its run limit's seconds.
+
+`Session.steer(text, restart_limit=True)` says the text is a prompt the person typed. The
+child's run limit then counts its whole seconds again from that steer, each time, and the
+child reads one line saying so and how many seconds it has. Its parent's endpoint is told
+at once, and again when the harness takes the steer, so the life bound it keeps for the
+child counts again too. Nothing else restarts the seconds, and the calls used stay
+counted. The delivery's `limit_restarted` says whether they started again:
+
+- They do in a Claude Code or Pi session with an endpoint of its own that owes its parent
+  a report and has a seconds limit.
+- They don't for a child run headless on a Claude host, whose guards can't see the
+  restart, nor for a child that reports to its caller, which has no parent to move a
+  bound.
+- They don't when the parent's endpoint is older than interface 8 or has not answered
+  yet. A parent session already running keeps its older endpoint until it is relaunched.
+
+In each of those cases the text still goes in as any steer does. A steer the harness then
+does not take no longer counts: the earlier start comes back.
+
+Whether or not the seconds started again, the child is asked to search for that prompt: in
+the answer to its next report (above), and in the stop's refusal when it quotes a prompt
+the child had not seen. Neither asks once the run limit refuses the child's tools, as far as
+the child's endpoint knows: for a child run headless on a Claude host it knows only the
+seconds, so one with its calls spent is still asked. No check enforces the search.
 
 A child that lives with its parent owes one report per firing. A later firing is handed
 in as a turn of its own carrying its invocation id (`Session.deliver(text,

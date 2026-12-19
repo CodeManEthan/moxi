@@ -98,9 +98,12 @@ class Invocation:
     #: The `time.monotonic()` time by which some word must come, else `no-word`.
     launch_by: float
     launch_s: float
-    #: The open life bound, counted from `launched`; None for no bound.
+    #: The open life bound, counted from `launched` and again from each `renew_life`;
+    #: None for no bound.
     life_s: float | None = None
     life_by: float | None = None
+    #: True once `renew_life` counted the life bound again.
+    renewed: bool = False
     state: str = OPEN
     end: str | None = None
     reason: str | None = None
@@ -339,8 +342,7 @@ class Invocations:
                 return {"taken": False, **inv.answer()}
             inv.launch = launch
             inv.child_session = session_id
-            if inv.life_s is not None:
-                inv.life_by = self._clock() + inv.life_s
+            self._count_life(inv)
             log.info("invocation.launched session=%s invocation=%s launch=%s child_session"
                      "=%s", self._session(), invocation, launch, session_id)
             start_watch = session_id is not None
@@ -349,6 +351,31 @@ class Invocations:
             threading.Thread(target=self._watch, args=(inv, session_id), daemon=True,
                              name="turns-invocation-watch").start()
         return {"taken": True, **inv.answer()}
+
+    def renew_life(self, invocation: str, *, check_only: bool = False) -> dict[str, Any]:
+        """`invocation.renew_life`: the child's time limit started again, so the life bound
+        of its `open`, launched invocation counts its whole length again from now. Answers
+        `{taken, state, end}`; `taken` false, changing nothing, for an invocation in
+        flight, ended, unknown, not launched yet or with no life bound, and for one whose
+        bound has just passed. With `check_only` it changes nothing whatever it finds: a
+        child asks it so to learn that this endpoint takes the call."""
+        with self._lock:
+            inv = self._held.get(invocation)
+            if inv is None:
+                return {"taken": False, "state": UNKNOWN, "end": None}
+            if check_only or inv.state != OPEN or inv.ending or inv.life_by is None:
+                return {"taken": False, **inv.answer()}
+            self._count_life(inv)
+            inv.renewed = True
+            log.info("invocation.life-renewed session=%s invocation=%s life_s=%g",
+                     self._session(), invocation, inv.life_s)
+            self._cond.notify_all()
+            return {"taken": True, **inv.answer()}
+
+    def _count_life(self, inv: Invocation) -> None:
+        """Under the lock: the life bound of `inv`, when it has one, counts from now."""
+        if inv.life_s is not None:
+            inv.life_by = self._clock() + inv.life_s
 
     def close(self, reason: str | None = None) -> list[str]:
         """The endpoint ends: every invocation open or in flight is logged
@@ -452,8 +479,10 @@ class Invocations:
                         nearest = _soonest(nearest, inv.launch_by)
                     elif inv.state == OPEN and inv.life_by is not None:
                         if now >= inv.life_by:
+                            since = ("counted again when its time limit started again"
+                                     if inv.renewed else "from launch")
                             self._bound_end(inv, "capped", "the life bound of "
-                                            f"{inv.life_s:g} s from launch passed", ended,
+                                            f"{inv.life_s:g} s {since} passed", ended,
                                             copying)
                             continue
                         nearest = _soonest(nearest, inv.life_by)
