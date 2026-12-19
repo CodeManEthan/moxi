@@ -51,6 +51,15 @@ call keeps one line, the tool's name and the path, and loses its input; its
 result gives no tail. The path shown is the matched word alone, never a run of text with
 whitespace in it, so a heredoc or a patch into a secret file doesn't reach the index.
 
+**Outputs paired by place.** The files of a harness in `PAIRED_BY_PLACE` name no call in a
+tool output: sessions tells an output's call by where the two stand, so when a call has no
+output, those after it may be taken for another call's. `convert` therefore notes, for such
+a harness, every call with its response (the record's `turn_id`) and whether it names a
+secret path (`Converted.calls`), and the call each tail is taken for
+(`Converted.tail_calls`). Once a source is read to its end, `sure_tails` keeps a tail only
+when the read gave a call with its id and no response that made a call with that id made
+one that names a secret path.
+
 **Recall answers.** On Claude Code a recall's fork answers each round as a background
 task: Claude Code hands the answer to the main session as a `task` message holding a
 `<task-notification>` notice whose `<task-id>`, the notice's first element, is the
@@ -74,7 +83,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 #: The record kinds a read asks sessions for. A record's place among its line's records
 #: is counted among these kinds alone, so every read must ask for the same ones.
@@ -93,6 +102,10 @@ MARGIN = 65536
 #: How far a trim of a stored cut reaches, in characters other than those secrets sees
 #: through: from the cut to the first whitespace at least this far away.
 EDGE_CHARS = 64
+
+#: The harnesses whose tool outputs are told apart by their place alone (the module's
+#: "Outputs paired by place").
+PAIRED_BY_PLACE = frozenset({"antigravity"})
 
 #: A row's kind for a tool call; a message's row takes its role.
 TOOL = "tool"
@@ -141,15 +154,28 @@ class Tail:
     text: str
 
 
+class Call(NamedTuple):
+    """One tool call of a harness in `PAIRED_BY_PLACE`: its id, the response that made it
+    (the record's `turn_id`), and whether its input names a secret path."""
+
+    call_id: str
+    response: str | None
+    is_secret: bool
+
+
 @dataclass
 class Converted:
     """What one batch of records gave: the rows, the tails, the call ids found to be
-    secret-path calls, and the newest record time (None when no record had one)."""
+    secret-path calls, and the newest record time (None when no record had one). For a
+    harness in `PAIRED_BY_PLACE`, also its `calls`, and in `tail_calls` the call id each
+    tail's output has, by the tail's key (None when it has none)."""
 
     rows: list[Row] = field(default_factory=list)
     tails: list[Tail] = field(default_factory=list)
     secret_calls: set[str] = field(default_factory=set)
     newest: float | None = None
+    calls: list[Call] = field(default_factory=list)
+    tail_calls: dict[str, str | None] = field(default_factory=dict)
 
 
 # -- redaction and the cut ------------------------------------------------------------
@@ -467,8 +493,10 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
         elif record.kind == "tool_call":
             name = _tool_name(record)
             path = secret_path(record.input)
+            call_id = _known(record.call_id)
+            if call_id is not None and record.harness in PAIRED_BY_PLACE:
+                out.calls.append(Call(str(call_id), common["turn_id"], path is not None))
             if path is not None:
-                call_id = _known(record.call_id)
                 if call_id is not None:
                     known_secret.add(str(call_id))
                     out.secret_calls.add(str(call_id))
@@ -491,11 +519,27 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
                 continue
             text = keep_tail(output, policy.tail_chars, policy.sets)
             out.tails.append(Tail(**common, failed=record.is_error is True, text=text))
+            if record.harness in PAIRED_BY_PLACE:
+                out.tail_calls[key] = None if call_id is None else str(call_id)
     return out
 
 
-__all__ = ["KINDS", "MESSAGE_CHARS", "TOOL_CHARS", "MARGIN", "EDGE_CHARS", "TOOL",
-           "UNSCANNED", "Policy", "Row", "Tail", "Converted", "redact_version", "redact",
-           "keep_head", "keep_tail", "recut_head", "recut_tail", "hide_cut_edges",
+def sure_tails(got: Converted) -> list[Tail]:
+    """The tails of `got`, everything one read of a source gave from its start to its end,
+    less each whose output can't be shown to be no secret file's (the module's "Outputs
+    paired by place"). A tail `tail_calls` doesn't hold is kept."""
+    with_secret = {call.response for call in got.calls if call.is_secret}
+    sure: dict[str | None, bool] = {}
+    for call in got.calls:
+        sure[call.call_id] = (sure.get(call.call_id, True)
+                              and call.response not in with_secret)
+    return [tail for tail in got.tails if tail.key not in got.tail_calls
+            or sure.get(got.tail_calls[tail.key], False)]
+
+
+__all__ = ["KINDS", "MESSAGE_CHARS", "TOOL_CHARS", "MARGIN", "EDGE_CHARS",
+           "PAIRED_BY_PLACE", "TOOL", "UNSCANNED", "Policy", "Row", "Tail", "Call",
+           "Converted", "redact_version", "redact", "keep_head", "keep_tail", "recut_head",
+           "recut_tail", "hide_cut_edges",
            "line_id", "keys", "DELIVERED_WRITERS", "TASK_WRITER", "tier_one_message",
-           "without_recall_answers", "model_answer", "convert"]
+           "without_recall_answers", "model_answer", "convert", "sure_tails"]

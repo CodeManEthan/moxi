@@ -1,9 +1,12 @@
-"""Grok and Muse sessions in the index: found with their project, read whole and put there
-in one transaction, and left out with a sessions too old to read them right."""
+"""Grok, Muse and Antigravity sessions in the index: found (Grok's and Muse's with their
+project), read whole and put there in one transaction, and left out with a sessions too old
+to read them right; and which of Antigravity's tool outputs give a tail."""
 
+import json
 import os
 import sqlite3
 import sys
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -17,10 +20,12 @@ T = api.testing
 opens_the_index = pytest.mark.skipif(
     sys.platform == "win32", reason="Windows: memory's index locks with fcntl")
 both = pytest.mark.parametrize("harness", ["grok", "muse"])
+every = pytest.mark.parametrize("harness", ["grok", "muse", "antigravity"])
 
 
 def config(**over):
-    return {"harnesses": ["claude", "codex", "opencode", "pi", "grok", "muse"],
+    return {"harnesses": ["claude", "codex", "opencode", "pi", "grok", "muse",
+                          "antigravity"],
             "index.include_subagents": False, "index.tail_chars": 1000,
             "redact.sets": ["credentials", "broad"], **over}
 
@@ -30,9 +35,54 @@ def run(mode="walk", harness=None, sid=None, **over):
                       launcher=links.Link(links.NONE), then=lambda args: None)
 
 
+class AntigravitySession:
+    """A made-up Antigravity conversation: one line per step, numbered from 0."""
+
+    def __init__(self, root, *, session_id="brain-1", start=1796086800):
+        self.session_id = session_id
+        self.path = os.path.join(root, "brain", session_id, ".system_generated", "logs",
+                                 "transcript.jsonl")
+        self.lines = []
+        self.clock = start
+
+    def step(self, kind, **fields):
+        """Add one record, at the next step unless `step_index` is given."""
+        self.clock += 1
+        at = datetime.fromtimestamp(self.clock, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.lines.append(json.dumps({"type": kind, "step_index": len(self.lines),
+                                      "created_at": at, "status": "DONE", **fields}))
+
+    def user(self, text):
+        self.step("USER_INPUT", source="USER_EXPLICIT", content=(
+            f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n"
+            "<ADDITIONAL_METADATA>\nnoon\n</ADDITIONAL_METADATA>"))
+
+    def respond(self, text="", *commands):
+        """A response that says `text` and runs each of `commands`."""
+        self.step("PLANNER_RESPONSE", source="MODEL", model="model-a", input_tokens=3,
+                  output_tokens=2, content=text, tool_calls=[
+                      {"name": "run_command", "args": {"command": c}} for c in commands])
+
+    def output(self, text):
+        self.step("GENERIC", source="MODEL", content=text)
+
+    def turn(self, name, *, command="make"):
+        self.user(f"{name} question")
+        self.respond("", f"{command} {name}")
+        self.output(f"{name} output")
+        self.respond(f"{name} answer")
+
+    def write(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("".join(f"{line}\n" for line in self.lines))
+
+
 def session(harness, **kw):
     """A made-up session of `harness` with one way to add to it: `turn` writes a prompt, a
     call with its result, and an answer."""
+    if harness == "antigravity":
+        return AntigravitySession(api.root(harness), **kw)
     made = (T.GrokSession if harness == "grok" else T.MuseSession)(api.root(harness), **kw)
     named = "turn_id" if harness == "grok" else "run_id"
     if harness == "muse":
@@ -95,11 +145,47 @@ def test_a_session_is_found_with_its_answer_its_project_and_its_result(harness, 
 
 
 @opens_the_index
+def test_an_antigravity_session_is_found_and_has_no_project():
+    made = session("antigravity")
+    made.user("zebra question")
+    made.respond("zebra answer", "make zebra")
+    made.output("zebra output")
+    made.write()
+    assert run().sources == 1
+    hits = memory_api.search("zebra answer", harness="antigravity").hits
+    assert {h.session_id for h in hits} == {made.session_id}
+    with index.open_read() as r:
+        assert set(r.conn.execute("SELECT kind, writer, agent_id, label, text FROM rows")) == {
+            ("user", "unknown", None, None, "zebra question"),
+            ("assistant", "model", None, None, "zebra answer"),
+            ("tool", "model", None, None,
+             'run_command(make zebra)\n{"command": "make zebra"}')}
+    assert found("output") == set()
+    assert found("output", results=True) == {made.session_id}
+    assert found("zebra", project="gadgets") == set()
+    assert table.row(state.connect(), "antigravity", made.session_id).cwd is None
+
+
+@opens_the_index
+def test_a_secret_in_an_antigravity_message_call_or_output_is_redacted():
+    secret = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"
+    made = session("antigravity")
+    made.user(f"zebra {secret}")
+    made.respond(f"walrus {secret}", f"curl -H {secret}")
+    made.output(f"gnu {secret}")
+    made.write()
+    run()
+    stored = held()
+    assert len(stored["rows"]) == 3 and len(stored["tails"]) == 1
+    assert "ghp_" not in repr(stored) and "REDACTED" in repr(stored["tails"])
+
+
+@opens_the_index
 def test_an_index_from_before_gains_the_sessions_on_an_ordinary_walk():
     claude = T.ClaudeTranscript(api.root("claude"))
     claude.user("zebra in claude")
     claude.write()
-    for harness in ("grok", "muse"):
+    for harness in ("grok", "muse", "antigravity"):
         made = session(harness)
         made.turn("zebra")
         made.write()
@@ -108,16 +194,104 @@ def test_an_index_from_before_gains_the_sessions_on_an_ordinary_walk():
     assert {h.harness for h in memory_api.search("zebra").hits} == {"claude"}
     with index.open_read() as r:
         generation = r.generation
-    assert run().sources == 2
-    assert {h.harness for h in memory_api.search("zebra").hits} == {"claude", "grok", "muse"}
+    assert run().sources == 3
+    assert {h.harness for h in memory_api.search("zebra").hits} == {
+        "claude", "grok", "muse", "antigravity"}
     with index.open_read() as r:
         assert r.generation == generation
+
+
+# -- which of Antigravity's outputs give a tail --------------------------------------------
+
+KEY = "cat ~/.ssh/id_rsa"
+
+
+def say(*commands):
+    return lambda made: made.respond("", *commands)
+
+
+def out(text, **at):
+    return lambda made: made.step("GENERIC", content=text, **at)
+
+
+def say_at(step, *commands):
+    return lambda made: made.step("PLANNER_RESPONSE", step_index=step, tool_calls=[
+        {"name": "run_command", "args": {"command": c}} for c in commands])
+
+
+#: The lines of a conversation after its prompt (step 0), and the outputs that give a tail.
+TAILS = {
+    "each output has its call": ([say("ls", "make"), out("a"), out("b")], {"a", "b"}),
+    "no call names the output": ([say(), out("a"), say("ls"), out("b"), out("c")], {"b"}),
+    "the output has no step": ([say("ls"), out("a", step_index=None)], set()),
+    "a secret call alone": ([say(KEY), out("a"), say("ls"), out("b")], {"b"}),
+    "a secret call first": ([say(KEY, "ls", "make"), out("a"), out("b"), out("c"),
+                             say("ls"), out("d")], {"d"}),
+    "a secret call last": ([say("ls", "make", KEY), out("a"), out("b"), out("c"),
+                            say("ls"), out("d")], {"d"}),
+    "a call with no output before a secret one": ([say("ls", KEY), out("a")], set()),
+    "a secret call whose output comes first": (
+        [out("a", step_index=3), out("b", step_index=2), say_at(1, "ls", KEY)], set()),
+    "two responses gave the id, one with a secret call": (
+        [say_at(1, KEY, "ls"), say_at(2, "make"), out("a", step_index=3)], set()),
+    "two calls with one id, one secret": (
+        [say_at(1, "ls", "make"), say_at(2, KEY), out("a", step_index=3)], set()),
+}
+
+
+@opens_the_index
+@pytest.mark.parametrize("batches", ["one batch", "a batch a line"])
+@pytest.mark.parametrize("name", TAILS)
+def test_an_output_gives_a_tail_only_when_it_cant_be_a_secret_files(name, batches,
+                                                                    monkeypatch):
+    steps, kept = TAILS[name]
+    made = session("antigravity")
+    made.user("go")
+    for step in steps:
+        step(made)
+    made.write()
+    if batches == "a batch a line":
+        monkeypatch.setattr(ingest, "MAX_BYTES", 1)
+    run()
+    with index.open_read() as r:
+        assert {text for (text,) in r.conn.execute("SELECT text FROM tails")} == kept
+        calls = [text for (text,) in r.conn.execute("SELECT text FROM rows "
+                                                    "WHERE kind = 'tool'")]
+    assert ("run_command(~/.ssh/id_rsa)" in calls) is any("id_rsa" in x for x in made.lines)
+    assert not any("cat " in text for text in calls)
+
+
+@opens_the_index
+@both
+def test_another_harnesss_outputs_go_by_their_own_calls_id_alone(harness):
+    made = session(harness)
+    named = {"turn_id" if harness == "grok" else "run_id": "turn-1"}
+    made.user("go")
+    if harness == "muse":
+        made.started("turn-1")
+    secret = made.tool_call("Bash", {"command": KEY}, **named)
+    plain = made.tool_call("Bash", {"command": "ls"}, **named)
+    made.tool_result(secret, "a", **named)
+    made.tool_result(plain, "b", **named)
+    made.tool_result("call-nobody-made", "c", **named)
+    made.assistant("done", **named)
+    made.write()
+    run()
+    with index.open_read() as r:
+        assert {text for (text,) in r.conn.execute("SELECT text FROM tails")} == {"b", "c"}
+
+
+def test_only_antigravitys_tails_wait_for_the_end_of_the_read():
+    assert rows.PAIRED_BY_PLACE == {"antigravity"}
+    tail = rows.Tail("k", "claude", "s", None, None, None, failed=False, text="out")
+    secret = rows.Call("step:2", "1", is_secret=True)
+    assert rows.sure_tails(rows.Converted(tails=[tail], calls=[secret])) == [tail]
 
 
 # -- a file written again ------------------------------------------------------------------
 
 @opens_the_index
-@both
+@every
 @pytest.mark.parametrize("grown", [False, True])
 def test_the_turns_a_cut_file_lost_are_found_in_neither_tier(harness, grown):
     made = session(harness)
@@ -160,7 +334,7 @@ def test_a_source_whose_path_differs_only_by_a_wildcard_character_loses_nothing(
 
 
 @opens_the_index
-@both
+@every
 def test_a_line_written_again_with_another_time_takes_it(harness):
     made = session(harness)
     made.turn("zebra")
@@ -183,7 +357,7 @@ def test_a_line_written_again_with_another_time_takes_it(harness):
 # -- a read that doesn't finish ------------------------------------------------------------
 
 @opens_the_index
-@both
+@every
 @pytest.mark.parametrize("how", ["fails", "is killed", "is killed as it writes", "is stuck",
                                  "is written again"])
 def test_a_read_that_does_not_finish_changes_nothing_and_is_done_again(harness, how,
@@ -258,7 +432,7 @@ def test_a_file_that_ends_on_a_prompt_with_no_turn_is_read_to_its_end(harness):
 # -- who asks ------------------------------------------------------------------------------
 
 @opens_the_index
-@both
+@every
 def test_an_unchanged_file_is_not_opened_again(harness, monkeypatch):
     made = session(harness)
     made.turn("zebra")
@@ -277,7 +451,7 @@ def test_an_unchanged_file_is_not_opened_again(harness, monkeypatch):
 
 
 @opens_the_index
-@both
+@every
 @pytest.mark.parametrize("mode", ["turn", "gone"])
 def test_a_session_read_at_its_turn_or_its_end_is_read_whole(harness, mode, monkeypatch):
     made = session(harness)
@@ -335,17 +509,18 @@ def test_a_version_rebuild_brings_back_no_row_of_a_source_it_read_whole(monkeypa
 
 # -- an older sessions ---------------------------------------------------------------------
 
-def older(monkeypatch):
+def older(monkeypatch, newest=12):
+    """Make the sessions installed offer no interface above `newest`."""
     real = modules.load
     monkeypatch.setattr(modules, "load", lambda name, *, interface=None: (
         SimpleNamespace(api=None, reason="older", state="failing")
-        if name == "sessions" and interface is not None and interface > 12
+        if name == "sessions" and interface is not None and interface > newest
         else real(name, interface=interface)))
 
 
 @opens_the_index
-def test_with_an_older_sessions_neither_is_read_or_recorded(monkeypatch):
-    for harness in ("grok", "muse"):
+def test_with_an_older_sessions_none_is_read_or_recorded(monkeypatch):
+    for harness in ("grok", "muse", "antigravity"):
         made = session(harness)
         made.turn("zebra")
         made.write()
@@ -353,12 +528,28 @@ def test_with_an_older_sessions_neither_is_read_or_recorded(monkeypatch):
         older(patch)
         assert run().sources == 0
         run("turn", "grok", T.grok.SESSION)
+        run("turn", "antigravity", "brain-1")
         assert held() == {"rows": [], "tails": [], "sources": [], "secret_calls": []}
         with index.open_read() as r:
             assert not [k for (k,) in r.conn.execute("SELECT key FROM meta")
-                        if k.endswith((".grok", ".muse"))]
+                        if k.endswith((".grok", ".muse", ".antigravity"))]
             assert index.meta_get(r.conn, "first_read") == "1"
-    assert run().sources == 2       # the first walk with a newer one reads them
+    assert run().sources == 3       # the first walk with a newer one reads them
+
+
+@opens_the_index
+def test_a_sessions_right_for_the_other_two_alone_leaves_antigravity_out(monkeypatch):
+    for harness in ("grok", "muse", "antigravity"):
+        made = session(harness)
+        made.turn("zebra")
+        made.write()
+    with monkeypatch.context() as patch:
+        older(patch, newest=13)
+        assert run().sources == 2
+        assert {h.harness for h in memory_api.search("zebra").hits} == {"grok", "muse"}
+        assert {s[0] for s in held()["sources"]} == {"grok", "muse"}
+    assert run().sources == 1
+    assert found("zebra", harness="antigravity") == {"brain-1"}
 
 
 @opens_the_index
@@ -377,7 +568,7 @@ def test_a_rebuild_with_an_older_sessions_keeps_what_the_index_held(monkeypatch)
 
 @opens_the_index
 def test_a_config_that_lists_four_harnesses_reads_only_those():
-    for harness in ("grok", "muse"):
+    for harness in ("grok", "muse", "antigravity"):
         made = session(harness)
         made.turn("zebra")
         made.write()

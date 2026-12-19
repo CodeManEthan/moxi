@@ -793,9 +793,10 @@ class Ingest:
     def _gather(self, item, skey: str, role: Role,
                 label: str | None) -> tuple[rows.Converted, str]:
         """Everything a source gives, read from its start to its end, and the cursor at
-        its end. Raises `OSError` when it can't be read to its end: the read fails, gives
-        a cursor it gave before without saying complete, or starts over because the file
-        was written again."""
+        its end. Its tails are chosen once the read has ended (`rows.sure_tails`). Raises
+        `OSError` when it can't be read to its end: the read fails, gives a cursor it gave
+        before without saying complete, or starts over because the file was written
+        again."""
         api = _api()
         out = rows.Converted()
         cursor, given = None, set()
@@ -809,11 +810,14 @@ class Ingest:
             out.rows += got.rows
             out.tails += got.tails
             out.secret_calls |= got.secret_calls
+            out.calls += got.calls
+            out.tail_calls |= got.tail_calls
             if got.newest is not None:
                 out.newest = (got.newest if out.newest is None
                               else max(out.newest, got.newest))
             cursor = batch.cursor
             if batch.complete:
+                out.tails = rows.sure_tails(out)
                 return out, cursor
             if cursor in given:
                 raise OSError("the read made no progress: sessions gave the same cursor "
