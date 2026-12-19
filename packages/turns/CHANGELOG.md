@@ -7,6 +7,8 @@
   calls a guard covers is refused where they can't be placed, and a turn ends when none
   of them runs. `moxi-turns-acp-host` takes `--mode` and `--agent-arg`, sends a prompt
   Muse refused as busy again, and says in plain words why Muse would not start.
+## 0.2.12 (2026-12-19)
+
 - `Session.steer` and the wire's `steer` take `restart_limit`, which says the text is a
   prompt the person typed. In a child that owes its parent a report, the run limit's
   seconds count again from that steer, for the run-limit guard, the child's Stop and the
