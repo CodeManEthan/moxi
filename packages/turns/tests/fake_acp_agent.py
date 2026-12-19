@@ -120,14 +120,14 @@ for line in sys.stdin:
             pending_session = params["sessionId"]
             pending_interaction = "perm-1"
             options = [
-                {"option": "once", "name": "Allow once", "kind": "allow_once"},
-                {"option": "always", "name": "Always allow", "kind": "allow_always"},
-                {"option": "no", "name": "Reject", "kind": "reject_once"},
+                {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
             ]
             if text == "ask-permission-fallback":
                 options = [
-                    {"option": "once", "name": "Allow once", "kind": "allow_once"},
-                    {"option": "cancel", "name": "Cancel", "kind": "reject_always"},
+                    {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "cancel", "name": "Cancel", "kind": "reject_always"},
                 ]
             send({"jsonrpc": "2.0", "id": "perm-1",
                   "method": "session/request_permission", "params": {
