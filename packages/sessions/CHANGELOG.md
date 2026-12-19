@@ -37,6 +37,8 @@
   `moxi sessions list`, and fall under its project there. The page offers such a session's
   resume command, `muse resume <id>`, to run in that folder, where it offered none. usage's
   project figures count one from the next time usage reads its file.
+- In the Sessions page's live chat, text you type while a message is still being sent stays
+  in the box. It was cleared when the first message's answer came.
 
 ## 0.2.12 (2026-12-18)
 

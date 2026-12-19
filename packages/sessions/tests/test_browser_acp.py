@@ -318,6 +318,28 @@ def test_live_chat_waiting_interactions_options_and_acts(full_shell, ui_contexts
     assert release == {"session": SESSION, "turn_id": "turn-2"}
 
 
+@pytest.mark.skipif(not any(found.name == "turns" for found in modules.scan()),
+                    reason="turns is not installed")
+def test_text_typed_while_a_message_is_being_sent_is_kept(full_shell, ui_contexts):
+    page = ui_contexts(full_shell).pages[0]
+    TurnsRoutes(page)
+    composer = open_session(page).locator("moxi-sessions-chat form.composer")
+    message = composer.get_by_label("Message")
+    send = composer.get_by_role("button", name="Send", exact=True)
+
+    def typed_meanwhile(route: Any) -> None:
+        message.fill("the next one")
+        route.fulfill(json={"delivery": "delivery-1", "state": "queued"})
+
+    page.route("**/m/turns/api/send", typed_meanwhile, times=1)
+    message.fill("the first one")
+    send.click()
+    expect(send).to_be_enabled()
+    expect(message).to_have_value("the next one")
+    send.click()
+    expect(message).to_have_value("")
+
+
 def test_without_turns_there_is_no_waiting_list_or_live_chat(small_shell, ui_contexts):
     page = ui_contexts(small_shell).pages[0]
     asked: list[str] = []
