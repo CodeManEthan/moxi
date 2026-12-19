@@ -628,6 +628,7 @@ class Replayed(presets.Resolved):
     model_pin: str | None = None
     replacing: str | None = None
     replacing_pane: str | None = None
+    passed_words_left_out: int = 0
 
 
 @dataclass(frozen=True)
@@ -754,6 +755,10 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         if model_pin is not None:
             store.add_event(conn, MODEL_PIN, {"model": model_pin, "how": "pinned"},
                             request_id=rid)
+        passed_words_left_out = int(getattr(resolved, "passed_words_left_out", 0) or 0)
+        if passed_words_left_out:
+            store.add_event(conn, PASSED_WORDS_LEFT_OUT,
+                            {"count": passed_words_left_out}, request_id=rid)
         warnings = _warnings(resolved, composition)
         if base == "no-credentials":
             warnings += (NO_CREDENTIALS,)
@@ -1298,6 +1303,8 @@ def _live_names(env: Mapping[str, str] | None) -> frozenset[str]:
 LAST = "last"
 #: The event a relaunch's launch records when it runs on a model pin: `model`, `how`.
 MODEL_PIN = "model-pin"
+#: The event a replay records when unsafe words from the old row were omitted: `count`.
+PASSED_WORDS_LEFT_OUT = "passed-words-left-out"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
 #: its own field, a fresh launch's record of what its request gave, a new inbox
@@ -1528,6 +1535,9 @@ def _forked(request: ReplayRequest) -> Replayed:
         identity_ = scope = None
         mode, turns, more = presets.mode_of(row.harness, target, identity=None)
     warnings += more
+    passed_words_left_out = _drop_passed_prompt_words(row.harness, mode, values)
+    if passed_words_left_out:
+        warnings.append(_passed_words_warning(passed_words_left_out))
     if identity_ is not None:
         values.update(identity=identity_, scope=scope or "")
     links = {name for name, on in (
@@ -1540,7 +1550,7 @@ def _forked(request: ReplayRequest) -> Replayed:
         project_key=row.project_key, agents=(), identity=identity_, scope=scope, posture="",
         target=target, off_posture=bool(row.values.get("off_posture", False)),
         links=frozenset(links), warnings=tuple(warnings), hold=request.hold,
-        model_pin=model_pin)
+        model_pin=model_pin, passed_words_left_out=passed_words_left_out)
 
 
 def _replayed(request: ReplayRequest) -> Replayed:
@@ -1587,6 +1597,9 @@ def _replayed(request: ReplayRequest) -> Replayed:
                         f"{recycle.SCRATCH_RECYCLE[0]}")
     mode, turns, more = presets.mode_of(harness, target, identity=identity)
     warnings += more
+    passed_words_left_out = _drop_passed_prompt_words(harness, mode, values)
+    if passed_words_left_out:
+        warnings.append(_passed_words_warning(passed_words_left_out))
     if request.posture is not None:
         posture = request.posture
     elif request.resume_of:
@@ -1609,7 +1622,31 @@ def _replayed(request: ReplayRequest) -> Replayed:
         off_posture=bool(stored.get("off_posture", False)), links=frozenset(links),
         warnings=tuple(warnings), hold=request.hold, model_pin=model_pin,
         replacing=request.replacing,
-        replacing_pane=row.pane_id if request.replacing else None)
+        replacing_pane=row.pane_id if request.replacing else None,
+        passed_words_left_out=passed_words_left_out)
+
+
+def _drop_passed_prompt_words(harness: str, mode: str,
+                              values: dict[str, object]) -> int:
+    """Remove every complete unsafe span from a replay's pass-through words.
+
+    Return the number of original words removed. The cleaned value is what the new row
+    records, so another replay has nothing to remove.
+    """
+    extra = [str(word) for word in values.get(catalog.EXTRA) or ()]
+    issues = catalog.passthrough_issues(harness, extra, mode)
+    omitted = {position for issue in issues
+               for position in range(issue.start, issue.stop)}
+    if not omitted:
+        return 0
+    values[catalog.EXTRA] = [word for position, word in enumerate(extra)
+                             if position not in omitted]
+    return len(omitted)
+
+
+def _passed_words_warning(count: int) -> str:
+    word = "word" if count == 1 else "words"
+    return f"{count} passed-on {word} from the earlier launch left out of this replay"
 
 
 def _child_base(request, caller: Mapping[str, str]) -> tuple[dict[str, str], str | None]:
@@ -2189,6 +2226,7 @@ __all__ = [
     "MODEL_PIN",
     "NoDirectory",
     "NotACallerChild",
+    "PASSED_WORDS_LEFT_OUT",
     "RECYCLE_ON_EXPIRY_ENV",
     "RELAUNCH_ENV",
     "REQUEST_ENV",

@@ -47,7 +47,13 @@ launcher's own row, the session's name (below); it used to be passed on to the h
 with a warning, which for Claude Code set its display name. Claude Code still shows the
 name you give, and Codex, which has no name flag, is no longer handed it. A flag the
 catalog does not know is passed on to the harness, last on its argv, after one warning
-line; the words after `--` are passed on as given. A passed-on flag that would set a row
+line. Every passed-on word must be a flag, or a value whose place the harness documents;
+a bare word is refused before the launch is recorded or started. Use `--brief` for a
+prompt. Moxi applies the same rule to words typed in a terminal, supplied by Home, or
+stored in `[defaults]` and presets because it cannot reliably tell who typed a terminal
+command; a brief always reaches the agent as text. For a command-line prompt, the
+refusal prints the launch again with the text moved to `--brief` when that rewrite is
+unambiguous. A passed-on flag that would set a row
 the launcher owns (the session id, a resume) or a permission row is refused, so the
 permission check always sees it. So is one that sets what a permission row sets another
 way: Claude's `--dangerously-skip-permissions` and a `--settings` JSON string with a
@@ -492,11 +498,9 @@ default, there is no line.
   session reads it and then waits.
 - `go`: nobody is waiting at this session to direct it. The agent starts on its brief at
   once and carries it through. A `go` launch with no brief, brief file or handoff would
-  sit idle, so `preview` and `run` refuse it (`posture-brief`). On a launch that binds no
-  comms identity, words typed after `--` on the command line count too, whatever they
-  are: they go last on the harness's argv. Nothing else passed on counts: not an unknown
-  flag typed before `--`, not `extra_flags` from a preset or `[defaults]`, so a `go` launch from Home's box needs
-  a brief, a brief file or a handoff. A relaunch launches its row again and is not checked. A resumed session does
+  sit idle, so `preview` and `run` refuse it (`posture-brief`). Passed-on words never
+  count as its first turn; give a brief, a brief file or a handoff. A relaunch launches
+  its row again. A resumed session does
   not wake itself either, so a resume of a `go` launch needs a brief (`--brief` or
   `--brief-file`), and is refused without one (`posture-brief`). That holds for the
   session a `go` launch was relaunched into too: a resume reads the posture the launch was
@@ -1243,8 +1247,9 @@ endpoint as `unchecked`, or `passed` if its check passed first. A `with-parent` 
 default lifetime) lives until its parent's session ends: a later firing finds it running
 and hands it the brief through turns as its next turn. A child that reports to its
 parent gets it carrying the new invocation, so its report duty moves to that invocation
-when the turn starts and the earlier one runs to its own end; a child that reports to no
-one owes no report and takes the brief as a plain turn. A child whose endpoint can't be reached is ended and launched anew,
+when the turn starts and the earlier one runs to its own end; a fork child that reports
+to no one owes no report and takes the brief under the same launcher header as its first
+turn. A child whose endpoint can't be reached is ended and launched anew,
 and a hand-in turns refuses ends the firing `launch-failed`. A caller's child with no
 parent can't live with one and is refused `child-no-parent`. Each end runs `moxi
 launcher end-child`: the child's granted sender is revoked, then the session exits

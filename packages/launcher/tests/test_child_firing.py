@@ -1016,9 +1016,10 @@ def test_a_with_parent_child_that_reports_to_no_one_takes_each_later_brief_as_a_
         run(turns, later_job(invocation=invocation, hold="none", report={"to": "none"}),
             launch=lambda j, b: pytest.fail("launched beside it"),
             ending=lambda row: pytest.fail("ended it"))
-    assert turns.calls == [("deliver", LOOK, None, "launcher"),
+    headed = f"Brief from launcher, launched by launcher\n\n{LOOK}"
+    assert turns.calls == [("deliver", headed, None, "launcher"),
                            ("launched", "inv-8", "c1", CHILD_SID),
-                           ("deliver", LOOK, None, "launcher"),
+                           ("deliver", headed, None, "launcher"),
                            ("launched", "inv-9", "c1", CHILD_SID)]
 
 

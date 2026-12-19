@@ -730,15 +730,12 @@ def test_a_go_launch_with_a_first_turn_resolves(first):
     assert resolve(typed={"posture": "go", **first}).posture == "go"
 
 
-def test_a_go_launch_with_no_identity_starts_on_the_words_typed_after_the_dashes():
-    # On a launch that binds no comms identity, any words typed after `--` carry the
-    # task, flags alone included: they go last on the harness's argv.
+def test_a_go_launch_never_starts_on_words_passed_on():
     for tail in (["Carry on."], ["--verbose", "Carry on."], ["--verbose"]):
-        got = resolve(typed={"posture": "go"}, extra=tail, tail=tail)
-        assert got.posture == "go"
-    # comms not installed: the identity is ignored, so the launch binds none.
-    assert resolve(typed={"posture": "go", "identity": "builder"},
-                   extra=["Carry on."], tail=["Carry on."]).posture == "go"
+        with pytest.raises(presets.PostureBrief) as caught:
+            resolve(typed={"posture": "go"}, extra=tail, tail=tail)
+        assert caught.value.hint == (
+            "give it --brief, --brief-file or --handoff, or pick another posture")
 
 
 def test_a_go_launch_does_not_start_on_flags_passed_on_but_not_typed_after_the_dashes():
@@ -746,12 +743,14 @@ def test_a_go_launch_does_not_start_on_flags_passed_on_but_not_typed_after_the_d
     # tail), a preset's `extra_flags` and `[defaults]`' carry no first turn.
     with pytest.raises(presets.PostureBrief) as caught:
         resolve(typed={"posture": "go"}, extra=["--add-dir", "Carry on."])
-    assert "or its task after --" in caught.value.hint
-    with pytest.raises(presets.PostureBrief):
+    assert "after --" not in caught.value.hint
+    with pytest.raises(presets.BadPreset) as preset_refused:
         resolve('[seat.s]\nposture = "go"\nextra_flags = ["--add-dir", "/x"]\n', seat="s")
-    with pytest.raises(presets.PostureBrief):
+    assert preset_refused.value.code == "passed-prompt"
+    with pytest.raises(presets.BadPreset) as defaults_refused:
         resolve('[defaults]\nextra_flags = ["--append-system-prompt", "be terse"]\n',
                 typed={"posture": "go"})
+    assert defaults_refused.value.code == "passed-prompt"
 
 
 def test_a_go_launch_that_binds_an_identity_does_not_start_on_words_passed_on():
@@ -1271,6 +1270,17 @@ def test_a_presets_extra_flags_are_refused_when_they_spell_an_owned_row():
 def test_a_presets_extra_flags_pass_through():
     got = resolve('[seat.s]\nextra_flags = ["--verbose"]\n', seat="s")
     assert got.values["extra_flags"] == ["--verbose"]
+
+
+def test_a_preset_save_refuses_prompt_words_without_changing_the_file():
+    before = '[seat.s]\nharness = "claude"\n'
+    write(before)
+    with pytest.raises(presets.Unsaved) as caught:
+        presets.save("seat", "s", {"extra_flags": ["build it"]})
+    assert caught.value.code == "passed-prompt"
+    assert caught.value.row == "extra_flags"
+    assert "preset seat.s" in caught.value.problem
+    assert presets.path().read_text(encoding="utf-8") == before
 
 
 def test_a_typed_row_this_install_does_not_offer_is_refused():

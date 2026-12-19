@@ -550,6 +550,26 @@ def test_a_model_or_a_preset_takes_one_harness(brief, capsys):
     assert job["settings"]["preset"] == "project.plain"
 
 
+def test_a_job_and_an_again_copy_refuse_a_presets_prompt_words(brief, capsys):
+    unsafe = PRESETS + '\n[project.unsafe]\nharness = "claude"\n' \
+        'extra_flags = ["build it"]\n'
+    write_presets(unsafe)
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude",
+                  "--preset", "project.unsafe", code="passed-prompt")
+    assert "preset project.unsafe" in err
+
+    write_presets()
+    added(capsys, "--brief-file", str(brief), "--harness", "claude", "--preset",
+          "project.plain", "--id", "old")
+    assert run("remove", "old") == codes.OK
+    capsys.readouterr()
+    write_presets(PRESETS.replace('[project.plain]\nharness = "claude"',
+                                  '[project.plain]\nharness = "claude"\n'
+                                  'extra_flags = ["build it"]'))
+    err = refused(capsys, "add", "--again", "old", code="passed-prompt")
+    assert "preset project.plain" in err
+
+
 def test_a_row_must_hold_on_every_harness_of_the_list(brief, capsys):
     err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
                   "--max-budget-usd", "5", code="bad-value", exit_code=codes.USAGE)

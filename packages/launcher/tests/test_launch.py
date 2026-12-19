@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sqlite3
 import stat
 import sys
@@ -22,8 +23,8 @@ from moxi_dev.testing import toml_string, wait_for
 import launcher_fake_turns as fake_turns
 import launcher_starts as starts
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import (api, catalog, children, first, presets, skills, slots, store,
-                           targets)
+from moxi_launcher import (api, catalog, children, cli, first, presets, skills, slots,
+                           store, targets)
 from moxi_launcher import accounts as launch_accounts
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
@@ -123,6 +124,151 @@ def row(rid: str = "r1") -> store.LaunchRow | None:
 
 def nothing_written(rid: str = "r1") -> bool:
     return row(rid) is None and not targets.runs_dir().exists()
+
+
+def replace_recorded_values(rid: str, values: dict[str, object]) -> store.LaunchRow:
+    conn = store.connect(create=False)
+    try:
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = ?",
+                     (json.dumps(values), rid))
+        conn.commit()
+        found = store.get(conn, rid)
+    finally:
+        conn.close()
+    assert found is not None
+    return found
+
+
+@pytest.mark.parametrize(("source", "text"), [
+    ("the API", "the API"),
+    ("the command line", "the command line"),
+    ("the page", "the page"),
+])
+def test_a_fresh_request_refuses_a_bare_passed_word_before_writing(
+        work, source, text):
+    asked = LaunchRequest(typed={}, extra=("build it",), extra_source=source,
+                          cwd=str(work), request_id="refused")
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.launch(asked)
+    assert text in caught.value.problem
+    assert nothing_written("refused")
+
+
+@pytest.mark.parametrize(("table", "source"), [
+    ('[defaults]\nextra_flags = ["build it"]\n', "[defaults]"),
+    ('[seat.worker]\nextra_flags = ["build it"]\n', "preset seat.worker"),
+])
+def test_a_layer_names_its_source_when_its_word_is_refused(work, table, source):
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(table, encoding="utf-8")
+    asked = LaunchRequest(seat="worker" if "seat.worker" in table else None,
+                          cwd=str(work), request_id="refused")
+    with pytest.raises(presets.BadPreset) as caught:
+        api.preview(asked)
+    assert source in caught.value.problem
+    assert nothing_written("refused")
+
+
+def test_the_rewritten_command_round_trips_the_request_and_puts_the_brief_first(work):
+    prompt = "quote ' and \" plus $HOME and 100%\n-leading line\n/path line"
+    asked = LaunchRequest(
+        typed={"harness": "claude", "model": "opus"},
+        extra=("--verbose", prompt), extra_source="the command line",
+        cwd=str(work), request_id="refused")
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.preview(asked)
+    command = caught.value.rewritten
+    assert command is not None
+    words = shlex.split(command)
+    assert words[:3] == ["moxi", "launcher", "run"]
+    assert words.index("--brief") < words.index("--")
+    args = cli.parse(words[2:])
+    replayed = cli._request(args)
+    assert replayed.typed["brief"] == prompt
+    assert replayed.typed["harness"] == "claude"
+    assert replayed.typed["model"] == "opus"
+    assert list(replayed.extra) == ["--verbose"]
+
+
+@pytest.mark.parametrize("typed", [
+    {"brief": "already"},
+    {"brief_file": "/work/brief.md"},
+    {"handoff": "/work/handoff.md"},
+    {"posture": "with:lead"},
+])
+def test_no_rewritten_command_is_offered_when_the_text_has_no_safe_brief_place(
+        work, typed, monkeypatch):
+    if typed.get("posture") == "with:lead":
+        monkeypatch.setattr(presets, "_avail", lambda available=None: lambda name: True)
+    asked = LaunchRequest(typed=typed, extra=("build it",),
+                          extra_source="the command line", cwd=str(work))
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.preview(asked)
+    assert caught.value.rewritten is None
+    assert "run this command instead" not in caught.value.hint
+
+
+def test_an_unclear_word_prints_no_rewritten_command(work):
+    asked = LaunchRequest(extra=("--new", "value"),
+                          extra_source="the command line", cwd=str(work))
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.preview(asked)
+    assert caught.value.issue.reason == "unclear"
+    assert caught.value.rewritten is None
+
+
+@pytest.mark.parametrize("kind", ["relaunch", "resume", "fork"])
+def test_a_replay_omits_complete_unsafe_spans_and_keeps_only_the_count(
+        work, harness, no_exec, kind):
+    api.launch(request(work, brief=BRIEF, extra_flags=["--verbose"]))
+    old = row()
+    values = dict(old.values)
+    values["extra_flags"] = ["--new", "secret value", "--verbose", "secret task"]
+    old = replace_recorded_values("r1", values)
+    fields = {
+        "relaunch": {"relaunch_of": "r1"},
+        "resume": {"resume_of": "r1", "session_id": SID},
+        "fork": {"fork_of": SID, "target": "terminal"},
+    }[kind]
+    resolved = api._resolve(ReplayRequest(old, request_id="r2", **fields))
+    assert resolved.values["extra_flags"] == ["--verbose"]
+    assert resolved.passed_words_left_out == 3
+    [warning] = [line for line in resolved.warnings if "left out of this replay" in line]
+    assert warning.startswith("3 passed-on words")
+    assert "secret" not in warning and "--new" not in warning
+
+
+def test_a_relaunch_records_the_count_stores_clean_words_and_keeps_the_handoff_first(
+        work, harness, no_exec, tmp_path):
+    api.launch(request(work, brief=BRIEF, extra_flags=["--verbose"]))
+    old = row()
+    values = dict(old.values)
+    values["extra_flags"] = ["--mystery", "private", "--verbose", "private task"]
+    old = replace_recorded_values("r1", values)
+    handoff = tmp_path / "handoff.md"
+    handoff.write_text("state: left\n\nKeep going.\n", encoding="utf-8")
+    asked = ReplayRequest(old, relaunch_of="r1", request_id="r2", actor="ann",
+                          handoff=str(handoff), posture="relaunched")
+    composition = api.preview(asked)
+    assert composition.prompt.startswith(
+        f"Handoff from launcher, relaunched by ann: {handoff}\n\nstate: left")
+    result = api.launch(asked)
+    assert row("r2").values["extra_flags"] == ["--verbose"]
+    assert any(line.startswith("3 passed-on words") for line in result.warnings)
+    conn = store.connect(create=False)
+    try:
+        events = [event for event in store.events(conn, "r2")
+                  if event.kind == api.PASSED_WORDS_LEFT_OUT]
+    finally:
+        conn.close()
+    assert [event.detail for event in events] == [{"count": 3}]
+
+    replayed = api._resolve(ReplayRequest(row("r2"), relaunch_of="r2",
+                                          request_id="r3"))
+    assert replayed.values["extra_flags"] == ["--verbose"]
+    assert replayed.passed_words_left_out == 0
+    assert not any("left out of this replay" in line for line in replayed.warnings)
 
 
 def test_a_fresh_launch_records_its_resolved_children():

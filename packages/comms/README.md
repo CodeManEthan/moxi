@@ -132,6 +132,10 @@ so these two are `planner` and `reviewer`; add `@scope` only to keep apart two a
 one name in different projects. Each session is shown a short block at start explaining
 how to send and reply, and the current roster.
 
+The lower-level `moxi comms claude` and `moxi comms pi` wrappers pass everything after
+`--` to their harness unchanged and do not apply the launcher's permission or prompt
+checks. The launcher checks its own launches before they reach either wrapper.
+
 That block uses bare `moxi` only when the wrapper's lookup positively identifies this
 install. Otherwise it gives this install's absolute command in the agent shell's syntax.
 Claude Code may later prepend another install through the user's shell-configuration

@@ -782,6 +782,14 @@ def test_the_page_server_writes_nothing_to_the_presets_file(rule_file, work, har
 
 # --- /api/preview ----------------------------------------------------------------------------
 
+def test_the_page_preview_names_its_extra_flags_field_and_issues_no_ticket(work, harness):
+    said = previewed(headless(work, extra_flags=["build it"]))
+    assert codes(said) == ["passed-prompt"]
+    assert "from the page" in said["refused"][0]["problem"]
+    assert said["refused"][0]["hint"] == "move the text from Extra flags to Brief"
+    assert said["ticket"] is None and said["request_id"] is None
+
+
 def test_a_preview_shows_the_launch_and_issues_a_ticket(work, harness):
     said = previewed(headless(work, model="opus"))
     assert said["refused"] == []

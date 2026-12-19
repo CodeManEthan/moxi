@@ -180,6 +180,8 @@ class BadPreset(Refused):
 
     def __init__(self, problem: "Problem"):
         self.found = problem
+        if problem.code == "passed-prompt":
+            self.code = problem.code
         self.exit_code = problem.exit_code
         super().__init__(problem.key, f"{problem.where}: {problem.problem}", problem.hint)
 
@@ -1129,27 +1131,22 @@ def _check_place(where: str, values: Mapping[str, object], *, allow_home: bool
     return []
 
 
-def _check_posture_brief(posture: str, values: Mapping[str, object], *,
-                         binds: bool, tail: Sequence[str]) -> None:
+def _check_posture_brief(posture: str, values: Mapping[str, object]) -> None:
     """The start posture's rule for the brief: a `go` launch needs a first turn to start
-    on (a brief, a brief file or a handoff, or, on a launch that binds no comms identity,
-    any words typed after `--` on the command line, flags included, which go last on the
-    harness's argv), and a launch under `with:<identity>` takes no brief, since its
+    on (a brief, a brief file or a handoff), and a launch under `with:<identity>` takes
+    no brief, since its
     director sends the first message; a handoff there is sent first, and the director's
-    message comes after it. `binds` says whether the launch binds a comms identity,
-    `tail` is the words typed after `--`. Flags passed on otherwise (an unknown flag typed
-    before `--`, a layer's `extra_flags`, the page's field) carry no first turn. A replay
+    message comes after it. Flags passed on carry no first turn. A replay
     (a relaunch or a resume) never comes here; a resume's brief is checked by
     `check_resume_brief`."""
     brief = bool(str(values.get("brief") or "").strip()) or catalog.is_set(
         values.get("brief_file"))
-    first = brief or catalog.is_set(values.get("handoff")) or (not binds and bool(tail))
+    first = brief or catalog.is_set(values.get("handoff"))
     if posture == "go" and not first:
         raise PostureBrief("brief", "posture go needs a brief: nobody is at this session "
                                     "to direct it, so with no first turn it sits idle",
-                           "give it --brief, --brief-file or --handoff"
-                           + ("" if binds else ", or its task after --")
-                           + ", or pick another posture")
+                           "give it --brief, --brief-file or --handoff, or pick another "
+                           "posture")
     if posture.startswith(WITH) and brief:
         who = posture[len(WITH):]
         raise PostureBrief("brief", f"posture {posture} takes no brief: {who} sends the "
@@ -2836,9 +2833,7 @@ def resolve(request, *, presets: Presets | None = None,
     named = identity or (_STAND_IN if stand_in else None)
 
     if posture:
-        binds = bool(named) and avail("comms")
-        _check_posture_brief(posture, values, binds=binds,
-                             tail=tuple(getattr(request, "tail", None) or ()))
+        _check_posture_brief(posture, values)
 
     if named is None:
         # Only comms' wrapper takes these, and it runs only for a launch with an identity.
