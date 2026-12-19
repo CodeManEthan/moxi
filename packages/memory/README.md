@@ -411,7 +411,7 @@ is an aid, not a proof: a plan that shares few of the prompt's words can go unli
 The manifest keeps how each listed record was settled and a SHA-256 of the prompt, never
 its text.
 
-Snapshots run on Linux and macOS only.
+Snapshots run on Linux, macOS and Windows.
 
 ## What each session gets
 
