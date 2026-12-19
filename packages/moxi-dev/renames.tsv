@@ -5417,7 +5417,24 @@ rounds	packages/rounds/tests/test_queue_batch.py	"members": [{"round": ROUND, "s
 rounds	packages/rounds/tests/test_queue_carry.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_carry.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
 rounds	packages/rounds/tests/test_queue_carry.py	landed = {"event": queue_file.LANDED, "round": ROUND, "stage": "B1", "tip": "t" * 40,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	"members": [{"round": "r", "stage": "B1", "tip": "t1"}], "candidate": "c1"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	"members": [{"round": "r", "stage": "B2", "tip": "t2"}], "candidate": "c2"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	event["groups"] = [{"members": [{"round": n, "stage": s,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": kind, "at": AT, "round": name, "stage": stage,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.HOLD, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.JOIN, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.RELEASED, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.URGENT, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	key = (event.get("round"), event.get("stage"))	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	members = [{"round": n, "stage": s, "tip": tips[(n, s)]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	members=tuple((str(one["round"]), str(one["stage"]), str(one["tip"]))	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	name=str(event.get("round")), stage=str(event.get("stage")),	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	{"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	{"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B2",	keep	round	round
 rounds	packages/rounds/tests/test_queue_join.py	"members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	assert [one["round"] for one in queue_file.read(REPO).events] == [	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	assert [one["round"] for one in queue_file.read(REPO).events] == ["round-a"]	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	return {"event": queue_file.JOIN, "at": AT, "round": name, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]},	keep	round	round
@@ -8598,16 +8615,25 @@ connector	packages/connector/src/moxi_connector/startup.py	session_state = "refu
 connector	packages/connector/tests/test_startup.py	assert [r["session"] for r in logged] == ["recorded", "refused"]	keep	refused	refused
 connector	packages/connector/tests/test_startup.py	assert ctx.fields["session"] == "refused"	keep	refused	refused
 connector	packages/connector/tests/test_startup.py	gate.set()	keep	set	set
+comms	packages/comms/src/moxi_comms/chat_address.py	"refused": None, "alert": None, "alerted": []}	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	* `stale`, null, or `{"at": ..., "reason": ...}` once a ring found the session gone;	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	doc["refused"] = None	keep	refused	refused
+comms	packages/comms/src/moxi_comms/chat_address.py	doc["refused"] = gone	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	given and clears `stale`; an id for another session also sets `changed_at`. When the file	keep	stale	stale
 comms	packages/comms/src/moxi_comms/chat_address.py	ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale")	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	kept, refused = doc["kept"], doc["refused"]	keep	refused	refused
+comms	packages/comms/src/moxi_comms/chat_address.py	one that hasn't yet; `refused`, the last id refused as archived or not found; `alert`,	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 comms	packages/comms/src/moxi_comms/chat_address.py	doc.update(identity=identity, session=session, at=at, stale=None,	keep	at	at
 comms	packages/comms/src/moxi_comms/chat_address.py	doc.update(identity=identity, session=session, at=at, stale=None,	keep	stale	stale
 comms	packages/comms/src/moxi_comms/chat_address.py	stale = doc.get("stale")	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	worked, kept, refused = _worked(doc), doc.get("kept"), doc.get("refused")	keep	refused	refused
 comms	packages/comms/tests/test_chat_address.py	assert (doc["identity"], doc["session"], doc["stale"]) == (ME, A, None)	keep	stale	stale
 comms	packages/comms/tests/test_chat_address.py	address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 5),	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	assert (doc["wake"], doc["kept"], doc["refused"], doc["alert"]) == (	keep	refused	refused
+comms	packages/comms/tests/test_chat_address.py	assert address.same_session(doc["refused"]["session"], B)	keep	refused	refused
 comms	packages/comms/tests/test_chat_address.py	assert doc["stale"] is None	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	assert state(doc) == "works" and doc["refused"] is None	keep	refused	refused
 comms	packages/comms/tests/test_chat_address.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 comms	packages/comms/tests/test_chat_address.py	assert proc.wait(timeout=60) == 0	keep	timeout	timeout
 comms	packages/comms/tests/test_chat_address.py	address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 90),	keep	stale	stale
@@ -8622,10 +8648,14 @@ comms	packages/comms/src/moxi_comms/ring.py	return REFUSED_CLASS, lines[0] if li
 comms	packages/comms/src/moxi_comms/connector/ringer.py	self.link.settle(digest, handled=cls == ACCEPTED)	keep	handled	handled
 comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "Session not found: x"}, "refused", False, ("refused", 1)),	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "not signed in"}, "refused", False, ("refused", 1)),	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"1": {"state": "refused", "tries": 2,	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert states() == {"1": ("refused", 2)}	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states()["1"] == ("refused", 1) and d["fails"] == 1	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"2": {"state": "refused", "tries": 1,	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states() == {"2": ("refused", 1)}	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	"2": {"state": "refused", "tries": 2, "seq": 2}}})	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert wake() == "stale" and "refused" in address.wake_line(ME)	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert wake() == "stale" and states() == {"1": ("refused", 1)}	keep	refused	refused
 comms	packages/comms/tests/test_ring_rig.py	tools = tools_mod.Tools(link, result=Result, on_refused=Result.refused,	keep	refused	refused
 comms	packages/comms/tests/test_ring_rig.py	], ids=["accepted", "not-found", "refused", "timeout", "no-answer", "raised", "abort"])	keep	refused	refused
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "show", "check", "set", "remove")	keep	set	set

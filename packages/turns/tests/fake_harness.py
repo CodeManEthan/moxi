@@ -26,6 +26,7 @@ from moxi_turns.results import Agent, Agents, Ran, Shells
 
 class FakeHarness(Harness):
     name = "fake"
+    guards_read_restarts = True
 
     def __init__(self, can=("deliver", "only-if-idle", "steer", "stop-handler", "clear",
                             "exit", "compact", "agents", "stop-shells", "keep"), *,

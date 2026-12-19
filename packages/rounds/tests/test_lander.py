@@ -5,6 +5,7 @@ what `moxi rounds queue` and the doctor say."""
 from __future__ import annotations
 
 import calendar
+import json
 import os
 import shlex
 import shutil
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -48,6 +50,28 @@ def started(monkeypatch):
 
     monkeypatch.setattr(lander, "start", start)
     return calls
+
+
+# -- the kept events ---------------------------------------------------------------------
+
+def test_a_lander_keeps_the_parsed_events_for_its_whole_run_and_lets_them_go(monkeypatch):
+    join()
+    parsed = []
+    loads = json.loads
+    monkeypatch.setattr(queue_file, "json", SimpleNamespace(
+        loads=lambda raw: parsed.append(1) or loads(raw)))
+    passes = []
+
+    def step(repo):
+        passes.append(len(queue_file.read(repo).events))
+        if len(passes) == 3:
+            end()
+
+    assert lander.run(REPO, say=lambda _line: None, step=step, poll_s=0,
+                      sleep=lambda _s: None) == "settled"
+    assert passes == [1, 1, 1] and len(parsed) == 2
+    parsed.clear()
+    assert len(queue_file.read(REPO).events) == 2 == len(parsed)
 
 
 # -- the queue file ----------------------------------------------------------------------

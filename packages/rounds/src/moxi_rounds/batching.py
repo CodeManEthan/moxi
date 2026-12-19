@@ -621,6 +621,10 @@ class _Pass:
     # -- the pass ------------------------------------------------------------------------
 
     def run(self) -> None:
+        # A file that takes no event is refused here, before the pass pushes or lands
+        # what it then couldn't record.
+        with queue_file.appending(self.repo, self.env):
+            pass
         if self.ci is not None and not self.recover_move_route():
             return
         self.retry_owed_finishes()
@@ -2913,13 +2917,7 @@ class _Pass:
                            ) -> bool:
         """Whether a focused retest found a test failing twice at main at ``head``."""
         queue = queue_file.read(self.repo, self.env) if queue is None else queue
-        if queue.main_at(head) is not None:
-            return False
-        return any(run.get("kind") == RETEST and run.get("state") == "read"
-                   and run.get("head") == head
-                   and any(test.get("class") == retesting.FAILS_MAIN
-                           for test in run.get("tests") or ())
-                   for batch in queue.batches for run in batch.runs)
+        return queue.main_at(head) is None and head in _retest_failed_heads(queue)
 
     def push_head(self, head: str, runs: list[dict]) -> None:
         """Push `head` to the target's `ci` ref, forced: the one way any caller pushes
@@ -2999,8 +2997,9 @@ class _Pass:
         for one in owed_heads(queue_file.read(self.repo, self.env)):
             self.read_said(target, one)
         queue = queue_file.read(self.repo, self.env)
+        failed = _retest_failed_heads(queue)
         retested = next((one.main for one in reversed(queue.batches)
-                         if self.retest_failed_head(one.main, queue=queue)), None)
+                         if one.main in failed and queue.main_at(one.main) is None), None)
         if retested is not None and retested not in owed_heads(queue):
             self.read_said(target, retested, push=True)
         if head is not None:
@@ -4520,6 +4519,14 @@ def _check_words(check: dict) -> str:
     if check.get("kind") == SCOPED_CHECK:
         return f"the scoped check of the merge passed{took}"
     return "no check of the merge is recorded"
+
+
+def _retest_failed_heads(queue: queue_file.Queue) -> set:
+    """The heads at which a focused retest found a test failing twice at main."""
+    return {run.get("head") for batch in queue.batches for run in batch.runs
+            if run.get("kind") == RETEST and run.get("state") == "read"
+            and any(test.get("class") == retesting.FAILS_MAIN
+                    for test in run.get("tests") or ())}
 
 
 def _newest(runs: list[dict], kind: str, **fields) -> dict | None:
