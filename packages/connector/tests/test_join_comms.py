@@ -436,7 +436,9 @@ def test_the_full_sign_in_then_comms_tools_reach_the_daemon(running, walk, regis
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=6)),
                               schemas, "check_messages")
         assert got["structuredContent"]["messages"] == []
-        assert got["content"][0]["text"] == "No unread messages."
+        # No chat has given its session id here, so comms' line about waking it follows.
+        assert got["content"][0]["text"].splitlines() == [
+            "No unread messages.", got["structuredContent"]["wake"]]
     calls = [r for r in d.host.calllog.rows if r.get("kind") == "request"
              and r.get("route") == "mcp" and r.get("tool")]
     assert {r["tool"] for r in calls} == {"agents", "send", "check_messages"}

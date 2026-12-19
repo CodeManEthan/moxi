@@ -11,7 +11,9 @@ read-only.
 #: agent-shell command lookups used by wrappers that must compare a bare command;
 #: interface 5 adds the run limit's hand-off file in its stamp, `run_limit_reached` and
 #: `run_limit_covers`; interface 6 adds `adapter_capabilities`; interface 7 adds
-#: `acp_profile` and `acp_command`, the ACP host's profile and command as it reads them.
+#: `acp_profile` and `acp_command`, the ACP host's profile and command as it reads them;
+#: interface 8 adds `restart_limit` on `Session.steer`, `Delivery.limit_restarted` and
+#: `Session.renew_life`.
 INTERFACES = frozenset({
     2,
     3,
@@ -19,6 +21,7 @@ INTERFACES = frozenset({
     5,
     6,
     7,
+    8,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
