@@ -4,6 +4,7 @@ candidate, including reuse, fallbacks, flake records and source groups."""
 from __future__ import annotations
 
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -287,6 +288,83 @@ def test_a_run_end_falls_back_with_its_stable_reason(
                   if one.get("kind") == batching.RETEST)
     assert (retest["state"], retest["why"], retest["runs"][0]["ended"]) == (
         "fell back", why, end)
+
+
+@pytest.mark.parametrize("plan", [
+    {IN_SCOPED["test"]: retesting.PASSED},
+    {IN_SCOPED["test"]: retesting.FAILED},
+    "time",
+    "could not start",
+    "busy",
+], ids=["passed", "failed", "time", "could-not-start", "busy"])
+def test_the_report_s_folder_is_fresh_for_a_run_and_gone_however_it_ends(
+        repo, ready, fake, lander_pass, configure, tmp_path, monkeypatch, plan):
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    temp = tmp_path / "system-temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    install_retest(fake, [plan] * 3)
+    planned, seen = fake.retest, []
+
+    def run(place, values, report, **kwargs):
+        seen.append((report.parent.parent, list(report.parent.iterdir())))
+        return planned(place, values, report, **kwargs)
+
+    fake.retest = run
+
+    drive_red(lander_pass)
+
+    assert seen and all(one == (temp, []) for one in seen)
+    assert list(temp.iterdir()) == []
+
+
+def test_no_temporary_folder_for_the_report_falls_back_and_says_why(
+        repo, ready, fake, lander_pass, configure, tmp_path, monkeypatch):
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    calls = install_retest(fake, [])
+    lander_pass(0.0)
+    lander_pass(0.0)
+    with monkeypatch.context() as gone:
+        gone.setattr(tempfile, "tempdir", str(tmp_path / "gone"))
+        lander_pass(batching.ABSENT_S)
+
+    retest = next(one for one in queue().batches[0].runs
+                  if one.get("kind") == batching.RETEST)
+    assert retest["state"] == "fell back" and calls == []
+    assert retest["why"].startswith("no temporary folder for the report: ")
+
+
+def test_an_excuse_s_record_names_every_test_its_results_and_both_commits(
+        repo, ready, fake, lander_pass, configure):
+    """What a wrong excuse is found by later."""
+    configure_retest(configure, repo)
+    repo.commit("tests/test_b.py", "def test_two(): pass")
+    main = repo.rev("main")
+    ready()
+    other = {"job": "scoped", "test": "tests/test_b.py::test_two"}
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED, other], ci.ABSENT
+    install_retest(fake, [
+        {IN_SCOPED["test"]: retesting.FAILED, other["test"]: retesting.PASSED},
+        {IN_SCOPED["test"]: retesting.FAILED, other["test"]: retesting.FAILED},
+    ])
+
+    drive_red(lander_pass)
+
+    batch = queue().batches[0]
+    retest = next(one for one in batch.runs if one.get("kind") == batching.RETEST)
+    assert (retest["head"], retest["candidate"], retest["verdict"]) == (
+        main, batch.candidate, "excused")
+    assert [(one["test"], one["main"], one["class"]) for one in retest["tests"]] == [
+        (IN_SCOPED["test"], [retesting.FAILED, retesting.FAILED], retesting.FAILS_MAIN),
+        (other["test"], [retesting.PASSED, retesting.FAILED], retesting.FLAKY_MAIN)]
+    flaky = [one for one in queue().events if one.get("event") == queue_file.FLAKY]
+    assert [(one["test"], one["batch"], one["head"], one["candidate"])
+            for one in flaky] == [(other["test"], batch.id, retest["head"],
+                                   batch.candidate)]
 
 
 @pytest.mark.parametrize(("plan", "why"), [

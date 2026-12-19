@@ -312,6 +312,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import tempfile
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -338,6 +339,8 @@ CARRY_PLACE = ".queue-carry"
 BRANCH_PREFIX = queue_file.BRANCH_PREFIX
 #: How long after its push a candidate's run may read absent before it is pushed again.
 ABSENT_S = 600.0
+#: The start of the name of the temporary folder a focused retest's report goes to.
+RETEST_DIR_PREFIX = "moxi-rounds-retest-"
 #: The local run's job name, as a red candidate names it.
 LOCAL_JOB = ci.LOCAL_JOB
 #: Why a batch ended.
@@ -2263,12 +2266,26 @@ class _Pass:
                                            str | None, float | None]:
         """Run one retest group. The last value, when the check line was busy, is when
         this wait for it began; it waits no longer than what is left of the batch's
-        `ABSENT_S` since its first such wait."""
+        `ABSENT_S` since its first such wait. The run writes its report to a temporary
+        folder of its own, gone once the report is read: a test run may not write to
+        rounds' state folder."""
+        self.at_commit(commit)
+        try:
+            made = tempfile.TemporaryDirectory(prefix=RETEST_DIR_PREFIX,
+                                               ignore_cleanup_errors=True)
+        except OSError as exc:
+            return None, {}, f"no temporary folder for the report: {exc}", None
+        with made as report_dir:
+            return self.retest_run(batch, commit, at, try_n, group,
+                                   Path(report_dir) / "retest.xml")
+
+    def retest_run(self, batch: queue_file.Batch, commit: str, at: str, try_n: int,
+                   group: dict, report: Path) -> tuple[dict | None, dict[str, str | None],
+                                                       str | None, float | None]:
+        """`retest_group`'s run, its JUnit file at ``report``."""
         declared = None if self.declared is None else self.declared.retest
         if declared is None:
             raise ValueError("the project declares no retest")
-        self.at_commit(commit)
-        report = queue_file.queue_dir(self.repo, self.env) / "retest.xml"
         values: dict[str, object] = {
             write.ROUND: f"queue/{self.repo}", "stage": batch.id, "repo": self.repo,
             "root": str(self.place), "tests": group["tests"],
@@ -2300,6 +2317,8 @@ class _Pass:
                    "could not start": "a run could not start"}.get(
                        ran.ended, "a run could not start")
             return record, {}, why, None
+        if report_state == retesting.MISSING:
+            return record, results, f"the run wrote no report; read {ran.output}", None
         if any(result == retesting.SKIPPED for result in results.values()):
             return record, results, "a test was skipped", None
         if any(result is None for result in results.values()):
