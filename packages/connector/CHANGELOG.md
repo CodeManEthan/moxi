@@ -3,13 +3,15 @@
 ## Unreleased
 
 - `startup` says what Moxi knows of the session id it was given: that the chat can be woken,
-  that the id was refused before, or that it is saved and not tested yet. It sends nothing
-  to the chat to find out. When a module takes ids but didn't say in time that it has this
+  that the id was refused before, that the `claude` command that would wake it can't be
+  found or started, or that the id is saved and not tested yet. It sends nothing to the
+  chat to find out. When a module takes ids but didn't say in time that it has this
   one, `startup` says it can't tell whether the id was saved and asks for one more call;
   before, it said that no module took it. The call log's `session` gains `no-answer` for
   that, and the row gains `session_word`.
 - Provider interface 10 adds `SESSION_WORDS`: a provider that takes the chat's session id
-  may answer `works`, `refused-before` or `not-tested`. Older providers work unchanged.
+  may answer `works`, `refused-before`, `no-command` or `not-tested`. Older providers work
+  unchanged.
 
 ## 0.1.2 (2026-12-18)
 

@@ -351,7 +351,8 @@ connector checks its form (`session_` or `cse_` and 16 to 64 letters and digits,
 most 200 characters), stores nothing itself, and hands an id that passes to each module
 that takes one; comms keeps it as the chat's address, so agents' mail can start a turn
 there. `startup` then says, in a fixed line, what comms' file already shows of that id:
-that it works, was refused before or isn't tested yet. It starts no turn to find out. The
+that it works, was refused before, can't be rung without the `claude` command or isn't
+tested yet. It starts no turn to find out. The
 id never reaches the call log, the answer or any page. The tool stays marked
 read-only: a tool the app asks about before every call can't start a session that runs
 unattended, and the write is the caller's own address, the same id writing the same

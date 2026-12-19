@@ -13,8 +13,9 @@
   ring to it is accepted: if it is refused as archived or not found, the earlier id takes
   its place and the same mail rings it at once.
 - With a connector that offers interface 10, comms tells `startup` what it knows of the
-  session id the chat gave: that mail can wake the chat, that the id was refused before, or
-  that it isn't tested yet. It rings nothing to find out.
+  session id the chat gave: that mail can wake the chat, that the id was refused before,
+  that the `claude` command can't be found or started, or that the id isn't tested yet. It
+  rings nothing to find out.
 
 ## 0.3.2 (2026-12-18)
 

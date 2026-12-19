@@ -49,10 +49,12 @@ given and clears `stale`; an id for another session also sets `changed_at`, is `
 and leaves an id that works in `kept`. When the file holds another identity's address, the
 call writes this identity's in its place.
 
-It answers what the file then says of the id, one of three words for startup to show
+It answers what the file then says of the id, one of four words for startup to show
 (`startup_word`): `works`, its last ring was accepted; `refused-before`, it is the last id
-refused as archived or not found; `not-tested`, anything else, an id from a file without
-`accepted` included until a ring to it is accepted. Nothing is rung to find out.
+refused as archived or not found; `no-command`, the `claude` command couldn't be found or
+started when last tried, so nothing can ring it; `not-tested`, anything else, an id from a
+file without `accepted` included until a ring to it is accepted. Nothing is rung to find
+out.
 
 Nothing shows the id: `status_rows` says whether an address is recorded, when, when it
 last changed and whether it is stale, never the id itself. A text that may hold an id, a
@@ -84,7 +86,7 @@ ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale", *WAKE_FIEL
 #: The wake states.
 WORKS, UNTRIED, FAILING, STALE = "works", "untried", "failing", "stale"
 FELL_BACK, MISSING, NO_COMMAND = "fell-back", "missing", "no-command"
-#: What startup says of an id, with `WORKS`.
+#: What startup says of an id, with `WORKS` and `NO_COMMAND`.
 REFUSED_BEFORE, NOT_TESTED = "refused-before", "not-tested"
 #: The states in which nothing can wake the chat.
 CANT_WAKE = frozenset({FAILING, MISSING, NO_COMMAND, STALE})
@@ -365,11 +367,14 @@ def wake_line(identity: str, env=None) -> str | None:
             "chat's own current session id to turn it on again.")
 
 
-def startup_word(doc: dict) -> str:
+def startup_word(doc: dict, before: str | None = None) -> str:
     """What `doc`, just written with startup's id, says of that id: `WORKS`,
-    `REFUSED_BEFORE` or `NOT_TESTED`."""
+    `REFUSED_BEFORE`, `NO_COMMAND` or `NOT_TESTED`. `before` is the wake state before
+    that write: a new id starts untried, but a command that can't run still can't."""
     if same_session((doc.get("refused") or {}).get("session"), doc.get("session")):
         return REFUSED_BEFORE
+    if NO_COMMAND in (before, doc.get("wake")):
+        return NO_COMMAND
     if doc.get("wake") == WORKS and doc.get("accepted"):
         return WORKS
     return NOT_TESTED
@@ -379,9 +384,16 @@ def record_session(identity: str, session: str, *, env=None,
                    clock: Callable[[], float] = time.time) -> str:
     """Keep `session` as `identity`'s chat address, in one write under the file's lock.
     Returns what that write says of the id (`startup_word`)."""
-    doc = update(lambda old: with_session(old, identity, session, clock()), env)
+    before = None
+
+    def given(old: dict | None) -> dict:
+        nonlocal before
+        before = wake_state(old, identity)
+        return with_session(old, identity, session, clock())
+
+    doc = update(given, env)
     log.info("chat address: recorded for %s", identity)
-    return startup_word(doc or {})
+    return startup_word(doc or {}, before)
 
 
 def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:

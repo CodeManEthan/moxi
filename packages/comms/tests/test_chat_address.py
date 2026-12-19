@@ -322,8 +322,17 @@ LEGACY_STALE = {**LEGACY, "stale": {"at": "x", "reason": "archived"}}
     ((*WORKING, BAD_A), A, "not-tested"),                    # its last ring wasn't accepted
     ((*WORKING, BAD_A, OK_A), A, "works"),
     ((*WORKING, BAD_A, BAD_A, BAD_A), A, "not-tested"),
-    ((*WORKING, False), A, "not-tested"),                    # nothing can ring it now
+    # no claude command: nothing can ring any id, a new one included
+    ((*WORKING, False), A, "no-command"),
+    ((*WORKING, False), B, "no-command"),
+    ((*WORKING, B, False), A, "no-command"),
+    ((A, False), A, "no-command"),
+    ((A, DEAD_A), A, "no-command"),
+    ((A, DEAD_A), B, "no-command"),
     ((*WORKING, False, True), A, "works"),
+    ((A, False, True), A, "not-tested"),
+    ((A, DEAD_A, OK_A), A, "works"),
+    ((A, GONE_A, A, False), A, "refused-before"),            # the chat can give its own id
     # refused, whatever took its place, until a ring to it is accepted
     ((A, GONE_A), A, "refused-before"),
     ((A, GONE_A, A), A, "refused-before"),
@@ -344,8 +353,14 @@ LEGACY_STALE = {**LEGACY, "stale": {"at": "x", "reason": "archived"}}
 ])
 def test_startups_word_for_an_id(before, given, word):
     other_form = "cse_" + given.partition("_")[2]
+    old = after(*before)
     for same in (given, other_form):
-        assert address.startup_word(after(*before, same)) == word
+        assert address.startup_word(after(*before, same), state(old)) == word
+        address.address_path().unlink(missing_ok=True)
+        if old is not None:
+            address.update(lambda _: old)
+        assert address.record_session(ME, same) == word
+        assert address.read()["session"] == same
 
 
 @pytest.mark.parametrize(("doc", "before", "given", "word"), [
@@ -437,9 +452,12 @@ def test_startup_is_told_the_word_while_ringing_is_on_and_nothing_is_rung(rings,
     said.append(provider.on_chat_session(A))
     address.update(lambda old: after(GONE_A, doc=old))
     said.append(provider.on_chat_session(A))
-    assert said == (["not-tested", "works", "refused-before"] if rings else [None] * 3)
+    address.update(lambda old: after(DEAD_A, doc=old))
+    said.append(provider.on_chat_session(B))
+    assert said == (["not-tested", "works", "refused-before", "no-command"] if rings
+                    else [None] * 4)
     assert set(said) <= {*words, None}
-    assert address.read()["session"] == A and address.read()["attempt"] is None
+    assert address.read()["session"] == B and address.read()["attempt"] is None
     assert ran == []
 
 

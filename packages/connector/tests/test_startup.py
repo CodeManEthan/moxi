@@ -1000,6 +1000,9 @@ SAID = {
                       "as archived or not found, so agents' mail may not wake this chat. If it "
                       "isn't this chat's own current session id, call startup again with the "
                       "one that is.",
+    "no-command": "The session id given is saved, but Moxi couldn't find or start the claude "
+                  "command on its machine when it last tried, so agents' mail can't wake this "
+                  "chat until that works. Calling startup again won't change that.",
     "not-tested": "The session id given is saved, but not tested yet. The first message to "
                   "this chat shows whether agents' mail can wake it; if it can't, Moxi's tools "
                   "will say so.",
@@ -1034,6 +1037,7 @@ def test_a_taker_that_answers_anything_else_took_the_id_and_adds_no_line(value, 
 @pytest.mark.parametrize(("given", "shown"), [
     (("not-tested", "works"), "works"),
     (("not-tested", "refused-before"), "refused-before"),
+    (("not-tested", "no-command"), "no-command"),
     ((None, "not-tested"), "not-tested"),
     ((False, "works"), "works"),
 ])

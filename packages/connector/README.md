@@ -365,8 +365,9 @@ saying nothing was recorded. An id no module takes gains one line saying agents'
 start a turn in that chat. When a module takes ids but didn't say within a second that it
 has this one, the line says Moxi can't tell whether it was saved, and to call `startup`
 once more. For a saved id, the line says what the module already knows of it: that mail can
-wake the chat, that the id was refused before, or that it isn't tested yet. `startup` sends
-nothing to find out; the first real message shows it. The call log row
+wake the chat, that the id was refused before, that the `claude` command that would wake it
+couldn't be found or started, or that the id isn't tested yet. `startup` sends nothing to
+find out; the first real message shows it. The call log row
 says `recorded`, `refused`, `not-taken`, `no-answer` or `absent` (a call with none), with
 the module's word in `session_word`, and never holds the id. `startup` stays marked
 read-only: the one thing it writes is the calling chat's own address, through the module that keeps it
@@ -506,8 +507,9 @@ A `Provider` holds:
   provider `on_chat_session_as(session, identity)`, called in place of `read` and of
   `on_chat_session`. A provider sets these only when interface 8 is offered.
 - `SESSION_WORDS`, interface 10: what a function that takes the chat's session id may
-  answer of it, `works`, `refused-before` or `not-tested`. `startup` shows the chat that
-  word's line. A provider answers only what it already knows; None adds no line.
+  answer of it, `works`, `refused-before`, `no-command` or `not-tested`. `startup` shows
+  the chat that word's line. A provider answers only what it already knows; None adds no
+  line.
 
 If a tool declares an output schema, its structured value carries everything a model
 needs and its text repeats that value. The provider declares only the success schema and

@@ -45,7 +45,7 @@ def test_interface_ten_adds_the_words_a_session_taker_may_answer():
 
     assert 10 in module.INTERFACES
     api = modules.load("connector", interface=10).api
-    assert api.SESSION_WORDS == ("works", "refused-before", "not-tested")
+    assert api.SESSION_WORDS == ("works", "refused-before", "no-command", "not-tested")
     assert set(startup.SESSION_LINES) == {*startup.SESSION_STATES[1:], *api.SESSION_WORDS}
 
 

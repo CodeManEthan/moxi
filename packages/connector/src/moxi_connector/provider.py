@@ -124,6 +124,8 @@ of `SESSION_WORDS` for an id it took, and `startup` shows that word's line:
 - `works`: the last message sent to this id was accepted, so mail can wake the chat;
 - `refused-before`: a message to this id was refused, as archived or not found. The id is
   kept all the same;
+- `no-command`: the id is kept, but the `claude` command that would wake the chat couldn't
+  be found or started when last tried;
 - `not-tested`: the id is kept, and nothing is known of it yet.
 
 The provider says only what it already knows, and sends nothing to find out. None, or
@@ -263,7 +265,7 @@ _DID_MAX_LINES = 16
 _DID_OVERFLOW = "Further completed work was omitted."
 #: Interface 10: what a session taker may answer of an id it took. Where two providers
 #: answer one, `startup` shows the first in this order.
-SESSION_WORDS = ("works", "refused-before", "not-tested")
+SESSION_WORDS = ("works", "refused-before", "no-command", "not-tested")
 #: Interface 4's exact identifier form and longest length.
 IDENTIFIER_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
 #: Interface 8: the form of a grant's identity.

@@ -165,6 +165,10 @@ SESSION_REFUSED_BEFORE = (
     "The session id given is saved, but a message to it was refused before, as archived or "
     "not found, so agents' mail may not wake this chat. If it isn't this chat's own current "
     "session id, call startup again with the one that is.")
+SESSION_NO_COMMAND = (
+    "The session id given is saved, but Moxi couldn't find or start the claude command on "
+    "its machine when it last tried, so agents' mail can't wake this chat until that works. "
+    "Calling startup again won't change that.")
 SESSION_NOT_TESTED = (
     "The session id given is saved, but not tested yet. The first message to this chat "
     "shows whether agents' mail can wake it; if it can't, Moxi's tools will say so.")
@@ -209,6 +213,7 @@ SESSION_LINES = {
     "no-answer": SESSION_NO_ANSWER,
     "works": SESSION_WORKS,
     "refused-before": SESSION_REFUSED_BEFORE,
+    "no-command": SESSION_NO_COMMAND,
     "not-tested": SESSION_NOT_TESTED,
 }
 
@@ -637,7 +642,7 @@ class Startup:
 __all__ = ["DESCRIPTION", "HUNG_READ_S", "LINE_MAX_CHARS", "MEMORY_LINE", "NOTES_MAX",
            "OWNER", "Reads", "SECTION_MAX_LINES", "SECTION_WAIT_S", "SESSION_LINES",
            "SESSION_MAX_CHARS", "SESSION_NOT_TAKEN", "SESSION_NOT_TESTED",
-           "SESSION_NO_ANSWER", "SESSION_PATTERN", "SESSION_REFUSED",
+           "SESSION_NO_ANSWER", "SESSION_NO_COMMAND", "SESSION_PATTERN", "SESSION_REFUSED",
            "SESSION_REFUSED_BEFORE", "SESSION_STATES", "SESSION_WAIT_S", "SESSION_WORKS",
            "Startup", "TEXT_MAX_CHARS", "TOOL_NAME",
            "check_session", "ordered"]
