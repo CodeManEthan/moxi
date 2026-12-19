@@ -7,6 +7,10 @@
   main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,
   "Claude and GPT"). The read sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for that call. New
   settings `limits.antigravity_pull_after_s` (600) and `limits.pull_antigravity` (true).
+- A crossing handler's line (the launcher's "This launch lets you recycle yourself") is no
+  longer lost when the handler answers after its 200 ms or raises: a late line goes out
+  with the next tool call or prompt, and a handler that raised is asked again, three times
+  in all, before one log line says the line is lost. Waiting lines also go out at a prompt.
 
 ## 0.2.2 (2026-12-18)
 

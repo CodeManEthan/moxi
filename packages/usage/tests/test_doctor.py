@@ -466,7 +466,8 @@ def test_with_turns_the_row_is_ok_and_names_what_usage_registers(monkeypatch):
     assert found.state == "ok" and found.needs is None
     assert found.detail == (
         "turns is installed; usage registers after-tool (the warn-at mark, with its "
-        "floor), gone (forgetting a session's fired marks), usage (Claude limits), "
+        "floor), prompt (the lines still waiting for the session), gone (forgetting a "
+        "session's fired marks), usage (Claude limits), "
         "codex_limits (Codex limits from the app-server), and the guards usage.ceiling "
         "(the worker ceiling, off until turned on) and usage.stop (the stop, on in a "
         "session whose launch set a stop mark)")
