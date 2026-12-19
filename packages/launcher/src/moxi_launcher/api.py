@@ -202,6 +202,7 @@ import contextvars
 import dataclasses
 import logging
 import os
+import re
 import shlex
 import sqlite3
 import sys
@@ -1047,11 +1048,22 @@ def _typed_command_words(request, harness: str) -> list[str] | None:
     return words
 
 
+_WINDOWS_BARE_COMMAND = re.compile(r"[A-Za-z0-9_.\-+\\/]+(?::[A-Za-z0-9_.\-+\\/]*)?")
+
+
 def _shell_command(argv: Sequence[str], *, windows: bool | None = None) -> str:
     """`argv` quoted for this system's interactive shell family."""
     windows = sys.platform == "win32" if windows is None else windows
     if windows:
-        return " ".join("'" + str(word).replace("'", "''") + "'" for word in argv)
+        words = [str(word) for word in argv]
+        if not words:
+            return ""
+        quoted = ["'" + word.replace("'", "''") + "'" for word in words]
+        # PowerShell runs a bare command name, never a quoted one: a quoted first
+        # word is a string, not a command, so it needs the call operator.
+        first = words[0]
+        head = first if _WINDOWS_BARE_COMMAND.fullmatch(first) else "& " + quoted[0]
+        return " ".join([head, *quoted[1:]])
     return shlex.join(list(argv))
 
 

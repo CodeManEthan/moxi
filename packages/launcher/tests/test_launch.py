@@ -209,6 +209,16 @@ def test_no_rewritten_command_is_offered_when_the_text_has_no_safe_brief_place(
     assert "run this command instead" not in caught.value.hint
 
 
+def test_the_windows_command_runs_its_first_word_as_a_command():
+    prompt = "quote ' and \" plus $HOME and 100%\n-leading line\n/path line"
+    line = api._shell_command(["moxi", "launcher", "run", "--brief", prompt],
+                              windows=True)
+    assert line.startswith("moxi 'launcher' 'run' '--brief' 'quote '' and \"")
+    assert "\n-leading line\n/path line'" in line
+    spaced = api._shell_command(["C:\\Program Files\\moxi.exe", "x"], windows=True)
+    assert spaced == "& 'C:\\Program Files\\moxi.exe' 'x'"
+
+
 def test_an_unclear_word_prints_no_rewritten_command(work):
     asked = LaunchRequest(extra=("--new", "value"),
                           extra_source="the command line", cwd=str(work))
@@ -269,6 +279,26 @@ def test_a_relaunch_records_the_count_stores_clean_words_and_keeps_the_handoff_f
     assert replayed.values["extra_flags"] == ["--verbose"]
     assert replayed.passed_words_left_out == 0
     assert not any("left out of this replay" in line for line in replayed.warnings)
+
+
+def test_a_resume_launch_stores_clean_words_and_warns_once(work, harness, no_exec):
+    api.launch(request(work, brief=BRIEF, extra_flags=["--verbose"]))
+    old = row()
+    values = dict(old.values)
+    values["extra_flags"] = ["--mystery", "private", "--verbose", "private task"]
+    old = replace_recorded_values("r1", values)
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET pid_started = 1.0 WHERE request_id = 'r1'")
+        conn.commit()
+    finally:
+        conn.close()
+    asked = ReplayRequest(old, resume_of="r1", session_id=SID, request_id="r2",
+                          actor="ann")
+    result = api.launch(asked)
+    assert row("r2").values["extra_flags"] == ["--verbose"]
+    assert any(line.startswith("3 passed-on words") for line in result.warnings)
+    assert not any("private" in line for line in result.warnings)
 
 
 def test_a_fresh_launch_records_its_resolved_children():
