@@ -338,6 +338,8 @@ class Queue:
     repo: str
     members: dict[tuple[str, str], Member] = field(default_factory=dict)
     batches: list[Batch] = field(default_factory=list)
+    _batches_by_id: dict[str, list[Batch]] | None = field(
+        default=None, repr=False, compare=False)
     paused: str | None = None
     mains: list[dict] = field(default_factory=list)
     head_runs: list[dict] = field(default_factory=list)
@@ -423,7 +425,16 @@ class Queue:
         return next((one for one in reversed(self.mains) if one.get("head") == head), None)
 
     def batch(self, batch_id: str) -> Batch | None:
-        return next((one for one in self.batches if one.id == batch_id), None)
+        """The first batch of `batch_id`, as the file built it."""
+        return (self._batches_of(batch_id) or [None])[0]
+
+    def _batches_of(self, batch_id: str) -> list[Batch]:
+        """Every batch of `batch_id`, in the order built."""
+        if self._batches_by_id is None:
+            self._batches_by_id = {}
+            for one in self.batches:
+                self._batches_by_id.setdefault(one.id, []).append(one)
+        return self._batches_by_id.get(batch_id, [])
 
     def trees(self) -> Trees:
         """The batches as trees: each one's root (parents through `source`, then `on`),
@@ -509,6 +520,9 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                       group_id=event.get("group_id"), comparison=event.get("comparison"),
                       beside=bool(event.get("beside")))
         queue.batches.append(batch)
+        if queue._batches_by_id is None:
+            queue._batches_by_id = {}
+        queue._batches_by_id.setdefault(batch.id, []).append(batch)
         queue.waiting_on = None
         for name, stage, tip in batch.members:
             one = queue.members.get((name, stage))
@@ -534,9 +548,12 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                 batch.regroup_roles = [group.get("role") for group in groups]
                 batch.regroup_ids = [group.get("id") for group in groups]
             if not event.get("keeps_members"):
-                for one in queue.members.values():
-                    if one.state == IN_BATCH and one.batch == batch.id:
-                        one.state = QUEUED
+                for found in queue._batches_of(batch.id):
+                    for name, stage, _tip in found.members:
+                        one = queue.members.get((name, stage))
+                        if one is not None and one.state == IN_BATCH \
+                                and one.batch == batch.id:
+                            one.state = QUEUED
             if ((queue.waiting_on or {}).get("batch") == batch.id
                     or (queue.waiting_on or {}).get("on") == batch.id):
                 queue.waiting_on = None
