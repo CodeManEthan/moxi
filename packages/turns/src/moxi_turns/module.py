@@ -86,7 +86,8 @@ SETTINGS = "settings.toml"
 #: the installer asks as "turns: <text>? [y/N]", or "[Y/n]" for a key in QUESTIONS_YES.
 QUESTIONS = {
     "guards.removal": "the removal guard (refuse a shell command with a cd, an rm and a "
-                      "*, in Claude Code, Codex and OpenCode sessions alike)",
+                      "*, in Claude Code, Codex and OpenCode sessions alike; while it is "
+                      "on, Codex agents can't answer prompts or use terminal programs)",
     "guards.no_nested_agents": "the no-nested-agents guard (stop subagents from starting "
                                "subagents of their own)",
     "guards.question_mode": "question mode (let agents ask you questions only in a turn "
@@ -140,4 +141,7 @@ STORES = {
                 "retention": "30d", "rebuildable": False, "lazy": True},
     "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",
                     "retention": "keep", "rebuildable": True, "lazy": True},
+    "codex-terminal-shells": {"root": "state", "path": "codex-terminal-shells.json",
+                              "kind": "file", "retention": "keep", "rebuildable": False,
+                              "lazy": True},
 }

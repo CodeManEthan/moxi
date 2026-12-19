@@ -2170,7 +2170,8 @@ def rows() -> list[moxi_doctor.Row]:
     command row reads `off` in the words of the hook's row. Last, the guards hook in the
     user's Codex config (`codex_user.row`), which asks Codex whether it trusts the hook,
     then the run of the hook's command through Codex's hook shell
-    (`codex_user.run_row`)."""
+    (`codex_user.run_row`), then terminal shells in runs that use that config, when there
+    is something to say (`codex_user.switch_row`)."""
     from .codex_host import EXTRA_IMPORT, codex_host_available
 
     installed = codex_host_available()
@@ -2204,6 +2205,9 @@ def rows() -> list[moxi_doctor.Row]:
             output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
     output.append(codex_user.row())
     output.append(codex_user.run_row())
+    shells = codex_user.switch_row()
+    if shells is not None:
+        output.append(shells)
     return output
 
 
