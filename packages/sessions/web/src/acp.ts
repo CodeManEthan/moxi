@@ -310,8 +310,10 @@ export class SessionsChat extends InteractionsElement {
     const answer = await api("turns", `api/${action}`, { session: this.session, text });
     this.#acting = false;
     const state = answer.status === 200 ? object(answer.data)?.state : null;
-    if (answer.status === 200 && state !== "failed") form.reset();
-    else if (action === "send" && state === "failed") {
+    if (answer.status === 200 && state !== "failed") {
+      // Text typed while this one was being sent is the next message, and stays.
+      if (new FormData(form).get("message") === text) form.reset();
+    } else if (action === "send" && state === "failed") {
       this.message = "That message was not steered. Use Next turn to send it again.";
     } else this.message = "The message was not sent.";
     this.requestUpdate();
