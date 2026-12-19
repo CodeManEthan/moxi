@@ -68,6 +68,33 @@ def test_sources_and_header(tmp_path):
     assert header.started is not UNKNOWN
 
 
+@pytest.mark.parametrize("route_cwd, workspace_root, expected", [
+    ("/work/here", "/work/root", "/work/here"),
+    (None, "/work/root", "/work/root"),
+    (None, None, UNKNOWN),
+    (None, "", UNKNOWN),
+    (None, 7, UNKNOWN),
+])
+def test_the_header_cwd_is_the_route_facts_or_else_the_workspace_root(
+        tmp_path, route_cwd, workspace_root, expected):
+    session = MuseSession(tmp_path)
+    session.head()
+    opened, metadata, route = (json.loads(line) for line in session.lines)
+    if workspace_root is None:
+        del metadata["payload"]["record"]["workspace_root"]
+    else:
+        metadata["payload"]["record"]["workspace_root"] = workspace_root
+    if route_cwd is None:
+        del route["payload"]["record"]["cwd"]
+    else:
+        route["payload"]["record"]["cwd"] = route_cwd
+    session.lines = [json.dumps(entry) for entry in (opened, metadata, route)]
+    session.write()
+    [entry] = list(sources(MUSE, root=tmp_path))
+    assert entry.header is not None and entry.header.cwd == expected
+    assert entry.header.extra.get("workspace_root") == workspace_root
+
+
 def test_automatic_name_is_the_header_title(tmp_path):
     session = MuseSession(tmp_path)
     session.head()
