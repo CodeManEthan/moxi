@@ -520,6 +520,38 @@ def test_the_field_record_round_trips(tmp_path):
 
 
 @needs_endpoint
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_turns_end_checks_the_transcript_and_publishes_what_it_warns(
+        host, tmp_path, monkeypatch, marked):
+    hosted = host()
+    transcript = tmp_path / "transcript.jsonl"
+
+    def rows_of_what_was_written(session_id, env=None):
+        mark = {"textNotTyped": True} if marked else {}
+        transcript.write_text("".join(
+            json.dumps({"uuid": line["uuid"], **mark}) + "\n"
+            for line in hosted.written() if line.get("uuid")), encoding="utf-8")
+        return [transcript]
+
+    monkeypatch.setattr("moxi_turns.claude_endpoint.find_record",
+                        rows_of_what_was_written)
+    hosted.ended(hosted.deliver("some words", by="page"))
+    # The check follows the turn's end, so its record is waited for.
+    record = _until(lambda: claude_host.read_field_record(hosted.harness.env))
+    assert record and record["marked"] is marked
+
+    def published():
+        return json.loads(hosted.endpoint.hello_path.read_text(encoding="utf-8")).get("trouble")
+
+    if marked:
+        assert "trouble" not in hosted.endpoint.session() and published() is None
+    else:
+        line = _until(published)
+        assert line and "left no mark" in line
+        assert hosted.endpoint.session()["trouble"] == line
+
+
+@needs_endpoint
 def test_a_delivery_and_a_steer_are_each_written_as_plain_text(host):
     hosted = host()
     handed = hosted.deliver("/some words [[sleep 1.5]]", by="page")
