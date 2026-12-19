@@ -163,7 +163,7 @@ def test_the_call_shape_row_holds_names_only_once_and_no_header_or_meta_value(fr
         return f.host.calllog.rows
 
     rows = asyncio.run(main())
-    [shape] = [row for row in rows if row["kind"] == "call-names"]
+    [shape] = [row for row in rows if "header_names" in row]
     assert "x-shape-field" in shape["header_names"]
     assert "shape-field" in shape["meta_names"]
     assert marker not in json.dumps(rows)
@@ -183,7 +183,7 @@ def test_session_and_token_shaped_names_are_counted_and_never_written(front):
         return f.host.calllog.rows
 
     rows = asyncio.run(main())
-    [shape] = [row for row in rows if row["kind"] == "call-names"]
+    [shape] = [row for row in rows if "header_names" in row]
     assert shape["names_hidden"] == 2
     written = json.dumps(rows)
     assert session_name not in written and token_name not in written
@@ -203,7 +203,7 @@ def test_call_shape_rows_keep_sixty_four_names_and_twenty_shapes(front):
             }
             await request(f, "POST", "/mcp", body, headers=bearer())
         await f.close()
-        return [row for row in f.host.calllog.rows if row["kind"] == "call-names"]
+        return [row for row in f.host.calllog.rows if "header_names" in row]
 
     rows = asyncio.run(main())
     assert len(rows) == CALL_NAME_SETS_MAX

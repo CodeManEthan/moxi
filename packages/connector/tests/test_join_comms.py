@@ -239,12 +239,35 @@ def verb(capsys, label="phone"):
 def test_the_registry_loads_comms_with_its_gate_from_the_entry_point(registry):
     entry = comms_entry(registry)
     assert entry.state == "started" and entry.distribution == "moxi-comms"
+    assert entry.provider.reply_key == "wake" and callable(entry.provider.reply_line)
+    assert comms("connector").COMMS.tools.tells_wake is False
     gates = dict(registry.gates())
     assert gates["comms"] is entry.provider.gate
     gate = comms("connector.gate")
     assert (gates["comms"].peer, gates["comms"].shell) == (gate.peer, gate.shell)
     assert [name for name, (module, _) in registry.tools().items()
             if module == "comms"] == NAMES
+
+
+def test_comms_reply_line_names_its_identity_and_no_other_call_chat(registry):
+    line = comms_entry(registry).provider.reply_line(None)
+    assert line is not None and f"startup identifier is {ME}" in line
+    assert comms_entry(registry).provider.reply_line("call-chat") is None
+
+
+def test_new_comms_keeps_its_own_line_with_an_older_connector():
+    connector = comms("connector")
+    current = modules.load("connector", interface=9).api
+
+    class OldApi:
+        def __getattr__(self, name):
+            if name == "REPLY_LINE_MAX_CHARS":
+                raise AttributeError(name)
+            return getattr(current, name)
+
+    state, provider = connector.build(OldApi())
+    assert provider.reply_key is None and provider.reply_line is None
+    assert not connector.has_reply_line(state.api)
 
 
 @pytest.mark.parametrize("where", ["inside", "unplaced"])
@@ -436,7 +459,8 @@ def test_the_full_sign_in_then_comms_tools_reach_the_daemon(running, walk, regis
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=6)),
                               schemas, "check_messages")
         assert got["structuredContent"]["messages"] == []
-        assert got["content"][0]["text"] == "No unread messages."
+        wake = got["structuredContent"]["wake"]
+        assert got["content"][0]["text"] == f"No unread messages.\n\n{wake}"
     calls = [r for r in d.host.calllog.rows if r.get("kind") == "request"
              and r.get("route") == "mcp" and r.get("tool")]
     assert {r["tool"] for r in calls} == {"agents", "send", "check_messages"}
@@ -653,7 +677,9 @@ def test_arguments_outside_comms_schema_never_reach_comms(door, registry, rig):
             result = got.json()["result"]
             assert result["isError"], (name, args)
             assert result["structuredContent"]["refusal"] == "invalid-arguments", (name, args)
-            assert result["structuredContent"]["message"] == result["content"][0]["text"]
+            structured = result["structuredContent"]
+            assert result["content"][0]["text"] == \
+                f'{structured["message"]}\n\n{structured["wake"]}'
             jsonschema.validate(result["structuredContent"], schemas[name])
         await d.close()
         return d

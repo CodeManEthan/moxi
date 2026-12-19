@@ -868,9 +868,9 @@ class Front:
             names_body = bytes(call.body)
             if keep_body:
                 call.rpc = _rpc_method(call.body)
+                call.fields.update(self._name_fields(names_body,
+                                                     scope.get("headers", ())))
             call.body = bytearray()
-            if keep_body:
-                await self._log_names(names_body, scope.get("headers", ()))
             await self._log(call)
             call.done.set()
             self._calls.discard(call)
@@ -884,20 +884,18 @@ class Front:
         durable = call.tool is not None and call.grant is not None
         await write(self.host.calllog, call.row(), durable=durable, collapse=collapse)
 
-    async def _log_names(self, body: bytes,
-                         headers: tuple[tuple[bytes, bytes], ...] | list) -> None:
-        """Write one bounded names-only row for each new request shape, at most twenty
-        in this process."""
+    def _name_fields(self, body: bytes,
+                     headers: tuple[tuple[bytes, bytes], ...] | list) -> dict[str, Any]:
+        """Add names to one request row per new shape, at most twenty per process."""
         header_names, meta_names, hidden = _call_names(body, headers)
         shape = (header_names, meta_names, hidden)
         if shape in self._call_name_sets or len(self._call_name_sets) >= CALL_NAME_SETS_MAX:
-            return
+            return {}
         self._call_name_sets.add(shape)
-        await write(self.host.calllog, {
-            "at": calllog.now(), "kind": "call-names",
+        return {
             "header_names": list(header_names), "meta_names": list(meta_names),
             "names_hidden": hidden,
-        }, durable=True, collapse=None)
+        }
 
 
 async def _wait_calls(calls: set[Call], wait_s: float) -> None:

@@ -521,11 +521,11 @@ it. The listed schema has `type: object` and `anyOf` at its root, with no root
 not see the fields. A tool with no output schema carries no structured value on success,
 as `startup` does.
 
-The call log writes one `call-names` row for each new set of header names and top-level
+The call log adds names to one request row for each new set of header names and top-level
 `_meta` field names an MCP request carries, up to 20 sets in one connector run. It keeps
 at most 64 names of 80 characters each, after the log's cleaning, and counts rather than
-writes a name shaped like a session id or token. The row never holds a header or `_meta`
-value.
+writes a name shaped like a session id or token. These fields never hold a header or
+`_meta` value.
 
 Provider tests call `moxi_connector.testing.check_answer` on every answer. It checks the
 schema and refusal pair. For a success with a schema, the calling test passes settings
