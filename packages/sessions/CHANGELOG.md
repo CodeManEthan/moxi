@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- The API offers interface 13, which adds no name: the number tells a caller that Grok
+  Build's and Muse Code's readers have the four fixes below.
+- `records_since` on a Grok Build or Muse Code file that ends on a prompt whose turn
+  hasn't started now says `complete`, where it gave the same cursor and "not complete" at
+  each call. A caller that reads until complete, as usage's index does, never ended on
+  such a file. The prompt still comes, with its turn, from the call that meets the turn.
+  `max_bytes` no longer stops a call while a prompt is held, so a call can read past it,
+  to the line that releases the prompt or the end of the file. usage's context mark no
+  longer takes a read that ends on such a prompt for a catch-up, so it can fire then.
+- Grok Build's and Muse Code's answers and thoughts are the model's: `injected` is false,
+  and `writer` gives `model` where it gave `harness`. The connector's `read_session` shows
+  their text where it gave one line with a size. A prompt's writer stays `unknown`.
+- `session_of` gives a Muse Code session's id for a path at or under its folder, where it
+  gave the month's folder, and None for the root and the date folders.
+- A Muse Code session whose route facts record no `cwd` takes its workspace root as its
+  folder. Most Muse sessions had no folder; they now show one on the Sessions page and in
+  `moxi sessions list`, and fall under its project there. usage's project figures count
+  one from the next time usage reads its file.
+
 ## 0.2.12 (2026-12-18)
 
 - With turns installed, the Sessions page gains `Waiting on you` above the list and
