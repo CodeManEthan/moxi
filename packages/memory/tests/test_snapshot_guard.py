@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
+from memory_old_sessions import sessions_at_12
 from moxi import modules
 from moxi.paths import Layout, claude_home
 from moxi_sessions import api as sessions
@@ -380,6 +381,33 @@ def test_outside_a_seat_the_guard_never_acts(tmp_path):
                                     env=env, cwd=tmp_path))
     assert got is None
     assert snapshot_guard.in_seat(env) is False
+
+
+def test_in_a_seat_a_sessions_without_interface_13_has_every_call_refused(seat):
+    with sessions_at_12():
+        for harness, tool, tool_input in (
+                ("claude", "Read", {"file_path": str(seat.work / "a.md")}),
+                ("claude", "Read", {"file_path": str(seat.frozen)}),
+                ("claude", "Write", {"file_path": str(seat.work / "a.md"), "content": "x"}),
+                ("claude", "Bash", {"command": "ls"}),
+                ("codex", "Bash", {"command": "ls"}),
+                ("opencode", "bash", {"command": "ls"}),
+                ("pi", "read", {"path": str(seat.work / "a.md")})):
+            reason = seat.judge(tool, tool_input, harness=harness)
+            assert reason is not None and "can't judge" in reason, (harness, tool)
+            assert "sessions with interface 13" in reason, (harness, tool)
+    assert seat.judge("Read", {"file_path": str(seat.work / "a.md")}) is None
+
+
+def test_a_sessions_without_interface_13_leaves_a_session_outside_a_seat_alone(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != snapshot_guard.SNAPSHOT_ENV}
+    with sessions_at_12():
+        with pytest.raises(LookupError, match="interface 13"):
+            snapshot_guard.sessions_api()
+        assert snapshot_guard.in_seat(env) is False
+        for tool, tool_input in (("Read", {"file_path": str(live_notes() / "a.md")}),
+                                 ("Bash", {"command": f"cat {word(transcript())}"})):
+            assert snapshot_guard.judge(call(tool, tool_input, env=env, cwd=tmp_path)) is None
 
 
 def test_the_guard_runs_in_a_seat_while_its_setting_reads_true(seat, tmp_path):

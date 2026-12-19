@@ -824,7 +824,8 @@ reaches it. Paths and roots are compared as written and by their real paths, and
 Windows and macOS in any case, since their default volumes name a file in any case. A
 tool or harness neither reader knows reaches nothing. A simple command running one of this
 environment's own `moxi` verbs passes only when the caller names the verb in `escapes`;
-the guard's `guard.transcript_read_escapes` setting is not read. `exceptions` maps a root,
+the guard's `guard.transcript_read_escapes` setting is not read. `exceptions`, `strict`,
+`changed_env` and `find_loopback` are in interface 13. `exceptions` maps a root,
 as `roots` gives it, to folders under it that don't count: a path reaches the root only
 through a form, as written or real, under none of them, while a search from a folder
 holding the root reaches it whatever its exceptions. `find_loopback(text)` gives the first
@@ -1492,7 +1493,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 12. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 13. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1529,10 +1530,12 @@ reads it loads sessions with `interface=10`. Interface 11 is interface 10 plus M
 Code's full record mapping, `muse.CHECKED_VERSIONS` and `testing.MuseSession`; a module
 that calls them loads sessions with `interface=11`. Interface 12 is interface 11 plus the
 cut list, `make_cut_list`, `CutListMade`, `find_markers`, `MarkerHits` and `MarkerHit`
-(see [The cut list](#the-cut-list)), and `named_under` and `changed_env` (see [The roots a
-call reaches](#the-roots-a-call-reaches)); a module that calls them loads sessions with
-`interface=12`. `HELD_IN` has a sixth kind, `cut`, which a root has only while
-`cut_list` is set (see [Reading through the list](#reading-through-the-list)). Every call
+(see [The cut list](#the-cut-list)), and `named_under` (see [The roots a call
+reaches](#the-roots-a-call-reaches)); a module that calls them loads sessions with
+`interface=12`. Interface 13 is interface 12 plus `named_under`'s `exceptions` and
+`strict`, `changed_env` and `find_loopback` (see the same section); a module that uses
+them loads sessions with `interface=13`. `HELD_IN` has a sixth kind, `cut`, which a root
+has only while `cut_list` is set (see [Reading through the list](#reading-through-the-list)). Every call
 of interface 7 behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the

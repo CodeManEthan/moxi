@@ -12,6 +12,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from memory_old_sessions import sessions_at_12
 from moxi import files, modules
 from moxi.paths import Layout, claude_home
 from moxi_sessions import api as sessions
@@ -319,6 +320,21 @@ def test_a_snapshot_that_isnt_there_is_refused_with_the_cut_as_its_fix(tmp_path)
         snapshot_seat.snapshot_plan("p9", launch_id="l", work_dir=tmp_path)
     assert "no memory snapshot named p9" in caught.value.what
     assert "moxi memory snapshot add p9" in caught.value.fix
+
+
+def test_a_sessions_without_interface_13_cuts_a_snapshot_and_is_refused_a_seat_on_it(
+        tmp_path):
+    with sessions_at_12():
+        added = cut()
+        for launch in (snapshot_seat.snapshot_plan, snapshot_seat.make_snapshot_run):
+            with pytest.raises(snapshot.Refused) as caught:
+                launch("p5", launch_id="l", work_dir=tmp_path)
+            assert "sessions with interface 13" in caught.value.what
+            assert "offers interfaces {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}" in caught.value.what
+            assert caught.value.fix == "upgrade moxi-sessions"
+    runs = added.path / snapshot.RUNS_DIR
+    assert not runs.exists() or not list(runs.iterdir())
+    assert snapshot_seat.snapshot_plan("p5", launch_id="l", work_dir=tmp_path)
 
 
 @pytest.mark.parametrize("launch_id", ["", "..", "a/b", "-x", "x."])

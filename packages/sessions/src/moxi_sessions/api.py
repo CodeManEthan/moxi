@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 12, the module other Moxi modules import
+"""sessions' interfaces 2 to 13, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -25,8 +25,11 @@ Interface 11 is interface 10 plus Muse Code's full record mapping (interface 10'
 `muse` mapper mapped only a model completion), `muse.CHECKED_VERSIONS`, and
 `testing.MuseSession`.
 Interface 12 is interface 11 plus the cut list (`make_cut_list`, `CutListMade`,
-`find_markers`, `MarkerHits`, `MarkerHit`), the roots a tool call reaches
-(`named_under`) and the variables it changes (`changed_env`).
+`find_markers`, `MarkerHits`, `MarkerHit`) and the roots a tool call reaches
+(`named_under`).
+Interface 13 is interface 12 plus `named_under`'s `exceptions` and `strict`, the
+variables a tool call changes (`changed_env`) and the loopback origin a text names
+(`find_loopback`).
 Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
@@ -99,7 +102,7 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
   record's kind and writer).
 
 The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
-is read):
+is read), with `exceptions`, `strict` and the two other calls in interface 13:
 
 * `named_under(call, roots, *, reach=False, escapes=(), exceptions=None, strict=False)`:
   the roots of

@@ -68,7 +68,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import settings, snapshot
+from . import settings, snapshot, snapshot_guard
 from .snapshot import Refused
 from .snapshot_guard import SNAPSHOT_ENV
 
@@ -182,8 +182,9 @@ def snapshot_plan(name: str | os.PathLike, *, launch_id: str, work_dir: str | os
 
     Raises `Refused`, with the fix, when the snapshot isn't there, was cut by a memory
     newer than this one, lacks a part a seat reads, or holds a cut list that can't be
-    read, when sessions can't read through a cut list, or when inside a seat `name`
-    names another snapshot or a run folder of one."""
+    read, when the sessions installed doesn't offer the interface the snapshot-read guard
+    reads a call with, since the guard would refuse the seat's every call, or when inside a
+    seat `name` names another snapshot or a run folder of one."""
     env = os.environ if env is None else env
     _check_launch_id(launch_id)
     work = Path(work_dir)
@@ -197,7 +198,7 @@ def snapshot_plan(name: str | os.PathLike, *, launch_id: str, work_dir: str | os
         snapshot_dir = _snapshot_dir(str(name), env)
     found = _read_manifest(snapshot_dir)
     _check_parts(snapshot_dir)
-    snapshot.sessions_api()
+    _check_guard()
     run_dir = snapshot_dir / snapshot.RUNS_DIR / launch_id
     return SnapshotPlan(
         name=found["name"], snapshot_id=snapshot_dir.name, snapshot_dir=snapshot_dir,
@@ -298,6 +299,16 @@ def _check_parts(snapshot_dir: Path) -> None:
             raise Refused(f"the memory snapshot in {snapshot_dir} lacks {path.name} "
                           f"({path})", "cut the snapshot again")
     cut_list_roots(snapshot_dir / snapshot.CUT_LIST)
+
+
+def _check_guard() -> None:
+    """Refuse a seat whose snapshot-read guard couldn't read a call: it would refuse every
+    one."""
+    try:
+        snapshot_guard.sessions_api()
+    except LookupError as exc:
+        raise Refused(f"a seat on a snapshot runs under its snapshot-read guard, and {exc}",
+                      "upgrade moxi-sessions") from None
 
 
 def cut_list_roots(path: Path) -> tuple[str, ...]:
