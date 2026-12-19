@@ -400,6 +400,19 @@ def test_only_a_whole_forward_read_reads_the_tracking_files(tmp_path):
     assert not any(getattr(r, "linked", None) for r in shown.records)
 
 
+def test_the_json_read_carries_a_conversations_text(tmp_path):
+    _conversation(tmp_path, PAIRED)
+    rows = list(whole(_source(tmp_path)).rows)
+    assert [(row["role"], row["reasoning"], row["text"]) for row in rows
+            if row["kind"] == "message"] == [
+        ("user", False, "go"), ("assistant", True, "look first"),
+        ("assistant", False, "I'll look."), ("assistant", True, "look first"),
+        ("assistant", False, "I'll look.")]
+    assert [row["call_id"] for row in rows if row["kind"] in ("tool_call", "tool_result")] \
+        == ["step:5", "step:6", "step:5", "step:6", "step:9", "step:9"]
+    assert SECRET not in json.dumps(rows)
+
+
 def test_the_json_read_carries_an_unmapped_records_row_and_no_text(tmp_path):
     conversation_dir, _path = _conversation(tmp_path, [
         {"type": "CHECKPOINT", "step_index": 0, "content": SECRET}, ENTRIES[2]])
