@@ -111,9 +111,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from moxi import exit as exits
 from moxi import files
 
 from . import log, paths, write
+from .errors import RoundsError
 
 #: The folder, in rounds' state directory, of each repo's queue folder.
 QUEUE_DIR = "queue"
@@ -266,6 +268,27 @@ def _refresh(entry: _Kept, path: Path) -> None:
         return
     entry.events = new if whole else entry.events + new
     entry.mark, entry.stamp, entry.partial = new_mark, new_stamp, partial
+
+
+class EndsPartly(RoundsError, ValueError):
+    """The queue file of `repo` ends in a line with no line end, so it takes no event."""
+
+    exit_code = exits.REFUSED
+
+    def __init__(self, repo: str, path: Path):
+        super().__init__(f"{repo}'s {path.name} ends in a line with no line end: "
+                         "nothing is appended",
+                         f"mend or remove the last line of {path}")
+
+
+def ends_partly(repo: str, env=None) -> bool:
+    """Whether the repo's queue file ends in a line with no line end, read under its lock,
+    so that a line another process is writing is not taken for one."""
+    path = queue_file(repo, env)
+    if not path.exists():
+        return False
+    with files.lock(path.with_name(path.name + ".lock"), timeout_s=60):
+        return _ends_partly(path)
 
 
 def _ends_partly(path: Path) -> bool:
@@ -703,8 +726,7 @@ def appending(repo: str, env=None) -> Iterator[tuple[Queue, Callable[[dict], dic
         queue = read(repo, env)
         entry = _kept_open.get(str(path))
         if (entry.partial if entry is not None else _ends_partly(path)):
-            raise ValueError(f"{repo}'s {path.name} ends in a line with no line end: "
-                             "nothing is appended")
+            raise EndsPartly(repo, path)
 
         def add(event: dict) -> dict:
             if event.get("event") not in KINDS:
@@ -735,6 +757,7 @@ __all__ = [
     "CANCEL",
     "EJECTED",
     "ENDED",
+    "EndsPartly",
     "FINISH_DONE",
     "FINISH_OWED",
     "FLAKY",
@@ -767,6 +790,7 @@ __all__ = [
     "WAITING",
     "append",
     "appending",
+    "ends_partly",
     "fold",
     "kept",
     "queue_dir",

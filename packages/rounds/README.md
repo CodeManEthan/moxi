@@ -1855,7 +1855,8 @@ running lander keeps the events it has parsed and parses only what was appended 
 no pass after its first parses the whole file. Stop the lander before you edit the file by
 hand: an edit further back that comes together with an append is not seen until the lander
 starts again. A file that ends in half a line, cut short by a crash or a full disk, takes
-no append until that line is mended or removed. Each
+no append until that line is mended or removed: a lander says so and looks again at its
+next pass, landing nothing meanwhile, and `moxi rounds doctor` names the file. Each
 event about a member is mirrored into the member's round log (`queue.join`,
 `queue.batch`, `queue.landed`, `queue.ejected`, `queue.left`, and `queue.requeued` when
 its batch ends without it), which `next` and the gates read: while the build is queued at its tip, its finish step waits on the lander,

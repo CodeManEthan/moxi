@@ -1165,10 +1165,10 @@ def test_a_waiting_landing_does_not_go_ahead_while_the_queue_file_ends_in_half_a
     path.write_bytes(whole + b'{"event": "run", "sta')
 
     with queue_file.kept("proj-a"):
-        with pytest.raises(ValueError) as refused:
-            lander_pass()
+        said = lander_pass()
         assert repo.rev("main") == main
-        assert str(refused.value).startswith("proj-a's queue.jsonl ends in a line")
+        assert any("proj-a's queue.jsonl ends in a line with no line end" in line
+                   and str(path) in line for line in said)
         path.write_bytes(whole)
         lander_pass()
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
