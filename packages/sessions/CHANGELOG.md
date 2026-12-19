@@ -12,6 +12,9 @@
   child, is in `unreadable_parts`. A conversation whose tracking folder can't be listed,
   or whose entries can't be looked at, has no subagent count, and the list says a part
   could not be read; the rest of the listing still answers.
+- `turn_end` also holds an Antigravity session's turn while its tracking folder can't be
+  listed.
+
 ## 0.2.12 (2026-12-18)
 
 - With turns installed, the Sessions page gains `Waiting on you` above the list and
@@ -33,8 +36,7 @@
   still running, one that ends after the parent's last record, one whose record
   can't be read, a tracking entry that isn't a link (a symlink or non-file named
   `*.json`, a stem that isn't 1 to 64 ASCII letters, digits, `-` or `_`, or a
-  regular `*.json.*` atomic-write temp; any other name is ignored), a tracking
-  folder that cannot be listed, a link that
+  regular `*.json.*` atomic-write temp; any other name is ignored), a link that
   names a record already read, and a last record with no
   time on either side each hold the turn. A whole forward read gives each link
   as one `unmapped` record naming the file with the child's id, and each entry
