@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.8 (2026-12-18)
+
 - The watcher keeps clock records for the OpenCode sessions turns' OpenCode host runs,
   from turns' live list alone, with the host's pid and its report of the session's
   database (`cache_source`) and default agent's model (`agent_model`). A tick whose
