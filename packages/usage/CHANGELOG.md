@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.2 (2026-12-18)
+
 - A harness that chooses its shorter window's length gets one shorter row in
   `moxi usage limits` and on the Usage page: the length of its newest reading,
   or `window` when that reading gives none. Readings of another length stay in
