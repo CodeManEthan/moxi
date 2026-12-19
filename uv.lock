@@ -1447,7 +1447,7 @@ dev = [
 
 [[package]]
 name = "moxi-notes"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/notes" }
 dependencies = [
     { name = "moxi" },
@@ -1782,7 +1782,7 @@ dev = [
 
 [[package]]
 name = "moxi-services"
-version = "0.1.2"
+version = "0.1.3"
 source = { editable = "packages/services" }
 dependencies = [
     { name = "moxi" },
@@ -1834,7 +1834,7 @@ dev = [
 
 [[package]]
 name = "moxi-sessions"
-version = "0.2.11"
+version = "0.2.12"
 source = { editable = "packages/sessions" }
 dependencies = [
     { name = "moxi" },
@@ -1953,7 +1953,7 @@ dev = [
 
 [[package]]
 name = "moxi-tunnel"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/tunnel" }
 dependencies = [
     { name = "moxi" },
