@@ -49,6 +49,11 @@ turns = "moxi_turns.module"
 [project.entry-points."moxi.turns.guards"]
 turns = "moxi_turns.guards"
 
+# Brings the Codex config in line with the removal guard once the install questions are
+# answered.
+[project.entry-points."moxi.installs"]
+turns = "moxi_turns.harness_setup"
+
 [project.entry-points."moxi.turns.listeners"]
 turns = "moxi_turns.guards"
 

@@ -528,8 +528,36 @@ reads the files and warns at best; the "Codex hook runs" row still runs the hook
 command there. The row also fails when the ping the hook names is
 gone, as after the environment that wrote it moved. If you turn turns' hook off in Codex's
 hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
-they are. Two Codex calls
-reach no hook: input typed into a shell already running, and code mode's `wait`.
+they are. Code mode's `wait` reaches no hook.
+
+Text a Codex agent types into a shell that is already running reaches no guard at all: Codex
+calls no hook for it. So while the removal guard is on, turns turns off the terminal shells
+an agent could type into, with Codex's own `features.unified_exec_tty`. The removal guard
+alone does this; no other guard does, yours included.
+
+- **What an agent loses.** It can't answer a prompt or use a program that needs a terminal: a
+  REPL, a debugger, an `ssh` prompt, an installer that asks, a full-screen tool. Long
+  commands, polling, Ctrl-C and large output work as before.
+- **Under turns' Codex host** the feature is off from the session's start, whatever your
+  config or a project's says, and a launch whose options set it to true is refused. A guard
+  turned on later reaches the session's typed text at its next start.
+- **In runs you start by hand** it comes from your Codex config. `moxi install turns` writes
+  `unified_exec_tty = false` under `[features]` there and says so. It writes only where your
+  Codex lists the feature and the file doesn't name it, so a value you set stays. Every
+  setting, comment and their order stay too. Turning the guard on or off doesn't write to
+  the file by itself: run `moxi install turns` afterwards. With the guard off that takes the
+  line out again, and so does `moxi uninstall turns`.
+- **Where typed text still isn't judged.** A Codex without the feature (0.153.0 has none;
+  0.172.0 has it) runs as before, and so does one where something stronger keeps it on. A
+  `codex` or `codex exec` started outside the host with a flag or a profile that turns it
+  on gets it, and a trusted project's own config can turn it on in a run you start by hand.
+  `moxi install turns` and the doctor's "Codex terminal shells" row ask your Codex and say
+  when it isn't off, and a Codex host says it on stderr, before its window opens and again
+  once it has closed.
+- **The line is turns' while turns has its record of it**, `codex-terminal-shells.json` in
+  turns' state folder. If that folder is removed without the teardown (`moxi uninstall turns
+  --skip-teardown`), the line stays in your Codex config: it only keeps terminal shells off,
+  and you can take it out by hand.
 
 What the run check can't see. turns finds Codex's hook shell by Codex 0.170's own rule;
 a later Codex that picks the shell another way gets a command the check runs under the
