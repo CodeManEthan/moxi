@@ -164,8 +164,8 @@ main agent's call that passes is judged twice, by the plugin and then at the for
 With any plugin, OpenCode first installs a package of its own, so the first launch after the
 plugin is placed can take a minute or more; the launch says so after five seconds. That
 needs the network once. A launch that isn't ready within 180 seconds ends and says why.
-The plugin has been seen to stop a subagent's calls on Linux, macOS and Windows; the refusal
-has been tried on Linux only.
+The plugin has been seen to stop a subagent's calls on Linux, macOS and Windows, and the
+refusal has been tried on all three.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a
