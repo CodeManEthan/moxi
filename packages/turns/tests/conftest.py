@@ -68,6 +68,17 @@ def codex_not_asked(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def terminal_shells_off(monkeypatch):
+    """A Codex host made in the test's own process is told terminal shells are off, so no
+    test starts the machine's `codex` to ask. A test that wants another answer sets
+    `codex.terminal_shells`."""
+    from moxi_turns import codex, codex_tty
+
+    monkeypatch.setattr(codex, "terminal_shells",
+                        lambda *args, **kwargs: codex_tty.Answer(codex_tty.OFF))
+
+
+@pytest.fixture(autouse=True)
 def state_home(monkeypatch, tmp_path_factory):
     """Every test keeps turns' state (the hook times among it) in a folder of its own."""
     root = tmp_path_factory.mktemp("state")

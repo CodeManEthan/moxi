@@ -95,8 +95,8 @@ def turned_on(config) -> bool:
 
 
 def why_unjudged(answer: Answer) -> tuple[str, str] | None:
-    """Why text typed into a running shell isn't judged, given `answer`, and what to do
-    about it, each a clause with no full stop; None when the answer is `OFF`."""
+    """Why terminal shells aren't known to be off, given `answer`, and what to do about it,
+    each a clause with no full stop; None when the answer is `OFF`."""
     if answer.state == OFF:
         return None
     if answer.state == ABSENT:
