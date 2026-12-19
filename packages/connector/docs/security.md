@@ -15,6 +15,12 @@ key, none in the config file, and none written to disk or to the log. A process 
 user can also go around the sign-in by writing the grants file; "Processes of your own
 user" below says what that means.
 
+To learn whether an app names the chat making a call, the call log adds bounded fields to
+one request row for each new set of request header names and top-level `_meta` field
+names of a signed-in request. It records no value. Names get the log's cleaning and length
+cap; one with a part that looks like a session id or token is counted and left out. At most
+20 sets are written in one connector run.
+
 A code is 8 characters (40 bits), works once, and lives 5 minutes. At most 3 live at once.
 A sign-in in progress takes 5 wrong codes before it is dropped. After 20 wrong codes across
 every sign-in in 10 minutes, every live code is dropped and the call log gets a

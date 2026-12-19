@@ -812,7 +812,9 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
   - Each answer of comms' four tools ends with one line in that chat: that mail can't wake
     it, and to call `startup` with its own current session id. It also shows when a
     refused id gave way to the one before it, and not when only the `claude` command is
-    the trouble. No other Moxi tool's answer carries it.
+    the trouble. With connector interface 9, every Moxi tool's answer carries the same
+    line; comms' own four leave it to the connector so it appears once. With an older
+    connector, the four add it themselves.
   - A send to the name answers `waiting`, not `live`, and says the chat can't be woken and
     reads the message when it next checks. The mail is handed over as before.
   - `policy.queue_owner` and the names in `connector.ring_alert_to` get one message, also

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
+  names the configured startup identity, and appears once. With an older connector,
+  comms' four tools keep adding it themselves.
+
 ## 0.3.3 (2026-12-19)
 
 - When mail can no longer wake the chat in the Claude apps, comms says so. Each answer of
