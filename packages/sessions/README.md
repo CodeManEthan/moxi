@@ -1031,6 +1031,34 @@ subagent thread each open at their own id; on its page the head names its parent
 as a link to the parent's page, and the header's `Parent session` is a link there too. A
 session the list holds opens its own page, one thread of what happened in it and around it.
 
+**Live chat and requests.** With turns installed, `Waiting on you` stands above the list
+and each session page. It shows every open permission request and question from turns.
+Where turns can match the request's session id to a live row, the id links to that
+session; a child interaction with no row keeps its id as plain text. Permission requests
+show every option the agent supplied, including an `always` option. Questions use the
+agent's flat object schema for string, number, boolean and enum fields, with Answer,
+Decline and Cancel request.
+
+A main session's page puts turns' live chat before sessions' stored transcript. Chat
+items stay in creation order when a later update changes a tool call or interaction.
+The composer has Send. While a turn is open, it also has Next turn, Interrupt and Cancel;
+Send steers when the session offers `steer`, Next turn queues the message, and Interrupt
+cancels before it queues. A session that offers `turn-end` also has Release for its
+current turn. Cancel comes first. The note under them says that Release ends Moxi's wait
+but does not stop the agent's work. Mode, model and thought pickers show the options the
+agent supplied and set them through turns.
+
+The page draws only the acts the live row's capabilities offer. Without turns it draws
+no waiting list or live chat. On the phone, the Sessions page shows only `Waiting on
+you` and, at a session's address, that session's live chat; the session list and the
+stored transcript are not shown there, and no sessions read reaches the phone (its one
+gateway read, `/api/phone`, returns only the shape version). turns' gateway supplies
+the chat and open requests. Where the gateway has confirmed acts mounted, answers go
+through its confirmed answer route and the page then reads the answer's status back.
+Otherwise the page says that requests can be shown but answered only at the desk, and
+it shows no answer controls. turns has already applied the gateway's redaction marks
+to tool input; sessions does not redact it again.
+
 With launcher installed, the page lists the sessions launcher runs now beside it, in the
 running group's order: at 900 px and wider as a `Running` column at the left, narrower as
 a `Session` picker above the head. Each names the launch and where it runs (`builder-1
@@ -1305,9 +1333,10 @@ sends.
   `projects_detail`, projects' own sentence when `projects` is null. Neither refuses the
   read.
 
-Sessions' page server only reads. A session's page also holds two other modules' blocks
-that act, comms' message box and rounds' answers, which send through their own modules;
-without them nothing on the page writes. It sends no tool call's input and no tool's
+Sessions' own page server only reads harness records. The live chat, option and interaction
+controls call turns' page server, which owns those acts. A session's page also holds
+comms' message box and rounds' answers; those blocks send through their own modules.
+It sends no stored tool call's input and no stored tool's
 output, and sends at most 64 KiB of any one message, saying when it cut one. It reads a session when it is shown and
 when you ask it to, and the list as said above; the page server runs nothing in the
 background. Without the extra, nothing of
@@ -1325,15 +1354,11 @@ read is not drawn: no empty place, no zero and no greyed control stands in for i
   session.
 - The template a running session was started from: it needs more of launcher's read of
   what it launched than `/api/running` gives.
-- A session that waits for an answer: it needs turns to say when a session asks you
-  something.
 - Cost, the number of prompts and the context's size on a row of the list (a session's
   page has them): they need usage's figures read for every row, and the count of prompts
   on `/api/list`'s rows.
 - A time zone and a clock of your choice for the page's times: it needs a setting in the
   core. Times are written as the shell writes them.
-- The phone: the shell's phone view does not offer this page. It needs sessions' reads
-  opened to the phone.
 
 ## In the Claude apps
 
@@ -1434,7 +1459,7 @@ id or text read.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.11/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.12/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -1530,4 +1555,4 @@ counts as part of it. It changes text, so a caller that redacts runs it as
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.11/packages/sessions/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.12/packages/sessions/LICENSE).

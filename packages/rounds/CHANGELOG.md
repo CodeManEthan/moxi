@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.6 (2026-12-18)
+
 - A round's own step gets a scratch folder at `<cache dir>/step-scratch/<project>/<slug>/<step>`,
   with a `.rounds-step` marker naming the round, step, host and time. The read API gains
   `make_step_scratch(name, step)` at interface 8, its one writing call, which makes the

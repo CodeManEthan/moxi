@@ -24,21 +24,21 @@ classifiers = [
 # mcp is the SDK comms' tools are served with, from the daemon alone, and uvicorn the
 # HTTP server the daemon starts it on: required, since the tools are how a session's
 # model sends; `[mcp] enabled = false` turns them off.
-dependencies = ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.5,<0.3", "keyring>=25", "psutil>=5.9",
+dependencies = ["moxi>=0.1.14,<0.2", "moxi-turns>=0.2.11,<0.3", "keyring>=25", "psutil>=5.9",
                 "mcp>=2.3,<3", "uvicorn>=0.54,<1"]
 
 [project.optional-dependencies]
 # `moxi-comms-codex` launches each Codex session through turns' Codex host, whose
 # app-server link needs `websockets`: turns' own `codex` extra, which this one installs.
-codex = ["moxi-turns[codex]>=0.2.5,<0.3"]
+codex = ["moxi-turns[codex]>=0.2.11,<0.3"]
 # Headless adapters record each turn's outcome through launcher's interface 4 so the
 # run queue can distinguish completed work from a harness error. A grant claimed for
 # a launcher run is revoked when that launch has ended; comms reaches the launch log
 # only through moxi.modules.load("launcher", interface=2).
-launcher = ["moxi-launcher>=0.1.4,<0.2"]
+launcher = ["moxi-launcher>=0.1.5,<0.2"]
 # The cold-send hold reads each agent's prompt cache through the cache module, an
 # optional Moxi module comms reaches only through moxi.modules.load("cache").
-cache = ["moxi-cache>=0.1,<0.2"]
+cache = ["moxi-cache>=0.1.8,<0.2"]
 # The browser UI shell: with it, comms' panel and its roster of agents show there.
 ui = ["moxi-ui>=0.2.9,<0.3"]
 # The public MCP host: with it, comms' four tools reach the Claude apps through the host,
@@ -51,10 +51,10 @@ connector = ["moxi-connector>=0.1.2,<0.2", "python-stdnum>=2.2", "moxi-comms[sec
 # secrets with its personal-data set: the chat redaction of the `startup` tool's mail
 # section, which comms reaches only through moxi.modules.load("secrets"). The `connector`
 # extra brings it; without secrets the section is off.
-secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
+secrets = ["moxi-secrets[personal-data]>=0.1.1,<0.2"]
 # The services module: with it, a doctor fix that restarts comms' daemon names services'
 # restart verb. comms reaches it only through moxi.modules.load("services").
-services = ["moxi-services>=0.1,<0.2"]
+services = ["moxi-services>=0.1.3,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -123,12 +123,15 @@ comms = "moxi_comms.connector:PROVIDER"
 # read, so projects is named as well. The connector provider's tests run it against the
 # real host, so the `connector` extra is named too, with secrets' `re2` engine: without
 # it secrets scans in a child process whose start can outlast a scan's deadline, and
-# whose thread outlives the test. The headless adapters' tests record each turn through
-# launcher's interface 4, so the `launcher` extra is named as well.
+# whose thread outlives the test. `google-re2` is named itself too, with the floor and
+# marker of that extra: the release test installs only a dev group's third-party entries,
+# so there the extra goes with moxi-secrets. The headless adapters' tests record each turn
+# through launcher's interface 4, so the `launcher` extra is named as well.
 dev = ["pytest", "websockets>=17.0.1", "moxi-cache>=0.1,<0.2", "moxi-dev",
        "moxi-ui[testing]", "playwright>=1.56,<2", "httpx2>=2.16,<3",
        "moxi-projects>=0.1.4,<0.2", "moxi-comms[connector]", "moxi-comms[launcher]",
-       "moxi-secrets[re2]>=0.1,<0.2"]
+       "moxi-secrets[re2]>=0.1,<0.2",
+       "google-re2>=1.1; platform_python_implementation == 'CPython' and python_version < '3.15'"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

@@ -193,12 +193,15 @@ def test_the_gate_matrix_passes():
     assert LB.gate_matrix(ROUTES)
 
 
-def test_the_page_declares_eight_reads_and_nothing_the_gateways():
+def test_the_page_declares_nine_reads_and_one_gateway_read():
     routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]}
     assert set(routes) == {"/api/window", "/api/subagents", "/api/list", "/api/more",
-                           "/api/session", "/api/folders", "/api/projects", "/api/shells"}
+                           "/api/session", "/api/folders", "/api/projects", "/api/shells",
+                           "/api/phone"}
     assert all(r["kind"] == "read" for r in routes.values())
-    assert not any(r["gateway"] or r["stream"] or r["confirmed"] for r in routes.values())
+    assert [path for path, r in routes.items() if r["gateway"]] == ["/api/phone"]
+    assert not any(r["stream"] or r["confirmed"] for r in routes.values())
+    assert set(routes["/api/phone"]["returns"]) == {"shape"}
     assert set(routes["/api/window"]["query"]) == {"harness", "session", "agent", "turns",
                                                   "before"}
     assert set(routes["/api/subagents"]["query"]) == {"harness", "session"}
@@ -299,7 +302,7 @@ def test_each_component_is_a_built_asset_of_the_page():
         assert decl["script"] in exported["assets"]
     assert {r["path"] for r in exported["routes"]} == {
         "/api/window", "/api/subagents", "/api/list", "/api/more", "/api/session",
-        "/api/folders", "/api/projects", "/api/shells"}
+        "/api/folders", "/api/projects", "/api/shells", "/api/phone"}
     assert LB.gate_matrix(page.PAGE)
 
 

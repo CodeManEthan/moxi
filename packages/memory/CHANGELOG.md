@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-18)
+
 - `moxi memory snapshot add NAME --at TIME` cuts a memory snapshot: a named, read-only
   copy of what recall reads as it stood just before a moment, for hand tests whose
   prompt later sessions have already seen. It holds a copy of the index trimmed to the

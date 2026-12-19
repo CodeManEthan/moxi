@@ -152,6 +152,11 @@ def _before(harness: str, before: str | None) -> Any:
 
 # -- the reads ------------------------------------------------------------------------------
 
+def phone(call: Any) -> dict[str, Any]:
+    """`GET /api/phone`: nothing private; its gateway flag mounts the page for a phone."""
+    return {"shape": SHAPE}
+
+
 def window(call: Any) -> dict[str, Any]:
     """`GET /api/window?harness=&session=[&agent=][&turns=][&before=]`: the session's last
     `turns` turns (5 unless asked), or the turns before `before`."""
@@ -520,5 +525,5 @@ def _log_unread_once(unread: list[dict[str, Any]]) -> None:
 
 
 __all__ = ["PROJECTS_INTERFACE", "PROJECTS_OFF", "PROJECTS_UNREADABLE",
-           "SESSIONS_UNREADABLE", "work_dirs", "listing", "more", "projects", "session",
+           "SESSIONS_UNREADABLE", "phone", "work_dirs", "listing", "more", "projects", "session",
            "subagents", "view_row", "window"]

@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import stat
+import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,8 @@ from moxi_ui.gateway.address import REFUSED
 from moxi_ui.gateway.audit import Audit, read_rows
 from moxi_ui.gateway.devices import Devices
 from moxi_ui.gateway.doctor import Facts
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @dataclass(frozen=True)
@@ -565,14 +568,17 @@ def test_the_doctor_names_a_copy_of_the_retired_origins_it_cant_read(monkeypatch
 
 
 def test_the_command_that_raises_an_installed_tunnel(tmp_path):
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    [wanted] = project["optional-dependencies"]["tunnel"]
+    assert wanted.startswith("moxi-tunnel>=")
     (tmp_path / "uv-receipt.toml").write_text("[tool]\n")
     assert doctor.raise_tunnel(str(tmp_path)) == "uv tool upgrade moxi"
     plain = tmp_path / "plain"
     plain.mkdir()
     text = doctor.raise_tunnel(str(plain), which=lambda name: "/bin/uv", python="/env/python")
-    assert text == "uv pip install --python /env/python 'moxi-tunnel>=0.2,<0.3'"
+    assert text == f"uv pip install --python /env/python '{wanted}'"
     text = doctor.raise_tunnel(str(plain), which=lambda name: None, python="/env/python")
-    assert text == "/env/python -m pip install 'moxi-tunnel>=0.2,<0.3'"
+    assert text == f"/env/python -m pip install '{wanted}'"
 
 
 def test_the_installer_counts_any_installed_tunnel_as_the_extra():
