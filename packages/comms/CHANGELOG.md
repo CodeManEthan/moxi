@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.3 (2026-12-19)
+
 - When mail can no longer wake the chat in the Claude apps, comms says so. Each answer of
   its four connector tools ends with one line telling that chat to call `startup` with its
   own current session id; a send to the name answers `waiting` with the reason, where it

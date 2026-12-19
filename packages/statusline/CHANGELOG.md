@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2 (2026-12-19)
+
 - The module is as it was in 0.1.1, which never reached PyPI: one of its tests was out of
   date and stopped the release. The test is fixed.
 
