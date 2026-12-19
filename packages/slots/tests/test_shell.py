@@ -433,7 +433,7 @@ def test_a_home_pane_is_starting_under_a_start_steps_name_in_any_case(command, w
     (["/usr/bin/systemd-run", "--user", "--scope", "--", "/env/bin/python", *LOGIN], True),
     (["/env/bin/python", "-P", "/env/_bind.py", "--", *LOGIN], True),
     ([], True),
-    (None, True),
+    (None, None),
     (LOGIN, False),
     (["-zsh"], False),
     (["/bin/zsh", "-c", "exec fish -i"], False)])
@@ -461,6 +461,16 @@ def test_await_shells_returns_once_each_home_pane_is_past_its_start(monkeypatch,
     monkeypatch.setattr(slots.time, "sleep", lambda s: None)
     slots.await_shells([1, 2], wait=60.0)
     assert len(seen) == 3
+
+
+def test_await_shells_does_not_wait_long_for_a_command_line_nobody_can_read(
+        monkeypatch, words):
+    seen = []
+    words(None, None, ["zsh", "-c", f"exec {SHELL_SCRIPT}"], *[None] * 20)
+    monkeypatch.setattr(panes, "read", lambda: seen.append(1) or [home_pane("zsh")])
+    monkeypatch.setattr(slots.time, "sleep", lambda s: None)
+    slots.await_shells([1], wait=60.0)
+    assert len(seen) == 3 + slots.UNREAD_LOOKS
 
 
 def test_await_shells_gives_up_at_its_wait(monkeypatch):

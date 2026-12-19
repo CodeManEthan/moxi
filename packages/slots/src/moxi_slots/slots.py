@@ -128,6 +128,10 @@ def make_session(number: int) -> None:
 #: pane runs a shell that execs `moxi-slots-shell` (and, under the pane cap, `systemd-run`
 #: and the binder) before the slot's own shell.
 SHELL_WAIT = 2.0
+#: Looks in a row at which `create` still takes a pane for starting while the command line
+#: of its process can't be read. An exec is over by then; a system that never shows it
+#: must not cost every slot the whole wait.
+UNREAD_LOOKS = 5
 
 
 def _start_step(program: str) -> bool:
@@ -138,7 +142,7 @@ def _start_step(program: str) -> bool:
     return name in (shell.SCRIPT, "systemd-run") or name.startswith(("python", "tmux"))
 
 
-def _starting(pane: panes.Pane) -> bool:
+def _starting(pane: panes.Pane) -> bool | None:
     """Whether a live home pane is still in one of its start's steps: tmux before its
     exec, the shell tmux runs `moxi-slots-shell` with, Python running that or the binder,
     `systemd-run`, or an exec from one to the next.
@@ -146,7 +150,8 @@ def _starting(pane: panes.Pane) -> bool:
     The first shell has the finished shell's name, so the command line of the pane's
     process is read too. It is read after `pane` was, so it shows the same step or a later
     one. A live process with an empty command line is in an exec; one whose command line
-    can't be read counts as starting only under the shell's own name."""
+    can't be read is past its start under another program's name, and under the shell's own
+    can't be told (None)."""
     if pane.dead:
         return False
     if _start_step(pane.command):
@@ -155,7 +160,7 @@ def _starting(pane: panes.Pane) -> bool:
         return False
     words = proc.cmdline(pane.pid)
     if words is None:
-        return panes.runs_shell(pane)
+        return None if panes.runs_shell(pane) else False
     return (not words or _start_step(words[0])
             or any(shell.SCRIPT in word for word in words))
 
@@ -164,10 +169,17 @@ def await_shells(numbers: Iterable[int], *, wait: float = SHELL_WAIT) -> None:
     """Return once the home pane of each slot in `numbers` is past its start (it runs its
     shell, another program, or has died), or after `wait` seconds."""
     names = {session_name(n) for n in numbers}
+    unread = dict.fromkeys(names, 0)
+
+    def starting(pane: panes.Pane) -> bool:
+        found = _starting(pane)
+        unread[pane.session] = unread[pane.session] + 1 if found is None else 0
+        return unread[pane.session] < UNREAD_LOOKS if found is None else found
+
     deadline = time.monotonic() + wait
     while names:
         names &= {p.session for p in panes.read()
-                  if p.home and p.session in names and _starting(p)}
+                  if p.home and p.session in names and starting(p)}
         if not names or time.monotonic() >= deadline:
             return
         time.sleep(0.02)
