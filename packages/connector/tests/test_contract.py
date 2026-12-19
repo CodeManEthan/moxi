@@ -11,7 +11,7 @@ def test_the_package_keeps_the_module_contract():
     assert [str(finding) for finding in check(ROOT)] == []
 
 
-def test_interfaces_one_through_eight_are_the_provider_module():
+def test_every_interface_is_the_provider_module():
     from moxi import modules
 
     import moxi_connector.provider as provider
@@ -51,3 +51,15 @@ def test_highest_interface_offers_restart_activity_on_the_context():
 
     assert ctx._tracked == [True]
     assert list(ctx._did.values()) == ["sent msg 13"]
+
+
+def test_interface_nine_adds_one_fixed_reply_line_to_a_provider():
+    from moxi import modules
+
+    from moxi_connector import module
+
+    assert 9 in module.INTERFACES
+    api = modules.load("connector", interface=9).api
+    provider = api.Provider(reply_key="wake", reply_line=lambda _identity: None)
+    assert provider.reply_key == "wake"
+    assert provider.reply_line(None) is None

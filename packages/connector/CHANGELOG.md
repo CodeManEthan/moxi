@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Provider interface 9 lets a module declare one bounded reply line under a fixed key.
+  Every tool answer can carry the line without waiting more than 0.2 seconds for all
+  providers together; a late, failed or invalid provider never replaces the answer.
+  Answers given at the same time under one identity share one call, and a call past its
+  wait is not started again until it ends. Listed output schemas admit exactly the
+  declared keys.
+- The call log records the bounded, cleaned names of request headers and top-level
+  `_meta` fields of signed-in requests once per new set, never their values, so an
+  operator can see whether an app names the chat making a call. Names that hold a session
+  id or a token are counted and left out.
+
 ## 0.1.2 (2026-12-18)
 
 - The test environment installs every module connector's tests reach (the cache, the

@@ -159,6 +159,7 @@ import secrets
 import shutil
 import string
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -288,12 +289,47 @@ def idle_from_status(status: int, body, session_id: str) -> bool:
     return isinstance(entry, dict) and entry.get("type") == "idle"
 
 
+def _overlay_config(base: Mapping, additions: Mapping) -> dict:
+    """Lay `additions` over a config object, recursively where both sides are tables.
+
+    OpenCode merges its config files this way. Keeping that shape here lets a host add
+    instructions, MCP servers and permission rows without dropping unrelated settings in
+    an exported ``OPENCODE_CONFIG_CONTENT`` object.
+    """
+    config = dict(base)
+    for key, value in additions.items():
+        before = config.get(key)
+        config[key] = _overlay_config(before, value) \
+            if isinstance(before, Mapping) and isinstance(value, Mapping) else value
+    return config
+
+
+def config_content(env: Mapping[str, str], *, variable: str = "OPENCODE_CONFIG_CONTENT"
+                   ) -> dict:
+    """The JSON object `variable` exports, or an empty object when it is absent or
+    empty, as OpenCode reads it.
+
+    The error deliberately names only the variable, never its value.
+    """
+    text = env.get(variable)
+    if not text:
+        return {}
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{variable} must be a JSON object") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"{variable} must be a JSON object")
+    return value
+
+
 def launch_config(options: Mapping, instructions_path: Path | None,
-                  instruction_files: Sequence[str] = ()) -> dict:
-    """What `OPENCODE_CONFIG_CONTENT` carries: the caller's `options` unchanged, with
-    turns' `instructions` file first when there is one, followed by the caller's
+                  instruction_files: Sequence[str] = (), *, base: Mapping | None = None
+                  ) -> dict:
+    """What `OPENCODE_CONFIG_CONTENT` carries: the caller's config underneath `options`,
+    with turns' `instructions` file first when there is one, followed by the caller's
     instruction files."""
-    config = dict(options)
+    config = _overlay_config(base or {}, options)
     instructions = [str(instructions_path)] if instructions_path is not None else []
     instructions += [str(path) for path in instruction_files]
     if instructions:
@@ -384,18 +420,43 @@ def default_agent_model(config) -> dict | None:
     return {"agent": name, "model": model}
 
 
-def run_opencode(binary: str, args: Sequence[str], *, env: Mapping, cwd: str
+#: What `run_opencode` gives as the exit code of a command that didn't end.
+COULD_NOT_RUN, TIMED_OUT = -1001, -1002
+
+
+def run_opencode(binary: str, args: Sequence[str], *, env: Mapping, cwd: str,
+                 timeout_s: float = READ_TIMEOUT_S, waiting: str | None = None,
+                 include_stderr: bool = False,
                  ) -> tuple[int, str]:
-    """`binary args` with `env` in `cwd`, within `READ_TIMEOUT_S`: its exit code and
-    stdout, or `(-1, "")` when it could not be run."""
+    """`binary args` with `env` in `cwd`, within `timeout_s`: its exit code and stdout (after
+    its stderr with `include_stderr`), `(COULD_NOT_RUN, "")`, or `(TIMED_OUT, "")` once the
+    time is up and everything the command started has been ended. `waiting` is printed once
+    the command has taken five seconds."""
+    from moxi import proc
+
+    timer = threading.Timer(5, lambda: print(waiting, file=sys.stderr, flush=True)) \
+        if waiting is not None and timeout_s > 5 else None
+    if timer is not None:
+        timer.start()
     try:
-        done = subprocess.run([binary, *args], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", env=dict(env), cwd=cwd,
-                              timeout=READ_TIMEOUT_S, stdin=subprocess.DEVNULL, check=False)
+        done = proc.run([binary, *args], timeout_s=timeout_s, env=dict(env), cwd=cwd,
+                        end_tree=True)
+    except subprocess.TimeoutExpired:
+        return TIMED_OUT, ""
     except (OSError, subprocess.SubprocessError) as exc:
         log.warning("opencode %s could not be run: %s", " ".join(args), exc)
-        return -1, ""
-    return done.returncode, done.stdout or ""
+        return COULD_NOT_RUN, ""
+    finally:
+        if timer is not None:
+            timer.cancel()
+
+    def text(value) -> str:
+        return value.decode("utf-8", errors="replace") \
+            if isinstance(value, bytes) else (value or "")
+
+    stdout = text(done.stdout)
+    output = f"{text(done.stderr)}\n{stdout}" if include_stderr else stdout
+    return done.returncode, output
 
 
 def resolve_binary(path: str | None = None) -> str | None:
@@ -413,14 +474,10 @@ def version_text(binary: str) -> str | None:
     """The first line `binary --version` prints, stripped: `1.18.34` on OpenCode 1,
     `opencode v2.4.3` on OpenCode 2. None when it can't be run, exits non-zero or
     prints nothing."""
-    try:
-        done = subprocess.run([binary, "--version"], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", check=False,
-                              timeout=VERSION_TIMEOUT_S, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    lines = done.stdout.strip().splitlines()
-    return lines[0].strip() if done.returncode == 0 and lines else None
+    code, output = run_opencode(binary, ["--version"], env=os.environ,
+                                cwd=os.getcwd(), timeout_s=VERSION_TIMEOUT_S)
+    lines = output.strip().splitlines()
+    return lines[0].strip() if code == 0 and lines else None
 
 
 def major_version(text: str | None) -> int | None:
@@ -2005,6 +2062,7 @@ def _close_hosts() -> None:
 atexit.register(_close_hosts)
 
 __all__ = [
+    "config_content",
     "launch",
     "launch_args",
     "launch_config",
