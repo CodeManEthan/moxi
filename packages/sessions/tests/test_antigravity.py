@@ -1,8 +1,7 @@
-"""Antigravity's reader gives a prompt and a model's response as messages, tool
-calls and a request, keeps every record it doesn't map as an
-`unmapped` record with no content, and reads a conversation's subagent tracking files on a
-whole read. Every fixture is shaped like what Antigravity writes; none is a real
-conversation."""
+"""Antigravity's reader gives a prompt, a model's response and a tool output as messages,
+tool calls, tool results and requests, keeps every record it doesn't map as an `unmapped`
+record with no content, and reads a conversation's subagent tracking files on a whole read.
+Every fixture is shaped like what Antigravity writes; none is a real conversation."""
 
 from __future__ import annotations
 
@@ -15,7 +14,7 @@ from moxi_sessions import antigravity
 from moxi_sessions.find import sources
 from moxi_sessions.read import records, records_back, records_since, window
 from moxi_sessions.shape import (ANTIGRAVITY, UNKNOWN, Malformed, Message, Request,
-                                 ToolCall, Unmapped, from_json, to_json)
+                                 ToolCall, ToolResult, Unmapped, from_json, to_json)
 from moxi_sessions.view import view_row, whole
 from moxi_sessions.writer import MODEL, UNKNOWN_WRITER, writer
 
@@ -46,7 +45,7 @@ ENTRIES = [
     {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:04Z", "step_index": 1,
      "model": "model-a", "input_tokens": 3, "output_tokens": 2, "status": "DONE",
      "source": "MODEL", "content": SECRET},
-    {"type": "GENERIC", "created_at": "2026-12-01T01:02:05Z", "step_index": 2,
+    {"type": "SYSTEM_MESSAGE", "created_at": "2026-12-01T01:02:05Z", "step_index": 2,
      "status": "RUNNING", "tool_call_id": "call-1",
      "args": {"command": SECRET, "id": "inner-1", "status": "inner"},
      "env": {"HOME": "/home/you", "PATH": "/usr/bin"},
@@ -98,13 +97,13 @@ def test_a_prompt_whose_content_isnt_text_isnt_recognised():
 
 
 def test_a_record_it_doesnt_map_keeps_type_key_names_and_metadata_values():
-    [record] = _feed({"type": "GENERIC", "created_at": "2026-12-01T01:02:05Z",
+    [record] = _feed({"type": "CHECKPOINT", "created_at": "2026-12-01T01:02:05Z",
                       "step_index": 4, "status": "RUNNING", "id": "rec-1",
                       "tool_call_id": "call-1", "conversationLink": "conv-2",
                       "parentId": "conv-1", "finished_at": None, "is_ok": True,
                       "content": SECRET})
     assert isinstance(record, Unmapped) and record.kind == "unmapped"
-    assert record.raw_kind == "GENERIC" and record.turn_id == 4
+    assert record.raw_kind == "CHECKPOINT" and record.turn_id == 4
     assert record.time != UNKNOWN and record.linked is None
     assert record.keys == ("type", "created_at", "step_index", "status", "id",
                            "tool_call_id", "conversationLink", "parentId", "finished_at",
@@ -117,7 +116,7 @@ def test_a_record_it_doesnt_map_keeps_type_key_names_and_metadata_values():
 
 @pytest.mark.parametrize("value", [SECRET, "x" * 65, "", "two\twords", {"a": 1}, [1]])
 def test_a_metadata_key_with_a_value_that_isnt_one_word_gives_its_name_alone(value):
-    [record] = _feed({"type": "GENERIC", "status": value})
+    [record] = _feed({"type": "CHECKPOINT", "status": value})
     assert "status" in record.keys
     assert "status" not in record.meta
 
@@ -136,7 +135,7 @@ def test_an_object_gives_its_key_names_one_level_down_and_no_values():
 
 def test_an_object_gives_at_most_its_cap_of_key_names():
     inner = {f"field_{n:02}": n for n in range(30)}
-    [record] = _feed({"type": "GENERIC", "detail": inner})
+    [record] = _feed({"type": "CHECKPOINT", "detail": inner})
     below = [key for key in record.keys if key.startswith("detail.")]
     assert len(below) == antigravity.KEYS_MAX
 
@@ -211,6 +210,63 @@ def test_a_responses_calls_come_after_the_request_before_and_before_their_own(tm
         assert [getattr(r, "request_id", None) or r.call_id for r in back] == got[::-1]
     batch = records_since(_source(tmp_path), kinds=kinds)
     assert [getattr(r, "request_id", None) or r.call_id for r in batch.records] == got
+
+
+def _output(step, content, **more):
+    return {"type": "GENERIC", "created_at": "2026-12-01T01:02:05Z", "step_index": step,
+            "source": "MODEL", "status": "DONE", "content": content, **more}
+
+
+@pytest.mark.parametrize("status", ["DONE", "RUNNING"])
+def test_a_tool_output_is_a_tool_result_named_by_its_own_step(status):
+    [record] = _feed(_output(5, "caf\u00e9\n", status=status))
+    assert isinstance(record, ToolResult)
+    assert (record.call_id, record.output, record.size_bytes) == ("step:5", "caf\u00e9\n", 6)
+    assert record.is_error is UNKNOWN and record.raw_kind == "GENERIC"
+    assert record.turn_id == 5 and record.time == 1796086925.0
+
+
+def test_a_tool_output_with_no_content_is_empty_and_one_that_isnt_text_isnt_recognised():
+    [empty] = _feed(_output(5, None))
+    assert isinstance(empty, ToolResult) and empty.output == "" and empty.size_bytes == 0
+    [odd] = _feed(_output(5, {"text": SECRET}))
+    assert isinstance(odd, Unmapped) and SECRET not in json.dumps(to_json(odd))
+
+
+def test_a_tool_output_with_no_step_number_has_no_known_call_id():
+    [record] = _feed(_output(None, "out"))
+    assert isinstance(record, ToolResult) and record.call_id is UNKNOWN
+
+
+#: Two responses, the first with two calls whose outputs come at the two steps after it.
+PAIRED = [
+    {"type": "USER_INPUT", "created_at": "2026-12-01T01:02:03Z", "step_index": 3,
+     "content": "<USER_REQUEST>\ngo\n</USER_REQUEST>"},
+    RESPONSE, _output(5, "text of a"), _output(6, "a.txt"),
+    {"type": "SYSTEM_MESSAGE", "step_index": 7, "content": SECRET},
+    {**RESPONSE, "step_index": 8, "tool_calls": [{"name": "run_command", "args": {}}]},
+    _output(9, "done"),
+]
+
+
+def test_each_output_has_the_id_of_its_call_in_one_read_and_across_small_batches(tmp_path):
+    _conversation(tmp_path, PAIRED)
+    source = _source(tmp_path)
+    whole_read = records_since(source)
+    assert whole_read.complete
+    calls = {r.call_id: r.name for r in whole_read.records if isinstance(r, ToolCall)}
+    outputs = {r.call_id: r.output for r in whole_read.records if isinstance(r, ToolResult)}
+    assert calls == {"step:5": "view_file", "step:6": "run_command", "step:9": "run_command"}
+    assert outputs == {"step:5": "text of a", "step:6": "a.txt", "step:9": "done"}
+    got, cursor, batches = [], None, 0
+    while True:
+        batch = records_since(source, cursor, max_bytes=1)
+        got.extend(batch.records)
+        cursor, batches = batch.cursor, batches + 1
+        if batch.complete:
+            break
+        assert batches < 20
+    assert batches == len(PAIRED) and tuple(got) == whole_read.records
 
 
 def test_the_unmapped_record_survives_its_json_form():

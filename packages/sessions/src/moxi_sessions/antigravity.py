@@ -9,15 +9,18 @@ A record's `type` says how it maps:
   model and tokens. The request comes last, so a response's calls stand between the
   request before it and its own. A response whose model or token counts can't be read
   gives a malformed record in the request's place.
+* `GENERIC` is a tool result whose output is its `content`. Whether the tool failed is
+  unknown: the store's `status` isn't known to say so.
 
 The store gives a tool output no call id, but the output of a response's i-th call (from
 0) is the record i + 1 steps after the response. So the id of that call is
-`step:<response's step + 1 + i>` (`step_id`), made from its own line alone. An entry of
+`step:<response's step + 1 + i>` (`step_id`), and the id of an output is `step:<its own
+step>`: each is made from its own line alone. An entry of
 `tool_calls` that isn't an object keeps its place, as a call with no known name. Without
 a step number the ids are unknown.
 
-A `USER_INPUT` whose `content` is neither text nor missing isn't recognised. That one, and
-every record of another type, is kept as an `unmapped` record (`shape.Unmapped`) that
+A `USER_INPUT` or `GENERIC` whose `content` is neither text nor missing isn't recognised.
+Such a one, and every record of another type, is kept as an `unmapped` record (`shape.Unmapped`) that
 shows no content, tool input or tool output:
 
 * `raw_kind` is the record's `type`.
@@ -63,7 +66,7 @@ from typing import Any
 
 from .claude import parse_timestamp
 from .shape import (BAD_STRUCTURE, NOT_OBJECT, UNDECODABLE, UNKNOWN, Malformed, Message,
-                    Request, ToolCall, Unmapped, tool_summary)
+                    Request, ToolCall, ToolResult, Unmapped, tool_summary)
 
 #: The most key names a record gives, and an object in it.
 TOP_KEYS_MAX = 64
@@ -134,6 +137,10 @@ class Mapper:
         if kind == "USER_INPUT" and content is not None:
             return [Message(**common, role="user", text=request_text(content),
                             injected=UNKNOWN)]
+        if kind == "GENERIC" and content is not None:
+            return [ToolResult(**common, call_id=step_id(entry.get("step_index")),
+                               output=content,
+                               size_bytes=len(content.encode("utf-8", "surrogatepass")))]
         if kind != "PLANNER_RESPONSE":
             return [Unmapped(**common, keys=names(entry), meta=metadata(entry))]
         return [*_said(entry, common), *_calls(entry, common),
