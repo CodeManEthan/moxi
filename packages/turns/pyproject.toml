@@ -54,8 +54,10 @@ turns = "moxi_turns.guards"
 
 [dependency-groups]
 # moxi-ui's pytest plugin runs turns' page in a real shell; its testing extra brings the
-# browser. The browser tests import Playwright themselves, so it is named too.
-dev = ["pytest", "moxi-dev", "websockets>=17.0.1", "moxi-ui[testing]", "playwright>=1.56,<2"]
+# browser. The browser tests import Playwright themselves, so it is named too. One test
+# installs comms and notes beside turns, so a change to either runs it.
+dev = ["pytest", "moxi-dev", "websockets>=17.0.1", "moxi-ui[testing]", "playwright>=1.56,<2",
+       "moxi-comms", "moxi-notes"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

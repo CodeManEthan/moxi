@@ -1993,7 +1993,9 @@ ui = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "moxi-comms" },
     { name = "moxi-dev" },
+    { name = "moxi-notes" },
     { name = "moxi-ui", extra = ["testing"] },
     { name = "playwright" },
     { name = "pytest" },
@@ -2011,7 +2013,9 @@ provides-extras = ["codex", "ui"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "moxi-comms", editable = "packages/comms" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-notes", editable = "packages/notes" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "pytest" },
@@ -2048,6 +2052,7 @@ tunnel = [
 dev = [
     { name = "cryptography" },
     { name = "moxi-dev" },
+    { name = "moxi-launcher" },
     { name = "moxi-ui", extra = ["gateway", "testing"] },
     { name = "pytest" },
 ]
@@ -2072,6 +2077,7 @@ provides-extras = ["testing", "gateway", "tunnel"]
 dev = [
     { name = "cryptography", specifier = ">=46" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-launcher", editable = "packages/launcher" },
     { name = "moxi-ui", extras = ["testing", "gateway"], editable = "packages/ui" },
     { name = "pytest" },
 ]
