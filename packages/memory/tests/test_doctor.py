@@ -307,24 +307,25 @@ def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():
         fh.write("[features]\nlocal_thread_store_compression = true\n")
     row = by_name()["retention"]
     assert row.state == "warn"
-    os.makedirs(api.root("muse"))           # Muse has a store here, and Grok none
+    os.makedirs(api.root("muse"))           # the other two have no store here
     row = by_name()["retention"]
-    harnesses = set(settings.read()["harnesses"]) - {"grok"}
+    harnesses = set(settings.read()["harnesses"]) - {"grok", "antigravity"}
     items = api.retention()
     assert row.detail == "; ".join(item.brief for item in items if item.harness in harnesses)
     assert "Muse Code" in row.detail and "Grok Build" not in row.detail
+    assert "Antigravity" not in row.detail
 
 
-# -- Grok and Muse ---------------------------------------------------------------------------
+# -- Grok, Muse and Antigravity --------------------------------------------------------------
 
-def test_no_row_names_either_where_it_has_no_store():
+def test_no_row_names_one_of_the_three_where_it_has_no_store():
     said = [by_name()]
     ingest_one()
     said.append(by_name())
     for rows in said:
         for name, row in rows.items():
             text = f"{row.detail} {row.fix}".lower()
-            assert "grok" not in text and "muse" not in text, name
+            assert not any(h in text for h in ("grok", "muse", "antigravity")), name
     assert said[1]["ingest"].state == said[1]["folders"].state == said[1]["start"].state == "ok"
     write_config("memory", 'harnesses = ["grok"]\n')
     rows = by_name()

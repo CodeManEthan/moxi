@@ -497,11 +497,12 @@ def test_status_counts_a_harness_with_no_root_as_nothing_behind(capsys):
     run()                              # the Codex and OpenCode roots are not there
     code, out, _ = memory(capsys, "status", "--json")
     assert json.loads(out)["backlog"] == {"claude": 0, "codex": 0, "opencode": 0, "pi": 0,
-                                          "grok": 0, "muse": 0}
+                                          "grok": 0, "muse": 0, "antigravity": 0}
     code, out, _ = memory(capsys, "status")
     assert "root not listable" not in out
-    # with no store here, `--json` alone names Grok and Muse
-    assert "pi 0" in out and "grok" not in out.lower() and "muse" not in out.lower()
+    # with no store here, `--json` alone names Grok, Muse and Antigravity
+    assert "pi 0" in out
+    assert not any(name in out.lower() for name in ("grok", "muse", "antigravity"))
     os.makedirs(sessions.root("grok"))
     run(config=config(harnesses=["claude", "grok"]))
     code, out, _ = memory(capsys, "status")

@@ -37,9 +37,9 @@ produced, written in the same transaction. A cursor sessions can't trust restart
 read, and the key's replace rule makes that harmless: a row whose key is stored is
 replaced only when its text differs.
 
-**Files read whole.** Nothing says a Grok or Muse file only grows, so a source of a
-harness in `WHOLE_READ` is never read from a cursor. Whoever asks, `read_source` reads it
-from its start to its end, with no secret-path call known beforehand, and then, in one
+**Files read whole.** Nothing says a Grok, Muse or Antigravity file only grows, so a source
+of a harness in `WHOLE_READ` is never read from a cursor. Whoever asks, `read_source` reads
+it from its start to its end, with no secret-path call known beforehand, and then, in one
 transaction, leaves the index holding for it exactly what that read gave: the rows, tails
 and secret-path calls the read didn't give go, the rest are written where any column
 differs, and the cursor and reuse value are stored. A source's rows and tails are those
@@ -275,7 +275,7 @@ class Role:
 SESSIONS_INTERFACE = 8
 #: The harnesses whose files are read whole (the module's "Files read whole"), each with
 #: the sessions interface from which its reader is right.
-WHOLE_READ = {"grok": 13, "muse": 13}
+WHOLE_READ = {"grok": 13, "muse": 13, "antigravity": 15}
 
 
 def _api():
