@@ -13,13 +13,15 @@
   longer takes a read that ends on such a prompt for a catch-up, so it can fire then.
 - Grok Build's and Muse Code's answers and thoughts are the model's: `injected` is false,
   and `writer` gives `model` where it gave `harness`. The connector's `read_session` shows
-  their text where it gave one line with a size. A prompt's writer stays `unknown`.
+  an answer's text where it gave one line with a size, and a thought, which it left out,
+  when `thoughts` is asked for. A prompt's writer stays `unknown`.
 - `session_of` gives a Muse Code session's id for a path at or under its folder, where it
   gave the month's folder, and None for the root and the date folders.
 - A Muse Code session whose route facts record no `cwd` takes its workspace root as its
   folder. Most Muse sessions had no folder; they now show one on the Sessions page and in
-  `moxi sessions list`, and fall under its project there. usage's project figures count
-  one from the next time usage reads its file.
+  `moxi sessions list`, and fall under its project there. The page offers such a session's
+  resume command, `muse resume <id>`, to run in that folder, where it offered none. usage's
+  project figures count one from the next time usage reads its file.
 
 ## 0.2.12 (2026-12-18)
 
