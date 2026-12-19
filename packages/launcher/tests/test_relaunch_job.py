@@ -1151,6 +1151,160 @@ def test_only_a_self_run_owes_a_note(conn):
     assert not notices.owes_note(repair, "not-exited", [])
 
 
+# -- the person's window and a later turn, for a self run ----------------------------------
+
+
+class TurnStarted:
+    """turns' `turn.started`: `by` names the delivery that opened the turn, or None."""
+
+    def __init__(self, number, by=None, command=None):
+        self.turn_number, self.command = number, command
+        self.deliveries = () if by is None else (by,)
+
+
+class TurnEnded:
+    def __init__(self, number):
+        self.turn_number = number
+
+
+def open_turn(number, *, started_at=None, by=None):
+    """The facts while turn `number` runs, opened by the delivery `by` (None: by none)."""
+    read = facts(turn_open=True, number=number, session_id=SID)
+    read.turn = SimpleNamespace(turn_id="t", opening=by, command=None,
+                                started_at=time.time() if started_at is None else started_at)
+    return read
+
+
+def after_turn(number, *, ended_at=None, session_id=SID):
+    """The facts once turn `number` has ended."""
+    read = facts(number=number, session_id=session_id)
+    read.ended_at = time.time() if ended_at is None else ended_at
+    return read
+
+
+class SteppedWatch(FakeWatch):
+    """A watch whose session changes a step at a time: each step waits until the job has
+    read the session, sets its facts, then sends its event (None: the facts alone move)."""
+
+    def __init__(self, session, steps):
+        super().__init__(session.now)
+        self.session, self.steps = session, steps
+
+    def __iter__(self):
+        while self.steps and not self._closed.is_set():
+            self.session.was_read.wait(5)
+            self.session.was_read.clear()
+            self.session.now, event = self.steps.pop(0)
+            if event is not None:
+                yield event
+        self._closed.wait(5)
+
+
+class TalkedTo(FakeSession):
+    """A session whose facts start as `now` and move by `steps`, (facts, event) pairs."""
+
+    def __init__(self, now, steps=(), **kw):
+        super().__init__(**kw)
+        self.now, self.steps = now, list(steps)
+        self.was_read = threading.Event()
+
+    def facts(self):
+        self.was_read.set()
+        return self.now
+
+    def watch(self):
+        return SteppedWatch(self, self.steps)
+
+
+def waits(conn, run):
+    return [e.detail["word"] for e in store.run_events(conn, run.run_id) if e.kind == "wait"]
+
+
+def asked_in(conn, run, *, no_delivery, number=4):
+    """What the arm records of the turn the agent asked in."""
+    store.add_run_event(conn, run.run_id, "asked-in",
+                        {"turn_number": number, "no_delivery": no_delivery})
+
+
+def test_a_self_run_leaves_the_person_their_window_from_the_turns_end(conn):
+    # A person's message 12 minutes ago, answered only now.
+    session = TalkedTo(open_turn(4, started_at=time.time() - 720),
+                       [(after_turn(4), TurnEnded(4))])
+    run = arm(conn)
+    got = go(conn, run, session=session, settings={"relaunch.wait_s": 1})
+    assert got.outcome == "expired" and got.run.word == "person"
+    assert session.commands == [] and waits(conn, run) == ["turn", "person"]
+
+
+def test_a_job_started_after_the_turns_end_still_leaves_the_person_their_window(conn):
+    session = TalkedTo(after_turn(4))
+    run = arm(conn)
+    asked_in(conn, run, no_delivery=True)
+    got = go(conn, run, session=session, settings={"relaunch.wait_s": 1})
+    assert got.outcome == "expired" and got.run.word == "person"
+    assert session.commands == []
+
+
+def test_a_later_turn_calls_a_waiting_self_run_off(conn):
+    boss = object()
+    session = TalkedTo(open_turn(4, by=boss),
+                       [(open_turn(5, by=boss), TurnStarted(5, by=boss)),
+                        (after_turn(5), TurnEnded(5))])
+    run = arm(conn)
+    got = go(conn, run, session=session)
+    assert session.commands == [], "the session was exited after a later turn"
+    assert got.outcome == "changed" and got.run.word == "later-turn"
+    assert got.slots.calls == [] and got.requests == []
+
+
+@pytest.mark.parametrize("no_delivery, ended_s_ago", [(False, 1), (True, 130)])
+def test_a_job_started_after_the_turns_end_goes_on_when_no_window_is_left(
+        conn, no_delivery, ended_s_ago):
+    run = arm(conn)
+    asked_in(conn, run, no_delivery=no_delivery)
+    got = go(conn, run, session=TalkedTo(after_turn(4, ended_at=time.time() - ended_s_ago)))
+    assert got.outcome == "relaunched" and got.session.commands == [("exit", 4)]
+
+
+def test_a_turn_the_harness_opened_itself_calls_the_run_off_while_it_runs(conn):
+    # A shell's completion notice: no delivery and no command, and still open.
+    session = TalkedTo(open_turn(4, by=object()), [(open_turn(5), TurnStarted(5))])
+    comms = FakeComms()
+    got = go(conn, arm(conn), session=session, comms=comms)
+    assert got.outcome == "changed" and got.run.word == "later-turn"
+    assert session.commands == [] and comms.sent == []
+    [note] = session.deliveries
+    assert "turn 5 came after the turn that asked for the relaunch" in note
+    assert "bring the handoff up to date" in note
+
+
+@pytest.mark.parametrize("reason", ["stale-turn", "busy-turn"])
+def test_a_turn_between_the_last_read_and_the_exit_calls_the_run_off(conn, reason):
+    session = TalkedTo(after_turn(4))
+
+    def command(name, *, if_turn_number=None):
+        # A turn came since the read: turns compares the number and refuses.
+        session.commands.append((name, if_turn_number))
+        session.now = open_turn(5) if reason == "busy-turn" else after_turn(5)
+        return Result("refused", reason)
+
+    session.command = command
+    run = arm(conn)
+    got = go(conn, run, session=session)
+    assert got.outcome == "changed" and got.run.word == "later-turn"
+    assert session.commands == [("exit", 4)] and got.requests == []
+    assert got.slots.names() == ["hold", "release"] and len(session.deliveries) == 1
+    assert [e["word"] for e in again_events(conn, run)] == [reason]
+
+
+def test_a_clear_is_told_as_a_clear_whatever_its_turn_number(conn):
+    session = TalkedTo(after_turn(9, session_id=CLEARED))
+    got = go(conn, arm(conn), session=session)
+    assert got.outcome == "changed" and got.run.word == "changed"
+    assert CLEARED in got.run.detail
+
+
+
 # -- repair ------------------------------------------------------------------------------
 
 
@@ -1885,6 +2039,73 @@ def test_a_watch_that_ends_while_claude_runs_waits_on_the_new_endpoint(conn):
     assert old.commands == [] and new.commands == [("exit", 0)]
     [moved] = moves(conn, run)
     assert "the watch ended" in moved["why"] and "again" not in got.events
+
+
+def moved_to(session):
+    """`session` served by another endpoint process than the one the run first found."""
+    session.endpoint_pid = os.getppid()
+    return session
+
+
+def test_a_turn_after_a_move_calls_the_run_off(conn):
+    claude_runs(conn)
+    boss = object()
+    # The turn the agent asked in, open over the move: the new endpoint counts it as 1.
+    new = moved_to(TalkedTo(open_turn(1, by=boss), [
+        (open_turn(2, by=boss), TurnStarted(2, by=boss)), (after_turn(2), TurnEnded(2))]))
+    old = EndingSession()
+    run = arm(conn)
+    got = go(conn, run, session=old, turns=MovingTurns(old, moving(conn, new), new))
+    assert len(moves(conn, run)) == 1
+    assert got.outcome == "changed" and got.run.word == "later-turn"
+    assert old.commands == new.commands == [] and len(new.deliveries) == 1
+
+
+def test_a_turn_open_over_a_move_is_no_later_turn(conn):
+    claude_runs(conn)
+    new = moved_to(TalkedTo(open_turn(1, by=object()), [(after_turn(1), TurnEnded(1))]))
+    old = EndingSession()
+    got = go(conn, arm(conn), session=old, turns=MovingTurns(old, moving(conn, new), new))
+    assert got.outcome == "relaunched" and new.commands == [("exit", 1)]
+
+
+class EndingAfter(TalkedTo):
+    """A session whose watch sends its steps' events, then ends with its endpoint gone."""
+
+    def watch(self):
+        session = self
+
+        class Watch(FakeWatch):
+            def __iter__(self):
+                for session.now, event in session.steps:
+                    yield event
+                yield Gone()
+        return Watch(self.now)
+
+
+def test_a_later_turn_the_old_endpoint_saw_calls_the_run_off_after_the_move(conn):
+    claude_runs(conn)
+    # Only the old endpoint's watch learns of the turn: its facts are never read again.
+    old = EndingAfter(open_turn(4, by=object()), [(open_turn(4, by=object()), TurnEnded(4)),
+                                                  (open_turn(4, by=object()), TurnStarted(5))])
+    new = moved_session()
+    run = arm(conn)
+    got = go(conn, run, session=old, turns=MovingTurns(old, moving(conn, new), new))
+    assert got.outcome == "changed" and got.run.word == "later-turn"
+    assert len(moves(conn, run)) == 1 and old.commands == new.commands == []
+
+
+def test_the_persons_window_goes_on_over_a_move(conn):
+    claude_runs(conn)
+    old = EndingAfter(open_turn(4, started_at=time.time() - 720),
+                      [(after_turn(4), TurnEnded(4))])
+    new = moved_session()
+    run = arm(conn)
+    got = go(conn, run, session=old, turns=MovingTurns(old, moving(conn, new), new),
+             settings={"relaunch.wait_s": 2})
+    assert len(moves(conn, run)) == 1
+    assert got.outcome == "expired" and got.run.word == "person"
+    assert new.commands == []
 
 
 @pytest.mark.parametrize("alive", [True, False])

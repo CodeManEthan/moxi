@@ -324,6 +324,7 @@ def test_a_self_arm_writes_its_run_starts_its_job_and_prints_the_armed_text(conn
         run=run.run_id, slot="3", person="2 minutes", model="opus", how="the row's").splitlines())
     assert result.lines[0].startswith(f"armed {run.run_id}: this session exits")
     assert "on opus (the row's)." in result.lines[2]
+    assert "Any turn after this one" in " ".join(result.lines)
     assert result.lines[-1] == "End your turn now and make no further tool call."
     assert session.closed == 1
 
@@ -339,8 +340,23 @@ def test_the_self_arm_finds_the_session_above_this_process(conn, tmp_path):
                                             (90, "90 seconds")])
 def test_the_armed_text_names_the_person_window(conn, tmp_path, seconds, words):
     result = arm(conn, handoff(tmp_path), settings={"relaunch.person_s": seconds})
-    assert f"sent it a message for {words}; then it comes back in slot 3" in \
-        " ".join(result.lines)
+    said = " ".join(result.lines)
+    assert f"nobody has used its pane for {words}; a turn a person opened leaves them " \
+           f"{words} from its end. Then it comes back in slot 3" in said
+
+
+@pytest.mark.parametrize("opening, command, no_delivery", [
+    (None, None, True), (SimpleNamespace(id="d-1"), None, False), (None, "compact", False)])
+def test_a_self_arm_records_whether_a_delivery_opened_the_turn_it_was_asked_in(
+        conn, tmp_path, opening, command, no_delivery):
+    session = FakeSession(turn_open=True)
+    read = session.facts()
+    read.turn = SimpleNamespace(opening=opening, command=command, started_at=1.0)
+    session.facts = lambda: read
+    result = arm(conn, handoff(tmp_path), session=session)
+    [event] = store.run_events(conn, result.run.run_id)
+    assert event.kind == relaunch.ASKED_IN
+    assert event.detail == {"turn_number": 4, "no_delivery": no_delivery}
 
 
 def test_a_dry_run_arm_writes_nothing(conn, tmp_path):
@@ -919,7 +935,7 @@ def test_a_job_that_does_not_start_ends_the_run_not_started(conn, tmp_path, slot
     assert result.exit_code == 1 and result.data["outcome"] == "not-started"
     run = result.run
     assert not run.open and run.outcome == "not-started" and words in run.detail
-    assert [e.kind for e in store.run_events(conn, run.run_id)] == ["ended"]
+    assert [e.kind for e in store.run_events(conn, run.run_id)] == ["asked-in", "ended"]
     assert words in result.lines[0]
     # The run is not left open: the session can arm again at once.
     assert arm(conn, handoff(tmp_path)).data["outcome"] == "armed"

@@ -10,6 +10,7 @@ relaunches it flagged.
 | `relaunched`, flagged (its word the finding) | new, held on a screen or not ready | directors, then fallback |
 | `expired`, `held`, `not-held`, `stopped` | untouched | a self run's session, one note |
 | `changed` | untouched: a `/clear` since, the conversation that armed the run is gone | a self run's session, one note |
+| `changed`, word `later-turn` | untouched: a turn came after the one that asked | the session, one note: bring the handoff up to date and ask again |
 | `refused` | untouched: its launch would have been refused | a self run's session, one note; a director's directors, then fallback |
 | `refused`, a repair | down: the repair's launch would have been refused | directors, then fallback, with the `--from-record` command to repeat it |
 | `not-exited` | still up, maybe at its exit dialog | a self run's session, one note; a director's directors, then fallback |
@@ -81,6 +82,9 @@ NAME_RESERVED = "name-reserved"
 #: How long a notice waits before its one more try when comms' daemon is offline.
 OFFLINE_RETRY_S = 60.0
 
+#: The word of a self run ended `changed` by a turn after the one the agent asked in.
+LATER_TURN = "later-turn"
+
 NOTE = ("Relaunch note from launcher: run {run} did not run ({word}: {detail}). Nothing "
         "was exited. Carry on, and arm it again at your next pause point if you still "
         "need it.")
@@ -97,6 +101,11 @@ NOTES = {
                 "exited: carry on, and arm a run of this conversation's own if you need "
                 "one."),
 }
+#: The note for a run a later turn called off (`LATER_TURN`).
+LATER_TURN_NOTE = (
+    "Relaunch note from launcher: run {run} did not run ({detail}). Nothing was exited. "
+    "Something came after your handoff: bring the handoff up to date, then run `moxi "
+    "launcher relaunch --self --handoff FILE` again if you still need it.")
 
 _SESSION = {
     "not-exited": "The session is still up, and may be at its exit dialog.",
@@ -140,7 +149,9 @@ def note_text(run: store.Run) -> str:
     """The note a self run's session left in place is sent."""
     word = _own_word(run)
     detail = run.detail or "no detail"
-    return NOTES.get(run.outcome or "", NOTE).format(
+    called_off = run.outcome == "changed" and run.word == LATER_TURN
+    template = LATER_TURN_NOTE if called_off else NOTES.get(run.outcome or "", NOTE)
+    return template.format(
         run=run.run_id, word=run.word or run.outcome or "ended", detail=detail,
         why=f" ({word})" if word else "", said=f"{word}: {detail}" if word else detail)
 
@@ -474,6 +485,8 @@ def settings_of(current: Mapping[str, Any]) -> dict[str, Any]:
 
 __all__ = [
     # keep-sorted start
+    "LATER_TURN",
+    "LATER_TURN_NOTE",
     "LEFT_IN_PLACE",
     "MODULE",
     "NAME_RESERVED",
