@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 (2026-12-18)
+
 - `ci siblings` installs an extra whose sibling is ready in the tagged tree at a
   `project.version` the index lacks, where it used to leave it out: it builds that
   sibling, and each member the sibling requires that meets the same test, from the

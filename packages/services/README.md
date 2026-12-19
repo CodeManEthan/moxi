@@ -311,4 +311,4 @@ and the `ui` extra (`moxi-ui`, the browser UI shell) adds the page.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.2/packages/services/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.3/packages/services/LICENSE).
