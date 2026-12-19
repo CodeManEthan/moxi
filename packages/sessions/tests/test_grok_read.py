@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from moxi_sessions import api
 from moxi_sessions import read as read_module
 from moxi_sessions.read import records, records_back, records_since, window
 from moxi_sessions.reader import LIMIT
@@ -149,6 +150,18 @@ def test_cursor_growth_and_rewrite(tmp_path):
     session.write()
     rewritten = records_since(source, grown.cursor)
     assert rewritten.reset is True and [r.turn_id for r in rewritten.records] == ["p3", "p3"]
+
+
+def test_the_model_writes_its_answers_and_thoughts_and_a_prompt_has_no_known_writer(tmp_path):
+    session = GrokSession(tmp_path)
+    session.user("asked")
+    session.thought("thinking", turn_id="p1")
+    session.assistant("answered", turn_id="p1")
+    source = Source(GROK, str(session.write()), session.session_id)
+    with records(source, kinds=("message",)) as read:
+        said = [(record.text, record.injected, api.writer(record)) for record in read]
+    assert said == [("asked", UNKNOWN, "unknown"), ("thinking", False, "model"),
+                    ("answered", False, "model")]
 
 
 def test_window_counts_turns_from_prompts(tmp_path):

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from moxi_sessions import api
 from moxi_sessions.find import find, sources
 from moxi_sessions.read import records, records_back, records_since, window
 from moxi_sessions.resume import resume
@@ -193,6 +194,21 @@ def test_a_bounded_backward_read_keeps_a_configured_provider(tmp_path):
     with records_back(source, limit=700, block=64) as read:
         back = list(read)
     assert [r.provider for r in back if r.kind == "request"] == ["other"]
+
+
+def test_the_model_writes_its_answers_and_thoughts_and_a_prompt_has_no_known_writer(tmp_path):
+    session = MuseSession(tmp_path)
+    session.head()
+    session.user("asked")
+    session.started("run-1")
+    session.reasoning("thinking", run_id="run-1")
+    session._run("reasoning_summary_committed", {"text": "summed up"}, run_id="run-1")
+    session.assistant("answered", run_id="run-1")
+    source = Source(MUSE, str(session.write()), session.session_id)
+    with records(source, kinds=("message",)) as read:
+        said = [(record.text, record.injected, api.writer(record)) for record in read]
+    assert said == [("asked", UNKNOWN, "unknown"), ("thinking", False, "model"),
+                    ("summed up", False, "model"), ("answered", False, "model")]
 
 
 def test_window_counts_turns_from_prompts(tmp_path):
