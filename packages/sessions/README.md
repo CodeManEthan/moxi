@@ -78,7 +78,8 @@ Every harness's lines and rows map into the same eleven kinds of record:
   mapping knows.
 - `skill_load`, one skill that one of the harness's own skill mechanisms loaded, given
   only to a read that names the kind in `kinds`.
-- `unmapped`, an Antigravity record no other kind maps, kept without its content: its
+- `unmapped`, an Antigravity record of a type sessions doesn't recognise (its
+  `SYSTEM_MESSAGE` and `CHECKPOINT` among them), kept without its content: its
   `type` (as `raw_kind`), its key names (`keys`, an object's names one level down as
   `key.name`, an object that reads as a map, such as environment names or paths, giving
   none), the values of its top-level metadata keys (`meta`: `status`, `step_index`,
@@ -131,8 +132,8 @@ harness wrote the message itself: a Claude Code assistant message whose model is
 `<synthetic>`, a Codex `developer` or `system` message, and an OpenCode `summary`
 message. A message's text never makes it false.
 So a prompt sent through Claude Code's SDK, a command line typed at the prompt, and most
-user messages in Codex, OpenCode and Grok Build read as unknown: the harness does not say
-who wrote them.
+user messages in Codex, OpenCode, Grok Build and Antigravity read as unknown: the harness
+does not say who wrote them.
 
 Grok Build's `updates.jsonl` is an append-only stream of session updates. Sessions maps
 each message or thought chunk to one `message`, a tool start to `tool_call`, a completed
@@ -152,6 +153,18 @@ the cache-read count). An answer or a thought is the model's own message; a prom
 submitter is unknown. A session name Muse made itself is the header's title. Its folder is
 the `cwd` its route facts record, or else the workspace root in its metadata. The
 mapping was checked against Muse Code 1.4.25 (`muse.CHECKED_VERSIONS`).
+
+Antigravity's `transcript.jsonl` is one record per step. A `USER_INPUT` is a user
+`message` whose text is what its `<USER_REQUEST>` block holds, without the blocks
+Antigravity adds after it: a block left open runs to the end of the record, several are
+joined with an empty line between, and a record with no such block gives its whole text. A
+`PLANNER_RESPONSE` is the model's thought and its answer as `message`s, then each tool
+call, then one `request` with the token counts Antigravity wrote; where those can't be
+read, a `malformed` record stands in the request's place. A `GENERIC` is a `tool_result`.
+The file names no call in an output, but the output of a response's first call is the
+record one step after the response, the next call's two steps after, and so on: the
+`call_id` of both is `step:<the output's step>`. Whether a tool failed is unknown. A
+record's `turn_id` is its step number. Every other record is `unmapped`.
 
 Pi keeps one JSONL file per session, `<time>_<session id>.jsonl`, in one of two layouts:
 with no session folder set, in its agent dir's `sessions` folder under a folder named for
@@ -291,7 +304,9 @@ way), and it adds four commands:
   its `Result:` line, redacted as the messages are and then cut to its first and last
   4,000 characters, with a line saying how many were cut between them. A result whose
   call names a secret path (secrets' `secret_path`), or whose call is not among the turns
-  read, says its output is withheld instead. `--results` needs the secrets module and
+  read, says its output is withheld instead. So does every output of an Antigravity
+  response that made such a call, since its record ties an output to a call by place
+  alone. `--results` needs the secrets module and
   refuses without it (exit 3), naming why and `moxi install secrets`; without the flag
   no tool output is printed. Without `--harness` it reads
   the session from whichever harness's non-archive roots hold it, and asks the archive folders
@@ -1457,7 +1472,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 13. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 13 and 15. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1502,8 +1517,12 @@ Interface 13 is interface 12 with no new name: the number says Grok Build's and 
 Code's readers are right, so a module that keeps what they give loads sessions with
 `interface=13`. With it, a `records_since` on a file that ends on a held prompt is
 `complete`, an assistant message's `writer` is `model`, `session_of` names a Muse
-session's id, and a Muse header with no recorded `cwd` gives the workspace root. Every
-call of interface 7 behaves as it did for the other harnesses.
+session's id, and a Muse header with no recorded `cwd` gives the workspace root.
+Interface 15 is interface 13 with no new name: Antigravity's prompts, thoughts, answers,
+tool calls and tool outputs come as `message`, `tool_call` and `tool_result` records,
+where they came as `unmapped` or not at all, so a module that keeps what Antigravity's
+sessions say loads sessions with `interface=15`. Antigravity's requests are what they
+were. Every call of interface 7 behaves as it did for the other harnesses.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

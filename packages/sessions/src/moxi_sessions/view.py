@@ -14,7 +14,9 @@ cut to its first and last `OUTPUT_KEEP_CHARS` characters (put end to end),
 `output_cut_chars`, how many characters were cut from between them (0 for a whole output),
 and `withheld_why`, null, or why the output is not shown: its call's input names a secret
 path (`moxi_secrets.secret_path`), or its call is not among the records read, so the read
-can't tell. A withheld output's `output` is null. Without `outputs` no row carries output,
+can't tell. Antigravity ties an output to its call by its place alone, and a call that left
+no output moves the ones after it, so when any call of one of its responses names a secret
+path, no output of that response is shown. A withheld output's `output` is null. Without `outputs` no row carries output,
 which is how sessions' page and every other read have it.
 
 **Redaction.** Given `redact`, a function from text to text, `view_row` passes each
@@ -55,7 +57,7 @@ from typing import Any
 
 from moxi import times
 
-from .shape import CODEX, UNKNOWN, Record, squeezed_first, tool_summary
+from .shape import ANTIGRAVITY, CODEX, UNKNOWN, Record, squeezed_first, tool_summary
 
 #: The most of one message's text a row carries, in UTF-8 bytes.
 TEXT_MAX = 65536
@@ -73,6 +75,9 @@ SecretPath = Callable[[Any], "str | None"]
 OUTPUT_KEEP_CHARS = 4000
 #: Why an output is withheld: its call's input names a secret path.
 WITHHELD_SECRET = "output withheld: the call read a secret path"
+#: Why an Antigravity output is withheld: another call of its response names a secret path.
+WITHHELD_RESPONSE = ("output withheld: a call made beside this one read a secret path, and "
+                     "the record can't say which output is whose")
 #: Why an output is withheld: its call is not among the records read.
 WITHHELD_UNSEEN = "output withheld: its call is not in this read, so it may read a secret path"
 
@@ -224,10 +229,14 @@ def cut_output(text: str) -> tuple[str, int]:
 class Outputs:
     """The tool output a read shows, for rows made in the session's order. `secret_path`
     is secrets' test of a call's input; `calls` holds, by call id, whether each tool call
-    seen so far names a secret path."""
+    seen so far names a secret path; `beside` holds the response each
+    Antigravity call came from, by call id, and `tainted` the responses a call of which names
+    a secret path."""
 
     secret_path: SecretPath
     calls: dict[str, bool] = field(default_factory=dict)
+    beside: dict[str, Any] = field(default_factory=dict)
+    tainted: set[Any] = field(default_factory=set)
 
     def note(self, record: Record) -> None:
         """Remember a tool call's id and whether its input names a secret path."""
@@ -235,6 +244,10 @@ class Outputs:
         if isinstance(call_id, str) and call_id:
             secret = self.secret_path(record.input) is not None
             self.calls[call_id] = self.calls.get(call_id, False) or secret
+            if record.harness == ANTIGRAVITY:
+                self.beside[call_id] = record.turn_id
+                if secret:
+                    self.tainted.add(record.turn_id)
 
     def put(self, row: dict[str, Any], record: Record, redact: Redact | None) -> None:
         """Set a tool result row's `output`, `output_cut_chars` and `withheld_why`."""
@@ -243,6 +256,10 @@ class Outputs:
         if secret is None or secret:
             row["output"], row["output_cut_chars"] = None, 0
             row["withheld_why"] = WITHHELD_UNSEEN if secret is None else WITHHELD_SECRET
+            return
+        if call_id in self.beside and self.beside[call_id] in self.tainted:
+            row["output"], row["output_cut_chars"] = None, 0
+            row["withheld_why"] = WITHHELD_RESPONSE
             return
         text = record.output if isinstance(record.output, str) else ""
         row["output"], row["output_cut_chars"] = cut_output(_redacted(text, redact))

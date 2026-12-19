@@ -53,7 +53,8 @@ each tool result row of `--json` its `output`, `output_cut_chars` and `withheld_
 as `moxi_sessions.view` says): redacted the same way, then cut to its first and last
 4,000 characters with a line naming how many were cut between them. A result whose call's
 input names a secret path, or whose call is not among the records read, prints why its
-output is withheld instead. `--results` needs the redaction: without the secrets module
+output is withheld instead, and so does every output of an Antigravity response that made
+such a call. `--results` needs the redaction: without the secrets module
 (or with one that offers no `secret_path`) it refuses, exit 3, naming why and
 `moxi install secrets`. Without `--harness`, `read` asks each
 harness's non-archive roots for the session, the way `find` does, and reads the one that

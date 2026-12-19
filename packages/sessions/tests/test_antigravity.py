@@ -1,6 +1,7 @@
-"""Antigravity's reader keeps every record it doesn't map as an `unmapped` record with no
-content, and reads a conversation's subagent tracking files on a whole read. Every
-fixture is shaped like what Antigravity writes; none is a real conversation."""
+"""Antigravity's reader gives a prompt, a model's response and a tool output as messages,
+tool calls, tool results and requests, keeps every record it doesn't map as an `unmapped`
+record with no content, and reads a conversation's subagent tracking files on a whole read.
+Every fixture is shaped like what Antigravity writes; none is a real conversation."""
 
 from __future__ import annotations
 
@@ -9,11 +10,13 @@ import os
 
 import pytest
 
-from moxi_sessions import antigravity
+from moxi_sessions import antigravity, view
 from moxi_sessions.find import sources
-from moxi_sessions.read import records, records_back, window
-from moxi_sessions.shape import ANTIGRAVITY, UNKNOWN, Request, Unmapped, from_json, to_json
+from moxi_sessions.read import records, records_back, records_since, window
+from moxi_sessions.shape import (ANTIGRAVITY, UNKNOWN, Malformed, Message, Request,
+                                 ToolCall, ToolResult, Unmapped, from_json, to_json)
 from moxi_sessions.view import view_row, whole
+from moxi_sessions.writer import MODEL, UNKNOWN_WRITER, writer
 
 SECRET = "the quick brown fox writes a secret line"
 
@@ -42,7 +45,7 @@ ENTRIES = [
     {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:04Z", "step_index": 1,
      "model": "model-a", "input_tokens": 3, "output_tokens": 2, "status": "DONE",
      "source": "MODEL", "content": SECRET},
-    {"type": "GENERIC", "created_at": "2026-12-01T01:02:05Z", "step_index": 2,
+    {"type": "SYSTEM_MESSAGE", "created_at": "2026-12-01T01:02:05Z", "step_index": 2,
      "status": "RUNNING", "tool_call_id": "call-1",
      "args": {"command": SECRET, "id": "inner-1", "status": "inner"},
      "env": {"HOME": "/home/you", "PATH": "/usr/bin"},
@@ -50,14 +53,57 @@ ENTRIES = [
 ]
 
 
+ADDED = ("<ADDITIONAL_METADATA>\nThe current local time is noon.\n</ADDITIONAL_METADATA>\n"
+         "<USER_SETTINGS_CHANGE>\nThe model was changed.\n</USER_SETTINGS_CHANGE>")
+
+
+def _prompt(content):
+    [record] = _feed({"type": "USER_INPUT", "created_at": "2026-12-01T01:02:03Z",
+                      "step_index": 0, "source": "USER_EXPLICIT", "status": "DONE",
+                      "content": content})
+    return record
+
+
+def test_a_prompt_is_a_user_message_holding_what_its_request_block_holds():
+    record = _prompt(f"<USER_REQUEST>\nfix the  door\n\n  - quietly\n</USER_REQUEST>\n{ADDED}")
+    assert isinstance(record, Message) and record.role == "user"
+    assert record.text == "fix the  door\n\n  - quietly"
+    assert record.injected is UNKNOWN and writer(record) == UNKNOWN_WRITER
+    assert record.reasoning is False and record.raw_kind == "USER_INPUT"
+    assert record.turn_id == 0 and record.at == {"line": 3, "offset": 40}
+    assert record.time == 1796086923.0
+
+
+@pytest.mark.parametrize(("content", "text"), [
+    ("<USER_REQUEST>\nfix the door, which", "fix the door, which"),
+    ("<USER_REQUEST>one</USER_REQUEST>\n<USER_REQUEST>\r\ntwo\r\n</USER_REQUEST>", "one\n\ntwo"),
+    (f"<USER_REQUEST>one</USER_REQUEST>\n{ADDED}\n<USER_REQUEST>\ntwo", "one\n\ntwo"),
+    (f"{ADDED}\n<USER_REQUEST>\nlate\n</USER_REQUEST>", "late"),
+    (f"<USER_REQUEST>\n</USER_REQUEST>\n{ADDED}", ""),
+    ("fix the door", "fix the door"),
+    ("", ""),
+    (None, ""),
+], ids=["open", "two", "two, the last open", "not first", "empty", "no block", "no text",
+        "null"])
+def test_a_prompt_with_an_open_block_several_blocks_or_none(content, text):
+    record = _prompt(content)
+    assert isinstance(record, Message) and record.text == text
+
+
+def test_a_prompt_whose_content_isnt_text_isnt_recognised():
+    record = _prompt([{"text": SECRET}])
+    assert isinstance(record, Unmapped) and "content" in record.keys
+    assert SECRET not in json.dumps(to_json(record))
+
+
 def test_a_record_it_doesnt_map_keeps_type_key_names_and_metadata_values():
-    [record] = _feed({"type": "GENERIC", "created_at": "2026-12-01T01:02:05Z",
+    [record] = _feed({"type": "CHECKPOINT", "created_at": "2026-12-01T01:02:05Z",
                       "step_index": 4, "status": "RUNNING", "id": "rec-1",
                       "tool_call_id": "call-1", "conversationLink": "conv-2",
                       "parentId": "conv-1", "finished_at": None, "is_ok": True,
                       "content": SECRET})
     assert isinstance(record, Unmapped) and record.kind == "unmapped"
-    assert record.raw_kind == "GENERIC" and record.turn_id == 4
+    assert record.raw_kind == "CHECKPOINT" and record.turn_id == 4
     assert record.time != UNKNOWN and record.linked is None
     assert record.keys == ("type", "created_at", "step_index", "status", "id",
                            "tool_call_id", "conversationLink", "parentId", "finished_at",
@@ -70,7 +116,7 @@ def test_a_record_it_doesnt_map_keeps_type_key_names_and_metadata_values():
 
 @pytest.mark.parametrize("value", [SECRET, "x" * 65, "", "two\twords", {"a": 1}, [1]])
 def test_a_metadata_key_with_a_value_that_isnt_one_word_gives_its_name_alone(value):
-    [record] = _feed({"type": "GENERIC", "status": value})
+    [record] = _feed({"type": "CHECKPOINT", "status": value})
     assert "status" in record.keys
     assert "status" not in record.meta
 
@@ -89,14 +135,147 @@ def test_an_object_gives_its_key_names_one_level_down_and_no_values():
 
 def test_an_object_gives_at_most_its_cap_of_key_names():
     inner = {f"field_{n:02}": n for n in range(30)}
-    [record] = _feed({"type": "GENERIC", "detail": inner})
+    [record] = _feed({"type": "CHECKPOINT", "detail": inner})
     below = [key for key in record.keys if key.startswith("detail.")]
     assert len(below) == antigravity.KEYS_MAX
 
 
-def test_a_planner_response_still_maps_to_a_request():
-    [record] = _feed(ENTRIES[1])
-    assert isinstance(record, Request) and record.model == "model-a"
+RESPONSE = {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:04Z", "step_index": 4,
+            "source": "MODEL", "status": "DONE", "model": "model-a", "input_tokens": 3,
+            "cache_read_tokens": 5, "output_tokens": 2, "thinking": "look first",
+            "content": "I'll look.",
+            "tool_calls": [{"name": "view_file", "args": {"path": "/srv/a.txt"}},
+                           {"name": "run_command", "args": {"command": "ls"}}]}
+
+
+def test_a_response_gives_its_thought_answer_and_calls_and_then_its_request():
+    thought, answer, view, run, request = _feed(RESPONSE)
+    assert isinstance(thought, Message) and thought.reasoning is True
+    assert thought.text == "look first"
+    assert isinstance(answer, Message) and answer.reasoning is False
+    assert answer.text == "I'll look."
+    for said in (thought, answer):
+        assert said.role == "assistant" and said.injected is False and writer(said) == MODEL
+    assert isinstance(view, ToolCall) and isinstance(run, ToolCall)
+    assert (view.call_id, view.name, view.input, view.summary) == (
+        "step:5", "view_file", {"path": "/srv/a.txt"}, "view_file(/srv/a.txt)")
+    assert (run.call_id, run.name, run.summary) == ("step:6", "run_command",
+                                                    "run_command(ls)")
+    assert isinstance(request, Request) and request.request_id == "planner:4:3"
+    assert (request.model, request.input_tokens, request.cache_read_input_tokens,
+            request.output_tokens) == ("model-a", 8, 5, 2)
+    assert {(r.turn_id, r.raw_kind, r.at["line"], r.time)
+            for r in (thought, answer, view, run, request)} == {
+        (4, "PLANNER_RESPONSE", 3, 1796086924.0)}
+
+
+def test_a_response_with_nothing_said_and_no_call_is_its_request_alone():
+    bare = {key: value for key, value in RESPONSE.items()
+            if key not in ("thinking", "content", "tool_calls")}
+    for more in ({}, {"thinking": "", "content": "", "tool_calls": []},
+                 {"thinking": None, "content": None, "tool_calls": None}):
+        [record] = _feed({**bare, **more})
+        assert isinstance(record, Request)
+
+
+@pytest.mark.parametrize("bad", [{"input_tokens": "3"}, {"input_tokens": None},
+                                 {"cache_read_tokens": -1}, {"model": None}])
+def test_a_response_whose_tokens_cant_be_read_still_gives_what_it_said_and_called(bad):
+    *given, last = _feed({**RESPONSE, **bad})
+    assert given == _feed(RESPONSE)[:-1]
+    assert isinstance(last, Malformed) and last.why == "bad_structure"
+
+
+def test_a_call_that_isnt_an_object_keeps_its_place():
+    records = _feed({**RESPONSE, "tool_calls": ["odd", {"name": "run_command"}]})
+    odd, run = [r for r in records if isinstance(r, ToolCall)]
+    assert odd.call_id == "step:5" and odd.name is UNKNOWN and odd.input == "odd"
+    assert run.call_id == "step:6" and run.input is None and run.summary == "run_command()"
+
+
+@pytest.mark.parametrize("step", [None, "4", -1, True])
+def test_a_response_with_no_step_number_gives_calls_with_no_known_id(step):
+    calls = [r for r in _feed({**RESPONSE, "step_index": step}) if isinstance(r, ToolCall)]
+    assert [call.call_id for call in calls] == [UNKNOWN, UNKNOWN]
+
+
+def test_a_responses_calls_come_after_the_request_before_and_before_their_own(tmp_path):
+    later = {**RESPONSE, "step_index": 7, "tool_calls": [{"name": "run_command", "args": {}}]}
+    _conversation(tmp_path, [RESPONSE, later])
+    kinds = {"request", "tool_call"}
+    with records(_source(tmp_path), kinds=kinds) as read:
+        got = [getattr(r, "request_id", None) or r.call_id for r in read]
+    assert got == ["step:5", "step:6", "planner:4:1", "step:8", "planner:7:2"]
+    with records_back(_source(tmp_path), kinds=kinds) as back:
+        assert [getattr(r, "request_id", None) or r.call_id for r in back] == got[::-1]
+    batch = records_since(_source(tmp_path), kinds=kinds)
+    assert [getattr(r, "request_id", None) or r.call_id for r in batch.records] == got
+
+
+def _output(step, content, **more):
+    return {"type": "GENERIC", "created_at": "2026-12-01T01:02:05Z", "step_index": step,
+            "source": "MODEL", "status": "DONE", "content": content, **more}
+
+
+@pytest.mark.parametrize("status", ["DONE", "RUNNING"])
+def test_a_tool_output_is_a_tool_result_named_by_its_own_step(status):
+    [record] = _feed(_output(5, "caf\u00e9\n", status=status))
+    assert isinstance(record, ToolResult)
+    assert (record.call_id, record.output, record.size_bytes) == ("step:5", "caf\u00e9\n", 6)
+    assert record.is_error is UNKNOWN and record.raw_kind == "GENERIC"
+    assert record.turn_id == 5 and record.time == 1796086925.0
+
+
+def test_a_tool_output_with_no_content_is_empty_and_one_that_isnt_text_isnt_recognised():
+    [empty] = _feed(_output(5, None))
+    assert isinstance(empty, ToolResult) and empty.output == "" and empty.size_bytes == 0
+    [odd] = _feed(_output(5, {"text": SECRET}))
+    assert isinstance(odd, Unmapped) and SECRET not in json.dumps(to_json(odd))
+
+
+def test_a_tool_output_with_no_step_number_has_no_known_call_id():
+    [record] = _feed(_output(None, "out"))
+    assert isinstance(record, ToolResult) and record.call_id is UNKNOWN
+
+
+#: Two responses, the first with two calls whose outputs come at the two steps after it.
+PAIRED = [
+    {"type": "USER_INPUT", "created_at": "2026-12-01T01:02:03Z", "step_index": 3,
+     "content": "<USER_REQUEST>\ngo\n</USER_REQUEST>"},
+    RESPONSE, _output(5, "text of a"), _output(6, "a.txt"),
+    {"type": "SYSTEM_MESSAGE", "step_index": 7, "content": SECRET},
+    {**RESPONSE, "step_index": 8, "tool_calls": [{"name": "run_command", "args": {}}]},
+    _output(9, "done"),
+]
+
+
+def test_each_output_has_the_id_of_its_call_in_one_read_and_across_small_batches(tmp_path):
+    _conversation(tmp_path, PAIRED)
+    source = _source(tmp_path)
+    whole_read = records_since(source)
+    assert whole_read.complete
+    calls = {r.call_id: r.name for r in whole_read.records if isinstance(r, ToolCall)}
+    outputs = {r.call_id: r.output for r in whole_read.records if isinstance(r, ToolResult)}
+    assert calls == {"step:5": "view_file", "step:6": "run_command", "step:9": "run_command"}
+    assert outputs == {"step:5": "text of a", "step:6": "a.txt", "step:9": "done"}
+    got, cursor, batches = [], None, 0
+    while True:
+        batch = records_since(source, cursor, max_bytes=1)
+        got.extend(batch.records)
+        cursor, batches = batch.cursor, batches + 1
+        if batch.complete:
+            break
+        assert batches < 20
+    assert batches == len(PAIRED) and tuple(got) == whole_read.records
+
+
+@pytest.mark.parametrize("kind", ["SYSTEM_MESSAGE", "CHECKPOINT", "user_input", "NEW_KIND"])
+def test_a_record_of_any_other_type_shows_no_content(kind):
+    [record] = _feed({**RESPONSE, "type": kind, "content": SECRET, "thinking": SECRET,
+                      "tool_calls": [{"name": SECRET, "args": {"command": SECRET}}]})
+    assert isinstance(record, Unmapped) and record.raw_kind == kind
+    assert {"content", "thinking", "tool_calls"} <= set(record.keys)
+    assert SECRET not in json.dumps(to_json(record))
 
 
 def test_the_unmapped_record_survives_its_json_form():
@@ -110,7 +289,8 @@ def test_a_conversation_with_no_tracking_file_says_so_and_the_read_goes_on(tmp_p
     _conversation(tmp_path, ENTRIES)
     with records(_source(tmp_path)) as read:
         got = list(read)
-    assert [r.kind for r in got] == ["unmapped", "request", "unmapped", "unmapped"]
+    assert [r.kind for r in got] == ["message", "message", "request", "unmapped",
+                                     "unmapped"]
     assert got[-1].raw_kind == antigravity.TRACKING_NONE and got[-1].linked is None
 
 
@@ -220,14 +400,68 @@ def test_only_a_whole_forward_read_reads_the_tracking_files(tmp_path):
     assert not any(getattr(r, "linked", None) for r in shown.records)
 
 
-def test_the_json_read_carries_the_rows_and_no_text(tmp_path):
-    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+def test_the_json_read_carries_a_conversations_text(tmp_path):
+    _conversation(tmp_path, PAIRED)
+    rows = list(whole(_source(tmp_path)).rows)
+    assert [(row["role"], row["reasoning"], row["text"]) for row in rows
+            if row["kind"] == "message"] == [
+        ("user", False, "go"), ("assistant", True, "look first"),
+        ("assistant", False, "I'll look."), ("assistant", True, "look first"),
+        ("assistant", False, "I'll look.")]
+    assert [row["call_id"] for row in rows if row["kind"] in ("tool_call", "tool_result")] \
+        == ["step:5", "step:6", "step:5", "step:6", "step:9", "step:9"]
+    assert SECRET not in json.dumps(rows)
+
+
+def test_the_json_read_carries_an_unmapped_records_row_and_no_text(tmp_path):
+    conversation_dir, _path = _conversation(tmp_path, [
+        {"type": "CHECKPOINT", "step_index": 0, "content": SECRET}, ENTRIES[2]])
     _subagents_dir(conversation_dir).joinpath("child-1.json").write_text(SECRET)
     shown = whole(_source(tmp_path))
     rows = list(shown.rows)
     unmapped = [row for row in rows if row["kind"] == "unmapped"]
-    assert unmapped[0]["raw_kind"] == "USER_INPUT" and "content" in unmapped[0]["keys"]
+    assert unmapped[0]["raw_kind"] == "CHECKPOINT" and "content" in unmapped[0]["keys"]
     assert unmapped[-1]["linked"] == ".system_generated/subagents/child-1.json"
     assert unmapped[-1]["meta"] == {"childConversationId": "child-1"}
     assert SECRET not in json.dumps(rows)
     assert view_row(Unmapped(harness=ANTIGRAVITY))["linked"] is None
+
+
+def _shown_outputs(entries):
+    """Each tool output of `entries` as a read with `--results` shows it: what it shows,
+    and why it is withheld."""
+    mapper = antigravity.Mapper(session_id="brain-1")
+    shown = view.Outputs(view.redactor().secret_path)
+    rows = [view_row(record, outputs=shown)
+            for line, entry in enumerate(entries, start=1)
+            for record in mapper.feed(json.dumps(entry).encode(), line=line, offset=0)]
+    return [(row["output"], row["withheld_why"]) for row in rows
+            if row["kind"] == "tool_result"]
+
+
+def _asks(step, *commands):
+    return {"type": "PLANNER_RESPONSE", "step_index": step, "model": "model-a",
+            "input_tokens": 3, "output_tokens": 2, "source": "MODEL", "status": "DONE",
+            "tool_calls": [{"name": "run", "args": {"command": command}}
+                           for command in commands]}
+
+
+def _gives(step, output):
+    return {"type": "GENERIC", "step_index": step, "source": "MODEL", "status": "DONE",
+            "content": output}
+
+
+def test_no_output_of_a_response_that_names_a_secret_path_is_shown():
+    # `ls` left no output, so the secret file's content sits at the step `ls` names.
+    assert _shown_outputs([_asks(1, "ls", "cat /srv/app/.env"), _gives(2, SECRET)]) == [
+        (None, view.WITHHELD_RESPONSE)]
+    assert _shown_outputs([_asks(1, "cat /srv/app/.env", "ls"), _gives(2, SECRET),
+                           _gives(3, "a.txt")]) == [
+        (None, view.WITHHELD_SECRET), (None, view.WITHHELD_RESPONSE)]
+
+
+def test_the_outputs_of_other_responses_are_still_shown():
+    assert _shown_outputs([_asks(1, "ls", "pwd"), _gives(2, "a.txt"), _gives(3, "/srv"),
+                           _asks(4, "cat /srv/app/.env"), _gives(5, SECRET),
+                           _asks(6, "date"), _gives(7, "noon")]) == [
+        ("a.txt", None), ("/srv", None), (None, view.WITHHELD_SECRET), ("noon", None)]
