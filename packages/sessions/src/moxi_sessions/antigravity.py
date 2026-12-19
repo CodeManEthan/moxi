@@ -1,8 +1,14 @@
 """Map Antigravity's transcript records into sessions' shared shape.
 
-A planner response maps to a request with its model and tokens. Every other record is
-kept as an `unmapped` record (`shape.Unmapped`) that shows no content, tool input or tool
-output:
+A record's `type` says how it maps:
+
+* `USER_INPUT` is a user message whose text is what the person asked (`request_text`).
+  The store doesn't say who typed it, so `injected` is unknown.
+* `PLANNER_RESPONSE` is a request with its model and tokens.
+
+A `USER_INPUT` whose `content` is neither text nor missing isn't recognised. That one, and
+every record of another type, is kept as an `unmapped` record (`shape.Unmapped`) that
+shows no content, tool input or tool output:
 
 * `raw_kind` is the record's `type`.
 * `keys` are its top-level key names, and an object's key names one level down as
@@ -46,8 +52,8 @@ from pathlib import Path
 from typing import Any
 
 from .claude import parse_timestamp
-from .shape import (BAD_STRUCTURE, NOT_OBJECT, UNDECODABLE, UNKNOWN, Malformed, Request,
-                    Unmapped)
+from .shape import (BAD_STRUCTURE, NOT_OBJECT, UNDECODABLE, UNKNOWN, Malformed, Message,
+                    Request, Unmapped)
 
 #: The most key names a record gives, and an object in it.
 TOP_KEYS_MAX = 64
@@ -60,6 +66,10 @@ TRACKING_FILES_MAX = 64
 #: The record types `finish` gives for the tracking files it found none of, or left out.
 TRACKING_NONE = "subagent_tracking_none"
 TRACKING_SKIPPED = "subagent_tracking_skipped"
+
+#: The tags Antigravity puts around what the person asked, in a user record's content.
+_REQUEST_OPEN = "<USER_REQUEST>"
+_REQUEST_CLOSE = "</USER_REQUEST>"
 
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _INNER_NAME = re.compile(r"[a-z][A-Za-z0-9_]{0,63}")
@@ -110,6 +120,10 @@ class Mapper:
                       time=parse_timestamp(entry.get("created_at")) or UNKNOWN,
                       turn_id=entry.get("step_index", UNKNOWN), raw_kind=kind,
                       raw=entry if self.keep_raw else None)
+        content = _content(entry)
+        if kind == "USER_INPUT" and content is not None:
+            return [Message(**common, role="user", text=request_text(content),
+                            injected=UNKNOWN)]
         if kind != "PLANNER_RESPONSE":
             return [Unmapped(**common, keys=names(entry), meta=metadata(entry))]
         model = entry.get("model")
@@ -226,6 +240,35 @@ def tracking_files(session_dir: Path) -> Tracking:
     return tracking_links(session_dir)
 
 
+def request_text(content: str) -> str:
+    """What the person asked, from a user record's content: what its `USER_REQUEST` block
+    holds, without the line breaks at its two ends. A block with no closing tag runs to
+    the end of the content, several blocks are joined with an empty line between, and
+    content with no such block is given whole."""
+    at = content.find(_REQUEST_OPEN)
+    if at < 0:
+        return content
+    blocks: list[str] = []
+    while at >= 0:
+        start = at + len(_REQUEST_OPEN)
+        end = content.find(_REQUEST_CLOSE, start)
+        if end < 0:
+            blocks.append(content[start:])
+            break
+        blocks.append(content[start:end])
+        at = content.find(_REQUEST_OPEN, end + len(_REQUEST_CLOSE))
+    asked = (block.strip("\r\n") for block in blocks)
+    return "\n\n".join(block for block in asked if block)
+
+
+def _content(entry: dict[str, Any]) -> str | None:
+    """A record's `content`: empty when it is missing or null, None when it isn't text."""
+    content = entry.get("content")
+    if content is None:
+        return ""
+    return content if isinstance(content, str) else None
+
+
 def names(entry: dict[str, Any]) -> tuple[str, ...]:
     """A record's key names and its objects' key names one level down, names only, by
     the rule the module docstring gives."""
@@ -278,4 +321,4 @@ def _count(value: Any) -> bool:
 
 __all__ = ["KEYS_MAX", "TOP_KEYS_MAX", "TRACKING_FILES_MAX",
            "TRACKING_NONE", "TRACKING_SKIPPED", "WORD_MAX_CHARS", "Mapper", "Tracking", "TrackingLink", "conversation_dir",
-           "metadata", "names", "tracking_files", "tracking_links"]
+           "metadata", "names", "request_text", "tracking_files", "tracking_links"]

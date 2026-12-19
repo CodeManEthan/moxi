@@ -1,6 +1,7 @@
-"""Antigravity's reader keeps every record it doesn't map as an `unmapped` record with no
-content, and reads a conversation's subagent tracking files on a whole read. Every
-fixture is shaped like what Antigravity writes; none is a real conversation."""
+"""Antigravity's reader gives a prompt as a message, keeps every record it doesn't map as an
+`unmapped` record with no content, and reads a conversation's subagent tracking files on a
+whole read. Every fixture is shaped like what Antigravity writes; none is a real
+conversation."""
 
 from __future__ import annotations
 
@@ -12,8 +13,10 @@ import pytest
 from moxi_sessions import antigravity
 from moxi_sessions.find import sources
 from moxi_sessions.read import records, records_back, window
-from moxi_sessions.shape import ANTIGRAVITY, UNKNOWN, Request, Unmapped, from_json, to_json
+from moxi_sessions.shape import (ANTIGRAVITY, UNKNOWN, Message, Request, Unmapped, from_json,
+                                 to_json)
 from moxi_sessions.view import view_row, whole
+from moxi_sessions.writer import UNKNOWN_WRITER, writer
 
 SECRET = "the quick brown fox writes a secret line"
 
@@ -48,6 +51,49 @@ ENTRIES = [
      "env": {"HOME": "/home/you", "PATH": "/usr/bin"},
      "output": SECRET},
 ]
+
+
+ADDED = ("<ADDITIONAL_METADATA>\nThe current local time is noon.\n</ADDITIONAL_METADATA>\n"
+         "<USER_SETTINGS_CHANGE>\nThe model was changed.\n</USER_SETTINGS_CHANGE>")
+
+
+def _prompt(content):
+    [record] = _feed({"type": "USER_INPUT", "created_at": "2026-12-01T01:02:03Z",
+                      "step_index": 0, "source": "USER_EXPLICIT", "status": "DONE",
+                      "content": content})
+    return record
+
+
+def test_a_prompt_is_a_user_message_holding_what_its_request_block_holds():
+    record = _prompt(f"<USER_REQUEST>\nfix the  door\n\n  - quietly\n</USER_REQUEST>\n{ADDED}")
+    assert isinstance(record, Message) and record.role == "user"
+    assert record.text == "fix the  door\n\n  - quietly"
+    assert record.injected is UNKNOWN and writer(record) == UNKNOWN_WRITER
+    assert record.reasoning is False and record.raw_kind == "USER_INPUT"
+    assert record.turn_id == 0 and record.at == {"line": 3, "offset": 40}
+    assert record.time == 1796086923.0
+
+
+@pytest.mark.parametrize(("content", "text"), [
+    ("<USER_REQUEST>\nfix the door, which", "fix the door, which"),
+    ("<USER_REQUEST>one</USER_REQUEST>\n<USER_REQUEST>\r\ntwo\r\n</USER_REQUEST>", "one\n\ntwo"),
+    (f"<USER_REQUEST>one</USER_REQUEST>\n{ADDED}\n<USER_REQUEST>\ntwo", "one\n\ntwo"),
+    (f"{ADDED}\n<USER_REQUEST>\nlate\n</USER_REQUEST>", "late"),
+    (f"<USER_REQUEST>\n</USER_REQUEST>\n{ADDED}", ""),
+    ("fix the door", "fix the door"),
+    ("", ""),
+    (None, ""),
+], ids=["open", "two", "two, the last open", "not first", "empty", "no block", "no text",
+        "null"])
+def test_a_prompt_with_an_open_block_several_blocks_or_none(content, text):
+    record = _prompt(content)
+    assert isinstance(record, Message) and record.text == text
+
+
+def test_a_prompt_whose_content_isnt_text_isnt_recognised():
+    record = _prompt([{"text": SECRET}])
+    assert isinstance(record, Unmapped) and "content" in record.keys
+    assert SECRET not in json.dumps(to_json(record))
 
 
 def test_a_record_it_doesnt_map_keeps_type_key_names_and_metadata_values():
@@ -110,7 +156,7 @@ def test_a_conversation_with_no_tracking_file_says_so_and_the_read_goes_on(tmp_p
     _conversation(tmp_path, ENTRIES)
     with records(_source(tmp_path)) as read:
         got = list(read)
-    assert [r.kind for r in got] == ["unmapped", "request", "unmapped", "unmapped"]
+    assert [r.kind for r in got] == ["message", "request", "unmapped", "unmapped"]
     assert got[-1].raw_kind == antigravity.TRACKING_NONE and got[-1].linked is None
 
 
@@ -220,13 +266,14 @@ def test_only_a_whole_forward_read_reads_the_tracking_files(tmp_path):
     assert not any(getattr(r, "linked", None) for r in shown.records)
 
 
-def test_the_json_read_carries_the_rows_and_no_text(tmp_path):
-    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+def test_the_json_read_carries_an_unmapped_records_row_and_no_text(tmp_path):
+    conversation_dir, _path = _conversation(tmp_path, [
+        {"type": "CHECKPOINT", "step_index": 0, "content": SECRET}, ENTRIES[2]])
     _subagents_dir(conversation_dir).joinpath("child-1.json").write_text(SECRET)
     shown = whole(_source(tmp_path))
     rows = list(shown.rows)
     unmapped = [row for row in rows if row["kind"] == "unmapped"]
-    assert unmapped[0]["raw_kind"] == "USER_INPUT" and "content" in unmapped[0]["keys"]
+    assert unmapped[0]["raw_kind"] == "CHECKPOINT" and "content" in unmapped[0]["keys"]
     assert unmapped[-1]["linked"] == ".system_generated/subagents/child-1.json"
     assert unmapped[-1]["meta"] == {"childConversationId": "child-1"}
     assert SECRET not in json.dumps(rows)
