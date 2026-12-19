@@ -263,7 +263,11 @@ example `moxi config set turns guards.removal true`:
   (`bash` on OpenCode 1, `shell` on OpenCode 2) and Pi's (`bash` and `powershell`). None
   of them has an approval stop, so there the reason says why the command is still
   refused: with nobody watching, a `*` after a change of folder can delete files in
-  a folder nobody checked.
+  a folder nobody checked. It also refuses some very long commands: a command over
+  65,536 characters whose text mentions a directory change, a removal and a `*` is
+  refused without its heredoc bodies being cut out, because at that length it can't
+  tell file content from commands; write the file content with your file-writing
+  tool instead of the shell, or split the command into shorter ones.
 - **The no-nested-agents guard** (`turns.no-nested-agents`, switch
   `guards.no_nested_agents`): refuses a subagent's call to start a subagent of its own
   (Claude Code's `Agent` and `Task`; Codex's `collaborationspawn_agent`, the name Codex

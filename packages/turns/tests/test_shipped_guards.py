@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -272,6 +274,236 @@ def test_the_unwatched_reason_drops_the_approval_stop_and_keeps_the_fixes():
 
 def test_the_checked_claude_code_version_is_a_constant():
     assert removal.CHECKED_CLAUDE == "2.1.325"
+
+
+# -- the plain definition the cut is checked against ---------------------------------------
+# Kept here as the plain statement of the cut, in the form the guard first shipped with.
+
+def _plain_feeds_a_file(cmd: str) -> bool:
+    words = cmd.split()
+    while words and (words[0] in removal.LEADERS or removal.ASSIGNMENT.match(words[0])):
+        words.pop(0)
+    if not words:
+        return False
+    name = words[0].rsplit("/", 1)[-1]
+    return name in ("cat", "tee") or (name in ("python3", "node") and "-" in words[1:])
+
+
+def _plain_closing_line(raw: str, start: int, delim: str, *, tabs: bool):
+    j = start
+    while True:
+        k = raw.find("\n", j)
+        line = raw[j:] if k < 0 else raw[j:k]
+        if (line.lstrip("\t") if tabs else line) == delim:
+            return j, (len(raw) if k < 0 else k + 1)
+        if k < 0:
+            return None
+        j = k + 1
+
+
+def _plain_cut(raw: str) -> str:
+    keep, last = [], 0
+    i, n = 0, len(raw)
+    quote = None
+    cmd_start = 0
+    pending: list[list] = []
+    while i < n:
+        c = raw[i]
+        if quote:
+            if c == "\\" and quote != "'":
+                i += 2
+                continue
+            if (c == "'" and quote in ("'", "$'")) or (c == '"' and quote == '"'):
+                quote = None
+            i += 1
+        elif c == "\\":
+            i += 2
+        elif c in "'\"":
+            quote = c
+            i += 1
+        elif raw.startswith("$'", i):
+            quote = "$'"
+            i += 2
+        elif c == "#" and (i == 0 or raw[i - 1] in " \t\n;&|()"):
+            j = raw.find("\n", i)
+            i = n if j < 0 else j
+        elif raw.startswith("<<<", i):
+            i += 3
+        elif raw.startswith("<<", i):
+            m = removal.HEREDOC.match(raw, i + 2)
+            if m:
+                quoted = m.group(5) is None
+                delim = next(g for g in m.group(2, 3, 4, 5) if g is not None)
+                pending.append([delim, m.group(1) == "-",
+                                quoted and _plain_feeds_a_file(raw[cmd_start:i])])
+                i = m.end()
+            else:
+                i += 2
+        elif raw.startswith("||", i):
+            cmd_start = i = i + 2
+        elif c == "|":
+            for h in pending:
+                h[2] = False
+            cmd_start = i = i + 1
+        elif c in ";&()":
+            cmd_start = i = i + 1
+        elif c == "\n":
+            cmd_start = i = i + 1
+            for delim, tabs, cut in pending:
+                found = _plain_closing_line(raw, i, delim, tabs=tabs)
+                if found is None:
+                    break
+                body_end, after = found
+                if cut:
+                    keep.append(raw[last:i])
+                    last = body_end
+                cmd_start = i = after
+            pending = []
+        else:
+            i += 1
+    keep.append(raw[last:])
+    return "".join(keep)
+
+
+def _whole_text_matches(text: str) -> bool:
+    return any(removal.CD.search(t) and removal.RM.search(t) and "*" in t
+               for t in (text, re.sub(r"['\"\\]", "", text)))
+
+
+def test_the_cut_matches_the_plain_definition_over_random_text():
+    rng = random.Random(20261218)
+    writers = ["cat", "tee", "python3 -", "node -", "bash", "/usr/bin/cat", "LC_ALL=C cat"]
+    bodies = ["cd x\nrm -rf *", "plain file text", "rm *", "x", ""]
+    soups = ["cat", "tee ", "python3", " - ", "<<'A'", "<<-'A'", "<<A", "<<''", "\nA\n", "\n",
+             " ", "|", "||", ";", "&", "(", ")", "'", '"', "\\", "$'", "#", "<<<", "x", "rm *"]
+    total = cuts = 0
+    for _ in range(4000):
+        if rng.random() < 0.7:
+            delim = rng.choice(["EOF", "A", "PY", ""])
+            text = (f"{rng.choice(writers)} > f <<'{delim}'\n{rng.choice(bodies)}\n"
+                    f"{delim}\n{rng.choice(bodies)}")
+            if rng.random() < 0.4:
+                text += f"; {rng.choice(writers)} <<'B'\n{rng.choice(bodies)}\nB"
+        else:
+            text = "".join(rng.choice(soups) for _ in range(rng.randrange(1, 22)))
+        total += 1
+        cuts += _plain_cut(text) != text
+        assert removal.cut_heredocs(text) == _plain_cut(text), text
+    assert cuts >= total // 10
+
+
+def test_the_uncut_text_covers_the_cut_text_over_random_text():
+    rng = random.Random(7)
+    tokens = ["cd ", "rm ", "*", "cat <<'E'\n", "\nE\n", "x", "'", '"', "\\", " ", "cd x\n"]
+    for _ in range(4000):
+        text = "".join(rng.choice(tokens) for _ in range(rng.randrange(1, 20)))
+        if removal.rules(text) == "T":
+            assert _whole_text_matches(text), text
+
+
+def _best(read, text: str) -> float:
+    best = None
+    for _ in range(5):
+        start = time.perf_counter()
+        read(text)
+        took = time.perf_counter() - start
+        best = took if best is None else min(best, took)
+    return best
+
+
+def test_the_reader_reads_in_step_with_the_text():
+    def rep(word: str):
+        return lambda size: (word * (size // len(word) + 1))[:size]
+
+    rows = [
+        rep("<<A\n"),
+        lambda size: "".join(f"<<A{i}\n" for i in range(size // 8))[:size],
+        lambda size: "cat " + rep("<<'A' ")(size),
+        rep("<<'A'"),
+        rep("<<A |"),
+        rep("{ <<'A' "),
+        lambda size: "python3 " + rep("x <<'A' ")(size),
+    ]
+    for make in rows:
+        short, longer = make(2048), make(16384)
+        short_best = _best(removal.rules, short)
+        start = time.perf_counter()
+        removal.rules(longer)
+        first = time.perf_counter() - start
+        assert first < 64 * max(short_best, 1e-9)
+        longer_best = min(first, _best(removal.rules, longer))
+        assert longer_best < 24 * max(short_best, 1e-9)
+
+
+def _at_length(length: int) -> str:
+    head = "cat > f <<'EOF'\ncd x\nrm -rf *\n"
+    tail = "\nEOF"
+    return head + "x" * (length - len(head) - len(tail)) + tail
+
+
+def test_a_command_at_the_read_limit_is_read_and_one_past_it_is_not():
+    at = _at_length(removal.READ_LIMIT)
+    assert len(at) == removal.READ_LIMIT and removal.refusal(at) is None
+    past = _at_length(removal.READ_LIMIT + 1)
+    assert len(past) == removal.READ_LIMIT + 1
+    assert removal.refusal(past) == removal.REASON_LONG
+
+
+def test_the_cut_and_the_rules_take_any_length():
+    text = _at_length(removal.READ_LIMIT * 2)
+    assert removal.cut_heredocs(text) == "cat > f <<'EOF'\nEOF"
+    assert removal.rules(text) == ""
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode", "pi"])
+def test_a_long_command_that_matches_only_in_its_body_is_refused_on_each_harness(harness):
+    assert removal.refusal(_at_length(removal.READ_LIMIT + 5), harness) == removal.REASON_LONG
+    assert removal.judge(ToolCall(harness, "s-1", None, "Bash", "tu-1",
+                                  {"command": _at_length(removal.READ_LIMIT + 5)})).reason == \
+        removal.REASON_LONG
+
+
+def test_a_long_command_whose_whole_text_does_not_match_runs():
+    text = "rm -rf /x/" + "y" * (removal.READ_LIMIT + 100)
+    for harness in ("claude", "codex", "opencode", "pi"):
+        assert removal.refusal(text, harness) is None
+
+
+def test_long_commands_follow_the_whole_text_over_random_text():
+    rng = random.Random(99)
+    chunks = ["cd x ", "rm -rf ", "* ", "plain words ", "cat <<'E'\n", "\nE\n", "x" * 500]
+    for _ in range(30):
+        text = ""
+        while len(text) <= removal.READ_LIMIT:
+            text += rng.choice(chunks)
+        assert len(text) > removal.READ_LIMIT
+        got = removal.refusal(text)
+        if not _whole_text_matches(text):
+            assert got is None, text[:80]
+        if got is not None:
+            assert got == removal.REASON_LONG and _whole_text_matches(text)
+
+
+@pytest.mark.parametrize("harness,tool,watched", [
+    ("claude", "Bash", True), ("claude", "Bash", False),
+    ("codex", "Bash", True), ("codex", "Bash", False),
+    ("opencode", "bash", True), ("opencode", "bash", False),
+    ("opencode", "shell", True), ("pi", "bash", True), ("pi", "powershell", False)])
+def test_a_padded_call_is_refused_through_the_runner(harness, tool, watched):
+    command = "cd t && rm -rf *\n" + "<<A\n" * 6000
+    runner = GuardRunner(harness, settings=lambda: ([], 3000), watched=watched,
+                         load=lambda on: guards.Loaded(
+                             on=(guards.On(found(REMOVAL), ("switch",)),)),
+                         record=lambda *a: None, clear=lambda *a: None)
+    try:
+        runner.reload()
+        call = ToolCall(harness, "s-1", None, tool, "tu-1", {"command": command},
+                        rc.CWD, None, {"HOME": rc.HOME})
+        got = runner.ask(call, ["turns.removal"])
+        want = removal.REASON_T if harness == "claude" else removal.REASON_T_UNWATCHED
+        assert got.deny == want
+    finally:
+        runner.close()
 
 
 # -- no-nested-agents ----------------------------------------------------------------------
