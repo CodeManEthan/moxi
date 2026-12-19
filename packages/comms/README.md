@@ -73,7 +73,7 @@ part of comms works:
   ends it with no clean stop, and the next start closes what was open and says so. No
   supervisor holds comms' tools port while the daemon is down, so on a machine other
   people log in to, keep the daemon running or set `[mcp] enabled = false` (see
-  [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/security.md)).
+  [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md)).
 
 ```sh
 uv tool install moxi
