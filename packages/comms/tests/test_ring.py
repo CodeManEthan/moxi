@@ -22,16 +22,20 @@ from moxi import modules
 if not modules.load("connector", interface=1).ok:
     pytest.skip("the connector module is not installed", allow_module_level=True)
 
+from conftest import write_config
 from moxi_comms import envelope
 from moxi_comms.client import DaemonOffline
 from moxi_comms import chat_address as address
 from moxi_comms import ring
-from moxi_comms.connector.ringer import Ringer
+from moxi_comms import teller
+from moxi_comms.connector.ringer import IDLE_LOOK_S, Ringer
+from moxi_comms.sending import Recipient, Refusal, SendResult
 
 ME = "claude-app"
 T0 = 1_800_000_000.0
 A = "session_" + "a1" * 12
 B = "session_" + "b2" * 12
+ARCHIVED = {"ok": False, "error": "cloud session x is archived and cannot accept messages"}
 CLAUDE = "/fake/bin/claude"
 
 
@@ -1057,3 +1061,303 @@ def test_ring_chat_answers_failed_when_the_state_or_the_config_cant_be_read(monk
     assert got.state == "failed" and got.why.startswith("comms' config can't be read")
     with pytest.raises(ValueError):
         ring.ring_chat(by="", what="x")
+
+
+# --------------------------------------------------------------------------- whether the chat can be woken
+
+def wake():
+    return address.wake_state(address.read(), ME)
+
+
+def works(session=A):
+    """An id a ring was accepted at, as the file keeps it."""
+    record(session)
+    address.update(lambda old: (address.ended(old, session, address.ACCEPTED, T0 - 3000),
+                                old)[1])
+
+
+@pytest.mark.parametrize(("answer", "first", "third"), [
+    ({"ok": True}, "works", "works"),
+    (subprocess.TimeoutExpired("claude", 30), "failing", "failing"),
+    ({"neither": 1}, "failing", "failing"),
+    ({"ok": False, "error": "not signed in"}, "failing", "failing"),
+    (ARCHIVED, "stale", "stale"),
+    ({"ok": False, "error": "Session not found"}, "stale", "stale"),
+    (PermissionError("not executable"), "no-command", "no-command"),
+])
+def test_every_end_of_a_ring_settles_the_state(answer, first, third):
+    record()
+    r = make(answer)
+    r.link.push(msg(1))
+    once(r)
+    assert wake() == first
+
+    works()                                        # the same id, accepted before
+    for mid in (2, 3, 4):
+        r.clock.t += 7200
+        r.link.push(msg(mid))
+        before = wake()
+        once(r)
+        if mid < 4 and first == "failing":
+            assert before == wake() == "works"
+        if wake() == "stale":
+            break
+    assert wake() == third
+
+
+def test_an_attempt_left_open_counts_when_its_age_closes_it(r):
+    address.update(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
+                                                      now=T0), d)[1])(ring.view(old)))
+    r.clock.t = T0 + ring.RING_OPEN_MAX_S
+    once(r)
+    assert doc()["attempt"] is None and wake() == "failing"
+
+
+def test_an_age_close_of_a_ring_to_a_replaced_id_changes_no_state(r):
+    address.update(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
+                                                      now=T0), d)[1])(ring.view(old)))
+    record(B, T0 + 5)
+    r.clock.t = T0 + ring.RING_OPEN_MAX_S
+    once(r)
+    assert doc()["attempt"] is None and doc()["session"] == B and wake() == "untried"
+
+
+def test_a_late_accepted_outcome_changes_nothing_and_the_next_ring_heals_it(r):
+    r.link.push(msg(1))
+    r.run.during = lambda: address.update(
+        lambda old: ring.aged_closed(old, T0 + ring.RING_OPEN_MAX_S))
+    once(r)
+    assert r.ringer.last.late and wake() == "failing"
+    r.run.during = None
+    r.clock.t += 600
+    r.link.push(msg(2))
+    once(r)
+    assert wake() == "works"
+
+
+def test_a_stop_before_claude_runs_is_no_end_of_a_ring(r, monkeypatch):
+    r.link.push(msg(1))
+    after_claim(monkeypatch, r.ringer.cancelled.set)
+    once(r)
+    assert wake() == "untried"
+
+
+def test_an_archived_id_given_over_a_working_one_costs_the_mail_nothing():
+    """The new chat called startup with the old chat's id, or its own was archived."""
+    works(A)
+    record(B, T0 - 60)
+    r = make(ARCHIVED, {"ok": True})
+    address.update(lambda old: {**old, "last_at": address.stamp(T0 - 300)})
+    r.link.push(msg(1))
+    assert once(r) == 0
+    d = doc()
+    assert (d["session"], wake()) == (A, "fell-back")
+    assert (d["messages"], d["fails"], d["next_ring_at"], d["last_at"]) == (
+        {}, 0, None, address.stamp(T0 - 300))
+    once(r)                                        # at once, on the same clock
+    assert [session for _c, session, _t in r.run.calls] == [B, A]
+    assert states() == {"1": ("done", 0)} and r.link.settled == [("d1", False), ("d2", True)]
+    assert wake() == "works"                       # one accepted ring ends it
+
+
+def test_a_fall_back_keeps_the_tries_a_message_had():
+    works(A)
+    record(B, T0 - 60)
+    address.update(lambda old: {**old, "messages": {"1": {"state": "refused", "tries": 2,
+                                                          "seq": 1}}})
+    r = make(ARCHIVED)
+    r.link.push(msg(1))
+    once(r)
+    assert states() == {"1": ("refused", 2)}
+    once(r)                                        # the kept one is archived too
+    assert wake() == "stale" and states() == {"1": ("done", 3)}
+    r.clock.t += 7200
+    r.link.push(msg(2))
+    assert once(r) is None and len(r.run.calls) == 2
+
+
+def test_an_archived_id_with_none_working_before_stops_the_rings():
+    record()
+    r = make(ARCHIVED)
+    r.link.push(msg(1))
+    once(r)
+    assert wake() == "stale" and states() == {"1": ("refused", 1)}
+    r.clock.t += 7200
+    assert once(r) is None and len(r.run.calls) == 1
+    record(A, T0 + 7200)                           # back from the archive: not locked out
+    r.run.answers = [{"ok": True}]
+    once(r)
+    assert wake() == "works"
+
+
+def test_a_chat_archived_after_it_registered_goes_stale_until_another_gives_its_id(r):
+    """The chat that replaced it never called startup."""
+    r.link.push(msg(1))
+    once(r)
+    assert wake() == "works"
+    r.run.answers = [ARCHIVED]
+    r.clock.t += 600
+    r.link.push(msg(2))
+    once(r)
+    assert wake() == "stale" and "refused" in address.wake_line(ME)
+    record(B, r.clock.t)
+    assert wake() == "untried" and address.wake_line(ME) is None
+
+
+def test_ring_chat_rings_the_kept_id_when_the_new_one_is_refused(monkeypatch):
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
+    works(A)
+    record(B, T0 - 60)
+    runner = Runner(ARCHIVED, {"ok": True})
+    got = ring.ring_chat(by="memory", what="x", clock=lambda: T0, run=runner)
+    assert got.state == "rung" and [c[1] for c in runner.calls] == [B, A]
+    assert wake() == "works"
+
+
+def test_a_command_that_goes_missing_and_comes_back():
+    works()
+    r = make()
+    r.ringer.resolver = lambda s: None
+    assert once(r) is None and wake() == "no-command"
+    assert address.wake_line(ME) is None
+    r.ringer.resolver = lambda s: CLAUDE
+    assert once(r) is None and wake() == "works"
+
+
+# --------------------------------------------------------------------------- the alert
+
+class Posts:
+    """A fake `send_as` for the teller: what it sent to whom; `down` refuses as a daemon
+    that isn't answering does."""
+
+    def __init__(self):
+        self.sent, self.down = [], False
+
+    def __call__(self, module, name, to, text, *, expires, interrupt):
+        if self.down:
+            return SendResult("offline", refusal=Refusal("offline", "down"))
+        self.sent.append((name, tuple(to), text))
+        return SendResult("sent", message_id=f"m{len(self.sent)}",
+                          recipients=tuple(Recipient(n, "live") for n in to))
+
+    def to(self):
+        return sorted(n for _name, to, _text in self.sent for n in to)
+
+
+@pytest.fixture
+def posts(monkeypatch):
+    fake = Posts()
+    monkeypatch.setattr(teller, "_send_as", fake)
+    write_config(None, f'[policy]\nqueue_owner = "queue-lead"\n'
+                       f'[connector]\nring_alert_to = ["helper", "{ME}", "queue-lead"]\n')
+    return fake
+
+
+def rings_until_idle(r):
+    while once(r) == 0:
+        pass
+
+
+@pytest.mark.parametrize(("answer", "state", "said"), [
+    (ARCHIVED, "stale", "refused as archived or not found"),
+    ({"neither": 1}, "failing", "Rings go on"),
+    (PermissionError("not executable"), "no-command", "the claude command can't be"),
+])
+def test_a_state_that_cant_wake_is_told_once_and_never_to_the_chat(posts, answer, state,
+                                                                   said):
+    record()
+    r = make(answer)
+    r.link.push(msg(1))
+    rings_until_idle(r)
+    assert wake() == state and posts.to() == ["helper", "queue-lead"]
+    for name, _to, text in posts.sent:
+        assert name == "comms-notices" and said in text and ME in text
+        assert not address.SESSION_ID.search(text)
+    assert doc()["alert"] is None
+    rings_until_idle(r)
+    restarted = make(answer, clock=Clock(T0 + 7200))
+    restarted.link.push(msg(2))
+    rings_until_idle(restarted)
+    assert len(posts.sent) == 2                    # still the same time
+
+    record(B, T0 + 7200)                           # a new id: the next failure is told
+    again = make(answer, clock=Clock(T0 + 20000))
+    again.link.push(msg(3))
+    rings_until_idle(again)
+    assert len(posts.sent) == 4
+
+
+def test_a_fall_back_is_told_though_the_kept_id_works_at_once(posts):
+    works(A)
+    record(B, T0 - 60)
+    r = make(ARCHIVED, {"ok": True})
+    r.link.push(msg(1))
+    rings_until_idle(r)
+    assert wake() == "works" and posts.to() == ["helper", "queue-lead"]
+    assert "Moxi rings the session it rang before" in posts.sent[0][2]
+
+
+def test_an_alert_that_couldnt_be_posted_goes_at_a_later_look_across_a_restart(posts):
+    record()
+    posts.down = True
+    r = make(ARCHIVED)
+    r.link.push(msg(1))
+    assert once(r) == 0
+    assert once(r) == ring.RING_GAP_S              # it looks again within a minute
+    assert posts.sent == [] and doc()["alert"]["state"] == "stale"
+    restarted = make()
+    assert once(restarted) == ring.RING_GAP_S
+    posts.down = False
+    assert once(restarted) is None
+    assert posts.to() == ["helper", "queue-lead"] and doc()["alert"] is None
+    assert once(restarted) is None and len(posts.sent) == 2
+
+
+def test_an_alert_posted_just_before_a_crash_isnt_posted_twice(posts):
+    record()
+    r = make(ARCHIVED)
+    r.link.push(msg(1))
+    once(r)
+    owed = doc()["alert"]
+    once(r)
+    address.update(lambda old: {**old, "alert": owed})   # the mark was never written
+    assert once(r) is None and len(posts.sent) == 2 and doc()["alert"] is None
+
+
+def test_with_no_one_to_tell_the_log_says_so_and_nothing_is_owed(caplog, monkeypatch):
+    fake = Posts()
+    monkeypatch.setattr(teller, "_send_as", fake)
+    write_config(None, f'[policy]\nqueue_owner = "{ME}"\n')
+    record()
+    r = make(ARCHIVED)
+    r.link.push(msg(1))
+    caplog.set_level("WARNING", logger="comms.ring")
+    rings_until_idle(r)
+    assert fake.sent == [] and doc()["alert"] is None
+    assert "name no one else to tell" in caplog.text
+
+
+def test_an_address_never_given_raises_no_alert(posts):
+    r = make()
+    r.link.push(msg(1))
+    r.ringer.resolver = lambda s: None
+    assert once(r) is None and wake() == "missing" and posts.sent == []
+    assert address.read() is None
+
+
+def test_an_alert_posted_after_the_chat_was_woken_again_says_so():
+    alert = {"state": "failing", "at": address.stamp(T0)}
+    assert "woken again since" not in ring.alert_text(ME, alert, "failing")
+    assert ring.alert_text(ME, alert, "works").endswith("It has been woken again since.")
+
+
+def test_an_idle_ringer_looks_again_by_itself(r, monkeypatch):
+    assert first_delay(r, monkeypatch) == [IDLE_LOOK_S]
+
+
+def test_a_heads_up_about_the_chat_says_it_cant_be_woken():
+    import datetime
+
+    at = datetime.datetime.fromtimestamp(T0, datetime.UTC)
+    text = teller.heads_up_text("rounds", ME, "a check", "waiting", at)
+    assert text.endswith(f"because the {ME} chat can't be woken.")

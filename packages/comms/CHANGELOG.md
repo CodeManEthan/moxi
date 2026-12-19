@@ -17,6 +17,20 @@
   Its session roots now record the shim's pid in the shim's log, and the shim gets no
   stdin: on Windows a shim that inherited its root's command pipe could block before
   it ran, so the second session never registered.
+## 0.3.3 (2026-12-19)
+
+- When mail can no longer wake the chat in the Claude apps, comms says so. Each answer of
+  its four connector tools ends with one line telling that chat to call `startup` with its
+  own current session id; a send to the name answers `waiting` with the reason, where it
+  answered `live`; and `policy.queue_owner` and the names in the new setting
+  `connector.ring_alert_to` (empty by default) get one message. This covers an archived or
+  missing session, an id never given, rings that time out or fail, and a `claude` command
+  that can't be found or started.
+- A session id the chat gives `startup` no longer replaces one that works for good until a
+  ring to it is accepted: if it is refused as archived or not found, the earlier id takes
+  its place and the same mail rings it at once.
+- 0.3.2 never reached PyPI: one of its tests was out of date and stopped the release. This
+  version holds its changes too.
 
 ## 0.3.2 (2026-12-18)
 
