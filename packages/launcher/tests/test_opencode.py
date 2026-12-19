@@ -98,6 +98,23 @@ Options:
                                                                           [boolean] [default: false]
 """
 
+ACP_HELP = """\
+Options:
+  -h, --help         show help                                                             [boolean]
+  -v, --version      show version number                                                   [boolean]
+      --print-logs   print logs to stderr                                                  [boolean]
+      --log-level    log level                  [string] [choices: "DEBUG", "INFO", "WARN", "ERROR"]
+      --pure         run without external plugins                                          [boolean]
+      --port         port to listen on                                         [number] [default: 0]
+      --hostname     hostname to listen on                           [string] [default: "127.0.0.1"]
+      --mdns         enable mDNS service discovery (defaults hostname to 0.0.0.0)
+                                                                          [boolean] [default: false]
+      --mdns-domain  custom domain name for mDNS service (default: opencode.local)
+                                                                [string] [default: "opencode.local"]
+      --cors         additional domains to allow for CORS                      [array] [default: []]
+      --cwd          working directory                                [string] [default: "/work"]
+"""
+
 
 @pytest.fixture
 def work(tmp_path) -> Path:
@@ -232,13 +249,13 @@ def test_opencode_has_a_composer_of_its_own_in_the_three_lists():
     assert "opencode" in compose.COMPOSERS
     assert cat.links is None and cat.passthrough and cat.signin is None
     assert not hasattr(cat, "launched_by")
-    assert list(cat.modes) == ["interactive", "run", "host"]
+    assert list(cat.modes) == ["interactive", "run", "host", "acp"]
     assert cat.modes["interactive"].words == "opencode"
     assert cat.modes["run"].words == "opencode run"
     assert cat.modes["host"].words == "turns' OpenCode host"
     assert cat.traits == catalog.Traits(cache=True, fork=True, identity="wrapper",
                                         resume=True, turns="host")
-    assert [help_.name for help_ in cat.helps] == ["opencode", "run"]
+    assert [help_.name for help_ in cat.helps] == ["opencode", "run", "acp"]
 
 
 def test_each_system_searches_where_opencodes_installers_put_it():
@@ -252,6 +269,7 @@ def test_each_system_searches_where_opencodes_installers_put_it():
 
 def test_the_catalog_matches_opencodes_help():
     read = {("opencode", "--help"): HELP, ("opencode", "run", "--help"): RUN_HELP,
+            ("opencode", "acp", "--help"): ACP_HELP,
             ("opencode", "--version"): "1.19.5\n"}
     found = catalog.diff(HARNESS, read=lambda argv: read[tuple(argv)])
     for one in found.helps:
@@ -1108,3 +1126,49 @@ def test_the_cache_rows_off_are_taken_in_every_mode_and_window(work):
     for mode, target in (("interactive", "terminal"), ("run", "headless"),
                          ("host", "terminal"), ("host", "slot")):
         direct(work, mode=mode, target=target, keep_warm="off", recycle_on_expiry="off")
+
+
+# -- the acp target ----------------------------------------------------------------------
+
+ACP_BIN = "/bin/moxi-turns-acp-host"
+
+
+def over_acp(work: Path, *, chosen=(), compaction_enabled: bool = True, **typed):
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief="hi",
+                  chosen=frozenset(chosen), acp_host=ACP_BIN,
+                  modules=frozenset({"turns"}), compaction_enabled=compaction_enabled)
+    return compose.compose({"harness": HARNESS, "cwd": str(work), "target": "acp",
+                            **typed}, ctx)
+
+
+def test_an_acp_launch_runs_turns_acp_host_with_its_cwd_alone(work):
+    got = over_acp(work)
+    assert (got.mode, got.target) == ("acp", "acp")
+    assert got.argv[:5] == (ACP_BIN, "--harness", HARNESS, "--cwd", str(work))
+    assert catalog.load(HARNESS).modes["acp"].words == "opencode acp"
+    kept = {"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
+            "OPENCODE_PERMISSION"}
+    assert set(OWNED_ENV) - kept <= set(got.unset_env)
+    assert kept.isdisjoint(got.unset_env)
+    child = common.child_env({name: f"person-{name}" for name in kept}, got)
+    assert {name: child[name] for name in kept} == {
+        name: f"person-{name}" for name in kept}
+
+
+@pytest.mark.parametrize("row, value", [("agent", "plan"), ("auto_approve", True),
+                                        ("permission", ["bash=deny"])])
+def test_a_row_the_acp_mode_does_not_take_is_refused_when_chosen(work, row, value):
+    with pytest.raises(catalog.NotTaken) as caught:
+        over_acp(work, chosen=(row,), **{row: value})
+    assert caught.value.row == row and "opencode acp" in str(caught.value)
+    # Only a default, it is left out and the launch's row says so.
+    defaulted = over_acp(work, **{row: value})
+    assert row in defaulted.values["not_applied"]
+    assert row in defaulted.not_applied
+
+
+def test_the_compaction_setting_reaches_an_acp_launch(work):
+    off = over_acp(work, compaction_enabled=False)
+    assert off.env["OPENCODE_DISABLE_AUTOCOMPACT"] == "1"
+    assert "OPENCODE_DISABLE_AUTOCOMPACT" not in off.unset_env and not off.warnings
+    assert "OPENCODE_DISABLE_AUTOCOMPACT" not in over_acp(work).env

@@ -101,11 +101,71 @@ same turns endpoint as the other adapters. This path runs on Linux, macOS and Wi
 does not need a terminal or Unix socket. The Claude Code plugins and Pi extension still
 have the platform limits described below. Every ACP harness starts on protocol v1.
 `acp.v2_harnesses` requests v2 once turns ships that layer; naming one before then refuses
-its launch. `acp.commands` replaces a profile's command with exact command words, and
+its launch. `acp.commands` replaces a profile's command with your own words, the first found on PATH
+where it is a bare name, and
 `acp.bundled_cli` names adapters that should use their bundled vendor CLI instead of your
 installed one. `moxi doctor turns` checks each registered ACP profile's command and tested
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
+
+Text a person didn't type reaches an ACP agent as plain text. On every ACP harness, a
+delivery that isn't from the Sessions page and starts with `/`, after any white space, goes
+in under a line of the host's own, `Message from NAME:` or `Message:`, and a blank line, so
+the harness can't take it for one of your commands; so does the reason a stop handler gives.
+Text you type on the Sessions page goes as you typed it, and where it starts with `/`, the
+context Moxi adds to a prompt waits for the next one. The delivery's record and the chat
+keep the text as it was sent. When a prompt ends with nothing from the agent, no message,
+tool call or new usage, its sender is told that the agent gave no answer to it. OpenCode
+drops a text that starts with `/` and names no command this way. A resumed session's first
+prompt can be missed here, when its agent repeats an old usage reading the host never saw.
+
+turns ships one ACP profile so far, OpenCode's (`opencode acp`, tested on 1.19.5). The
+host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
+over the object you export there: what Moxi doesn't set stays yours, and your instruction
+files follow the session's. A value that is not a JSON object refuses the launch and names
+the variable, without printing its value.
+
+OpenCode gives an ACP client no point before a tool call, only its permission request. So
+where a guard covers `bash`, `webfetch` or the edit tools and your config would run the tool
+without asking, the host has OpenCode ask, judges the call, and answers "allow once" itself
+when no guard refuses. You are asked nothing new, and your own asks and denies stay as you
+set them: where any agent a session can run (its mode `primary` or `all`) already asks for
+that permission, Moxi sets it for no agent and never answers it. It reads OpenCode's
+resolved rules before the session starts, which adds two short `opencode agent list` runs,
+and leaves a tool as it is where an ask would change more than that. A refusal at that ask
+ends OpenCode's turn.
+
+A guard can read these fields of such a request; one that matches another field doesn't
+cover the call there:
+
+| call | fields |
+|---|---|
+| `bash` | `command` |
+| `webfetch` | `url` |
+| `edit`, `apply_patch` | `filePath` (also `filepath`), `diff`, and the added lines as `newString` |
+| `write` | `filePath` (also `filepath`), `diff`, and the added lines as `content` |
+
+**`read`, `glob`, `grep` and MCP tools aren't judged by a permission request**, because
+theirs carries no usable input or can't be told from one about a folder outside the project.
+**A subagent's calls send no request at all.** Only turns' OpenCode plugin judges those,
+before the call runs, with the whole input and by the guards of that session. The launch and
+`moxi doctor turns` name each tool a guard covers that only the plugin judges, or that
+nothing does.
+
+So where a call-step guard that is on covers one of OpenCode's own tools, the launch needs
+the plugin, and is refused before anything starts when the plugin won't load: it isn't in
+the config folder the launch uses, or isn't this turns' own; `OPENCODE_PURE` is set; or
+`acp.commands` carries `--pure`. The refusal names each such guard, says a subagent's calls
+would go unchecked, and gives the command that places the plugin or the setting to take
+away. `moxi doctor turns` says the same before you launch. A plugin that is placed and still
+doesn't report to the host as OpenCode starts ends the launch before any prompt. With it, a
+main agent's call that passes is judged twice, by the plugin and then at the forced ask.
+
+With any plugin, OpenCode first installs a package of its own, so the first launch after the
+plugin is placed can take a minute or more; the launch says so after five seconds. That
+needs the network once. A launch that isn't ready within 180 seconds ends and says why.
+The plugin has been seen to stop a subagent's calls on Linux, macOS and Windows, and the
+refusal has been tried on all three.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a

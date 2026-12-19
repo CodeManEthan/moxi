@@ -458,10 +458,17 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
 
     selected: dict[str, tuple[float, object, object]] = {}
     last_mcp: dict[str, tuple[float, object]] = {}
+    unguarded: dict[str, dict[str, str]] = {}
+    plugin_judged: dict[str, dict[str, str]] = {}
     for _, hello, record in records:
         harness = record.get("harness") or hello.get("harness")
         if not isinstance(harness, str):
             continue
+        for key, into in (("unguarded", unguarded), ("plugin_judged", plugin_judged)):
+            left = record.get(key)
+            if isinstance(left, dict):
+                into.setdefault(harness, {}).update(
+                    {str(tool): str(why) for tool, why in left.items()})
         started = record.get("started")
         order = float(started) if isinstance(started, (int, float)) else 0.0
         if harness not in selected or order > selected[harness][0]:
@@ -493,13 +500,14 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
                 version_cmd = (*argv, *version_cmd[len(default_argv):])
             elif argv != default_argv:
                 version_cmd = (*argv, *version_cmd[1:])
-            if version_cmd and version_cmd[0] == argv[0]:
+            if version_cmd[0] == argv[0] or (
+                    argv == default_argv and _stem(version_cmd[0]) == _stem(argv[0])):
                 version_cmd = (command, *version_cmd[1:])
         else:
             version_cmd = argv
         try:
             done = proc.run(version_cmd, timeout_s=ACP_VERSION_WAIT_S,
-                            env=os.environ)
+                            env=os.environ, end_tree=True)
             output = _process_text(done.stdout) or _process_text(done.stderr)
         except Exception as exc:  # noqa: BLE001 -- a doctor reports a bounded probe
             yield moxi_doctor.Row(
@@ -522,6 +530,65 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")
     for name in profiles.names():
         yield _acp_mcp_row(profiles.get(name), last_mcp.get(name, (0.0, None))[1])
+    for name in profiles.names():
+        profile = profiles.get(name)
+        if profile.guard_note is not None:
+            yield _acp_guard_row(profile, unguarded.get(name, {}),
+                                 plugin_judged.get(name, {}), settings)
+
+
+def _stem(word: str) -> str:
+    return os.path.splitext(os.path.basename(word))[0]
+
+
+def _acp_guard_row(profile, unguarded: dict[str, str],
+                   plugin_judged: dict[str, str] | None = None,
+                   settings=None) -> moxi_doctor.Row:
+    """What the guards don't see on `profile`: the refusal its next launch here would get,
+    in that launch's own words; else each tool a guard covers that runs unguarded, or that
+    turns' plugin alone judges, here or in a session now live; and the profile's note."""
+    unguarded, plugin_judged = dict(unguarded), dict(plugin_judged or {})
+    problem = None
+    try:
+        launch = _guard_launch(profile, settings)
+        if not launch.argv or _found_command(launch.argv[0]) is None:
+            return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "off",
+                                   f"{profile.title} was not found here")
+        if profile.guard_check is not None:
+            problem = profile.guard_check(launch)
+        if problem is None and profile.guard_gaps is not None:
+            gaps, judged = profile.guard_gaps(launch)
+            for tool, why in gaps.items():
+                (plugin_judged if judged else unguarded).setdefault(tool, why)
+    except Exception as exc:  # noqa: BLE001 - a doctor reports a failed check
+        problem = f"the pre-launch guard check failed: {type(exc).__name__}: {exc}"
+
+    def named(tools: dict[str, str]) -> str:
+        return "; ".join(f"{tool} ({why})" for tool, why in sorted(tools.items()))
+
+    said = []
+    if unguarded:
+        said.append(f"unguarded in a session here: {named(unguarded)}")
+    if plugin_judged:
+        said.append(f"judged only by turns' plugin: {named(plugin_judged)}")
+    said.append(profile.guard_note if problem is None else problem)
+    return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards",
+                           "fail" if problem is not None else "warn" if unguarded else "ok",
+                           "; ".join(said))
+
+
+def _guard_launch(profile, settings):
+    """A launch of `profile` from here, with the guards that are on, as its host reads it."""
+    from . import guards
+    from .acp.profiles import ProcessLaunch
+    from .guards.run import entry_for
+
+    entries = tuple(entry for on in guards.load(env=os.environ).on
+                    if (entry := entry_for(on, profile.name, guards.MAX_WAIT_MS,
+                                           reads_name=profile.reads_name,
+                                           acp_match=True)) is not None)
+    return ProcessLaunch(argv=profile.argv({} if settings is None else settings, os.environ),
+                         cwd=os.getcwd(), env=os.environ, guards=entries)
 
 
 def _acp_mcp_row(profile, last: object) -> moxi_doctor.Row:
