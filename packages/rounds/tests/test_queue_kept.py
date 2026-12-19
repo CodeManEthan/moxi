@@ -46,13 +46,26 @@ def _assert_matches(path) -> None:
     assert found.batches == fresh.batches
 
 
+def _edit_in_place(path, rng) -> None:
+    """Change one character of one tip, the length the same and the time of change on."""
+    data = path.read_bytes()
+    spots = [at for at in range(len(data)) if data.startswith(b'"tip": "', at)]
+    if not spots:
+        return
+    at = rng.choice(spots) + len(b'"tip": "')
+    stamp = path.stat()
+    path.write_bytes(data[:at] + (b"T" if data[at:at + 1] == b"t" else b"t")
+                     + data[at + 1:])
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
+
+
 def test_kept_reads_match_a_full_read_after_random_steps(tmp_path):
     path = queue_file.queue_file(REPO)
     path.parent.mkdir(parents=True, exist_ok=True)
     rng = random.Random(11)
     made = 0
     with queue_file.kept(REPO):
-        for _step in range(300):
+        for _step in range(3000):
             partly = path.exists() and path.stat().st_size > 0 \
                 and not path.read_bytes().endswith(b"\n")
             if partly:
@@ -81,8 +94,10 @@ def test_kept_reads_match_a_full_read_after_random_steps(tmp_path):
             elif pick == 6:
                 path.write_bytes(_line(_join("round-new", "tip-new")))
                 made += 1
-            elif pick == 7 and path.exists():
+            elif pick == 7 and path.exists() and rng.random() < 0.5:
                 path.unlink()
+            elif pick == 7 and path.exists():
+                _edit_in_place(path, rng)
             _assert_matches(path)
 
 
@@ -161,9 +176,14 @@ def test_two_processes_appending_at_once_lose_no_event():
     procs = [subprocess.Popen([sys.executable, "-c", code, f"round-{who}"],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
              for who in range(2)]
+    with queue_file.kept(REPO):
+        while any(proc.poll() is None for proc in procs):
+            before = _expected(path)
+            found = queue_file.read(REPO).events
+            assert found[:len(before)] == before
+            assert found == _expected(path)[:len(found)]
+        _assert_matches(path)
     for proc in procs:
         _out, err = proc.communicate(timeout=120)
         assert proc.returncode == 0, err
-    with queue_file.kept(REPO):
-        _assert_matches(path)
     assert len(queue_file.read(REPO).events) == 30

@@ -427,8 +427,6 @@ class Queue:
     repo: str
     members: dict[tuple[str, str], Member] = field(default_factory=dict)
     batches: list[Batch] = field(default_factory=list)
-    _batches_by_id: dict[str, list[Batch]] | None = field(
-        default=None, repr=False, compare=False)
     paused: str | None = None
     mains: list[dict] = field(default_factory=list)
     head_runs: list[dict] = field(default_factory=list)
@@ -436,6 +434,12 @@ class Queue:
     waiting_on: dict | None = None
     events: list[dict] = field(default_factory=list)
     candidate_runs: dict[str, str] = field(default_factory=dict)
+    _by_id: dict[str, list[Batch]] = field(
+        default_factory=dict, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        for one in self.batches:
+            self._by_id.setdefault(one.id, []).append(one)
 
     def member(self, name: str, stage: str) -> Member | None:
         return self.members.get((name, stage))
@@ -519,11 +523,7 @@ class Queue:
 
     def _batches_of(self, batch_id: str) -> list[Batch]:
         """Every batch of `batch_id`, in the order built."""
-        if self._batches_by_id is None:
-            self._batches_by_id = {}
-            for one in self.batches:
-                self._batches_by_id.setdefault(one.id, []).append(one)
-        return self._batches_by_id.get(batch_id, [])
+        return self._by_id.get(batch_id, [])
 
     def trees(self) -> Trees:
         """The batches as trees: each one's root (parents through `source`, then `on`),
@@ -616,9 +616,7 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                       group_id=event.get("group_id"), comparison=event.get("comparison"),
                       beside=bool(event.get("beside")))
         queue.batches.append(batch)
-        if queue._batches_by_id is None:
-            queue._batches_by_id = {}
-        queue._batches_by_id.setdefault(batch.id, []).append(batch)
+        queue._by_id.setdefault(batch.id, []).append(batch)
         queue.waiting_on = None
         for name, stage, tip in batch.members:
             one = queue.members.get((name, stage))
@@ -706,6 +704,7 @@ def appending(repo: str, env=None) -> Iterator[tuple[Queue, Callable[[dict], dic
         if (entry.partial if entry is not None else _ends_partly(path)):
             raise ValueError(f"{path.name} ends in a line with no line end: "
                              "nothing is appended")
+
         def add(event: dict) -> dict:
             if event.get("event") not in KINDS:
                 raise ValueError(f"{event.get('event')!r} is not a queue event")
@@ -713,9 +712,6 @@ def appending(repo: str, env=None) -> Iterator[tuple[Queue, Callable[[dict], dic
                        **{key: value for key, value in event.items()
                           if key not in ("event", "at")}}
             files.append_record(path, written, max_bytes=None, durable=True)
-            if entry is not None:
-                with _kept_lock:
-                    _refresh(entry, path)
             queue.events.append(written)
             _apply(queue, written, len(queue.events))
             return written
