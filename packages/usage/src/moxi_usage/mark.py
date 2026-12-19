@@ -364,7 +364,8 @@ class _Session:
         if self.owed is not None:
             for line in [line for line in self.owed.lines if line not in self.pending]:
                 self.owed.lines.remove(line)
-                _warn(f"a crossing's line is lost past the waiting lines' cap: {line}")
+                _warn(f"a crossing's line of {len(line)} characters is lost past the waiting "
+                      "lines' cap")
 
     def is_current(self) -> bool:
         """Whether the main reader's newest reading tells if the fired crossing still

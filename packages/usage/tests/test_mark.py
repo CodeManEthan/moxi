@@ -2189,4 +2189,5 @@ def test_a_crossings_line_past_the_cap_is_logged_as_lost(monkeypatch, caplog):
     session = mark._session("claude", SESSION)
     with session.lock:
         session.wait(["z" * 3999])
-    assert "recycle" in caplog.text and "is lost" in caplog.text
+    assert "a crossing's line of 7 characters is lost" in caplog.text
+    assert "recycle" not in caplog.text                           # never the line's own words

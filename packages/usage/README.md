@@ -544,7 +544,10 @@ lets go of before it arrives (saving the mark took the last 50 ms, say) is lost,
 notice and lines with it, and only turns' log says the listener was late.
 
 Fired marks and waiting lines are kept in `STATE/usage/marks/`, so a restarted endpoint
-doesn't say a mark twice or lose a line; a session's file goes when its endpoint ends. At
+doesn't say a mark twice or lose a line; a session's file goes when its endpoint ends. An
+endpoint that dies while a handler is being asked has the new one ask again. A handler that
+gives its line once for each rise, as the launcher's does, answers nothing then if it had
+already recorded the line as given, and the line is lost; the launcher's log says so. At
 most 4,000 characters of waiting lines are kept, the newest; when older ones are dropped,
 the answer that sends the rest starts with a line saying how many. `moxi usage marks SESSION` prints a
 session's marks, thresholds and states; `moxi usage marks` lists the fired marks on disk.
