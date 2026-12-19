@@ -23,9 +23,10 @@ detached process outside the caller's job on Windows), its output appended to it
 the core. Either way it runs the interpreter that started it, `python -m moxi rounds
 land --repo KEY`, in the repo's root, with the starter's `PATH`, `HOME`, git's and gh's
 credentials (`SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`), the XDG
-roots and every `MOXI_` variable (`ENV_KEPT`, `KEPT_PREFIX`), since a user unit starts
-from the user manager's environment and not the caller's. Its output goes to
-`lander.log` in the repo's queue folder.
+roots, the temporary folder (`TMPDIR`, `TEMP`, `TMP`) and every `MOXI_` variable
+(`ENV_KEPT`, `KEPT_PREFIX`), since a user unit starts from the user manager's
+environment and not the caller's. Its output goes to `lander.log` in the repo's queue
+folder.
 
 **When it exits** (`run`): when `settled` says nothing keeps it: no member waits, no
 batch runs, no message comms could not take is still being tried, and no head the
@@ -80,10 +81,10 @@ TAKE_S = 2.0
 #: How long a lander waits between two passes, in seconds.
 POLL_S = 60.0
 #: The variables a lander is started with besides every `MOXI_` one: what finds the
-#: tools, the account's folders, and git's and gh's credentials.
+#: tools, the account's folders, the temporary folder, and git's and gh's credentials.
 ENV_KEPT = ("PATH", "HOME", "USER", "LANG", "SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN",
             "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
-            "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "VIRTUAL_ENV")
+            "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "VIRTUAL_ENV", "TMPDIR", "TEMP", "TMP")
 KEPT_PREFIX = "MOXI_"
 
 

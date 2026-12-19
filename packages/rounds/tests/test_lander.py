@@ -285,6 +285,12 @@ def test_the_lander_gets_the_tools_credentials_and_moxi_settings_of_its_starter(
     assert lander.lander_env(env) == {key: env[key] for key in env if key != "OTHER"}
 
 
+def test_the_lander_keeps_the_temporary_folder_of_its_starter():
+    env = {"TMPDIR": "/t", "TEMP": "/t1", "TMP": "/t2", "OTHER": "x"}
+    assert lander.lander_env(env) == {"TMPDIR": "/t", "TEMP": "/t1", "TMP": "/t2"}
+    assert lander.lander_env({"PATH": "/bin"}) == {"PATH": "/bin"}
+
+
 def test_without_systemd_run_the_lander_starts_detached_with_no_shell(repo, monkeypatch):
     spawned = []
 
