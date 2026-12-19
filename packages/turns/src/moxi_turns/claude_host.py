@@ -18,7 +18,12 @@ part of a turn's text is ever on a command line. Every such message carries
 after white space and a byte order mark, is `/` is written after a line of the host's
 own (`Message from <by>:`, or `Message:`, with `by` cleaned and cut at 64 characters)
 and a blank line, which keeps it plain if that field is ever dropped. The delivery's
-own text is not changed in the endpoint's record. The first run's session words are
+own text is not changed in the endpoint's record. At each turn's end the host looks
+for its messages' rows in Claude Code's transcript, by the uuids it sent: a row
+without the mark the field leaves warns once a session, in the host's log and the
+session's trouble line, and each reading is recorded in turns' state folder for
+`moxi doctor turns`; no row, or a transcript that can't be read, says nothing, and
+no message is ever held or dropped for this. The first run's session words are
 `--session-id U` for a new session, `--resume U` for a continued one (the passthrough
 held `--resume U`), or `--session-id U --resume R --fork-session` for a fork of R (the
 passthrough held `--resume R --fork-session`); every later run's are `--resume U`. The
@@ -128,6 +133,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -163,6 +169,9 @@ VERSION_WAIT_S = 30.0
 #: The settings file the host writes in its endpoint's folder, which the endpoint
 #: removes with the folder's other files at its end.
 SETTINGS_FILE = protocol.CLAUDE_SETTINGS
+#: The file in turns' state folder that holds the last transcript check's reading,
+#: which `moxi doctor turns` shows.
+FIELD_RECORD = "claude-field.json"
 #: The run's flags the host always passes.
 RUN_FLAGS = ("-p", "--input-format", "stream-json", "--output-format", "stream-json",
              "--verbose", "--replay-user-messages")
@@ -483,12 +492,61 @@ def rate_limits(info) -> list[dict]:
     return out
 
 
+def transcript_mark(paths, uuids) -> str:
+    """What Claude Code's transcript says for the messages `uuids`: `marked` when a
+    message's row holds the mark, `unmarked` when its row is there without it, `none`
+    when no row is there, and `unreadable` when a transcript file can't be read."""
+    unreadable = False
+    for path in paths:
+        try:
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            unreadable = True
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("uuid") in uuids:
+                return "marked" if row.get("textNotTyped") is True else "unmarked"
+    return "unreadable" if unreadable else "none"
+
+
+def _field_record_path(env=None) -> Path:
+    from moxi.paths import Layout
+
+    from . import config as turns_config
+
+    return Layout(turns_config.MODULE).state_dir(env) / FIELD_RECORD
+
+
+def read_field_record(env=None) -> dict | None:
+    """The last transcript check's record (`version`, `marked`, `at`), or None when
+    there is none or it can't be read."""
+    try:
+        data = json.loads(_field_record_path(env).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_field_record(version: str | None, *, marked: bool, env) -> None:
+    record = {"version": version, "marked": marked, "at": time.time()}
+    try:
+        files.atomic_write(_field_record_path(env),
+                           json.dumps(record, sort_keys=True) + "\n")
+    except OSError as exc:
+        log.warning("the transcript check's record could not be written: %s", exc)
+
+
 # -- the runs ----------------------------------------------------------------------------
 
 def _clean_by(by: str | None) -> str:
-    """A sender name for a message's first line: control characters and line breaks
-    left out, cut at 64 characters."""
-    return "".join(ch for ch in (by or "") if ord(ch) >= 32 and ord(ch) != 127)[:64]
+    """A sender name for a message's first line: every control character and line
+    break left out, cut at 64 characters."""
+    return "".join(ch for ch in (by or "")
+                   if unicodedata.category(ch) not in ("Cc", "Zl", "Zp"))[:64]
 
 
 def _written_text(text: str, by: str | None) -> str:
@@ -610,6 +668,11 @@ class ClaudeHostHarness(Harness):
         #: Called when turns' `exit` command ran.
         self.on_exit = on_exit
         self.fatal: str | None = None
+        #: The session's trouble line, shown in its session answer; the transcript
+        #: check sets it when it warns.
+        self.trouble: str | None = None
+        self._field_done = False
+        self._field_version: str | None = None
         self.settings_path: Path | None = None
         self._settings: dict = {}
         self.hook_server = None
@@ -1017,6 +1080,9 @@ class ClaudeHostHarness(Harness):
             self._on_exit(run, code)
 
     def _on_line(self, run: _Run, line: dict) -> None:
+        version = line.get("claude_code_version")
+        if isinstance(version, str) and version:
+            self._field_version = version
         kind, subtype = line.get("type"), line.get("subtype")
         if kind == "command_lifecycle":
             self._on_lifecycle(run, line)
@@ -1186,6 +1252,7 @@ class ClaudeHostHarness(Harness):
                       else (answer if isinstance(answer, str) and answer else None))
         self.endpoint.turn_ended(turn.id, outcome, answer=answer, error=error,
                                  reply_text=reply_text)
+        self._check_field(turn)
         for delivery_id in held:
             self.endpoint.on_steer_held(delivery_id)
         if run is not None and run.is_live and shells:
@@ -1193,6 +1260,38 @@ class ClaudeHostHarness(Harness):
             for task_id in shells:
                 self._control(run, {"subtype": "stop_task", "task_id": task_id})
         self._maybe_end_run(run)
+
+    def _check_field(self, turn: _Turn) -> None:
+        """At a turn's end, look for its messages' rows in Claude Code's transcript.
+        A row without the mark warns once a session, in the log and in the session's
+        trouble line, and the reading is recorded for the doctor; a row with it is
+        recorded too. No row, or a transcript that can't be read, says nothing either
+        way and is looked for again at the next turn's end. No message is ever held
+        or dropped for this."""
+        if self._field_done or not turn.uuids:
+            return
+        try:
+            from .claude_endpoint import find_record
+
+            mark = transcript_mark(find_record(self.session_id, self.env), turn.uuids)
+        except Exception:  # noqa: BLE001 - the check never costs a turn its end
+            log.exception("the transcript check failed")
+            return
+        if mark == "marked":
+            self._field_done = True
+            _write_field_record(self._field_version, marked=True, env=self.env)
+        elif mark == "unmarked":
+            self._field_done = True
+            _write_field_record(self._field_version, marked=False, env=self.env)
+            seen = (f"Claude Code {self._field_version}" if self._field_version
+                    else "this Claude Code")
+            line = (f"{seen} left no mark in its transcript for a message this "
+                    "host sent")
+            log.warning("%s", line)
+            self.trouble = line
+            endpoint = getattr(self, "endpoint", None)
+            if endpoint is not None:
+                endpoint.load_changed(release=False)
 
     def _on_tasks_changed(self, run: _Run, tasks) -> None:
         if not isinstance(tasks, list):
@@ -1478,8 +1577,8 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = ["CLAUDE_HOST_ENV", "ClaudeHostHarness", "HOLD_S", "MIN_CLAUDE", "PROG", "Plan",
            "RESULT_WAIT_S", "StartError", "UsageError", "check_claude", "claude_version", "guard_check",
-           "main", "parse", "rate_limits", "refused_limit", "result_error",
-           "runner_guards_only"]
+           "main", "parse", "rate_limits", "read_field_record", "refused_limit", "result_error",
+           "runner_guards_only", "transcript_mark"]
 
 
 if __name__ == "__main__":

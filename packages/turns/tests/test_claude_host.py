@@ -438,13 +438,85 @@ def test_the_text_the_host_writes(text, written):
 
 def test_a_sender_name_for_the_first_line_is_cleaned_and_cut():
     harness = ClaudeHostHarness.__new__(ClaudeHostHarness)
-    by = "a\nb\rc\x01d" + "x" * 80
+    by = "a\nb\rc\x01d\x85e\x9bf\u2028g\u2029h" + "x" * 80
     msg = claude_host._Msg("u1", "d1", "deliver", "/words", by=by)
     content = harness._message(msg, "later")["message"]["content"]
-    assert content == f"Message from {'abcd' + 'x' * 60}:\n\n/words"
+    assert content == f"Message from {'abcdefgh' + 'x' * 56}:\n\n/words"
     plain = claude_host._Msg("u2", "d2", "deliver", "/words")
     assert harness._message(plain, "later")["message"]["content"] == \
         "Message:\n\n/words"
+
+
+def _field_harness(tmp_path, monkeypatch, rows, *, version="2.1.999"):
+    harness = ClaudeHostHarness.__new__(ClaudeHostHarness)
+    harness.session_id = SID
+    harness.env = dict(os.environ)
+    harness.trouble = None
+    harness._field_done = False
+    harness._field_version = version
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("".join(json.dumps(row) + "\n" for row in rows),
+                          encoding="utf-8")
+    written = []
+    monkeypatch.setattr("moxi_turns.claude_endpoint.find_record",
+                        lambda session_id, env=None: [transcript])
+    monkeypatch.setattr(claude_host, "_write_field_record",
+                        lambda v, *, marked, env: written.append((v, marked)))
+    turn = claude_host._Turn("r1t1", "d1")
+    turn.uuids = {"u1"}
+    return harness, turn, written
+
+
+def test_the_transcript_mark_reads_each_case(tmp_path):
+    marked = tmp_path / "marked.jsonl"
+    marked.write_text(json.dumps({"uuid": "u1", "textNotTyped": True}) + "\n")
+    plain = tmp_path / "plain.jsonl"
+    plain.write_text(json.dumps({"uuid": "u1"}) + "\n")
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text(json.dumps({"uuid": "other"}) + "\n")
+    assert claude_host.transcript_mark([marked], {"u1"}) == "marked"
+    assert claude_host.transcript_mark([plain], {"u1"}) == "unmarked"
+    assert claude_host.transcript_mark([empty], {"u1"}) == "none"
+    assert claude_host.transcript_mark([tmp_path], {"u1"}) == "unreadable"
+
+
+def test_a_marked_row_is_recorded_without_a_warning(tmp_path, monkeypatch, caplog):
+    harness, turn, written = _field_harness(
+        tmp_path, monkeypatch, [{"uuid": "u1", "textNotTyped": True}])
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude.host"):
+        harness._check_field(turn)
+    assert written == [("2.1.999", True)]
+    assert harness.trouble is None
+    assert not caplog.records
+
+
+def test_an_unmarked_row_warns_once(tmp_path, monkeypatch, caplog):
+    harness, turn, written = _field_harness(tmp_path, monkeypatch, [{"uuid": "u1"}])
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.claude.host"):
+        harness._check_field(turn)
+        harness._check_field(turn)
+    assert written == [("2.1.999", False)]
+    assert harness.trouble is not None and "2.1.999" in harness.trouble
+    assert len(caplog.records) == 1
+
+
+def test_no_row_and_an_unreadable_transcript_say_nothing(tmp_path, monkeypatch):
+    harness, turn, written = _field_harness(
+        tmp_path, monkeypatch, [{"uuid": "other", "textNotTyped": True}])
+    harness._check_field(turn)
+    assert written == [] and harness.trouble is None and not harness._field_done
+    monkeypatch.setattr("moxi_turns.claude_endpoint.find_record",
+                        lambda session_id, env=None: [tmp_path])
+    harness._check_field(turn)
+    assert written == [] and harness.trouble is None and not harness._field_done
+
+
+def test_the_field_record_round_trips(tmp_path):
+    env = {"MOXI_TURNS_STATE_HOME": str(tmp_path)}
+    claude_host._write_field_record("2.1.999", marked=True, env=env)
+    record = claude_host.read_field_record(env)
+    assert record["version"] == "2.1.999" and record["marked"] is True
+    assert claude_host.read_field_record({"MOXI_TURNS_STATE_HOME": str(tmp_path / "no")}) is None
 
 
 @needs_endpoint
@@ -463,6 +535,8 @@ def test_a_delivery_and_a_steer_are_each_written_as_plain_text(host):
         "Message from page:\n\n/more words"]
     assert hosted.endpoint.delivery_text(handed.id) == "/some words [[sleep 1.5]]"
     assert [p.opens for p in hosted.named("prompt")] == [True, False]
+    assert [p.text for p in hosted.named("prompt")] == [
+        "/some words [[sleep 1.5]]", "/more words"]
 
 
 @needs_endpoint

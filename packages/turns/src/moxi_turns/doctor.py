@@ -10,7 +10,8 @@ endpoint directory left behind, the kept ends
 asker, since turns removes none by age), the held copies of reporting children's reports
 (`held copies`, and a `warn` row, named by its invocation, for each one held more than an
 hour ago whose parent session has no live endpoint), when a live
-Codex host last saw the account's rate limits (`codex limits`), the hook times,
+Codex host last saw the account's rate limits (`codex limits`), the headless Claude
+host's last transcript reading (`claude transcript mark`), the hook times,
 and each harness adapter's rows (`ADAPTER_ROWS`: the Claude plugins, the placed copy,
 `endpoint.json` and the Claude Code version; Codex, with the guards hook in the user's
 Codex config; the OpenCode host's binary and the guards plugin in the user's OpenCode
@@ -101,6 +102,7 @@ def check() -> Iterator[moxi_doctor.Row]:
     yield from _kept_rows()
     yield from _held_rows()
     yield _codex_limits_row()
+    yield _field_row()
     yield from _hook_rows()
     for target in ADAPTER_ROWS:
         module_name, _, attr = target.partition(":")
@@ -627,6 +629,25 @@ def _held_rows(now: float | None = None,
             "no live endpoint, so no endpoint will place it",
             "a turns endpoint that opens removes it a day after it was held; to read it "
             f"first, open {held_copy.path(record['invocation'])}")
+
+
+def _field_row() -> moxi_doctor.Row:
+    """The headless Claude host's transcript check: the last Claude Code version
+    whose transcript row held the mark, a warning for one that left none, and
+    `not seen yet` when no host has recorded a reading."""
+    from . import claude_host
+
+    record = claude_host.read_field_record(os.environ)
+    if record is None:
+        return moxi_doctor.Row(MODULE, "claude transcript mark", "ok", "not seen yet")
+    version = record.get("version")
+    seen = f"Claude Code {version}" if isinstance(version, str) and version \
+        else "a Claude Code"
+    if record.get("marked") is True:
+        return moxi_doctor.Row(MODULE, "claude transcript mark", "ok",
+                               f"{seen} left the mark in its transcript when last seen")
+    return moxi_doctor.Row(MODULE, "claude transcript mark", "warn",
+                           f"{seen} left no mark in its transcript when last seen")
 
 
 def _codex_limits_row() -> moxi_doctor.Row:

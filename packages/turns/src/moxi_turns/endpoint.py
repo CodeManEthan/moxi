@@ -921,10 +921,9 @@ class Endpoint:
         `senders` the event carries as `delivery_by` and `delivery_senders` (None for a
         prompt turns did not hand in). A wake prompt includes its hidden items only while
         this call is still inside `prompt_wait_s` plus `RUNNER_ASK_MARGIN_S`; past that
-        they stay queued. When that delivery is a steer the harness held
-        (`on_steer_held`), the event's `text` is the steer's text: the harness's prompt
-        only points at the text it holds, and the listeners read what the steer says, as
-        they read a delivery's prompt. `opens` is true when the prompt opens a turn, false
+        they stay queued. The event's `text` is the delivery's text as sent, for a
+        delivery as for a steer: the harness's prompt may report the text as the
+        harness holds it, and the listeners read what was sent. `opens` is true when the prompt opens a turn, false
         when it joins one already running; the adapter says where it knows, else it is
         true when no main-loop turn is open now."""
         if self._gone is not None:
@@ -940,7 +939,7 @@ class Endpoint:
             else:
                 self._pending_own = is_own
         by, senders = (None, None) if d is None else (d.spec.by, d.spec.senders)
-        if d is not None and d.spec.kind == "steer":
+        if d is not None:
             text = d.spec.text
         if d is not None:
             self._move_duty(d)

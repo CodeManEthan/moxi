@@ -203,3 +203,51 @@ def test_the_headless_host_checks_the_text_it_is_handed(live_host):
     assert f"MARK-IN-{tag}" not in seen, f"Claude Code {version}: a steered text was not as sent"
     assert f"/{name} again" in seen, f"Claude Code {version}: a steered text did not arrive"
     assert not re.search(r"MARK-(OUT|IN)-", seen), f"Claude Code {version}: {seen[:400]}"
+
+
+def _command_file(work, tag):
+    commands = work / ".claude" / "commands"
+    commands.mkdir(parents=True, exist_ok=True)
+    name = f"plain{tag}"
+    (commands / f"{name}.md").write_text(
+        f"---\ndescription: a plain test command\n---\nMARK-IN-{tag} run nothing")
+    return name
+
+
+def test_a_text_with_the_field_taken_out(live_host, monkeypatch):
+    endpoint, model, work, tmp_path = live_host
+    version = _version()
+    tag = uuid.uuid4().hex[:8]
+    name = _command_file(work, tag)
+    written = ClaudeHostHarness._message
+
+    def without_field(self, msg, priority):
+        message = written(self, msg, priority)
+        message.pop("text_not_typed", None)
+        return message
+
+    monkeypatch.setattr(ClaudeHostHarness, "_message", without_field)
+    handed = endpoint.deliver(f"/{name} please", by="proof")
+    assert isinstance(_ended(endpoint, handed), Ended)
+    seen = model.seen()
+    assert f"MARK-IN-{tag}" not in seen, f"Claude Code {version}: the text was not as sent"
+    assert f"/{name}" in seen, f"Claude Code {version}: the text did not arrive whole"
+
+
+def test_a_text_with_the_line_taken_out(live_host, monkeypatch):
+    endpoint, model, work, tmp_path = live_host
+    version = _version()
+    tag = uuid.uuid4().hex[:8]
+    outside = tmp_path / "outside.txt"
+    outside.write_text(f"MARK-OUT-{tag}")
+    name = _command_file(work, tag)
+    monkeypatch.setattr(claude_host, "_written_text", lambda text, by: text)
+    handed = endpoint.deliver(f"read this @{outside} and say ok", by="proof")
+    assert isinstance(_ended(endpoint, handed), Ended)
+    handed = endpoint.deliver(f"/{name} please", by="proof")
+    assert isinstance(_ended(endpoint, handed), Ended)
+    seen = model.seen()
+    assert not re.search(r"MARK-(OUT|IN)-", seen), \
+        f"Claude Code {version}: the text was not as sent"
+    assert str(outside) in seen and f"/{name}" in seen, \
+        f"Claude Code {version}: the text did not arrive whole"

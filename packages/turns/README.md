@@ -489,9 +489,16 @@ or a byte order mark) is written after a line of the host's own, which on its ow
 such a text plain if that field is ever dropped — in that case files named in a text
 would be attached again until the host is fixed, while a leading `/` stays plain. The
 text itself is not changed, and the endpoint keeps it as sent. On a session with no
-window this includes text typed on the turns page: it no longer runs a command or skill
-or attaches a file there, though the agent can still use a skill or read a file the text
-names. In a window nothing changes.
+window this includes text sent through turns' interface, or its `/api/send`, `/api/next`
+and `/api/interrupt`: it no longer runs a command or skill or attaches a file there,
+though the agent can still use a skill or read a file the text names. Text sent from
+comms' page reaches such a session inside comms' own frame, so a slash in it never ran
+a command there; a file named in it was attached before, and no longer is. No page sends
+text straight to such a session. In a window nothing changes. At each turn's end the
+host checks Claude Code's transcript for the mark the field leaves: a row without it
+warns once a session, in the host's log and the session's trouble line, and
+`moxi doctor turns` shows the last version that left the mark, or `not seen yet` when
+none has.
 
 `moxi-turns-ping --guards-only --harness codex` (or `opencode`) judges one tool call with
 no host, for a Codex or OpenCode run nobody watches. It reads the hook's call on stdin
@@ -982,9 +989,11 @@ it is told to set `prompt.own_origins` instead.
 ## The panel
 
 With the `ui` extra (`moxi-ui`), turns has a panel in the browser UI shell at `/m/turns/`:
-the live list and chat of every running session turns can reach. The panel can send or
-queue a message, interrupt or cancel a turn, answer an interaction, change an offered
-option and release a self-started turn. Its page server finds sessions by rescanning turns'
+the live list of every running session turns can reach, and each row opens its session.
+The panel itself sends nothing: sending or queueing a message, interrupting or
+cancelling a turn, answering an interaction, changing an offered option and releasing
+a self-started turn are on the Sessions page's live chat, each shown only when the
+session offers it. Its page server finds sessions by rescanning turns'
 runtime directory every 2 s and holds one watch per session; turns adds no daemon for it.
 With `moxi-sessions` installed, the Sessions page shows each running session's state from
 this list, and `Live sessions` leaves the shell's band of pages; `/m/turns/` still opens
