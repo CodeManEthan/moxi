@@ -179,7 +179,9 @@ def test_the_tool_is_read_only_ends_with_the_untrusted_line_and_bounds_its_input
                               "description": "How many hits."}
     for switch in ("results", "subagents", "scratch", "forks"):
         assert props[switch]["default"] is False
-    assert props["harness"]["enum"] == ["claude", "codex", "opencode", "pi"]
+    assert props["harness"]["enum"] == ["claude", "codex", "opencode", "pi", "grok",
+                                        "muse"]
+    assert "Grok Build, Muse Code" in only.description
     assert isinstance(connector.MEMORY.limit, HOST.Limit)
 
 
