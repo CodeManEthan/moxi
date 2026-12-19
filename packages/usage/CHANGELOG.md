@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A crossing handler's line (the launcher's "This launch lets you recycle yourself") is no
+  longer lost when the handler answers after its 200 ms or raises: a late line goes out
+  with the next tool call or prompt, and a handler that raised is asked again, three times
+  in all, before one log line says the line is lost. Waiting lines also go out at a prompt.
+
 ## 0.2.2 (2026-12-18)
 
 - A harness that chooses its shorter window's length gets one shorter row in

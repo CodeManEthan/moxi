@@ -523,16 +523,31 @@ does nothing on a crossing. The wait is per handler, and turns bounds the whole 
 call by its own `after_tool.wait_ms` (300). A handler should return at once and start any
 slow work on its own.
 
+A handler's line comes once for each rise, also when the first ask goes wrong. One that
+answers after its wait has its line kept, and the next tool call gives it. One that raises
+is asked again with the same crossing on the next tool call, three times in all, each
+inside the same wait; then one log line says the line is lost and why. One that answers
+nothing is not asked again. A prompt that comes before the next tool call asks and gives
+the same way, and gives the other waiting lines too. All of it ends when the context falls
+back below the mark: a line still waiting is dropped, with a log line, and the next rise
+asks again. After a compaction or a clear, a kept line waits for the first reading past
+it, which says whether the session is still past the mark.
+
 A line counts as said only once it is back in turns' hands inside that bound. turns hands
 the listener the bound's end, and with less than 50 ms of it left the listener answers
 nothing: the notice stays armed and is said on the next call, and lines that are waiting
 (an agent's line for its parent, the handlers' lines, the stop text) wait on. A crossing
 still counts once its handlers have run, and a stop once its latch is written, so neither
 acts twice; only their lines wait. With a turns too old to hand the bound's end, every
-answer counts as in time.
+answer counts as in time. One gap is left: an answer that usage judged in time and turns
+lets go of before it arrives (saving the mark took the last 50 ms, say) is lost, its
+notice and lines with it, and only turns' log says the listener was late.
 
 Fired marks and waiting lines are kept in `STATE/usage/marks/`, so a restarted endpoint
-doesn't say a mark twice or lose a line; a session's file goes when its endpoint ends. At
+doesn't say a mark twice or lose a line; a session's file goes when its endpoint ends. An
+endpoint that dies while a handler is being asked has the new one ask again. A handler that
+gives its line once for each rise, as the launcher's does, answers nothing then if it had
+already recorded the line as given, and the line is lost; the launcher's log says so. At
 most 4,000 characters of waiting lines are kept, the newest; when older ones are dropped,
 the answer that sends the rest starts with a line saying how many. `moxi usage marks SESSION` prints a
 session's marks, thresholds and states; `moxi usage marks` lists the fired marks on disk.
