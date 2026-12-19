@@ -15,7 +15,8 @@
   text, redacted as for every harness: `read_session` gives a tool output's size only, and
   a thought only when `thoughts` is asked for.
   `moxi sessions read --results` withholds every output of a response when any of its calls
-  names a secret path, since the record ties an output to its call by place alone.
+  names a secret path, and an output the response just before it made no call for, since the
+  record ties an output to its call by place alone.
 - The API offers interface 13, which adds no name: the number tells a caller that Grok
   Build's and Muse Code's readers have the four fixes below.
 - `records_since` on a Grok Build or Muse Code file that ends on a prompt whose turn
