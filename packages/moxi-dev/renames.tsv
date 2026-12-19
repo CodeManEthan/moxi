@@ -5417,7 +5417,24 @@ rounds	packages/rounds/tests/test_queue_batch.py	"members": [{"round": ROUND, "s
 rounds	packages/rounds/tests/test_queue_carry.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_carry.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
 rounds	packages/rounds/tests/test_queue_carry.py	landed = {"event": queue_file.LANDED, "round": ROUND, "stage": "B1", "tip": "t" * 40,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	"members": [{"round": "r", "stage": "B1", "tip": "t1"}], "candidate": "c1"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	"members": [{"round": "r", "stage": "B2", "tip": "t2"}], "candidate": "c2"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	event["groups"] = [{"members": [{"round": n, "stage": s,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": kind, "at": AT, "round": name, "stage": stage,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.HOLD, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.JOIN, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.RELEASED, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.URGENT, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	key = (event.get("round"), event.get("stage"))	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	members = [{"round": n, "stage": s, "tip": tips[(n, s)]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	members=tuple((str(one["round"]), str(one["stage"]), str(one["tip"]))	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	name=str(event.get("round")), stage=str(event.get("stage")),	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	{"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	{"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B2",	keep	round	round
 rounds	packages/rounds/tests/test_queue_join.py	"members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	assert [one["round"] for one in queue_file.read(REPO).events] == [	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	assert [one["round"] for one in queue_file.read(REPO).events] == ["round-a"]	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	return {"event": queue_file.JOIN, "at": AT, "round": name, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]},	keep	round	round
