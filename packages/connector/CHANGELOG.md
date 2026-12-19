@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `startup` says what Moxi knows of the session id it was given: that the chat can be woken,
+  that the id was refused before, or that it is saved and not tested yet.
+
 ## 0.1.2 (2026-12-18)
 
 - The test environment installs every module connector's tests reach (the cache, the
