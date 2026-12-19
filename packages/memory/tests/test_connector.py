@@ -477,6 +477,28 @@ def test_deliveries_ingested_from_a_transcript_are_found_with_their_writer():
     assert "comms mail" in got["hook"] and "probe ended" in got["task"]
 
 
+def test_grok_and_muse_sessions_are_found_with_the_models_answer():
+    from moxi_memory import links
+
+    kit = sessions_api.testing
+    grok = kit.GrokSession(sessions_api.root("grok"), cwd="/work/shop")
+    grok.user("a question about the platypus")
+    grok.assistant("the grok platypus answer", turn_id="p1")
+    muse = kit.MuseSession(sessions_api.root("muse"), cwd="/work/shop")
+    muse.head()
+    muse.user("a question about the platypus")
+    muse.started("r1")
+    muse.assistant("the muse platypus answer", run_id="r1")
+    grok.write()
+    muse.write()
+    ingest.run("walk", None, None, launcher=links.Link(links.NONE), then=lambda args: None)
+    result, _ = search({"words": "platypus answer", "project": "shop"})
+    got = {(h["harness"], h["writer"], h["session"]) for h in result.structured["hits"]}
+    assert got >= {("grok", "model", grok.session_id), ("muse", "model", muse.session_id)}
+    result, _ = search({"words": "platypus", "harness": "muse"})
+    assert {h["harness"] for h in result.structured["hits"]} == {"muse"}
+
+
 # --- the switches ------------------------------------------------------------------------
 
 def test_tails_are_searched_only_with_results(db):
