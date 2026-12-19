@@ -14,6 +14,8 @@
 - A session id the chat gives `startup` no longer replaces one that works for good until a
   ring to it is accepted: if it is refused as archived or not found, the earlier id takes
   its place and the same mail rings it at once.
+- 0.3.2 never reached PyPI: one of its tests was out of date and stopped the release. This
+  version holds its changes too.
 
 ## 0.3.2 (2026-12-18)
 
