@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- The API offers interface 13. `named_under` takes `exceptions` and `strict` beside what
+  it took. `exceptions` names folders under a root that don't count: a path in one, as
+  written and as its real path, doesn't reach that root, while a search from above the
+  root still does. `strict` reads the call for a guard that must fail closed: any tool by
+  its input, a bare word, a link and a `..` after one by the real path, a brace list, a
+  `file:` URL and a path glued to an option, and an escaped command's assignments and
+  redirects, with ValueError for a call it can't read or one past its bounds (10,000
+  lookups, 8 Mi characters of paths, 1 Mi of command, 64 Ki of shell text inside it,
+  20,000 words, and 64 words such as `{`, `!` and `time` opening one command). Each path
+  is resolved once however many roots are asked about. A call that gives neither is read
+  as before, and the transcript-read guard is unchanged.
+- `changed_env(call, names)`, also in interface 13, gives the first of some environment
+  variables a command in a tool call may set or unset, or None: one whose whole name a word
+  holds, as written or as its brace lists make it, other than to read it (`$NAME`).
+- `find_loopback(text)`, also in interface 13, gives the first loopback origin in a text,
+  read as `cut_local` reads one, so a guard can refuse a call that names one.
+
 ## 0.2.12 (2026-12-18)
 
 - With turns installed, the Sessions page gains `Waiting on you` above the list and
@@ -61,26 +78,13 @@
   path, and `moxi doctor sessions`' `guard` row warns. `moxi sessions root` prints the list's folders. `moxi doctor sessions`' new `cut
   list` row counts the entries changed or gone since the cut and those in an archive
   folder that doesn't answer, testing each archive folder before it opens anything there.
-- `named_under(call, roots, *, reach=False, escapes=(), exceptions=None, strict=False)`,
-  also in interface 12, gives the roots a tool call reaches, read by the transcript-read guard's
-  own path reader, with every file a write call touches read by turns' `touched_files` (a
-  Codex patch's files included); with `reach`, also each root under a path the call
-  searches and a shell command's working folder. On Windows and macOS paths are compared
-  in any case. Only the `moxi` verbs the caller names in `escapes` pass. `exceptions`
-  names folders under a root that don't count: a path in one, as written and as its real
-  path, doesn't reach that root, while a search from above the root still does. `strict`
-  reads the call for a guard that must fail closed: any tool by its input, a bare word, a
-  link and a `..` after one by the real path, a brace list, a `file:` URL and a path glued
-  to an option, and an escaped command's assignments and redirects, with ValueError for a
-  call it can't read or one past its bounds (10,000 lookups, 8 Mi characters of paths,
-  1 Mi of command, 64 Ki of shell text inside it, 20,000 words, and 64 words such as `{`,
-  `!` and `time` opening one command). Each path is resolved once however many roots are asked about. The
-  transcript-read guard is unchanged.
-- `changed_env(call, names)`, also in interface 12, gives the first of some environment
-  variables a command in a tool call may set or unset, or None: one whose whole name a word
-  holds, as written or as its brace lists make it, other than to read it (`$NAME`).
-- `find_loopback(text)`, also in interface 12, gives the first loopback origin in a text,
-  read as `cut_local` reads one, so a guard can refuse a call that names one.
+- `named_under(call, roots, *, reach=False, escapes=())`, also in interface 12, gives the
+  roots a tool call reaches, read by the transcript-read guard's own path reader, with
+  every file a write call touches read by turns' `touched_files` (a Codex patch's files
+  included); with `reach`, also each root under a path the call searches and a shell
+  command's working folder. On Windows and macOS paths are compared in any case. Only the
+  `moxi` verbs the caller names in `escapes` pass. The transcript-read guard is
+  unchanged.
 - Muse Code sessions are read in full: each `session.jsonl` under
   `${MUSE_SESSIONS_DIR:-${XDG_DATA_HOME:-~/.local/share}/muse/sessions}` maps to
   messages, reasoning, tool calls and results, turn markers and one request per
