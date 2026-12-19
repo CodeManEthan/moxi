@@ -481,6 +481,18 @@ environment names the host's pid (`MOXI_TURNS_CLAUDE_HOST`). The `--headless` en
 runner spawns in a run whose Claude Code is that host's child serves the guards alone: no
 caller finds it, and it raises no listener event, holds no Stop and keeps no report duty.
 
+Text handed to that host — a delivery, a steer, or one carried to the next run — reaches
+Claude Code as plain text, whoever sent it. Each message the host writes carries a field
+that tells Claude Code the text was not typed, so it runs no command or skill and
+attaches no file named in the text; and a text that starts with `/` (after white space
+or a byte order mark) is written after a line of the host's own, which on its own keeps
+such a text plain if that field is ever dropped — in that case files named in a text
+would be attached again until the host is fixed, while a leading `/` stays plain. The
+text itself is not changed, and the endpoint keeps it as sent. On a session with no
+window this includes text typed on the turns page: it no longer runs a command or skill
+or attaches a file there, though the agent can still use a skill or read a file the text
+names. In a window nothing changes.
+
 `moxi-turns-ping --guards-only --harness codex` (or `opencode`) judges one tool call with
 no host, for a Codex or OpenCode run nobody watches. It reads the hook's call on stdin
 (Codex's `PreToolUse` fields: `tool_name`, `tool_input`, `agent_id` for a subagent,

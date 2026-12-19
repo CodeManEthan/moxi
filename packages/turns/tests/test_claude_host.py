@@ -418,6 +418,53 @@ def test_a_new_session_runs_its_first_turn_with_the_text_on_stdin(host):
     assert message["parent_tool_use_id"] is None and uuid.UUID(message["uuid"])
 
 
+@pytest.mark.parametrize("text,written", [
+    ("a plain note", "a plain note"),
+    ("see /home/you/log, a@b.co and @types/node", "see /home/you/log, a@b.co and @types/node"),
+    ("@decorator and a path with no mark: /home/you/x", "@decorator and a path with no mark: /home/you/x"),
+    ("/some words", "Message from page:\n\n/some words"),
+    ("  /some words", "Message from page:\n\n  /some words"),
+    ("\ufeff/some words", "Message from page:\n\n\ufeff/some words"),
+    ("\n\t/some words", "Message from page:\n\n\n\t/some words"),
+    ("/home/you/log is the log", "Message from page:\n\n/home/you/log is the log"),
+])
+def test_the_text_the_host_writes(text, written):
+    harness = ClaudeHostHarness.__new__(ClaudeHostHarness)
+    msg = claude_host._Msg("u1", "d1", "deliver", text, by="page")
+    message = harness._message(msg, "later")
+    assert message["text_not_typed"] is True
+    assert message["message"] == {"role": "user", "content": written}
+
+
+def test_a_sender_name_for_the_first_line_is_cleaned_and_cut():
+    harness = ClaudeHostHarness.__new__(ClaudeHostHarness)
+    by = "a\nb\rc\x01d" + "x" * 80
+    msg = claude_host._Msg("u1", "d1", "deliver", "/words", by=by)
+    content = harness._message(msg, "later")["message"]["content"]
+    assert content == f"Message from {'abcd' + 'x' * 60}:\n\n/words"
+    plain = claude_host._Msg("u2", "d2", "deliver", "/words")
+    assert harness._message(plain, "later")["message"]["content"] == \
+        "Message:\n\n/words"
+
+
+@needs_endpoint
+def test_a_delivery_and_a_steer_are_each_written_as_plain_text(host):
+    hosted = host()
+    handed = hosted.deliver("/some words [[sleep 1.5]]", by="page")
+    assert isinstance(hosted.endpoint.wait(handed.id, "started", WAIT_S), Started)
+    steer = hosted.endpoint.steer("/more words", by="page")
+    assert isinstance(hosted.endpoint.wait(steer.id, "started", WAIT_S), Started)
+    assert hosted.ended(handed).outcome == "answer"
+    assert hosted.ended(steer).outcome == "answer"
+    written = [m for m in hosted.written() if m["type"] == "user"]
+    assert [m["text_not_typed"] for m in written] == [True, True]
+    assert [m["message"]["content"] for m in written] == [
+        "Message from page:\n\n/some words [[sleep 1.5]]",
+        "Message from page:\n\n/more words"]
+    assert hosted.endpoint.delivery_text(handed.id) == "/some words [[sleep 1.5]]"
+    assert [p.opens for p in hosted.named("prompt")] == [True, False]
+
+
 @needs_endpoint
 def test_load_and_ready_come_once_with_the_first_runs_source_and_its_context(host):
     hosted = host(hold_s=0.2)
@@ -1176,11 +1223,13 @@ def test_a_run_that_exits_before_taking_a_delivery_in_hands_it_to_the_next(strea
                                                                           monkeypatch):
     harness, run, ep, written, clock = stream
     msg = _write(harness, run, "mail")
+    msg.by = "page"
     carried = []
     monkeypatch.setattr(harness, "_write_in_a_run", carried.append)
     harness._on_exit(run, 0)
     assert _until(lambda: carried, 5)
     assert carried[0].delivery_id == "mail" and carried[0].uuid == msg.uuid
+    assert carried[0].by == "page"
     assert ep.named("lost") == []
 
 

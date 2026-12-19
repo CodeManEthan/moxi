@@ -13,7 +13,12 @@ The run. A delivered turn runs in a `claude -p --input-format stream-json
 `--cwd`, started with `moxi.proc.spawn(procs.with_stdin(<fifo>, argv),
 lifeline="watch")`. Its stdin is a named pipe in the endpoint's folder; the host writes
 each turn's text there as one stream-json user message with a `uuid` of its own, so no
-part of a turn's text is ever on a command line. The first run's session words are
+part of a turn's text is ever on a command line. Every such message carries
+`text_not_typed`, so the text is read as plain text, and a text whose first character,
+after white space and a byte order mark, is `/` is written after a line of the host's
+own (`Message from <by>:`, or `Message:`, with `by` cleaned and cut at 64 characters)
+and a blank line, which keeps it plain if that field is ever dropped. The delivery's
+own text is not changed in the endpoint's record. The first run's session words are
 `--session-id U` for a new session, `--resume U` for a continued one (the passthrough
 held `--resume U`), or `--session-id U --resume R --fork-session` for a fork of R (the
 passthrough held `--resume R --fork-session`); every later run's are `--resume U`. The
@@ -480,6 +485,25 @@ def rate_limits(info) -> list[dict]:
 
 # -- the runs ----------------------------------------------------------------------------
 
+def _clean_by(by: str | None) -> str:
+    """A sender name for a message's first line: control characters and line breaks
+    left out, cut at 64 characters."""
+    return "".join(ch for ch in (by or "") if ord(ch) >= 32 and ord(ch) != 127)[:64]
+
+
+def _written_text(text: str, by: str | None) -> str:
+    """The text as the host writes it: a text whose first character, after white
+    space and a byte order mark, is `/` gets a line of the host's own and a blank
+    line before it, so it reads as plain text; every other text is written as sent."""
+    at = 0
+    while at < len(text) and (text[at].isspace() or text[at] == "\ufeff"):
+        at += 1
+    if at < len(text) and text[at] == "/":
+        name = _clean_by(by)
+        return f"Message from {name}:\n\n{text}" if name else f"Message:\n\n{text}"
+    return text
+
+
 @dataclass
 class _Msg:
     """A message the host wrote onto a run's stdin."""
@@ -488,6 +512,7 @@ class _Msg:
     delivery_id: str
     kind: str                 # "deliver" or "steer"
     text: str
+    by: str | None = None
     only_if_idle: bool = False
     run: "_Run | None" = None
     started: bool = False
@@ -728,7 +753,7 @@ class ClaudeHostHarness(Harness):
             # Whatever its kind, what `submit` writes opens a turn: a held steer here is
             # a delivery of its own.
             msg = _Msg(str(uuid.uuid4()), delivery.id, "deliver", delivery.text,
-                       only_if_idle=delivery.only_if_idle)
+                       by=delivery.by, only_if_idle=delivery.only_if_idle)
             self._write_in_a_run(msg)
 
     def append(self, delivery: Delivery) -> None:
@@ -738,7 +763,8 @@ class ClaudeHostHarness(Harness):
         if run is None or not open_turn:
             self.endpoint.on_refused(delivery.id, "idle")
             return
-        msg = _Msg(str(uuid.uuid4()), delivery.id, "steer", delivery.text, run=run)
+        msg = _Msg(str(uuid.uuid4()), delivery.id, "steer", delivery.text,
+                   by=delivery.by, run=run)
         with self._lock:
             self._msgs[msg.uuid] = msg
         try:
@@ -789,7 +815,8 @@ class ClaudeHostHarness(Harness):
             if opens and self._turn is not None:
                 self._turn.prompt_id = prompt_id
             for msg in self._msgs.values():
-                if text is not None and msg.text == text:
+                if text is not None and text in (msg.text,
+                                                 _written_text(msg.text, msg.by)):
                     return None, msg.delivery_id, opens
         return None, None, opens
 
@@ -860,7 +887,9 @@ class ClaudeHostHarness(Harness):
     def _message(self, msg: _Msg, priority: str) -> dict:
         return {"type": "user", "uuid": msg.uuid, "session_id": "",
                 "parent_tool_use_id": None, "priority": priority,
-                "message": {"role": "user", "content": msg.text}}
+                "text_not_typed": True,
+                "message": {"role": "user",
+                            "content": _written_text(msg.text, msg.by)}}
 
     def _write_in_a_run(self, msg: _Msg) -> None:
         """Under the submit lock: write `msg` onto the live run, or start a run with it.
@@ -1337,7 +1366,7 @@ class ClaudeHostHarness(Harness):
             log.info("delivery %s goes to the next run", msg.delivery_id)
             with self._submit_lock:
                 self._write_in_a_run(_Msg(msg.uuid, msg.delivery_id, msg.kind, msg.text,
-                                          only_if_idle=msg.only_if_idle))
+                                          by=msg.by, only_if_idle=msg.only_if_idle))
 
 
 # -- the process ---------------------------------------------------------------------------
