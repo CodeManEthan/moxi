@@ -20,24 +20,24 @@ classifiers = [
     "Topic :: Software Development",
 ]
 # Windows has no IANA time zone database of its own: zoneinfo reads it from tzdata there.
-dependencies = ["moxi>=0.1.13,<0.2", "moxi-sessions>=0.2.11,<0.3",
+dependencies = ["moxi>=0.1.14,<0.2", "moxi-sessions>=0.2.12,<0.3",
                 "tzdata>=2025.2; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
-turns = ["moxi-turns>=0.2.10,<0.3"]
-projects = ["moxi-projects>=0.1,<0.2"]
+turns = ["moxi-turns>=0.2.11,<0.3"]
+projects = ["moxi-projects>=0.1.5,<0.2"]
 # The browser UI shell: with it, the usage page and its limits and cost blocks show there.
 ui = ["moxi-ui>=0.2.9,<0.3"]
 # refresh_usage in the Claude apps, through the public MCP host, with the redaction it
 # names today's dearest sessions through, which this extra brings through usage's own
 # `secrets` extra, so `--with connector` alone names them. usage reaches the host only
 # through moxi.modules.load("connector", interface=1).
-connector = ["moxi-connector>=0.1,<0.2", "moxi-usage[secrets]"]
+connector = ["moxi-connector>=0.1.2,<0.2", "moxi-usage[secrets]"]
 # secrets' chat redaction, with personal-data's validators: refresh_usage names today's
 # dearest sessions through it, and leaves them out without it. The `connector` extra
 # brings this one. usage reaches it only through moxi.modules.load("secrets",
 # interface=1).
-secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
+secrets = ["moxi-secrets[personal-data]>=0.1.1,<0.2"]
 # The limit-notice timer sends through comms' teller. usage loads interface 5 (the queue
 # owner route a row's tell_queue_owner takes), else 4, only at a firing, so without this
 # extra the firing is still recorded and usage imports normally.
