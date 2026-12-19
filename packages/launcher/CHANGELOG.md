@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
+  can never act on says so in one warning line and goes on: a model cache has no lifetime
+  for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
+  `recycle_on_expiry = compact`, one whose cache lasts 360 s or less.
+
 ## 0.1.5 (2026-12-18)
 
 - Known problem: with turns' `codex` extra installed, a Codex launch on Windows fails in a
@@ -36,10 +41,6 @@
   `recycle_on_expiry` names. Both rows are refused outside turns' host and on a launch
   with a window, where OpenCode can't show a half-typed prompt. A clear skips an
   OpenCode read whose code is `changed`.
-- An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
-  can never act on says so in one warning line and goes on: a model cache has no lifetime
-  for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
-  `recycle_on_expiry = compact`, one whose cache lasts 360 s or less.
 - An `until-report` child whose first turn ends while turns still has its report on the
   way (the `turn` event's `report_held`) is no longer ended at once: its detached
   `end-child` (now with `--report-deadline`) asks the parent's endpoint for the child's

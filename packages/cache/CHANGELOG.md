@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `api.lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
+  model, 0 for a free one and None for one with no row.
+
 ## 0.1.8 (2026-12-18)
 
 - The watcher keeps clock records for the OpenCode sessions turns' OpenCode host runs,
@@ -15,8 +18,6 @@
   session's harness. The timer's `tick` takes `held`, the sessions whose list the watcher
   couldn't read this tick, and keeps its state for them.
 - `api.TIMED_HARNESSES`, `("claude", "opencode")`: the harnesses the watcher times.
-- `api.lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
-  model, 0 for a free one and None for one with no row.
 - An OpenCode clock with a lifetime carries `response_s` 0.0, since its stamp is already
   at or before the request's start.
 - `api.last_requests` reads OpenCode sessions too, with `cache_source`: the main
