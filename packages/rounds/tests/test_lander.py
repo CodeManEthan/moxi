@@ -6,9 +6,12 @@ from __future__ import annotations
 
 import calendar
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 import psutil
 import pytest
@@ -16,7 +19,7 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 from test_queue_join import ROUND, configure, ready, repo, round_log  # noqa: F401 -- fixtures
 
-from moxi_rounds import doctor, joining, lander, queue_file, queue_view
+from moxi_rounds import doctor, joining, lander, queue_file, queue_view, rebuilding
 from moxi_rounds.cli import main
 
 REPO = "proj-a"
@@ -114,6 +117,82 @@ def test_the_lander_works_until_nothing_waits():
                       say=said.append) == "settled"
     assert steps == [REPO, REPO] and slept == [5]
     assert not lander.held(REPO)
+
+
+def _run_once_with_gone_temp(monkeypatch, tmp_path, action) -> list[str]:
+    """Start a lander after its inherited temporary folder has been removed."""
+    temp_dir = tmp_path / "gone-temp"
+    system_temp_dir = tmp_path / "system-temp"
+    temp_dir.mkdir()
+    system_temp_dir.mkdir()
+    for key in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(key, str(temp_dir))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    assert Path(tempfile.gettempdir()) == temp_dir
+    shutil.rmtree(temp_dir)
+    monkeypatch.setattr(tempfile, "_candidate_tempdir_list",
+                        lambda: [str(system_temp_dir)])
+    join()
+    said = []
+
+    def step(_repo):
+        assert not any(key in os.environ for key in ("TMPDIR", "TEMP", "TMP"))
+        assert Path(tempfile.gettempdir()) == system_temp_dir
+        action()
+        end()
+
+    assert lander.run(REPO, step=step, say=said.append) == "settled"
+    return said
+
+
+def test_a_deleted_inherited_temporary_folder_does_not_stop_a_generated_rebuild(
+        repo, monkeypatch, tmp_path):
+    repo.commit("generated.txt", "base\n")
+    repo.commit("generate.py", "open('generated.txt', 'w').write('rebuilt\\n')\n")
+    repo.git("checkout", "-qb", "side")
+    repo.commit("generated.txt", "side\n")
+    repo.git("checkout", "-q", "main")
+    repo.commit("generated.txt", "main\n")
+    rebuilt = []
+
+    def action():
+        subprocess.run(["git", "-C", str(repo.root), "merge", "--no-ff", "side"],
+                       capture_output=True, check=False, text=True)
+        rebuilt.append(rebuilding.rebuild(
+            repo.root, {"paths": ["generated.txt"], "timeout_s": 60,
+                        "commands": [f"{sys.executable} generate.py"]}, "merge side"))
+
+    said = _run_once_with_gone_temp(monkeypatch, tmp_path, action)
+
+    assert rebuilt[0].ok, rebuilt[0]
+    assert sum("using the system temporary folder" in line for line in said) == 1
+
+
+def test_a_deleted_inherited_temporary_folder_does_not_stop_a_merge_hook(
+        repo, monkeypatch, tmp_path):
+    repo.git("checkout", "-qb", "side")
+    repo.commit("side.txt", "side\n")
+    repo.git("checkout", "-q", "main")
+    repo.commit("main.txt", "main\n")
+    hooks = Path(repo.git("rev-parse", "--git-path", "hooks"))
+    if not hooks.is_absolute():
+        hooks = repo.root / hooks
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / "commit-msg"
+    hook.write_text("#!/bin/sh\nset -e\nmade=$(mktemp)\nrm -f \"$made\"\n",
+                    encoding="utf-8")
+    hook.chmod(0o755)
+    merged = []
+
+    def action():
+        merged.append(subprocess.run(
+            ["git", "-C", str(repo.root), "merge", "--no-ff", "-m", "merge", "side"],
+            capture_output=True, check=False, text=True))
+
+    said = _run_once_with_gone_temp(monkeypatch, tmp_path, action)
+
+    assert merged[0].returncode == 0, merged[0].stdout + merged[0].stderr
+    assert sum("using the system temporary folder" in line for line in said) == 1
 
 
 def test_a_member_that_joins_while_the_lander_exits_is_taken(monkeypatch):

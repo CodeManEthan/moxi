@@ -2308,7 +2308,9 @@ class _Pass:
         over = spent.held_out(self.clock())
         if over is not None:
             return None, {}, over, False
-        self.at_commit(commit)
+        problem = self.ready_retest_place(commit)
+        if problem is not None:
+            return None, {}, problem, False
         try:
             made = tempfile.TemporaryDirectory(prefix=RETEST_DIR_PREFIX,
                                                ignore_cleanup_errors=True)
@@ -3767,6 +3769,35 @@ class _Pass:
             git.abort()
         if git.head() != commit:
             git.run_git("checkout", "--quiet", "--force", "--detach", commit)
+
+    def ready_retest_place(self, commit: str) -> str | None:
+        """Put the lander's own worktree at `commit` with its untracked files gone;
+        why no retest may run there, or None when it is ready. Ignored files stay."""
+        expected = place_of(self.settings, self.repo)
+        git_dir = places.worktree_git_dir(self.place)
+        try:
+            root_git = Path(QueueGit(self.root).run_git(
+                "rev-parse", "--absolute-git-dir")[1].strip()).resolve()
+        except GitError as exc:
+            return f"the lander's worktree could not be checked: {exc.reason}"
+        if (self.place.absolute() != expected.absolute() or git_dir is None
+                or git_dir.resolve().parent != (root_git / "worktrees").resolve()):
+            return (f"refused to clear {self.place}: it is not the lander's own "
+                    f"worktree at {expected}")
+        git = QueueGit(self.place)
+        try:
+            common = Path(git.run_git("rev-parse", "--git-common-dir")[1].strip())
+            if not common.is_absolute():
+                common = self.place / common
+            top = Path(git.run_git("rev-parse", "--show-toplevel")[1].strip())
+            if common.resolve() != root_git or top.resolve() != self.place.resolve():
+                return (f"refused to clear {self.place}: it is not the lander's own "
+                        f"worktree at {expected}")
+            self.at_commit(commit)
+            git.run_git("clean", "-ffd")
+        except GitError as exc:
+            return f"the lander's worktree could not be cleared: {exc.reason}"
+        return None
 
     def record_carry(self, batch: queue_file.Batch, **fields) -> None:
         """Record one `carry` run on the batch."""

@@ -32,13 +32,17 @@ COMMAND = shlex.join([sys.executable, "-m", "pytest", "-q", "-p", "no:moxi_dev.t
 #: The files main holds. `shared.py` holds tests that other files have only by import or
 #: by inheritance.
 AT_MAIN = {
+    ".gitignore": ".env/\n",
     "conftest.py": "import moxi.paths\n",
     "shared.py": ("def test_shared():\n    assert False\n\n\n"
                   "class Base:\n    def test_inherited(self):\n        assert False\n"),
-    "tests/test_a.py": ("import pytest\n\n\ndef test_passes():\n    pass\n\n\n"
+    "tests/test_a.py": ("from pathlib import Path\n\nimport pytest\n\n\n"
+                        "def test_passes():\n    pass\n\n\n"
                         "def test_fails():\n    assert False\n\n\n"
                         "def test_skipped():\n    pytest.skip('not here')\n\n\n"
-                        "def test_breaks():\n    pass\n"),
+                        "def test_breaks():\n    pass\n\n\n"
+                        "def test_leftover():\n"
+                        "    assert not Path('candidate-left').exists()\n"),
     "tests/test_imported.py": "from shared import test_shared  # noqa: F401\n",
     "tests/test_inherited.py": "from shared import Base\n\n\nclass TestChild(Base):\n    pass\n",
 }
@@ -46,17 +50,19 @@ AT_MAIN = {
 AT_CANDIDATE = {
     "tests/test_a.py": AT_MAIN["tests/test_a.py"].replace(
         "def test_breaks():\n    pass\n",
-        "def test_breaks():\n    assert False\n\n\ndef test_new():\n    assert False\n"),
+        "def test_breaks():\n    assert False\n\n\ndef test_new():\n    assert False\n").replace(
+            "def test_leftover():\n    assert not Path('candidate-left').exists()\n",
+            "def test_leftover():\n    assert False\n"),
 }
 
 LANDER = """\
-import json, os, pathlib, subprocess, sys, tempfile, time
+import json, os, pathlib, shutil, subprocess, sys, tempfile, time
 
 given = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 root = pathlib.Path(given["repo"])
 
 from moxi import cli
-from moxi_rounds import batching, paths, queue_ci, queue_file, settings
+from moxi_rounds import batching, lander as lander_module, paths, queue_ci, queue_file, settings
 
 def git(*words, cwd=root):
     return subprocess.run(["git", *words], cwd=cwd, check=True, capture_output=True,
@@ -86,6 +92,8 @@ place.parent.mkdir(parents=True, exist_ok=True)
 git("worktree", "add", "-q", "--detach", str(place), main)
 lander = batching._Pass("proj-a", settings=found, candidate_ci=None, env=None, comms=None,
                         say=lambda _line: None, clock=time.time)
+(place / ".env").mkdir()
+(place / ".env" / "kept").write_text("environment")
 
 def batch(name):
     queue_file.append("proj-a", {
@@ -114,6 +122,38 @@ out["new beside"] = retest("new-beside", "tests/test_a.py::test_new",
                            "tests/test_a.py::test_fails")
 out["shared"] = retest("shared", "tests/test_imported.py::test_shared",
                        "tests/test_inherited.py::TestChild::test_inherited")
+
+for kind in ("file", "folder", "nested repo"):
+    candidate_left = place / "candidate-left"
+    if kind == "file":
+        candidate_left.write_text("left by the candidate")
+    else:
+        candidate_left.mkdir()
+        (candidate_left / "item").write_text("left by the candidate")
+        if kind == "nested repo":
+            git("init", "-q", cwd=candidate_left)
+    out[f"leftover {kind}"] = retest(
+        f"leftover-{kind.replace(' ', '-')}", "tests/test_a.py::test_leftover")
+out["ignored environment kept"] = (place / ".env" / "kept").read_text()
+
+other = root.parent / "not-the-lander"
+git("worktree", "add", "-q", "--detach", str(other), main)
+(other / "do-not-remove").write_text("kept")
+lander.place = other
+run, _results, problem, _busy = lander.retest_group(
+    batch("wrong-place"), main, "main", 1,
+    {"job": "scoped", "dir": ".", "tests": ["tests/test_a.py::test_passes"]},
+    batching._RetestTime(time.time()))
+out["wrong place"] = {"run": run, "problem": problem,
+                      "kept": (other / "do-not-remove").read_text()}
+lander.place = place
+
+gone = pathlib.Path(tempfile.gettempdir())
+shutil.rmtree(gone)
+out["dropped temp"] = list(lander_module._drop_missing_temp())
+out["gone temp"] = lander.retest_batch(
+    batch("gone-temp"), queue_ci.Read("red"),
+    [{"job": "scoped", "test": "tests/test_a.py::test_breaks"}])
 tempfile.tempdir = str(paths.state_dir() / "temp")
 os.makedirs(tempfile.tempdir)
 out["guarded"] = retest("guarded", "tests/test_a.py::test_fails")
@@ -193,6 +233,29 @@ def test_a_test_main_has_by_import_or_inheritance_is_run_there(found):
     assert (shared["state"], shared["verdict"]) == ("read", "excused")
     assert [(one["main"], one["class"]) for one in shared["tests"]] == [
         (["failed", "failed"], "fails at main")] * 2
+
+
+@pytest.mark.parametrize("kind", ["file", "folder", "nested repo"])
+def test_candidate_untracked_leftovers_cannot_make_the_test_fail_at_main(found, kind):
+    event = found[f"leftover {kind}"]
+    assert (event["state"], event["verdict"]) == ("read", "new")
+    assert event["tests"][0]["main"] == ["passed", "passed"]
+    assert event["tests"][0]["candidate"] == "failed"
+    assert found["ignored environment kept"] == "environment"
+
+
+def test_a_retest_refuses_to_clear_any_folder_but_the_landers_own(found):
+    refused = found["wrong place"]
+    assert refused["run"] is None
+    assert refused["problem"].startswith("refused to clear ")
+    assert "it is not the lander's own worktree" in refused["problem"]
+    assert refused["kept"] == "kept"
+
+
+def test_a_deleted_inherited_temporary_folder_does_not_stop_a_retest(found):
+    event = found["gone temp"]
+    assert found["dropped temp"] == ["TMPDIR", "TEMP", "TMP"]
+    assert (event["state"], event["verdict"]) == ("read", "new")
 
 
 def test_a_temporary_folder_inside_a_moxi_folder_is_refused_and_the_reason_names_the_log(

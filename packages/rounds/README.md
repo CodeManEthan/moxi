@@ -2076,6 +2076,15 @@ is new. A new test file is new without a run. If a run cannot produce every resu
 the test passes at both commits, the lander records why and takes the full-run path in
 the same pass. With no `retest` table this step is off.
 
+The candidate's local check may already have used the lander's worktree. Before every
+focused run, the lander puts its own worktree at that run's commit and removes every
+untracked file and folder, nested repositories included. Ignored files stay, because
+they hold environments and caches. The retest command therefore needs to make an
+ignored environment match the checked-out commit exactly; with uv, include `uv run
+--exact`. A test this machine cannot run, such as one whose fixture needs a missing
+tool, counts as failing at the base and excuses the batch; use `jobs` to leave jobs this
+machine cannot reproduce out.
+
 Each focused run holds the machine's check line, first in line, and ends at the table's
 `timeout_s`. A batch's waits for the line add up to at most ten minutes, and no run
 starts once the retest has held the lander's pass for twenty; at either end the lander

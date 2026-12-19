@@ -8,7 +8,9 @@
   uses, which it declares to the check line and which fills `{workers}`; left out, it
   counts as every CPU. A batch's waits for the line add up to at most ten minutes, and no
   run starts once the retest has held the pass for twenty. A run that wrote no report is
-  recorded with the name of its log.
+  recorded with the name of its log. Each run now starts from its commit with untracked
+  leftovers removed, and a lander whose inherited temporary folder disappears falls
+  back to the system temporary folder.
 
 ## 0.1.6 (2026-12-18)
 
