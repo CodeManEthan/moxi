@@ -434,7 +434,8 @@ def _shown_outputs(entries):
     shown = view.Outputs(view.redactor().secret_path)
     rows = [view_row(record, outputs=shown)
             for line, entry in enumerate(entries, start=1)
-            for record in mapper.feed(json.dumps(entry).encode(), line=line, offset=0)]
+            for record in mapper.feed(entry if isinstance(entry, bytes)
+                                      else json.dumps(entry).encode(), line=line, offset=0)]
     return [(row["output"], row["withheld_why"]) for row in rows
             if row["kind"] == "tool_result"]
 
@@ -465,3 +466,49 @@ def test_the_outputs_of_other_responses_are_still_shown():
                            _asks(4, "cat /srv/app/.env"), _gives(5, SECRET),
                            _asks(6, "date"), _gives(7, "noon")]) == [
         ("a.txt", None), ("/srv", None), (None, view.WITHHELD_SECRET), ("noon", None)]
+
+
+ENV = "cat /srv/app/.env"
+NOTE = {"type": "SYSTEM_MESSAGE", "step_index": 3, "content": "noted"}
+
+
+@pytest.mark.parametrize("entries", [
+    pytest.param([_asks(1, "ls", "pwd", "date"), _asks(2, ENV), NOTE, _gives(4, SECRET)],
+                 id="a note stands before the secret call's output"),
+    pytest.param([_asks(1, "ls", "pwd"), _asks(None, ENV), _gives(3, SECRET)],
+                 id="the secret call's response has no step number"),
+    pytest.param([_asks(1, "ls"), _asks(2, ENV), _gives(2, SECRET)],
+                 id="the output repeats its response's step"),
+    pytest.param([_asks(1, "ls", "pwd"), b'{"type": "PLANNER_RESP', _gives(3, SECRET)],
+                 id="the line of the response can't be read"),
+    pytest.param([_asks(1, "ls", "pwd"), _asks(2), _gives(3, SECRET)],
+                 id="the nearest response made no call"),
+])
+def test_an_output_the_nearest_response_has_no_call_for_is_withheld(entries):
+    assert _shown_outputs(entries) == [(None, view.WITHHELD_NOT_NEAREST)]
+
+
+def test_an_output_whose_id_a_response_with_a_secret_path_gave_too_is_withheld():
+    assert _shown_outputs([_asks(1, ENV, "ls"), _asks(2, "pwd"), _gives(3, SECRET)]) == [
+        (None, view.WITHHELD_RESPONSE)]
+
+
+def test_an_output_before_its_call_is_withheld():
+    assert _shown_outputs([_gives(2, "a.txt"), _asks(1, "ls")]) == [
+        (None, view.WITHHELD_UNSEEN)]
+
+
+def test_the_outputs_of_a_response_whose_tokens_cant_be_read_are_shown():
+    asks = {**_asks(1, "ls", "pwd"), "model": None}
+    assert _shown_outputs([asks, _gives(2, "a.txt"), NOTE, _gives(3, "/srv")]) == [
+        ("a.txt", None), ("/srv", None)]
+
+
+def test_the_last_turns_show_the_outputs_the_whole_read_shows(tmp_path):
+    _conversation(tmp_path, [_asks(1, "ls", "pwd"), _gives(2, "a.txt"), _gives(3, "/srv"),
+                             _asks(4, "date", ENV), _gives(5, SECRET)])
+    secret_path = view.redactor().secret_path
+    for shown in (whole(_source(tmp_path), outputs=view.Outputs(secret_path)),
+                  view.last(_source(tmp_path), 20, outputs=view.Outputs(secret_path))):
+        assert [row["output"] for row in shown.rows if row["kind"] == "tool_result"] == [
+            "a.txt", "/srv", None]
