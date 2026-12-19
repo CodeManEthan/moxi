@@ -213,7 +213,10 @@ def test_the_claude_wrapper_stamps_its_own_comms_command(rig, fake_claude):
     script, out = fake_claude
     code = ("from moxi_comms.adapters import session; raise SystemExit(session.main("
             f"['--name', 'stamped', '--claude', {str(script)!r}]))")
-    env = dict(os.environ, MOXI_COMMS_COMMAND="/inherited/bin/moxi comms")
+    # The suite may start with another install's moxi first on PATH, or with none.
+    scripts_dir = os.path.dirname(context.own_script())
+    path = f"{scripts_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = dict(os.environ, PATH=path, MOXI_COMMS_COMMAND="/inherited/bin/moxi comms")
     proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
                           text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr

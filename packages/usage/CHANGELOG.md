@@ -7,6 +7,7 @@
   the parent's session row shows its cost. A row already indexed under the old kind
   takes the listing's kind, agent id and parent on the next pass without being read
   again and without a rebuild, and no request total changes for it.
+## 0.2.2 (2026-12-18)
 
 - A harness that chooses its shorter window's length gets one shorter row in
   `moxi usage limits` and on the Usage page: the length of its newest reading,

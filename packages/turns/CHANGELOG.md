@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.2.11 (2026-12-18)
+
+- Known problem: the Codex host doesn't start on Windows yet. It reaches Codex's
+  app-server by a Unix socket, which Python doesn't have there, so it ends with "module
+  'socket' has no attribute 'AF_UNIX'". `codex_host_available()` still answers True.
+- turns offers interface 7, which adds `acp_profile(name)`, the ACP profile registered for
+  a harness or None, and `acp_command(profile, env)`, the command the ACP host starts for
+  it, with the `acp.commands` setting read.
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and
@@ -17,6 +25,9 @@
   `/api/answer` for the desk. The phone reaches the stream, the chat and interactions
   reads and `/api/answer-phone`, a confirmed act; a tool's input never reaches it, and
   paths and text are marked for the gateway's redaction.
+- The chat the page reads now says whether its open turn is one the agent began by
+  itself: `turn_self_started` on the socket `chat` answer, the page reader's chat and
+  `/api/chat` (and its `chat` topic), false when no such turn is open.
 - `prompt.own_origins` now includes `page` by default, so a prompt sent from the
   Sessions page counts as yours.
 - A listed command in a session with a tool list is no longer refused for characters
