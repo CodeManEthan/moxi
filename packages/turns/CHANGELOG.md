@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.12 (2026-12-19)
+
 - `Session.steer` and the wire's `steer` take `restart_limit`, which says the text is a
   prompt the person typed. In a child that owes its parent a report, the run limit's
   seconds count again from that steer, for the run-limit guard, the child's Stop and the

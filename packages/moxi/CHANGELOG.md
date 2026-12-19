@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+## 0.1.15 (2026-12-19)
+
 - On Windows, Moxi commands started together on a new machine no longer fail with
   "Permission denied" on the device-id file.
+- `moxi install NAME` now installs the modules that are on PyPI. The catalogue this core
+  ships no longer marks them unreleased; only comms and statusline keep the mark, until
+  the first core release after theirs.
 
 ## 0.1.14 (2026-12-18)
 
