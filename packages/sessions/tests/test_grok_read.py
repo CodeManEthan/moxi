@@ -52,27 +52,88 @@ def test_a_cursor_does_not_pass_a_held_prompt(tmp_path):
     source = Source(GROK, str(session.path), session.session_id)
 
     first = records_since(source)
-    assert first.records == () and first.complete is False
+    assert first.records == () and first.complete is True
     session.assistant("now named", turn_id="p1")
     session.flush()
     second = records_since(source, first.cursor)
     assert [record.turn_id for record in second.records] == ["p1", "p1"]
+    assert second.complete is True
 
 
-def test_each_cut_between_prompt_and_turn_replays_the_hold(tmp_path):
+def test_a_read_until_complete_ends_on_a_prompt_with_no_turn(tmp_path):
+    """The calls usage's index makes: from no cursor, then from each cursor handed back,
+    until a batch is complete."""
+    session, source = made(tmp_path)
+    session.user("cancelled before its turn")
+    session.other("background_tasks")
+    session.flush()
+    read, cursor = [], None
+    for _ in range(len(session.lines)):
+        batch = records_since(source, cursor, kinds=("request", "marker", "limits"))
+        read.extend(batch.records)
+        cursor = batch.cursor
+        if batch.complete:
+            break
+    else:
+        raise AssertionError("the read never said complete")
+    assert [record.turn_id for record in read if record.kind == "marker"] == ["p1", "p2"]
+
+    again = records_since(source, cursor)
+    assert again.complete is True and again.records == () and again.cursor == cursor
+
+
+def test_bounded_reads_of_a_held_prompt_always_move_on_and_end(tmp_path):
+    session, source = made(tmp_path)
+    session.user("replaced")
+    session.user("waiting")
+    for _ in range(5):
+        session.other("background_tasks")
+    session.flush()
+    with records(source) as whole:
+        expected = list(whole)[:-6]
+    for bound in (1, len(session.lines[0]) + 1, 400, 900):
+        read, cursor, seen = [], None, set()
+        while True:
+            batch = records_since(source, cursor, max_bytes=bound)
+            read.extend(batch.records)
+            assert batch.cursor not in seen
+            seen.add(batch.cursor)
+            cursor = batch.cursor
+            if batch.complete:
+                break
+        assert read == expected
+
+
+def test_a_bounded_read_stops_once_its_prompt_is_released(tmp_path):
     session = GrokSession(tmp_path)
     session.user("waiting")
     session.other("background_tasks")
     session.assistant("named", turn_id="p1")
+    session.assistant("left for the next call", turn_id="p1")
     source = Source(GROK, str(session.write()), session.session_id)
+    first = records_since(source, max_bytes=1)
+    assert [record.turn_id for record in first.records] == ["p1", UNKNOWN, "p1"]
+    assert first.complete is False
+    second = records_since(source, first.cursor, max_bytes=1)
+    assert [record.text for record in second.records] == ["left for the next call"]
+    assert second.complete is True
 
-    first = records_since(source, max_bytes=len(session.lines[0]) + 1)
-    assert first.records == ()
-    second = records_since(source, first.cursor,
-                           max_bytes=len(session.lines[1]) + 1)
-    assert second.records == ()
+
+def test_each_end_between_prompt_and_turn_replays_the_hold(tmp_path):
+    session = GrokSession(tmp_path)
+    session.user("waiting")
+    source = Source(GROK, str(session.write()), session.session_id)
+    first = records_since(source)
+    assert first.records == () and first.complete is True
+    session.other("background_tasks")
+    session.flush()
+    second = records_since(source, first.cursor)
+    assert second.records == () and second.complete is True
+    session.assistant("named", turn_id="p1")
+    session.flush()
     final = records_since(source, second.cursor)
     assert [record.turn_id for record in final.records] == ["p1", UNKNOWN, "p1"]
+    assert [record.at["line"] for record in final.records] == [1, 2, 3]
 
 
 def test_cursor_growth_and_rewrite(tmp_path):

@@ -80,8 +80,10 @@ def test_a_cursor_does_not_pass_a_held_prompt(tmp_path):
     session.write()
     source = Source(MUSE, str(session.path), session.session_id)
     first = records_since(source)
-    assert first.complete is False
-    assert all(r.kind != "message" for r in first.records)
+    assert first.complete is True
+    assert len(first.records) == 3 and all(r.kind != "message" for r in first.records)
+    again = records_since(source, first.cursor)
+    assert again.records == () and again.complete is True
     session.started("run-1")
     session.assistant("now named", run_id="run-1")
     session.flush()
@@ -89,18 +91,48 @@ def test_a_cursor_does_not_pass_a_held_prompt(tmp_path):
     assert [r.turn_id for r in second.records][-2:] == ["run-1", "run-1"]
 
 
-def test_each_cut_between_prompt_and_turn_replays_the_hold(tmp_path):
+def test_a_bound_between_prompt_and_run_gives_what_a_whole_read_gives(tmp_path):
     session = MuseSession(tmp_path)
     session.head()
     session.user("waiting")
     session.other()
     session.started("run-1")
     source = Source(MUSE, str(session.write()), session.session_id)
-    total = sum(len(line.encode()) + 1 for line in session.lines)
-    first = records_since(source, max_bytes=total - len(session.lines[-1].encode()) - 1)
-    assert all(r.kind != "message" or r.role != "user" for r in first.records)
-    final = records_since(source, first.cursor)
-    assert [r.turn_id for r in final.records if r.kind == "message"] == ["run-1"]
+    session.assistant("left for the next call", run_id="run-1")
+    session.flush()
+    with records(source) as read:
+        whole = list(read)
+    for lines in range(1, len(session.lines) + 1):
+        got, cursor, seen = [], None, set()
+        while True:
+            batch = records_since(source, cursor, max_bytes=session.offset(lines + 1))
+            got.extend(batch.records)
+            assert batch.cursor not in seen
+            seen.add(batch.cursor)
+            cursor = batch.cursor
+            if batch.complete:
+                break
+        assert got == whole
+    assert [r.turn_id for r in whole if r.kind == "message"] == ["run-1", "run-1"]
+
+
+def test_a_bounded_read_until_complete_ends_on_a_prompt_with_no_run(tmp_path):
+    session, source = made(tmp_path)
+    session.user("cancelled before its run")
+    session.other()
+    session.flush()
+    with records(source) as read:
+        expected = list(read)[:-2]
+    got, cursor, seen = [], None, set()
+    while True:
+        batch = records_since(source, cursor, max_bytes=1)
+        got.extend(batch.records)
+        assert batch.cursor not in seen
+        seen.add(batch.cursor)
+        cursor = batch.cursor
+        if batch.complete:
+            break
+    assert got == expected
 
 
 def test_a_resumed_batch_keeps_the_sessions_provider(tmp_path):
