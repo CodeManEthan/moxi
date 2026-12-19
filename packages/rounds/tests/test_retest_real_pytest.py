@@ -106,7 +106,7 @@ out = {"main": main, "candidate": candidate, "log": str(
 run, results, problem, _busy = lander.retest_group(
     batch("group"), main, "main", 1, {"job": "scoped", "dir": ".", "tests": [
         "tests/test_a.py::test_passes", "tests/test_a.py::test_fails",
-        "tests/test_a.py::test_skipped"]})
+        "tests/test_a.py::test_skipped"]}, batching._RetestTime(time.time()))
 out["group"] = {"run": run, "results": results, "problem": problem, "left": left()}
 out["breaks"] = retest("breaks", "tests/test_a.py::test_breaks")
 out["new"] = retest("new", "tests/test_a.py::test_new")
