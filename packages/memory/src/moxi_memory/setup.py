@@ -4,7 +4,7 @@
 
 1. **Roots.** Which harness roots and archive folders sessions found, how many sessions
    each holds, and which archive folders don't answer. Setup says nothing, here or in
-   step 2, of a Grok or Muse that has no root here and nothing in the index
+   step 2, of a Grok, Muse or Antigravity that has no root here and nothing in the index
    (`status.left_out`). When it finds Codex sessions that turns didn't start, it says memory reads them only on a
    catch-up walk, and points at the `ingest` timer that runs one every hour: the install
    asks about the timer right after setup, and setup prints the line that turns it on.
