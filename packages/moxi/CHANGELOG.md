@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On Windows, Moxi commands started together on a new machine no longer fail with
+  "Permission denied" on the device-id file.
+
 ## 0.1.14 (2026-12-18)
 
 - GitHub's Copilot CLI is a harness the core ships a row for, `copilot`: the agent test
@@ -119,8 +122,6 @@
   `files.replace`, so an append that overlaps another writer's rollover rename waits and
   writes instead of failing. A real access denial now raises after that retry rather than
   at once.
-- On Windows, Moxi commands started together on a new machine no longer fail with
-  "Permission denied" on the device-id file.
 - `files.lock` with `nested=True` and `edit_toml` with a timeout no longer give up a few
   milliseconds before the timeout on Windows under Python 3.13 and later.
 - `moxi.units.register_task` takes `enabled` (default true), written as the task's
