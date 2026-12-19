@@ -213,7 +213,7 @@ modes = ["print"]
 
 [catalog]
 harness = "claude"
-checked = "2.1.314"
+checked = "2.1.353"
 
 # Where Claude Code's own installers put it, tried after PATH for a launch or a sign-in
 # read asked from another machine, whose ssh session's PATH is often shorter.
@@ -256,7 +256,9 @@ words = "claude -p"
 command = ["claude", "--help"]
 modes = ["interactive", "print"]
 others = [
-  "--agents", "--allow-dangerously-skip-permissions", "--append-system-prompt",
+  "--agents",
+  "--allow-account-switch",
+  "--allow-dangerously-skip-permissions", "--append-system-prompt",
   "--autocompact", "--ax-screen-reader", "--background", "--bare", "--betas", "--bg",
   "--brief", "--chrome", "--cloud", "--continue", "--dangerously-skip-permissions",
   "--debug", "--debug-file", "--desktop", "--disable-slash-commands", "--environment",

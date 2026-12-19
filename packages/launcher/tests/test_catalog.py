@@ -522,6 +522,86 @@ def test_typed_harness_reads_only_before_the_tail():
 
 # -- pass-through refusals ----------------------------------------------------------------
 
+def test_each_pass_through_catalog_has_an_evidence_table():
+    assert set(catalog.PASSTHROUGH_FLAG_CLASSES) == {
+        harness for harness in catalog.HARNESSES if catalog.passes_on(harness)
+    }
+    assert catalog.PASSTHROUGH_FLAG_CLASSES["copilot"] == {}
+    assert catalog.PASSTHROUGH_FLAG_CLASSES["pi"] == {}
+    for table in catalog.PASSTHROUGH_FLAG_CLASSES.values():
+        assert list(table) == sorted(table)
+        assert set(table.values()) <= catalog.PASSTHROUGH_CLASSES
+
+
+@pytest.mark.parametrize(("harness", "tokens", "mode", "issues"), [
+    ("claude", ["--verbose"], None, ()),
+    ("claude", ["--verbose=yes"], None,
+     (catalog.PassthroughIssue(0, 1, "unclear", "--verbose=yes", "--verbose"),)),
+    ("claude", ["--model", "opus"], None, ()),
+    ("claude", ["--model=opus"], None, ()),
+    ("claude", ["--model", "--verbose"], None, ()),
+    ("claude", ["--tools=Bash,Edit"], None, ()),
+    ("claude", ["--tools", "Bash", "Edit"], None,
+     (catalog.PassthroughIssue(0, 3, "unclear", "Bash", "--tools"),)),
+    ("claude", ["--debug=hooks"], None, ()),
+    ("claude", ["--debug", "hooks"], None,
+     (catalog.PassthroughIssue(0, 2, "unclear", "hooks", "--debug"),)),
+    ("grok", ["--single"], None,
+     (catalog.PassthroughIssue(0, 1, "prompt", "--single", "--single"),)),
+    ("grok", ["--single", "hello"], None,
+     (catalog.PassthroughIssue(0, 2, "prompt", "--single", "--single"),)),
+    ("grok", ["--single=hello"], None,
+     (catalog.PassthroughIssue(0, 1, "prompt", "--single=hello", "--single"),)),
+    ("muse", ["--prompt-file", "task.md"], None,
+     (catalog.PassthroughIssue(0, 2, "prompt", "--prompt-file", "--prompt-file"),)),
+    ("opencode", ["--prompt=hello"], "interactive",
+     (catalog.PassthroughIssue(0, 1, "prompt", "--prompt=hello", "--prompt"),)),
+])
+def test_the_walk_uses_each_value_class(harness, tokens, mode, issues):
+    assert catalog.passthrough_issues(harness, tokens, mode) == issues
+
+
+@pytest.mark.parametrize(("tokens", "issues"), [
+    (["--new"], ()),
+    (["--new=x"],
+     (catalog.PassthroughIssue(0, 1, "unclear", "--new=x", "--new"),)),
+    (["--new", "x", "y", "--verbose"],
+     (catalog.PassthroughIssue(0, 3, "unclear", "x", "--new"),)),
+    (["--new", "-x"], ()),
+    (["hello", "", " white", "@file", "/path"], (
+        catalog.PassthroughIssue(0, 1, "prompt", "hello"),
+        catalog.PassthroughIssue(1, 2, "prompt", ""),
+        catalog.PassthroughIssue(2, 3, "prompt", " white"),
+        catalog.PassthroughIssue(3, 4, "prompt", "@file"),
+        catalog.PassthroughIssue(4, 5, "prompt", "/path"),
+    )),
+    (["--", "hello", "--verbose"],
+     (catalog.PassthroughIssue(0, 3, "separator", "--"),)),
+])
+def test_the_walk_keeps_unknown_boundaries(tokens, issues):
+    assert catalog.passthrough_issues("claude", tokens) == issues
+
+
+@pytest.mark.parametrize(("tokens", "issues"), [
+    (["-hv"], ()),
+    (["-pm"], (catalog.PassthroughIssue(0, 1, "unclear", "-pm", "-pm"),)),
+    (["-xz"], ()),
+    (["--no-pure"], ()),
+    (["--no-print-logs"], ()),
+    (["-p", "secret"], ()),
+])
+def test_the_walk_reads_groups_aliases_and_negation(tokens, issues):
+    assert catalog.passthrough_issues("opencode", tokens, "run") == issues
+
+
+def test_the_window_keeps_its_first_command_slot():
+    assert catalog.passthrough_issues("opencode", ["run"], "interactive") == ()
+    assert catalog.passthrough_issues("opencode", ["serve"], "interactive") == ()
+    assert catalog.passthrough_issues("opencode", ["/work"], "interactive") == ()
+    assert catalog.passthrough_issues("opencode", ["hello"], "run") == (
+        catalog.PassthroughIssue(0, 1, "prompt", "hello"),
+    )
+
 @pytest.mark.parametrize(("harness", "tail", "row"), [
     ("claude", ["--session-id", "x"], "session_id"),
     ("claude", ["--resume", "x"], "resume"),

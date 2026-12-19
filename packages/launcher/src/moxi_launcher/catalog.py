@@ -350,6 +350,243 @@ OPENCODE_YARGS_ALIASES = {
     "v": "version",
 }
 
+#: How a flag with no catalog row takes values when it is passed on. Each entry was
+#: read from the installed command's help and checked against its parser. An absent flag
+#: stays unknown: the pass-through walk never guesses that it takes a value. Copilot and
+#: Pi have no entries because neither command was installed for the check.
+PASSTHROUGH_FLAG_CLASSES = {
+    "claude": {
+        "--agents": "one",
+        "--allow-account-switch": "none",
+        "--allow-dangerously-skip-permissions": "none",
+        "--append-system-prompt": "one",
+        "--autocompact": "one",
+        "--ax-screen-reader": "none",
+        "--background": "none",
+        "--bare": "none",
+        "--betas": "several",
+        "--bg": "none",
+        "--brief": "none",
+        "--chrome": "none",
+        "--cloud": "optional",
+        "--continue": "none",
+        "--dangerously-skip-permissions": "none",
+        "--debug": "optional",
+        "--debug-file": "one",
+        "--desktop": "none",
+        "--disable-slash-commands": "none",
+        "--environment": "one",
+        "--exclude-dynamic-system-prompt-sections": "none",
+        "--fallback-model": "one",
+        "--file": "several",
+        "--fork-session": "none",
+        "--forward-subagent-text": "none",
+        "--from-pr": "optional",
+        "--help": "none",
+        "--ide": "none",
+        "--include-hook-events": "none",
+        "--include-partial-messages": "none",
+        "--input-format": "one",
+        "--json-schema": "one",
+        "--no-chrome": "none",
+        "--no-session-persistence": "none",
+        "--output-format": "one",
+        "--permission-prompts": "one",
+        "--plugin-url": "one",
+        "--print": "none",
+        "--prompt-suggestions": "optional",
+        "--remote-control-session-name-prefix": "one",
+        "--replay-user-messages": "none",
+        "--restricted": "none",
+        "--safe-mode": "none",
+        "--setting-sources": "one",
+        "--system-prompt": "one",
+        "--system-prompt-snapshot": "one",
+        "--teleport": "optional",
+        "--tmux": "optional",
+        "--verbose": "none",
+        "--version": "none",
+        "--worktree": "optional",
+        "-c": "none",
+        "-d": "optional",
+        "-h": "none",
+        "-p": "none",
+        "-v": "none",
+        "-w": "optional",
+    },
+    "codex": {
+        "--approve-for-me": "none",
+        "--color": "one",
+        "--dangerously-bypass-approvals-and-sandbox": "none",
+        "--dangerously-bypass-hook-trust": "none",
+        "--disable": "one",
+        "--enable": "one",
+        "--ephemeral": "none",
+        "--help": "none",
+        "--ignore-rules": "none",
+        "--ignore-user-config": "none",
+        "--image": "several",
+        "--json": "none",
+        "--local-provider": "one",
+        "--no-alt-screen": "none",
+        "--oss": "none",
+        "--output-last-message": "one",
+        "--output-schema": "one",
+        "--remote": "one",
+        "--remote-auth-token-env": "one",
+        "--strict-config": "none",
+        "--thread-source": "one",
+        "--version": "none",
+        "-V": "none",
+        "-h": "none",
+        "-i": "several",
+        "-o": "one",
+    },
+    "copilot": {},
+    "grok": {
+        "--agent": "one",
+        "--agents": "one",
+        "--allow": "one",
+        "--allowed-tools": "one",
+        "--allowedTools": "one",
+        "--always-approve": "none",
+        "--continue": "none",
+        "--debug": "none",
+        "--debug-file": "one",
+        "--deny": "one",
+        "--disable-web-search": "none",
+        "--disallowedTools": "one",
+        "--fork-session": "none",
+        "--fullscreen": "none",
+        "--help": "none",
+        "--include-partial-messages": "none",
+        "--json-schema": "one",
+        "--leader-socket": "one",
+        "--memory-flush": "none",
+        "--no-alt-screen": "none",
+        "--no-plan": "none",
+        "--oauth": "none",
+        "--prompt-file": "prompt",
+        "--prompt-json": "prompt",
+        "--ref": "one",
+        "--restore-code": "none",
+        "--resume": "optional",
+        "--rules": "one",
+        "--session-id": "one",
+        "--single": "prompt",
+        "--system-prompt": "one",
+        "--system-prompt-file": "one",
+        "--system-prompt-override": "one",
+        "--tools": "one",
+        "--verbatim": "none",
+        "--version": "none",
+        "--worktree": "optional",
+        "--worktree-ref": "one",
+        "--yolo": "none",
+        "-c": "none",
+        "-h": "none",
+        "-p": "prompt",
+        "-r": "optional",
+        "-s": "one",
+        "-v": "none",
+        "-w": "optional",
+    },
+    "muse": {
+        "--agents": "one",
+        "--allow-workspace-switch": "none",
+        "--api-key-stdin": "none",
+        "--base-url": "one",
+        "--context-compaction-hard-threshold": "one",
+        "--context-compaction-soft-threshold": "one",
+        "--context-compaction-strategy": "one",
+        "--contributor-mode": "one",
+        "--disable-reminders": "none",
+        "--disable-shell": "none",
+        "--disable-web-tools": "none",
+        "--disable-write": "none",
+        "--echo-delay-ms": "one",
+        "--enable-shell-tool": "none",
+        "--help": "none",
+        "--image": "one",
+        "--list-models": "none",
+        "--max-tool-output-bytes": "one",
+        "--no-foreign-personal-context": "none",
+        "--no-parallel-tool-calls": "none",
+        "--no-session-log": "none",
+        "--output-schema": "one",
+        "--parallel-tool-calls": "none",
+        "--preset": "one",
+        "--prompt-file": "prompt",
+        "--provider": "one",
+        "--session-id": "one",
+        "--subagent-worktree-isolation": "none",
+        "--user-input-auto-resolve": "none",
+        "--version": "none",
+        "--workspace": "one",
+        "--worktree": "optional",
+        "--worktree-base": "one",
+        "--worktree-existing": "one",
+        "--yolo": "none",
+        "-V": "none",
+        "-h": "none",
+        "-w": "optional",
+    },
+    "opencode": {
+        "--attach": "one",
+        "--command": "prompt",
+        "--continue": "none",
+        "--cors": "several",
+        "--dangerously-skip-permissions": "none",
+        "--dir": "one",
+        "--file": "several",
+        "--fork": "none",
+        "--help": "none",
+        "--hostname": "one",
+        "--interactive": "none",
+        "--log-level": "one",
+        "--mdns": "none",
+        "--mdns-domain": "one",
+        "--mini": "none",
+        "--no-replay": "none",
+        "--password": "one",
+        "--port": "one",
+        "--print-logs": "none",
+        "--prompt": "prompt",
+        "--pure": "none",
+        "--replay-limit": "one",
+        "--session": "one",
+        "--share": "none",
+        "--thinking": "none",
+        "--username": "one",
+        "--version": "none",
+        "--yolo": "none",
+        "-c": "none",
+        "-f": "several",
+        "-h": "none",
+        "-i": "none",
+        "-p": "one",
+        "-s": "one",
+        "-u": "one",
+        "-v": "none",
+    },
+    "pi": {},
+}
+
+PASSTHROUGH_CLASSES = frozenset({"none", "one", "optional", "prompt", "several"})
+
+
+@dataclass(frozen=True)
+class PassthroughIssue:
+    """One span the pass-through walk cannot hand to a harness: `prompt` when the
+    harness reads it as the first turn, `unclear` when its place cannot be known, or
+    `separator` for a second `--`. `start` and `stop` index the original words."""
+
+    start: int
+    stop: int
+    reason: str
+    word: str
+    flag: str | None = None
+
 
 @dataclass(frozen=True)
 class Positionals:
@@ -2903,6 +3140,176 @@ def _flag_keys(harness: str, flag: str) -> tuple[str, ...]:
             if key == long:
                 add(short)
     return tuple(found)
+
+
+def _row_flag_class(row_: Row) -> str:
+    """How one occurrence of a catalog row's flag takes a value."""
+    if row_.type == "bool":
+        return "none"
+    if row_.optional_value:
+        return "optional"
+    if row_.type == "list" and row_.variadic:
+        return "several"
+    return "one"
+
+
+@cache
+def _passthrough_classes(harness: str) -> Mapping[str, str]:
+    """The pass-through flag classes by parser key, including catalog rows."""
+    found: dict[str, str] = {}
+
+    def add(flag: str, class_: str) -> None:
+        if not flag:
+            return
+        for key in _flag_keys(harness, flag):
+            found.setdefault(key, class_)
+
+    for flag, class_ in PASSTHROUGH_FLAG_CLASSES.get(harness, {}).items():
+        add(flag, class_)
+    for row_ in load(harness):
+        class_ = _row_flag_class(row_)
+        for spelling in row_.modes.values():
+            add(spelling.flag, class_)
+            if spelling.flag == row_.flag:
+                for alias in row_.aliases:
+                    add(alias, class_)
+    for mode in load(harness).modes.values():
+        if mode.prompt_flag:
+            add(mode.prompt_flag, "prompt")
+    return MappingProxyType(found)
+
+
+def _passthrough_flag_class(harness: str, flag: str) -> str | None:
+    """The class of `flag`, including OpenCode's aliases and negated forms."""
+    direct = PASSTHROUGH_FLAG_CLASSES.get(harness, {}).get(flag)
+    if direct is not None:
+        return direct
+    classes = _passthrough_classes(harness)
+    got = {classes[key] for key in _flag_keys(harness, flag) if key in classes}
+    return next(iter(got)) if len(got) == 1 else None
+
+
+def _short_group_class(harness: str, flag: str) -> tuple[str | None, bool]:
+    """The last class of an OpenCode short group and whether an earlier letter takes a
+    value. Other harnesses do not group short flags."""
+    if harness != "opencode" or not flag.startswith("-") or flag.startswith("--"):
+        return _passthrough_flag_class(harness, flag), False
+    body = flag[1:]
+    if not body.isalnum() or len(body) < 2:
+        return _passthrough_flag_class(harness, flag), False
+    last: str | None = None
+    for position, char in enumerate(body):
+        class_ = _passthrough_flag_class(harness, f"-{char}")
+        if class_ in {"one", "optional", "prompt", "several"}:
+            if position != len(body) - 1:
+                return class_, True
+            last = class_
+        elif position == len(body) - 1:
+            last = class_
+    return last, False
+
+
+def passthrough_issues(harness: str, tokens: Sequence[str],
+                       mode: str | None = None) -> tuple[PassthroughIssue, ...]:
+    """Walk passed-on `tokens` as the harness does and return every prompt position or
+    span whose place cannot be known. This does not apply the refusal; replays use the
+    same walk to leave complete spans out."""
+    tokens = [str(token) for token in tokens]
+    issues: list[PassthroughIssue] = []
+    positionals = HELD_POSITIONALS.get(harness, {}).get(mode or "")
+    first_position_seen = False
+
+    def split(token: str) -> tuple[str | None, str | None]:
+        flag, attached = _split_passed_flag(harness, token)
+        if flag is None and token.startswith("-"):
+            return token, None
+        return flag, attached
+
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token == "--":
+            issues.append(PassthroughIssue(i, len(tokens), "separator", token))
+            break
+        flag, attached = split(token)
+        if flag is None:
+            if positionals is not None and not first_position_seen:
+                first_position_seen = True
+                if token in positionals.commands or token in positionals.held:
+                    i += 1
+                    continue
+                # The existing held-position refusal gives a folder its precise words.
+                i += 1
+                continue
+            issues.append(PassthroughIssue(i, i + 1, "prompt", token))
+            i += 1
+            continue
+
+        class_, bad_group = _short_group_class(harness, flag)
+        if bad_group:
+            issues.append(PassthroughIssue(i, i + 1, "unclear", token, flag))
+            i += 1
+            continue
+        if class_ == "prompt":
+            stop = i + 1
+            if attached is None and stop < len(tokens):
+                next_flag, _ = split(tokens[stop])
+                if next_flag is None and tokens[stop] != "--":
+                    stop += 1
+            issues.append(PassthroughIssue(i, stop, "prompt", token, flag))
+            i = stop
+            continue
+        if class_ == "none":
+            if attached is not None:
+                issues.append(PassthroughIssue(i, i + 1, "unclear", token, flag))
+            i += 1
+            continue
+        if class_ == "one":
+            if attached is not None:
+                i += 1
+                continue
+            if i + 1 < len(tokens):
+                next_flag, _ = split(tokens[i + 1])
+                if next_flag is None and tokens[i + 1] != "--":
+                    i += 2
+                    continue
+            i += 1
+            continue
+        if class_ in {"optional", "several"} and attached is not None:
+            i += 1
+            continue
+        if class_ in {"optional", "several"}:
+            stop = i + 1
+            while stop < len(tokens):
+                next_flag, _ = split(tokens[stop])
+                if next_flag is not None or tokens[stop] == "--":
+                    break
+                stop += 1
+            if stop > i + 1:
+                issues.append(PassthroughIssue(i, stop, "unclear", tokens[i + 1], flag))
+                i = stop
+                continue
+            i += 1
+            continue
+
+        # An unknown flag passes only by itself. An attached or following value has no
+        # safe boundary, so the whole contiguous span stays together.
+        if attached is not None:
+            issues.append(PassthroughIssue(i, i + 1, "unclear", token, flag))
+            i += 1
+            continue
+        stop = i + 1
+        while stop < len(tokens):
+            next_flag, _ = split(tokens[stop])
+            if next_flag is not None or tokens[stop] == "--":
+                break
+            stop += 1
+        if stop > i + 1:
+            issues.append(PassthroughIssue(i, stop, "unclear", tokens[i + 1], flag))
+            i = stop
+            continue
+        i += 1
+    return tuple(issues)
 
 
 def _flag_value_state(harness: str, flag: str,
