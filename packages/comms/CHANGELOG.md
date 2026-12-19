@@ -5,6 +5,10 @@
 - With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.
+- With a connector that offers interface 10, comms tells `startup` what it knows of the
+  session id the chat gave: that mail can wake the chat, that the id was refused before,
+  that the `claude` command can't be found or started, or that the id isn't tested yet. It
+  rings nothing to find out.
 
 ## 0.3.3 (2026-12-19)
 
@@ -18,10 +22,6 @@
 - A session id the chat gives `startup` no longer replaces one that works for good until a
   ring to it is accepted: if it is refused as archived or not found, the earlier id takes
   its place and the same mail rings it at once.
-- With a connector that offers interface 10, comms tells `startup` what it knows of the
-  session id the chat gave: that mail can wake the chat, that the id was refused before,
-  that the `claude` command can't be found or started, or that the id isn't tested yet. It
-  rings nothing to find out.
 - 0.3.2 never reached PyPI: one of its tests was out of date and stopped the release. This
   version holds its changes too.
 
