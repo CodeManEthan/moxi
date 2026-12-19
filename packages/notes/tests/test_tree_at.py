@@ -9,7 +9,9 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import moxi.files
 import moxi_repo.api
@@ -25,9 +27,12 @@ from notes_kit import git, git_env
 AT = 4_000_000_000.0
 BEFORE = int(AT) - 3600
 AFTER = int(AT) + 60
+#: A wait longer than the steps of any system's file clock, so two changes get two times.
+GAP_S = 0.3
 
 posix = pytest.mark.skipif(sys.platform == "win32",
                            reason="Windows keeps no read-only bit on a folder")
+linux = pytest.mark.skipif(sys.platform != "linux", reason="only Linux has file leases")
 
 
 @pytest.fixture(autouse=True)
@@ -46,10 +51,11 @@ def commit_at(root: Path, when: int, message: str) -> str:
 
 
 def write(root: Path, files: dict[str, str]) -> None:
+    """Write each text as it is given, with no line ending changed on any system."""
     for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode())
 
 
 def tree(dest: Path) -> dict[str, str]:
@@ -488,22 +494,311 @@ def test_a_pipe_in_a_dir_in_no_work_tree_is_left_out_as_special(tmp_path):
 
 def test_a_file_changed_while_it_is_read_is_taken_back(tmp_path, monkeypatch):
     source_dir = plain_source_dir(tmp_path)
-    real = moxi.files.atomic_write
+    real = os.read
+    changed = []
 
-    def write_then_change(path, data, **kw):
-        real(path, data, **kw)
-        if Path(path).name == "old.md":
-            with open(source_dir / "old.md", "a", encoding="utf-8") as fh:
-                fh.write("more\n")
+    def read_then_change(fd, size):
+        data = real(fd, size)
+        if not changed and os.path.samestat(os.fstat(fd), os.stat(source_dir / "old.md")):
+            changed.append(data)
+            with open(source_dir / "old.md", "ab") as fh:
+                fh.write(b"more\n")
+        return data
 
-    monkeypatch.setattr(moxi.files, "atomic_write", write_then_change)
+    monkeypatch.setattr(os, "read", read_then_change)
 
     made = api.tree_at(AT, source_dir, tmp_path / "out")
 
+    assert changed == [b"old\n"]
     assert ("old.md", "changed") in made.left_out
     assert tree(tmp_path / "out") == {"deep/older.md": "older\n", "hand-tests/p.md":
                                       "a test prompt\n"}
     assert made.files == 2
+
+
+def test_a_file_changed_some_time_after_it_was_made_is_copied(tmp_path):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"old.md": "first\n"})
+    time.sleep(GAP_S)
+    write(source_dir, {"old.md": "second\n"})
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert made.left_out == ()
+    assert tree(tmp_path / "out") == {"old.md": "second\n"}
+
+
+def after_lstat(monkeypatch, path: Path, then) -> None:
+    """Have the first look at `path` itself, not at its open file, give `then(found)`."""
+    real = Path.lstat
+    looked = []
+
+    def lstat(self):
+        found = real(self)
+        if self != path or looked:
+            return found
+        looked.append(self)
+        return then(found)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+
+def test_a_path_s_ctime_unlike_its_open_file_s_is_no_change(tmp_path, monkeypatch):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"old.md": "old\n"})
+
+    def with_creation_time_as_ctime(found):
+        fields = {name: getattr(found, name) for name in dir(found) if name.startswith("st_")}
+        return SimpleNamespace(**fields | {"st_ctime": found.st_ctime - 60,
+                                           "st_ctime_ns": found.st_ctime_ns - 60 * 10**9})
+
+    after_lstat(monkeypatch, source_dir / "old.md", with_creation_time_as_ctime)
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert made.left_out == ()
+    assert tree(tmp_path / "out") == {"old.md": "old\n"}
+
+
+@pytest.mark.parametrize(("put", "why"), [
+    ("link", "symlink"), ("pipe", "special"), ("file", "changed")])
+def test_what_is_put_at_a_path_after_the_first_look_is_left_out(
+        tmp_path, monkeypatch, put, why):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"old.md": "old\n"})
+    write(tmp_path / "elsewhere", {"other.md": "odd\n"})
+    other, new = tmp_path / "elsewhere" / "other.md", tmp_path / "elsewhere" / "new"
+    if put == "link":
+        try:
+            os.symlink(other, new)
+        except OSError:
+            pytest.skip("this Windows account can't make symbolic links")
+    elif put == "pipe":
+        if sys.platform == "win32":
+            pytest.skip("Windows has no named pipe in a folder")
+        os.mkfifo(new)
+    else:
+        os.rename(other, new)
+
+    def replaced(found):
+        os.replace(new, source_dir / "old.md")
+        return found
+
+    after_lstat(monkeypatch, source_dir / "old.md", replaced)
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert made.left_out == (("old.md", why),)
+    assert (made.files, tree(tmp_path / "out")) == (0, {})
+
+
+@pytest.mark.parametrize("how", ["mtime set back", "moved in", "renamed"])
+def test_a_file_changed_after_the_moment_with_older_times_is_left_out(tmp_path, how):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"old.md": "old\n", "same.md": "same\n"})
+    write(tmp_path / "elsewhere", {"in.md": "older text\n"})
+    time.sleep(GAP_S)
+    at = time.time()
+    time.sleep(GAP_S)
+    if how == "mtime set back":
+        write(source_dir, {"old.md": "new\n"})
+        os.utime(source_dir / "old.md", (at - 3600, at - 3600))
+        rel = "old.md"
+    elif how == "moved in":
+        os.rename(tmp_path / "elsewhere" / "in.md", source_dir / "in.md")
+        rel = "in.md"
+    else:
+        os.rename(source_dir / "old.md", source_dir / "new-name.md")
+        rel = "new-name.md"
+    assert (source_dir / rel).stat().st_mtime < at
+
+    made = api.tree_at(at, source_dir, tmp_path / "out")
+
+    assert made.left_out == ((rel, "changed"),)
+    assert "same.md" in tree(tmp_path / "out")
+
+
+def link_dir(how: str, target_dir: Path, link: Path) -> None:
+    """Put a link to `target_dir` at `link`, or skip where this system can't make one."""
+    if how == "junction":
+        if sys.platform != "win32":
+            pytest.skip("only Windows has junctions")
+        import _winapi
+
+        _winapi.CreateJunction(str(target_dir), str(link))
+        return
+    try:
+        os.symlink(target_dir, link, target_is_directory=True)
+    except OSError:
+        pytest.skip("this Windows account can't make symbolic links")
+
+
+@pytest.mark.parametrize("when", ["its parent is listed", "it is listed itself",
+                                  "its first file is read"])
+@pytest.mark.parametrize("put", ["link", "junction", "another folder"])
+def test_a_dir_swapped_after_it_is_listed_lets_in_no_file(tmp_path, monkeypatch, put, when):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"deep/a.md": "a\n", "deep/b.md": "b\n", "deep/in/c.md": "c\n",
+                       "top.md": "top\n"})
+    outside = {"a.md": "outside\n", "b.md": "outside\n", "in/c.md": "outside\n"}
+    write(tmp_path / "elsewhere", outside)
+    deep, new = source_dir / "deep", tmp_path / "new"
+    if put == "another folder":
+        write(new, outside)
+    else:
+        link_dir(put, tmp_path / "elsewhere", new)
+    swapped = []
+
+    def swap():
+        if not swapped:
+            swapped.append(True)
+            os.rename(deep, tmp_path / "kept")
+            os.rename(new, deep)
+
+    if when == "its first file is read":
+        real = moxi.files.read_checked
+
+        def read_then_swap(path, **kw):
+            got = real(path, **kw)
+            if Path(path).parent == deep:
+                swap()
+            return got
+
+        monkeypatch.setattr(moxi.files, "read_checked", read_then_swap)
+    else:
+        # `top.md` is looked at once `deep` is listed in its parent, `a.md` once `deep`'s
+        # own files are.
+        first = source_dir / "top.md" if when == "its parent is listed" else deep / "a.md"
+        real_lstat = Path.lstat
+
+        def swap_then_lstat(self):
+            if self == first:
+                swap()
+            return real_lstat(self)
+
+        monkeypatch.setattr(Path, "lstat", swap_then_lstat)
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert swapped
+    assert tree(tmp_path / "out") == {"top.md": "top\n"}
+    left = dict(made.left_out)
+    if when == "its parent is listed":
+        assert left == {"deep": "symlink" if put == "link" else "changed"}
+    else:
+        assert left == {"deep/a.md": "changed", "deep/b.md": "changed",
+                        "deep/in": "changed"}
+
+
+def test_a_dir_swapped_for_a_link_whose_target_lacks_the_file_is_no_error(
+        tmp_path, monkeypatch):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"deep/a.md": "a\n", "top.md": "top\n"})
+    (tmp_path / "elsewhere").mkdir()
+    link_dir("link", tmp_path / "elsewhere", tmp_path / "new")
+    real_lstat = Path.lstat
+
+    def swap_then_lstat(self):
+        if self == source_dir / "deep" / "a.md" and (tmp_path / "new").is_symlink():
+            os.rename(source_dir / "deep", tmp_path / "kept")
+            os.rename(tmp_path / "new", source_dir / "deep")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", swap_then_lstat)
+
+    made = api.tree_at(AT, source_dir, tmp_path / "out")
+
+    assert made.left_out == (("deep/a.md", "changed"),)
+    assert tree(tmp_path / "out") == {"top.md": "top\n"}
+
+
+def test_a_source_dir_swapped_while_it_is_copied_is_an_error(tmp_path, monkeypatch):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"a.md": "a\n"})
+    write(tmp_path / "other", {"a.md": "outside\n"})
+    real_walk = os.walk
+
+    def swap_then_walk(top, **kw):
+        if Path(top) == source_dir:
+            os.rename(source_dir, tmp_path / "kept")
+            os.rename(tmp_path / "other", source_dir)
+        return real_walk(top, **kw)
+
+    monkeypatch.setattr(os, "walk", swap_then_walk)
+
+    with pytest.raises(NotesError, match="replaced while it was copied"):
+        api.tree_at(AT, source_dir, tmp_path / "out")
+    assert tree(tmp_path / "out") == {}
+
+
+def test_a_nested_tree_is_copied_whole_through_a_linked_source_dir_too(tmp_path):
+    files = {"top.md": "top\n", "a/one.md": "1\n", "a/b/two.md": "2\n",
+             "a/b/c/three.md": "3\n", "d/four.md": "4\n"}
+    write(tmp_path / "plain", files)
+
+    made = api.tree_at(AT, tmp_path / "plain", tmp_path / "out")
+
+    assert (made.files, made.left_out, tree(tmp_path / "out")) == (5, (), files)
+
+    link_dir("link", tmp_path / "plain", tmp_path / "linked")
+    linked = api.tree_at(AT, tmp_path / "linked", tmp_path / "linked-out")
+
+    assert (linked.files, linked.left_out, tree(tmp_path / "linked-out")) == (5, (), files)
+
+
+#: A program that takes a write lease on the file it is given, and says on its output when
+#: it holds it and when it is asked to let go, which it does only when told "lets go".
+LEASE_HOLDER = """
+import fcntl, os, signal, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+def asked(*_):
+    os.write(1, b"asked\\n")
+    if sys.argv[2] == "lets go":
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+signal.signal(signal.SIGIO, asked)
+fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+os.write(1, b"held\\n")
+while True:
+    signal.pause()
+"""
+
+
+@contextmanager
+def leased(path: Path, how: str):
+    """Another program holds a write lease on `path` for the length of the block."""
+    holder = subprocess.Popen([sys.executable, "-c", LEASE_HOLDER, str(path), how],
+                              stdout=subprocess.PIPE)
+    try:
+        assert holder.stdout.readline() == b"held\n"
+        yield holder
+    finally:
+        holder.kill()
+        holder.communicate(timeout=30)
+
+
+@linux
+def test_a_file_under_another_program_s_lease_is_copied_once_it_lets_go(tmp_path):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"held.md": "held\n", "old.md": "old\n"})
+
+    with leased(source_dir / "held.md", "lets go") as holder:
+        made = api.tree_at(AT, source_dir, tmp_path / "out")
+        assert holder.stdout.readline() == b"asked\n"
+
+    assert made.left_out == ()
+    assert tree(tmp_path / "out") == {"held.md": "held\n", "old.md": "old\n"}
+
+
+@linux
+def test_a_lease_that_is_never_let_go_fails_the_copy_by_the_file_s_name(
+        tmp_path, monkeypatch):
+    source_dir = tmp_path / "plain"
+    write(source_dir, {"held.md": "held\n"})
+    monkeypatch.setattr("moxi_notes.tree.LEASE_WAIT_S", 0.3)
+
+    with leased(source_dir / "held.md", "keeps it"):
+        with pytest.raises(NotesError, match=r"held\.md is held by another program"):
+            api.tree_at(AT, source_dir, tmp_path / "out")
 
 
 # -- odd trees --------------------------------------------------------------------------

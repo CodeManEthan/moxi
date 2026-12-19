@@ -1194,7 +1194,9 @@ class AcpHost(Harness):
                 with self._lock:
                     self._recording_replay = False
                     self._replaying = False
-        return self._chat.read(since)
+        with self._lock:
+            self_started = self._turn_self_started and self._turn_id is not None
+        return {**self._chat.read(since), "turn_self_started": self_started}
 
     def _remember_options(self, source: object, *, replace: bool = False) -> None:
         if not isinstance(source, dict):

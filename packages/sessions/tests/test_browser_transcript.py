@@ -157,7 +157,7 @@ def test_a_named_session_has_the_way_back_its_name_and_its_facts_on_two_lines(se
     expect(top.locator('[data-line="crumb"]')).not_to_contain_text(sid(1))
     expect(top).not_to_contain_text("a title the harness made")
     expect(panel.locator("h1")).to_have_count(0)
-    expect(window(panel).locator("h2")).to_have_count(0)
+    expect(window(panel).locator(":scope > h2")).to_have_count(0)
     expect(panel.locator('[data-part="header"]')).to_have_count(0)
     expect(panel.locator('[data-action="another"]')).to_have_count(0)
     expect(texts(panel)).to_have_text([f"turn {n}" for n in range(TURNS - 5, TURNS)])

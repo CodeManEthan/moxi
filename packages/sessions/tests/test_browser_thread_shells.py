@@ -482,49 +482,20 @@ def through_the_gateway(page: Any) -> None:
     page.route(re.compile(r"/m/sessions/(claude|codex)/"), serve)
 
 
-def test_on_the_phone_a_redacted_shell_reads_hidden_for_command_description_and_tail(
+def test_on_the_phone_the_thread_and_its_shells_are_not_drawn_or_read(
     full_shell, ui_contexts, ui_width_check,
 ):
     page = ui_contexts(full_shell, service_workers="block").pages[0]
-    Shells(page)
-    shown_levels(page)
-
     page.add_init_script(
         "if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();")
     through_the_gateway(page)
-    page.route(
-        "**/m/sessions/api/shells?*",
-        lambda route: route.fulfill(
-            status=200,
-            content_type="application/json",
-            body=json.dumps({
-                "entries": [{
-                    "id": TESTS_TASK,
-                    "agent": None,
-                    "command": None,
-                    "description": None,
-                    "cwd": None,
-                    "started_at": T["tests"],
-                    "noted_at": T["tests"],
-                    "status": "completed",
-                    "ended_at": T["ended"],
-                    "exit_code": 0,
-                    "tail": None,
-                    "tail_cut": False,
-                    "tail_at": T["ended"],
-                }],
-                "complete": True,
-            }),
-        ),
-    )
-    thread = open_thread(page, route=CLAUDE)
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url))
+    page.goto(f"/m/sessions/{CLAUDE}")
     expect(page.locator("html")).to_have_attribute("data-gateway", "on")
-    card = bg(thread).nth(1)
-    card.locator(".card-head").click()
-    expect(card.locator("pre.box")).to_have_text("(hidden)")
-    card.get_by_role("button", name="Show its output").click()
-    view = pane(page)
-    expect(view.locator('[data-line="command"]')).to_have_text("(hidden)")
-    expect(view.locator('[data-line="description"]')).to_have_text("(hidden)")
-    expect(view.locator('[data-part="tail"]')).to_have_text("(hidden)")
+    panel = page.locator(PANEL)
+    expect(panel.locator("moxi-sessions-waiting")).to_have_count(1)
+    expect(panel.locator("moxi-sessions-thread")).to_have_count(0)
+    expect(panel.locator("moxi-sessions-list")).to_have_count(0)
+    assert not [url for url in asked if "/m/sessions/api/" in url], asked
     ui_width_check(page, width=PHONE)

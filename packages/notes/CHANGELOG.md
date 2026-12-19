@@ -7,6 +7,14 @@
   for a folder in a git work tree, with the gap to that commit, else the files with every
   time before it, less the globs it is given to leave out, and lists each file the copy
   lacks with why. See "A notes folder as it stood at a moment".
+- On Windows `tree_at` copies a file from a folder in no git work tree when it was changed
+  some time after it was made, where it left every such file out as `changed`, and leaves
+  out a file moved into the folder, renamed or given an older modification time after the
+  moment, as it does on Linux and macOS. On every system a link, a pipe or another file
+  put at a file's path while the folder is copied is left out, never followed or waited
+  on, and so are the files of a folder swapped for a link or another folder.
+  On Linux a file another program holds a lease on is waited for, up to 50 seconds, then
+  named in the error.
 - A new `sets` setting names the secrets sets that judge files and commit authors,
   as loadout's push does; it defaults to credentials and private-names. When it
   leaves out private-names, the push gate judges a push whose remote reads without
