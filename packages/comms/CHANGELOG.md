@@ -9,6 +9,21 @@
   session id the chat gave: that mail can wake the chat, that the id was refused before,
   that the `claude` command can't be found or started, or that the id isn't tested yet. It
   rings nothing to find out.
+- comms supports macOS for the daemon, the `moxi comms` commands and Claude Code
+  sessions, and its package metadata names macOS. On a real Mac, two Claude Code sessions
+  exchanged mail, a killed adapter was replaced, and mail still arrived after launchd
+  stopped and started the daemon. The daemon's return after a log out and in, and the
+  keychain in a desktop login, aren't checked yet.
+- The README says what works on Windows and what doesn't. Checked there with the real
+  `claude.exe`: the launch, the adapter's replacement, Ctrl-C, Ctrl-Break and a closed
+  console; and with the real OpenCode, its window and a closed console. No mail reaches a Claude Code session there yet, and the Codex wrapper
+  doesn't start.
+- The keychain step's failure line says how to unlock the login keychain when macOS
+  refuses a write over SSH (error -25308), not only when `keyring` calls it locked.
+- The end-to-end smoke (`scripts/smoke.py`) runs in CI on Linux, macOS and Windows.
+  Its session roots now record the shim's pid in the shim's log, and the shim gets no
+  stdin: on Windows a shim that inherited its root's command pipe could block before
+  it ran, so the second session never registered.
 
 ## 0.3.3 (2026-12-19)
 

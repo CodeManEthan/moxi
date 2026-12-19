@@ -3,9 +3,12 @@ candidate, including reuse, fallbacks, flake records and source groups."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 import xml.etree.ElementTree as ET
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_queue_batch import (IN_SCOPED, OTHER, ROUND, configure, events, fake,
@@ -266,6 +269,75 @@ def test_passing_at_both_commits_records_the_fallback_and_uses_the_old_path_same
     assert any(one.get("kind") == batching.COMPARISON
                and one.get("state") == "requested" for one in queue().batches[0].runs)
     assert queue().member(ROUND, "B1").state == queue_file.HELD
+
+
+def test_the_newest_unread_head_a_retest_failed_at_is_pushed_after_one_look_at_each_batch(
+        monkeypatch):
+    looks: list[str] = []
+
+    class Batch:
+        def __init__(self, main: str, *runs: dict):
+            self.main, self._runs = main, list(runs)
+
+        @property
+        def runs(self) -> list[dict]:
+            looks.append(self.main)
+            return self._runs
+
+    def retest(head: str, verdict: str, state: str = "read") -> dict:
+        return {"kind": batching.RETEST, "state": state, "head": head,
+                "tests": [{"class": verdict}]}
+
+    fails = retesting.FAILS_MAIN
+    batches = [Batch("older", retest("older", fails)),
+               *(Batch(f"plain-{n}") for n in range(50)),
+               # The retest that failed at this head was recorded by another batch.
+               Batch("wanted"), Batch("other", retest("wanted", fails)),
+               Batch("passed", retest("passed", "passed")),
+               Batch("running", retest("running", fails, state="started")),
+               Batch("judged", retest("judged", fails))]
+    record = SimpleNamespace(batches=batches,
+                             main_at=lambda head: {} if head == "judged" else None)
+    monkeypatch.setattr(queue_file, "read", lambda *_: record)
+    monkeypatch.setattr(batching, "owed_heads", lambda _queue: [])
+    monkeypatch.setattr(batching, "QueueGit",
+                        lambda _root: SimpleNamespace(branch=lambda _target: None))
+    said: list[tuple[str, bool]] = []
+    lander = SimpleNamespace(
+        ci=object(), repo="proj-a", env=None, root=None, target_name=lambda: "main",
+        read_said=lambda _target, head, *, push=False: said.append((head, push)))
+    lander.retest_failed_head = partial(batching._Pass.retest_failed_head, lander)
+
+    batching._Pass.main_afterwards(lander)
+
+    assert said == [("wanted", True)]
+    assert sorted(looks) == sorted(one.main for one in batches)
+
+
+def test_no_kept_event_changes_from_an_empty_queue_to_a_red_batch_that_waits_for_main(
+        repo, ready, fake, lander_pass, configure):
+    configure_retest(configure, repo)
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    install_retest(fake, [{IN_SCOPED["test"]: retesting.PASSED}] * 3)
+
+    def same() -> None:
+        text = queue_file.queue_file("proj-a").read_text(encoding="utf-8")
+        assert queue().events == [json.loads(line) for line in text.splitlines()]
+
+    with queue_file.kept("proj-a"):
+        lander_pass(0.0)
+        ready()
+        for now in (0.0, 0.0, batching.ABSENT_S, batching.ABSENT_S + 60):
+            lander_pass(now)
+            same()
+        fake.full_word = ci.RED
+        for now in (60, 120, 180, 240):
+            lander_pass(batching.ABSENT_S + now)
+            same()
+
+    assert any(one.get("kind") == batching.COMPARISON
+               and one.get("state") == "requested" for one in queue().batches[0].runs)
+    assert [one["event"] for one in queue().mains] == [queue_file.RED]
 
 
 @pytest.mark.parametrize("end, why", [

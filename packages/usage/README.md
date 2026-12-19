@@ -151,6 +151,17 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   started if the deadline passes or the wait is interrupted. A failed read
   keeps the stored readings and says why; `--no-pull` runs no harness's usage
   command.
+- **Antigravity** readings come from `agy usage --json`, run when the newest Antigravity
+  reading is older than `limits.antigravity_pull_after_s` seconds (600). It needs agy
+  1.5.22 or later. agy gives two groups, each with a weekly and a 5-hour window: the
+  Gemini group is Antigravity's main limit (`5h`, `7d`), and the Claude and GPT group
+  reads `5h 3p` and `7d 3p`, which a limit rule names the same way. A window agy says
+  does not apply now reads `unavailable` with that reason. Moxi's usage read sets
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true` to turn agy's self-update off for that one call;
+  agy doesn't document that switch, so a later agy may ignore it and update during a
+  read, as every other agy run does. The read starts agy in usage's own empty
+  `commands/` folder, which agy may list among the folders it has run in. Set
+  `limits.pull_antigravity = false` to start no `agy` process for limits.
 
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
@@ -220,7 +231,8 @@ No marks is room. The reason is `no-rule`. A harness with no reader, or a main w
 (`5h` or `7d`) its reader does not give, is no room. The reason is `no-reader`. A window
 such as `7d opus` or `60m` is read from the store, and with no reading the answer says
 the harness has not reported it in the history it keeps. `windows(harness)` names the
-main windows a reader gives. Claude and Codex each give `5h` and `7d`; Grok gives `7d`.
+main windows a reader gives. Claude, Codex and Antigravity each give `5h` and `7d`; Grok
+gives `7d`.
 
 The first match decides. A mark that is over means no room, and `room_at` is when that
 mark stops being over if only the clock moves. Two marks over take the later `room_at`,
@@ -1355,10 +1367,11 @@ With its `connector` extra (`moxi install usage --with connector`), usage gives 
 connector, Moxi's MCP door for the Claude apps, one tool: `refresh_usage`. Ask Claude how your usage stands, in text chat or voice mode, and it
 answers from usage's own records on this machine:
 
-- each plan window of Claude, Codex and Grok, as `moxi usage limits --no-pull` shows it: the
-  percent used, when it resets, when it fills at the recent rate if that comes first,
-  and when those figures were last reported. A reading over 10 minutes old is marked stale, and a window that
-  has reset since its reading says so;
+- each plan window of Claude, Codex, Grok and Antigravity, as
+  `moxi usage limits --no-pull` shows it: the percent used, when it resets, when it fills
+  at the recent rate if that comes first, and when those figures were last reported. A
+  reading over 10 minutes old is marked stale, and a window that has reset since its
+  reading says so;
 - today's estimated cost at API prices, as the `daily` report gives it, with the day's
   bounds, whether every model in it was priced, and how long ago the index behind it was
   brought up to date. When the index's last pass is over 10 minutes old, the tool first

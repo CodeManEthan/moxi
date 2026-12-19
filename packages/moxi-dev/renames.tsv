@@ -1798,6 +1798,7 @@ launcher	packages/launcher/tests/test_launch.py	test_a_headless_run_log_goes_whe
 launcher	packages/launcher/tests/test_launch.py	test_a_launch_with_a_handoff_key_makes_its_handoff_folder_after_the_row	name	folder	handoff_dir
 launcher	packages/launcher/tests/test_launch.py	test_a_launch_with_a_handoff_key_makes_its_handoff_folder_after_the_row	name	own_folder	own_handoffs_dir
 launcher	packages/launcher/tests/test_launch.py	turns	name	directory	turns_dir
+launcher	packages/launcher/tests/test_launch_settings.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_listeners.py	-	name	test_a_session_without_a_key_in_an_empty_folder_gets_nothing	test_a_session_without_a_key_in_an_empty_handoff_dir_gets_nothing
 launcher	packages/launcher/tests/test_listeners.py	-	name	test_the_own_folder_is_the_handoffs_store	test_the_own_dir_is_the_handoffs_store
 launcher	packages/launcher/tests/test_listeners.py	-	name	test_with_notes_a_launched_seat_is_pointed_into_notes_folder	test_with_notes_a_launched_seat_is_pointed_into_notes_dir
@@ -5417,7 +5418,24 @@ rounds	packages/rounds/tests/test_queue_batch.py	"members": [{"round": ROUND, "s
 rounds	packages/rounds/tests/test_queue_carry.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_carry.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
 rounds	packages/rounds/tests/test_queue_carry.py	landed = {"event": queue_file.LANDED, "round": ROUND, "stage": "B1", "tip": "t" * 40,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	"members": [{"round": "r", "stage": "B1", "tip": "t1"}], "candidate": "c1"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	"members": [{"round": "r", "stage": "B2", "tip": "t2"}], "candidate": "c2"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	event["groups"] = [{"members": [{"round": n, "stage": s,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": kind, "at": AT, "round": name, "stage": stage,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.HOLD, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.JOIN, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.RELEASED, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.URGENT, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	key = (event.get("round"), event.get("stage"))	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	members = [{"round": n, "stage": s, "tip": tips[(n, s)]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	members=tuple((str(one["round"]), str(one["stage"]), str(one["tip"]))	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	name=str(event.get("round")), stage=str(event.get("stage")),	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	{"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	{"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B2",	keep	round	round
 rounds	packages/rounds/tests/test_queue_join.py	"members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	assert [one["round"] for one in queue_file.read(REPO).events] == [	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	assert [one["round"] for one in queue_file.read(REPO).events] == ["round-a"]	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	return {"event": queue_file.JOIN, "at": AT, "round": name, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]},	keep	round	round
@@ -7918,6 +7936,7 @@ launcher	packages/launcher/src/moxi_launcher/target.py	names, or by a replacemen
 launcher	packages/launcher/src/moxi_launcher/target.py	parent is refused `changed`, with `reclaim_pending` set when the held endpoint is gone,	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/wake.py	__all__ = ["CALLS", "GUARD_ID", "Live", "Looked", "MATCH", "NAME", "Proc", "Procs",	keep	NAME	NAME
 launcher	packages/launcher/tests/test_defaults.py	assert change("effort", "set", "high", here) == (True, [])	keep	set	set
+launcher	packages/launcher/tests/test_defaults.py	change("extra_flags", "set", '["build it"]', ALL)	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	change("keep_warm", "set", "off", here)	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	change("recycle_at_limit", "set", "relaunch", only("turns", "usage", "slots"))	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	assert change("effort", "set", "low") == (True, [])	keep	set	set

@@ -244,7 +244,8 @@ def check_entry(item: Entry, found: presets.Presets, *,
     """One entry's problems: an unknown key, a harness the catalog lacks
     (`unknown-harness`), a preset that is missing or of another harness, a preset whose
     posture rows differ from `[defaults]` without
-    `off_posture` (`off-posture-preset`), a value of the wrong type or out of range, and
+    `off_posture` (`off-posture-preset`), one whose settings can't be read, which no launch
+    of it takes (`settings-unread`), a value of the wrong type or out of range, and
     what `check_rule` says of the limit rule. A `check_rule` that raises `LookupError`
     (usage missing) gives the warning `usage-missing`, any other raise `usage-error`.
     `wrap_marks` whose steer can't reach the entry's runs (`steer_unreachable`) give the
@@ -635,6 +636,10 @@ def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
     if harness is not None and own != harness:
         return [Problem(where, "preset", f"preset {value} launches {own}, not {harness}",
                         "name a preset of the entry's harness", "preset-harness")]
+    given = preset_settings(held, found.defaults, harness or str(own))
+    if given is not None and given.problem is not None:
+        return [Problem(where, "preset", f"preset {value}: {given.problem}",
+                        catalog.unread_hint(given.value), "settings-unread")]
     off = off_posture_rows(held, found.defaults, harness or str(own))
     if off and not item.off_posture:
         return [Problem(where, "preset", f"preset {value} sets posture row(s) "
@@ -646,19 +651,38 @@ def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
 
 def off_posture_rows(preset: presets.Preset, defaults: Mapping[str, object],
                      harness: str) -> list[str]:
-    """The posture rows `preset` sets to a value other than its effective default (the
-    `[defaults]` value, else the catalog's)."""
+    """The rows of `preset` a launch would need `off_posture` for: each posture row set
+    to a value other than its effective default (the `[defaults]` value, else the
+    catalog's), and the row that gives the launch's settings, the preset's or else
+    `[defaults]`', when they hold a key that is off posture. There is no launch yet, so a
+    settings file the check can't place or find is left to the launch
+    (`catalog.read_settings`), and is not among them."""
     out = []
     for key, value in preset.values.items():
         try:
             row = catalog.row(harness, key)
         except ValueError:
             row = None
-        if row is None or not getattr(row, "posture", False):
-            continue
-        if value != defaults.get(key, row.default):
+        if row is not None and presets.row_off_posture(
+                harness, row, value, defaults.get(key, row.default)):
             out.append(key)
+    given = preset_settings(preset, defaults, harness)
+    if given is not None and given.off_posture:
+        out.append(given.row)
     return out
+
+
+def preset_settings(preset: presets.Preset, defaults: Mapping[str, object],
+                    harness: str) -> catalog.Settings | None:
+    """The settings a launch of `preset` would give, the preset's or else `[defaults]`',
+    judged with no launch yet (`catalog.read_settings`). None when it gives none, gives
+    them twice (which the launch refuses), or its harness's are not judged by key."""
+    if harness not in catalog.POSTURE_SETTINGS:
+        return None
+    try:
+        return catalog.read_settings(harness, {**defaults, **preset.values}, cwd=None)
+    except catalog.Refused:
+        return None
 
 
 # -- writing ----------------------------------------------------------------------------
@@ -871,6 +895,7 @@ __all__ = [
     "parse_value",
     "preset_run_limit",
     "preset_run_limits",
+    "preset_settings",
     "ref_commit",
     "remove",
     "run_limit_of",

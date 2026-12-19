@@ -147,7 +147,8 @@ def test_a_slot_launch_merges_the_settings_row_without_recording_the_merge(work)
     before = own.read_bytes()
     resolved = resolve(typed={"harness": "antigravity", "target": "slot",
                               "settings": str(own)}, cwd=str(work), off_posture=True)
-    user = common.read_settings(str(own), str(work))
+    user = common.settings_content(catalog.read_settings(
+        "antigravity", {"settings": str(own)}, cwd=str(work)))
     got = compose.compose(resolved.values, trust_context(work, user_settings=user))
     assert got.argv.count("--settings") == 1
     assert json.loads(got.argv[got.argv.index("--settings") + 1]) == {
