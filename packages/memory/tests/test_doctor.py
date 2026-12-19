@@ -365,7 +365,10 @@ def test_a_store_a_too_old_sessions_cant_read_right_is_a_warn_to_update_it(monke
     assert row.state == "warn" and row.fix == "moxi install sessions"
     assert row.detail.startswith("grok: not read, since the sessions installed doesn't offer "
                                  "interface 13; update sessions; ")
-    assert "muse" not in row.detail
+    assert "muse" not in row.detail and "antigravity" not in row.detail
+    os.makedirs(api.root("antigravity"))
+    assert ("antigravity: not read, since the sessions installed doesn't offer interface 15"
+            in by_name()["ingest"].detail)
 
 
 # -- the announcement -----------------------------------------------------------------------

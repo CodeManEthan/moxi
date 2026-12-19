@@ -499,6 +499,32 @@ def test_grok_and_muse_sessions_are_found_with_the_models_answer():
     assert {h["harness"] for h in result.structured["hits"]} == {"muse"}
 
 
+def test_an_antigravity_session_is_found_and_its_output_only_with_results():
+    from moxi_memory import links
+
+    root = sessions_api.root("antigravity")
+    path = os.path.join(root, "brain", "brain-1", ".system_generated", "logs",
+                        "transcript.jsonl")
+    os.makedirs(os.path.dirname(path))
+    steps = [{"type": "USER_INPUT", "content": "<USER_REQUEST>a platypus?</USER_REQUEST>"},
+             {"type": "PLANNER_RESPONSE", "content": "the platypus answer", "model": "m",
+              "input_tokens": 1, "tool_calls": [{"name": "run_command",
+                                                 "args": {"command": "ls"}}]},
+             {"type": "GENERIC", "content": "walrus.txt"}]
+    with open(path, "w", encoding="utf-8") as fh:
+        for n, step in enumerate(steps):
+            fh.write(json.dumps({"step_index": n, "created_at": "2026-12-01T01:02:03Z",
+                                 **step}) + "\n")
+    ingest.run("walk", None, None, launcher=links.Link(links.NONE), then=lambda args: None)
+    result, _ = search({"words": "platypus", "harness": "antigravity"})
+    assert {(h["writer"], h["session"], h["project"])
+            for h in result.structured["hits"]} == {("unknown", "brain-1", None),
+                                                    ("model", "brain-1", None)}
+    assert search({"words": "walrus"})[0].structured["hits"] == []
+    (hit,) = search({"words": "walrus", "results": True})[0].structured["hits"]
+    assert hit["harness"] == "antigravity" and hit["kind"] == "result"
+
+
 # --- the switches ------------------------------------------------------------------------
 
 def test_tails_are_searched_only_with_results(db):
