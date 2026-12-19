@@ -219,6 +219,14 @@ def say_at(step, *commands):
         {"name": "run_command", "args": {"command": c}} for c in commands])
 
 
+def note(made):
+    made.step("SYSTEM_MESSAGE", content="noted")
+
+
+def cut_line(made):
+    made.lines.append('{"type": "PLANNER_RESP')
+
+
 #: The lines of a conversation after its prompt (step 0), and the outputs that give a tail.
 TAILS = {
     "each output has its call": ([say("ls", "make"), out("a"), out("b")], {"a", "b"}),
@@ -236,6 +244,17 @@ TAILS = {
         [say_at(1, KEY, "ls"), say_at(2, "make"), out("a", step_index=3)], set()),
     "two calls with one id, one secret": (
         [say_at(1, "ls", "make"), say_at(2, KEY), out("a", step_index=3)], set()),
+    "a note before the secret call's output": (
+        [say("ls", "make", "date"), say(KEY), note, out("a")], set()),
+    "a secret call's response with no step": (
+        [say("ls", "make"), say_at(None, KEY), out("a")], set()),
+    "an output at its response's own step": (
+        [say("ls"), say(KEY), out("a", step_index=2)], set()),
+    "a response that can't be read": ([say("ls", "make"), cut_line, out("a")], set()),
+    "a nearest response with no call": ([say("ls", "make"), say(), out("a")], set()),
+    "an output before its call": ([out("a", step_index=3), say_at(2, "ls")], set()),
+    "a response whose tokens can't be read": (
+        [say_at(1, "ls", "make"), out("a"), note, out("b", step_index=3)], {"a", "b"}),
 }
 
 
@@ -281,11 +300,23 @@ def test_another_harnesss_outputs_go_by_their_own_calls_id_alone(harness):
         assert {text for (text,) in r.conn.execute("SELECT text FROM tails")} == {"b", "c"}
 
 
-def test_only_antigravitys_tails_wait_for_the_end_of_the_read():
-    assert rows.PAIRED_BY_PLACE == {"antigravity"}
-    tail = rows.Tail("k", "claude", "s", None, None, None, failed=False, text="out")
-    secret = rows.Call("step:2", "1", is_secret=True)
-    assert rows.sure_tails(rows.Converted(tails=[tail], calls=[secret])) == [tail]
+def test_the_kinds_read_to_place_outputs_give_no_row_and_move_no_key():
+    made = session("antigravity")
+    made.turn("zebra")
+    made.write()
+    [entry] = list(api.sources("antigravity"))
+    policy = rows.Policy(("credentials",), 1000)
+
+    def converted(kinds):
+        read = api.records_since(entry.source, None, kinds=kinds).records
+        return rows.convert(read, source_key="s", main_id="brain-1", agent_id=None,
+                            label=None, policy=policy, writer=api.writer)
+
+    assert rows.kinds_read("grok") == rows.KINDS
+    more = rows.kinds_read("antigravity")
+    assert set(more) == {*rows.KINDS, "request", "malformed"}
+    assert converted(more) == converted(rows.KINDS)
+    assert len(converted(more).tails) == 1
 
 
 # -- a file written again ------------------------------------------------------------------

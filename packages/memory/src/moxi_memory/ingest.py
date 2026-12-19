@@ -793,31 +793,29 @@ class Ingest:
     def _gather(self, item, skey: str, role: Role,
                 label: str | None) -> tuple[rows.Converted, str]:
         """Everything a source gives, read from its start to its end, and the cursor at
-        its end. Its tails are chosen once the read has ended (`rows.sure_tails`). Raises
-        `OSError` when it can't be read to its end: the read fails, gives a cursor it gave
-        before without saying complete, or starts over because the file was written
-        again."""
+        its end. Raises `OSError` when it can't be read to its end: the read fails, gives
+        a cursor it gave before without saying complete, or starts over because the file
+        was written again."""
         api = _api()
-        out = rows.Converted()
+        out, placed = rows.Converted(), rows.Placed()
+        kinds = rows.kinds_read(getattr(item, "source", item).harness)
         cursor, given = None, set()
         while True:
-            batch = api.records_since(item, cursor, kinds=rows.KINDS, max_bytes=MAX_BYTES)
+            batch = api.records_since(item, cursor, kinds=kinds, max_bytes=MAX_BYTES)
             if batch.reset and cursor is not None:
                 raise OSError("the file was written again while it was read")
             got = rows.convert(batch.records, source_key=skey, main_id=role.main,
                                agent_id=role.agent, label=label, policy=self.policy,
-                               writer=api.writer, secret_calls=out.secret_calls)
+                               writer=api.writer, secret_calls=out.secret_calls,
+                               placed=placed)
             out.rows += got.rows
             out.tails += got.tails
             out.secret_calls |= got.secret_calls
-            out.calls += got.calls
-            out.tail_calls |= got.tail_calls
             if got.newest is not None:
                 out.newest = (got.newest if out.newest is None
                               else max(out.newest, got.newest))
             cursor = batch.cursor
             if batch.complete:
-                out.tails = rows.sure_tails(out)
                 return out, cursor
             if cursor in given:
                 raise OSError("the read made no progress: sessions gave the same cursor "

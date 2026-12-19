@@ -22,9 +22,9 @@
   `search_memory` take, in the default list. A config that sets `harnesses` adds it with
   `moxi config set memory harnesses --add antigravity`. These sessions have no project, so a
   search limited to a project doesn't find them.
-- An Antigravity tool output is searchable (with `--results`) only when the file holds a call
-  for it, and not when its response made a call that names a secret path, since the file
-  ties an output to its call by place alone.
+- An Antigravity tool output is searchable (with `--results`) only when the response
+  just before it made a call for it, and not when that response made a call that names a
+  secret path, since the file ties an output to its call by place alone.
 
 ## 0.1.1 (2026-12-18)
 
