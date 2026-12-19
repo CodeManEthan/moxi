@@ -1690,7 +1690,8 @@ def test_the_command_record_has_a_taken_and_a_settled_line_per_command(claude, m
     assert out.get(timeout=3) == turns.Ran("s-2")
     got = _record("s-1")
     assert [x["line"] for x in got] == ["taken", "settled"]
-    assert got[1]["result"] == {"kind": "ran", "new_session_id": "s-2", "shells": None}
+    assert got[1]["result"] == {"kind": "ran", "new_session_id": "s-2", "shells": None,
+                                "warning": None}
 
 
 def test_a_command_the_runner_never_runs_leaves_only_its_taken_line(claude, monkeypatch):
@@ -2010,3 +2011,39 @@ def test_a_hello_with_no_named_tool_names_none(claude):
                                   "listener_targets:io"),))
     _, runner = claude(registry=registry)
     assert runner.first["after_tool_io"] == []
+
+
+def test_a_synthetic_turn_complete_reaches_the_watcher_and_the_delivery(claude):
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    events = watcher(s)
+    d = s.deliver("held mail")
+    runner.next_line()
+    runner.turn_start("T1")
+    runner.report(leg.R_TURN_COMPLETE, turn_id="T1", reason="error", is_aborted=False,
+                  answer="You've hit your weekly limit", synthetic=True,
+                  error_kind="rate_limit", error="You've hit your weekly limit",
+                  resets_at="2030-01-01T00:00:00Z")
+    runner.close(d.id, leg.END_RESOLVE)
+    ended = bare(d.wait_ended(2))
+    assert ended.outcome == "error" and ended.synthetic is True
+    assert ended.error_kind == "rate_limit" and ended.error == "You've hit your weekly limit"
+    assert ended.resets_at == pytest.approx(1893456000.0)
+    got = [e for e in drain(events) if type(e).__name__ == "TurnEnded"]
+    assert len(got) == 1 and got[0].synthetic is True and got[0].error_kind == "rate_limit"
+    assert got[0].resets_at == pytest.approx(1893456000.0)
+
+
+def test_a_turn_complete_without_the_three_fields_reads_not_synthetic(claude):
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    events = watcher(s)
+    d = s.deliver("plain mail")
+    runner.next_line()
+    runner.turn_start("T1")
+    runner.turn_complete("T1", reason="error", answer="boom")
+    runner.close(d.id, leg.END_RESOLVE)
+    ended = bare(d.wait_ended(2))
+    assert ended.synthetic is False and ended.error_kind is None and ended.resets_at is None
+    got = [e for e in drain(events) if type(e).__name__ == "TurnEnded"]
+    assert got and got[0].synthetic is False

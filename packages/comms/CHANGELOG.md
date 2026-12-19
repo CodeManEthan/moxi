@@ -12,6 +12,52 @@
   stdin: on Windows a shim that inherited its root's command pipe could block before
   it ran, so the second session never registered.
 
+## 0.3.2 (2026-12-18)
+
+- Known problem: `moxi comms codex` doesn't work on Windows yet. Turns' Codex host needs a
+  Unix socket, which Python doesn't have there, so the host ends at its start. A headless
+  launch through moxi-launcher can still say it started; the error is in the run's log.
+- The OpenCode hosted adapter takes its cache source and default agent's model from
+  turns' host's report at each register, instead of running `opencode db path` and
+  `opencode debug config` itself. `default_agent_model` now lives in turns; comms
+  imports it from there.
+- The unused standalone OpenCode adapter and the tests that launched it are gone.
+  OpenCode bindings use the hosted adapter on turns' host.
+- Operator reply debts now use the configured operator name shown on the message. A
+  reply to that name or to `operator` pays the debt, while an unanswered row and the
+  owed status name the configured operator.
+- OpenCode wrapper tests write roster working folders as escaped TOML on every system,
+  and the roster documentation explains the supported Windows path forms.
+- `moxi comms pi` starts a Pi session with a comms identity: its wrapper binds the name, forks its adapter, and execs `pi` with turns' Pi launch additions; the adapter delivers mail through turns as a turn or a steer and settles it from the turn's outcome. The `pi` kind reads its cache through cache's Pi clock.
+
+- OpenCode's hosted reply check posts its reminder once again and settles the debt after
+  the identity replies.
+- comms' API advertises OpenCode's hosted wrapper in `WRAPPERS`, `HEADLESS` and
+  `ENDS_ON_BIND_TIMEOUT`; `BIND_WAIT` includes its wait. A named OpenCode launch can
+  now run headless with the same exit rule as Claude Code and Codex.
+
+- `moxi comms opencode` runs on turns' OpenCode host, as `moxi comms codex` runs on
+  turns' Codex host: a `--name` form taking the host's flags (`--model`, `--agent`,
+  `--options-file`, `--instructions-file`, joined after layer one, repeatable
+  `--instruction-file`, passed after it, `--auto-approve`, `--resume`, `--fork`,
+  `--no-window`), and the roster form, which still chooses a free
+  model at launch, now from `opencode models --verbose` in the order of OpenCode's model
+  list file, and passes it as `--model` and `small_model`. comms runs no OpenCode server
+  of its own and posts no reminder itself; the reply check runs in the host's stop
+  handler. A roster row that names `binary` is refused (the host finds OpenCode on PATH),
+  `--opencode` and `--ready-wait-s` are gone, and a request on another model is no
+  longer noted. The session record's helpers are `adapters/opencode_record.py`, the
+  model choice `adapters/opencode_models.py`.
+
+- A Claude session whose turn ends on a usage limit or an API error with no model request gets no mail until a request succeeds or the stated reset passes; its directors are told once.
+
+- A teller call's cost no longer grows with its told log: each process keeps a summary
+  per key (numbers, never a line's text) and reads only the lines written since its last
+  read, through the core's `files.open_onward`, plus the lines of the keys it answers
+  about. `retry_told` reads only the keys that may still owe a try or a heads-up. A told
+  log is rewritten once a fifth of its bytes are dead, not each time its first key
+  expires, and a line written after its key's keep has lapsed is left out, so the key
+  reads as never told. No caller changes.
 - Wrappers that run a turns host now share one adapter body and one launch path. Codex
   keeps its thread record, cache path, layer one and Windows host lookup in its own
   adapter, while the Claude and Codex wrappers keep their existing commands and
@@ -74,13 +120,15 @@
   session's wrapper replaces it, at most three times in ten minutes, writing what it
   did to the session's log; past that the session's note says mail has stopped and to
   relaunch. The daemon and the listener start none there.
-- `moxi comms codex` (`moxi-comms-codex`) runs on Windows, with a person and headless.
-  The wrapper stays for the session: it starts the adapter, waits for its bind, starts
-  turns' Codex host through its console-script launcher as a plain child in the same
-  console, in a job that ends it if the wrapper is killed, and exits with the host's
-  code. The adapter finds the host's session by its place just under that launcher. A
-  headless host ends when its adapter does. `moxi comms doctor` says, under its `codex`
-  row on Windows, that Codex's sandbox reaching comms' pipe is not proved yet.
+- `moxi comms codex` (`moxi-comms-codex`) has its Windows side, with a person and
+  headless, but doesn't work there until turns' Codex host can start on Windows (the
+  known problem above). The wrapper stays for the session: it starts the adapter, waits
+  for its bind, starts turns' Codex host through its console-script launcher as a plain
+  child in the same console, in a job that ends it if the wrapper is killed, and exits
+  with the host's code. The adapter finds the host's session by its place just under
+  that launcher. A headless host ends when its adapter does. `moxi comms doctor` says,
+  under its `codex` row on Windows, that Codex's sandbox reaching comms' pipe is not
+  proved yet.
 - `moxi comms claude` runs on Windows. The wrapper stays for the session: it starts the
   adapter, waits for its bind, starts `claude` (a `claude.cmd` shim included) as a plain
   child in the same console, in a job that ends it if the wrapper is killed, and exits

@@ -8,13 +8,14 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from moxi import exit as codes
 
-from moxi_launcher import (api, cli, folder_trust, presets, queue, queue_store, rotation,
-                           store, targets, tick)
+from moxi_launcher import (api, cli, folder_trust, presets, queue, queue_store, quota,
+                           rotation, store, targets, tick)
 
 PRESETS = """\
 [defaults]
@@ -428,6 +429,53 @@ def test_hold_release_and_show(brief, capsys):
     assert out.startswith("j  waiting\n")
     assert "held  waiting on review" in out and "brief: Fix the typo" in out
     refused(capsys, "show", "nope", code="no-job")
+
+
+def test_release_room_clears_the_hold_for_a_shared_usage_account(brief, capsys):
+    for name in ("neon-one", "neon-two"):
+        rotation.save(
+            name,
+            {"harness": "antigravity", "usage_account": "neon"},
+            check_account=lambda harness, account: [],
+        )
+    added(capsys, "--brief-file", str(brief), "--harness", "antigravity", "--id", "j")
+    room_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "j")
+        assert job is not None
+        queue_store.add_event(
+            conn,
+            job,
+            quota.EVENT,
+            quota.detail(
+                harness="antigravity",
+                usage_account="neon",
+                entry="neon-one",
+                room_at=room_at.timestamp(),
+                seen_at=store.now(),
+                slot="3",
+                request_id="r-1",
+                card_text="Individual quota reached",
+            ),
+        )
+    finally:
+        conn.close()
+
+    assert run("release", "--room", "neon-two") == codes.OK
+    assert "released room for neon-two" in capsys.readouterr().out
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "j")
+        assert job is not None
+        cleared = [event for event in queue_store.events(conn, job.seq)
+                   if event.kind == quota.CLEARED_EVENT]
+    finally:
+        conn.close()
+    assert len(cleared) == 1
+    assert cleared[0].detail["entry"] == "neon-two"
+    refused(capsys, "release", "--room", "neon-two", code="no-quota-card")
+    refused(capsys, "release", "--room", "missing", code="no-entry")
 
 
 def test_removing_a_waiting_job_keeps_its_end_and_chain_notices(brief, capsys):

@@ -492,3 +492,16 @@ def test_a_database_reads_the_same_in_each_spelling_of_its_path(tmp_path, form):
               model=("anthropic", "claude-sonnet-4"))
     clock = oc_read(s, source=spelled(s.db.write(), form))
     assert (clock.kind, clock.ttl_s, clock.code) == ("warm", 300, None)
+
+
+def test_a_clock_with_a_lifetime_gives_response_s_zero(tmp_path):
+    """The stamp is already at or before the request's start, so the response adds
+    nothing; a read with no lifetime gives none."""
+    pair = ("openai", "gpt-5.6-sol")
+    s = oc_db(tmp_path, request(NOW - 60, *pair, steps=((0.0, 40.0),)), model=pair)
+    clock = oc_read(s)
+    assert (clock.kind, clock.response_s) == ("warm", 0.0)
+    s = oc_db(tmp_path / "b", request(NOW - 60, "google", "gemini-x"),
+              model=("google", "gemini-x"))
+    clock = oc_read(s)
+    assert (clock.kind, clock.response_s) == ("no-cache", None)

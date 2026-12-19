@@ -31,9 +31,10 @@ path, with the round's lock held only to read and to append:
 1. Under the lock, each refusing with nothing run: the build of the stage is open; the
    rule owes the step at the tip (open render findings never refuse it); the project
    sets `render.command`; the worktree was made on this machine, is there, has the
-   build's branch checked out and holds nothing uncommitted; its scratch folder is
-   there; the build has work (it reads `building` or `merged`); no commit from the tip
-   not on the target's head holds a private file of the repo. The tip `T` is read then.
+   build's branch checked out and holds nothing uncommitted; its recorded scratch folder
+   is there or, when absent, is recreated empty with its marker; the build has work (it
+   reads `building` or `merged`); no commit from the tip not on the target's head holds a
+   private file of the repo. The tip `T` is read then.
 2. With the round's lock released, the machine's check lock is taken, as a check takes
    it; only once it is held is the set's folder emptied (at the base, its `base` folder,
    and the base's worktree made), so a run refused for a busy lock changes nothing on
@@ -804,6 +805,7 @@ class _Look:
     render: Mapping | None = None
     since: str | None = None
     pages: tuple[str, ...] = ()
+    scratch_line: str = ""
 
 
 def _look(view, *, name: str, stage: str, at_base: bool, settings) -> _Look:
@@ -843,6 +845,11 @@ def _look(view, *, name: str, stage: str, at_base: bool, settings) -> _Look:
     if not commissioned.get("worktree") or not worktree.is_dir():
         found.unmet.append(Unmet(f"the worktree {worktree} of {stage} is not there", show))
         return found
+    from . import commissioning
+
+    found.scratch_line = commissioning._restore_scratch(
+        commissioned, scratch, name=name, stage=stage, repo=build.repo,
+        branch=build.branch, again=f"moxi rounds render {name} {stage}")
     if not commissioned.get("scratch") or not scratch.is_dir():
         found.unmet.append(Unmet(
             f"the scratch folder {scratch} of {stage}, where a run's output goes, is not "
@@ -999,6 +1006,8 @@ def render(name: str, stage: str, *, by: str, at_base: bool = False,
 
     def act(_view):
         found = first[0]
+        if found.scratch_line and say is not None:
+            say(found.scratch_line)
         build = found.build
         head = found.base if at_base else found.tip
         tip_dir = set_dir(home.project, slug, stage, found.tip, env)

@@ -152,7 +152,12 @@ package name stops it there, before any step runs. Then, in order:
    under a package's `src/moxi_<name>/web/`), the line also says the change touched web
    inputs or built files and the step fails (`web fail`), since the check could not
    check that change; otherwise, under `--full` and under `--package`, it reads
-   `web skipped` and passes. A failure here stops the check.
+   `web skipped` and passes. Once the compare passes, a check whose changed paths hold a
+   web input, and a `--full` check, run every web workspace's Node tests with
+   `npm test --workspaces --if-present` (`NODE_TESTS`), the merge queue's web job's line,
+   so a change to one page runs the tests of every page that reads it; a failure reads
+   `web fail`. A check whose changes hold no web input, and a `--package` check without
+   `--full`, run no Node tests. A failure here stops the check.
 5. Sync the check's own environment, `.moxi-dev/env-3.12` under the root, with every
    package, extra and group at the lowest Python the packages support. The root's own
    `.venv` is never touched. A failed sync stops the check here.
@@ -339,8 +344,8 @@ from moxi import config, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs,
-               release, rename, ruff_check, scope, stamp, tags, temp, times)
+from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs, rename,
+               ruff_check, scope, stamp, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
                         STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
@@ -376,6 +381,9 @@ SUITE_BOUND_S = 900.0
 #: over the workers instead of queued on one. The check, the pre-check's parts and its
 #: settings all read them here, so the three agree.
 DIST_ARGS: tuple[str, ...] = ("--dist", "worksteal")
+#: npm's arguments for every web workspace's Node tests, the merge queue's web job's test
+#: line: after a passing compare, a check over a web input and a `--full` check run them.
+NODE_TESTS: tuple[str, ...] = ("test", "--workspaces", "--if-present")
 #: The most workers a suite takes that runs browser tests with declared browser tooling
 #: (`declares_browser`). Under work stealing every worker of such a suite drives its own
 #: Chromium until it exits, so its memory grows
@@ -1319,7 +1327,7 @@ class _Steps:
             result.web = result.sync = "skipped"
             return ok
         changed = None if self.is_named else self.changed
-        if whole_tree and not _web(root, env, run, result, changed=changed):
+        if whole_tree and not _web(root, env, run, result, changed=changed, full=full):
             return False
         synced = self.sync()
         if synced is None:
@@ -1591,6 +1599,11 @@ class _Steps:
                       flush=True)
 
     def tags(self) -> bool:
+        # Imported here, not at the top, as `release` is: each imports moxi-publishing,
+        # which a release test's fence (moxi-dev installed without its requirements)
+        # lacks, and that fence's tests import this module.
+        from . import tags
+
         try:
             hits = tags.scan(self.root)
         except (OSError, subprocess.CalledProcessError) as exc:
@@ -1603,6 +1616,8 @@ class _Steps:
     def release(self) -> bool:
         """The release step; where the check reads changed paths, it also compares each
         member's version and floors with the fork point's."""
+        from . import release  # here, not at the top: see the tag step
+
         fork = None if self.changed is None else fork_point(self.root, self.base)
         problems, exceptions = release.audit(self.root, fork=fork)
         for exception in exceptions:
@@ -1628,6 +1643,8 @@ class _Steps:
             hits = machine_text.scan(self.root)
         except (OSError, subprocess.SubprocessError) as exc:
             raise CheckError(f"the machine-text step could not list the files ({exc})") from exc
+        except machine_text.SecretsMissing as exc:
+            raise CheckError(str(exc)) from exc
         except machine_text.SetUnavailable as exc:
             raise CheckError(machine_text.unreadable(exc)) from exc
         for hit in hits:
@@ -1770,10 +1787,12 @@ def _stamps(root: Path, chosen: Sequence[Package], result: Result) -> bool:
 
 
 def _web(root: Path, env: Mapping[str, str], run: Run, result: Result, *,
-         changed: Sequence[str] | None = None) -> bool:
-    """`npm run check` when the stamps step found a page and Node can run it here. Where
-    it can't run, a check whose `changed` paths hold a web input (`stamp.is_input`) or a
-    built file (`stamp.is_output`) fails; one with neither, or with no changed paths
+         changed: Sequence[str] | None = None, full: bool = False) -> bool:
+    """`npm run check` when the stamps step found a page and Node can run it here, then,
+    once it passes, every web workspace's Node tests (`NODE_TESTS`) when the `changed`
+    paths hold a web input (`stamp.is_input`) or the check is `full`; a failure of either
+    reads `fail`. Where Node can't run, a check whose `changed` paths hold a web input or
+    a built file (`stamp.is_output`) fails; one with neither, or with no changed paths
     (`--full`, `--package`), reads `skipped`."""
     if result.stamps != "pass":
         result.web = "none"
@@ -1794,6 +1813,8 @@ def _web(root: Path, env: Mapping[str, str], run: Run, result: Result, *,
         return not touched
     # The path `which` found: on Windows npm is `npm.cmd`, which a bare `npm` can't start.
     ok = run([found["npm"], "run", "check"], root, env) == 0
+    if ok and (full or (changed is not None and any(stamp.is_input(rel) for rel in changed))):
+        ok = run([found["npm"], *NODE_TESTS], root, env) == 0
     result.web = "pass" if ok else "fail"
     return ok
 
@@ -1902,6 +1923,9 @@ def only(root: Path, step: str, paths: Sequence[str] = ()) -> int:
         hits = scanner(root)
     except (rename.RenameError, OSError, subprocess.SubprocessError) as exc:
         print(f"moxi-dev check: {step} could not read the tree ({exc})", file=sys.stderr)
+        return 2
+    except machine_text.SecretsMissing as exc:
+        print(f"moxi-dev check: {exc}", file=sys.stderr)
         return 2
     except machine_text.SetUnavailable as exc:
         print(f"moxi-dev check: {machine_text.unreadable(exc)}", file=sys.stderr)

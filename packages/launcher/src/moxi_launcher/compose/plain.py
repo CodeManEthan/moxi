@@ -85,8 +85,8 @@ NOT_CARRIED = {
                     "Codex sessions only",
     "instructions_file": "no standing instructions: the launcher gives them to Claude "
                          "and Codex sessions only",
-    "skills": "no skills kept by name: the launcher switches skills off for Claude and "
-              "Codex sessions only",
+    "skills": "no skills kept by name: the launcher switches skills off for Claude, "
+              "Codex and OpenCode sessions only",
 }
 
 
@@ -134,8 +134,8 @@ def mode_of(harness: str, target: str) -> catalog.Mode:
 
 
 def brief_path(runs_dir: str, request_id: str) -> str:
-    """Where a plain launch's first turn goes when its mode takes it in a file:
-    `<runs>/<request id>.brief.md`."""
+    """Where a launch's first turn goes when it takes it in a file (a plain launch's
+    file mode, or a Pi launch): `<runs>/<request id>.brief.md`."""
     return str(Path(runs_dir) / f"{request_id}{BRIEF_SUFFIX}")
 
 

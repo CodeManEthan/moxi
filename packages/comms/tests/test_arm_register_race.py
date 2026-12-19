@@ -32,11 +32,9 @@ from moxi_comms.adapters import opencode_roster
 from moxi_comms.adapters.claude_shim import OFFLINE_MESSAGE
 from moxi_comms.adapters.codex import CodexAdapter
 from moxi_comms.adapters.codex_roster import CodexAgent
-from moxi_comms.adapters.opencode import OpenCodeAdapter
-from moxi_comms.adapters.opencode_roster import OpenCodeAgent
 from moxi_comms.claimhold import ClaimServer
 from fake_turns import FakeSession, fake_find
-from fake_opencode import FakeOpenCode
+from opencode_host_kit import hosted_adapter
 
 FAST = 0.05
 PASSWORD = "test-password"
@@ -110,31 +108,9 @@ def codex_arm(rig, tmp_path, request):
         backoff=itertools.repeat(FAST), clock=rig.clock))
 
 
-class _Handle:
-    def __init__(self, fake):
-        self.fake = fake
-        self.alive = True
-        self.returncode = None
-
-    def wait_listening(self, timeout=None):
-        return self.fake.url
-
-    def stop(self):
-        pass
-
-
 def opencode_arm(rig, tmp_path, request):
-    fake = FakeOpenCode(password=PASSWORD, default_model="opencode/minimax-m3.1-flash-free",
-                        heartbeat=0.5).start()
-    request.addfinalizer(fake.stop)
-    agent = OpenCodeAgent(qualified="coder@proj-a", name="coder", scope="proj-a",
-                          cwd=str(tmp_path),
-                          session_file=opencode_roster.session_path("coder@proj-a"),
-                          models=["opencode/minimax-m3.1-flash-free"], directors=[])
-    adapter = OpenCodeAdapter(agent, spawn=False, server=_Handle(fake), password=PASSWORD,
-                              autoreconnect=True, backoff=itertools.repeat(FAST),
-                              clock=rig.clock)
-    fake.on_log = adapter.on_log_line
+    adapter, _session = hosted_adapter(
+        rig, tmp_path, autoreconnect=True, backoff=itertools.repeat(FAST))
     return HarnessArm(rig, adapter)
 
 

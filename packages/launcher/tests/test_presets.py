@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import config
 from moxi import exit as codes
 from moxi import harnesses as harness_table
 from moxi import modules
@@ -361,8 +362,9 @@ def test_a_defaults_skills_warns_of_each_plain_harness_it_refuses():
     assert {(p.where, p.key, p.code, p.level) for p in found} == {
         ("defaults", "skills", "not-carried", presets.WARNING)}
     plain_ones = [h for h in catalog.HARNESSES if catalog.plain(h)]
-    assert len(found) == len(plain_ones)
-    for harness in plain_ones:
+    refusing = plain_ones
+    assert len(found) == len(refusing)
+    for harness in refusing:
         name = harness_table.display_name(harness)
         [line] = [p for p in found if f"every {name} launch " in p.problem]
         assert line.problem.startswith(
@@ -396,8 +398,8 @@ def test_a_plain_preset_that_takes_skills_from_defaults_is_warned_at_its_table(k
         f"{kind}.g", "not-carried", presets.WARNING)
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_a_claude_or_codex_preset_keeps_skills(harness):
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_a_harness_with_a_skills_control_keeps_skills(harness):
     assert problems(f'[seat.r]\nharness = "{harness}"\nskills = ["commit"]\n') == []
 
 
@@ -1001,6 +1003,30 @@ def test_comms_headless_reads_comms_list_with_a_type_guard(value, want):
     assert presets.comms_headless(None) == frozenset()
 
 
+@pytest.mark.parametrize("value, codex, opencode", [
+    (frozenset({"codex", "opencode"}), True, True),
+    (["opencode"], False, True),
+    (None, True, False),
+    ("codex", True, False),
+    (3, True, False)])
+def test_comms_wrapper_reads_wrappers_with_older_comms_as_codex_only(value, codex,
+                                                                     opencode):
+    api = SimpleNamespace() if value is None else SimpleNamespace(WRAPPERS=value)
+    assert presets.comms_wrapper("codex", api) is codex
+    assert presets.comms_wrapper("opencode", api) is opencode
+    assert presets.comms_wrapper("claude", api) is False
+
+
+def test_comms_wrapper_reads_comms_api_and_is_false_with_no_comms(monkeypatch):
+    api = SimpleNamespace(WRAPPERS=frozenset({"opencode"}))
+    monkeypatch.setattr(presets, "comms_api", lambda: api)
+    assert presets.comms_wrapper("opencode") is True
+    assert presets.comms_wrapper("codex") is False
+    monkeypatch.setattr(presets, "comms_api", lambda: None)
+    assert presets.comms_wrapper("codex") is False
+    assert presets.comms_wrapper("opencode") is False
+
+
 def test_the_exit_rule_is_checked_with_comms_parser(monkeypatch):
     comms_api = headless_comms("codex")
     got = headless_launch(monkeypatch, comms_api, headless_exit=["idle=90m", "cold"])
@@ -1427,6 +1453,43 @@ def test_check_and_save_validate_agent_roles_against_defaults_profile_dir(
         presets.save("seat", "saved_caller_only", {"agent": "reviewer"},
                      env=claude_home, available=NONE)
     assert caught.value.code == "no-role"
+
+
+def test_account_pins_are_checked_once_the_core_lists_the_harness(tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    text = (
+        f'[seat.same]\naccount = "main"\nprofile_dir = {toml_string(main)}\n'
+        f'[seat.different]\naccount = "main"\nprofile_dir = {toml_string(backup)}\n'
+        '[seat.unknown]\naccount = "missing"\n')
+    found = errors(text)
+    assert [(problem.where, problem.code) for problem in found] == [
+        ("seat.different", "account-conflict"),
+        ("seat.unknown", "account-conflict"),
+    ]
+    assert "backup" in found[0].problem and "main" in found[0].problem
+    assert "missing" in found[1].problem
+
+
+def test_a_defaults_account_is_checked_even_without_a_preset(tmp_path):
+    home = tmp_path / "accounts" / "main"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(home)},
+    ], by="test")
+    found = errors('[defaults]\naccount = "missing"\n')
+    assert [(problem.where, problem.key, problem.code) for problem in found] == [
+        ("defaults", "account", "account-conflict")]
+
+
+def test_pre_list_account_and_profile_pins_keep_loading(tmp_path):
+    profile = tmp_path / "outside" / "profile"
+    assert errors(
+        f'[seat.old]\naccount = "legacy"\nprofile_dir = {toml_string(profile)}\n') == []
 
 
 def test_roles_reads_the_core_harness_tables_dir(tmp_path):
@@ -2314,7 +2377,10 @@ def test_check_warns_of_an_unplaced_item_a_bare_launch_fails(monkeypatch):
                       f"recycle_at_limit relaunch does nothing on {who} launch with no "
                       f"preset: it is a {harness} launch, and only a Claude session can be "
                       "exited and relaunched", "launch the seat on Claude")
-                     for who, harness in (("a Codex", "codex"), ("an OpenCode", "opencode"))]
+                     for who, harness in (("a Codex", "codex"),
+                                          ("a Copilot CLI", "copilot"),
+                                          ("an OpenCode", "opencode"),
+                                          ("a Pi", "pi"))]
 
 
 def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):

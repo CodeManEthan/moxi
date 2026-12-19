@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -447,7 +448,7 @@ def test_two_installs_launch_alternately_without_replacing_each_others_copy(
         assert claude_setup.claude_plugin_dirs() == other_dirs
     assert _tree(placed, ledger) == original
     assert endpoint.read_bytes() == endpoint_bytes
-    with pytest.raises(claude_setup.SetupError, match=str(owner_env)):
+    with pytest.raises(claude_setup.SetupError, match=re.escape(str(owner_env))):
         claude_setup.place_copy(lock_timeout_s=0)
     assert _tree(placed, ledger) == original
 

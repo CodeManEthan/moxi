@@ -34,7 +34,7 @@ before using comms on a machine other people log in to.
  (any shell)                 (writes, routes by name)  (SQLite)              (at a turn boundary)
 ```
 
-Claude Code, Codex and OpenCode sessions take part through adapters. A Claude Code
+Claude Code, Codex, OpenCode and Pi sessions take part through adapters. A Claude Code
 session `moxi comms claude` launches gets an adapter process of its own, which binds the
 session's name and delivers mail into the session through Moxi turns, the one way into a
 harness session: `moxi comms claude` loads turns' Claude plugins into the session it
@@ -53,13 +53,13 @@ as directives, and every other message as information from a peer.
 
 ## Install
 
-Linux, macOS or Windows, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/).
-Every wrapper runs on all three systems. Two things differ by system. On Windows no
-supervisor holds comms' tools port while the daemon is down, so on a machine other
-people log in to, keep the daemon running or set `[mcp] enabled = false` (see
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/security.md)).
-And on Windows the daemon has no clean stop: its supervisor ends it, and the next start
-closes what was open and says so.
+Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows the daemon
+and the `moxi comms` commands run, and you start the daemon yourself (`moxi-comms-daemon`;
+no service is written, and Ctrl+Break in its console stops it cleanly). A Claude Code
+session there reads the roster at its start, but no mail is delivered into it yet:
+delivery goes through turns' Claude leg, which is POSIX only. The OpenCode wrapper runs
+on Linux, macOS and Windows. The Codex wrapper runs on Linux and macOS; on Windows it
+doesn't work yet, because turns' Codex host can't start there.
 
 ```sh
 uv tool install moxi
@@ -176,15 +176,19 @@ mark, and that read clears the message's wait.
 |---|---|
 | Local backend (SQLite record), daemon, `moxi comms` CLI | supported |
 | Claude Code sessions through `moxi comms claude` | supported, through Moxi turns: the session must load turns' Claude plugin; until its adapter finds the session's turns endpoint, mail to it waits and a send says `waiting` |
-| A headless Claude Code or Codex session (`--headless`), ended by its exit rule | supported for Claude Code, through Moxi turns' Claude host; experimental for Codex |
-| The daemon as a supervisor unit, written by `moxi install comms` (systemd on Linux, launchd on macOS, Task Scheduler on Windows) | supported |
+| A headless Claude Code, Codex or OpenCode session (`--headless`), ended by its exit rule | supported for Claude Code, through Moxi turns' Claude host; experimental for Codex and OpenCode |
+| The daemon as a systemd user unit, written by `moxi install comms` | supported |
 | Held mail, catch-up on start, delivery at turn boundaries | supported |
 | Attribution and the binding history | supported |
 | Reply enforcement for the operator's and directors' messages | supported |
 | Codex adapter (`moxi-comms-codex`) | experimental |
 | OpenCode adapter (`moxi-comms-opencode`) | experimental |
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
-| Windows and macOS: the daemon, the `moxi comms` commands and every wrapper above | supported; on Windows no supervisor holds the tools port while the daemon is down, and the daemon has no clean stop there (see Install) |
+| Windows: the daemon (started by hand) and the `moxi comms` commands, sending from your own terminal | supported |
+| Windows: delivery into Claude Code sessions | not yet |
+| Windows: the Codex wrapper | not yet: turns' Codex host can't start there |
+| Windows: the OpenCode wrapper | experimental |
+| macOS: the daemon, commands, and Codex and OpenCode wrappers | experimental |
 
 ## Commands
 
@@ -211,8 +215,8 @@ mark, and that read clears the message's wait.
 | `moxi comms reserved renew <name>` | mint a fresh token for a send-only name a module reserved, into this process's credential chain; with `--word`, `<name>` is a word a module declares for scoped senders |
 | `moxi comms migrate [--dry-run]` | move an older comms' files into `comms.db` now (the daemon's start does it too) |
 | `moxi comms claude` | launch a named Claude Code session (also `"$(uv tool dir)/moxi/bin/moxi-comms-claude"`); `--headless` runs one with no window and nobody in it |
-| `moxi comms codex` | launch a named Codex session through Moxi turns' Codex host (experimental) |
-| `moxi comms opencode` | launch an OpenCode session for a roster identity (also `"$(uv tool dir)/moxi/bin/moxi-comms-opencode"`; experimental) |
+| `moxi comms codex` | launch a named Codex session through Moxi turns' Codex host (experimental; not on Windows yet) |
+| `moxi comms opencode` | launch a named OpenCode session through Moxi turns' OpenCode host, or launch a roster identity (also `"$(uv tool dir)/moxi/bin/moxi-comms-opencode"`; experimental) |
 | `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"` | the daemon, in the foreground |
 | `"$(uv tool dir)/moxi/bin/moxi-comms-provision"` | provision standing identities |
 
@@ -409,25 +413,29 @@ the detail.
   (`--model`, `--sandbox`, `--option KEY=VALUE`); an identity listed in the config file's
   `[codex]` table launches with `"$(uv tool dir)/moxi/bin/moxi-comms-codex" <name>`.
   `--headless` runs one with no window and nobody in it (below).
-- **OpenCode**: `moxi comms opencode <name>` (also `"$(uv tool dir)/moxi/bin/moxi-comms-opencode" <name>`) runs an OpenCode server for one identity and
-  opens its session in your terminal; mail goes to the server as its own prompts, never
-  through your input box. It defaults the session to a free OpenCode Zen model and
-  never changes it after launch. Each launch opens a new OpenCode session, as a new
-  Claude Code session starts fresh, and keeps that session while the wrapper runs,
-  across a restart of its server. /new and /clear in the window are followed. Another
-  session opened with /sessions is not, and mail stays with the session the launch
-  started. Identities are listed in the config file's `[opencode]` table:
+- **OpenCode**: `moxi comms opencode --name <name>` launches one identity through Moxi
+  turns' OpenCode host. It takes the host's settings flags, opens its window unless
+  `--no-window`, and follows /new and /clear. Mail is posted by turns into the idle
+  session and settles from the turn's outcome. The roster form,
+  `moxi comms opencode <identity>` (also
+  `"$(uv tool dir)/moxi/bin/moxi-comms-opencode" <identity>`), reads `[opencode]`, opens
+  a window by default, and chooses a free model at launch. The host finds `opencode` on
+  PATH and then in OpenCode's installer directory; put the wanted version first on PATH
+  to pin it. A roster row that names `binary` is refused.
 
 ```toml
 [opencode.agents."coder"]
 cwd  = "/home/me/src/my-project"
 ```
 
+On Windows, write a roster folder in single quotes (a TOML literal string) or with
+forward slashes. If its name contains an apostrophe, use forward slashes.
+
 ### A headless session
 
 `moxi comms claude --name <name> --headless --brief "TEXT"` (or `--brief-file F`, and
-`moxi comms codex` the same) starts a session with no window that holds its name like any
-other. The brief is its first
+`moxi comms codex` or `moxi comms opencode` the same) starts a session with no window
+that holds its name like any other. The brief is its first
 turn; after that, mail sent to the name starts turns while its cache is warm, as in a
 session nobody types into. It ends by its exit rule, `--exit WHEN`, which repeats; the
 first value to fire ends it:

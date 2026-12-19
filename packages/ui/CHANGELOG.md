@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.9 (2026-12-18)
+
 - A shell opened on a phone whose page another worker of the gateway controls
   now waits for the gateway's `/sw.js` to take the page before it loads anything, so the
   takeover's load of the page no longer cuts what the shell had started. While the

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules, paths, proc
 
-from moxi_launcher import cachetimers, catalog, job, recycle, store, stuck
+from moxi_launcher import cachetimers, catalog, job, outside, recycle, store, stuck
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -635,6 +635,40 @@ def test_a_stuck_expiry_ask_sends_no_more_clear_even_at_off(conn, monkeypatch):
     got = ask(conn, session=FakeSession())
     assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
     assert got.session.commands == [] and got.runs == []
+
+
+def test_a_stuck_expiry_ask_at_restart_evaluates_the_outside_run(conn, monkeypatch):
+    reading = stuck.Reading(
+        "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                        stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout")))
+    monkeypatch.setattr(recycle.stuck, "read", lambda *args, **kwargs: reading)
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda opened, row, session_id, **options:
+                        seen.append((row.request_id, session_id, options["reading"])) or None)
+    session = FakeSession()
+    verdict = recycle.ask_expiry(
+        SID, conn=conn, turns=FakeTurns(session), slots_api=FakeSlots(), cache=FakeCache(),
+        settings={**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    assert (verdict.outcome, verdict.word) == (None, "stuck")
+    assert seen == [("r1", SID, reading)] and session.commands == []
+
+
+def test_a_stuck_compact_ask_at_restart_starts_no_outside_run(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda *args, **kwargs: seen.append((args, kwargs)) or None)
+    monkeypatch.setattr(
+        f"{__name__}.SETTINGS",
+        {**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    got = ask_compact(conn)
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert seen == [] and got.session.commands == [] and got.runs == []
 
 
 def test_a_stuck_compact_ask_sends_no_compaction(conn, monkeypatch):
@@ -1726,3 +1760,84 @@ def test_the_job_s_fault_through_its_console_script_writes_and_exits_1():
     done = proc.run([str(found), "keep-warm", SID], timeout_s=60)
     assert done.returncode == 1
     assert done.stdout.decode().startswith(f"session {SID}: nothing done (unreadable): ")
+
+
+# -- OpenCode ---------------------------------------------------------------------------
+
+#: What turns' OpenCode host reports of its session's cache.
+REPORT = {"cache_source": "/data/opencode.db",
+          "agent_model": {"agent": "build", "model": "openai/gpt-5.6"}}
+
+
+class CodedCache(FakeCache):
+    """A cold read with cache's `code`."""
+
+    def __init__(self, code):
+        super().__init__()
+        self.code = code
+
+    def read(self, harness, session_id, **options):
+        clock = super().read(harness, session_id, **options)
+        clock.code = self.code
+        return clock
+
+
+def opencode_launch(conn, monkeypatch, expiry):
+    monkeypatch.setattr(recycle, "host_report", lambda session_id, **kw: dict(REPORT))
+    launched(conn, request_id="o1", harness="opencode", target="headless",
+             session_id=NEW, values={"recycle_on_expiry": expiry})
+    store.learn_session(conn, "o1", NEW, "sender")
+    session = FakeSession([ran()])
+    session.session_id = NEW
+    return session
+
+
+def test_an_opencode_session_reads_its_cache_with_the_host_s_report(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "clear")
+    cache = CodedCache("expired")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=cache, settings=SETTINGS)
+    assert verdict.outcome == "cleared"
+    assert cache.reads == [("opencode", NEW, REPORT)]
+
+
+def test_an_opencode_clear_never_acts_on_a_cold_read_of_code_changed(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "clear")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=CodedCache(recycle.CHANGED),
+                                 settings=SETTINGS)
+    assert (verdict.outcome, verdict.word) == (None, recycle.CHANGED)
+    assert session.commands == [] and store.runs(conn, request_id="o1") == []
+
+
+def test_a_codex_clear_still_acts_on_a_cold_read_of_code_changed(conn):
+    launched(conn, request_id="c1", harness="codex", target="terminal", session_id=NEW,
+             values={"recycle_on_expiry": "clear"})
+    store.learn_session(conn, "c1", NEW, "sender")
+    session = FakeSession([ran()])
+    session.session_id = NEW
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=CodedCache(recycle.CHANGED),
+                                 settings=SETTINGS)
+    assert verdict.outcome == "cleared"
+
+
+def test_an_opencode_session_compacts_in_its_window(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "compact")
+    session.results = [ran()]
+    cache = WarmCache(IN, ttl=3600.0, response=0.0)
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=cache, settings=SETTINGS,
+                                 comms=None)
+    assert verdict.outcome == "compacted", verdict
+    assert session.commands[0][0] == "compact"
+    assert all(read[:3] == ("opencode", NEW, {**REPORT, "now": read[2]["now"]})
+               for read in cache.reads)
+
+
+def test_an_opencode_compact_on_a_five_minute_cache_has_no_window(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "compact")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=WarmCache(100.0, ttl=300.0),
+                                 settings=SETTINGS, comms=None)
+    assert (verdict.outcome, verdict.word) == (None, "no-window")

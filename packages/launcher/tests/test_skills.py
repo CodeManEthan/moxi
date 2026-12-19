@@ -1,6 +1,7 @@
 """The `skills` row: the skills a launch keeps. Claude gets one settings file named by the
 SHA-256 of its bytes that switches every other skill off by name, Codex a `skills.config`
-override that switches them off by path, and a plain harness refuses the row."""
+override that switches them off by path, OpenCode a `permission.skill` table, and a plain
+harness refuses the row."""
 
 from __future__ import annotations
 
@@ -291,6 +292,7 @@ def test_codex_gives_the_same_hash_for_the_same_skill_set(homes):
 def test_a_plain_harness_refuses_the_row(harness):
     why = plain.not_carried(harness, "skills")
     assert why is not None and why[0].startswith(f"{harness} launches take no skills")
+    assert "Claude, Codex and OpenCode sessions" in why[0]
     with pytest.raises(plain.NotCarried) as caught:
         plain.refuse_not_carried(harness, {"skills": ["alpha"]})
     assert caught.value.row == "skills"

@@ -5,6 +5,11 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from moxi_turns.additions import McpServer
 
 
 Command = Callable[[Mapping[str, object], Mapping[str, str]], tuple[str, ...]]
@@ -22,6 +27,30 @@ class Sessions:
     load: bool | None = None
     close: bool | None = None
     clear: bool = True
+
+
+McpReference = Callable[[str, "McpServer"], Mapping[str, object] | None]
+
+
+@dataclass(frozen=True)
+class Mcp:
+    """How Moxi's MCP servers reach this harness's sessions (`moxi_turns.acp.mcp`).
+
+    `reference` is the harness's own form for a server: the entry it takes in
+    `mcpServers` naming the token's variable, never its value, an empty mapping where the
+    profile carries the server outside `mcpServers` (a process config), or None where it
+    has no form for that server. `bridge` says the harness passes its environment to a
+    stdio MCP server, so `moxi-turns-mcp-bridge` can read the token's variable there.
+    `stdin` says a probe showed the harness keeps the params of the calls that carry
+    `mcpServers` in memory or in files only the person can read, so the token's value may
+    go on the agent's stdin as the last step before the server is skipped; off until a
+    harness's probe passes. `shell_filter` says the harness keeps a token variable out of
+    the shells the model runs."""
+
+    reference: McpReference | None = None
+    bridge: bool = True
+    stdin: bool = False
+    shell_filter: bool = False
 
 
 @dataclass(frozen=True)
@@ -47,6 +76,19 @@ class Profile:
     hooks: object | None = None
     own_cli: tuple[str, str] | None = None
     bundled_command: tuple[str, ...] | None = None
+    mcp: Mcp = field(default_factory=Mcp)
+    #: The harness's own tool name for one tool call, or None to match `calls.acp`.
+    tool_name: Callable[[Mapping[str, object]], str | None] | None = None
+    #: The tool name a question is judged as at the ask step.
+    question_tool: str | None = None
+    #: What a deny answers when no `reject_once` option is offered.
+    reject_fallback: str = "cancelled"
+    #: Whether the pre-tool hook sees every call and a deny stops it.
+    pre_tool_complete: bool = False
+    #: Kinds of work the harness never reports over ACP; they never keep it busy.
+    agents: tuple[str, ...] = ()
+    #: Private methods that open interactions, keyed by method name.
+    extensions: Mapping[str, object] = field(default_factory=dict)
 
     def argv(self, settings: Mapping[str, object], env: Mapping[str, str]) -> tuple[str, ...]:
         """The profile command, with an exact settings override when present."""
@@ -81,6 +123,30 @@ def names() -> tuple[str, ...]:
     return tuple(sorted(_PROFILES))
 
 
+def acp_profile(name: str) -> Profile | None:
+    """The profile registered for harness ``name``, or None: the lookup turns' API gives
+    another module, which reads a missing profile as a target it can't launch."""
+    return _PROFILES.get(name)
+
+
+def acp_command(profile: Profile, env: Mapping[str, str]) -> tuple[str, ...]:
+    """The command turns' ACP host starts for ``profile``, read as the host reads it: with
+    turns' ``acp.commands`` override, from the settings ``env`` names. Raises ValueError,
+    naming why, for a harness turns' settings ask ACP v2 of and for an empty command, as
+    the host refuses them at start."""
+    from .. import config
+
+    settings = config.load(env)
+    v2 = settings["acp.v2_harnesses"] if "acp.v2_harnesses" in settings else []
+    if isinstance(v2, (list, tuple)) and profile.name in v2:
+        raise ValueError(f"the turns settings ask ACP v2 of {profile.name}, but turns has "
+                         "only a v1 layer")
+    argv = tuple(profile.argv(settings, env))
+    if not argv:
+        raise ValueError(f"the {profile.name} ACP command is empty")
+    return argv
+
+
 def test_profile(command: tuple[str, ...]) -> Profile:
     """A complete profile for host tests, never registered or shipped as a harness."""
     return Profile(
@@ -95,4 +161,15 @@ def test_profile(command: tuple[str, ...]) -> Profile:
     )
 
 
-__all__ = ["Profile", "Sessions", "get", "names", "register", "test_profile"]
+__all__ = [
+    "Mcp",
+    "McpReference",
+    "Profile",
+    "Sessions",
+    "acp_command",
+    "acp_profile",
+    "get",
+    "names",
+    "register",
+    "test_profile",
+]

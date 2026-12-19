@@ -150,6 +150,8 @@ PARSES = [
     (["handoffs", "--key", "planner"], {"verb": "handoffs", "key": "planner"}),
     (["deliver", "r-1", "--pid", "4242"],
      {"verb": "deliver", "request_id": "r-1", "pid": 4242}),
+    (["queue", "release", "--room", "neon"],
+     {"verb": "queue", "action": "release", "job": None, "room": "neon"}),
 ]
 
 
@@ -221,6 +223,8 @@ REFUSED = [
     ["handoff", "dir", "h.md"],
     ["handoff", "dir", "--key", "lead"],
     ["deliver", "r-1"],
+    ["queue", "release"],
+    ["queue", "release", "j", "--room", "neon"],
 ]
 
 
@@ -237,7 +241,10 @@ def test_run_help_says_where_a_slot_launch_goes(capsys):
     assert done.value.code == 0
     said = " ".join(capsys.readouterr().out.split())
     assert "--target slot --slot N runs the session in slot N" in said
-    assert "making its session again when it is missing" in said
+    # A missing slot is refused, not made: the help names what makes it.
+    assert "when it is missing" not in said
+    assert "A slot N that does not exist is refused (moxi slots create N makes it)" in said
+    assert "a slot whose session is gone has that session made again" in said
     assert "park's reservation among them, is refused" in said
 
 
@@ -961,8 +968,8 @@ def test_catalog_lists_every_group_with_its_rows(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out
     groups = [line for line in out.splitlines() if not line.startswith(" ")]
-    assert groups == ["launcher", "claude", "codex", "grok", "muse", "antigravity",
-                      "opencode"]
+    assert groups == ["launcher", "antigravity", "claude", "codex", "copilot", "grok",
+                      "muse", "opencode", "pi"]
     assert "--permission-mode" in out
     assert "set by the launcher" in out
 
@@ -1019,7 +1026,7 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     assert left.startswith(
         "  grok launches leave out the launcher rows inbox, usage_state_home, identity, scope, ")
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
-    assert not any("leave out" in line for line in out[:out.index("grok")])
+    assert not any("leave out" in line for line in out[:out.index("antigravity")])
 
 
 def test_catalog_of_an_unknown_harness_exits_2(capsys):

@@ -582,6 +582,22 @@ def test_presets_check_tells_a_saved_child_turned_on_nowhere(slots_run):
                and "start" in problem.problem for problem in found)
 
 
+LOST = "Your recall was lost; ask again for the point you need."
+
+
+def test_presets_check_keeps_a_lost_notice_and_refuses_one_that_is_not_text(slots_run):
+    write(f'[child.lone]\ntarget = ["slot"]\nbrief = "dig"\nlost_notice = "{LOST}"\n')
+    assert not [p for p in presets.check(available=every)
+                if p.code and "lost_notice" in p.problem]
+    assert check({**RUNS, "brief": "dig", "lost_notice": LOST}).settings[
+        "lost_notice"] == LOST
+    assert children.KEYS["lost_notice"].default == ""
+    write('[child.lone]\ntarget = ["slot"]\nbrief = "dig"\nlost_notice = 5\n')
+    found = [p for p in presets.check(available=every) if p.code == "child-key"]
+    assert [p.where for p in found] == ["child.lone"]
+    assert found[0].problem == "lost_notice must be text"
+
+
 NESTED = """
 [child.split]
 start = "fork"
@@ -881,6 +897,13 @@ def test_no_child_route_accepts_codex(values):
     assert got.code == "child-needs" and "Codex" in got.problem
 
 
+def test_pi_runs_children_with_the_measured_and_refused_fork_apis_pinned():
+    assert children.runs_children("pi")
+    assert children.FORK_CACHE_MEASURED == frozenset({"anthropic-messages"})
+    assert children.FORK_REFUSED_APIS == frozenset({
+        "openai-codex-responses", "openai-responses"})
+
+
 @pytest.mark.parametrize("values", [
     {**RUNS, "route": "subagent", "start": "fresh", "effort": "low"},
     {**RUNS, "route": "subagent", "run_limit_s": 60},
@@ -972,6 +995,142 @@ def test_an_empty_fire_text_adds_nothing():
     facts = children.BriefFacts(prompt="", session="s-1", harness="claude", cwd="/work",
                                 child="probe")
     assert children.build_brief(child, facts).text == "read it"
+
+
+
+def two_parts(seen):
+    def build(facts):
+        seen.append(facts.later_ok)
+        if facts.later_ok:
+            return f"Recall: {facts.prompt}", lambda: "the hits"
+        return f"Recall: {facts.prompt}\nthe hits"
+    return builder("memory.recall", build)
+
+
+def test_a_builder_called_with_later_ok_gives_its_first_text_and_the_rest():
+    from dataclasses import replace
+
+    seen = []
+    got = children.build_brief(check({**RUNS, "brief_from": "memory.recall"}),
+                               replace(FACTS, later_ok=True), entries=[two_parts(seen)])
+    assert seen == [True]
+    assert got.outcome == children.BUILT
+    assert got.text == f"Recall: fix the build\n\n{HEADING}\nfix the build"
+    assert got.later() == "the hits"
+
+
+def test_a_builder_called_without_later_ok_gives_the_whole_brief():
+    seen = []
+    got = built({"brief_from": "memory.recall"}, two_parts(seen))
+    assert seen == [False] and got.later is None
+    assert got.text.startswith("Recall: fix the build\nthe hits")
+
+
+def test_a_pair_given_to_a_firing_without_later_ok_fails_its_launch():
+    got = built({"brief_from": "memory.recall"},
+                builder("memory.recall", lambda f: ("first", lambda: "rest")))
+    assert got.outcome == children.LAUNCH_FAILED
+    assert "later part" in got.reason
+
+
+def test_a_pair_with_no_first_text_fails_its_launch():
+    from dataclasses import replace
+
+    got = children.build_brief(
+        check({**RUNS, "brief_from": "memory.recall"}), replace(FACTS, later_ok=True),
+        entries=[builder("memory.recall", lambda f: ("  ", lambda: "rest"))])
+    assert got.outcome == children.LAUNCH_FAILED and "gave no text" in got.reason
+
+
+def test_the_rest_of_a_brief_is_its_text_or_the_nothing_line():
+    import queue
+
+    assert children.later_text("probe", lambda: "the hits", 5.0) == "the hits"
+    assert children.later_text("probe", lambda: None, 5.0) == children.LATER_NOTHING
+    assert children.later_text("probe", lambda: " \n", 5.0) == children.LATER_NOTHING
+
+    def broken():
+        raise RuntimeError("index locked")
+
+    assert children.later_text("probe", broken, 5.0) == children.LATER_NOTHING
+    gate: queue.Queue = queue.Queue()
+    try:
+        assert children.later_text("probe", lambda: gate.get(timeout=5.0),
+                                   0.05) == children.LATER_NOTHING
+    finally:
+        gate.put("late")
+
+
+ADDED = "Check each claim against the record."
+
+
+def test_brief_add_goes_below_each_brief_way_and_ahead_of_the_fire_text(tmp_path):
+    file = tmp_path / "b.md"
+    file.write_text("from a file\n", encoding="utf-8")
+    ways = [({"brief": "read it"}, ()), ({"brief_file": str(file)}, ()),
+            ({"brief_from": "memory.recall"},
+             (builder("memory.recall", lambda f: "go look"),))]
+    for values, entries in ways:
+        got = built({**values, "brief_add": ADDED}, *entries)
+        first = got.text.split("\n\n")[0]
+        assert got.text == f"{first}\n\n{ADDED}\n\n{HEADING}\nfix the build", values
+
+
+def test_brief_add_is_not_a_brief_way_of_its_own():
+    assert check({**RUNS, "brief": "read it", "brief_add": ADDED}).settings[
+        "brief_add"] == ADDED
+    got = refused({**RUNS, "brief": "a", "brief_from": "memory.recall", "brief_add": ADDED})
+    assert got.code == "child-key" and "(brief, brief_from)" in got.problem
+
+
+def test_brief_add_with_no_brief_is_refused():
+    got = refused({**RUNS, "brief_add": ADDED})
+    assert got.code == "child-key" and "brief_add has no brief" in got.problem
+    assert "brief_from" in got.hint
+
+
+def test_brief_add_with_a_brief_way_that_refused_is_not_refused_a_second_time():
+    problems = children.check_child_problems(
+        "probe", {**RUNS, "brief_from": 5, "brief_add": ADDED}, "claude",
+        available=every, conditions=every)
+    assert [p.code for p in problems] == ["child-key"]
+    assert "brief_from" in problems[0].problem
+
+
+@pytest.mark.parametrize("added", ["", "  \n "])
+def test_an_empty_brief_add_adds_nothing(added):
+    assert built({"brief": "read it", "brief_add": added}).text == \
+        f"read it\n\n{HEADING}\nfix the build"
+
+
+def test_brief_add_is_kept_where_the_fire_text_is_left_out():
+    quoted = "Recall:\n{}\nDone."
+    got = built({"brief_from": "memory.recall", "brief_add": ADDED},
+                builder("memory.recall", lambda f: quoted.format(f.prompt)))
+    assert got.text == f"{quoted.format('fix the build')}\n\n{ADDED}"
+    fresh = built({"start": "fresh", "context": "prompt", "brief": "read it",
+                   "brief_add": ADDED})
+    assert fresh.text == f"read it\n\n{ADDED}"
+    child = check({**RUNS, "brief": "read it", "brief_add": ADDED})
+    facts = children.BriefFacts(prompt="", session="s-1", harness="claude", cwd="/work",
+                                child="probe")
+    assert children.build_brief(child, facts).text == f"read it\n\n{ADDED}"
+
+
+def test_a_brief_add_that_quotes_the_fire_text_still_gets_it_below():
+    got = built({"brief_from": "memory.recall", "brief_add": "fix the build"},
+                builder("memory.recall", lambda f: "go look"))
+    assert got.text == f"go look\n\nfix the build\n\n{HEADING}\nfix the build"
+
+
+def test_brief_add_goes_in_the_first_text_of_a_brief_in_two_parts():
+    from dataclasses import replace
+
+    got = children.build_brief(
+        check({**RUNS, "brief_from": "memory.recall", "brief_add": ADDED}),
+        replace(FACTS, later_ok=True), entries=[two_parts([])])
+    assert got.text == f"Recall: fix the build\n\n{ADDED}\n\n{HEADING}\nfix the build"
+    assert got.later() == "the hits"
 
 
 # -- a child's own children and the slot list ----------------------------------------------

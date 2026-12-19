@@ -84,29 +84,36 @@ class Rpc:
         #: stop lets them answer before it closes the server.
         self.answering = 0
         self._methods: dict[str, Callable[[ipc.Connection, dict], Any]] = {
-            "session": self._session,
-            "facts": self._facts,
+            "ack": self._ack,
             "agents": self._agents,
-            "shells": self._shells,
+            "cancel": self._cancel,
+            "chat": self._chat,
+            "command": self._command,
             "deliver": self._deliver,
-            "steer": self._steer,
+            "environ": self._env,
+            "facts": self._facts,
             "fork": self._fork,
             "fork.continue": self._fork_continue,
-            "wait": self._wait,
-            "ack": self._ack,
-            "command": self._command,
-            "watch": self._watch,
-            "stops.handle": self._stops_handle,
-            "stops.answer": self._stops_answer,
-            "environ": self._env,
-            "usage.codex_limits": self._codex_limits,
-            "mcp.reload": self._mcp_reload,
-            "report.accepted": self._report_accepted,
-            "report.ended": self._report_ended,
-            "launched": self._launched,
             "invocation": self._invocation_state,
             "invocation.register": self._invocation_register,
+            "interaction.answer": self._interaction_answer,
+            "interactions": self._interactions,
+            "launched": self._launched,
+            "mcp.reload": self._mcp_reload,
+            "options": self._options,
+            "options.set": self._options_set,
             "report": self._report,
+            "report.accepted": self._report_accepted,
+            "report.ended": self._report_ended,
+            "session": self._session,
+            "shells": self._shells,
+            "steer": self._steer,
+            "stops.answer": self._stops_answer,
+            "stops.handle": self._stops_handle,
+            "turn.end": self._turn_end,
+            "usage.codex_limits": self._codex_limits,
+            "wait": self._wait,
+            "watch": self._watch,
         }
 
     async def __call__(self, conn: ipc.Connection, method: str, params: object) -> Any:
@@ -129,6 +136,53 @@ class Rpc:
 
     async def _session(self, conn, params: dict) -> dict:
         return self.ep.session()
+
+    async def _interactions(self, conn, params: dict) -> dict:
+        self._needs("interactions")
+        return {"interactions": self.ep.interactions()}
+
+    async def _interaction_answer(self, conn, params: dict) -> dict:
+        self._needs("interactions")
+        interaction = params.get("interaction")
+        if not isinstance(interaction, str) or not interaction:
+            raise invalid("interaction is an interaction id, a non-empty string")
+        answer: dict[str, Any] = {}
+        for key in ("option", "action", "content"):
+            if key in params:
+                answer[key] = params[key]
+        return {"taken": self.ep.answer_interaction(interaction, answer)}
+
+    async def _chat(self, conn, params: dict) -> dict:
+        self._needs("chat")
+        since = params.get("since", 0)
+        if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+            raise invalid("since is a non-negative integer")
+        return await self._in_thread(self.ep.chat, since)
+
+    async def _options(self, conn, params: dict) -> dict:
+        self._needs("options")
+        return {"options": self.ep.options()}
+
+    async def _options_set(self, conn, params: dict) -> dict:
+        self._needs("options")
+        config_id = params.get("config_id")
+        if not isinstance(config_id, str) or not config_id:
+            raise invalid("config_id is a non-empty string")
+        if "value" not in params:
+            raise invalid("value is required")
+        taken = await self._in_thread(self.ep.option_set, config_id, params["value"])
+        return {"taken": taken}
+
+    async def _cancel(self, conn, params: dict) -> dict:
+        self._needs("cancel")
+        return {"result": await self._in_thread(self.ep.cancel)}
+
+    async def _turn_end(self, conn, params: dict) -> dict:
+        self._needs("turn-end")
+        turn_id = params.get("turn_id")
+        if not isinstance(turn_id, str) or not turn_id:
+            raise invalid("turn_id is a non-empty string")
+        return {"taken": self.ep.turn_end(turn_id)}
 
     async def _facts(self, conn, params: dict) -> dict:
         facts = await self.ep.facts_async()
@@ -377,6 +431,12 @@ class Rpc:
         child = params.get("child")
         if not isinstance(child, str) or not child:
             raise invalid("child is the child's name, a non-empty string")
+        keep_open = params.get("keep_open", False)
+        if not isinstance(keep_open, bool):
+            raise invalid("keep_open is true or false")
+        lost_notice = params.get("lost_notice")
+        if lost_notice is not None and not isinstance(lost_notice, str):
+            raise invalid("lost_notice is a string")
         try:
             return self.ep.register_child(
                 invocation, child, hold=str(params.get("hold") or "none"),
@@ -387,7 +447,8 @@ class Rpc:
                         else None),
                 lifetime=str(params.get("lifetime") or "until-report"),
                 delivery=str(params.get("delivery") or "while-running"),
-                late_report=str(params.get("late_report") or "at-once"))
+                late_report=str(params.get("late_report") or "at-once"),
+                keep_open=keep_open, lost_notice=lost_notice or "")
         except (ValueError, TypeError) as exc:
             raise invalid(str(exc)) from None
 
@@ -397,16 +458,36 @@ class Rpc:
                                             session_id=_opt_str(params, "session_id"))
 
     async def _report(self, conn, params: dict) -> dict:
+        """A report, a finding (with its `topic`), the named `topics`, or a topic's
+        done line (`topic` with `done`); the last two take no `text`."""
+        topics = _opt_str(params, "topics")
+        topic = _opt_str(params, "topic")
+        finding, done = _bool(params, "finding"), _bool(params, "done")
         text = params.get("text")
-        if not isinstance(text, str) or not text.strip() or len(text) > report.TEXT_MAX:
-            raise invalid(f"text is a non-empty report of at most {report.TEXT_MAX} "
-                          "characters")
+        if topics is not None or done:
+            if text is not None or finding or (topics is not None) == done \
+                    or (topic is None) == done:
+                raise invalid("topics takes no text, topic or finding, and done takes "
+                              "a topic alone")
+        else:
+            if not isinstance(text, str) or not text.strip() \
+                    or len(text) > report.TEXT_MAX:
+                raise invalid(f"text is a non-empty report of at most {report.TEXT_MAX} "
+                              "characters")
+            if topic is not None and not finding:
+                raise invalid("topic names a finding's topic, so it needs finding")
         reporter = self.ep.reporter
         if reporter is None:
             return {"held": False, "reason": report.NO_REPORT_OWED, "invocation": None}
-        finding = _bool(params, "finding")
         try:
-            answer = reporter.finding(text) if finding else reporter.hold(text)
+            if topics is not None:
+                answer = reporter.name_topics(topics)
+            elif done:
+                answer = reporter.topic_done(topic)
+            elif finding:
+                answer = reporter.finding(text, topic=topic)
+            else:
+                answer = reporter.hold(text)
         except report.NoReportOwed:
             return {"held": False, "reason": report.NO_REPORT_OWED,
                     "invocation": reporter.duty.invocation}

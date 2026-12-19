@@ -947,6 +947,7 @@ ui = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "google-re2", marker = "python_full_version < '3.15' and platform_python_implementation == 'CPython'" },
     { name = "httpx2" },
     { name = "moxi-cache" },
     { name = "moxi-comms", extra = ["connector", "launcher"] },
@@ -981,6 +982,7 @@ provides-extras = ["codex", "launcher", "cache", "ui", "connector", "secrets", "
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "google-re2", marker = "python_full_version < '3.15' and platform_python_implementation == 'CPython'", specifier = ">=1.1" },
     { name = "httpx2", specifier = ">=2.16,<3" },
     { name = "moxi-cache", editable = "packages/cache" },
     { name = "moxi-comms", extras = ["connector"], editable = "packages/comms" },
@@ -1308,6 +1310,9 @@ repo = [
 secrets = [
     { name = "moxi-secrets" },
 ]
+turns = [
+    { name = "moxi-turns" },
+]
 ui = [
     { name = "moxi-ui" },
 ]
@@ -1326,10 +1331,11 @@ requires-dist = [
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-repo", marker = "extra == 'repo'", editable = "packages/repo" },
     { name = "moxi-secrets", marker = "extra == 'secrets'", editable = "packages/secrets" },
+    { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "pyyaml", specifier = ">=6.0,<7" },
 ]
-provides-extras = ["projects", "repo", "secrets", "ui"]
+provides-extras = ["projects", "turns", "repo", "secrets", "ui"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1441,7 +1447,7 @@ dev = [
 
 [[package]]
 name = "moxi-notes"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/notes" }
 dependencies = [
     { name = "moxi" },
@@ -1776,7 +1782,7 @@ dev = [
 
 [[package]]
 name = "moxi-services"
-version = "0.1.2"
+version = "0.1.3"
 source = { editable = "packages/services" }
 dependencies = [
     { name = "moxi" },
@@ -1828,7 +1834,7 @@ dev = [
 
 [[package]]
 name = "moxi-sessions"
-version = "0.2.11"
+version = "0.2.12"
 source = { editable = "packages/sessions" }
 dependencies = [
     { name = "moxi" },
@@ -1947,7 +1953,7 @@ dev = [
 
 [[package]]
 name = "moxi-tunnel"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/tunnel" }
 dependencies = [
     { name = "moxi" },

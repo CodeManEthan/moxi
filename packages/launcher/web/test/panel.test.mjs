@@ -506,12 +506,16 @@ const STATE = { session_id: "s1", request_id: "q1", relaunch: null, recycle: nul
                 since: null, why: null, word: null, run_id: null, unreadable: null };
 
 test("the launches list marks the live rows and this visit's launches", () => {
-  const rows = [ROW, { ...ROW, request_id: "q2", session_id: "s2", stale: true, state: "spawning", target: "headless" }];
-  const view = launchesView(feed({ state: "up", detail: null, launches: rows }),
-                            feed({ state: "up", detail: null, sessions: [STATE], refused: null }), TIMES, new Set(["q2"]));
+  const rows = [{ ...ROW, run: "running" },
+                { ...ROW, request_id: "q2", session_id: "s2", stale: true, state: "spawning", target: "headless", run: "-" }];
+  const states = feed({ state: "up", detail: null, sessions: [STATE], refused: null });
+  const view = launchesView(feed({ state: "up", detail: null, launches: rows }), states, TIMES, new Set(["q2"]));
   assert.equal(view.state, "up");
-  assert.deepEqual(view.rows.map((r) => [r.request, r.live, r.mine, r.state]),
-                   [["q1", true, false, "first-sent"], ["q2", false, true, "spawning (stale)"]]);
+  assert.deepEqual(view.rows.map((r) => [r.request, r.run, r.live, r.mine, r.state]),
+                   [["q1", "running", true, false, "first-sent"], ["q2", "-", false, true, "spawning (stale)"]]);
+  // A row whose run ended is not live, whatever the live launches' states still hold.
+  const ended = launchesView(feed({ state: "up", detail: null, launches: [{ ...ROW, run: "ended" }] }), states, TIMES);
+  assert.equal(ended.rows[0].live, false);
   assert.equal(view.rows[0].label, "claude · slot 3");
   assert.equal(view.rows[0].preset, "seat reviewer");
   assert.equal(view.rows[0].when, "2026-10-31 10:01");

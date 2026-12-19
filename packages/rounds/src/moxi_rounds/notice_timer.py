@@ -1,5 +1,6 @@
-"""One timer pass: retry lander notices and Landed lines, start the stages the
-self-start finds ready, then record and tell round stalls.
+"""One timer pass: close the install steps this environment carries, retry lander
+notices and Landed lines, start the stages the self-start finds ready, then
+record and tell round stalls.
 
 A stall is told to the queue owner with the round's lead as a named copy. Where comms
 offers the heads-up (`telling.HEADS_UP_INTERFACE`), the tell passes the stall's subject,
@@ -165,14 +166,28 @@ def _start_ready(*, settings, env, comms) -> None:
         pass
 
 
+def _close_installed(*, settings) -> None:
+    """Close the install steps this environment carries. A failure is left for the
+    next pass and does not stop the stalls this pass tells."""
+    from . import install_steps
+
+    try:
+        install_steps.installed(by=telling.SENDER, settings=settings)
+    except UnfencedTest:
+        raise
+    except Exception:  # one failed close cannot hide the stalls this pass tells
+        pass
+
+
 def scan(*, settings=None, env=None, comms=telling.LOAD,
          interface: int = telling.HEADS_UP_INTERFACE, clock=time.time) -> list[dict]:
-    """Run one pass: retry lander notices, start the stages the self-start finds
-    ready, then record the round stalls and tell the due ones; return the notice
-    events this pass appended. `comms` is comms' API at `interface` (None for none),
-    `LOAD` to load it."""
+    """Run one pass: close the install steps this environment carries, retry lander
+    notices, start the stages the self-start finds ready, then record the round
+    stalls and tell the due ones; return the notice events this pass appended.
+    `comms` is comms' API at `interface` (None for none), `LOAD` to load it."""
     settings = own.load() if settings is None else settings
     now = clock()
+    _close_installed(settings=settings)
     api, interface = _comms(comms, interface)
     _lander_retries(env=env, comms=api, settings=settings)
     written = _retry_stalls(api, env=env, now=now)

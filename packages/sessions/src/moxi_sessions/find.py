@@ -43,6 +43,16 @@ Each root is the one the caller hands in, else the harness's configured or defau
 (`source.root`), and with `include_archives` or `corpus` the archive folders sessions'
 config names. No search reaches a root its caller did not give or configure. Nothing here
 writes in any root; an archive folder is opened read only, as a live root is.
+
+**Through a cut list.** While sessions' config names a cut list (`cut_list`), `find`,
+`sources`, `corpus` and `subagents` answer from it alone, and walk no folder: their roots
+are its folders (kind `cut`), each entry is listed with its byte as its size, so a read
+of it stops there, and a hit carries its byte as `Hit.size`. An entry is listed or found
+only while it checks out (`source.check_cut`), from its live file or else its archive
+copy, an archive folder tested before anything in it is opened; one that doesn't is
+named in `unreadable` (a probe's `unreadable: <why>`), never read whole. A root handed in
+that is none of the list's folders is refused, and so is a harness the list leaves out.
+A listed file's `mtime_ns` is never later than the list's moment.
 """
 
 from __future__ import annotations
@@ -56,15 +66,18 @@ from pathlib import Path
 from typing import Any
 
 from moxi.archives import WAIT_S, first_holding
+from moxi.config import ConfigError
 
 from . import archives, claude, codex, cowork, pi
 from .errors import Unreadable
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
                     UNKNOWN)
-from .source import (ARCHIVE, COWORK, LIVE, WORKFLOW_DIR, HarnessRoot, Header, Source,
-                     claude_header, codex_head, codex_header, grok_header, opencode_header,
-                     pi_header, root as default_root, root_kind, roots as harness_roots,
-                     sessions_root_of, sidecar_labels, simple_header, unpack)
+from .source import (ARCHIVE, COWORK, CUT, LIVE, WORKFLOW_DIR, ConfiguredCut, HarnessRoot,
+                     Header, Source, check_cut, claude_header, codex_head, codex_header,
+                     configured_cut, grok_header, muse_header, opencode_header, pi_header,
+                     plain_unpack, root as default_root, root_kind,
+                     roots as harness_roots, sessions_root_of, sidecar_labels,
+                     simple_header)
 
 HIT = claude.HIT
 MISS = claude.MISS
@@ -113,15 +126,20 @@ def _harness(harness: str) -> str:
 
 @dataclass(frozen=True)
 class Hit:
-    """One source a probe found: its `Source`, and whether it is a compressed Codex
-    rollout, which sessions does not read."""
+    """One source a probe found: its `Source`, whether it is a compressed Codex rollout,
+    which sessions does not read, and `size`, the byte a read of it stops at: a cut-list
+    entry's byte, else None (the file's size when it is read)."""
 
     source: Source
     compressed: bool = False
+    size: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {"path": self.source.path, "session_id": self.source.session_id,
-                "agent_id": self.source.agent_id, "compressed": self.compressed}
+        out = {"path": self.source.path, "session_id": self.source.session_id,
+               "agent_id": self.source.agent_id, "compressed": self.compressed}
+        if self.size is not None:
+            out["size"] = self.size
+        return out
 
 
 @dataclass(frozen=True)
@@ -336,10 +354,18 @@ def find(harness: str, session_id: str, *, root: Any = None,
     one wait of at most `archives.answer_wait_s`; a folder that doesn't answer is probed as
     `unreadable: <why>`, and the search goes on to the next. Without it no archive folder
     is asked and no test starts. Raises ValueError when `root` is given too.
+
+    While a cut list is configured, the roots asked are its folders, or those handed in
+    (one that is none of them is refused), and a hit is its entries for the session with
+    their bytes; `include_archives` asks nothing more, since the list's folders are all
+    its roots. Raises `moxi.config.ConfigError` when the list can't be read.
     """
     _harness(harness)
     if include_archives and root is not None:
         raise ValueError("find takes a root or include_archives, not both")
+    cut = configured_cut()
+    if cut is not None:
+        return _find_cut(cut, harness, session_id, root)
     targets = _roots(harness, root)
     why = _refused(session_id)
     if why is not None:
@@ -363,6 +389,59 @@ def find(harness: str, session_id: str, *, root: Any = None,
                          held_in=ARCHIVE)
               for look in holding.looks]
     return Found(harness, session_id, tuple(probes))
+
+
+def _cut_targets(cut: ConfiguredCut, harness: str, root: Any) -> list[HarnessRoot]:
+    """The cut roots to ask: `root` as given, each as the list's folder it names (or as a
+    plain root when it names none), or every folder of the list for `harness`."""
+    if root is None:
+        return list(cut.roots(harness))
+    items = [root] if isinstance(root, (str, os.PathLike, HarnessRoot)) else list(root)
+    out = []
+    for item in items:
+        path = item.path if isinstance(item, HarnessRoot) else Path(item)
+        out.append(cut.root_of(harness, path) or HarnessRoot(path, LIVE))
+    return out
+
+
+def _cut_refusal(cut: ConfiguredCut, harness: str, root: HarnessRoot) -> str:
+    if harness in cut.left_out:
+        return f"the cut list {cut.path} (cut_list) leaves {harness} out"
+    return cut.not_held(f"the folder {root.path}")
+
+
+def _find_cut(cut: ConfiguredCut, harness: str, session_id: str, root: Any) -> Found:
+    """`find` through the cut list: each root asked in turn, up to the first whose
+    entries hold the session."""
+    targets = _cut_targets(cut, harness, root)
+    why = _refused(session_id)
+    probes = []
+    for target in targets:
+        if why is not None:
+            probes.append(Probe(str(target.path), why, held_in=target.held_in))
+            continue
+        if target.held_in != CUT:
+            probes.append(Probe(str(target.path),
+                                f"{REFUSED}: {_cut_refusal(cut, harness, target)}",
+                                held_in=target.held_in))
+            continue
+        wanted = session_id.lower()
+        mains = [entry for entry in cut.listed(harness, target.path)
+                 if entry.role == "main" and entry.agent is None
+                 and entry.session.lower() == wanted]
+        if not mains:
+            probes.append(Probe(str(target.path), MISS, held_in=CUT))
+            continue
+        checks = check_cut(mains)
+        hits = tuple(Hit(Source(harness, checks[e].path, e.session), size=e.byte)
+                     for e in mains if checks[e].reason is None)
+        if hits:
+            probes.append(Probe(str(target.path), HIT, hits, held_in=CUT))
+        else:
+            reasons = "; ".join(dict.fromkeys(checks[e].reason for e in mains))
+            probes.append(Probe(str(target.path), f"{UNREADABLE}: {reasons}", held_in=CUT))
+        break
+    return Found(harness, str(session_id), tuple(probes))
 
 
 # --- sources --------------------------------------------------------------------------------
@@ -716,7 +795,7 @@ def _muse_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
                         continue
                     walk.held.add(session_dir.name)
                     source = Source(MUSE, str(path), session_dir.name)
-                    header = walk.header(source, st.st_size, simple_header) if heads else None
+                    header = walk.header(source, st.st_size, muse_header) if heads else None
                     out.append(_listed(source, "main", walk, st, header=header))
     return out
 
@@ -868,8 +947,25 @@ def sources(harness: str, *, root: str | Path | None = None,
     `heads` reads each file's `Header` from its head, up to the size listed: one open per
     file. Without it a file costs one stat and the listing reads no file. An OpenCode
     session's header comes from its row either way.
+
+    While a cut list is configured, the listing is its entries under `root` (its first
+    folder for `harness` when None), each with its byte as its size; a root that is none
+    of its folders, and a harness it leaves out, is `ok=False`. Raises
+    `moxi.config.ConfigError` when the list can't be read.
     """
     _harness(harness)
+    cut = configured_cut()
+    if cut is not None:
+        if root is None:
+            first = cut.roots(harness)
+            if not first:
+                return Listing(harness, str(cut.path), ok=False, held_in=CUT,
+                               reason=(_cut_refusal(cut, harness, HarnessRoot(cut.path, CUT))
+                                       if harness in cut.left_out else
+                                       f"the cut list {cut.path} holds no {harness} session"))
+            root = first[0].path
+        return _cut_listing(cut, harness, _cut_targets(cut, harness, root)[0],
+                            modified_since=modified_since, heads=heads)
     if root is not None:
         path = Path(root)
         held_in = root_kind(harness, path)
@@ -903,6 +999,80 @@ def sources(harness: str, *, root: str | Path | None = None,
     entries.sort(key=lambda e: (e.rel_path, e.source.agent_id or ""))
     return Listing(harness, str(path), ok=True, entries=tuple(entries),
                    unreadable=tuple(walk.unreadable), imports=imports, held_in=held_in)
+
+
+def _cut_kind(harness: str, entry: Any) -> str:
+    if harness == CODEX:
+        return "rollout"
+    return "subagent" if entry.role == "subagent" else "main"
+
+
+def _cut_header(harness: str, source: Source, size: int, imports: Any) -> Header | None:
+    """The header of a cut entry's file, read from its head up to `size`, or None when it
+    can't be opened."""
+    try:
+        with open(source.path, "rb") as fh:
+            if harness == CODEX:
+                return codex_header(source, codex_head(fh, size), imports)
+            reader = {CLAUDE: claude_header, PI: pi_header}[harness]
+            return reader(source, fh, size)
+    except OSError:
+        return None
+
+
+def _cut_listing(cut: ConfiguredCut, harness: str, target: HarnessRoot, *,
+                 modified_since: float | None = None, heads: bool = True,
+                 checks: dict | None = None) -> Listing:
+    """One folder of the cut list as a listing: its transcript entries that check out,
+    each with its byte as its size, and why each other one is refused in `unreadable`.
+    `checks` holds entries already checked (`check_cut`)."""
+    if target.held_in != CUT:
+        return Listing(harness, str(target.path), ok=False, held_in=target.held_in,
+                       reason=_cut_refusal(cut, harness, target))
+    members = cut.listed(harness, target.path)
+    if checks is None:
+        checks = check_cut(members)
+    at_ns = int(cut.at * 1_000_000_000)
+    since_ns = None if modified_since is None else int(modified_since * 1_000_000_000)
+    imports = (codex.read_imports(codex.imports_path(target.path))
+               if harness == CODEX else None)
+    entries: list[Listed] = []
+    unreadable: list[tuple[str, str]] = []
+    for entry in members:
+        check = checks[entry]
+        if check.reason is not None:
+            unreadable.append((entry.rel_path, check.reason))
+            continue
+        st = check.stat
+        mtime_ns = min(st.st_mtime_ns, at_ns)
+        if since_ns is not None and mtime_ns < since_ns:
+            continue
+        source = Source(harness, check.path, entry.session, entry.agent)
+        header = _cut_header(harness, source, entry.byte, imports) if heads else None
+        entries.append(Listed(source=source, kind=_cut_kind(harness, entry),
+                              rel_path=entry.rel_path, size=entry.byte, mtime_ns=mtime_ns,
+                              dev=st.st_dev, ino=st.st_ino, workflow_id=entry.workflow,
+                              header=header))
+    entries.sort(key=lambda e: (e.rel_path, e.source.agent_id or ""))
+    return Listing(harness, str(target.path), ok=True, entries=tuple(entries),
+                   unreadable=tuple(unreadable), imports=imports, held_in=CUT,
+                   empty=not members)
+
+
+def _cut_corpus(cut: ConfiguredCut, harness: str, since: Any, *,
+                heads: bool) -> tuple[Listing, ...]:
+    """`corpus` through the cut list: each of its folders for `harness`, every entry
+    checked at once, so archive folders are tested together, one wait."""
+    targets = cut.roots(harness)
+    if not targets and harness in cut.left_out:
+        return (Listing(harness, str(cut.path), ok=False, held_in=CUT,
+                        reason=_cut_refusal(cut, harness, HarnessRoot(cut.path, CUT))),)
+    checks = check_cut(entry for target in targets
+                       for entry in cut.listed(harness, target.path))
+    return tuple(_cut_listing(cut, harness, target,
+                              modified_since=_since_of(since, str(target.path)),
+                              heads=heads, checks=checks)
+                 for target in targets)
 
 
 # --- corpus -------------------------------------------------------------------------------
@@ -990,10 +1160,17 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
       the threads it imported.
     * OpenCode has its live database (`sources("opencode")`'s).
 
-    Raises `moxi.config.ConfigError` when sessions' config cannot be read. Writes nothing
-    in any folder.
+    While a cut list is configured, one listing per folder of the list for `harness`, as
+    `sources` lists it, with every entry checked at once; a harness the list leaves out
+    is one `ok=False` listing named for the list.
+
+    Raises `moxi.config.ConfigError` when sessions' config, or the cut list it names,
+    cannot be read. Writes nothing in any folder.
     """
     _harness(harness)
+    cut = configured_cut()
+    if cut is not None:
+        return _cut_corpus(cut, harness, since, heads=heads)
     all_roots = harness_roots(harness)
     live = all_roots[0].path
     if harness == OPENCODE:
@@ -1227,7 +1404,7 @@ def _codex_child(child: codex.Spawned, root: Path | None,
         return None, f"its rollout is not under {root}: {probe.outcome}"
     hit = next((h for h in probe.hits if not h.compressed), probe.hits[0])
     try:
-        size = os.stat(hit.source.path).st_size
+        size = hit.size if hit.size is not None else os.stat(hit.source.path).st_size
     except OSError as exc:
         return None, f"its rollout cannot be read: {exc.strerror or exc}"
     link: Any = UNKNOWN
@@ -1253,7 +1430,8 @@ def _codex_child(child: codex.Spawned, root: Path | None,
                     spawn_depth=depth, parent_agent_id=parent_agent_id), None
 
 
-def _codex_subagents(source: Source, bound: int | None) -> SubagentListing:
+def _codex_subagents(source: Source, bound: int | None,
+                     root: Path | None = None) -> SubagentListing:
     if source.path.endswith(".zst"):
         return SubagentListing(source, UNREADABLE,
                                "the rollout is compressed, and sessions reads no zstd")
@@ -1275,7 +1453,8 @@ def _codex_subagents(source: Source, bound: int | None) -> SubagentListing:
     if spawns.meta is not None:
         thread = source.session_id or spawns.meta.get("id")
         parent_agent_id = thread if codex.spawn_link(spawns.meta) is not None else None
-    root = sessions_root_of(source.path)
+    if root is None:
+        root = sessions_root_of(source.path)
     entries = []
     parts = []
     for child in spawns.children:
@@ -1324,14 +1503,79 @@ def subagents(source: Any) -> SubagentListing:
     OpenCode's, holds the direct children only; a nested spawn is listed by calling
     `subagents()` on the child's entry, so a caller that wants the whole tree recurses.
 
+    While a cut list is configured, the session's file is read only as its entry holds
+    it, up to its byte: a Claude Code session's subagents are its subagent entries, each
+    with its byte as its size and the ones that no longer check out in
+    `unreadable_parts`; a Codex rollout's children are looked up among the list's
+    entries under the rollout's folder. A source the list doesn't hold, or whose entry
+    no longer checks out, and a harness it leaves out, is `unreadable` with why.
+
     Never raises for what the place holds or whether it can be read. Raises ValueError for
     something that is not a source, or an OpenCode source that names no session.
     """
-    source, bound = unpack(source)
+    try:
+        cut = configured_cut()
+    except ConfigError as exc:
+        return SubagentListing(plain_unpack(source)[0], UNREADABLE, str(exc))
+    if cut is not None:
+        return _cut_subagents(cut, source)
+    source, bound = plain_unpack(source)
     reader = SUBAGENT_READERS[source.harness]
     if reader in (_codex_subagents, _claude_subagents):
         return reader(source, bound)
     return reader(source)
+
+
+def _cut_subagents(cut: ConfiguredCut, item: Any) -> SubagentListing:
+    """`subagents` through the cut list: the parent read from its entry, up to its byte;
+    a Claude Code session's subagents are its subagent entries, a Codex rollout's
+    children are found among the list's entries."""
+    source, bound = plain_unpack(item)
+    reader = SUBAGENT_READERS[source.harness]
+    if reader is _no_subagents:
+        return reader(source)
+    if source.harness in cut.left_out:
+        return SubagentListing(source, UNREADABLE, _cut_refusal(
+            cut, source.harness, HarnessRoot(Path(source.path), LIVE)))
+    entry = cut.entry_for(source)
+    if entry is None:
+        return SubagentListing(source, UNREADABLE, cut.not_held(source.path))
+    check = check_cut([entry])[entry]
+    if check.reason is not None:
+        return SubagentListing(source, UNREADABLE, check.reason)
+    bound = entry.byte if bound is None else min(bound, entry.byte)
+    read = source._replace(path=check.path)
+    if source.harness == CODEX:
+        return _codex_subagents(read, bound, Path(entry.root))
+    if cowork.is_audit_source(read):
+        return _audit_subagents(read, bound)
+    wanted = entry.session.lower()
+    members = [e for e in cut.listed(CLAUDE, entry.root)
+               if e.role == "subagent" and e.session.lower() == wanted]
+    checks = check_cut(members)
+    entries = []
+    parts = []
+    for member in members:
+        found = checks[member]
+        labels = sidecar_labels(found.path or member.path)
+        if source.agent_id is not None and labels["parent_agent_id"] != source.agent_id:
+            continue
+        if found.reason is not None:
+            parts.append((member.rel_path, found.reason))
+            continue
+        entries.append(Subagent(agent_id=member.agent,
+                                source=Source(CLAUDE, found.path, member.session,
+                                              member.agent),
+                                size=member.byte, **labels))
+    entries.sort(key=lambda e: e.source.path)
+    if entries:
+        return SubagentListing(read, LISTED, entries=tuple(entries),
+                               unreadable_parts=tuple(parts))
+    if parts:
+        return SubagentListing(read, UNREADABLE,
+                               "; ".join(f"{path}: {why}" for path, why in parts),
+                               unreadable_parts=tuple(parts))
+    return SubagentListing(read, NONE)
 
 
 #: The subagent reader each harness uses.
@@ -1387,6 +1631,10 @@ def session_of(harness: str, root: str | os.PathLike,
     if harness == PI:
         return pi.session_id_of(parts[-1]) if len(parts) <= 2 else None
     held_in = root_kind(harness, root_path)
+    if held_in == CUT:
+        cut_root = next((hr for hr in harness_roots(harness)
+                         if os.path.normpath(hr.path) == os.path.normpath(root_path)), None)
+        held_in = cut_root.cut_from if cut_root is not None else LIVE
     if held_in == COWORK:
         for idx, segment in enumerate(parts[:cowork.MAX_DEPTH]):
             if cowork.LOCAL_SESSION_DIR.match(segment):

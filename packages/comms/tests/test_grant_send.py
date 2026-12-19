@@ -26,7 +26,8 @@ from moxi_comms.adapters.claude_shim import (first_hand, invocation_of, report_k
                                              report_kw)
 from moxi_comms.adapters.codex import CodexAdapter
 from moxi_comms.adapters.codex import _hand_args as codex_hand_args
-from moxi_comms.adapters.opencode import OpenCodeAdapter
+from moxi_comms.adapters.opencode_hosted import OpenCodeHostedAdapter
+from opencode_host_kit import OpenCodeSession
 from moxi_comms.client import DaemonClient, DaemonError, DaemonNoAnswer
 from moxi_comms.paths import daemon_socket
 from moxi_comms.record import AUTHOR_RESERVED, RecordError
@@ -586,29 +587,28 @@ def test_ordinary_mail_is_handed_without_the_invocation_parameter():
     assert port.got == [2] and port.queue == []
 
 
-def test_opencode_posts_the_digest_text_and_keeps_the_invocation_out_of_it():
-    posted = []
+def test_opencode_posts_the_digest_text_and_keeps_the_invocation_out_of_it(tmp_path):
+    class RecordingSession(OpenCodeSession):
+        def __init__(self):
+            super().__init__()
+            self.texts = []
 
-    class Http:
-        def json(self, method, path):
-            return 200, {}
+        def deliver(self, text, **kwargs):
+            self.texts.append(text)
+            return super().deliver(text, **kwargs)
 
-        def request(self, method, path, body):
-            posted.append((method, path, body))
-            return 200, {}
-
-    host = SimpleNamespace(
-        session_id="sess-1", http=Http(), _lock=threading.RLock(), pending={},
-        turn_open=False, failures=0, _streak_said=False,
-        digest_batch=lambda high: [], digest_ids=lambda high: ("1",))
-    host.ledger = SimpleNamespace(on_injected=lambda *args: None)
-    host._on_succeeded = lambda: OpenCodeAdapter._on_succeeded(host)
-    receipt = OpenCodeAdapter.deliver(host, "the digest", 1, RECIPIENT, 1, report="inv-9")
+    session = RecordingSession()
+    rig = SimpleNamespace(clock=time.time)
+    from opencode_host_kit import hosted_adapter
+    adapter, _ = hosted_adapter(rig, tmp_path, session=session, autoreconnect=False)
+    adapter.session = session
+    adapter.digest_ids = lambda high: ("1",)
+    adapter.digest_batch = lambda high: []
+    receipt = OpenCodeHostedAdapter.deliver(
+        adapter, "the digest", 1, RECIPIENT, 1, report="inv-9")
     assert receipt
-    method, path, body = posted[0]
-    assert method == "POST" and path == "/session/sess-1/prompt_async"
-    assert body["parts"] == [{"type": "text", "text": "the digest"}]
-    assert "inv-9" not in str(body)
+    assert session.texts == ["the digest"]
+    assert "inv-9" not in session.texts[0]
 
 
 # --------------------------------------------------------------------------- turns' route

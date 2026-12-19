@@ -124,8 +124,9 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
          values: dict | None = None, posture: str = "operator", slot: str = "3",
          project_key: str | None = None, identity: str | None = None,
          resume_of: str | None = None, preset_kind: str | None = None,
-         preset_name: str | None = None) -> str:
-    """A Claude launch's row made by `by`, under `posture`, started; its process this
+         preset_name: str | None = None, harness: str = "claude") -> str:
+    """A launch's row of `harness` (Claude's unless named) made by `by`, under `posture`,
+    started; its process this
     test's own when `live`, else one that has ended. A slot launch runs in `slot`. With
     `config_dir` the row records it as the session's `CLAUDE_CONFIG_DIR`, where
     `transcript` writes. With `claimed` its claim names this test's own process as the
@@ -139,10 +140,10 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
     me = proc.identity(os.getpid())
     slot = slot if target == "slot" else None
     # The values a resume replays: where the session ran, and how.
-    values = {"harness": "claude", "target": target, "cwd": cwd, "model": "opus",
+    values = {"harness": harness, "target": target, "cwd": cwd, "model": "opus",
               "posture": posture, **({"slot": slot} if slot else {}), **(values or {})}
     with launch_log(shell) as conn:
-        store.insert(conn, request_id=request_id, by=by, harness="claude",
+        store.insert(conn, request_id=request_id, by=by, harness=harness,
                      target=target, cwd=cwd, values=values, argv=["claude"], env={},
                      posture=posture, session_id=sid, slot=slot, base_env=base_env,
                      project_key=project_key, identity=identity, resume_of=resume_of,

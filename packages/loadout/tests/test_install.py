@@ -38,7 +38,7 @@ def test_install_places_skills_and_agents_for_each_harness(lo):
     kit.manifest(lo, '[user]\nskills = ["review"]\nagents = ["helper"]\n')
     before = install.status()
     assert before.code == 1
-    assert set(states(before).values()) == {"missing"}
+    assert set(states(before).values()) == {"missing", "off"}
     out = install.install()
     assert out.code == 0, out.text()
     assert kit.placed(kit.claude() / "review", lo / "skills" / "review")
@@ -52,11 +52,12 @@ def test_install_places_skills_and_agents_for_each_harness(lo):
     assert os.path.realpath(toml).startswith(os.path.realpath(stores.generated_dir()))
     assert 'name = "helper"' in toml.read_text()
     after = install.status()
-    assert after.code == 0 and set(states(after).values()) == {"ok"}
+    assert after.code == 0 and set(states(after).values()) == {"ok", "off"}
     assert any("dropped tools" in n for n in after.notes)
     records = ledger.read()["placed"]
     assert {(r["item"], r["harness"]) for r in records.values()} == {
-        ("review", "claude"), ("review", "codex"), ("helper", "claude"), ("helper", "codex")}
+        ("review", "claude"), ("review", "codex"), ("review", "pi"),
+        ("helper", "claude"), ("helper", "codex")}
 
 
 def test_harness_list_and_disabled_choose_the_harnesses(lo):
@@ -354,7 +355,7 @@ def test_a_held_item_is_kept_in_place_and_linked_relatively(lo, tmp_path):
     link = root / ".codex" / "skills" / "own"
     assert link_target(link) == os.path.join("..", "..", ".claude", "skills", "own")
     assert kit.placed(root / ".codex" / "agents" / "lead.toml")
-    assert set(states(install.status()).values()) == {"ok"}
+    assert set(states(install.status()).values()) == {"ok", "off"}
 
 
 def test_a_project_item_from_the_loadout_dir_is_not_the_projects_own(lo, tmp_path):
@@ -369,7 +370,7 @@ def test_a_project_item_from_the_loadout_dir_is_not_the_projects_own(lo, tmp_pat
     for _ in range(2):
         out = install.install()
         assert out.code == 0, out.text()
-        assert set(states(out).values()) == {"ok"}
+        assert set(states(out).values()) == {"ok", "off"}
     assert install.status().code == 0
     kit.skill(lo / "skills", "review", "Changed.\n")
     assert install.install().code == 0

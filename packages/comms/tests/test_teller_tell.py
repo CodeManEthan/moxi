@@ -557,7 +557,7 @@ def test_a_held_tell_stops_when_another_process_posts(tmp_path, monkeypatch, clo
 
 def test_a_tell_checks_each_line_it_reads_once(clock, comms, monkeypatch):
     """A tell folds each line of a read once. Counted, not timed: key checks against
-    the lines json parsed. The tell still parses the log many times over."""
+    the lines json parsed."""
     path = teller.record_path(MODULE)
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = []
@@ -577,5 +577,4 @@ def test_a_tell_checks_each_line_it_reads_once(clock, comms, monkeypatch):
     told = teller.tell(MODULE, "usage", ("queue", "new"), ["lead"], "hi", split=True,
                        to_queue_owner=True)
     assert told.state == "sent" and len(told.sends) == 2
-    assert len(parsed) >= 10 * len(rows)            # the reads left for a later reader
     assert len(checks) <= len(parsed) + 40, (len(checks), len(parsed))

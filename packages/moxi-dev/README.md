@@ -224,7 +224,7 @@ A file under a package is a test when a directory below the package is named `te
   line prints the root alone (`home folder /home/`), and a segment of a file's path
   that holds one prints as `<private name>`. An empty list finds nothing; a
   list secrets can't read stops the check with exit 2 (`moxi config secrets check`
-  says why).
+  says why), and so does a moxi-dev installed without moxi-secrets, which reads the list.
 - a package-manager command in any file: apt-get, apt, aptitude, dnf, yum, zypper,
   pacman, apk, brew, port, snap, flatpak, choco, winget or scoop, by its name or called
   from a folder (`/usr/bin/apt-get`), followed by a verb such as install, remove,
@@ -482,7 +482,7 @@ holds them:
   comma where the other entries have one, a blank or less-indented line, and a block
   left open, ended without a start or started inside another. It also refuses a heading
   in the package's `README.md` that starts with a number, outside code fences, which it
-  reads with `release.prose_lines`, as the release step reads links.
+  reads with `prose.prose_lines`, as the release step reads links.
 - `unguarded(repo_root)` names each package under `packages/` that holds a marked block
   and no `tests/test_keep_sorted.py`.
 - `check(package_dir)` is both.
@@ -560,8 +560,14 @@ check whose changed paths hold a web input (a package's `web/` files, `tools/web
 root's npm lock) or a built file (under a package's `src/moxi_<name>/web/`): then its
 line says the change touched web inputs or built files, and it reads `web fail` and
 fails, since it could not check that change. Under `--full`, and under `--package`, which
-checks the named packages rather than the change, it reads `web skipped`. As a pre-commit
-hook it reads the index and
+checks the named packages rather than the change, it reads `web skipped`. Once the compare
+passes, a scoped check whose changed paths hold a web input, and a `--full` check, run
+every web workspace's Node tests with `npm test --workspaces --if-present`, the line the
+merge queue's web job runs, so a change to one page also runs the tests of every page that
+reads its sources; a failing test reads `web fail` and stops the check before the sync. A
+check whose changes hold no web input, and a `--package` check without `--full`, run no
+Node tests. The pre-check's stamps part hands the step its changed paths, so it runs the
+Node tests exactly when the check would. As a pre-commit hook it reads the index and
 checks only the pages the commit touches, so a commit that touches no page is never
 stopped by one. To install it, put this in `.git/hooks/pre-commit` and make it executable:
 

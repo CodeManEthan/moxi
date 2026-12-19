@@ -1,11 +1,14 @@
 """Reading one source's records: `records`, `records_back`, `last_request`,
 `records_since` and `window`.
 
-Every read takes a `Source` (or a listing entry, which also bounds the read at the size the
-listing saw) and returns its records with the session's `Header` from the same snapshot: a
-file read takes the size from the open handle once and reads no byte past it, and an
-OpenCode read runs in one read transaction. A read that cannot open or read its source
-raises `Unreadable`; it never stands for an empty read.
+Every read takes a `Source` (or a listing entry, a hit or a `locate` result, which also
+bounds the read at the size it carries) and returns its records with the session's `Header`
+from the same snapshot: a file read takes the size from the open handle once and reads no
+byte past it, and an OpenCode read runs in one read transaction. A read that cannot open or
+read its source raises `Unreadable`; it never stands for an empty read. While sessions'
+config names a cut list, every read stops at its entry's byte, from the file the entry
+checks out at, and one the list doesn't hold or whose entry no longer checks out raises
+`Unreadable` with why (`source.unpack`).
 
 * `records` streams every record forward, one line or one message at a time.
 * `records_back` maps the newest lines first, for a question about the end of a session.
@@ -33,7 +36,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import json
 import os
 from collections import deque
@@ -41,6 +43,8 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO
+
+from moxi import files
 
 from . import antigravity, claude, codex, cowork, grok, muse, pi
 from .errors import Unreadable
@@ -54,8 +58,8 @@ from .source import Header, Source, file_header, opencode_header, sessions_root_
 CURSOR_VERSION = 1
 
 #: How many bytes from a file's start the cursor's fingerprint covers (fewer while the
-#: file is shorter).
-FINGERPRINT_BYTES = 4096
+#: file is shorter): the core reader's head.
+FINGERPRINT_BYTES = files.HEAD_BYTES
 
 #: The backward read's block and byte limit, and `window`'s limit.
 BLOCK = 65536
@@ -346,7 +350,11 @@ FEEDS = {CLAUDE: "file", CODEX: "file", OPENCODE: "database", MUSE: "file",
          GROK: "file", ANTIGRAVITY: "file", PI: "file"}
 
 def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, prompt_id: str | None = None, open_key: str | None = None,
-            state: codex.State | None = None, loads: claude.SkillLoads | None = None):
+            state: codex.State | None = None, loads: claude.SkillLoads | None = None,
+            linked: bool = False, provider: Any = None):
+    """The mapper for one read of `source`. `linked` marks a whole forward read: only it
+    hands Antigravity's mapper the transcript's path, so only it reads the subagent
+    tracking files beside it."""
     mapper = MAPPERS[source.harness]
     if mapper is claude.Mapper:
         if cowork.is_audit_source(source):
@@ -360,9 +368,15 @@ def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, pr
         return codex.Mapper(session_id=source.session_id, agent_id=source.agent_id,
                             keep_raw=keep_raw, state=state, kinds=wanted,
                             sessions_root=sessions_root_of(source.path))
-    if mapper in (muse.Mapper, grok.Mapper, antigravity.Mapper):
-        return mapper(session_id=source.session_id, agent_id=source.agent_id,
-                      keep_raw=keep_raw)
+    if mapper is antigravity.Mapper:
+        return antigravity.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                                  keep_raw=keep_raw, path=source.path if linked else None)
+    if mapper is muse.Mapper:
+        return muse.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                           keep_raw=keep_raw, provider=provider)
+    if mapper is grok.Mapper:
+        return grok.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                           keep_raw=keep_raw)
     if mapper is pi.Mapper:
         # The path lets a read that starts past line 1 read the head a fork is read by.
         return pi.Mapper(session_id=source.session_id, agent_id=source.agent_id,
@@ -400,9 +414,10 @@ def _feed(source: Source, mapper: Any, data: bytes, wanted: frozenset[str] | Non
 
 
 def _file_records(source: Source, handle: BinaryIO, end: int,
-                  wanted: frozenset[str] | None, *, keep_raw: bool) -> Iterator[Record]:
+                  wanted: frozenset[str] | None, *, keep_raw: bool,
+                  linked: bool = False) -> Iterator[Record]:
     try:
-        mapper = _mapper(source, keep_raw=keep_raw, wanted=wanted)
+        mapper = _mapper(source, keep_raw=keep_raw, wanted=wanted, linked=linked)
         handle.seek(0)
         offset = 0
         number = 0
@@ -462,7 +477,9 @@ def records(source: Any, *, kinds: Iterable[str] | None = None,
         return Read(OPENCODE, _Once(value=opencode_header(src, row)), stream(), snap.close)
     handle, st, end = _open(src, bound)
     return Read(src.harness, _Once(_lazy_header(src, st.st_dev, st.st_ino, end)),
-                _file_records(src, handle, end, wanted, keep_raw=keep_raw), handle.close)
+                _file_records(src, handle, end, wanted, keep_raw=keep_raw,
+                              linked=wanted is None or "unmapped" in wanted),
+                handle.close)
 
 
 # --- the backward read ---------------------------------------------------------------------
@@ -827,6 +844,47 @@ def _merged(loads: list[Record], others: Iterator[Record]) -> Iterator[Record]:
     yield from loads[at:]
 
 
+def _muse_provider_before(src: Source, *, window_start: int, block: int,
+                          fallback: Any) -> Any:
+    """The Muse provider in force at `window_start`: the newest provider line before
+    it, or `fallback` (the header's provider) when there is none.
+
+    The scan reads backward in `block`-byte blocks and stops at the first
+    `run.model.configured` or `runtime.session.metadata` line whose record names a
+    provider, so in a session whose runs configure their model it stops just before
+    the window; only a session with no such line before the window is scanned back
+    to its start, where the fallback applies anyway.
+    """
+    if window_start <= 0:
+        return fallback
+    try:
+        scan = read_back(src.path, block=block, limit=window_start,
+                         end=window_start, offsets=True)
+    except OSError as exc:
+        raise _cannot(src, exc) from exc
+    try:
+        for raw, _unterminated, _offset in scan:
+            if b"run.model.configured" not in raw \
+                    and b"runtime.session.metadata" not in raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(entry, dict) \
+                    or entry.get("payload_type") not in (
+                        "run.model.configured", "runtime.session.metadata"):
+                continue
+            payload = entry.get("payload")
+            record = payload.get("record") if isinstance(payload, dict) else None
+            provider = record.get("provider_id") if isinstance(record, dict) else None
+            if isinstance(provider, str):
+                return provider
+    finally:
+        scan.close()
+    return fallback
+
+
 def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
                block: int, limit: int, read_head: bool, keep_raw: bool) -> Back:
     if src.harness in (MUSE, GROK, ANTIGRAVITY, PI):
@@ -842,7 +900,19 @@ def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
         def simple_stream() -> Iterator[Record]:
             try:
                 lines = list(reader)
-                mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
+                provider = None
+                if src.harness == MUSE and reader.ended != START:
+                    # The limit stopped before line 1, so the mapper never meets
+                    # the lines that name the provider; seed it with the provider
+                    # in force at the window's first line.
+                    fallback = header.get().extra.get("provider_id")
+                    provider = _muse_provider_before(
+                        src, window_start=min(
+                            (offset for _raw, _unterminated, offset in lines),
+                            default=0),
+                        block=block, fallback=fallback) if lines else fallback
+                mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted,
+                                 provider=provider)
                 mapped: list[Record] = []
                 for raw, unterminated, offset in reversed(lines):
                     mapped.extend(mapper.feed(raw, line=numbers.number(offset),
@@ -956,7 +1026,11 @@ def records_back(source: Any, *, kinds: Iterable[str] | None = None, block: int 
     line.
 
     A Claude request's `final` is true when a newer line belongs to another request or ends
-    the turn. With `read_head`, line 1 is read first and its records are `Back.first`. An
+    the turn. A Muse request carries the provider a whole read gives it even when `limit`
+    stops the read before line 1: the seed is the newest provider line before the window
+    (the head's metadata line, or a later model-configured line), with the header's
+    provider when there is none.
+    With `read_head`, line 1 is read first and its records are `Back.first`. An
     unterminated last line that does not decode is a `malformed` record with
     `unterminated` true. An OpenCode session is read whole, in one read transaction, and
     its records come in the exact reverse of a forward read's order. Raises Unreadable
@@ -1096,7 +1170,11 @@ def _file_cursor(obj: dict, harness: str) -> dict | None:
         out = dict(obj)
         out["loads"] = claude.SkillLoads.from_json(obj.get("loads"))
         return out
-    if harness in (MUSE, GROK, ANTIGRAVITY, PI):
+    if harness == MUSE:
+        if not _optional_str(obj.get("provider", 0)):
+            return None
+        return dict(obj)
+    if harness in (GROK, ANTIGRAVITY, PI):
         return dict(obj)
     try:
         state = codex.State.from_json(obj.get("state"))
@@ -1119,10 +1197,12 @@ def records_since(source: Any, cursor: str | None = None, *,
 
     A file: a batch never hands back a line an earlier batch read, and an append never
     reads as a rewrite. A file smaller than the size the cursor saw, another file at the
-    path (its `dev` and `ino`), or other bytes at its start (a hash over up to its first
-    4 KiB) is a rewrite: the read starts over with `reset` true. An unterminated last line
-    is left for a later call. `max_bytes` bounds one call, but a call always reads at
-    least one complete line. With nothing new, the call is one stat and one 4 KiB read.
+    path (its `dev` and `ino`; an `ino` that reads 0 on either side is unknown and leaves
+    it to the other checks), or other bytes at its start (a hash over up to its first
+    4 KiB) is a rewrite: the read starts over with `reset` true. The file is read through
+    the core's `files.open_onward`. An unterminated last line is left for a later call.
+    `max_bytes` bounds one call, but a call always reads at least one complete line. With
+    nothing new, the call is one stat and one 4 KiB read.
 
     A Claude request no later line has ended comes with `final` false; if a later batch
     reads more lines of it, that batch hands it on again, and if a later batch sees it
@@ -1135,6 +1215,10 @@ def records_since(source: Any, cursor: str | None = None, *,
     cursor written by a read that did not ask for loads holds none of that, so a read
     asking for them from it starts over, with `reset` true. A Cowork `audit.jsonl` log
     gives no loads, so its cursor is kept.
+
+    A Muse cursor carries the session's provider, so a resumed batch's requests carry
+    the provider a whole read gives; a Muse cursor that holds none starts over, with
+    `reset` true.
 
     OpenCode: the source is the database, and the session when `session_id` is set (None
     reads the whole database). A batch returns, whole, every message new or changed since
@@ -1163,69 +1247,66 @@ def records_since(source: Any, cursor: str | None = None, *,
         # A cursor read without loads holds none of the load state (skill list, fork
         # flags, open calls). Start at the beginning when a caller first adds the kind.
         fields, reset = None, True
-    handle, st, end = _open(src, bound)
-    with handle:
-        try:
-            return _file_since(src, handle, st, end, fields, reset=reset, cursor=cursor, wanted=wanted,
-                               max_bytes=max_bytes, keep_raw=keep_raw)
-        except OSError as exc:
-            if isinstance(exc, Unreadable):
-                raise
-            raise _cannot(src, exc) from exc
+    _refuse_compressed(src)
+    mark = None if fields is None else files.Mark(
+        fields["dev"], fields["ino"], fields["size"], fields["offset"], fields["fp_len"],
+        fields["fp"], 0, "")
+    try:
+        with files.open_onward(src.path, mark, bound=bound) as onward:
+            return _file_since(src, onward, fields, reset=reset, cursor=cursor,
+                               wanted=wanted, max_bytes=max_bytes, keep_raw=keep_raw)
+    except OSError as exc:
+        if isinstance(exc, Unreadable):
+            raise
+        raise _cannot(src, exc) from exc
 
 
-def _file_since(src: Source, handle: BinaryIO, st: os.stat_result, end: int,
-                fields: dict | None, *, reset: bool, cursor: str | None,
-                wanted: frozenset[str] | None, max_bytes: int | None,
+def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset: bool,
+                cursor: str | None, wanted: frozenset[str] | None, max_bytes: int | None,
                 keep_raw: bool) -> Batch:
-    head = handle.read(min(FINGERPRINT_BYTES, end))
-    if fields is not None:
-        same = ((st.st_dev, st.st_ino) == (fields["dev"], fields["ino"])
-                and end >= fields["size"]
-                and hashlib.sha256(head[:fields["fp_len"]]).hexdigest() == fields["fp"])
-        if not same:
-            fields, reset = None, True
+    """The batch read onward from the cursor's `fields`, through the core's forward
+    reader. The reader checks the file is the one the cursor was read from (its `dev` and
+    `ino`, where neither reads 0; its size; the hash of its head) and otherwise reads it
+    from the start, with `reset` true."""
+    st, end = onward.stat, onward.end
+    if fields is not None and not onward.same:
+        fields, reset = None, True
     if fields is not None and end == fields["size"] and fields["complete"]:
         return Batch(records=(), cursor=cursor, reset=False, complete=True, closed=(),
                      gone=None, header=None)
 
     if fields is None:
-        offset, number = 0, 0
+        number = 0
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
     elif src.harness == CLAUDE:
-        offset, number = fields["offset"], fields["line"]
+        number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, prompt_id=fields.get("prompt_id"),
                          open_key=fields.get("open_key"), loads=fields["loads"])
     elif src.harness == CODEX:
-        offset, number = fields["offset"], fields["line"]
+        number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, state=fields["state"])
+    elif src.harness == MUSE:
+        number = fields["line"]
+        mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted,
+                         provider=fields.get("provider"))
     else:
-        offset, number = fields["offset"], fields["line"]
+        number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
 
     out: list[Record] = []
-    taken = 0
-    complete = True
-    handle.seek(offset)
     # The loop is the whole cost of a long read, so the per-line steps are bound once.
-    readline, feed = handle.readline, mapper.feed
+    # The reader yields complete lines only, leaving one still being written for later.
+    feed = mapper.feed
     skip = _skipper(src, mapper, wanted)
-    while offset < end:
-        data = readline(end - offset)
-        if not data or not data.endswith(b"\n"):
-            break                                  # a line still being written
-        if max_bytes is not None and taken and taken + len(data) > max_bytes:
-            complete = False
-            break
+    for start, data in onward.lines(max_bytes=max_bytes):
         number += 1
-        start, offset = offset, offset + len(data)
-        taken += len(data)
         if skip is not None and skip(data):
             continue
         got = feed(data, line=number, offset=start)
         if got:
             out.extend(got if wanted is None else [r for r in got if r.kind in wanted])
-    if src.harness == GROK and mapper.held:
+    offset, complete = onward.position, onward.complete
+    if src.harness in (GROK, MUSE) and mapper.held:
         offset = mapper.held_offset
         number = mapper.held_line - 1
         complete = False
@@ -1234,10 +1315,11 @@ def _file_since(src: Source, handle: BinaryIO, st: os.stat_result, end: int,
 
     yielded = {r.request_id for r in out if r.kind == "request"}
     closed = tuple(key for key in mapper.closed if key not in yielded)
+    mark = onward.mark(position=offset)
     new: dict[str, Any] = {
-        "v": CURSOR_VERSION, "harness": src.harness, "dev": st.st_dev, "ino": st.st_ino,
-        "size": end, "offset": offset, "line": number, "complete": complete,
-        "fp_len": len(head), "fp": hashlib.sha256(head).hexdigest(),
+        "v": CURSOR_VERSION, "harness": src.harness, "dev": mark.dev, "ino": mark.ino,
+        "size": mark.end, "offset": mark.position, "line": number, "complete": complete,
+        "fp_len": mark.head_bytes, "fp": mark.head,
     }
     prompt_ids: tuple[str, ...] = ()
     if src.harness == CLAUDE:
@@ -1248,6 +1330,8 @@ def _file_since(src: Source, handle: BinaryIO, st: os.stat_result, end: int,
         prompt_ids = tuple(mapper.started)
     elif src.harness == CODEX:
         new["state"] = mapper.state.to_json()
+    elif src.harness == MUSE:
+        new["provider"] = mapper.provider if isinstance(mapper.provider, str) else None
     return Batch(records=tuple(out), cursor=_encode(new), reset=reset, complete=complete,
                  closed=closed, gone=None,
                  header=_Once(_lazy_header(src, st.st_dev, st.st_ino, end)),

@@ -11,7 +11,7 @@ import pytest
 from moxi_dev.testing import toml_string
 from conftest import write_config
 
-from moxi_sessions import codex
+from moxi_sessions import api, codex
 from moxi_sessions.find import (HIT, LISTED, MISS, NONE, UNREADABLE, find, sources,
                                 subagents)
 from moxi_sessions.shape import UNKNOWN
@@ -133,6 +133,7 @@ def test_found_as_dict(projects):
                               "compressed": False}],
                     "probes": [{"root": str(projects), "outcome": HIT, "held_in": "live",
                                 "hits": data["hits"]}]}
+    assert find("claude", SESSION, root=projects).hits[0].size is None
 
 
 # --- find: Codex ---------------------------------------------------------------------------
@@ -551,6 +552,27 @@ def test_codex_a_nested_spawn_is_listed_by_the_thread_that_spawned_it(rollouts):
     assert (entry.description, entry.tool_use_id, entry.spawn_depth,
             entry.parent_agent_id) == ("/root/explore/look", "call_spawn_g", 2, CHILD)
     assert subagents(nested.entries[0]).state == NONE
+
+
+def test_through_a_cut_list_a_codex_child_is_found_among_its_entries_with_its_byte(
+        rollouts, tmp_path, own_config):
+    r = rollout(rollouts)
+    child = spawned(r.spawn(CHILD, "explore", call_id="call_spawn_a"))
+    r.write()
+    cut_list = tmp_path / "cut-list.jsonl"
+    write_config(own_config, f"[codex]\nsessions = {toml_string(str(rollouts))}\n")
+    api.make_cut_list(child.clock + 3600, cut_list, harnesses=["codex"])
+    byte = os.stat(child.path).st_size
+    child.request()
+    child.flush()
+    write_config(own_config, f"cut_list = {toml_string(str(cut_list))}\n"
+                             f"[codex]\nsessions = {toml_string(str(rollouts))}\n")
+
+    listing = subagents(Source("codex", str(r.path), THREAD))
+    assert listing.state == LISTED
+    (entry,) = listing
+    assert (entry.agent_id, entry.size) == (CHILD, byte)
+    assert entry.size < os.stat(child.path).st_size
 
 
 def test_the_docs_say_how_deep_each_harness_listing_goes():
