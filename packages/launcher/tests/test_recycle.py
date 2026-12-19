@@ -1528,13 +1528,13 @@ def test_a_stamped_crossing_on_a_log_newer_than_the_code_is_told_and_writes_noth
 
 
 def test_a_newer_log_is_read_while_another_process_writes_it(newer):
-    writer = sqlite3.connect(newer.db, isolation_level=None)
-    writer.execute("BEGIN IMMEDIATE")
+    writer_conn = sqlite3.connect(newer.db, isolation_level=None)
+    writer_conn.execute("BEGIN IMMEDIATE")
     try:
         assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
     finally:
-        writer.execute("ROLLBACK")
-        writer.close()
+        writer_conn.execute("ROLLBACK")
+        writer_conn.close()
 
 
 def test_a_nested_session_on_a_newer_log_gets_no_line(newer):
