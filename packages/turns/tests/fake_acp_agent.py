@@ -75,11 +75,13 @@ for line in sys.stdin:
               "error": {"code": -32000, "message": "Authentication required"}})
         continue
     if method == "initialize" and (auth := os.environ.get("FAKE_ACP_AUTH_METHODS")):
-        # An agent that names itself by its sign-in methods and sends no agentInfo.
+        # An agent that sends no agentInfo and names its own extensions, as Grok does.
+        marks = {} if os.environ.get("FAKE_ACP_NO_MARKS") else {
+            "_meta": {"x.ai/hooks": {}, "x.ai/fs_notify": True}}
         result(request_id, {
             "protocolVersion": 1, "authMethods": [{"id": one} for one in auth.split(",")],
             "agentCapabilities": {"loadSession": True, "sessionCapabilities": {
-                "close": {}, "resume": {}}}})
+                "close": {}, "resume": {}}, **marks}})
         continue
     if method == "initialize":
         bad = os.environ.get("FAKE_ACP_BAD")

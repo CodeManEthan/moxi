@@ -204,6 +204,13 @@ class OffPostureFile(Refused):
     code = "off-posture"
 
 
+class GuardMissed(Refused):
+    """An ACP launch where a setting of the person's lets calls that a guard covers run
+    without asking, so the guard would not judge them. `--off-posture` does not lift it."""
+
+    code = "guard-missed"
+
+
 class NotYet(Refused):
     """A launch shape the links it needs do not take yet."""
 
@@ -3603,9 +3610,30 @@ def check_posture_files(harness: str, cwd: str, env: Mapping[str, str]) -> None:
         return
     reason = check(cwd, env)
     if reason:
-        raise OffPostureFile("target", f"{harness} over ACP would run off its default "
-                             f"permission posture: {reason}",
+        raise OffPostureFile("target", f"{harness} over ACP can't be shown to run in its "
+                             f"default permission posture: {reason}",
                              "launch with --off-posture to allow it, or change that file")
+
+
+def check_acp_guards(harness: str, cwd: str, env: Mapping[str, str]) -> tuple[str, ...]:
+    """The lines an ACP launch in `cwd` shows for the guards that miss some of the harness's
+    calls, as its profile's `reach` says them. Refuses the launch where a setting of the
+    person's keeps calls from a guard that is on."""
+    read = getattr(acp_profile(harness), "reach", None)
+    reach = read(cwd, env) if callable(read) else None
+    if reach is None:
+        return ()
+    if reach.refuse:
+        raise GuardMissed("target", reach.refuse,
+                          "change the setting it names, turn the guard off, or launch with "
+                          "another target")
+    return (reach.said,) if reach.said else ()
+
+
+def acp_takes_off_posture(harness: str) -> bool:
+    """Whether the ACP host checks this harness's files before each session it opens, so a
+    launch that allows another posture has to tell it."""
+    return callable(getattr(acp_profile(harness), "off_posture", None))
 
 
 def _check_launch_rule(harness: str, values: Mapping[str, object]) -> None:
@@ -3656,6 +3684,7 @@ __all__ = [
     "ChildTable",
     "ERROR",
     "FILLED",
+    "GuardMissed",
     "HEADLESS_EXIT",
     "INBOX",
     "INLINE_TEXT",
@@ -3689,7 +3718,9 @@ __all__ = [
     "UnknownProject",
     "Unsaved",
     "WARNING",
+    "acp_takes_off_posture",
     "check",
+    "check_acp_guards",
     "check_posture_files",
     "check_preset",
     "check_resume_brief",

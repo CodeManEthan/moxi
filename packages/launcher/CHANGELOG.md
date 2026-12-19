@@ -5,8 +5,11 @@
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an
   exported `GROK_SANDBOX`, refuses a chosen row it can't carry and shows a default one as not
   applied. A launch, a resume or a relaunch over ACP is refused (`off-posture`) when a file the
-  harness reads, such as a `.claude/settings.json` with a `defaultMode`, would change its
-  permission mode; `--off-posture` allows it.
+  harness reads, such as a `.claude/settings.json` with a `defaultMode` or Grok's own
+  `config.toml` with a `permission_mode`, would change its permission mode; `--off-posture`
+  allows it. A launch is refused (`guard-missed`) when a mode or an allow rule of yours lets
+  calls that a guard covers run without asking, and a guard that misses calls Grok never asks
+  about is named in a warning.
 - A queued slot run held at a screen nobody answers is now ended by its waiter after
   `queue.held_screen_end_s` (1800 seconds by default; 0 only tells, otherwise read as
   60 to 86400) and its job fails `held-screen`, naming the screen, never later than

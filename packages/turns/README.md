@@ -115,17 +115,24 @@ with its first words and ends on Grok's own notice. Over ACP Grok refuses a sess
 extra folders, and an answer that rejects a call once ends the whole turn.
 
 Over ACP Grok asks permission only for some calls. A read, a read-only shell command and a
-call your own rules allow run without asking, a subagent's too, so no guard judges them. A
-guard that is on and has a `grok` or `acp` entry therefore refuses a Grok launch, which names
-it, unless it is an ask-step guard with an `acp` entry that isn't for subagents only. A guard
-with neither entry judges nothing on Grok: the launch and `moxi doctor turns` name it.
+call an earlier "always allow" answer covers run without asking, a subagent's too, so no guard
+judges them. A guard with no `acp` entry judges nothing on Grok, since a permission request
+gives only a call's kind, and neither does one for subagents only. None of that refuses a
+launch: the launch and `moxi doctor turns` name those guards and say why. A launch and a clear
+are refused where a setting of yours lets calls that a guard covers run without asking: a
+permission mode, or an allow rule in a Claude Code settings file, in your Grok `config.toml`
+or in a project's `.grok/config.toml`. The refusal names the guard and the setting.
 
-Grok takes its permission mode from its own config and from Claude Code's settings files, and
-shows it nowhere over ACP. The profile's `off_posture` reads those settings files: your own,
-those of the folder and of each one above it to the repository's root, and the managed one.
-The launcher refuses on a `defaultMode` of `acceptEdits`, `auto`, `bypassPermissions`,
-`dontAsk` or `plan`. Grok's own `config.toml` is not read, so a permission mode you set there
-applies unseen.
+Grok takes its permission mode from its own config and from Claude Code's settings files when
+a session opens, and shows it nowhere over ACP. The profile's `off_posture` reads those
+settings files: your own, those of the folder and of each one above it to the repository's
+root, and the managed one. It also reads `permission_mode` under `[ui]` in your Grok
+`config.toml`, under `GROK_HOME` or `~/.grok`. The launcher refuses a launch, and the host a
+new session, a resume or a clear, on a `defaultMode` of `acceptEdits`, `auto`,
+`bypassPermissions`, `dontAsk` or `plan`, on a `permission_mode` of `always-approve` or `auto`,
+and on a `config.toml` that can't be read. `--off-posture` allows all of these. Grok's
+`managed_config.toml` and `requirements.toml`, and the older `approval_mode` and `yolo` keys,
+are not read, so a mode set there applies unseen.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a

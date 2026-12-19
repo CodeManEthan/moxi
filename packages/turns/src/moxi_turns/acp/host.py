@@ -22,7 +22,7 @@ from moxi_turns.results import Agent, Agents, Passed, Ran, Refused, StopFacts
 
 from . import mcp
 from .chat import Chat
-from .profiles import Profile, get
+from .profiles import GuardReach, Profile, get
 from .wire import AcpError, Connection, ProtocolError, Reply
 
 OUTCOMES = {
@@ -35,6 +35,9 @@ OUTCOMES = {
 WORK_UPDATES = frozenset({"agent_message_chunk", "agent_thought_chunk", "plan", "tool_call"})
 #: ACP's error code for a call that needs a sign-in first.
 AUTH_REQUIRED = -32000
+#: How long an agent that failed `initialize` gets to end, to tell one that stopped at its
+#: start from a program that speaks something else.
+START_END_WAIT_S = 2
 METADATA_UPDATES = frozenset({
     "available_commands_update",
     "config_option_update",
@@ -81,7 +84,7 @@ class AcpHost(Harness):
                  env: Mapping[str, str] | None = None, resume: str | None = None,
                  instructions: str | None = None,
                  launch: Mapping[str, object] | None = None,
-                 needs_guards: bool = False):
+                 needs_guards: bool = False, off_posture: bool = False):
         self.profile = profile
         self.name = profile.name
         self.cwd = os.path.abspath(cwd)
@@ -122,6 +125,7 @@ class AcpHost(Harness):
         self._sessions_resolved = profile.sessions
         self.mcp = mcp.Plan()
         self.needs_guards = needs_guards
+        self.off_posture = off_posture
         self.guards = None
         self.exit_warning: str | None = None
         self._interactions: dict[str, dict] = {}
@@ -169,7 +173,8 @@ class AcpHost(Harness):
         argv = self.profile.argv(settings, self.env)
         if not argv:
             raise ValueError(f"the {self.profile.title} ACP command is empty")
-        self._check_guard_reach()
+        self._check_session_files()
+        self._say_guard_reach()
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
@@ -188,9 +193,9 @@ class AcpHost(Harness):
         try:
             initialized = self._call("initialize", self._initialize_params())
         except (AcpError, ProtocolError) as exc:
-            if self.profile.auth_method is None:
+            if self.profile.is_agent is None:
                 raise
-            raise ProtocolError(f"{self._wrong_agent(argv)} ({exc})") from exc
+            raise ProtocolError(f"{self._no_answer(argv, process)} ({exc})") from exc
         if not isinstance(initialized, dict):
             raise ProtocolError("initialize returned no object")
         selected = initialized.get("protocolVersion")
@@ -205,8 +210,7 @@ class AcpHost(Harness):
         self.auth_methods = tuple(
             str(item.get("id")) for item in auth
             if isinstance(item, dict) and item.get("id")) if isinstance(auth, list) else ()
-        if self.profile.auth_method is not None \
-                and self.profile.auth_method not in self.auth_methods:
+        if self.profile.is_agent is not None and not self.profile.is_agent(initialized):
             raise ProtocolError(self._wrong_agent(argv))
         if self.profile.server_name and self.agent_info.get("name") != self.profile.server_name:
             raise ProtocolError(f"expected {self.profile.server_name}, got "
@@ -240,19 +244,41 @@ class AcpHost(Harness):
                 f"may have that name: name {self.profile.title}'s own command for "
                 f"{self.name} in turns' acp.commands")
 
-    def _check_guard_reach(self) -> None:
-        """Refuse the launch when a guard that is on would miss calls it covers, and say
-        which guards judge nothing on this harness."""
+    def _no_answer(self, argv: tuple[str, ...], process: subprocess.Popen) -> str:
+        """Why `initialize` failed: the program ended first, or it is another one."""
+        try:
+            code = process.wait(timeout=START_END_WAIT_S)
+        except subprocess.TimeoutExpired:
+            return self._wrong_agent(argv)
+        return (f"{argv[0]} ended with status {code} before it answered; what it printed is "
+                f"in this launch's log, above this line. If it is not {self.profile.title}, "
+                f"name {self.profile.title}'s own command for {self.name} in turns' "
+                "acp.commands")
+
+    def _check_session_files(self) -> None:
+        """Refuse to open a session where the files the harness reads as it opens one take
+        it off the default posture, unless the launch allows that, or keep calls from a
+        guard that is on."""
+        check = self.profile.off_posture
+        reason = None if check is None or self.off_posture else check(self.cwd, self.env)
+        if reason:
+            raise ValueError(f"{self.profile.title} can't be shown to ask permission as it "
+                             f"does by default: {reason}; change that file, or launch with "
+                             "--off-posture to allow it")
+        reach = self._guard_reach()
+        if reach is not None and reach.refuse is not None:
+            raise ValueError(reach.refuse)
+
+    def _guard_reach(self) -> GuardReach | None:
         loaded = self.guards.loaded if self.guards is not None else None
         if self.profile.guard_reach is None or loaded is None:
-            return
-        reach = self.profile.guard_reach(loaded.on)
-        if reach.refuse is not None:
-            raise ValueError(reach.refuse)
-        if reach.idle:
-            print(f"moxi-turns-acp-host: these guards are on and judge nothing on "
-                  f"{self.profile.title}: {', '.join(reach.idle)}",
-                  file=sys.stderr, flush=True)
+            return None
+        return self.profile.guard_reach(loaded.on, self.cwd, self.env)
+
+    def _say_guard_reach(self) -> None:
+        reach = self._guard_reach()
+        if reach is not None and reach.said is not None:
+            print(f"moxi-turns-acp-host: {reach.said}", file=sys.stderr, flush=True)
 
     def _initialize_params(self) -> dict:
         capabilities = {"elicitation": {"form": {}}, "plan": {}, "subagents": {}}
@@ -581,6 +607,7 @@ class AcpHost(Harness):
             return
         if request.name == "clear":
             try:
+                self._check_session_files()
                 if self._sessions.close:
                     self._call("session/close", {"sessionId": self.session_id})
                 self._first_prompt_context = None
@@ -1153,9 +1180,19 @@ class AcpHost(Harness):
                                f"{timeout_s:g} s") from exc
         except AcpError as exc:
             if exc.code == AUTH_REQUIRED and self.profile.sign_in_with is not None:
-                raise ValueError(f"{self.profile.title} is not signed in: "
-                                 f"{self.profile.sign_in_with}") from exc
+                raise ValueError(self._signed_out()) from exc
             raise
+
+    def _signed_out(self) -> str:
+        """Why the agent wants a sign-in: it did not take the API key it has, or it has
+        neither a key nor a sign-in."""
+        title, names = self.profile.title, self.profile.key_env
+        given = next((name for name in names if self.env.get(name)), None)
+        if given is not None:
+            return (f"{title} did not accept the API key in {given}: check that key, or "
+                    f"{self.profile.sign_in_with}")
+        key = f", or set {names[0]}" if names else ""
+        return f"{title} is not signed in: {self.profile.sign_in_with}{key}"
 
     def _request(self, method: str, params: object = None) -> Future:
         return self._connection.request(method, params)
@@ -1173,11 +1210,12 @@ class AcpHost(Harness):
 def launch(profile: Profile, *, cwd: str | os.PathLike, env: Mapping[str, str] | None = None,
            resume: str | None = None, instructions: str | None = None,
            launch_options: Mapping[str, object] | None = None,
-           needs_guards: bool = False) -> tuple[AcpHost, Endpoint]:
+           needs_guards: bool = False,
+           off_posture: bool = False) -> tuple[AcpHost, Endpoint]:
     """Create, open and start one ACP endpoint."""
     host = AcpHost.of(profile)(profile, cwd=cwd, env=env, resume=resume,
                                instructions=instructions, launch=launch_options,
-                               needs_guards=needs_guards)
+                               needs_guards=needs_guards, off_posture=off_posture)
     endpoint = Endpoint(host, env=host.env)
     endpoint.prepare()
     try:
@@ -1201,6 +1239,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume")
     parser.add_argument("--instructions-file")
     parser.add_argument("--needs-guards", action="store_true")
+    parser.add_argument("--off-posture", action="store_true")
     args = parser.parse_args(argv)
     instructions = Path(args.instructions_file).read_text(encoding="utf-8") \
         if args.instructions_file else None
@@ -1212,7 +1251,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _host, endpoint = launch(get(args.harness), cwd=args.cwd, resume=args.resume,
                                  instructions=instructions,
-                                 needs_guards=args.needs_guards)
+                                 needs_guards=args.needs_guards,
+                                 off_posture=args.off_posture)
         while not endpoint.wait_closed(0.5):
             pass
     except _Stopped:

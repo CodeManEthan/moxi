@@ -70,6 +70,7 @@ def test_no_other_target_picks_the_acp_mode():
 def context(tmp_path, monkeypatch):
     """`compose.context` for an ACP launch, with a profile that reads one file."""
     asked = []
+    reached = [None]
 
     def off_posture(cwd, env):
         asked.append((cwd, env["SAMPLE"]))
@@ -78,7 +79,8 @@ def context(tmp_path, monkeypatch):
         return f"{path} sets {mode}" if mode else None
 
     monkeypatch.setattr(presets, "acp_profile",
-                        lambda _harness: SimpleNamespace(off_posture=off_posture))
+                        lambda _harness: SimpleNamespace(off_posture=off_posture,
+                                                         reach=lambda *_a: reached[0]))
     monkeypatch.setattr(presets, "acp_command", lambda *_a: ("grok",))
     monkeypatch.setattr(presets, "acp_host", lambda: HOST)
 
@@ -95,7 +97,8 @@ def context(tmp_path, monkeypatch):
         path.write_text(json.dumps(mode), encoding="utf-8")
         return path
 
-    return SimpleNamespace(make=make, write=write, asked=asked, cwd=str(tmp_path))
+    return SimpleNamespace(make=make, write=write, asked=asked, cwd=str(tmp_path),
+                           reached=reached)
 
 
 def test_a_file_that_changes_the_posture_refuses_the_launch_and_is_named(context):
@@ -115,6 +118,30 @@ def test_off_posture_lets_it_on_and_a_resume_reads_the_files_again(context):
         context.make(replay={"resume": True})
 
 
+def test_the_host_is_told_of_off_posture_only_where_it_reads_files(context, monkeypatch):
+    values = {"harness": "grok", "cwd": context.cwd, "target": "acp"}
+    assert "--off-posture" not in compose.compose(values, context.make()).argv
+    got = compose.compose(values, context.make(off_posture=True))
+    assert got.argv[-1] == "--off-posture"
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    assert "--off-posture" not in compose.compose(values, context.make(off_posture=True)).argv
+
+
+def test_the_guards_that_miss_calls_are_named_in_the_launchs_warnings(context):
+    values = {"harness": "grok", "cwd": context.cwd, "target": "acp"}
+    assert "t.g misses reads" not in compose.compose(values, context.make()).warnings
+    context.reached[0] = SimpleNamespace(refuse=None, said="t.g misses reads")
+    assert "t.g misses reads" in compose.compose(values, context.make()).warnings
+
+
+def test_a_setting_that_hides_calls_from_a_guard_refuses_even_off_posture(context):
+    context.reached[0] = SimpleNamespace(refuse="t.g (a file allows Bash)", said=None)
+    with pytest.raises(presets.GuardMissed) as caught:
+        context.make(off_posture=True)
+    assert caught.value.code == "guard-missed" and "t.g" in caught.value.problem
+    context.make(target="terminal")
+
+
 def test_another_target_or_a_profile_with_no_check_reads_no_file(context, monkeypatch):
     context.write("auto")
     context.make(target="terminal")
@@ -126,3 +153,4 @@ def test_another_target_or_a_profile_with_no_check_reads_no_file(context, monkey
 def test_turns_own_grok_profile_gives_the_check():
     profile = presets.acp_profile("grok")
     assert profile is not None and callable(profile.off_posture)
+    assert profile.reach("/nowhere", {}).note

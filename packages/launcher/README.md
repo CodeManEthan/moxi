@@ -401,8 +401,13 @@ against it: one you chose that the mode doesn't take is refused, and one that is
 default is left out and shown as not applied. Grok's `acp` mode takes the folder alone, and
 keeps a `GROK_SANDBOX` you export. A launch is also refused, without `--off-posture`, when a
 file the harness reads would give it another permission mode, as a `defaultMode` in a
-`.claude/settings.json` does for Grok; the refusal names the file. A resume and a relaunch
-read those files again.
+`.claude/settings.json` or a `permission_mode` in Grok's own `config.toml` does for Grok, or
+when that `config.toml` can't be read; the refusal names the file. A resume and a relaunch
+read those files again, and so does the host before the new session a clear opens. Where a
+mode or an allow rule of yours lets calls that a guard covers run without asking, the launch
+is refused (`guard-missed`) with the guard and the setting named, and `--off-posture` does
+not lift that. Calls Grok never asks about refuse nothing: the launch prints a warning that
+names the guards that miss them, and why.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in

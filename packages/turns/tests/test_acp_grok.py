@@ -21,6 +21,7 @@ from moxi_turns.acp.host import AcpHost, launch
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.guards import Found, Guard, Loaded, On
 from moxi_turns.guards.run import GuardRunner
+from moxi_turns.harness import CommandRequest
 
 FAKE = Path(__file__).with_name("fake_acp_agent.py")
 MARK = "_x.ai/session_notification"
@@ -35,6 +36,7 @@ def found(calls, name="g", **more):
 def hosted(turns_env, tmp_path, monkeypatch):
     """A host on the fake agent under Grok's profile, with the guards given."""
     started = []
+    monkeypatch.setattr(grok, "MANAGED", {})
 
     def start(*, on=(), auth="xai.api_key,grok.com", env=None, **given):
         real = GuardRunner.__init__
@@ -45,7 +47,11 @@ def hosted(turns_env, tmp_path, monkeypatch):
 
         monkeypatch.setattr(GuardRunner, "__init__", init)
         profile = replace(PROFILE, command=lambda _s, _e: (sys.executable, str(FAKE)))
-        full = {**os.environ, "FAKE_ACP_AUTH_METHODS": auth, **(env or {})}
+        full = {**os.environ, "FAKE_ACP_AUTH_METHODS": auth,
+                "GROK_HOME": str(tmp_path / "grok"), **(env or {})}
+        for name in PROFILE.key_env:
+            if name not in (env or {}):
+                full.pop(name, None)
         host, endpoint = launch(profile, cwd=tmp_path, env=full, **given)
         started.append(endpoint)
         return host, endpoint
@@ -93,22 +99,43 @@ def test_a_session_updates_nothing_and_puts_its_instructions_on_the_first_prompt
     assert ended.answer == "answer:1"
 
 
-@pytest.mark.parametrize("env", [{}, {"FAKE_ACP_AUTH_METHODS": "other"}])
+@pytest.mark.parametrize("auth", [
+    "grok.com", "xai.api_key,grok.com", "oidc", "xai.api_key,oidc", "another"])
+def test_grok_is_known_whatever_sign_in_it_offers(hosted, auth):
+    host, _ = hosted(auth=auth)
+    assert host.auth_methods == tuple(auth.split(",")) and host.session_id
+
+
+@pytest.mark.parametrize("env", [{}, {"FAKE_ACP_AUTH_METHODS": "xai.api_key,grok.com",
+                                      "FAKE_ACP_NO_MARKS": "1"}])
 def test_another_program_named_grok_is_refused_in_plain_words(hosted, env):
     with pytest.raises(Exception, match="did not answer as Grok Build does") as caught:
         hosted(auth="", env=env)
     assert "acp.commands" in str(caught.value)
 
 
-def test_a_grok_that_exits_at_once_is_refused_the_same_way(turns_env, tmp_path):
-    profile = replace(PROFILE, command=lambda _s, _e: (sys.executable, "-c", "pass"))
-    with pytest.raises(Exception, match="did not answer as Grok Build does"):
-        launch(profile, cwd=tmp_path)
+def test_a_grok_that_ends_at_its_start_is_said_to_have_ended(turns_env, tmp_path):
+    profile = replace(PROFILE, command=lambda _s, _e: (
+        sys.executable, "-c", "raise SystemExit(7)"))
+    env = {**os.environ, "GROK_HOME": str(tmp_path / "grok")}
+    with pytest.raises(Exception, match="ended with status 7 before it answered") as caught:
+        launch(profile, cwd=tmp_path, env=env)
+    said = str(caught.value)
+    assert "this launch's log" in said and "another program may have" not in said
 
 
 def test_a_signed_out_grok_says_how_to_sign_in(hosted):
-    with pytest.raises(ValueError, match="Grok Build is not signed in: run `grok`"):
+    with pytest.raises(ValueError, match="Grok Build is not signed in: run `grok`") as caught:
         hosted(env={"FAKE_ACP_SIGNED_OUT": "1"})
+    assert "or set XAI_API_KEY" in str(caught.value)
+
+
+@pytest.mark.parametrize("name", PROFILE.key_env)
+def test_a_key_grok_does_not_take_is_named_and_not_asked_for(hosted, name):
+    with pytest.raises(ValueError, match=f"did not accept the API key in {name}") as caught:
+        hosted(env={"FAKE_ACP_SIGNED_OUT": "1", name: "made-up"})
+    said = str(caught.value)
+    assert "made-up" not in said and "not signed in" not in said and "or set" not in said
 
 
 def test_an_agent_that_never_answers_is_named_with_the_call(hosted, monkeypatch):
@@ -175,20 +202,82 @@ def test_an_ask_step_guard_judges_a_request_by_its_acp_kind(hosted):
 
 
 @pytest.mark.parametrize("calls, more, why", [
-    ({"acp": ("execute",)}, {}, "runs without asking"),
-    ({"grok": ("run_terminal_command",)}, {}, "runs without asking"),
-    ({"grok": ("run_terminal_command",)}, {"step": "ask"}, "Grok's tool names"),
-    ({"acp": ("edit",)}, {"step": "ask", "who": "agents"}, "covers subagents"),
+    ({"acp": ("execute",)}, {}, "judging only the calls Grok asks about"),
+    ({"grok": ("run_terminal_command",)}, {"step": "ask"}, "gives a call's kind"),
+    ({"claude": ("Bash",)}, {}, "gives a call's kind"),
+    ({"acp": ("edit",)}, {"step": "ask", "who": "agents"}, "a subagent's request"),
 ])
-def test_a_guard_that_would_miss_calls_refuses_the_launch_by_name(hosted, calls, more, why):
+def test_a_guard_that_misses_what_grok_never_asks_is_said_with_the_reason(
+        hosted, capfd, calls, more, why):
+    host, _ = hosted(on=[found(calls, **more)])
+    [line] = [x for x in capfd.readouterr().err.splitlines() if "miss calls" in x]
+    assert host.session_id and "t.g (" in line and why in line
+
+
+def test_an_ask_step_guard_by_kind_is_not_said_to_miss_anything(hosted, capfd):
+    hosted(on=[found({"acp": ("edit",)}, step="ask")])
+    assert "miss calls" not in capfd.readouterr().err
+
+
+def claude_settings(tmp_path, data):
+    path = tmp_path / ".claude" / "settings.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("data, why", [
+    ({"permissions": {"allow": ["Write"]}}, "allows Write"),
+    ({"defaultMode": "acceptEdits"}, "'acceptEdits'")])
+def test_a_setting_that_hides_edits_from_a_guard_refuses_the_host_itself(
+        hosted, tmp_path, data, why):
+    path = claude_settings(tmp_path, data)
     with pytest.raises(ValueError, match="t.g ") as caught:
-        hosted(on=[found(calls, **more)])
-    assert why in str(caught.value)
+        hosted(on=[found({"acp": ("edit",)}, step="ask")], off_posture=True)
+    assert str(path) in str(caught.value) and why in str(caught.value)
 
 
-def test_a_guard_with_no_entry_for_grok_is_named_and_refuses_nothing(hosted, capfd):
-    hosted(on=[found({"claude": ("Bash",)})])
-    assert "judge nothing on Grok Build: t.g" in capfd.readouterr().err
+def test_a_setting_that_hides_only_edits_lets_a_shell_guard_start(hosted, tmp_path):
+    claude_settings(tmp_path, {"defaultMode": "acceptEdits"})
+    host, _ = hosted(on=[found({"acp": ("execute",)}, step="ask")], off_posture=True)
+    assert host.session_id
+
+
+# -- each session it opens -------------------------------------------------------------------
+
+
+def test_a_mode_set_since_the_launch_refuses_a_start_and_a_resume(hosted, tmp_path):
+    path = claude_settings(tmp_path, {"defaultMode": "acceptEdits"})
+    for resume in (None, "kept-1"):
+        with pytest.raises(ValueError, match="--off-posture") as caught:
+            hosted(resume=resume)
+        assert str(path) in str(caught.value)
+
+
+def test_a_clear_reads_the_files_again_and_keeps_the_session_it_refuses(hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = hosted(env={"FAKE_ACP_LOG": str(log)})
+    first = host.session_id
+    path = claude_settings(tmp_path, {"defaultMode": "acceptEdits"})
+    host.command(CommandRequest("c1", "clear"))
+    assert host.session_id == first and "session/close" not in log.read_text(encoding="utf-8")
+    ended = endpoint.wait(endpoint.deliver("still here").id, "ended", 5)
+    assert ended.outcome == "answer"
+    path.unlink()
+    host.command(CommandRequest("c2", "clear"))
+    assert host.session_id != first
+
+
+def test_a_clear_goes_on_off_posture_but_not_past_a_guard(hosted, tmp_path):
+    host, _ = hosted(on=[found({"acp": ("edit",)}, step="ask")], off_posture=True)
+    first = host.session_id
+    path = claude_settings(tmp_path, {"defaultMode": "dontAsk"})
+    host.command(CommandRequest("c1", "clear"))
+    second = host.session_id
+    assert second != first
+    path.write_text('{"permissions": {"allow": ["Edit(src/**)"]}}', encoding="utf-8")
+    host.command(CommandRequest("c2", "clear"))
+    assert host.session_id == second
 
 
 # -- the settings files ----------------------------------------------------------------------
@@ -205,6 +294,15 @@ def places(tmp_path, monkeypatch):
     home.mkdir()
     env = {"HOME": str(home), "USERPROFILE": str(home)}
 
+    def config(text, base_dir=home):
+        path = base_dir / ".grok" / "config.toml"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
+        return path
+
+    def reach(*calls, **more):
+        return grok.guard_reach([found({"acp": calls}, step="ask", **more)], str(cwd), env)
+
     def write(base_dir, data, name="settings.json"):
         path = base_dir / ".claude" / name
         path.parent.mkdir(exist_ok=True)
@@ -213,6 +311,7 @@ def places(tmp_path, monkeypatch):
         return path
 
     return SimpleNamespace(home=home, repo=repo, cwd=cwd, env=env, write=write,
+                           config=config, reach=reach,
                            check=lambda: grok.off_posture(str(cwd), env))
 
 
@@ -260,6 +359,103 @@ def test_a_place_grok_does_not_read_is_left_out(places, tmp_path):
     assert places.check() is None
 
 
+@pytest.mark.parametrize("mode", grok.OWN_OFF_MODES)
+def test_groks_own_config_is_read_where_grok_finds_it(places, tmp_path, mode):
+    text = f'[ui]\npermission_mode = "{mode}"\n'
+    path = places.config(text)
+    assert str(path) in places.check() and repr(mode) in places.check()
+    other = tmp_path / "gh"
+    other.mkdir()
+    places.env["GROK_HOME"] = str(other)
+    assert places.check() is None
+    (other / "config.toml").write_bytes(b"\xef\xbb\xbf" + text.encode())
+    assert str(other / "config.toml") in places.check()
+
+
+@pytest.mark.parametrize("text", [
+    '[ui]\npermission_mode = "ask"\n', '[ui]\npermission_mode = "Always-Approve"\n',
+    'permission_mode = "always-approve"\n', 'ui = 3\n', ""])
+def test_a_config_that_leaves_grok_asking_is_on_posture(places, text):
+    places.config(text)
+    assert places.check() is None
+
+
+def test_a_projects_config_sets_no_mode(places):
+    places.config('[ui]\npermission_mode = "always-approve"\n', places.repo)
+    assert places.check() is None
+
+
+def test_a_config_that_does_not_read_is_never_taken_for_asking(places):
+    # Grok's own reader takes an inline table over two lines.
+    path = places.config('[ui]\npermission_mode = "always-approve"\n[x]\ny = { a = 1,\n b = 2, }\n')
+    said = places.check()
+    assert str(path) in said and "could not be read" in said
+    got = places.reach("execute")
+    assert got.refuse is None
+    got = grok.guard_reach([found({"acp": ("execute",)})], str(places.cwd), places.env)
+    assert str(path) in got.said and "could not be read" in got.said
+
+
+@pytest.mark.parametrize("rule, kind", [
+    ("Edit", "edit"), ("Write(**)", "edit"), ("Bash(git *)", "execute"), ("*", "fetch"),
+    ("WebFetch(domain:example.com)", "fetch"), ("mcp__linear", "other"),
+    ("MCPTool(linear__*)", "other")])
+def test_an_allow_rule_refuses_the_guard_whose_calls_it_hides(places, rule, kind):
+    kinds = sorted(grok.ASKED_KINDS)
+    homes = [places.write(places.home, {"permissions": {"allow": [rule]}}),
+             places.config(f"[permission]\nallow = [{json.dumps(rule)}]\n"),
+             places.config(f"[permission]\nallow = [{json.dumps(rule)}]\n", places.repo)]
+    for path in homes:
+        for other in homes:
+            if other is not path:
+                other.rename(other.with_suffix(".off"))
+        refuse = places.reach(kind).refuse
+        assert "t.g (" in refuse and str(path) in refuse and f"allows {rule}" in refuse
+        if rule != "*":
+            assert places.reach(*(k for k in kinds if k != kind)).refuse is None
+        for other in homes:
+            if other is not path:
+                other.with_suffix(".off").rename(other)
+
+
+@pytest.mark.parametrize("rule, kind", [
+    ('{action = "allow", tool = "edit"}', "edit"), ('{action = "allow", tool = "bash"}',
+                                                    "execute"),
+    ('{action = "allow", pattern = "*"}', "other"), ('{action = "allow", tool = "any"}',
+                                                     "fetch")])
+def test_a_table_rule_is_read_as_grok_reads_it(places, rule, kind):
+    path = places.config(f"[permission]\nrules = [{rule}]\n")
+    assert str(path) in places.reach(kind).refuse
+
+
+@pytest.mark.parametrize("permission", [
+    'allow = ["Read", "Grep(src/**)", "WebSearch", "edit", "MultiEdit"]', 'allow = "Edit"',
+    'allow = [3]', 'deny = ["Edit"]', 'ask = ["Edit"]',
+    'rules = [{action = "deny", tool = "edit"}, {action = "allow", tool = "Edit"}, '
+    '{action = "allow", tool = "read"}, {action = "allow", tool = 3}, 4]'])
+def test_a_rule_that_lets_nothing_new_run_refuses_nothing(places, permission):
+    places.config(f"[permission]\n{permission}\n")
+    assert places.reach(*grok.ASKED_KINDS).refuse is None
+
+
+@pytest.mark.parametrize("mode, hidden", [
+    ("acceptEdits", {"edit"}), ("auto", grok.ASKED_KINDS),
+    ("bypassPermissions", grok.ASKED_KINDS), ("dontAsk", set()), ("plan", set())])
+def test_a_mode_refuses_only_the_guards_whose_calls_it_hides(places, mode, hidden):
+    path = places.write(places.home, {"defaultMode": mode})
+    for kind in grok.ASKED_KINDS:
+        refuse = places.reach(kind).refuse
+        assert (refuse is not None) == (kind in hidden)
+        assert refuse is None or (str(path) in refuse and repr(mode) in refuse)
+
+
+def test_groks_own_mode_refuses_a_guard_and_one_that_judges_nothing_is_only_said(places):
+    path = places.config('[ui]\npermission_mode = "always-approve"\n')
+    assert str(path) in places.reach("execute").refuse
+    got = places.reach("execute", who="agents")
+    assert got.refuse is None and "t.g (" in got.said
+
+
 # -- the doctor ------------------------------------------------------------------------------
 
 
@@ -293,14 +489,21 @@ def test_the_doctor_names_the_version_the_guards_and_the_terms(rows):
     assert argv == ("/x/grok", "--version") and kw["end_tree"] is True
     assert kw["env"]["GROK_DISABLE_AUTOUPDATER"] == "1"
     guard = got["ACP grok guards"]
-    assert guard.state == "ok" and "judging nothing here: t.g" in guard.detail
+    assert guard.state == "ok" and "t.g (judging nothing: " in guard.detail
     assert "terms" in got["ACP grok terms"].detail and "ACP grok sandbox" in got
 
 
-def test_the_doctor_fails_a_guard_that_would_refuse_a_launch(rows):
-    got, _ = rows(on=[found({"acp": ("execute",)})])
+def test_the_doctor_fails_only_a_guard_a_setting_hides_calls_from(rows, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok"))
+    on = [found({"acp": ("execute",)})]
+    got, _ = rows(on=on)
+    assert got["ACP grok guards"].state == "ok"
+    assert "t.g (judging only" in got["ACP grok guards"].detail
+    claude_settings(tmp_path, {"permissions": {"allow": ["Bash(git *)"]}})
+    got, _ = rows(on=on)
     assert got["ACP grok guards"].state == "fail"
-    assert "t.g" in got["ACP grok guards"].detail
+    assert "allows Bash(git *)" in got["ACP grok guards"].detail
 
 
 def test_the_doctor_says_plainly_that_the_version_command_hung(rows):

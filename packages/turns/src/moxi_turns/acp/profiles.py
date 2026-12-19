@@ -56,13 +56,14 @@ class Mcp:
 
 @dataclass(frozen=True)
 class GuardReach:
-    """What the guards that are on can judge on a harness: `note` says which calls they
-    don't see, `refuse` why a launch is refused for a guard that would miss some, and
-    `idle` names the guards that are on and judge nothing there."""
+    """What the guards that are on can judge on a harness: `note` says which calls no guard
+    sees there, `refuse` why a session is refused, for a guard that a setting of the
+    person's keeps calls from, and `said` is the launch's one line naming the guards that
+    miss calls by the harness's own ways, with the reason."""
 
     note: str
     refuse: str | None = None
-    idle: tuple[str, ...] = ()
+    said: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,10 +76,12 @@ class Profile:
     tested: str
     version_cmd: tuple[str, ...]
     server_name: str | None = None
-    #: An auth method id the agent always offers, for one that sends no `agentInfo`.
-    auth_method: str | None = None
+    #: Whether an `initialize` answer is this agent's, for one that sends no `agentInfo`.
+    is_agent: Callable[[Mapping[str, object]], bool] | None = None
     #: How to sign in, for a launch the agent refuses for want of it.
     sign_in_with: str | None = None
+    #: The variables the agent reads an API key from, the one to name first.
+    key_env: tuple[str, ...] = ()
     #: Variables the host sets in the agent's environment, over the launch's own.
     spawn_env: Mapping[str, str] = field(default_factory=dict)
     client_meta: Mapping[str, object] = field(default_factory=dict)
@@ -106,11 +109,12 @@ class Profile:
     reject_fallback: str = "cancelled"
     #: Whether the pre-tool hook sees every call and a deny stops it.
     pre_tool_complete: bool = False
-    #: What the guards that are on can judge here, for a harness that asks over ACP only
-    #: for some of its calls.
-    guard_reach: Callable[[Iterable[On]], GuardReach] | None = None
-    #: Why a launch in a folder, with an environment, runs off the default posture by a
-    #: file the harness reads; None when it doesn't. The launcher asks before a launch.
+    #: What the guards that are on can judge in a session in a folder, with an environment,
+    #: for a harness that asks over ACP only for some of its calls.
+    guard_reach: Callable[[Iterable[On], str, Mapping[str, str]], GuardReach] | None = None
+    #: Why a session in a folder, with an environment, runs off the default posture by a
+    #: file the harness reads; None when it doesn't. The launcher asks before a launch, and
+    #: the host before each session it opens.
     off_posture: Callable[[str, Mapping[str, str]], str | None] | None = None
     #: Rows the doctor adds for an installed harness, by name.
     doctor_notes: Mapping[str, str] = field(default_factory=dict)
@@ -128,6 +132,15 @@ class Profile:
                     and all(isinstance(word, str) and word for word in override):
                 return tuple(override)
         return self.command(settings, env)
+
+    def reach(self, cwd: str, env: Mapping[str, str]) -> GuardReach | None:
+        """What the guards now on by `env`'s settings can judge in a session in `cwd`, or
+        None for a harness whose every call reaches them."""
+        if self.guard_reach is None:
+            return None
+        from moxi_turns import guards
+
+        return self.guard_reach(guards.load(env=env).on, cwd, env)
 
 
 _PROFILES: dict[str, Profile] = {}

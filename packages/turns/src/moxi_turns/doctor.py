@@ -540,15 +540,11 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
 
 def _acp_reach_row(profile) -> moxi_doctor.Row:
     """What the guards that are on judge on a harness that asks over ACP only for some
-    calls: `fail` when one would refuse a launch there."""
-    from . import guards
-
-    reach = profile.guard_reach(guards.load(env=os.environ).on)
-    detail = reach.note
-    if reach.idle:
-        detail = f"on, and judging nothing here: {', '.join(reach.idle)}; {detail}"
+    calls: `fail` when one would refuse a launch in this folder."""
+    reach = profile.reach(os.getcwd(), os.environ)
+    detail = reach.note if reach.said is None else reach.said
     if reach.refuse is not None:
-        detail = f"a launch is refused: {reach.refuse}; {detail}"
+        detail = f"a launch here is refused: {reach.refuse}; {detail}"
     return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards",
                            "ok" if reach.refuse is None else "fail", detail)
 

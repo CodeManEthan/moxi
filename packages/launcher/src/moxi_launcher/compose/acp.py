@@ -2,7 +2,7 @@
 profile for, runs turns' shared ACP host.
 
     acp  moxi-turns-acp-host --harness H --cwd DIR [--instructions-file F]
-         [--resume SESSION]
+         [--resume SESSION] [--off-posture]
 
 The host spawns the profile's command, speaks ACP to it and serves the session's
 endpoint, so the launcher composes only the host's own flags. The standing
@@ -15,6 +15,8 @@ The ACP adapter mints the session id, so a fresh launch carries none; a resume
 for is refused, never dropped: a `model` row, flags passed on, a fork, and a comms
 name. A harness row its catalog's `acp` mode does not take is refused when it was chosen
 for this launch, and left out and recorded when it is only a default (`catalog.fit`).
+`--off-posture` goes to the host where the harness's profile reads files for its posture,
+since the host reads them again before each session it opens.
 """
 
 from __future__ import annotations
@@ -90,6 +92,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         argv += ["--instructions-file", instructions_file.path]
     if ctx.resume:
         argv += ["--resume", str(ctx.session_id)]
+    if ctx.acp_off_posture:
+        argv.append("--off-posture")
     env = common.stamps(ctx.request_id, turns=True, options=ctx.options(values))
     recorded = common.recorded(harness, values, MODE, not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,
@@ -100,7 +104,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,
-                       not_applied=not_applied, unset_env=unset)
+                       not_applied=not_applied, unset_env=unset,
+                       warnings=ctx.acp_warnings)
 
 
 __all__ = ["MODE", "NotCarried", "TARGET", "compose"]

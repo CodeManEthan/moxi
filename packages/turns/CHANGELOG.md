@@ -2,12 +2,15 @@
 
 ## Unreleased
 
-- Grok Build can run under the shared ACP host. The host knows it by the sign-in method it
-  offers, keeps its own update off, and ends a turn Grok began by itself on Grok's own notice.
-  A launch is refused when a guard that is on would miss calls Grok makes without asking, and
-  the doctor has rows for the guards, the sandbox and xAI's terms. An ACP call that gets no
-  answer in time now says which harness and which call, and a harness that needs a sign-in
-  says how.
+- Grok Build can run under the shared ACP host. The host knows it by the extensions it
+  names, keeps its own update off, and ends a turn Grok began by itself on Grok's own notice.
+  Before each session it opens, a clear's included, the host reads the files Grok takes its
+  permission mode and rules from. It refuses where one sets another mode, unless it was
+  started with `--off-posture`, and where a mode or an allow rule lets calls that a guard
+  covers run without asking. A guard that misses calls Grok never asks about is named with the
+  reason, and the doctor has rows for the guards, the sandbox and xAI's terms. An ACP call
+  that gets no answer in time now says which harness and which call, a harness that needs a
+  sign-in says how, and one that ends before it answers or doesn't take its API key says so.
 - A permission option over ACP is named by its `optionId`, in what is read and in every
   answer, and a guard with only `acp` entries matches a call by its ACP kind where the
   harness's tool names are read.
