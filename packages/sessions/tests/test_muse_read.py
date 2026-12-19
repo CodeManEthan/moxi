@@ -42,12 +42,13 @@ def test_find_hit_miss_and_refused_id(tmp_path):
     assert refused.probes[0].outcome.startswith("refused")
 
 
-def test_session_of_names_the_session_folder_and_nothing_above_it(tmp_path):
+def test_session_of_names_the_session_dir_and_nothing_above_it(tmp_path):
     session, source = made(tmp_path)
-    folder = Path(source.path).parent
-    for path in (folder, source.path, folder / "tool-outputs", folder / "a" / "b.txt"):
+    session_dir = Path(source.path).parent
+    for path in (session_dir, source.path, session_dir / "tool-outputs",
+                 session_dir / "a" / "b.txt"):
         assert session_of(MUSE, tmp_path, path) == session.session_id
-    day = folder.parent
+    day = session_dir.parent
     for path in (tmp_path, day.parent.parent, day.parent, day, tmp_path.parent,
                  day / ".hidden" / "session.jsonl", day / "a b" / "session.jsonl",
                  tmp_path / "session-index.db",
