@@ -179,6 +179,9 @@ base before the lander ranks or asks for a full run. A test that fails there is
 target-own; one that passes twice runs once at the candidate and is new only when it
 fails there. A new test file is new without a run. Any incomplete run or a test that
 passes at both commits records the fallback and takes the path below in the same pass.
+So does a retest whose waits for the check line add up to `ABSENT_S`, or that has held
+the pass for `RETEST_PASS_S` when a run is due. Each run's report goes to a temporary
+folder of its own.
 
 With no focused retest, or after its fallback, two or more members whose base has no
 full run read and whose main is not known red are ranked at once. The lander ranks test

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The focused retest gives a result: its report goes to a temporary folder a test run may
+  write to, where rounds' state folder refused it, and a lander keeps the `TMPDIR`, `TEMP`
+  and `TMP` of whoever started it. `ci.retest` takes `workers`, the test workers one run
+  uses, which it declares to the check line and which fills `{workers}`; left out, it
+  counts as every CPU. A batch's waits for the line add up to at most ten minutes, and no
+  run starts once the retest has held the pass for twenty. A run that wrote no report is
+  recorded with the name of its log.
+
 ## 0.1.6 (2026-12-18)
 
 - A round's own step gets a scratch folder at `<cache dir>/step-scratch/<project>/<slug>/<step>`,
