@@ -38,8 +38,9 @@ line, and a closing line indented without `<<-`.
 A command over `READ_LIMIT` characters is not cut. Rule T is put to the whole text as
 it stands, with quotes kept and with every `'`, `"` and `\\` deleted, and a match is
 refused with `REASON_LONG`: at that length the guard can't tell file content from
-commands in time. Every other long command runs. `rules()` and `cut_heredocs()` take
-any length; only `refusal()` applies the limit.
+commands. The guard judges commands of up to a few million characters in time. Every
+other long command runs. `rules()` and `cut_heredocs()` take any length; only
+`refusal()` applies the limit.
 
 A command that is not text is let through, and so is every call the guard can't read: a
 break lets the call through too (`on_error = "allow"`).

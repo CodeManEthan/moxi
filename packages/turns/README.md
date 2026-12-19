@@ -267,7 +267,8 @@ example `moxi config set turns guards.removal true`:
   65,536 characters whose text mentions a directory change, a removal and a `*` is
   refused without its heredoc bodies being cut out, because at that length it can't
   tell file content from commands; write the file content with your file-writing
-  tool instead of the shell, or split the command into shorter ones.
+  tool instead of the shell, or split the command into shorter ones. The guard judges
+  commands of up to a few million characters in time.
 - **The no-nested-agents guard** (`turns.no-nested-agents`, switch
   `guards.no_nested_agents`): refuses a subagent's call to start a subagent of its own
   (Claude Code's `Agent` and `Task`; Codex's `collaborationspawn_agent`, the name Codex

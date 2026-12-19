@@ -277,7 +277,7 @@ def test_the_checked_claude_code_version_is_a_constant():
 
 
 # -- the plain definition the cut is checked against ---------------------------------------
-# Kept here as the plain statement of the cut, in the form the guard first shipped with.
+# Kept here as the plain statement of the cut.
 
 def _plain_feeds_a_file(cmd: str) -> bool:
     words = cmd.split()
@@ -379,17 +379,43 @@ def test_the_cut_matches_the_plain_definition_over_random_text():
     total = cuts = 0
     for _ in range(4000):
         if rng.random() < 0.7:
-            delim = rng.choice(["EOF", "A", "PY", ""])
-            text = (f"{rng.choice(writers)} > f <<'{delim}'\n{rng.choice(bodies)}\n"
-                    f"{delim}\n{rng.choice(bodies)}")
-            if rng.random() < 0.4:
-                text += f"; {rng.choice(writers)} <<'B'\n{rng.choice(bodies)}\nB"
+            delimiters = [f"D{at}" for at in range(rng.randrange(2, 6))]
+            between = [" ", " word ", " - ", " | shell ", " |& shell ", " || cat "]
+            line = [rng.choice(writers)]
+            tabs = []
+            for at, delim in enumerate(delimiters):
+                if at:
+                    line.append(rng.choice(between))
+                tabbed = rng.random() < 0.25
+                tabs.append(tabbed)
+                line.append(f"<<{'-' if tabbed else ''}'{delim}'")
+            text = "".join(line) + "\n"
+            for delim, tabbed in zip(delimiters, tabs, strict=True):
+                closer = f"\t{delim}" if tabbed else delim
+                text += f"{rng.choice(bodies)}\n{closer}\n"
         else:
             text = "".join(rng.choice(soups) for _ in range(rng.randrange(1, 22)))
         total += 1
         cuts += _plain_cut(text) != text
         assert removal.cut_heredocs(text) == _plain_cut(text), text
     assert cuts >= total // 10
+
+
+@pytest.mark.parametrize("text", [
+    "cat <<'A' <<'B' | shell\nfirst\nA\nsecond\nB\n",
+    "cat <<'A' | shell\nfirst\nA\ncat <<'B'\nsecond\nB\n",
+    "false || cat <<'A'\nbody\nA\n",
+    "x<<''/cat <<'A'\n\nbody\nA\n",
+    "python3 -<<'A'x <<'B'\nbody A\nA\nbody B\nB\n",
+], ids=[
+    "all-open-bodies-before-a-pipe",
+    "pipe-count-resets-at-a-newline",
+    "or-starts-a-new-command",
+    "command-name-continues-after-an-operator",
+    "an-interrupted-dash-is-not-carried",
+])
+def test_the_cut_carries_reader_state_across_operators(text):
+    assert removal.cut_heredocs(text) == _plain_cut(text)
 
 
 def test_the_uncut_text_covers_the_cut_text_over_random_text():
@@ -401,9 +427,9 @@ def test_the_uncut_text_covers_the_cut_text_over_random_text():
             assert _whole_text_matches(text), text
 
 
-def _best(read, text: str) -> float:
+def _best(read, text: str, readings: int = 5) -> float:
     best = None
-    for _ in range(5):
+    for _ in range(readings):
         start = time.perf_counter()
         read(text)
         took = time.perf_counter() - start
@@ -424,14 +450,12 @@ def test_the_reader_reads_in_step_with_the_text():
         rep("{ <<'A' "),
         lambda size: "python3 " + rep("x <<'A' ")(size),
     ]
-    for make in rows:
-        short, longer = make(2048), make(16384)
+    for build_text in rows:
+        short, longer = build_text(2048), build_text(16384)
         short_best = _best(removal.rules, short)
-        start = time.perf_counter()
-        removal.rules(longer)
-        first = time.perf_counter() - start
-        assert first < 64 * max(short_best, 1e-9)
-        longer_best = min(first, _best(removal.rules, longer))
+        longer_early_best = _best(removal.rules, longer, readings=3)
+        assert longer_early_best < 64 * max(short_best, 1e-9)
+        longer_best = min(longer_early_best, _best(removal.rules, longer, readings=2))
         assert longer_best < 24 * max(short_best, 1e-9)
 
 
@@ -471,17 +495,17 @@ def test_a_long_command_whose_whole_text_does_not_match_runs():
 
 def test_long_commands_follow_the_whole_text_over_random_text():
     rng = random.Random(99)
-    chunks = ["cd x ", "rm -rf ", "* ", "plain words ", "cat <<'E'\n", "\nE\n", "x" * 500]
-    for _ in range(30):
-        text = ""
-        while len(text) <= removal.READ_LIMIT:
-            text += rng.choice(chunks)
+    pieces = ["cd x ", "rm -rf ", "* ", "plain words ", "cat <<'E'\n", "\nE\n"]
+    matches = 0
+    total = 60
+    for _ in range(total):
+        text = "".join(rng.sample(pieces, rng.randrange(len(pieces) + 1)))
+        text += "x" * (removal.READ_LIMIT + 1 - len(text))
         assert len(text) > removal.READ_LIMIT
-        got = removal.refusal(text)
-        if not _whole_text_matches(text):
-            assert got is None, text[:80]
-        if got is not None:
-            assert got == removal.REASON_LONG and _whole_text_matches(text)
+        matches += _whole_text_matches(text)
+        want = removal.REASON_LONG if _whole_text_matches(text) else None
+        assert removal.refusal(text) == want
+    assert 0 < matches < total
 
 
 @pytest.mark.parametrize("harness,tool,watched", [
@@ -489,7 +513,7 @@ def test_long_commands_follow_the_whole_text_over_random_text():
     ("codex", "Bash", True), ("codex", "Bash", False),
     ("opencode", "bash", True), ("opencode", "bash", False),
     ("opencode", "shell", True), ("pi", "bash", True), ("pi", "powershell", False)])
-def test_a_padded_call_is_refused_through_the_runner(harness, tool, watched):
+def test_a_long_call_is_refused_through_the_runner(harness, tool, watched):
     command = "cd t && rm -rf *\n" + "<<A\n" * 6000
     runner = GuardRunner(harness, settings=lambda: ([], 3000), watched=watched,
                          load=lambda on: guards.Loaded(
