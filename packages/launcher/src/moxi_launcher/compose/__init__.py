@@ -170,9 +170,11 @@ def context(values: Mapping[str, object], *, request_id: str,
             git_dirs, git_line = folder_trust.git_dirs(str(values["cwd"]))
 
     user_settings = None
+    given_settings = common.given_settings(values) if harness == "claude" else None
     if ((not compaction_enabled and harness == "claude")
             or common.skip_key_owed(harness, defaults)
-            or (keeps and harness == "claude") or trust_slot):
+            or (keeps and harness == "claude") or trust_slot
+            or given_settings is not None):
         given = common.given_settings(values)
         if given is not None:
             try:

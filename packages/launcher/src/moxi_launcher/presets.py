@@ -947,8 +947,29 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
                          [h for h in catalog.HARNESSES if key in catalog.load(h)])
             if key == CONFIG:
                 harnesses = [h for h in harnesses if h != "muse"]
-            problem = _passed_on_problem(where, key, values[key],
-                                         harnesses)
+            if key == catalog.EXTRA:
+                refusing = [h for h in harnesses
+                            if _passed_on_problem(where, key, values[key],
+                                                  (h,)) is not None]
+                if refusing and len(refusing) < len(harnesses):
+                    problems.append(Problem(
+                        where, key,
+                        f"a {', '.join(refusing)} launch would refuse this "
+                        f"{key} value; every other launch takes it as judged "
+                        "for its own harness",
+                        "leave it here for the launches that take it, or set "
+                        f"{key} = [] on each {refusing[0]} preset that must "
+                        "not carry it", "passed-prompt", WARNING))
+                elif refusing:
+                    found = [_passed_on_problem(where, key, values[key], (h,))
+                             for h in harnesses]
+                    problem = next(
+                        (one for one in found if one is not None
+                         and one.code == "owned"),
+                        next(one for one in found if one is not None))
+            else:
+                problem = _passed_on_problem(where, key, values[key],
+                                             harnesses)
         if problem is not None:
             values.pop(key, None)
             if problem.code == RETIRED:
@@ -975,9 +996,10 @@ def _passed_on_problem(where: str, key: str, value: object,
                 catalog.refuse_posture_keys(harness, value)
                 catalog.refuse_config_keys(harness, value)
             elif key == "settings":
-                catalog.refuse_posture_settings(harness, str(value))
+                catalog.refuse_posture_settings(harness, str(value),
+                                                defer_missing=True)
         except (Owned, catalog.NoPassthrough, catalog.ConfigKey,
-                catalog.PassedPrompt) as exc:
+                catalog.PassedPrompt, catalog.UnjudgedFlag) as exc:
             return Problem.of(where, key, exc)
     return None
 

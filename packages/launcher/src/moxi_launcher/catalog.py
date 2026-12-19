@@ -250,8 +250,7 @@ TAKES_POLICY = "takes_policy_directors"
 #: `--dangerously-skip-permissions` as `--auto`, which `auto_approve` spells.
 POSTURE_FLAGS = {
     "claude": {"--dangerously-skip-permissions": "permission_mode",
-               "--allow-dangerously-skip-permissions": "permission_mode",
-               "--plugin-url": "permission_mode"},
+               "--allow-dangerously-skip-permissions": "permission_mode"},
     "codex": {"--permissions": "sandbox",
               "--dangerously-bypass-approvals-and-sandbox": "sandbox",
               "--yolo": "sandbox",
@@ -265,6 +264,17 @@ POSTURE_FLAGS = {
     "muse": {"--yolo": "disable_approval"},
     "opencode": {"--dangerously-skip-permissions": "auto_approve",
                  "--yolo": "auto_approve"},
+}
+#: Passed-on flags whose value the launcher cannot judge from what it knows of the
+#: flag: the value is supplied content of its own, so what it does depends on that
+#: content. Such a flag passes only where the launch allows words the launcher
+#: cannot judge, and each one it lets through is named with that reason.
+UNJUDGED_FLAGS = {
+    "claude": {"--agents", "--plugin-url"},
+    "codex": {"--dangerously-bypass-hook-trust", "--disable", "--enable",
+              "--ignore-rules"},
+    "grok": {"--agents"},
+    "muse": {"--agents"},
 }
 #: Flags a launch never passes on, though the harness's command takes them, per harness,
 #: each with what to do instead; `HELD_OWNERS` names whose flags they are. Of turns'
@@ -404,7 +414,7 @@ PASSTHROUGH_FLAG_CLASSES = {
         "--system-prompt": "one",
         "--system-prompt-snapshot": "one",
         "--teleport": "optional",
-        "--tmux": "optional",
+        "--tmux": "none",
         "--verbose": "none",
         "--version": "none",
         "--worktree": "optional",
@@ -621,7 +631,7 @@ HELD_POSITIONALS = {
             }),
             commands=frozenset({
                 "acp", "agent", "auth", "completion", "db", "debug", "export", "github",
-                "import", "mcp", "models", "plug", "plugin", "pr", "providers", "run",
+                "import", "mcp", "models", "plug", "plugin", "pr", "providers",
                 "session", "stats", "uninstall", "upgrade",
             }),
             held={
@@ -698,6 +708,21 @@ CONFIG_OWNED_KEYS = {
 SETTINGS_FLAG = "--settings"
 POSTURE_SETTINGS = {"claude": {"defaultMode": "permission_mode", "allow": "allowed_tools",
                                "deny": "disallowed_tools"}}
+#: Settings keys the launcher knows and knows nothing in that turns asking off, judged
+#: key by key wherever settings are given, as a text or in a file. A key in neither
+#: this set nor `SETTINGS_UNJUDGED` is one the launcher cannot judge either, so a
+#: newer key is treated the same way until the table knows it.
+SETTINGS_KNOWN = frozenset({
+    "alwaysThinkingEnabled", "apiKeyHelper", "cleanupPeriodDays", "editorMode",
+    "env", "includeCoAuthoredBy", "language", "model", "outputStyle",
+    "respectGitignore", "theme", "verbose",
+})
+#: Settings keys whose value is supplied content of its own, so what it does depends
+#: on that content and the launcher cannot judge it from the key alone.
+SETTINGS_UNJUDGED = frozenset({"hooks", "sandbox"})
+#: Keys under a settings `permissions` table the launcher knows and knows nothing in
+#: that turns asking off.
+SETTINGS_PERMISSIONS_KNOWN = frozenset({"additionalDirectories"})
 
 TYPES = ("bool", "int", "float", "string", "enum", "path", "list")
 KEY_FIELDS = ("type", "default", "doc", "values", "env", "retired")
@@ -831,6 +856,20 @@ class UnclassifiedFlag(Owned):
                          "spell the option as a long flag or one short letter")
 
 
+class UnjudgedFlag(Refused):
+    """A passed-on word the launcher cannot judge from what it knows of it."""
+
+    code = "passed-prompt"
+
+    def __init__(self, token: str, source: str = "the API"):
+        self.token = token
+        Refused.__init__(
+            self, EXTRA,
+            f"the word {_shown_passed_word(token)} from {source} is one Moxi "
+            "does not know",
+            "leave it out, or add --off-posture to pass a word Moxi does not know")
+
+
 class HeldPositional(Owned):
     """A word passed on that a mode's command would read as a subcommand a launch never
     passes on, or as the project folder it starts in (`HELD_POSITIONALS`)."""
@@ -862,12 +901,24 @@ class PassedPrompt(Refused):
     code = "passed-prompt"
 
     def __init__(self, harness: str, issue: PassthroughIssue, source: str,
-                 rewritten: str | None = None):
+                 rewritten: str | None = None,
+                 issues: Sequence[PassthroughIssue] = ()):
         self.harness = harness
         self.issue = issue
+        self.issues = tuple(issues) or (issue,)
         self.source = source
         self.rewritten = rewritten
         shown = _shown_passed_word(issue.word)
+        if len(self.issues) > 1:
+            named = "; ".join(
+                f"the word {_shown_passed_word(one.word)} from {source}"
+                + (f" follows {one.flag}" if one.reason == "unclear" else "")
+                for one in self.issues)
+            problem = f"{named}: each would be a prompt to {harness} or cannot be placed"
+            hint = ("move prompt text to the launch's brief, and write each other "
+                    "value attached, as FLAG=VALUE")
+            super().__init__(EXTRA, problem, hint)
+            return
         if issue.reason == "unclear":
             problem = (f"the word {shown} from {source} follows {issue.flag}, and Moxi "
                        "does not know whether the harness reads it as that flag's value "
@@ -876,7 +927,7 @@ class PassedPrompt(Refused):
                     "text to the launch's brief")
         elif issue.reason == "separator":
             problem = (f"the second -- from {source} and the words after it cannot be "
-                       "passed to {harness}")
+                       f"passed to {harness}")
             hint = "leave the second -- out, and move prompt text to the launch's brief"
         else:
             problem = f"the word {shown} from {source} would be a prompt to {harness}"
@@ -2747,7 +2798,8 @@ class Parsed:
 
 
 def parse(argv: Sequence[str], harness: str, *,
-          available: Callable[[str], bool] | None = None) -> Parsed:
+          available: Callable[[str], bool] | None = None,
+          off_posture: bool = False) -> Parsed:
     """Read a launch's flags for `harness`. Words after the first `--` are passed on as
     given; unknown flags before it are passed on too, after one warning. A passed-on flag
     that spells an owned or a posture row raises `Owned`; a flag of a row this install
@@ -2769,9 +2821,9 @@ def parse(argv: Sequence[str], harness: str, *,
         found = row(harness, name)
         values[name] = found.check(value) if found is not None else value
         if harness == "claude" and name == "settings":
-            refuse_posture_settings(harness, str(values[name]))
+            refuse_posture_settings(harness, str(values[name]), off_posture=True)
     extra = [*unknown, *tail]
-    refuse_passthrough(harness, extra, prompt_words=False)
+    refuse_passthrough(harness, extra, prompt_words=False, off_posture=off_posture)
     return Parsed(harness, MappingProxyType(values), tuple(unknown), tuple(extra),
                   tuple(tail))
 
@@ -2788,9 +2840,48 @@ def typed_harness(argv: Sequence[str]) -> str | None:
     return namespace.harness
 
 
+def unjudged_passed_words(harness: str, tokens: Sequence[str],
+                          mode: str | None = None, *,
+                          cwd: str | None = None) -> tuple[tuple[str, str], ...]:
+    """Every passed-on word of `tokens` the launcher cannot judge, as (word,
+    reason) pairs in the order they stand: a flag in `UNJUDGED_FLAGS`, a flag the
+    table does not hold standing alone, and each settings key it cannot judge.
+    A word known to set what a posture row sets is not one of these."""
+    tokens = [str(token) for token in tokens]
+    found: list[tuple[str, str]] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token == "--":
+            break
+        flag, attached = _split_passed_flag(harness, token)
+        if flag is None:
+            i += 1
+            continue
+        value = attached if attached is not None else (
+            tokens[i + 1] if i + 1 < len(tokens) else None)
+        if flag == SETTINGS_FLAG and value is not None:
+            for key in settings_unjudged(harness, value, cwd=cwd):
+                found.append((SETTINGS_FLAG if key == "couldn't be read" else key, key))
+        elif flag in UNJUDGED_FLAGS.get(harness, set()):
+            found.append((flag, "unknown to Moxi"))
+        elif (PASSTHROUGH_FLAG_CLASSES.get(harness)
+              and _passthrough_flag_class(harness, flag) is None):
+            # Standing alone only: with a value the walk refuses it as unclear.
+            following = tokens[i + 1] if i + 1 < len(tokens) else None
+            if attached is None and (following is None or following == "--"
+                                     or _split_passed_flag(harness, following)[0]
+                                     is not None):
+                found.append((flag, "unknown to Moxi"))
+        i += 1
+    return tuple(found)
+
+
 def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = None, *,
                        source: str = "the API", rewritten: str | None = None,
-                       prompt_words: bool = True) -> None:
+                       prompt_words: bool = True, off_posture: bool = False,
+                       unjudged: list | None = None,
+                       cwd: str | None = None) -> None:
     """Raise `Owned` when a token of `tokens`, flags passed on to `harness`, spells an
     owned or a posture row in any of its modes, `PostureFlag` when it is a flag with
     no row that sets what a posture row sets (`POSTURE_FLAGS`), `HeldFlag` when it is a
@@ -2860,16 +2951,30 @@ def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = N
         if value is not None and any(key in key_flags for key in keys):
             refuse_posture_keys(harness, [value], mode)
         if value is not None and flag == SETTINGS_FLAG:
-            refuse_posture_settings(harness, value, mode)
+            refuse_posture_settings(harness, value, mode, off_posture=off_posture,
+                                    cwd=cwd, unjudged=unjudged)
     words = HELD_POSITIONALS.get(harness, {}).get(mode or "")
     if words is not None:
         word = _first_word(harness, tokens, words.switches)
         if word is not None and word not in words.commands:
             raise HeldPositional(word, harness, str(mode))
+    flag_words = tuple(pair for pair in unjudged_passed_words(harness, tokens, mode,
+                                                             cwd=cwd)
+                       if pair[0] != SETTINGS_FLAG and pair[1] != "couldn't be read"
+                       and not pair[0].startswith("permissions.")
+                       and pair[0] not in SETTINGS_UNJUDGED)
+    if flag_words:
+        if off_posture:
+            if unjudged is not None:
+                for pair in flag_words:
+                    if pair not in unjudged:
+                        unjudged.append(pair)
+        else:
+            raise UnjudgedFlag(flag_words[0][0], source)
     if prompt_words:
         issues = passthrough_issues(harness, tokens, mode)
         if issues:
-            raise PassedPrompt(harness, issues[0], source, rewritten)
+            raise PassedPrompt(harness, issues[0], source, rewritten, issues)
 
 
 def _first_word(harness: str, tokens: Sequence[str],
@@ -3074,24 +3179,104 @@ def refuse_held_keys(harness: str, items: Iterable[object]) -> None:
                 raise HeldValue(harness, key)
 
 
-def refuse_posture_settings(harness: str, value: str, mode: str | None = None) -> None:
-    """Raise `PostureKey` when `value`, given to Claude's `--settings`, is a JSON string
-    whose `permissions` table has an entry that sets what a posture row sets
-    (`POSTURE_SETTINGS`). A value that is not a JSON object is a settings file, which is
-    not read here."""
+def _read_settings_value(value: str, cwd: str | None) -> dict | None:
+    """The settings object a `--settings` value gives, or None when it cannot be
+    read as one: a JSON text as itself, else the file it names, read relative to
+    `cwd` when it is not absolute."""
+    text = value.strip()
+    if text.startswith("{"):
+        try:
+            given = json.loads(text)
+        except ValueError:
+            return None
+        return given if isinstance(given, dict) else None
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path(cwd or ".") / path
+    try:
+        given = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    return given if isinstance(given, dict) else None
+
+
+def settings_unjudged(harness: str, value: str, *,
+                      cwd: str | None = None,
+                      defer_missing: bool = False) -> tuple[str, ...]:
+    """The keys of a settings value the launcher cannot judge, in the order they
+    stand: each top-level key, and each key under `permissions`, that is in neither
+    the known set nor the set that sets what a posture row sets. A value that
+    cannot be read as a settings object is itself one such word, unless
+    `defer_missing` and it names a file that is not there to read, which is
+    judged where the launch is composed instead."""
+    if harness not in POSTURE_SETTINGS:
+        return ()
+    if defer_missing and not value.strip().startswith("{"):
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = Path(cwd or ".") / path
+        if not path.exists():
+            return ()
+    settings = _read_settings_value(value, cwd)
+    if settings is None:
+        return ("couldn't be read",)
+    found: list[str] = []
+    entries = POSTURE_SETTINGS.get(harness, {})
+    for key, inner in settings.items():
+        if key == "permissions":
+            if not isinstance(inner, dict):
+                continue
+            for sub in inner:
+                if sub in entries or sub in SETTINGS_PERMISSIONS_KNOWN:
+                    continue
+                found.append(f"permissions.{sub}")
+            continue
+        if key in SETTINGS_KNOWN:
+            continue
+        found.append(str(key))
+    return tuple(found)
+
+
+def settings_sets_posture(harness: str, value: str, *,
+                          cwd: str | None = None) -> bool:
+    """Whether a settings value holds a key that sets what a posture row sets."""
+    settings = _read_settings_value(value, cwd)
+    if not isinstance(settings, dict):
+        return False
+    permissions = settings.get("permissions")
+    if not isinstance(permissions, dict):
+        return False
+    return any(entry in permissions for entry in POSTURE_SETTINGS.get(harness, {}))
+
+
+def refuse_posture_settings(harness: str, value: str, mode: str | None = None, *,
+                            off_posture: bool = False,
+                            cwd: str | None = None,
+                            unjudged: list | None = None,
+                            defer_missing: bool = False) -> None:
+    """Judge a settings value key by key: raise `PostureKey` when a key under its
+    `permissions` table sets what a posture row sets (`POSTURE_SETTINGS`), in a
+    text as in a file, and `UnjudgedFlag` for a key the launcher cannot judge
+    unless the launch allows such words, which are then collected in `unjudged`
+    as (word, reason) pairs."""
     entries = POSTURE_SETTINGS.get(harness, {})
     if not entries:
         return
-    try:
-        settings = json.loads(value)
-    except ValueError:
-        return
-    permissions = settings.get("permissions") if isinstance(settings, dict) else None
-    if not isinstance(permissions, dict):
-        return
-    for entry, row_name in entries.items():
-        if entry in permissions:
-            raise PostureKey(row_name, f"permissions.{entry}", harness, mode)
+    settings = _read_settings_value(value, cwd)
+    if isinstance(settings, dict):
+        permissions = settings.get("permissions")
+        if isinstance(permissions, dict):
+            for entry, row_name in entries.items():
+                if entry in permissions:
+                    raise PostureKey(row_name, f"permissions.{entry}", harness, mode)
+    for key in settings_unjudged(harness, value, cwd=cwd,
+                                 defer_missing=defer_missing):
+        word = SETTINGS_FLAG if key == "couldn't be read" else key
+        if off_posture:
+            if unjudged is not None:
+                unjudged.append((word, key))
+            continue
+        raise UnjudgedFlag(word)
 
 
 _YARGS_NUMBER = re.compile(r"-(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?", re.IGNORECASE)
@@ -3270,6 +3455,8 @@ def passthrough_issues(harness: str, tokens: Sequence[str],
     first_position_seen = False
 
     def split(token: str) -> tuple[str | None, str | None]:
+        if token == "-":
+            return None, None
         flag, attached = _split_passed_flag(harness, token)
         if flag is None and token.startswith("-"):
             return token, None
@@ -3323,6 +3510,14 @@ def passthrough_issues(harness: str, tokens: Sequence[str],
                 if next_flag is None and tokens[i + 1] != "--":
                     i += 2
                     continue
+                if next_flag is not None:
+                    # The next word has two readings: this flag's value, or a flag
+                    # of its own. Both must be safe, so the words after it are
+                    # walked again with it taken as the value.
+                    for later in passthrough_issues(harness, tokens[i + 2:], mode):
+                        issues.append(PassthroughIssue(
+                            later.start + i + 2, later.stop + i + 2, later.reason,
+                            later.word, later.flag))
             i += 1
             continue
         if class_ in {"optional", "several"} and attached is not None:
@@ -3359,7 +3554,7 @@ def passthrough_issues(harness: str, tokens: Sequence[str],
             i = stop
             continue
         i += 1
-    return tuple(issues)
+    return tuple(dict.fromkeys(issues))
 
 
 def _flag_value_state(harness: str, flag: str,
@@ -3434,6 +3629,29 @@ def help_flags(text: str) -> frozenset[str]:
     return frozenset(found)
 
 
+def help_flag_shapes(text: str) -> dict[str, str]:
+    """The value shape a `--help` text shows for each flag it lists: `one` when a
+    required value follows, `optional` when a bracketed one does, else `none`."""
+    shapes: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        match = _FLAG.match(stripped)
+        if not match:
+            continue
+        head = re.split(r"\s{2,}", stripped, maxsplit=1)[0]
+        pieces = [piece.strip() for piece in head.split(",") if piece.strip()]
+        for piece in pieces:
+            parts = piece.split(None, 1)
+            word = re.split(r"[<\[=]", parts[0], maxsplit=1)[0]
+            if not _FLAG.fullmatch(word):
+                continue
+            rest = (parts[1] if len(parts) > 1 else "") + (
+                "=" if "=" in parts[0] else "")
+            shapes[word] = ("optional" if rest.lstrip().startswith("[")
+                            else "one" if rest.strip() else "none")
+    return shapes
+
+
 @dataclass(frozen=True)
 class HelpDiff:
     """One `--help` compared with the catalog. `missing` is set when the command is not
@@ -3444,6 +3662,7 @@ class HelpDiff:
     removed: tuple[str, ...] = ()
     added: tuple[str, ...] = ()
     gone: tuple[str, ...] = ()
+    mismatched: tuple[str, ...] = ()
     missing: bool = False
     error: str | None = None
 
@@ -3527,10 +3746,19 @@ def _diff_one(catalog: Catalog, help_: Help, read: Reader, versions: dict) -> He
             if row_.hidden or row_.retired is not None or _newer(row_.since, version):
                 continue
             expected.add(spelling.flag)
+    shapes = help_flag_shapes(text)
+    classes = PASSTHROUGH_FLAG_CLASSES.get(catalog.harness, {})
+    row_flags = {spelling.flag for row_ in catalog for spelling in row_.modes.values()}
+    mismatched = tuple(sorted(
+        flag for flag, shown in shapes.items()
+        if flag in classes and classes[flag] != shown and flag not in row_flags
+        and not (classes[flag] == "several" and shown in ("one", "optional"))
+        and not (classes[flag] == "prompt" and shown in ("one", "optional"))))
     return HelpDiff(help_, version=version,
                     removed=tuple(sorted(expected - found)),
                     added=tuple(sorted(found - known)),
-                    gone=tuple(sorted(help_.others - found)))
+                    gone=tuple(sorted(help_.others - found)),
+                    mismatched=mismatched)
 
 
 def _newer(since: str | None, version: str | None) -> bool:

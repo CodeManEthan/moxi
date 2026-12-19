@@ -779,7 +779,7 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) 
         source = f"preset {preset}" if catalog.EXTRA in held.values else "[defaults]"
         try:
             catalog.refuse_passthrough(str(own), extra, source=source)
-        except catalog.PassedPrompt as exc:
+        except (catalog.PassedPrompt, catalog.UnjudgedFlag) as exc:
             raise QueueRefused(exc.code, exc.problem, exc.hint, row="preset",
                                exit_code=exc.exit_code) from None
 

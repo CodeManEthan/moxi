@@ -709,7 +709,6 @@ def test_a_flag_without_a_row_that_sets_a_posture_rows_value_is_refused(argv):
 @pytest.mark.parametrize("harness, argv, row", [
     ("claude", ["--", "--dangerously-skip-permissions"], "permission_mode"),
     ("claude", ["--allow-dangerously-skip-permissions"], "permission_mode"),
-    ("claude", ["--", "--plugin-url"], "permission_mode"),
     ("codex", ["--", "--dangerously-bypass-approvals-and-sandbox"], "sandbox"),
     ("codex", ["--approve-for-me"], "approval"),
     # Hidden aliases: Codex's --help never shows them.
@@ -1130,8 +1129,18 @@ def expected_flags(harness: str, help_name: str) -> set:
     return flags
 
 
-def help_text(flags) -> str:
-    return "Options:\n" + "".join(f"  {flag}  something\n" for flag in sorted(flags))
+def help_text(flags, harness: str = "") -> str:
+    def shown(flag: str) -> str:
+        classes = ({catalog._passthrough_flag_class(harness, flag)} if harness else
+                   {catalog._passthrough_flag_class(one, flag)
+                    for one in catalog.PASSTHROUGH_FLAG_CLASSES})
+        if classes & {"one", "prompt", "several"}:
+            return f"  {flag} <value>  something\n"
+        if classes & {"optional"}:
+            return f"  {flag} [<value>]  something\n"
+        return f"  {flag}  something\n"
+
+    return "Options:\n" + "".join(shown(flag) for flag in sorted(flags))
 
 
 class FakeHarness:
@@ -1154,7 +1163,7 @@ class FakeHarness:
 
 
 def matching(harness: str) -> dict:
-    return {tuple(h.command): help_text(expected_flags(harness, h.name))
+    return {tuple(h.command): help_text(expected_flags(harness, h.name), harness)
             for h in catalog.load(harness).helps}
 
 
@@ -1335,3 +1344,83 @@ def test_wrapper_flags_pass_where_the_trait_binds_no_wrapper():
     catalog.refuse_wrapper_flags("claude", "ann", ["--verbose"])
     catalog.refuse_wrapper_flags("codex", None, ["--mini"])
     catalog.refuse_wrapper_flags("opencode", "ann", [])
+
+
+@pytest.mark.parametrize(("harness", "tokens"), [
+    ("claude", ["--system-prompt", "--model", "WORD"]),
+    ("claude", ["--append-system-prompt", "--verbose", "WORD"]),
+    ("codex", ["--color", "--json", "WORD"]),
+    ("grok", ["--system-prompt", "--debug", "WORD"]),
+    ("muse", ["--base-url", "--help", "WORD"]),
+    ("opencode", ["--hostname", "--help", "WORD"]),
+])
+def test_the_walk_reads_a_dash_word_both_ways(harness, tokens):
+    issues = catalog.passthrough_issues(harness, tokens)
+    assert any(issue.reason == "prompt" and issue.word == "WORD" for issue in issues)
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "grok", "muse", "opencode"])
+def test_a_lone_dash_is_a_prompt_word(harness):
+    assert catalog.passthrough_issues(harness, ["-"]) == (
+        catalog.PassthroughIssue(0, 1, "prompt", "-"),)
+
+
+def test_a_second_separator_names_the_harness():
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        catalog.refuse_passthrough("claude", ["--verbose", "--", "x"],
+                                   source="the command line")
+    assert "{harness}" not in caught.value.problem
+    assert "claude" in caught.value.problem
+
+
+def test_every_word_the_launcher_cannot_judge_needs_the_launchs_word():
+    for harness, flags in catalog.UNJUDGED_FLAGS.items():
+        for flag in sorted(flags):
+            with pytest.raises(catalog.UnjudgedFlag):
+                catalog.refuse_passthrough(harness, [flag])
+            collected: list = []
+            catalog.refuse_passthrough(harness, [flag], off_posture=True,
+                                       unjudged=collected)
+            assert collected == [(flag, "unknown to Moxi")]
+
+
+def test_a_word_the_table_does_not_hold_needs_the_launchs_word():
+    with pytest.raises(catalog.UnjudgedFlag) as caught:
+        catalog.refuse_passthrough("claude", ["--brand-new"])
+    assert "does not know" in caught.value.problem
+    collected: list = []
+    catalog.refuse_passthrough("claude", ["--brand-new"], off_posture=True,
+                               unjudged=collected)
+    assert collected == [("--brand-new", "unknown to Moxi")]
+    assert catalog.unjudged_passed_words("claude", ["--brand-new"]) == (
+        ("--brand-new", "unknown to Moxi"),)
+
+
+def test_settings_are_judged_key_by_key_in_text_and_file(tmp_path):
+    catalog.refuse_posture_settings("claude", '{"apiKeyHelper": "helper"}')
+    with pytest.raises(catalog.UnjudgedFlag):
+        catalog.refuse_posture_settings("claude", '{"hooks": {}}')
+    collected: list = []
+    catalog.refuse_posture_settings("claude", '{"hooks": {}}', off_posture=True,
+                                    unjudged=collected)
+    assert collected == [("hooks", "hooks")]
+    given = tmp_path / "given.json"
+    given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
+    catalog.refuse_posture_settings("claude", str(given))
+    given.write_text('{"permissions": {"defaultMode": "plan"}}', encoding="utf-8")
+    with pytest.raises(catalog.PostureKey):
+        catalog.refuse_posture_settings("claude", str(given))
+    with pytest.raises(catalog.UnjudgedFlag):
+        catalog.refuse_posture_settings("claude", str(tmp_path / "missing.json"))
+
+
+def test_the_window_does_not_pass_its_run_word_on():
+    with pytest.raises(catalog.HeldPositional):
+        catalog.refuse_passthrough("opencode", ["run"], "interactive")
+
+
+def test_a_help_shape_that_differs_from_the_table_is_named():
+    helps = matching("claude")
+    helps[("claude", "--help")] = "Options:\n  --verbose <value>  something\n"
+    (result,) = catalog.diff("claude", read=FakeHarness(helps)).helps
+    assert "--verbose" in result.mismatched

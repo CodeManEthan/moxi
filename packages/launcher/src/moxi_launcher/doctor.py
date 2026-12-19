@@ -356,6 +356,9 @@ def _catalog_diff_row(diff: catalog.Diff) -> Row:
                         f"{_flags(h.added)}")
         if h.gone:
             said.append(f"{h.command} no longer lists {_flags(h.gone)}")
+        if h.mismatched:
+            said.append(f"{h.command} shows another value shape for "
+                        f"{_flags(h.mismatched)} than the catalog holds")
     if said:
         return Row(MODULE, name, "warn", "; ".join(said) + _version(diff),
                    "nothing to do now: an unknown flag "

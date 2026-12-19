@@ -259,7 +259,7 @@ def _request(args: argparse.Namespace):
     asked = presets.Request(seat=args.seat, project_preset=args.project_preset,
                             left_out=left_out)
     harness = catalog.typed_harness(args.rest) or presets.harness_of(asked)
-    parsed = catalog.parse(args.rest, harness)
+    parsed = catalog.parse(args.rest, harness, off_posture=args.off_posture)
     if parsed.warning:
         _warn(parsed.warning)
     typed = dict(parsed.values)

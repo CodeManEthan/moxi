@@ -177,7 +177,7 @@ def test_the_rewritten_command_round_trips_the_request_and_puts_the_brief_first(
         extra=("--verbose", prompt), extra_source="the command line",
         cwd=str(work), request_id="refused")
     with pytest.raises(catalog.PassedPrompt) as caught:
-        api.preview(asked)
+        api.launch(asked)
     command = caught.value.rewritten
     assert command is not None
     words = shlex.split(command)
@@ -1812,3 +1812,80 @@ def test_a_request_keeps_its_rows_left_out_once_its_ids_are_minted():
     ids = api._with_ids(api.LaunchRequest(typed={"effort": "high"}, left_out=("model",)),
                         "claude")
     assert tuple(ids.left_out) == ("model",) and ids.request_id and ids.session_id
+
+
+def test_a_preview_names_the_text_in_words_and_a_run_rewrites_it(work):
+    asked = LaunchRequest(extra=("one task", "other task"),
+                          extra_source="the command line", cwd=str(work))
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.preview(asked)
+    assert caught.value.rewritten is None
+    assert "one task" in caught.value.problem and "other task" in caught.value.problem
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.launch(asked)
+    assert caught.value.rewritten is not None
+
+
+def test_a_quoted_prompt_gets_no_windows_command(work, monkeypatch):
+    monkeypatch.setattr(api.sys, "platform", "win32")
+    asked = LaunchRequest(extra=('fix the "two words" bug',),
+                          extra_source="the command line", cwd=str(work))
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.launch(asked)
+    assert caught.value.rewritten is None
+    assert "--brief-file" in caught.value.hint
+
+
+@pytest.mark.parametrize("kind", ["relaunch", "resume", "fork"])
+def test_a_replay_of_a_recorded_word_the_launcher_cannot_judge(
+        work, harness, no_exec, kind):
+    api.launch(request(work, brief=BRIEF, extra_flags=["--verbose"]))
+    old = row()
+    values = dict(old.values)
+    kept_flag = sorted(catalog.UNJUDGED_FLAGS["claude"])[0]
+    values["extra_flags"] = ["--settings", '{"permissions": {"defaultMode": "plan"}}',
+                             kept_flag, "--verbose"]
+    old = replace_recorded_values("r1", values)
+    fields = {
+        "relaunch": {"relaunch_of": "r1"},
+        "resume": {"resume_of": "r1", "session_id": SID},
+        "fork": {"fork_of": SID, "target": "terminal"},
+    }[kind]
+    resolved = api._resolve(ReplayRequest(old, request_id="r2", **fields))
+    assert "--settings" not in resolved.values["extra_flags"]
+    assert kept_flag in resolved.values["extra_flags"]
+    assert resolved.passed_words_left_out == 2
+    kept_lines = [line for line in resolved.warnings if "is kept as" in line]
+    assert kept_lines and kept_flag in kept_lines[0]
+
+
+def test_a_launch_prints_and_records_each_word_it_cannot_judge(work, harness, no_exec):
+    flag = sorted(catalog.UNJUDGED_FLAGS["claude"])[0]
+    asked = LaunchRequest(typed={"brief": BRIEF, "extra_flags": [flag]},
+                          off_posture=True, cwd=str(work), request_id="r1",
+                          session_id=SID, actor="ann")
+    result = api.launch(asked)
+    assert any(flag in line for line in result.warnings)
+    composition = api.preview(asked)
+    assert any(flag in line for line in composition.warnings)
+    conn = store.connect(create=False)
+    try:
+        events = [event for event in store.events(conn, "r1")
+                  if event.kind == api.PASSED_WORDS_UNJUDGED]
+    finally:
+        conn.close()
+    assert events and flag in events[0].detail["words"]
+
+
+def test_the_settings_a_launch_was_judged_on_are_the_ones_it_gets(work, tmp_path):
+    given = tmp_path / "given.json"
+    given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
+    composition = api.preview(LaunchRequest(
+        typed={"settings": str(given)}, off_posture=True, cwd=str(work),
+        request_id="r9"))
+    assert composition.settings_file is not None
+    assert composition.settings_file.path != str(given)
+    assert json.loads(composition.settings_file.text)["apiKeyHelper"] == "helper"
+    argv = list(composition.argv)
+    assert str(given) not in argv
+    assert composition.settings_file.path in argv

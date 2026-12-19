@@ -2166,7 +2166,8 @@ def launch_request(body: Mapping[str, Any], request_id: str):
             asked_out.append(name)
 
     words, direct = tokens(values, harness, available)
-    parsed = catalog.parse(words, harness, available=available)
+    parsed = catalog.parse(words, harness, available=available,
+                           off_posture=bool(body.get("off_posture", False)))
     sent: dict[str, object] = {**parsed.values, **direct}
     if parsed.extra:
         sent[catalog.EXTRA] = list(parsed.extra)

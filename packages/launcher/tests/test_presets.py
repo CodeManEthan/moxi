@@ -65,6 +65,19 @@ def errors(text: str, available=NONE, **kw):
     return [p for p in problems(text, available, **kw) if p.level == presets.ERROR]
 
 
+def test_a_defaults_value_is_judged_for_the_launchs_own_harness():
+    text = '[defaults]\nextra_flags = ["--append-system-prompt=be brief"]\n'
+    assert errors(text) == []
+    warned = [p for p in problems(text) if p.key == "extra_flags"]
+    assert warned and warned[0].level == presets.WARNING
+    got = resolve(text, typed={"harness": "claude"})
+    assert got.values["extra_flags"] == ["--append-system-prompt=be brief"]
+    posture = '[defaults]\nextra_flags = ["--dangerously-skip-permissions"]\n'
+    assert errors(posture) == []
+    assert [p.level for p in problems(posture) if p.key == "extra_flags"] == [
+        presets.WARNING]
+
+
 # -- a fake projects module ---------------------------------------------------------------
 
 
@@ -759,10 +772,10 @@ def test_a_go_launch_does_not_start_on_flags_passed_on_but_not_typed_after_the_d
     with pytest.raises(presets.BadPreset) as preset_refused:
         resolve('[seat.s]\nposture = "go"\nextra_flags = ["--add-dir", "/x"]\n', seat="s")
     assert preset_refused.value.code == "passed-prompt"
-    with pytest.raises(presets.BadPreset) as defaults_refused:
+    with pytest.raises(presets.PostureBrief) as defaults_refused:
         resolve('[defaults]\nextra_flags = ["--append-system-prompt", "be terse"]\n',
                 typed={"posture": "go"})
-    assert defaults_refused.value.code == "passed-prompt"
+    assert defaults_refused.value.code == "posture-brief"
 
 
 def test_a_go_launch_that_binds_an_identity_does_not_start_on_words_passed_on():
@@ -1359,10 +1372,6 @@ def test_a_good_file_checks_clean(tmp_path):
      "owned"),
     ('[seat.m]\nharness = "muse"\nconfig = ["contributor_mode=false"]\n', "seat.m",
      "config", "owned"),
-    ('[defaults]\nextra_flags = ["--dangerously-skip-permissions"]\n', "defaults",
-     "extra_flags", "owned"),
-    ('[defaults]\nextra_flags = ["--approve-for-me"]\n', "defaults", "extra_flags",
-     "owned"),
     ('[seat."a b"]\nmodel = "opus"\n', "seat.a b", None, "bad-name"),
     ('[seat.s]\nhome = ""\n', "seat.s", "home", "bad-value"),
     ('[seat.s]\nhome = "./rel"\n', "seat.s", "home", "bad-value"),

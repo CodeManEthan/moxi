@@ -46,8 +46,9 @@ each with why. `--name` is the
 launcher's own row, the session's name (below); it used to be passed on to the harness
 with a warning, which for Claude Code set its display name. Claude Code still shows the
 name you give, and Codex, which has no name flag, is no longer handed it. A flag the
-catalog does not know is passed on to the harness, last on its argv, after one warning
-line. Every passed-on word must be a flag, or a value whose place the harness documents;
+catalog does not know is refused as one Moxi does not know, unless the launch adds
+`--off-posture`; then it is passed on, last on its argv, and the launch prints and
+records it as one Moxi does not know. Every passed-on word must be a flag, or a value whose place the harness documents;
 a bare word is refused before the launch is recorded or started. Use `--brief` for a
 prompt. Moxi applies the same rule to words typed in a terminal, supplied by Home, or
 stored in `[defaults]` and presets because it cannot reliably tell who typed a terminal
@@ -60,16 +61,21 @@ way: Claude's `--dangerously-skip-permissions` and a `--settings` JSON string wi
 `permissions` mode, allow or deny list; Codex's
 `--dangerously-bypass-approvals-and-sandbox` and `--approve-for-me` (and their hidden
 aliases `--yolo` and `--not-so-yolo`), and a config override (passed on, or a `--config`
-item) keyed `sandbox_mode` or `approval_policy`. An inline `settings` row is checked the
-same way as a passed-on `--settings` JSON object. The `settings` row and Codex's
-`profile` row are posture rows: Moxi can't see which keys a settings file or a profile
-sets, so setting either one off its default needs `--off-posture` unless it is your
-own `[defaults]` value. (A Claude launch that writes a settings file of
-its own reads yours and merges it in: every launch while compaction is off, the default,
-and a bypass slot launch always; see below.)
+item) keyed `sandbox_mode` or `approval_policy`. Settings are judged key by key, in a
+text as in a file, given in the `settings` row or passed on: a key that sets what a
+permission row sets is refused always, a key Moxi knows passes, and a key Moxi cannot
+judge passes only with `--off-posture` and is printed and recorded as such. A passed-on
+`--settings` is judged the same way; it is not a separate way to give settings. The
+`settings` row and Codex's
+`profile` row are posture rows: setting either one off its default needs
+`--off-posture` unless it is your own `[defaults]` value. Claude is always given the
+launcher's own run file holding the settings that were judged, never the file you
+named, so a later change to that file changes nothing for the launch.
 
 Claude presets can set `settings` to a settings file or inline JSON and
-`strict_mcp_config = true` to load only the servers named by their `mcp_config` row. A
+`strict_mcp_config = true` to load only the servers named by their `mcp_config` row;
+the launch that uses such a preset still needs `--off-posture` for that row unless
+the value is your own `[defaults]` value. A
 `~` in a settings file's name is expanded for Claude. A launch gives its settings once: a
 `settings` row together with a passed-on `--settings` (in `extra_flags` or after `--`) is
 refused, since Claude reads only one of them. Antigravity's `settings` row has the same

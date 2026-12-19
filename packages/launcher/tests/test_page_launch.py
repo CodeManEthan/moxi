@@ -194,7 +194,7 @@ profile = "fast"
 [project.there]
 cwd = {there}
 instructions = "the project's instructions"
-extra_flags = ["--verbose"]
+extra_flags = ["--help"]
 """
 
 
@@ -553,7 +553,7 @@ remote_control = false
 
 # --- every row, set by one layer: as filled, and emptied ---
 
-def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
+def _sample(row: catalog.Row, work: Path, harness: str = "") -> tuple[object, dict]:
     """A value of `row` other than its shipped default, and the rows it needs beside it."""
     if row.name == "slot":
         return "3", {"target": "slot"}
@@ -573,7 +573,9 @@ def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
                   if all(o is None or not o.values or v in o.values for o in others)]
         return (shared or values)[0], {}
     if row.name == catalog.EXTRA:
-        return ["--verbose"], {}
+        known = {"codex": "--ephemeral", "grok": "--debug",
+                 "muse": "--disable-web-tools", "opencode": "--share"}
+        return [known.get(harness, "--verbose")], {}
     if row.type == "list" or row.repeatable:
         if row.items == "setting" or row.name == "config":
             return ["edit=deny"] if row.name == "permission" else ["x.y=1"], {}
@@ -624,7 +626,7 @@ def test_every_row_a_layer_sets_is_kept_as_filled_and_left_out_when_emptied(
         work, monkeypatch, harness, name, layer):
     monkeypatch.setattr(slots, "links", _every_module_but_projects)
     (work / "b").mkdir()
-    value, beside = _sample(catalog.row(harness, name), work)
+    value, beside = _sample(catalog.row(harness, name), work, harness)
     rows = {name: value, **beside}
     defaults = {} if set(presets.PLACE_ROWS) & set(rows) else {"cwd": str(work)}
     seat = {"harness": harness}

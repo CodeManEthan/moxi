@@ -630,6 +630,7 @@ class Replayed(presets.Resolved):
     replacing: str | None = None
     replacing_pane: str | None = None
     passed_words_left_out: int = 0
+    passed_words_kept: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -760,6 +761,14 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         if passed_words_left_out:
             store.add_event(conn, PASSED_WORDS_LEFT_OUT,
                             {"count": passed_words_left_out}, request_id=rid)
+        unjudged_pairs = _unjudged_pairs(resolved)
+        kept_words = list(getattr(resolved, "passed_words_kept", ()) or ())
+        if unjudged_pairs or kept_words:
+            store.add_event(conn, PASSED_WORDS_UNJUDGED,
+                            {"words": [word for word, _ in
+                                       (*kept_words, *unjudged_pairs)],
+                             "kept": [word for word, _ in kept_words]},
+                            request_id=rid)
         warnings = _warnings(resolved, composition)
         if base == "no-credentials":
             warnings += (NO_CREDENTIALS,)
@@ -836,7 +845,7 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
               or _stamps_refusal(request))
     if bad_id is not None:
         raise bad_id
-    resolved = _resolve(request, env)
+    resolved = _resolve(request, env, rewritten_allowed=False)
     reuse_parent = _reuse_parent(request, resolved, env)
     resolved = _named(request, resolved, env)
     if getattr(request, "replay", False):
@@ -1106,22 +1115,31 @@ def _rewritten_command(request, resolved,
     passed = [word for position, word in enumerate(extra) if position not in omitted]
     if passed:
         argv += ["--", *passed]
+    if sys.platform == "win32" and '"' in prompt:
+        return None
     return _shell_command(argv)
 
 
-def _refuse_passed_words(request, resolved) -> None:
+def _refuse_passed_words(request, resolved, *, rewritten_allowed: bool = True) -> None:
     """Apply the catalog's pass-through check with this request's source and rewrite."""
     extra = [str(word) for word in resolved.values.get(catalog.EXTRA) or ()]
     issues = catalog.passthrough_issues(resolved.harness, extra, resolved.mode)
+    rewritten = (_rewritten_command(request, resolved, issues)
+                 if rewritten_allowed else None)
+    if rewritten is not None and sys.platform == "win32":
+        rewritten = f"# PowerShell\n{rewritten}"
     catalog.refuse_passthrough(
         resolved.harness, extra, resolved.mode,
         source=_extra_source(request, resolved),
-        rewritten=_rewritten_command(request, resolved, issues),
+        rewritten=rewritten,
+        off_posture=bool(getattr(resolved, "off_posture", False)
+                         or getattr(request, "off_posture", False)),
+        cwd=str(resolved.cwd or "") or None,
     )
 
 
 def _resolve(request, env: Mapping[str, str] | None = None, *,
-             draw_name: bool = True):
+             draw_name: bool = True, rewritten_allowed: bool = True):
     if getattr(request, "replay", False):
         return _replayed(request)
     resolved = accounts.apply(
@@ -1138,7 +1156,7 @@ def _resolve(request, env: Mapping[str, str] | None = None, *,
         resolved = dataclasses.replace(
             resolved, values=MappingProxyType(values), sources=MappingProxyType(sources),
             chosen=frozenset((*resolved.chosen, catalog.EXTRA)))
-    _refuse_passed_words(request, resolved)
+    _refuse_passed_words(request, resolved, rewritten_allowed=rewritten_allowed)
     return resolved
 
 
@@ -1317,6 +1335,9 @@ LAST = "last"
 MODEL_PIN = "model-pin"
 #: The event a replay records when unsafe words from the old row were omitted: `count`.
 PASSED_WORDS_LEFT_OUT = "passed-words-left-out"
+#: The event a launch records for each passed-on word it let through as one the
+#: launcher cannot judge: `words`, each with its reason.
+PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
 #: its own field, a fresh launch's record of what its request gave, a new inbox
@@ -1547,9 +1568,13 @@ def _forked(request: ReplayRequest) -> Replayed:
         identity_ = scope = None
         mode, turns, more = presets.mode_of(row.harness, target, identity=None)
     warnings += more
-    passed_words_left_out = _drop_passed_prompt_words(row.harness, mode, values)
+    passed_words_left_out, passed_words_kept = _drop_passed_prompt_words(
+        row.harness, mode, values)
     if passed_words_left_out:
         warnings.append(_passed_words_warning(passed_words_left_out))
+    warnings += [f"the passed-on word {word} from the earlier launch is kept as "
+                 f"one Moxi does not know ({reason})"
+                 for word, reason in passed_words_kept]
     if identity_ is not None:
         values.update(identity=identity_, scope=scope or "")
     links = {name for name, on in (
@@ -1560,9 +1585,11 @@ def _forked(request: ReplayRequest) -> Replayed:
         sources=MappingProxyType({}), chosen=frozenset(), preset_kind=None,
         preset_name=None, cwd=row.cwd, scratch=bool(values.get("scratch")),
         project_key=row.project_key, agents=(), identity=identity_, scope=scope, posture="",
-        target=target, off_posture=bool(row.values.get("off_posture", False)),
+        target=target, off_posture=bool(row.values.get("off_posture", False))
+        or bool(passed_words_kept),
         links=frozenset(links), warnings=tuple(warnings), hold=request.hold,
-        model_pin=model_pin, passed_words_left_out=passed_words_left_out)
+        model_pin=model_pin, passed_words_left_out=passed_words_left_out,
+        passed_words_kept=passed_words_kept)
 
 
 def _replayed(request: ReplayRequest) -> Replayed:
@@ -1609,9 +1636,13 @@ def _replayed(request: ReplayRequest) -> Replayed:
                         f"{recycle.SCRATCH_RECYCLE[0]}")
     mode, turns, more = presets.mode_of(harness, target, identity=identity)
     warnings += more
-    passed_words_left_out = _drop_passed_prompt_words(harness, mode, values)
+    passed_words_left_out, passed_words_kept = _drop_passed_prompt_words(
+        harness, mode, values)
     if passed_words_left_out:
         warnings.append(_passed_words_warning(passed_words_left_out))
+    warnings += [f"the passed-on word {word} from the earlier launch is kept as "
+                 f"one Moxi does not know ({reason})"
+                 for word, reason in passed_words_kept]
     if request.posture is not None:
         posture = request.posture
     elif request.resume_of:
@@ -1631,29 +1662,59 @@ def _replayed(request: ReplayRequest) -> Replayed:
         preset_kind=row.preset_kind, preset_name=row.preset_name, cwd=row.cwd,
         scratch=bool(values.get("scratch")), project_key=row.project_key, agents=(),
         identity=identity, scope=scope, posture=str(posture or ""), target=target,
-        off_posture=bool(stored.get("off_posture", False)), links=frozenset(links),
+        off_posture=bool(stored.get("off_posture", False)) or bool(passed_words_kept),
+        links=frozenset(links),
         warnings=tuple(warnings), hold=request.hold, model_pin=model_pin,
         replacing=request.replacing,
         replacing_pane=row.pane_id if request.replacing else None,
-        passed_words_left_out=passed_words_left_out)
+        passed_words_left_out=passed_words_left_out,
+        passed_words_kept=passed_words_kept)
 
 
 def _drop_passed_prompt_words(harness: str, mode: str,
-                              values: dict[str, object]) -> int:
+                              values: dict[str, object]) -> tuple[int, tuple]:
     """Remove every complete unsafe span from a replay's pass-through words.
 
-    Return the number of original words removed. The cleaned value is what the new row
-    records, so another replay has nothing to remove.
+    Return the number of original words removed and each word kept as one the
+    launcher cannot judge, with its reason. A word known to set what a posture
+    row sets is removed with its value, whole; a word the launcher cannot judge
+    is kept. The cleaned value is what the new row records, so another replay
+    has nothing to remove.
     """
     extra = [str(word) for word in values.get(catalog.EXTRA) or ()]
     issues = catalog.passthrough_issues(harness, extra, mode)
     omitted = {position for issue in issues
                for position in range(issue.start, issue.stop)}
-    if not omitted:
-        return 0
-    values[catalog.EXTRA] = [word for position, word in enumerate(extra)
-                             if position not in omitted]
-    return len(omitted)
+    rows = [row_ for row_ in catalog.load(harness) if row_.owned or row_.posture]
+    posture_flags = catalog.POSTURE_FLAGS.get(harness, {})
+    i = 0
+    while i < len(extra):
+        if i in omitted:
+            i += 1
+            continue
+        flag, attached = catalog._split_passed_flag(harness, extra[i])
+        if flag is None:
+            i += 1
+            continue
+        value = attached if attached is not None else (
+            extra[i + 1] if i + 1 < len(extra) else None)
+        known_off = flag in posture_flags or any(
+            catalog._spells(harness, row_, flag, value) for row_ in rows)
+        if flag == catalog.SETTINGS_FLAG and value is not None:
+            known_off = known_off or catalog.settings_sets_posture(harness, value)
+        if known_off:
+            omitted.add(i)
+            if attached is None and value is not None and i + 1 < len(extra):
+                omitted.add(i + 1)
+                i += 2
+                continue
+        i += 1
+    kept_words = [word for position, word in enumerate(extra)
+                  if position not in omitted]
+    kept = catalog.unjudged_passed_words(harness, kept_words, mode)
+    if omitted:
+        values[catalog.EXTRA] = kept_words
+    return len(omitted), kept
 
 
 def _passed_words_warning(count: int) -> str:
@@ -1892,10 +1953,36 @@ def _with_ids(request, harness: str, target: str = ""):
     return SimpleNamespace(**given, request_id=request_id, session_id=session_id)
 
 
+def _unjudged_pairs(resolved) -> tuple[tuple[str, str], ...]:
+    """Each passed-on word this launch lets through as one the launcher cannot
+    judge, with its reason, or none where it allows none."""
+    pairs: list[tuple[str, str]] = []
+    if getattr(resolved, "off_posture", False):
+        extra = [str(word) for word in resolved.values.get(catalog.EXTRA) or ()]
+        pairs += catalog.unjudged_passed_words(
+            resolved.harness, extra, resolved.mode,
+            cwd=str(resolved.cwd or "") or None)
+    settings = resolved.values.get("settings")
+    if settings and (getattr(resolved, "off_posture", False)
+                     or resolved.sources.get("settings") == presets.DEFAULTS):
+        pairs += [(key, key) for key in catalog.settings_unjudged(
+            resolved.harness, str(settings),
+            cwd=str(resolved.cwd or "") or None)]
+    return tuple(dict.fromkeys(pairs))
+
+
+def _unjudged_lines(resolved) -> tuple[str, ...]:
+    """The lines naming each word of `_unjudged_pairs`, with its reason."""
+    return tuple(
+        f"the passed-on word {word} is passed as one Moxi does not know ({reason})"
+        for word, reason in _unjudged_pairs(resolved))
+
+
 def _warnings(resolved, composition: Composition) -> tuple[str, ...]:
     """A launch's warning lines: the resolver's, then the composer's not already given."""
     given = tuple(getattr(resolved, "warnings", ()) or ())
-    return given + tuple(w for w in composition.warnings if w not in given)
+    lines = given + _unjudged_lines(resolved)
+    return lines + tuple(w for w in composition.warnings if w not in lines)
 
 
 def _slot_named(values: Mapping[str, object]) -> str | None:
@@ -2239,6 +2326,7 @@ __all__ = [
     "NoDirectory",
     "NotACallerChild",
     "PASSED_WORDS_LEFT_OUT",
+    "PASSED_WORDS_UNJUDGED",
     "RECYCLE_ON_EXPIRY_ENV",
     "RELAUNCH_ENV",
     "REQUEST_ENV",
