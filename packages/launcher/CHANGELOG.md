@@ -6,6 +6,17 @@
   compaction control, preserves the person's OpenCode config environment for the host to
   resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags
   the ACP host cannot carry.
+## 0.1.5 (2026-12-18)
+
+- Known problem: with turns' `codex` extra installed, a Codex launch on Windows fails in a
+  terminal or with a comms name, because turns' Codex host can't start there yet. A
+  headless launch with a comms name can still say it started and exit 0; the error is in
+  its run log.
+- `--target acp` starts a session under turns' ACP host, detached and with no window, for
+  a harness turns has an ACP profile for. The brief goes in as the first turn, and resume,
+  exit, steer and the wrap-up reach the session. A model, passed-on flags, a fork and a
+  comms name are refused on this target for now. GitHub's Copilot CLI is a new harness,
+  `copilot`, which launches on this target only. See "The ACP target" in the README.
 - A queued slot run held at a screen nobody answers is now ended by its waiter after
   `queue.held_screen_end_s` (1800 seconds by default; 0 only tells, otherwise read as
   60 to 86400) and its job fails `held-screen`, naming the screen, never later than
