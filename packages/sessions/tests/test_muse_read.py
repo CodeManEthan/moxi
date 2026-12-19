@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from moxi_sessions import api
-from moxi_sessions.find import find, sources
+from moxi_sessions.find import find, session_of, sources
 from moxi_sessions.read import records, records_back, records_since, window
 from moxi_sessions.resume import resume
 from moxi_sessions.retention import retention
@@ -40,6 +40,19 @@ def test_find_hit_miss_and_refused_id(tmp_path):
     refused = find(MUSE, "../escape", root=tmp_path)
     assert not refused.found
     assert refused.probes[0].outcome.startswith("refused")
+
+
+def test_session_of_names_the_session_folder_and_nothing_above_it(tmp_path):
+    session, source = made(tmp_path)
+    folder = Path(source.path).parent
+    for path in (folder, source.path, folder / "tool-outputs", folder / "a" / "b.txt"):
+        assert session_of(MUSE, tmp_path, path) == session.session_id
+    day = folder.parent
+    for path in (tmp_path, day.parent.parent, day.parent, day, tmp_path.parent,
+                 day / ".hidden" / "session.jsonl", day / "a b" / "session.jsonl",
+                 tmp_path / "session-index.db",
+                 tmp_path / "tool-outputs" / "a" / "b" / "c" / "d.txt"):
+        assert session_of(MUSE, tmp_path, path) is None
 
 
 def test_sources_and_header(tmp_path):
