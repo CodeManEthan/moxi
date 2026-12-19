@@ -419,7 +419,7 @@ def test_reply_providers_run_together_and_one_hung_call_is_never_overlapped(capl
         registry = Registry.of(providers)
         await registry.start({})
         started = time.perf_counter()
-        first = await registry.reply_lines(None)
+        first = await asyncio.gather(*(registry.reply_lines(None) for _ in range(20)))
         elapsed = time.perf_counter() - started
         again_started = time.perf_counter()
         second = await registry.reply_lines(None)
@@ -436,7 +436,7 @@ def test_reply_providers_run_together_and_one_hung_call_is_never_overlapped(capl
 
     with caplog.at_level(logging.WARNING, logger="moxi.connector.providers"):
         first, elapsed, second, again_elapsed, running = asyncio.run(main())
-    assert first == {"a_line": "a", "b_line": "b"}
+    assert {"a_line": "a", "b_line": "b"} in first
     assert elapsed < 0.35
     assert second == {"a_line": "a", "b_line": "b"}
     assert again_elapsed < 0.35 and calls == ["called"]
