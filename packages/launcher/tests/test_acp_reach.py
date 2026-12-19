@@ -106,7 +106,9 @@ def test_the_exit_names_an_acp_launch_host_by_its_claim(conn):
     acp_row(conn)
     endpoint = f"{me.pid}@{me.started:.6f}"
     store.claim(conn, "a1", harness=PLAIN, session_id=SID, endpoint=endpoint, parent=None)
-    assert exits.codex_host(store.get(conn, "a1")) == proc.ProcId(me.pid, me.started)
+    # The claim holds the start time to six decimals; Windows gives seven.
+    claimed = proc.ProcId(me.pid, float(f"{me.started:.6f}"))
+    assert exits.codex_host(store.get(conn, "a1")) == claimed
 
 
 def test_a_session_turns_found_works_by_its_open_turn_whatever_the_traits():

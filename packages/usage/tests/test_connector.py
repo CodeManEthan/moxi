@@ -1380,7 +1380,24 @@ def test_a_child_ended_after_the_passs_final_write_leaves_a_current_valid_index(
               "index.pass_(env=dict(os.environ), wait=0, workers=1)\n"
               f'print("ran", flush=True)\n{SLEEPS}')
     before = time.time()
-    assert judged(env, source, grace_s=3) == "cut"
+    deadline = time.monotonic()
+    reads = 0
+
+    def after_pass():
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return deadline
+        (child,) = children
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == b"ran"
+        return deadline + 3
+
+    lock = threading.Lock()
+    run = functools.partial(answer.run_pass, deadline=deadline, timer=after_pass,
+                            command=stand_in(source), grace_s=3)
+    assert answer.pass_step(env, NOW, lock=lock, run=run) == "cut"
+    assert lock.acquire(blocking=False)
     assert all(proc.returncode is not None for proc in children)
     assert answer.last_pass(env) >= before
     conn = store.connect(env=env, create=False)
