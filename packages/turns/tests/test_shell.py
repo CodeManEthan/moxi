@@ -119,14 +119,14 @@ def _best_read(text, dialect):
     return min(readings)
 
 
-def _read_ratio(make, small_chars, large_chars, dialect):
+def _read_ratio(text_of, small_chars, large_chars, dialect):
     small = large = float("inf")
     for _ in range(5):
         started = time.perf_counter()
-        read_shell(make(small_chars), dialect=dialect)
+        read_shell(text_of(small_chars), dialect=dialect)
         small = min(small, time.perf_counter() - started)
         started = time.perf_counter()
-        read_shell(make(large_chars), dialect=dialect)
+        read_shell(text_of(large_chars), dialect=dialect)
         reading = time.perf_counter() - started
         large = min(large, reading)
     return large / small
@@ -142,8 +142,8 @@ def test_sh_reads_in_step_with_the_text():
         (lambda chars: "${x:-" + "a" * chars + "}", 65536, 524288),
         (lambda chars: "${x:-b}" + "a" * chars, 32768, 262144),
     )
-    for make, small_chars, large_chars in rows:
-        assert _read_ratio(make, small_chars, large_chars, "sh") < 24
+    for text_of, small_chars, large_chars in rows:
+        assert _read_ratio(text_of, small_chars, large_chars, "sh") < 24
 
     body_chars = 64 * 1024
     one = "$(cat <<E\n" + "\n" * body_chars + "E\n)"
@@ -168,8 +168,8 @@ def test_powershell_reads_in_step_with_the_text():
         (lambda chars: _repeat_to("$a=$a=", chars), 1024, 8192),
         (lambda chars: _repeat_to("[a] ", chars), 1024, 8192),
     )
-    for make, small_chars, large_chars in rows:
-        assert _read_ratio(make, small_chars, large_chars, "powershell") < 24
+    for text_of, small_chars, large_chars in rows:
+        assert _read_ratio(text_of, small_chars, large_chars, "powershell") < 24
 
 
 def test_carried_shell_state_matches_its_plain_definitions():
