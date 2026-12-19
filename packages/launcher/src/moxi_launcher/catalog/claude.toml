@@ -142,7 +142,8 @@ modes = ["interactive", "print"]
 [settings]
 type = "string"
 default = ""
-doc = "A settings JSON file or object for this launch."
+posture = true
+doc = "A settings JSON file or object for this launch. Moxi can't see which keys a file sets, so it is a posture row."
 fork = "copy"
 group = "config"
 sub = "Layers"

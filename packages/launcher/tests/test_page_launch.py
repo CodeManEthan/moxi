@@ -319,9 +319,11 @@ def test_the_pages_preview_is_the_command_lines_for_the_same_launch(
         rule_file, fixed_ids, monkeypatch, tmp_path, preset, change, empty, words):
     monkeypatch.setenv("PATH", str(tmp_path))  # a terminal launch's PATH is the user's
     body = edited(filled(preset), change, empty)
+    if preset == CODER:  # its profile is a posture row now
+        body = {**body, "off_posture": True}
     said = previewed(body)
     assert said["refused"] == [], said["refused"]
-    line = [*_preset_words(preset), *words]
+    line = [*_preset_words(preset), *(["--off-posture"] if preset == CODER else []), *words]
     request, composition = command_line_preview(line)
     assert page_shown(said) == shown(composition)
     assert said["left_out"] == list(request.left_out)

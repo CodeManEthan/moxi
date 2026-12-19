@@ -49,7 +49,8 @@ modes = ["interactive"]
 [profile]
 type = "string"
 default = ""
-doc = "A Codex config profile layered on the user's config."
+posture = true
+doc = "A Codex config profile layered on the user's config. Moxi can't see which keys a profile sets, so it is a posture row."
 fork = "copy"
 group = "config"
 sub = "Layers"

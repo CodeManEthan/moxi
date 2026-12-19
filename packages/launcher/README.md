@@ -61,8 +61,10 @@ way: Claude's `--dangerously-skip-permissions` and a `--settings` JSON string wi
 `--dangerously-bypass-approvals-and-sandbox` and `--approve-for-me` (and their hidden
 aliases `--yolo` and `--not-so-yolo`), and a config override (passed on, or a `--config`
 item) keyed `sandbox_mode` or `approval_policy`. An inline `settings` row is checked the
-same way as a passed-on `--settings` JSON object. A settings file, or a Codex profile, is
-not checked: what it sets is up to you. (A Claude launch that writes a settings file of
+same way as a passed-on `--settings` JSON object. The `settings` row and Codex's
+`profile` row are posture rows: Moxi can't see which keys a settings file or a profile
+sets, so setting either one off its default needs `--off-posture` unless it is your
+own `[defaults]` value. (A Claude launch that writes a settings file of
 its own reads yours and merges it in: every launch while compaction is off, the default,
 and a bypass slot launch always; see below.)
 

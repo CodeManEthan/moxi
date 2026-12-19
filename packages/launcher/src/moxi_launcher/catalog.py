@@ -250,7 +250,8 @@ TAKES_POLICY = "takes_policy_directors"
 #: `--dangerously-skip-permissions` as `--auto`, which `auto_approve` spells.
 POSTURE_FLAGS = {
     "claude": {"--dangerously-skip-permissions": "permission_mode",
-               "--allow-dangerously-skip-permissions": "permission_mode"},
+               "--allow-dangerously-skip-permissions": "permission_mode",
+               "--plugin-url": "permission_mode"},
     "codex": {"--permissions": "sandbox",
               "--dangerously-bypass-approvals-and-sandbox": "sandbox",
               "--yolo": "sandbox",

@@ -267,7 +267,7 @@ def test_claude_launch_config_rows_follow_the_normal_layers():
     text = ('[defaults]\nsettings = "/config/default.json"\n'
             '[seat.builder]\nsettings = "/config/builder.json"\n'
             'strict_mcp_config = true\n')
-    got = resolve(text, seat="builder")
+    got = resolve(text, seat="builder", off_posture=True)
     assert got.values["settings"] == "/config/builder.json"
     assert got.values["strict_mcp_config"] is True
     assert got.sources["settings"] == presets.PRESET
@@ -660,6 +660,18 @@ def test_codex_posture_rows():
         resolve('[seat.c]\nharness = "codex"\nsandbox = "danger-full-access"\n', seat="c")
     got = resolve('[seat.c]\nharness = "codex"\nsandbox = "workspace-write"\n', seat="c")
     assert got.values["sandbox"] == "workspace-write"
+
+
+def test_a_settings_file_and_a_codex_profile_need_off_posture():
+    with pytest.raises(presets.OffPosture):
+        resolve('[seat.s]\nsettings = "/tmp/s.json"\n', seat="s")
+    got = resolve('[seat.s]\nsettings = "/tmp/s.json"\n', seat="s", off_posture=True)
+    assert got.values["settings"] == "/tmp/s.json"
+    with pytest.raises(presets.OffPosture):
+        resolve('[seat.c]\nharness = "codex"\nprofile = "work"\n', seat="c")
+    got = resolve('[seat.c]\nharness = "codex"\nprofile = "work"\n', seat="c",
+                  off_posture=True)
+    assert got.values["profile"] == "work"
 
 
 def test_check_warns_of_a_preset_that_needs_off_posture():

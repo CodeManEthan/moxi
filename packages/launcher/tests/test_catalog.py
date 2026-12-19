@@ -99,8 +99,10 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("claude", "permission_mode", "default"),
     ("claude", "allowed_tools", []),
     ("claude", "disallowed_tools", []),
+    ("claude", "settings", ""),
     ("codex", "sandbox", "workspace-write"),
     ("codex", "approval", "on-request"),
+    ("codex", "profile", ""),
     ("grok", "permission_mode", "default"),
     ("grok", "sandbox_profile", ""),
     ("muse", "approval_mode", "on-request"),
@@ -124,7 +126,8 @@ def test_only_the_posture_rows_are_posture():
     posture = {(r.harness, r.name) for h in catalog.HARNESSES for r in catalog.load(h)
                if r.posture}
     assert posture == {("claude", "permission_mode"), ("claude", "allowed_tools"),
-                       ("claude", "disallowed_tools"), ("codex", "sandbox"),
+                       ("claude", "disallowed_tools"), ("claude", "settings"),
+                       ("codex", "sandbox"), ("codex", "profile"),
                        ("codex", "approval"), ("grok", "permission_mode"),
                        ("grok", "sandbox_profile"), ("muse", "approval_mode"),
                        ("muse", "permission_profile"), ("muse", "disable_approval"),
@@ -706,6 +709,7 @@ def test_a_flag_without_a_row_that_sets_a_posture_rows_value_is_refused(argv):
 @pytest.mark.parametrize("harness, argv, row", [
     ("claude", ["--", "--dangerously-skip-permissions"], "permission_mode"),
     ("claude", ["--allow-dangerously-skip-permissions"], "permission_mode"),
+    ("claude", ["--", "--plugin-url"], "permission_mode"),
     ("codex", ["--", "--dangerously-bypass-approvals-and-sandbox"], "sandbox"),
     ("codex", ["--approve-for-me"], "approval"),
     # Hidden aliases: Codex's --help never shows them.
@@ -758,18 +762,24 @@ def test_a_codex_config_override_passed_on_that_sets_a_posture_row_is_refused(ar
     ('{"permissions": {"deny": ["Bash"]}}', "deny", "disallowed_tools"),
 ])
 def test_claude_settings_json_that_sets_a_posture_row_is_refused(settings, entry, row):
-    for argv in (["--", "--settings", settings], [f"--settings={settings}"]):
-        with pytest.raises(catalog.PostureKey) as raised:
-            catalog.parse(argv, "claude", available=everything)
-        assert (raised.value.row, raised.value.token) == (row, f"permissions.{entry}")
+    with pytest.raises(catalog.PostureKey) as raised:
+        catalog.parse([f"--settings={settings}"], "claude", available=everything)
+    assert (raised.value.row, raised.value.token) == (row, f"permissions.{entry}")
+    # Passed on, --settings spells the posture row itself, whatever it holds.
+    with pytest.raises(catalog.Owned) as raised:
+        catalog.parse(["--", "--settings", settings], "claude", available=everything)
+    assert raised.value.row == "settings"
 
 
 @pytest.mark.parametrize("settings", [
     '{"env": {"A": "1"}}', '{"permissions": {"additionalDirectories": ["/a"]}}',
     "/home/someone/settings.json", "[1]", '{"permissions": "x"}'])
 def test_claude_settings_without_a_posture_entry_pass(settings):
-    parsed = catalog.parse(["--", "--settings", settings], "claude", available=everything)
-    assert parsed.extra == ("--settings", settings)
+    parsed = catalog.parse([f"--settings={settings}"], "claude", available=everything)
+    assert parsed.values["settings"] == settings
+    with pytest.raises(catalog.Owned) as raised:
+        catalog.parse(["--", "--settings", settings], "claude", available=everything)
+    assert raised.value.row == "settings"
 
 
 PI_HELD = {"--agent-dir", "--approve", "--continue", "--export", "--fork", "--mode",
