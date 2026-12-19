@@ -36,6 +36,15 @@ switch of facilitate mode, follows `startup` in the table, with `connector` as i
 provider. It is served unless `withheld` names it, and while it is served a provider's tool
 named `facilitate` is left out, with a `warn` row.
 
+**Reply lines (interface 9).** A started provider may declare one fixed `reply_key` and
+one plain `reply_line(identity)` function. The registry starts all eligible functions
+together after a tool answers and waits 0.2 seconds in all. Answers under one identity
+that ask while the same function runs share its one result, each within 0.2 seconds of its
+own; identities never share. A run past its 0.2 seconds is waited for no more and not
+started again until it ends, so a hung function holds one thread for each identity, and
+at most `REPLY_LATE_MAX` threads for one provider. A late, raised or invalid answer adds
+nothing, and each such fault of a provider is logged once in a connector run.
+
 **Identities (interface 8).** A grant is *bound* when it is a key or names an identity
 (`moxi_connector.signin.Grant.bound`). To a bound grant the registry serves only
 providers that declare `identity` (`moxi_connector.provider.declares_identity`): the
@@ -52,10 +61,12 @@ logged and counted on its `identities` row.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import importlib
 import logging
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
@@ -64,7 +75,8 @@ from moxi import modules, names
 from . import facilitate as facilitate_mod
 from . import startup as startup_mod
 from .provider import (GROUP, LEVELS, Provider, Section, StatusRow, Tool,
-                       declares_identity, identity_problem, note_problem, section_problem)
+                       declares_identity, identity_problem, note_problem,
+                       reply_line_problem, reply_problem, section_problem)
 
 log = logging.getLogger("moxi.connector.providers")
 
@@ -72,6 +84,11 @@ log = logging.getLogger("moxi.connector.providers")
 START_WAIT = 30.0
 #: Seconds a provider's stop may take before the process goes on without it.
 STOP_WAIT = 5.0
+#: Seconds all providers' reply-line functions get together.
+REPLY_WAIT_S = 0.2
+#: Reply-line runs of one provider, each for another identity, that may be past their wait
+#: before the provider is asked nothing more until one ends.
+REPLY_LATE_MAX = 4
 
 
 @dataclass
@@ -85,6 +102,18 @@ class Loaded:
     provider: Provider | None
     state: str
     why: str | None = None
+
+
+@dataclass(eq=False)
+class _ReplyRun:
+    """One run of a provider's reply-line function for one identity. `result` is set to
+    whether it returned, and what it returned or raised."""
+
+    module: str
+    key: str
+    identity: str | None
+    started: float
+    result: concurrent.futures.Future = field(default_factory=concurrent.futures.Future)
 
 
 def _taker(provider: Provider, identity: str | None = None
@@ -175,6 +204,11 @@ class Registry:
         self._identity_errors: dict[str, tuple[int, str]] = {}
         #: Whether the last set `push_identities` was given names an identity.
         self._bound_live = False
+        self._reply_lock = threading.Lock()
+        #: The reply-line runs that haven't ended, by module and identity.
+        self._reply_runs: dict[tuple[str, str | None], _ReplyRun] = {}
+        #: Each reply-line fault already logged, by module.
+        self._reply_faults: set[tuple[str, str]] = set()
 
     @classmethod
     def from_group(cls, *, withheld: Iterable[str] = ()) -> Registry:
@@ -273,6 +307,95 @@ class Registry:
         """Whether the door serves `facilitate`: unless it is withheld."""
         return facilitate_mod.TOOL_NAME not in self.withheld
 
+    def reply_keys(self) -> tuple[str, ...]:
+        """The fixed keys of valid declarations on started providers."""
+        return tuple(sorted({entry.provider.reply_key for entry in self._started()
+                             if reply_problem(entry.provider) is None
+                             and entry.provider.reply_key is not None}))
+
+    async def reply_lines(self, identity: str | None, *, wait_s: float = REPLY_WAIT_S
+                          ) -> dict[str, str]:
+        """Valid reply lines from all declared providers for `identity`, asked together
+        within `wait_s`."""
+        loop = asyncio.get_running_loop()
+        asked: list[tuple[_ReplyRun, asyncio.Future]] = []
+        for entry in self._started():
+            if reply_problem(entry.provider) is not None or entry.provider.reply_key is None:
+                continue
+            run = self._reply_run(entry, identity, wait_s)
+            if run is not None:
+                asked.append((run, _settled_in(loop, run.result)))
+        if not asked:
+            return {}
+        await asyncio.wait([future for _run, future in asked], timeout=wait_s)
+        out: dict[str, str] = {}
+        for run, future in asked:
+            if not future.done():
+                self._reply_fault(run.module, _late(wait_s))
+                continue
+            returned, value = future.result()
+            if not returned:
+                self._reply_fault(run.module, f"it raised {type(value).__name__}")
+                continue
+            if value is None:
+                continue
+            problem = reply_line_problem(value)
+            if problem is not None:
+                self._reply_fault(run.module, problem)
+                continue
+            out.setdefault(run.key, value)
+        return out
+
+    def _reply_run(self, entry: Loaded, identity: str | None, wait_s: float
+                   ) -> _ReplyRun | None:
+        """The run of `entry`'s reply-line function to wait for: the one going for
+        `identity`, else a new one in a thread of its own. None when that one is past
+        `wait_s`, when `REPLY_LATE_MAX` of the provider's are, or when no thread
+        starts."""
+        provider = entry.provider
+        now = time.monotonic()
+        with self._reply_lock:
+            run = self._reply_runs.get((entry.module, identity))
+            late = [r for r in self._reply_runs.values()
+                    if r.module == entry.module and now - r.started >= wait_s]
+            if run is not None and run not in late:
+                return run
+            skipped = run is not None or len(late) >= REPLY_LATE_MAX
+            if not skipped:
+                run = _ReplyRun(entry.module, provider.reply_key, identity, now)
+                self._reply_runs[entry.module, identity] = run
+        if skipped:
+            self._reply_fault(entry.module, _late(wait_s))
+            return None
+        thread = threading.Thread(target=self._call_reply, args=(run, provider.reply_line),
+                                  daemon=True, name=f"moxi-connector-reply-{entry.module}")
+        try:
+            thread.start()
+        except Exception:  # noqa: BLE001 - one provider never costs the answer
+            self._end_reply(run, (True, None))
+            self._reply_fault(entry.module, "its thread couldn't start")
+            return None
+        return run
+
+    def _call_reply(self, run: _ReplyRun, fn: Callable[[str | None], str | None]) -> None:
+        try:
+            outcome = (True, fn(run.identity))
+        except BaseException as exc:  # noqa: BLE001 - handed back to the requests
+            outcome = (False, exc)
+        self._end_reply(run, outcome)
+
+    def _end_reply(self, run: _ReplyRun, outcome: tuple[bool, object]) -> None:
+        with self._reply_lock:
+            del self._reply_runs[run.module, run.identity]
+        run.result.set_result(outcome)
+
+    def _reply_fault(self, module: str, why: str) -> None:
+        with self._reply_lock:
+            if (module, why) in self._reply_faults:
+                return
+            self._reply_faults.add((module, why))
+        log.warning("the reply line of %s added nothing: %s", module, why)
+
     def tools(self, *, bound: bool = False) -> dict[str, tuple[str, Tool]]:
         """The tools served: name to (provider module, tool), `startup` first while it is
         served, `facilitate` next while it is served, then in provider and tool order,
@@ -353,6 +476,16 @@ class Registry:
                                       f"its status failed: {type(exc).__name__}"))
         rows.extend(self._identity_rows())
         rows.extend(self._startup_rows())
+        rows.extend(self._reply_rows())
+        return rows
+
+    def _reply_rows(self) -> list[StatusRow]:
+        """A warning for each started provider whose reply declaration is refused."""
+        rows = []
+        for entry in self._started():
+            problem = reply_problem(entry.provider)
+            if problem is not None:
+                rows.append(StatusRow(f"{entry.module} reply line", "warn", problem))
         return rows
 
     def _identity_rows(self) -> list[StatusRow]:
@@ -455,4 +588,29 @@ def _taking_as(take_as: Callable[[str, str | None], str | None], identity: str |
     return take
 
 
-__all__ = ["Loaded", "Registry", "START_WAIT", "STOP_WAIT", "load"]
+def _late(wait_s: float) -> str:
+    return f"it took longer than {wait_s:g} s"
+
+
+def _settled_in(loop: asyncio.AbstractEventLoop, result: concurrent.futures.Future
+                ) -> asyncio.Future:
+    """A future of `loop` that gets `result`'s value. Giving it up leaves `result`, which
+    other answers wait for too, as it is."""
+    future = loop.create_future()
+
+    def settle(value: object) -> None:
+        if not future.done():
+            future.set_result(value)
+
+    def ended(done: concurrent.futures.Future) -> None:
+        try:
+            loop.call_soon_threadsafe(settle, done.result())
+        except RuntimeError:
+            pass  # the loop closed while the function ran
+
+    result.add_done_callback(ended)
+    return future
+
+
+__all__ = ["Loaded", "REPLY_LATE_MAX", "REPLY_WAIT_S", "Registry", "START_WAIT",
+           "STOP_WAIT", "load"]

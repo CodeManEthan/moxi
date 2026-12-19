@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
+  names the configured startup identity, and appears once. With an older connector,
+  comms' four tools keep adding it themselves.
+
 - When mail can no longer wake the chat in the Claude apps, comms says so. Each answer of
   its four connector tools ends with one line telling that chat to call `startup` with its
   own current session id; a send to the name answers `waiting` with the reason, where it

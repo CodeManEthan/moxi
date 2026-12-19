@@ -349,10 +349,11 @@ def command_seen(doc: dict, identity: str, now: float, *, found: bool) -> bool:
     return True
 
 
-def wake_line(identity: str, env=None) -> str | None:
-    """The one line comms' own tools end an answer to `identity`'s chat with while mail
-    can't wake it, and how to turn that on again, or None. Never the id. Without the
-    `claude` command there is none: the chat can't repair that."""
+def wake_line(identity: str, env=None, *, max_chars: int | None = None) -> str | None:
+    """The one line an answer to `identity`'s chat ends with while mail can't wake it, and
+    how to turn that on again, or None. Never the id. Without the `claude` command there is
+    none: the chat can't repair that. A line over `max_chars` shows the start of the
+    identity and `…`, so a long name never costs the words."""
     said = {
         FAILING: "Mail can't wake this chat: the last ring to it failed.",
         FELL_BACK: "Mail may wake another chat, not this one: the session id last given "
@@ -363,8 +364,12 @@ def wake_line(identity: str, env=None) -> str | None:
     }.get(wake_state(read(env), identity))
     if said is None:
         return None
-    return (f"{said} If your startup identifier is {identity}, call startup with this "
-            "chat's own current session id to turn it on again.")
+    before = f"{said} If your startup identifier is "
+    after = (", call startup with this chat's own current session id to turn it on "
+             "again.")
+    if max_chars is not None and len(before) + len(identity) + len(after) > max_chars:
+        identity = identity[:max(0, max_chars - len(before) - len(after) - 1)] + "…"
+    return before + identity + after
 
 
 def startup_word(doc: dict, before: str | None = None) -> str:

@@ -350,6 +350,8 @@ def _tells_wake(tool):
     @functools.wraps(tool)
     async def told(self, args: Mapping[str, Any], ctx) -> Any:
         answer = await tool(self, args, ctx)
+        if not self.tells_wake:
+            return answer
         line = await self._wake_line()
         if line is None:
             return answer
@@ -369,7 +371,7 @@ class Tools:
 
     def __init__(self, link, *, result: Callable, on_refused: Callable, wait_default_s: int,
                  wait_max: int, record=None, env: Mapping[str, str] | None = None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, tells_wake: bool = True):
         self.link = link
         self.result = result
         self.on_refused = on_refused
@@ -378,6 +380,7 @@ class Tools:
         self.record = record
         self.env = env
         self.clock = clock
+        self.tells_wake = tells_wake
         self.waiting = 0
         #: Held from a call's look at the buffer until its digest is open.
         self._opening = asyncio.Lock()
