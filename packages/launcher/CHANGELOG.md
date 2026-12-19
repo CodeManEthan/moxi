@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A launch set to relaunch itself is told so at its mark even when the launch log is busy
+  (usage asks again; needs a usage with this change) or was moved on by a newer launcher
+  while the session's endpoint ran (the log is then read without a write).
+
 ## 0.1.5 (2026-12-18)
 
 - Known problem: with turns' `codex` extra installed, a Codex launch on Windows fails in a
