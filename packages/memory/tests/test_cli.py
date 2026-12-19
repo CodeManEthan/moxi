@@ -500,6 +500,12 @@ def test_status_counts_a_harness_with_no_root_as_nothing_behind(capsys):
                                           "grok": 0, "muse": 0}
     code, out, _ = memory(capsys, "status")
     assert "root not listable" not in out
+    # with no store here, `--json` alone names Grok and Muse
+    assert "pi 0" in out and "grok" not in out.lower() and "muse" not in out.lower()
+    os.makedirs(sessions.root("grok"))
+    run(config=config(harnesses=["claude", "grok"]))
+    code, out, _ = memory(capsys, "status")
+    assert code == 0 and "grok 0" in out and "muse" not in out.lower()
 
 
 def test_status_with_no_index_exits_1_and_says_what_to_run(capsys):
