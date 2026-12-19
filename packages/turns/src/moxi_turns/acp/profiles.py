@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -53,6 +53,44 @@ class Mcp:
     shell_filter: bool = False
 
 
+class HookUnplaced(Exception):
+    """Why a launch's hooks can't be placed, in words for the person."""
+
+
+class NotInstalled(ValueError):
+    """Why a harness's command is not installed here, in words for the person."""
+
+
+@dataclass(frozen=True)
+class HookLaunch:
+    """What a hook path reads of one launch: the agent's environment, the folder the host
+    may write in, each hook as (event, command, timeout in seconds), the command in
+    `HookPath.shell`'s form, and the folder the session works in."""
+
+    env: Mapping[str, str]
+    state_dir: str
+    commands: tuple[tuple[str, str | list[str], int], ...]
+    cwd: str = ""
+
+
+@dataclass(frozen=True)
+class HookPath:
+    """How turns' command hooks reach a harness for one launch. `place` returns the flags
+    that name them, or raises `HookUnplaced`; `systems` holds the `sys.platform` values
+    they were proved on, `shell` the shell that runs them (`hookcmd.form_command`) and
+    `events` the hooks to place. `check` says why the placed hooks would not run now, or
+    None; `render` gives a hook's output, Claude Code's form where it is None."""
+
+    systems: tuple[str, ...]
+    place: Callable[[HookLaunch], tuple[str, ...]]
+    shell: str = "posix"
+    pre: bool = True
+    after: bool = False
+    events: tuple[str, ...] = ("SessionStart", "PreToolUse")
+    check: Callable[[HookLaunch], str | None] | None = None
+    render: Callable[[str, dict], str | None] | None = None
+
+
 @dataclass(frozen=True)
 class Profile:
     """One harness's ACP command and protocol differences."""
@@ -87,8 +125,34 @@ class Profile:
     pre_tool_complete: bool = False
     #: Kinds of work the harness never reports over ACP; they never keep it busy.
     agents: tuple[str, ...] = ()
-    #: Private methods that open interactions, keyed by method name.
-    extensions: Mapping[str, object] = field(default_factory=dict)
+    #: Private notifications, keyed by method name. Each reader gives what the params tell
+    #: the host (`turn-start`, `turn-end` or `agents-done`) and the subagent they are
+    #: about, or None.
+    extensions: Mapping[str, Callable[[Mapping[str, object]],
+                                      tuple[str, str | None] | None]] = \
+        field(default_factory=dict)
+    #: The launcher's `session_mode` values, loosest first, each with the harness's value
+    #: of its `mode` option, or of each option it sets.
+    modes: Mapping[str, str | Mapping[str, str]] = field(default_factory=dict)
+    #: Whether the host sets the model again after a session opens, since the harness may
+    #: name one that isn't running.
+    resend_model: bool = False
+    #: How long the harness may take to open a session, in seconds.
+    open_timeout_s: float = 30
+    #: The subagent an update belongs to, where the harness marks it on the update.
+    agent_of: Callable[[Mapping[str, object]], str | None] | None = None
+    #: Whether a tool call starts a subagent that may outlive it.
+    starts_background: Callable[[Mapping[str, object]], bool] | None = None
+    #: Why a launch is refused, from its values and its sign-in kind, or None.
+    launch_rule: Callable[[Mapping[str, object], str | None], str | None] | None = None
+    #: Why a session can't be resumed now, from its id and the environment, or None.
+    before_resume: Callable[[str, Mapping[str, str]], str | None] | None = None
+    #: Why the harness refused to open a session, in plain words, or None.
+    refused: Callable[[Exception], str | None] | None = None
+    #: What the guards can't judge under the person's settings, or None.
+    guard_gap: Callable[[Mapping[str, str]], str | None] | None = None
+    #: The harness's own doctor rows: (name, state, detail).
+    doctor_rows: Callable[[Mapping[str, str]], Iterable[tuple[str, str, str]]] | None = None
 
     def argv(self, settings: Mapping[str, object], env: Mapping[str, str]) -> tuple[str, ...]:
         """The profile command, with an exact settings override when present."""
@@ -111,8 +175,17 @@ def register(profile: Profile) -> None:
     _PROFILES[profile.name] = profile
 
 
+def _load() -> None:
+    """Register the profiles turns ships, once."""
+    from . import copilot
+
+    for profile in (copilot.PROFILE,):
+        _PROFILES.setdefault(profile.name, profile)
+
+
 def get(name: str) -> Profile:
     """The profile named ``name``."""
+    _load()
     try:
         return _PROFILES[name]
     except KeyError:
@@ -120,12 +193,14 @@ def get(name: str) -> Profile:
 
 
 def names() -> tuple[str, ...]:
+    _load()
     return tuple(sorted(_PROFILES))
 
 
 def acp_profile(name: str) -> Profile | None:
     """The profile registered for harness ``name``, or None: the lookup turns' API gives
     another module, which reads a missing profile as a target it can't launch."""
+    _load()
     return _PROFILES.get(name)
 
 
@@ -162,8 +237,12 @@ def test_profile(command: tuple[str, ...]) -> Profile:
 
 
 __all__ = [
+    "HookLaunch",
+    "HookPath",
+    "HookUnplaced",
     "Mcp",
     "McpReference",
+    "NotInstalled",
     "Profile",
     "Sessions",
     "acp_command",

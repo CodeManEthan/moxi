@@ -988,10 +988,11 @@ NO_NESTED_AGENTS_DENY = (
 #: OpenCode 1 names the shell call `bash` and a spawn `task`, OpenCode 2 `shell` and
 #: `subagent`; the names don't collide, so each guard names both. Pi's shell tools are
 #: `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
-#: question tool, so no-nested-agents and question mode name nothing there.
+#: question tool, so no-nested-agents and question mode name nothing there. Copilot's hooks
+#: give Claude Code's tool names.
 GUARDS = (
     Guard(name="removal",
-          calls={"claude": ("Bash",), "codex": ("Bash",),
+          calls={"claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
                  "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
           match={"command": REMOVAL_MATCH}, match_flags="i",
           judge="moxi_turns.guards.removal:judge", on_error="allow", switch="guards.removal",
@@ -1001,10 +1002,11 @@ GUARDS = (
     Guard(name="no-nested-agents",
           calls={"claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
+                 "copilot": ("Agent",),
                  "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
-    Guard(name="question-mode", calls={"claude": ("AskUserQuestion",)},
+    Guard(name="question-mode", calls={"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)},
           judge="moxi_turns.guards.question:judge", wants=("prompts",), on_error="deny",
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "

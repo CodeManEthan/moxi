@@ -1,0 +1,313 @@
+"""Copilot's ACP profile: its hooks, session events, posture, refusals and doctor rows."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from moxi import proc
+from moxi_turns import doctor
+from moxi_turns.acp import copilot, profiles
+from moxi_turns.acp import host as acp_host
+from moxi_turns.acp.profiles import HookLaunch, HookUnplaced
+from moxi_turns.additions import McpServer
+from moxi_turns.guards import Found, Guard, Loaded, On, removal
+from moxi_turns.guards import run as guard_run
+
+FAKE = str(Path(__file__).with_name("fake_copilot_acp.py"))
+REAL_RUNNER = guard_run.GuardRunner
+DENY = Guard(name="writes", calls={"copilot": ("Write",)}, deny="no writes", on_error="deny")
+OFF = '{\n  // ours\n  "disableAllHooks": true\n}'
+
+
+@pytest.fixture
+def start(turns_env, tmp_path, monkeypatch):
+    """Start the host on the fake Copilot; `guard` is the one guard that is on."""
+    made = []
+    (tmp_path / "project").mkdir()
+
+    def go(*, guard=None, env=None, systems=(sys.platform,), **kw):
+        on = () if guard is None else (On(Found("t.writes", guard, "py", path="/g.py"),
+                                          ("list",)),)
+        monkeypatch.setattr(guard_run, "GuardRunner", lambda *a, **k: REAL_RUNNER(
+            *a, **k, settings=lambda: ([], 3000), load=lambda _on: Loaded(on=on)))
+        given = {**os.environ, "COPILOT_HOME": str(tmp_path / "copilot"), **(env or {})}
+        profile = replace(copilot.PROFILE, command=lambda _s, _e: (sys.executable, FAKE),
+                          hooks=replace(copilot.PROFILE.hooks, systems=systems))
+        host, endpoint = acp_host.launch(profile, cwd=tmp_path / "project", env=given, **kw)
+        made.append(endpoint)
+        return host, endpoint
+
+    yield go
+    for endpoint in made:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+def ended(endpoint, text, wait_s=15):
+    return endpoint.wait(endpoint.deliver(text, by="test").id, "ended", wait_s)
+
+
+def until(found, wait_s=10):
+    limit = time.monotonic() + wait_s
+    while not (got := found()) and time.monotonic() < limit:
+        time.sleep(0.02)
+    return got
+
+
+def record(host):
+    return json.loads((host.endpoint.dir / "agent.json").read_text())
+
+
+# -- hooks and guards --------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, made", [("write", "w-main.txt"), ("sub-write", "w-sub.txt")])
+def test_the_hook_stops_a_covered_write_and_a_subagents(start, tmp_path, text, made):
+    _, endpoint = start(guard=DENY, needs_guards=True)
+    assert "guards" in endpoint.capabilities
+    assert ended(endpoint, text).outcome == "answer"
+    assert not (tmp_path / "project" / made).exists()
+
+
+def test_an_uncovered_write_runs_and_the_start_context_comes_by_the_hook(start, tmp_path):
+    host, endpoint = start()
+    host._hook_context = "from the listeners"  # noqa: SLF001
+    assert "from the listeners" in ended(endpoint, "write").answer
+    assert (tmp_path / "project" / "w-main.txt").exists()
+
+
+def test_a_stop_handler_holds_the_turn_once_through_the_hook(start, monkeypatch):
+    _, endpoint = start()
+    facts = []
+    monkeypatch.setattr(endpoint, "on_stop",
+                        lambda f: facts.append(f) or ("more" if len(facts) == 1 else None))
+    assert ended(endpoint, "hello").answer.endswith("again: more")
+    assert [f.stop_hook_active for f in facts] == [False, True]
+
+
+def test_calls_left_from_before_a_clear_are_still_judged(start):
+    host, _ = start(guard=DENY)
+    line = host.hook_server.answer({"event": "PreToolUse", "input": {
+        "session_id": "an-older-session", "tool_name": "Write", "tool_input": {}}})["line"]
+    assert json.loads(line)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("lose", ["hooks.json", "plugin.json", "project"])
+def test_hooks_lost_mid_session_end_it_before_the_prompt_goes(start, tmp_path, lose):
+    host, endpoint = start(guard=DENY)
+    assert ended(endpoint, "hello").outcome == "answer"
+    if lose == "project":
+        (tmp_path / "project" / ".claude").mkdir()
+        (tmp_path / "project" / ".claude" / "settings.json").write_text(OFF)
+    else:
+        (host.endpoint.dir / copilot.PLUGIN / lose).unlink()
+    endpoint.deliver("write", by="test")
+    assert until(lambda: endpoint.is_gone)
+    assert not (tmp_path / "project" / "w-main.txt").exists()
+
+
+def test_a_turn_whose_hooks_never_ran_ends_with_the_reason(start):
+    _, endpoint = start(guard=DENY, env={"FAKE_COPILOT_NO_HOOKS": "1"})
+    got = ended(endpoint, "hello")
+    assert got.outcome == "error" and "ran none of turns' hooks" in got.error
+
+
+def test_where_hooks_cant_be_placed_a_covered_launch_is_refused(start, tmp_path):
+    with pytest.raises(ValueError, match="t.writes covers without asking it.*not proved"):
+        start(guard=DENY, systems=())
+    given_dir = tmp_path / "project" / ".github" / "copilot"
+    given_dir.mkdir(parents=True)
+    (given_dir / "settings.local.json").write_text(OFF)
+    with pytest.raises(ValueError, match=r"settings\.local\.json sets disableAllHooks"):
+        start(guard=DENY)
+    _, endpoint = start()
+    assert "interaction-guards" in endpoint.capabilities
+
+
+def test_the_project_files_are_read_up_to_the_repository_root(tmp_path):
+    root, inner = tmp_path / "r", tmp_path / "r" / "a" / "b"
+    inner.mkdir(parents=True)
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(OFF)
+    (root / ".git").mkdir()
+    assert copilot.hooks_off(str(inner)) is None
+    (root / ".claude").mkdir()
+    (root / ".claude" / "settings.json").write_text(OFF)
+    assert copilot.hooks_off(str(inner)) == root / ".claude" / "settings.json"
+
+
+def test_a_missing_ping_program_places_no_hook(tmp_path):
+    launch = HookLaunch({}, str(tmp_path), (("Stop", [str(tmp_path / "gone"), "Stop"], 8),),
+                        str(tmp_path))
+    with pytest.raises(HookUnplaced, match="is gone"):
+        copilot.place(launch)
+
+
+def test_guards_that_miss_something_are_named_at_launch(start, tmp_path, capfd):
+    start(guard=Guard(name="writes", calls={"claude": ("Write",)}, deny="no"))
+    assert "t.writes name no Copilot tool" in capfd.readouterr().err
+    (tmp_path / "copilot").mkdir()
+    (tmp_path / "copilot" / "settings.json").write_text('{"experimental": true}')
+    start(guard=DENY)
+    assert copilot.WORKFLOW_NOTE in capfd.readouterr().err
+
+
+# -- permissions -------------------------------------------------------------------------
+
+def test_a_permission_is_judged_by_the_name_its_hook_gave(start):
+    _, endpoint = start(guard=replace(DENY, step="ask"))
+    assert "reject_once" in ended(endpoint, "ask").answer
+
+
+def test_a_permission_no_guard_refuses_stays_the_persons(start):
+    _, endpoint = start()
+    delivery = endpoint.deliver("ask", by="test")
+    one = until(endpoint.interactions)[0]
+    assert one["agent_id"] == "child-1" and one["detail"]["rawInput"] == {"path": "w.txt"}
+    assert endpoint.wait(delivery.id, "ended", 0.3) is None or endpoint.interactions()
+    endpoint.answer_interaction(one["interaction"], {"option": "allow_once"})
+    assert "allow_once" in endpoint.wait(delivery.id, "ended", 10).answer
+
+
+# -- turns -------------------------------------------------------------------------------
+
+def test_a_shell_that_still_runs_holds_no_turn_and_its_late_response_changes_nothing(start):
+    _, endpoint = start()
+    first = ended(endpoint, "shell")
+    assert (first.outcome, first.answer) == ("answer", "shell runs")
+    assert ended(endpoint, "hello").outcome == "answer"
+
+
+def test_a_cancel_ends_the_turn_aborted(start):
+    host, endpoint = start()
+    delivery = endpoint.deliver("hang", by="test")
+    assert until(lambda: host._signal_heard)  # noqa: SLF001
+    assert host.cancel() == "sent"
+    assert endpoint.wait(delivery.id, "ended", 10).outcome == "aborted"
+
+
+def test_a_turn_the_agent_begins_is_opened_and_closed_by_its_events(start, monkeypatch):
+    _, endpoint = start()
+    seen = []
+    real = endpoint.turn_ended
+    monkeypatch.setattr(endpoint, "turn_ended",
+                        lambda t, how, **k: (seen.append((how, k.get("answer"))),
+                                             real(t, how, **k)))
+    ended(endpoint, "self")
+    assert until(lambda: len(seen) == 2) and seen[1] == ("answer", "by itself")
+
+
+def test_without_events_the_response_ends_the_turn(start):
+    _, endpoint = start(env={"FAKE_COPILOT_NO_EVENTS": "1"})
+    assert "turn-end" in endpoint.capabilities
+    assert ended(endpoint, "hello").outcome == "answer"
+
+
+def test_a_background_subagent_stays_listed_until_the_session_is_idle(start):
+    host, endpoint = start()
+    ended(endpoint, "background")
+    assert [(a.id, a.busy) for a in host.agents().entries] == [("child-1", True)]
+    host._incoming(copilot.EVENT_METHOD,  # noqa: SLF001
+                   {"sessionId": "c-1", "type": "session.idle"})
+    assert not any(a.busy for a in host.agents().entries)
+
+
+def test_a_subagents_text_is_not_the_answer(start):
+    _, endpoint = start()
+    assert "wrote" not in (ended(endpoint, "sub-write").answer or "")
+
+
+# -- posture, model and refusals ---------------------------------------------------------
+
+def test_the_mode_and_model_are_set_and_read_back(start):
+    host, _ = start(mode="allow-all", model="m2")
+    assert record(host)["posture"] == copilot.MODES["allow-all"]
+    assert host.options()[2]["currentValue"] == "m2"
+    with pytest.raises(Exception, match="did not take mode"):
+        start(mode="plan", env={"FAKE_COPILOT_KEEPS": "1"})
+    with pytest.raises(Exception, match="did not take model 'm2'"):
+        start(model="m2", env={"FAKE_COPILOT_KEEPS": "1"})
+
+
+def test_a_session_that_kept_allow_all_is_set_back_to_asking(start):
+    host, _ = start(mode="agent", keep_stricter=True, env={"FAKE_COPILOT_ALLOW": "on"})
+    assert record(host)["posture"]["allow_all"] == "off"
+
+
+@pytest.mark.parametrize("env, mode, said", [
+    ({"COPILOT_ALLOW_ALL": " Yes "}, "agent", "COPILOT_ALLOW_ALL is set"),
+    ({"COPILOT_ALLOW_ALL": "1"}, None, "COPILOT_ALLOW_ALL is set"),
+    ({"COPILOT_ALLOW_ALL": "0"}, "agent", None),
+    ({"COPILOT_ALLOW_ALL": "1"}, "allow-all", None),
+    ({"COPILOT_ASSISTED_APPROVAL": "true"}, "allow-all", "won't start over ACP")])
+def test_the_persons_variables_never_quietly_drop_the_asking(start, env, mode, said):
+    if said is None:
+        start(env=env, mode=mode)
+        return
+    with pytest.raises(ValueError, match=said):
+        start(env=env, mode=mode)
+
+
+def test_a_resume_says_why_it_cant(start, tmp_path):
+    with pytest.raises(Exception, match="has no such session"):
+        start(resume="c-9")
+    given_dir = tmp_path / "copilot" / "session-state" / "c-9"
+    given_dir.mkdir(parents=True)
+    (given_dir / f"inuse.{os.getpid()}.lock").write_text("")
+    with pytest.raises(ValueError, match="open in another process"):
+        start(resume="c-9")
+
+
+def test_a_start_with_no_answer_says_so_in_plain_words(start, monkeypatch):
+    monkeypatch.setattr(acp_host.AcpHost, "_call",
+                        lambda *_a, **_k: (_ for _ in ()).throw(TimeoutError()))
+    with pytest.raises(Exception, match="gave no answer in time"):
+        start()
+
+
+# -- command, MCP and doctor -------------------------------------------------------------
+
+def program(bin_dir):
+    bin_dir.mkdir(parents=True)
+    name = bin_dir / ("copilot.cmd" if sys.platform == "win32" else "copilot")
+    name.write_text("")
+    name.chmod(0o755)
+    return str(name)
+
+
+def test_vs_codes_stand_in_is_passed_over_and_never_run(tmp_path, monkeypatch):
+    shim, real = program(tmp_path / "copilot-shim"), program(tmp_path / "bin")
+    only = {"PATH": str(Path(shim).parent)}
+    with pytest.raises(profiles.NotInstalled, match="VS Code's stand-in"):
+        copilot.command({}, only)
+    both = {"PATH": os.pathsep.join((only["PATH"], str(Path(real).parent)))}
+    assert copilot.command({}, both)[0].lower() == real.lower()
+    monkeypatch.setenv("PATH", only["PATH"])
+    monkeypatch.setattr(proc, "run", lambda *_a, **_k: pytest.fail("the stand-in was run"))
+    row = next(r for r in doctor._acp_rows({}, []) if r.name == "ACP copilot")  # noqa: SLF001
+    assert row.state == "off" and "stand-in" in row.detail
+
+
+def test_a_token_goes_by_reference():
+    given = copilot.server_reference("s", McpServer("http://h/mcp", "TOKEN_VAR"))
+    assert given["headers"] == [{"name": "Authorization", "value": "Bearer ${TOKEN_VAR}"}]
+    assert copilot.server_reference("s", McpServer("http://h/mcp")) is None
+
+
+def test_the_doctor_rows_name_the_workflow_gap_and_the_variable(tmp_path):
+    env = {"COPILOT_HOME": str(tmp_path), "COPILOT_ALLOW_ALL": "true"}
+    assert [s for _, s, _ in copilot.doctor_rows({"COPILOT_HOME": str(tmp_path)})] == ["ok"] * 3
+    (tmp_path / "settings.json").write_text('{"experimental": true}')
+    rows = {name: (state, said) for name, state, said in copilot.doctor_rows(env)}
+    assert rows["ACP copilot workflows"] == ("warn", copilot.WORKFLOW_NOTE)
+    assert "COPILOT_ALLOW_ALL" in rows["ACP copilot asking"][1]
+
+
+def test_the_removal_guard_speaks_for_copilot():
+    assert removal.refusal("cd /x && rm *", "copilot") == removal.REASON_T_UNWATCHED

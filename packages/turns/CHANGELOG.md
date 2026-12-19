@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- turns runs GitHub Copilot CLI over ACP (`copilot --acp`, tested on 1.0.129). Its hooks go
+  in a plugin folder for the launch and judge every tool call, a subagent's included, on
+  Linux, macOS and Windows; a launch whose calls a guard covers is refused where they can't
+  run, and a session that loses them ends before its next prompt. Copilot's session events
+  end a turn while an attached shell still runs. The removal, no-nested-agents and question
+  mode guards cover Copilot. `moxi-turns-acp-host` takes `--mode`, `--keep-stricter`,
+  `--model` and `--agent-arg`, and reads back what it set.
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and

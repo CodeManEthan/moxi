@@ -107,6 +107,28 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+turns runs GitHub Copilot CLI over ACP (`copilot --acp`, tested on 1.0.129). For each launch
+it writes a plugin folder of its own and names it with `--plugin-dir`, beside your hooks and
+the project's. Those hooks judge every tool call before it runs, a subagent's and an MCP
+tool's included, also when Copilot asks nobody. Copilot skips them without a word where a
+plugin file is missing, or where a project it trusts sets `disableAllHooks` in
+`.github/copilot/settings.json`, `.claude/settings.json` or the `settings.local.json` beside
+either. The host looks for both before it opens a session and before each prompt: with a guard
+that covers Copilot's calls, the launch is refused or the session ends, and the reason names
+the file. It doesn't read whether Copilot trusts the folder, so it refuses in an untrusted one
+too. If no hook is heard though the files are in place, the host cancels the turn, but a call
+may run before the cancel arrives. With Copilot's experimental features on, a workflow's own
+script runs without a hook: the guards judge its agents' calls, not what the script does
+itself, and the launch and `moxi doctor turns` say so. After-tool rows don't run on Copilot.
+
+A turn ends when Copilot says its main loop is idle, so an attached shell that still runs
+doesn't hold it open. Copilot doesn't report its shells, so `exit` warns that they may stop. A
+message sent in the middle of a turn waits for its end, since Copilot would cancel the turn. A
+background subagent is listed until Copilot says the session is idle, which it doesn't say
+while a shell runs. `COPILOT_ALLOW_ALL` turns Copilot's asking off while the session still
+reports it on, so a launch that should ask is refused until you unset it. Copilot saves a
+session once a turn in it has finished; one open in another process is not resumed.
+
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a
 clear opens. ACP takes a server's headers and environment only as literal values, so a

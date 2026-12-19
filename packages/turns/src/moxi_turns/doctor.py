@@ -43,6 +43,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from collections.abc import Iterator
 
@@ -473,6 +474,9 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
         profile = profiles.get(name)
         try:
             argv = profile.argv(values, os.environ)
+        except profiles.NotInstalled as exc:
+            yield moxi_doctor.Row(MODULE, f"ACP {name}", "off", str(exc))
+            continue
         except Exception as exc:  # noqa: BLE001 -- a doctor reports the profile fault
             yield Row(f"ACP {name}", ok=False,
                       detail=f"its command could not be read: {type(exc).__name__}: {exc}")
@@ -493,7 +497,8 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
                 version_cmd = (*argv, *version_cmd[len(default_argv):])
             elif argv != default_argv:
                 version_cmd = (*argv, *version_cmd[1:])
-            if version_cmd and version_cmd[0] == argv[0]:
+            if version_cmd[0] == argv[0] or (
+                    argv == default_argv and _stem(version_cmd[0]) == _stem(argv[0])):
                 version_cmd = (command, *version_cmd[1:])
         else:
             version_cmd = argv
@@ -522,6 +527,33 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")
     for name in profiles.names():
         yield _acp_mcp_row(profiles.get(name), last_mcp.get(name, (0.0, None))[1])
+    for name in profiles.names():
+        profile = profiles.get(name)
+        if isinstance(profile.hooks, profiles.HookPath):
+            yield _acp_guard_row(profile)
+        if profile.doctor_rows is not None:
+            for title, state, detail in profile.doctor_rows(os.environ):
+                yield moxi_doctor.Row(MODULE, title, state, detail)
+
+
+def _stem(word: str) -> str:
+    return os.path.splitext(os.path.basename(word))[0]
+
+
+def _acp_guard_row(profile) -> moxi_doctor.Row:
+    """Whether the guards see every call of a harness that takes turns' hooks here."""
+    here = sys.platform in profile.hooks.systems
+    if here and profile.pre_tool_complete:
+        detail = (f"turns' hooks judge every tool call, a subagent's and an MCP call "
+                  f"included (proved on {profile.title} {profile.tested}); a guard that "
+                  f"names no {profile.title} tool doesn't cover it, and the launch names "
+                  "each one that is on")
+    else:
+        detail = (f"turns' hooks are not proved on {sys.platform}: the guards judge only "
+                  "what the agent asks about, and a launch whose calls a guard covers is "
+                  "refused")
+    return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "ok" if here else "warn",
+                           detail)
 
 
 def _acp_mcp_row(profile, last: object) -> moxi_doctor.Row:
