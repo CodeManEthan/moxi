@@ -415,6 +415,10 @@ in PowerShell past an assignment's `$x =`) and `shell_scripts` for the text it h
 another shell. What needs evaluating to know what runs (a variable, `eval`, `printf`'s
 escapes, a script file) is not read; each guard decides that itself.
 
+The shell reader reads nesting only as deep as its Python process can nest readers. Text
+past that depth reads as no commands with an `unclosed` mark. A guard that allows a call
+when it cannot read the call therefore lets such a command through.
+
 A guard runs at the call step, before a tool call runs, unless it says `step = "ask"`:
 then it runs when Claude Code is about to ask you to approve a call, and it can refuse
 that ask (Claude Code denies the call and the agent reads why) but never approve one.
