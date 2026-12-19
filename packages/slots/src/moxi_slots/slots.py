@@ -16,9 +16,9 @@ import time
 from collections.abc import Iterable
 from dataclasses import replace
 
-from moxi import times
+from moxi import proc, times
 
-from . import backend, panes, places, registry, tmux  # noqa: F401 -- tmux tests read slots.panes
+from . import backend, panes, places, registry, shell, tmux  # noqa: F401 -- tmux tests read slots.panes
 from .errors import Refused, UsageError
 from .model import (ENDED, FREE, HIGHEST, HOLD_MAX, HOME_MARK, LOWEST, MISSING, OCCUPIED,
                     Hold, Listing, Removed, Slot, check_holder, check_name, check_number,
@@ -125,17 +125,39 @@ def make_session(number: int) -> None:
 
 
 #: Seconds `create` waits at most for a new slot's home pane to be past its start: the
-#: pane runs `moxi-slots-shell` (and, under the pane cap, `systemd-run` and the binder)
-#: before the shell.
+#: pane runs a shell that execs `moxi-slots-shell` (and, under the pane cap, `systemd-run`
+#: and the binder) before the slot's own shell.
 SHELL_WAIT = 2.0
 
 
+def _start_step(program: str) -> bool:
+    """Whether a program's name is one only a start's steps have, in any case: on macOS a
+    framework build's Python reads `Python`. tmux's own name is the pane's before its
+    first exec, and `moxi-slots-shell` is what tmux calls a pane in the middle of one."""
+    name = os.path.basename(program).lstrip("-").lower()
+    return name in (shell.SCRIPT, "systemd-run") or name.startswith(("python", "tmux"))
+
+
 def _starting(pane: panes.Pane) -> bool:
-    """Whether a live pane's foreground program is still one of its start's steps
-    (Python running `moxi-slots-shell` or the binder, or `systemd-run`), in any case:
-    on macOS a framework build's Python reads `Python`."""
-    name = pane.command.lstrip("-").lower()
-    return not pane.dead and (name == "systemd-run" or name.startswith("python"))
+    """Whether a live home pane is still in one of its start's steps: tmux before its
+    exec, the shell tmux runs `moxi-slots-shell` with, Python running that or the binder,
+    `systemd-run`, or an exec from one to the next.
+
+    The first shell has the finished shell's name, so the command line of the pane's
+    process is read too. It is read after `pane` was, so it shows the same step or a later
+    one. A live process with an empty command line is in an exec; one whose command line
+    can't be read counts as starting only under the shell's own name."""
+    if pane.dead:
+        return False
+    if _start_step(pane.command):
+        return True
+    if pane.pid is None:
+        return False
+    words = proc.cmdline(pane.pid)
+    if words is None:
+        return panes.runs_shell(pane)
+    return (not words or _start_step(words[0])
+            or any(shell.SCRIPT in word for word in words))
 
 
 def await_shells(numbers: Iterable[int], *, wait: float = SHELL_WAIT) -> None:

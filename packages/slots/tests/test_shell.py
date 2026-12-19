@@ -405,20 +405,57 @@ def home_pane(command: str, *, session: str = "slot-1", dead: bool = False) -> p
                       command=command)
 
 
-@pytest.mark.parametrize(("command", "starting"), [
-    ("python3.12", True), ("Python", True), ("-Python", True), ("systemd-run", True),
-    ("zsh", False), ("sleep", False)])
-def test_a_home_pane_is_starting_while_python_or_systemd_run_holds_it_in_any_case(
-        command, starting):
-    assert slots._starting(home_pane(command)) is starting
+SHELL_SCRIPT = "/env/bin/moxi-slots-shell"
+LOGIN = ["/bin/zsh", "-l"]
+
+
+@pytest.fixture
+def words(monkeypatch):
+    """`words(*answers)`: what `proc.cmdline` gives for the home pane, read by read."""
+    def give(*answers):
+        left = iter(answers)
+        monkeypatch.setattr(proc, "cmdline", lambda pid: next(left))
+    return give
+
+
+@pytest.mark.parametrize("command", ["python3.12", "Python", "-Python", "systemd-run",
+                                     "tmux", "tmux: server", "moxi-slots-shell"])
+def test_a_home_pane_is_starting_under_a_start_steps_name_in_any_case(command, words):
+    words()
+    assert slots._starting(home_pane(command)) is True
     assert slots._starting(home_pane(command, dead=True)) is False
 
 
-def test_await_shells_returns_once_each_home_pane_is_past_its_start(monkeypatch):
+@pytest.mark.parametrize(("line", "starting"), [
+    (["zsh", "-c", f"exec {SHELL_SCRIPT} MOXI_HOME=/m"], True),
+    (["/bin/sh", SHELL_SCRIPT, "MOXI_HOME=/m"], True),
+    (["/env/bin/python", SHELL_SCRIPT], True),
+    (["/usr/bin/systemd-run", "--user", "--scope", "--", "/env/bin/python", *LOGIN], True),
+    (["/env/bin/python", "-P", "/env/_bind.py", "--", *LOGIN], True),
+    ([], True),
+    (None, True),
+    (LOGIN, False),
+    (["-zsh"], False),
+    (["/bin/zsh", "-c", "exec fish -i"], False)])
+def test_a_home_pane_under_its_shells_name_is_judged_by_its_command_line(line, starting,
+                                                                         words):
+    words(line)
+    assert slots._starting(home_pane("zsh")) is starting
+
+
+@pytest.mark.parametrize(("line", "starting"), [
+    (["sleep", "60"], False), (None, False), ([], True)])
+def test_a_home_pane_running_another_program_is_past_its_start(line, starting, words):
+    words(line)
+    assert slots._starting(home_pane("sleep")) is starting
+
+
+def test_await_shells_returns_once_each_home_pane_is_past_its_start(monkeypatch, words):
     reads = iter([
-        [home_pane("Python"), home_pane("python3", session="slot-2")],
+        [home_pane("zsh"), home_pane("python3", session="slot-2")],
         [home_pane("systemd-run"), home_pane("zsh", session="slot-2")],
         [home_pane("zsh"), home_pane("Python", session="slot-3")]])
+    words(["zsh", "-c", f"exec {SHELL_SCRIPT}"], LOGIN, LOGIN)
     seen = []
     monkeypatch.setattr(panes, "read", lambda: seen.append(1) or next(reads))
     monkeypatch.setattr(slots.time, "sleep", lambda s: None)
