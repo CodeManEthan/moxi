@@ -140,7 +140,7 @@ def test_sh_reads_in_step_with_the_text():
         (lambda chars: _repeat_to("${a[}", chars) + "]:-x}", 1024, 8192),
         (lambda chars: _repeat_to("$(${a[})", chars), 2048, 16384),
         (lambda chars: "${x:-" + "a" * chars + "}", 65536, 524288),
-        (lambda chars: "${x:-b}" + "a" * chars, 16384, 131072),
+        (lambda chars: "${x:-b}" + "a" * chars, 32768, 262144),
     )
     for make, small_chars, large_chars in rows:
         assert _read_ratio(make, small_chars, large_chars, "sh") < 24
