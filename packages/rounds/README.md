@@ -1852,7 +1852,7 @@ project is refused: `land is queue: finish enqueues`.
 **The queue file** is `queue/<repo>/queue.jsonl` in rounds' state directory, one event a
 line, appended under its lock. The queue's state is read from it and nowhere else. A
 running lander keeps the events it has parsed and parses only what was appended since, so
-a pass costs little more as the file grows. Stop the lander before you edit the file by
+no pass after its first parses the whole file. Stop the lander before you edit the file by
 hand: an edit further back that comes together with an append is not seen until the lander
 starts again. A file that ends in half a line, cut short by a crash or a full disk, takes
 no append until that line is mended or removed. Each
