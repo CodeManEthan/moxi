@@ -250,8 +250,16 @@ def test_moxis_own_context_after_a_blank_text_is_never_a_command():
     from moxi_turns.acp.host import _prompt_texts
 
     assert _prompt_texts(" ", "page", ["/ctx"]) == [" ", "Message:\n\n/ctx"]
-    assert _prompt_texts("/mine", "page", ["/ctx"]) == ["/mine", "/ctx"]
+    assert _prompt_texts("/mine", "page", ["/ctx"]) == ["/mine", "\n\n/ctx"]
     assert _prompt_texts("/x", " \n", []) == ["Message:\n\n/x"]
+
+
+def test_moxis_context_starts_after_a_blank_line_when_the_texts_are_joined():
+    from moxi_turns.acp.host import _prompt_texts
+
+    assert "".join(_prompt_texts("the log", "comms", ["one", "two"])) == "the log\n\none\n\ntwo"
+    assert _prompt_texts("the log", "comms", []) == ["the log"]
+    assert _prompt_texts("", None, ["one", "two"]) == ["", "one", "\n\ntwo"]
 
 
 def test_moxis_context_never_joins_a_command_the_person_typed(turns_env, tmp_path):
@@ -260,7 +268,7 @@ def test_moxis_context_never_joins_a_command_the_person_typed(turns_env, tmp_pat
         host._first_prompt_context = "from moxi"  # noqa: SLF001
         for text in ("/review", "next"):
             assert endpoint.wait(endpoint.deliver(text, by="page").id, "ended", 5)
-        assert prompts(log) == [["/review"], ["next", "from moxi"]]
+        assert prompts(log) == [["/review"], ["next", "\n\nfrom moxi"]]
 
 
 def test_a_usage_reading_given_again_is_no_answer(turns_env, tmp_path):

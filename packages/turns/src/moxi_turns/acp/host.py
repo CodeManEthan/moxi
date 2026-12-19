@@ -71,16 +71,16 @@ def _as_plain_text(text: str, by: str | None) -> str:
 
 def _prompt_texts(text: str, by: str | None, context: Iterable[str]) -> list[str]:
     """The texts of one prompt: what was sent, then Moxi's own `context`. An agent may read
-    them joined, so the first that isn't blank goes in as plain text where it starts with a
-    slash, unless a person typed it on the page."""
+    them joined with nothing between, so the first that isn't blank goes in as plain text
+    where it starts with a slash, unless a person typed it on the page, and each one after
+    it starts after a blank line. What was sent is never changed at its end."""
     texts = [text, *context]
-    for at, one in enumerate(texts):
-        if not one.replace("\ufeff", "").strip():
-            continue
-        if _starts_with_slash(one) and (at > 0 or by != PAGE):
-            texts[at] = _as_plain_text(one, by if at == 0 else None)
-        break
-    return texts
+    first = next((at for at, one in enumerate(texts) if one.replace("\ufeff", "").strip()), None)
+    if first is None:
+        return texts
+    if _starts_with_slash(texts[first]) and (first > 0 or by != PAGE):
+        texts[first] = _as_plain_text(texts[first], by if first == 0 else None)
+    return texts[:first + 1] + [f"\n\n{one}" for one in texts[first + 1:]]
 
 
 def _counted(usage: object) -> bool:

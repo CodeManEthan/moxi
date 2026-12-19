@@ -115,7 +115,7 @@ def test_resume_keeps_first_prompt_context_and_instructions(
         assert "systemPrompt" not in resumed["params"]
         prompted = next(frame for frame in frames if frame.get("method") == "session/prompt")
         assert [part["text"] for part in prompted["params"]["prompt"]] == [
-            "hello", "start rules\n\nkeep this short"]
+            "hello", "\n\nstart rules\n\nkeep this short"]
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
@@ -271,7 +271,7 @@ def test_system_prompt_falls_back_with_first_prompt_context(
         frames = [json.loads(line) for line in log.read_text().splitlines()]
         prompted = next(frame for frame in frames if frame.get("method") == "session/prompt")
         assert [part["text"] for part in prompted["params"]["prompt"]] == [
-            "hello", "start rules\n\nkeep this short"]
+            "hello", "\n\nstart rules\n\nkeep this short"]
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
