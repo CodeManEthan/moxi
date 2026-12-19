@@ -259,6 +259,9 @@ class Role:
 
 #: The sessions interface memory reads at: roots, `held_in`, `session_of`, and `writer`.
 SESSIONS_INTERFACE = 8
+#: The harnesses whose files are read whole (the module's "Files read whole"), each with
+#: the sessions interface from which its reader is right.
+WHOLE_READ = {"grok": 13, "muse": 13}
 
 
 def _api():
@@ -271,6 +274,15 @@ def _api():
         raise RuntimeError(f"memory reads sessions at interface {SESSIONS_INTERFACE}: "
                            f"{found.reason or found.state}")
     return found.api
+
+
+def reader_is_right(harness: str) -> bool:
+    """Whether memory may read `harness` through the sessions installed: always, but for
+    a harness in `WHOLE_READ`, which needs the interface named there."""
+    from moxi import modules
+
+    wanted = WHOLE_READ.get(harness)
+    return wanted is None or modules.load("sessions", interface=wanted).api is not None
 
 
 def source_key(src) -> str:
@@ -389,7 +401,10 @@ class Ingest:
         self.asked_waiting: set[tuple[str, str, str]] = set()
         self._reading: Seen | None = None
         self.sc = sc
-        self.harnesses = tuple(config["harnesses"])
+        #: The harnesses this run reads, and those of config `harnesses` it doesn't,
+        #: because the sessions installed is too old for them.
+        self.harnesses = tuple(h for h in config["harnesses"] if reader_is_right(h))
+        self.held_back = tuple(h for h in config["harnesses"] if h not in self.harnesses)
         self.subagents = bool(config["index.include_subagents"])
         self.policy = rows.Policy(tuple(config["redact.sets"]),
                                   int(config["index.tail_chars"]))
@@ -1184,6 +1199,8 @@ class Ingest:
             key = (w.harness, w.source)
             if key in adding:
                 continue
+            if w.harness in self.held_back:
+                continue
             if (w.harness not in self.harnesses or self._clean(key) or key in self.passed
                     or (not self.subagents and _claude_subagent(w.harness, w.source))):
                 cleared.append(key)
@@ -1301,9 +1318,10 @@ class Ingest:
                                       "AND session_id = ?", (harness, session_id))
 
     def keeping(self) -> set[str]:
-        """The harnesses with a folder that didn't answer this run, whose sessions a
-        rebuild keeps."""
-        return {h for h in self.harnesses if not self.harness_answered(h)}
+        """The harnesses whose sessions a rebuild keeps: those with a folder that didn't
+        answer this run, and those the sessions installed is too old to read."""
+        return {h for h in self.harnesses if not self.harness_answered(h)} | set(
+            self.held_back)
 
     def copy_kept(self) -> int:
         """Copy from the generation this rebuild replaces each session it keeps: every
@@ -1324,7 +1342,7 @@ class Ingest:
         keep = self.keeping()
         done = self.begun - self.broken
         copied = 0
-        for harness in self.harnesses:
+        for harness in (*self.harnesses, *self.held_back):
             sessions = sorted({r[0] for r in old.execute(
                 "SELECT session_id FROM rows WHERE harness = ? UNION "
                 "SELECT session_id FROM sources WHERE harness = ? "
