@@ -33,8 +33,9 @@ tools, the sender's word and the alert all read:
 end with an accepted ring, `fell-back` with the first accepted ring to the kept id. The
 fields behind it: `wake`, the word (`stale` and `missing` are read from `stale` and
 `session`; a file without `wake` reads `works`); `worked`, whether a ring to this id was
-ever accepted; `bad`, its ends in a row that weren't; `lost`, the word to return to when
-a command that couldn't be found is found again; `kept`, the id that works, held beside
+ever accepted; `accepted`, whether the last one was, as far as this file saw it; `bad`, its
+ends in a row that weren't; `lost`, the word to return to when a command that couldn't be
+found is found again; `kept`, the id that works, held beside
 one that hasn't yet; `refused`, the last id refused as archived or not found; `alert`,
 the alert still to be posted; and `alerted`, the kinds of trouble told this time. `ended`
 writes how a ring ended, and counts it only when the ring went to the id now recorded or
@@ -47,6 +48,11 @@ and `cse_` forms of one session are the same session) refreshes `at`, keeps the 
 given and clears `stale`; an id for another session also sets `changed_at`, is `untried`,
 and leaves an id that works in `kept`. When the file holds another identity's address, the
 call writes this identity's in its place.
+
+It answers what the file then says of the id, one of three words for startup to show
+(`startup_word`): `works`, its last ring was accepted; `refused-before`, it is the last id
+refused as archived or not found; `not-tested`, anything else, an id from a file without
+`accepted` included until a ring to it is accepted. Nothing is rung to find out.
 
 Nothing shows the id: `status_rows` says whether an address is recorded, when, when it
 last changed and whether it is stale, never the id itself. A text that may hold an id, a
@@ -70,14 +76,16 @@ log = logging.getLogger("comms.chat_address")
 #: The address file's name in comms' state folder.
 FILE = "chat-address.json"
 #: The wake state's fields, with what a first id starts them at.
-WAKE_DEFAULTS = {"wake": "untried", "worked": False, "bad": 0, "lost": None, "kept": None,
-                 "refused": None, "alert": None, "alerted": []}
+WAKE_DEFAULTS = {"wake": "untried", "worked": False, "accepted": False, "bad": 0,
+                 "lost": None, "kept": None, "refused": None, "alert": None, "alerted": []}
 WAKE_FIELDS = tuple(WAKE_DEFAULTS)
 #: The address fields startup writes; every other field is the ring's.
 ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale", *WAKE_FIELDS)
 #: The wake states.
 WORKS, UNTRIED, FAILING, STALE = "works", "untried", "failing", "stale"
 FELL_BACK, MISSING, NO_COMMAND = "fell-back", "missing", "no-command"
+#: What startup says of an id, with `WORKS`.
+REFUSED_BEFORE, NOT_TESTED = "refused-before", "not-tested"
 #: The states in which nothing can wake the chat.
 CANT_WAKE = frozenset({FAILING, MISSING, NO_COMMAND, STALE})
 #: The states that raise an alert when the address comes to one.
@@ -245,6 +253,10 @@ def with_session(old: dict | None, identity: str, session: str, now: float) -> d
     if mine:
         doc.update({k: old[k] for k in WAKE_FIELDS if k in old})
         doc["worked"] = _worked(old)
+        stale = old.get("stale")
+        if stale and not doc["refused"]:            # a file from before `refused`
+            doc["refused"] = {"session": old.get("session"),
+                              "at": stale.get("at") if isinstance(stale, dict) else None}
     same = mine and same_session(old.get("session"), session)
     doc.update(identity=identity, session=session, at=at, stale=None,
                changed_at=old.get("changed_at", at) if same else at)
@@ -257,13 +269,14 @@ def with_session(old: dict | None, identity: str, session: str, now: float) -> d
         return doc
     kept, refused = doc["kept"], doc["refused"]
     if kept and same_session(kept.get("session"), session):
-        doc.update(worked=True, bad=int(kept.get("bad") or 0), kept=None)
+        doc.update(worked=True, accepted=bool(kept.get("accepted")),
+                   bad=int(kept.get("bad") or 0), kept=None)
         _become(doc, WORKS, now)
         return doc
     if doc["worked"] and state in (WORKS, FELL_BACK, NO_COMMAND):
         doc["kept"] = {"session": old["session"], "at": old.get("at"),
-                       "bad": int(doc["bad"] or 0)}
-    doc.update(worked=False, bad=0)
+                       "accepted": bool(doc["accepted"]), "bad": int(doc["bad"] or 0)}
+    doc.update(worked=False, accepted=False, bad=0)
     _become(doc, UNTRIED, now)
     if not (refused and same_session(refused.get("session"), session)):
         doc["alerted"] = []
@@ -284,11 +297,14 @@ def ended(doc: dict, session: str | None, end: str, now: float,
             if end == GONE:
                 doc.update(kept=None, refused=gone)
             elif end == ACCEPTED:
-                doc["kept"] = {**kept, "bad": 0}
+                doc["kept"] = {**kept, "accepted": True, "bad": 0}
             elif end == BAD:
-                doc["kept"] = {**kept, "bad": bad} if bad < BAD_ENDS else None
+                doc["kept"] = ({**kept, "accepted": False, "bad": bad} if bad < BAD_ENDS
+                               else None)
         return False
     worked, kept, refused = _worked(doc), doc.get("kept"), doc.get("refused")
+    if end != NO_START:
+        doc["accepted"] = end == ACCEPTED
     if end == ACCEPTED:
         doc.update(worked=True, bad=0, kept=None)
         if refused and same_session(refused.get("session"), session):
@@ -301,7 +317,8 @@ def ended(doc: dict, session: str | None, end: str, now: float,
         doc["refused"] = gone
         if kept:
             doc.update(session=kept["session"], at=kept.get("at"), changed_at=stamp(now),
-                       worked=True, bad=int(kept.get("bad") or 0), kept=None)
+                       worked=True, accepted=bool(kept.get("accepted")),
+                       bad=int(kept.get("bad") or 0), kept=None)
             _become(doc, FELL_BACK, now)
             return True
         doc.update(worked=worked, stale={"at": stamp(now), "reason": reason})
@@ -348,11 +365,23 @@ def wake_line(identity: str, env=None) -> str | None:
             "chat's own current session id to turn it on again.")
 
 
+def startup_word(doc: dict) -> str:
+    """What `doc`, just written with startup's id, says of that id: `WORKS`,
+    `REFUSED_BEFORE` or `NOT_TESTED`."""
+    if same_session((doc.get("refused") or {}).get("session"), doc.get("session")):
+        return REFUSED_BEFORE
+    if doc.get("wake") == WORKS and doc.get("accepted"):
+        return WORKS
+    return NOT_TESTED
+
+
 def record_session(identity: str, session: str, *, env=None,
-                   clock: Callable[[], float] = time.time) -> None:
-    """Keep `session` as `identity`'s chat address: one write under the file's lock."""
-    update(lambda old: with_session(old, identity, session, clock()), env)
+                   clock: Callable[[], float] = time.time) -> str:
+    """Keep `session` as `identity`'s chat address, in one write under the file's lock.
+    Returns what that write says of the id (`startup_word`)."""
+    doc = update(lambda old: with_session(old, identity, session, clock()), env)
     log.info("chat address: recorded for %s", identity)
+    return startup_word(doc or {})
 
 
 def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
@@ -382,8 +411,10 @@ def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
 
 
 __all__ = ["ACCEPTED", "ADDRESS_FIELDS", "ALERTS", "BAD", "BAD_ENDS", "CANT_WAKE", "ENDS",
-           "FAILING", "FELL_BACK", "FILE", "GONE", "MISSING", "NO_COMMAND", "NO_START",
-           "RING_DEFAULTS", "SESSION_ID", "STALE", "TAIL_MIN_CHARS", "UNTRIED",
+           "FAILING", "FELL_BACK", "FILE", "GONE", "MISSING", "NOT_TESTED", "NO_COMMAND",
+           "NO_START", "REFUSED_BEFORE", "RING_DEFAULTS", "SESSION_ID", "STALE",
+           "TAIL_MIN_CHARS", "UNTRIED",
            "WAKE_DEFAULTS", "WAKE_FIELDS", "WORKS", "address_path", "command_seen", "ended",
            "form", "hide_session", "parse", "read", "record_session", "same_session",
-           "stamp", "status_rows", "update", "wake_line", "wake_state", "with_session"]
+           "stamp", "startup_word", "status_rows", "update", "wake_line", "wake_state",
+           "with_session"]

@@ -903,8 +903,8 @@ def test_a_taker_that_raises_or_runs_long_is_counted_never_shown_and_startup_ans
     assert took < 5
     assert not result.is_error
     assert result.structured is None
-    assert session_lines(result.text) == [startup.SESSION_NOT_TAKEN]
-    assert ctx.fields["session"] == "not-taken"
+    assert session_lines(result.text) == [startup.SESSION_NO_ANSWER]
+    assert ctx.fields["session"] == "no-answer"
     assert "detail-only" not in result.text
     assert ctx.fields["session_failed"] == 2
     assert "Mail for you\nm" in result.text
@@ -979,6 +979,98 @@ def test_a_session_call_through_the_door_logs_the_state_and_never_the_id():
     assert [r["session"] for r in logged] == ["recorded", "refused"]
     assert all(r["notes"] == 1 and r["session_failed"] == 0 for r in logged)
     assert GOOD not in str(rows) and "a1B2" not in str(rows)
+
+
+# -- what a taker says of the id (interface 10) --------------------------------------------------
+
+def answers(value, kind="on_chat_session"):
+    """A provider whose session taker of `kind` answers `value`."""
+    if kind == "on_chat_session_as":
+        return Provider(identity="none", on_chat_session_as=lambda s, identity: value,
+                        section=Section("mail", "Mail for you", reading("m")))
+    if kind == "on_identified_session":
+        return identified(lambda identifier, s: value)
+    return taking(lambda s: value)
+
+
+SAID = {
+    "works": "Agents' mail can wake this chat: the last message Moxi sent to this session id "
+             "was accepted.",
+    "refused-before": "The session id given is saved, but a message to it was refused before, "
+                      "as archived or not found, so agents' mail may not wake this chat. If it "
+                      "isn't this chat's own current session id, call startup again with the "
+                      "one that is.",
+    "not-tested": "The session id given is saved, but not tested yet. The first message to "
+                  "this chat shows whether agents' mail can wake it; if it can't, Moxi's tools "
+                  "will say so.",
+}
+
+
+@pytest.mark.parametrize("kind", ["on_chat_session", "on_identified_session",
+                                  "on_chat_session_as"])
+@pytest.mark.parametrize("word", SAID)
+def test_each_word_a_taker_answers_shows_its_one_line(word, kind):
+    ctx = Log()
+    result = ask(registry({"comms": answers(word, kind)}), ctx, session=GOOD)
+    assert session_lines(result.text) == [SAID[word]]
+    assert ctx.fields["session"] == "recorded" and ctx.fields["session_word"] == word
+    assert ctx.fields["session_failed"] == 0
+    assert GOOD not in result.text and GOOD not in str(ctx.fields)
+
+
+@pytest.mark.parametrize("value", [None, True, 3, b"works", ["works"], "", "Works",
+                                   "a word with " + GOOD])
+def test_a_taker_that_answers_anything_else_took_the_id_and_adds_no_line(value, caplog):
+    ctx = Log()
+    result = ask(registry({"comms": answers(value, "on_identified_session")}), ctx,
+                 session=GOOD)
+    assert not session_lines(result.text) and GOOD not in result.text
+    assert ctx.fields["session"] == "recorded" and "session_word" not in ctx.fields
+    assert [r.levelname for r in caplog.records] == (
+        ["WARNING"] if isinstance(value, str) else [])
+    assert GOOD not in caplog.text
+
+
+@pytest.mark.parametrize(("given", "shown"), [
+    (("not-tested", "works"), "works"),
+    (("not-tested", "refused-before"), "refused-before"),
+    ((None, "not-tested"), "not-tested"),
+    ((False, "works"), "works"),
+])
+def test_two_takers_show_one_line_the_first_in_the_words_order(given, shown):
+    ctx = Log()
+    reg = registry({name: answers(value, "on_identified_session")
+                    for name, value in zip("ab", given, strict=True)})
+    assert session_lines(ask(reg, ctx, session=GOOD).text) == [SAID[shown]]
+    assert ctx.fields["session_word"] == shown
+
+
+def test_a_late_takers_word_is_never_guessed_and_the_next_call_shows_it():
+    gate = threading.Event()
+
+    def late(session):
+        gate.wait(10)
+        return "not-tested"
+
+    reg = registry({"comms": taking(late)}, session_wait_s=0.1, wait_s=5.0)
+    first, second = Log(), Log()
+    assert session_lines(ask(reg, first, session=GOOD).text) == [startup.SESSION_NO_ANSWER]
+    assert startup.SESSION_NO_ANSWER == ("Moxi can't tell whether the session id given was "
+                                         "saved. Call startup once more with the same id.")
+    assert first.fields["session"] == "no-answer" and "session_word" not in first.fields
+    gate.set()
+    reg.startup.session_wait_s = 5.0
+    assert session_lines(ask(reg, second, session=GOOD).text) == [SAID["not-tested"]]
+
+
+def test_one_taker_saying_no_and_one_failing_is_no_answer():
+    def boom(session):
+        raise RuntimeError("no")
+
+    reg = registry({"a": identified(Identified(answer=False)), "b": taking(boom)})
+    ctx = Log()
+    assert session_lines(ask(reg, ctx, session=GOOD).text) == [startup.SESSION_NO_ANSWER]
+    assert ctx.fields["session"] == "no-answer" and ctx.fields["session_failed"] == 1
 
 
 # -- keyed sections of any kind and the identified session (interface 6) --------------------
@@ -1113,9 +1205,9 @@ def test_an_identified_taker_that_raises_or_runs_long_is_counted_as_failed():
     result = ask(reg, ctx, session=GOOD)
     gate.set()
     assert not result.is_error
-    assert session_lines(result.text) == [startup.SESSION_NOT_TAKEN]
+    assert session_lines(result.text) == [startup.SESSION_NO_ANSWER]
     assert "detail-only" not in result.text
-    assert ctx.fields["session"] == "not-taken" and ctx.fields["session_failed"] == 2
+    assert ctx.fields["session"] == "no-answer" and ctx.fields["session_failed"] == 2
 
 
 def test_a_refused_identified_taker_hands_no_id_to_on_chat_session_and_has_a_warn_row():

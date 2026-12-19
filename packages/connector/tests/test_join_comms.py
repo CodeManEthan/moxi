@@ -436,7 +436,9 @@ def test_the_full_sign_in_then_comms_tools_reach_the_daemon(running, walk, regis
         got = validate_result(mcp_over(d.port, access, call("check_messages", rid=6)),
                               schemas, "check_messages")
         assert got["structuredContent"]["messages"] == []
-        assert got["content"][0]["text"] == "No unread messages."
+        # No chat has given its session id here, so comms' line about waking it follows.
+        assert got["content"][0]["text"].splitlines() == [
+            "No unread messages.", got["structuredContent"]["wake"]]
     calls = [r for r in d.host.calllog.rows if r.get("kind") == "request"
              and r.get("route") == "mcp" and r.get("tool")]
     assert {r["tool"] for r in calls} == {"agents", "send", "check_messages"}
@@ -687,7 +689,7 @@ def test_the_doctor_names_comms_provider_its_gate_and_its_identity(
 def test_startup_hands_the_id_to_comms_and_records_it(registry):
     """The real `startup` over comms' provider from the entry point: a link to the chat's
     session is checked, handed to comms within the wait and kept as the chat's address,
-    and the text carries comms' note and no session line."""
+    and the text carries comms' note and comms' word for the id, with nothing rung."""
     from moxi_connector import startup
 
     assert "comms" in dict(registry.takers())
@@ -698,5 +700,8 @@ def test_startup_hands_the_id_to_comms_and_records_it(registry):
         SimpleNamespace(log=logged.update)))
     assert logged["session"] == "recorded" and got.structured is None
     assert comms("connector").NOTE in got.text
-    assert not set(got.text.splitlines()) & set(startup.SESSION_LINES.values())
-    assert comms("chat_address").read()["session"] == session
+    assert [line for line in got.text.splitlines()
+            if line in startup.SESSION_LINES.values()] == [startup.SESSION_NOT_TESTED]
+    assert logged["session_word"] == "not-tested" and session not in got.text
+    kept = comms("chat_address").read()
+    assert kept["session"] == session and (kept["seq"], kept["attempt"]) == (0, None)
