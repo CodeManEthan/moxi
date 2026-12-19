@@ -1316,30 +1316,36 @@ def test_no_reset_stated_backs_off_and_an_answer_resets_it(rig, adapter, endpoin
     _stub_tell(monkeypatch)
     monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_FIRST_S", 0.4)
     monkeypatch.setattr(claude_adapter, "LIMIT_HOLD_MAX_S", 0.6)
-    ep = endpoints(); a = adapter(); assert found(a, ep)
-    send(rig, "backoff one"); assert wait_until(lambda: len(ep.texts) == 1)
-    t0 = time.monotonic()
+    clock = [time.monotonic()]
+    ep = endpoints(); a = adapter(clock=lambda: clock[0]); assert found(a, ep)
+
+    def advance(seconds_s):
+        clock[0] += seconds_s
+        a.tick()
+
+    send(rig, "backoff one"); assert wait_until(lambda: len(a.shim.queue) == 1)
+    a.tick()
+    advance(a.idle_settle + 0.01)
+    assert wait_until(lambda: len(ep.texts) == 1)
     ep.end_turn("error", error="overloaded", synthetic=True, error_kind="overloaded")
-    assert wait_until(lambda: a.limit_hold)
+    assert wait_until(lambda: a.limit_hold and not a.turn_open)
+    assert a._hold_deadline == pytest.approx(clock[0] + 0.4)
     send(rig, "backoff two"); assert wait_until(lambda: len(a.shim.queue) == 1)
+    advance(0.4)
     assert wait_until(lambda: len(ep.texts) == 2, timeout=5)
-    first = time.monotonic() - t0
-    assert 0.3 <= first < 0.7, first
     send(rig, "backoff three"); assert wait_until(lambda: len(a.shim.queue) == 1)
-    t1 = time.monotonic()
     ep.end_turn("error", error="overloaded", synthetic=True, error_kind="overloaded")
-    assert wait_until(lambda: a.limit_hold)
+    assert wait_until(lambda: a.limit_hold and not a.turn_open)
+    assert a._hold_deadline == pytest.approx(clock[0] + 0.6)
+    advance(0.6)
     assert wait_until(lambda: len(ep.texts) == 3, timeout=5)
-    second = time.monotonic() - t1
-    assert 0.5 <= second < 1.0, (first, second)
     send(rig, "backoff four"); assert wait_until(lambda: len(a.shim.queue) == 1)
-    t2 = time.monotonic()
     ep.end_turn("error", error="overloaded", synthetic=True, error_kind="overloaded")
-    assert wait_until(lambda: a.limit_hold)
+    assert wait_until(lambda: a.limit_hold and not a.turn_open)
+    assert a._hold_deadline == pytest.approx(clock[0] + 0.6)
     assert a._hold_step == 0.6, a._hold_step
+    advance(0.6)
     assert wait_until(lambda: len(ep.texts) == 4, timeout=5)
-    third = time.monotonic() - t2
-    assert 0.5 <= third < 1.0, (second, third)
     ep.end_turn("answer")
     assert wait_until(lambda: not a.limit_hold and a._hold_step == claude_adapter.LIMIT_HOLD_FIRST_S)
 

@@ -138,7 +138,8 @@ def test_agents_counts_every_listed_kind_and_names_held_front_mail(
     asks = [ask(rig, f"ask {n}") for n in range(4)]
     replies = [post(rig, f"reply {n}", reply_to=mid) for n, mid in enumerate(asks)]
     urgent = [post(rig, f"urgent {n}", interrupt=True) for n in range(4)]
-    assert wait_until(lambda: int(link.unread({"limit": 0})["total"]) == 8)
+    # `total` counts a message before its payload is stored, and `agents` counts payloads.
+    assert wait_until(lambda: len(link.unread({"front": "only"})["messages"]) == 8)
 
     got, _ = call(tools, "agents")
     assert got.structured["front"] == 8
