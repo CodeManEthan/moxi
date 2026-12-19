@@ -141,11 +141,75 @@ def test_no_token_or_code_the_door_saw_reaches_a_day_file(front, fake, logdir):
     for secret in secrets_used:
         assert secret.encode() not in data, secret
     rows = [json.loads(line) for line in data.splitlines()]
-    assert {"sent": ["m1"]}.items() <= rows[0].items()
-    assert rows[0]["grant"] and rows[1]["status"] == 401
-    assert rows[2]["forwarded_for_untrusted"] == "203.0.113.9"
+    requests = [row for row in rows if row["kind"] == "request"]
+    assert {"sent": ["m1"]}.items() <= requests[0].items()
+    assert requests[0]["grant"] and requests[1]["status"] == 401
+    assert requests[2]["forwarded_for_untrusted"] == "203.0.113.9"
     for row in rows:
         assert not FORBIDDEN.intersection(row)
+
+
+def test_the_call_shape_row_holds_names_only_once_and_no_header_or_meta_value(front):
+    marker = "value-" + "must-not-land"
+
+    async def main():
+        f = await front()
+        body = call("echo", {"say": "hi"})
+        body["params"]["_meta"] = {"shape-field": marker}
+        for _ in range(2):
+            await request(f, "POST", "/mcp", body,
+                          headers=[*bearer(), ("x-shape-field", marker)])
+        await f.close()
+        return f.host.calllog.rows
+
+    rows = asyncio.run(main())
+    [shape] = [row for row in rows if row["kind"] == "call-names"]
+    assert "x-shape-field" in shape["header_names"]
+    assert "shape-field" in shape["meta_names"]
+    assert marker not in json.dumps(rows)
+
+
+def test_session_and_token_shaped_names_are_counted_and_never_written(front):
+    session_name = "session_" + "q" * 16
+    token_name = "z" * 24
+
+    async def main():
+        f = await front()
+        body = call("echo", {"say": "hi"})
+        body["params"]["_meta"] = {session_name: "meta marker"}
+        await request(f, "POST", "/mcp", body,
+                      headers=[*bearer(), (token_name, "header marker")])
+        await f.close()
+        return f.host.calllog.rows
+
+    rows = asyncio.run(main())
+    [shape] = [row for row in rows if row["kind"] == "call-names"]
+    assert shape["names_hidden"] == 2
+    written = json.dumps(rows)
+    assert session_name not in written and token_name not in written
+    assert "meta marker" not in written and "header marker" not in written
+
+
+def test_call_shape_rows_keep_sixty_four_names_and_twenty_shapes(front):
+    from moxi_connector.app import CALL_NAMES_MAX, CALL_NAME_SETS_MAX
+
+    async def main():
+        f = await front()
+        for number in range(CALL_NAME_SETS_MAX + 5):
+            body = call("echo", {"say": "hi"})
+            body["params"]["_meta"] = {
+                **{f"field-{index:02d}": "x" for index in range(CALL_NAMES_MAX + 10)},
+                f"a-shape-{number:02d}": "x",
+            }
+            await request(f, "POST", "/mcp", body, headers=bearer())
+        await f.close()
+        return [row for row in f.host.calllog.rows if row["kind"] == "call-names"]
+
+    rows = asyncio.run(main())
+    assert len(rows) == CALL_NAME_SETS_MAX
+    assert all(len(row["header_names"]) + len(row["meta_names"]) == CALL_NAMES_MAX
+               for row in rows)
+    assert all(row["names_hidden"] >= 10 for row in rows)
 
 
 def test_rows_a_caller_without_a_token_causes_collapse_through_the_core(logdir):

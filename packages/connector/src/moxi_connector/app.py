@@ -64,6 +64,7 @@ import contextlib
 import contextvars
 import json
 import logging
+import re
 import secrets
 import time
 from collections.abc import Callable, Mapping
@@ -107,6 +108,10 @@ ROUTE_CLASSES = {MCP_PATH: "mcp", PRM_PATH: "prm", ASM_PATH: "asm", "/register":
                  "/authorize": "authorize", "/token": "token", "/revoke": "revoke"}
 #: The longest user agent and JSON-RPC method a row keeps.
 SHORT = 64
+#: Bounds on the call-shape rows used to learn what chat apps name.
+CALL_NAME_CHARS = 80
+CALL_NAMES_MAX = 64
+CALL_NAME_SETS_MAX = 20
 
 #: The call a tool runs in, set just before the SDK's app runs.
 CALL: contextvars.ContextVar[Call] = contextvars.ContextVar("moxi_connector_call")
@@ -244,10 +249,12 @@ def _annotations(given: Mapping[str, Any] | None) -> types.ToolAnnotations | Non
     return types.ToolAnnotations.model_validate(dict(given))
 
 
-def _listed_schema(output_schema: Mapping[str, Any]) -> dict[str, Any]:
+def _listed_schema(output_schema: Mapping[str, Any], reply_keys: tuple[str, ...] = ()
+                   ) -> dict[str, Any]:
     """A success `output_schema` widened to admit the connector's refusal value, and any
     object that holds the facilitate reminder as a string `facilitate`, so a value valid
     without that key stays valid with it."""
+    additions = (facilitate.TOOL_NAME, *reply_keys)
     return {
         "type": "object",
         "anyOf": [
@@ -260,24 +267,25 @@ def _listed_schema(output_schema: Mapping[str, Any]) -> dict[str, Any]:
                 },
                 "required": ["refusal", "message"],
             },
-            {
+            *({
                 "type": "object",
-                "properties": {facilitate.TOOL_NAME: {"type": "string"}},
-                "required": [facilitate.TOOL_NAME],
-            },
+                "properties": {key: {"type": "string"}},
+                "required": [key],
+            } for key in additions),
         ],
     }
 
 
-def _listed(tool: Tool) -> types.Tool:
+def _listed(tool: Tool, reply_keys: tuple[str, ...] = ()) -> types.Tool:
     return types.Tool(name=tool.name, title=tool.title, description=tool.description,
                       input_schema=dict(tool.input_schema),
-                      output_schema=(_listed_schema(tool.output_schema)
+                      output_schema=(_listed_schema(tool.output_schema, reply_keys)
                                      if tool.output_schema is not None else None),
                       annotations=_annotations(tool.annotations))
 
 
-def to_mcp(result: Result, *, reminder: str | None = None) -> types.CallToolResult:
+def to_mcp(result: Result, *, reminder: str | None = None,
+           reply_lines: Mapping[str, str] | None = None) -> types.CallToolResult:
     """A provider's `Result` as the SDK's answer, its text and every string of its
     structured value scrubbed (`moxi_connector.scrub`). A `reminder` follows the text after
     one blank line, and is the structured value's top-level `facilitate`, replacing a
@@ -287,6 +295,12 @@ def to_mcp(result: Result, *, reminder: str | None = None) -> types.CallToolResu
         structured = {**(structured or {}), "refusal": result.refusal or "tool-error",
                       "message": result.text}
     text = result.text
+    for key, line in (reply_lines or {}).items():
+        if structured is not None and key in structured:
+            continue
+        text = f"{text}\n\n{line}"
+        if structured is not None:
+            structured[key] = line
     if reminder is not None:
         text = f"{text}\n\n{reminder}"
         if structured is not None:
@@ -350,7 +364,9 @@ class Tools:
     async def list_tools(self, ctx, params) -> types.ListToolsResult:
         call = CALL.get(None)
         table = self.served(call.grant if call is not None else None)
-        return types.ListToolsResult(tools=[_listed(tool) for _, tool in table.values()])
+        keys = self.host.registry.reply_keys()
+        return types.ListToolsResult(tools=[_listed(tool, keys)
+                                            for _, tool in table.values()])
 
     def input_schema(self, name: str):
         entry = self.table.get(name)
@@ -379,7 +395,15 @@ class Tools:
                     and registry.facilitate.switches.is_on(call.grant.id))
         if reminded:
             call.fields["reminded"] = True
-        return to_mcp(result, reminder=facilitate.REMINDER if reminded else None)
+        grant = call.grant
+        startup_with_session = (params.name == "startup"
+                                and bool((params.arguments or {}).get("session")))
+        lines = {}
+        if (grant is not None and grant.kind != grants.KEY and registry.serves_startup()
+                and not startup_with_session):
+            lines = await registry.reply_lines(grant.identity)
+        return to_mcp(result, reminder=facilitate.REMINDER if reminded else None,
+                      reply_lines=lines)
 
     async def _no_context(self, name: str) -> types.CallToolResult:
         entry = self.table.get(name)
@@ -710,6 +734,7 @@ class Front:
         self._retiring: set[asyncio.Task] = set()
         self._calls: set[Call] = set()
         self._draining = False
+        self._call_name_sets: set[tuple[tuple[str, ...], tuple[str, ...], int]] = set()
 
     @property
     def origin(self) -> Origin | None:
@@ -840,9 +865,12 @@ class Front:
                 watcher.cancel()
             app.leave()
             await _settle(call, written=False)
+            names_body = bytes(call.body)
             if keep_body:
                 call.rpc = _rpc_method(call.body)
             call.body = bytearray()
+            if keep_body:
+                await self._log_names(names_body, scope.get("headers", ()))
             await self._log(call)
             call.done.set()
             self._calls.discard(call)
@@ -855,6 +883,21 @@ class Front:
         collapse = None if call.grant is not None else f"{call.route}-{status}"
         durable = call.tool is not None and call.grant is not None
         await write(self.host.calllog, call.row(), durable=durable, collapse=collapse)
+
+    async def _log_names(self, body: bytes,
+                         headers: tuple[tuple[bytes, bytes], ...] | list) -> None:
+        """Write one bounded names-only row for each new request shape, at most twenty
+        in this process."""
+        header_names, meta_names, hidden = _call_names(body, headers)
+        shape = (header_names, meta_names, hidden)
+        if shape in self._call_name_sets or len(self._call_name_sets) >= CALL_NAME_SETS_MAX:
+            return
+        self._call_name_sets.add(shape)
+        await write(self.host.calllog, {
+            "at": calllog.now(), "kind": "call-names",
+            "header_names": list(header_names), "meta_names": list(meta_names),
+            "names_hidden": hidden,
+        }, durable=True, collapse=None)
 
 
 async def _wait_calls(calls: set[Call], wait_s: float) -> None:
@@ -900,6 +943,52 @@ def _rpc_method(body: bytes) -> str | None:
     if isinstance(message, dict) and isinstance(message.get("method"), str):
         return clean(message["method"])
     return None
+
+
+def _call_names(body: bytes, headers) -> tuple[tuple[str, ...], tuple[str, ...], int]:
+    """Cleaned header and top-level `_meta` field names, with opaque names counted and
+    a combined cap of `CALL_NAMES_MAX`. No value is read into the result."""
+    raw_headers = [key.decode("latin-1", errors="ignore") for key, _value in headers]
+    raw_meta: list[str] = []
+    try:
+        message = json.loads(body)
+    except (TypeError, ValueError):
+        message = None
+    if isinstance(message, dict):
+        params = message.get("params")
+        meta = params.get("_meta") if isinstance(params, dict) else None
+        if isinstance(meta, dict):
+            raw_meta = list(meta)
+    hidden = 0
+
+    def kept(values: list[str]) -> list[str]:
+        nonlocal hidden
+        out = []
+        for value in values:
+            name = clean(value, CALL_NAME_CHARS)
+            if not name or _opaque_name(name):
+                hidden += 1
+            else:
+                out.append(name)
+        return sorted(set(out))
+
+    header_names = kept(raw_headers)
+    meta_names = kept(raw_meta)
+    combined = [("header", name) for name in header_names]
+    combined.extend(("meta", name) for name in meta_names)
+    if len(combined) > CALL_NAMES_MAX:
+        hidden += len(combined) - CALL_NAMES_MAX
+        combined = combined[:CALL_NAMES_MAX]
+    return (tuple(name for kind, name in combined if kind == "header"),
+            tuple(name for kind, name in combined if kind == "meta"), hidden)
+
+
+def _opaque_name(name: str) -> bool:
+    """Whether a field name itself has the shape of a session id or opaque token."""
+    from .startup import SESSION_PATTERN
+
+    return (re.fullmatch(SESSION_PATTERN, name) is not None
+            or re.fullmatch(r"[A-Za-z0-9_-]{24,}", name) is not None)
 
 
 async def _lifespan(receive, send) -> None:

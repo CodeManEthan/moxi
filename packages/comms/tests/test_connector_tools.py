@@ -1047,6 +1047,7 @@ def test_the_host_finds_comms_provider_and_its_tools_answer_through_it(rig, link
     assert entry.load() is PROVIDER
     assert [t.name for t in PROVIDER.tools] == list(tools_mod.NAMES)
     assert isinstance(PROVIDER.gate, provider_api.Gate)
+    assert PROVIDER.reply_key == tools_mod.WAKE and callable(PROVIDER.reply_line)
 
     comms, provider = build(provider_api, make_link=lambda identity, operator: link,
                             record=rig.record)
@@ -1057,6 +1058,7 @@ def test_the_host_finds_comms_provider_and_its_tools_answer_through_it(rig, link
 
     async def go():
         await provider.start({"MOXI_COMMS_HOME": str(Path(comms_db()).parents[1])})
+        assert comms.tools.tells_wake is False
         ctx = provider_api.Ctx(grant_id="g1", grant_label="phone", request_id="r1")
         return await by_name["agents"].call({}, ctx)
 
@@ -1148,6 +1150,31 @@ def test_only_the_chat_the_address_belongs_to_is_told(rig, tools, link):
     assert "wake" not in got.structured
     got, _ = call(ringing(tools), "agents")
     assert f"If your startup identifier is {ME}" in got.structured["wake"]
+
+
+def test_the_host_reply_line_names_its_identity_and_no_other_call_chat(rig):
+    from moxi_comms.connector import build
+
+    in_wake_state("stale")
+    comms, provider = build(provider_api)
+    comms.config = ConnectorConfig(identity=ME, ring_chat=True)
+    line = provider.reply_line(None)
+    assert line is not None and f"startup identifier is {ME}" in line
+    assert provider.reply_line("call-chat") is None
+
+
+def test_an_older_host_keeps_the_four_tools_own_reply_line():
+    from moxi_comms import connector
+
+    class OldApi:
+        def __getattr__(self, name):
+            if name == "REPLY_LINE_MAX_CHARS":
+                raise AttributeError(name)
+            return getattr(provider_api, name)
+
+    comms, provider = connector.build(OldApi())
+    assert provider.reply_key is None and provider.reply_line is None
+    assert not connector.has_reply_line(comms.api)
 
 
 def test_the_line_goes_once_startup_gives_an_id(rig, tools):

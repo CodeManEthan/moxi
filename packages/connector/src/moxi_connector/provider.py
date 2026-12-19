@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1 to 8, the one part of it a provider reaches.
+connector's interfaces 1 to 9, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -31,6 +31,10 @@ Interface 8 adds a grant's identity: `Ctx.grant_identity`, `Provider.identity`,
 `Provider.on_identities`, `Provider.check_identity`, `Provider.on_chat_session_as`,
 `Section.read_as`, `IDENTITY_PATTERN` and `IDENTITY_KINDS`. A provider sets them only
 when interface 8 is offered, as it sets `section` only under interface 2.
+Interface 9 adds `Provider.reply_key` and `Provider.reply_line`. A provider declares one
+fixed structured-value key and a plain function of the grant's identity that returns one
+line of text or None. The connector asks every started provider after a tool answers,
+bounds the calls together, and adds each line to the answer under its declared key.
 
 **Identities (interface 8).** A grant (a sign-in or a key) may name an identity, a name
 of `IDENTITY_PATTERN`; the connector gives it no other meaning. A call gets it as
@@ -239,6 +243,9 @@ TITLE_MAX_CHARS = 60
 WHY_MAX_CHARS = 120
 #: A provider's note's longest length (interface 3).
 NOTE_MAX_CHARS = 160
+#: Interface 9: a reply line's fixed key and longest text.
+REPLY_KEY_PATTERN = r"[a-z][a-z0-9_]{0,31}"
+REPLY_LINE_MAX_CHARS = 200
 #: Keyless effects one call keeps before one final omission line.
 _DID_MAX_LINES = 16
 #: The final effect line after a call records more than `_DID_MAX_LINES` keyless effects.
@@ -405,6 +412,10 @@ class Provider:
     check_identity: Callable[[str], str | None] | None = None
     #: Interface 8: takes the calling chat's session id with the grant's identity.
     on_chat_session_as: Callable[[str, str | None], None] | None = None
+    #: Interface 9: the fixed structured-value key for `reply_line`.
+    reply_key: str | None = None
+    #: Interface 9: one line for an answer, from the grant's identity, or None.
+    reply_line: Callable[[str | None], str | None] | None = None
 
 
 def check_identifier(value: object) -> str | None:
@@ -488,6 +499,22 @@ def note_problem(note: object) -> str | None:
     if (not isinstance(note, str) or not note.strip() or len(note) > NOTE_MAX_CHARS
             or any(not ch.isprintable() for ch in note)):
         return f"its note isn't one line of at most {NOTE_MAX_CHARS} characters"
+    return None
+
+
+def reply_problem(provider: object) -> str | None:
+    """Why the connector refuses an interface-9 reply-line declaration, or None."""
+    key = getattr(provider, "reply_key", None)
+    line = getattr(provider, "reply_line", None)
+    if key is None and line is None:
+        return None
+    if (not isinstance(key, str)
+            or re.fullmatch(REPLY_KEY_PATTERN, key, flags=re.ASCII) is None):
+        return f"its reply key isn't a short name ({REPLY_KEY_PATTERN})"
+    if key == "facilitate":
+        return "its reply key is reserved by the connector"
+    if not callable(line):
+        return "its reply line can't be called"
     return None
 
 
@@ -703,8 +730,10 @@ __all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS",
            "IDENTIFIER_MAX_CHARS", "IDENTIFIER_PATTERN", "IDENTITY_KINDS",
            "IDENTITY_PATTERN", "KIND_MAX_CHARS",
            "KIND_PATTERN", "LEVELS", "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S",
-           "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "Reading", "Result",
+           "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "REPLY_KEY_PATTERN",
+           "REPLY_LINE_MAX_CHARS", "Reading", "Result",
            "SECTION_KINDS", "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS",
            "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier",
            "check_identity_name", "declares_identity", "filekit", "identifier_component",
-           "identity_problem", "note_problem", "refused_field", "section_problem"]
+           "identity_problem", "note_problem", "refused_field", "reply_problem",
+           "section_problem"]
