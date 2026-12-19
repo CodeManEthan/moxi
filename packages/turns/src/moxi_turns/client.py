@@ -338,9 +338,10 @@ class Session:
     root of the session's process tree), `endpoint_pid` (the process serving the
     endpoint), `session_id`, `earlier`, `cwd`, `nonce`, `started`, `endpoint_version`,
     `mod_version`, optional `transport`, `trouble` when the endpoint has some,
-    `cache_source` (the harness's session database) and `agent_model` (`{"agent": name,
-    "model": "provider/model" or None}`, the agent a prompt that names none runs on) when
-    the harness read them (the OpenCode host does), and `after_tool_dropped` once an
+    `cache_source` (where the harness keeps its sessions: OpenCode's database, Codex's
+    `sessions` folder) and `agent_model` (`{"agent": name, "model": "provider/model" or
+    None}`, the agent a prompt that names none runs on) when the host reports them (the
+    OpenCode host both, the Codex host the first), and `after_tool_dropped` once an
     after-tool row has had a call's input and result dropped.
     `refresh()` asks again.
     `capabilities` is what the session offers, as its hello answered. Close it with
@@ -400,8 +401,9 @@ class Session:
 
     @property
     def cache_source(self) -> str | None:
-        """Where the harness keeps the session's data, as its host read it; None when
-        it did not."""
+        """Where the harness keeps its sessions, as its host read it: OpenCode's session
+        database, or the `sessions` folder of the Codex home. None when the host reports
+        none."""
         return self._info.get("cache_source")
 
     @property

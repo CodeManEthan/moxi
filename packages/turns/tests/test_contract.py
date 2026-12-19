@@ -119,7 +119,7 @@ CAPABILITIES = {
     "agents": (True, True, True),
     "cancel": (False, False, False),
     "chat": (False, False, False),
-    "clear": (True, False, True),
+    "clear": (True, True, True),
     "compact": (True, True, True),
     "deliver": (True, True, True),
     "environ": (True, True, True),
@@ -370,7 +370,7 @@ def test_the_refusals_and_names_the_document_spells():
     assert [_names(line)[0] for line in delivery.splitlines() if line.startswith("- ")] \
         == list(results.DELIVERY_REFUSALS)
     command = DOC.split("A command's refusal `reason` is one of", 1)[1].split("\n\n")[0]
-    assert set(_names(command)) - {"compact", "stop_shells"} == set(results.COMMAND_REFUSALS)
+    assert set(_names(command)) - {"clear", "compact", "stop_shells"} == set(results.COMMAND_REFUSALS)
     assert "`gone` is not a refusal on the wire" in DOC
     assert results.REFUSED_GONE not in results.DELIVERY_REFUSALS + results.COMMAND_REFUSALS
     outcomes = DOC.split("- `outcome` is one of", 1)[1].split("\n- ")[0]

@@ -60,6 +60,21 @@ whether older output was cut, and the time of its newest output. The host keeps 
 64 tails in memory and drops each when its command ends; `complete` is false if the cap
 dropped one. Claude Code and OpenCode endpoints do not offer this capability.
 
+A Codex session without a window takes `clear`: the host opens a new thread on the same
+app-server and moves the session to it once Codex has taken the thread's first item. A
+clear that fails before that leaves the session on its old thread. The new thread's first
+turn gets the start text a cleared Claude Code session gets. `clear` and `compact` need to
+know that no subagent is at work. On a model whose subagents Codex reports in a form turns
+can't follow (Codex 0.153.0 does on `gpt-5.6-sol` and `gpt-5.6-terra`), both are refused
+`busy-agents` from the thread's first subagent on.
+
+Codex gives turns no way to read what is typed in its window. So with a window open, the
+host refuses a `clear`, and a delivery that asks not to land on a draft (`refuse_draft`),
+with `draft`. Everything else goes in without a look at the prompt box: `compact`, a
+delivery (comms mail, the launcher's note at the end of a run, a later brief handed to a
+running child) and turns' own lines about a child's report. `facts` reads `draft` false
+and `box` null there, which means not read.
+
 Each session turns can reach has an endpoint with a Unix socket and a ledger of the
 session's turns (a small process of its own for a Claude Code session, and part of the
 host turns runs for a Codex or OpenCode session), so whether a session is idle and whether
@@ -90,7 +105,8 @@ first) and `compact`. A window's prompt box can't be read, so while a window is 
 the host reports a draft and turns holds every command there. After each server start
 it reads OpenCode's database path and the default agent's model under the server's
 environment, and its `session` answer carries them as `cache_source` and
-`agent_model` when the reads succeeded. It judges and tells its own session's tool
+`agent_model` when the reads succeeded. The Codex host's `session` answer carries the
+`sessions` folder of its Codex home as `cache_source`. It judges and tells its own session's tool
 calls and its subagents' through turns' plugin (below, "Under turns' OpenCode host").
 `moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
 object the host lays into its server.
