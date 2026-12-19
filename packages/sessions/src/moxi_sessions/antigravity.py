@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -195,6 +196,16 @@ def conversation_dir(transcript: Path) -> Path | None:
 _ID_SHAPED = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
+def _is_regular(path: Path) -> bool:
+    """Whether `path` itself, no link followed, is a regular file; one that has gone is
+    none. Raises the OSError of a path that can't be looked at, which `Path.is_file` and
+    `Path.is_symlink` answer False for from Python 3.13."""
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def tracking_links(session_dir: Path) -> Tracking:
     """A conversation's tracking links, by the rule the module docstring gives; a
     folder that is missing or can't be listed has none, and one that can't be listed
@@ -215,14 +226,14 @@ def tracking_links(session_dir: Path) -> Tracking:
             linked = f".system_generated/subagents/{name}"
             low = name.lower()
             if low.endswith(".json"):
-                if item.is_symlink() or not item.is_file():
+                if not _is_regular(item):
                     entries.append(TrackingLink(name, linked, None))
                     continue
                 stem = name[:-len(".json")]
                 child_id = stem if _ID_SHAPED.fullmatch(stem) else None
                 entries.append(TrackingLink(name, linked, child_id))
             elif ".json." in low:
-                if not item.is_symlink() and item.is_file():
+                if _is_regular(item):
                     entries.append(TrackingLink(name, linked, None))
     except OSError as exc:
         return Tracking([], exc.strerror or str(exc))

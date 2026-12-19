@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -202,6 +203,17 @@ def test_tracking_links_say_unreadable_when_an_entry_cannot_be_looked_at(tmp_pat
         subagents_dir.chmod(0o755)
     assert found.entries == [] and found.links == [] and found.holds == []
     assert found.unreadable is not None
+
+
+def test_a_tracking_file_gone_since_the_listing_is_no_link_and_no_fault(
+        tmp_path, monkeypatch):
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+    _subagents_dir(conversation_dir)
+    monkeypatch.setattr(Path, "iterdir",
+                        lambda self: iter([self / "gone.json", self / "gone.json.tmp"]))
+    found = antigravity.tracking_links(conversation_dir)
+    assert [(e.name, e.child_id) for e in found.entries] == [("gone.json", None)]
+    assert found.unreadable is None
 
 
 def test_tracking_links_have_no_cap_but_the_reads_display_does(tmp_path):
