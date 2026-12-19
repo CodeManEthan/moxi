@@ -1798,6 +1798,7 @@ launcher	packages/launcher/tests/test_launch.py	test_a_headless_run_log_goes_whe
 launcher	packages/launcher/tests/test_launch.py	test_a_launch_with_a_handoff_key_makes_its_handoff_folder_after_the_row	name	folder	handoff_dir
 launcher	packages/launcher/tests/test_launch.py	test_a_launch_with_a_handoff_key_makes_its_handoff_folder_after_the_row	name	own_folder	own_handoffs_dir
 launcher	packages/launcher/tests/test_launch.py	turns	name	directory	turns_dir
+launcher	packages/launcher/tests/test_launch_settings.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_listeners.py	-	name	test_a_session_without_a_key_in_an_empty_folder_gets_nothing	test_a_session_without_a_key_in_an_empty_handoff_dir_gets_nothing
 launcher	packages/launcher/tests/test_listeners.py	-	name	test_the_own_folder_is_the_handoffs_store	test_the_own_dir_is_the_handoffs_store
 launcher	packages/launcher/tests/test_listeners.py	-	name	test_with_notes_a_launched_seat_is_pointed_into_notes_folder	test_with_notes_a_launched_seat_is_pointed_into_notes_dir
@@ -7918,6 +7919,7 @@ launcher	packages/launcher/src/moxi_launcher/target.py	names, or by a replacemen
 launcher	packages/launcher/src/moxi_launcher/target.py	parent is refused `changed`, with `reclaim_pending` set when the held endpoint is gone,	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/wake.py	__all__ = ["CALLS", "GUARD_ID", "Live", "Looked", "MATCH", "NAME", "Proc", "Procs",	keep	NAME	NAME
 launcher	packages/launcher/tests/test_defaults.py	assert change("effort", "set", "high", here) == (True, [])	keep	set	set
+launcher	packages/launcher/tests/test_defaults.py	change("extra_flags", "set", '["build it"]', ALL)	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	change("keep_warm", "set", "off", here)	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	change("recycle_at_limit", "set", "relaunch", only("turns", "usage", "slots"))	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	assert change("effort", "set", "low") == (True, [])	keep	set	set

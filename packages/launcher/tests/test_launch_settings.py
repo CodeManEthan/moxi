@@ -91,7 +91,7 @@ def launched(path: str, content: str) -> bool:
 
 
 @pytest.mark.parametrize(("source", "path", "content"), CASES)
-def test_a_launch_judges_the_file_in_its_own_folder(work, source, path, content):
+def test_a_launch_judges_the_file_in_its_own_cwd(work, source, path, content):
     asked = request(work, source, given(work, path, content))
     if launched(path, content):
         got = api.preview(asked)
@@ -167,7 +167,7 @@ def test_an_entry_the_queue_and_the_tick_agree(work, capsys, source, path, conte
 
 @pytest.mark.parametrize("kind", ["relaunch", "resume", "fork"])
 @pytest.mark.parametrize(("source", "path", "content"), CASES)
-def test_a_replay_reads_the_file_from_the_launchs_folder(
+def test_a_replay_reads_the_file_from_the_launchs_cwd(
         work, harness, monkeypatch, kind, source, path, content):
     starts.stand_in(monkeypatch, lambda *args: None)
     here = os.getcwd()
@@ -321,8 +321,8 @@ def test_an_entry_and_the_queue_never_offer_the_word_for_settings_that_cannot_be
     path.write_text(content, encoding="utf-8")
     for word in ("", "off_posture = true\n"):
         write(source, str(path))
-        with presets.path().open("a", encoding="utf-8") as file:
-            file.write('preset = "project.p"\n' + word)
+        with presets.path().open("a", encoding="utf-8") as fh:
+            fh.write('preset = "project.p"\n' + word)
         found = presets.read()
         [entry] = rotation.entries(found)
         [problem] = [one for one in rotation.check_entry(entry, found)
