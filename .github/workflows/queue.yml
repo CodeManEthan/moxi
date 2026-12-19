@@ -18,8 +18,9 @@
 # and `moxi-dev check --static`, the steps of the check that read the whole tree. The
 # scoped jobs, one per picked package and named `scoped (<package>)`, each run
 # `moxi-dev check --with-dependents --base B --package <package>`: that package's sync,
-# import rules and tests. When the pick is whole, each runs
-# `moxi-dev check --full --package <package>` instead, which reads no pick from B: a
+# import rules and tests; comms' job then runs its end-to-end smoke. When the pick is
+# whole, each runs `moxi-dev check --full --package <package>` instead, which reads no
+# pick from B: a
 # change to a workflow makes the run whole, though the check's own pick from B may not
 # hold every package. The matrix lists the slowest suites first: the packages of the
 # pick's SCOPED_FIRST, in its order, then the rest in the workspace's order. No scoped
@@ -135,6 +136,13 @@ jobs:
         env:
           BASE: ${{ needs.pick.outputs.base }}
         run: uv run --locked moxi-dev check --with-dependents --base "$BASE" --package ${{ matrix.package }}
+      # comms' end-to-end run with fake harnesses, as ci.yml's linux job runs it: a real
+      # daemon, two shims, send, inject, reply and the doctor, on Linux.
+      - name: the comms smoke
+        if: matrix.package == 'comms'
+        working-directory: packages/comms
+        timeout-minutes: 10
+        run: uv run --locked --package moxi-comms python scripts/smoke.py
 
   web:
     if: ${{ !github.event.deleted }}

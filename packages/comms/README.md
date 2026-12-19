@@ -53,13 +53,27 @@ as directives, and every other message as information from a peer.
 
 ## Install
 
-Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows the daemon
-and the `moxi comms` commands run, and you start the daemon yourself (`moxi-comms-daemon`;
-no service is written, and Ctrl+Break in its console stops it cleanly). A Claude Code
-session there reads the roster at its start, but no mail is delivered into it yet:
-delivery goes through turns' Claude leg, which is POSIX only. The OpenCode wrapper runs
-on Linux, macOS and Windows. The Codex wrapper runs on Linux and macOS; on Windows it
-doesn't work yet, because turns' Codex host can't start there.
+Linux or macOS, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows a
+part of comms works:
+
+- **macOS.** The daemon under launchd, mail between two Claude Code sessions, and a lost
+  adapter's replacement have been checked on a real Mac. Not checked there yet: that the
+  daemon comes back after you log out and in, and the keychain in a desktop login. Over
+  SSH the login keychain can be locked, so a step that writes a credential to it fails:
+  run `security unlock-keychain` in that SSH session, then try again.
+- **Windows.** The daemon and the `moxi comms` commands run. `moxi comms claude` starts a
+  session, holds its name, replaces a lost adapter and ends with its console, but no mail
+  is delivered into the session yet: delivery goes through turns' Claude leg, which is
+  POSIX only. The Codex wrapper doesn't work yet, because turns' Codex host can't start
+  there, and Codex's sandbox isn't proved to let the agent's shell reach comms' pipe (it
+  was refused when checked over SSH). The OpenCode wrapper opens the real OpenCode's
+  window and ends with its console; mail through it has been checked only with a stand-in
+  for OpenCode. Also not checked yet: that the daemon comes back after you log off and on.
+- **The daemon on Windows.** Ctrl+Break in its console stops it cleanly; Task Scheduler
+  ends it with no clean stop, and the next start closes what was open and says so. No
+  supervisor holds comms' tools port while the daemon is down, so on a machine other
+  people log in to, keep the daemon running or set `[mcp] enabled = false` (see
+  [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.2/packages/comms/docs/security.md)).
 
 ```sh
 uv tool install moxi
@@ -177,18 +191,19 @@ mark, and that read clears the message's wait.
 | Local backend (SQLite record), daemon, `moxi comms` CLI | supported |
 | Claude Code sessions through `moxi comms claude` | supported, through Moxi turns: the session must load turns' Claude plugin; until its adapter finds the session's turns endpoint, mail to it waits and a send says `waiting` |
 | A headless Claude Code, Codex or OpenCode session (`--headless`), ended by its exit rule | supported for Claude Code, through Moxi turns' Claude host; experimental for Codex and OpenCode |
-| The daemon as a systemd user unit, written by `moxi install comms` | supported |
+| The daemon as a unit of your supervisor, written by `moxi install comms` | supported with systemd on Linux; with launchd on macOS and Task Scheduler on Windows, its return after you log out and in isn't checked yet |
 | Held mail, catch-up on start, delivery at turn boundaries | supported |
 | Attribution and the binding history | supported |
 | Reply enforcement for the operator's and directors' messages | supported |
 | Codex adapter (`moxi-comms-codex`) | experimental |
 | OpenCode adapter (`moxi-comms-opencode`) | experimental |
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
-| Windows: the daemon (started by hand) and the `moxi comms` commands, sending from your own terminal | supported |
-| Windows: delivery into Claude Code sessions | not yet |
+| Windows: the daemon and the `moxi comms` commands, sending from your own terminal | supported |
+| Windows: delivery into Claude Code sessions | not yet: turns' Claude leg is POSIX only |
 | Windows: the Codex wrapper | not yet: turns' Codex host can't start there |
-| Windows: the OpenCode wrapper | experimental |
-| macOS: the daemon, commands, and Codex and OpenCode wrappers | experimental |
+| Windows: the OpenCode wrapper | experimental: the window is checked with the real OpenCode, mail only with a stand-in |
+| macOS: the daemon, the `moxi comms` commands and Claude Code sessions | supported |
+| macOS: the Codex and OpenCode wrappers | experimental, not checked with the real programs yet |
 
 ## Commands
 

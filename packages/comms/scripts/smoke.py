@@ -252,13 +252,12 @@ def main() -> int:
             """`moxi comms` from this script, which is inside no session."""
             return print_run(argv, subprocess.run([BIN / "moxi", "comms", *argv],
                                              env={**env, **extra},
-
                                              capture_output=True, text=True, timeout=90),
                         "outside")
 
-        planner_env = {"MOXI_COMMS_SLOT": "1", "MOXI_COMMS_NAME": "planner", "MOXI_COMMS_SCOPE": "smoke",
+        planner_env = {"MOXI_COMMS_NAME": "planner", "MOXI_COMMS_SCOPE": "smoke",
                        "MOXI_COMMS_CLAIM_SOCKET": str(claim["planner"])}
-        reviewer_env = {"MOXI_COMMS_SLOT": "2", "MOXI_COMMS_NAME": "reviewer", "MOXI_COMMS_SCOPE": "smoke",
+        reviewer_env = {"MOXI_COMMS_NAME": "reviewer", "MOXI_COMMS_SCOPE": "smoke",
                         "MOXI_COMMS_CLAIM_SOCKET": str(claim["reviewer"])}
 
         wait(lambda: all(f"{n}@smoke" in run(["agents"], **planner_env).stdout
