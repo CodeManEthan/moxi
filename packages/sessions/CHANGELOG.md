@@ -14,12 +14,8 @@
 - `moxi sessions read`, the Sessions page and the connector's `read_session` show that
   text, redacted as for every harness: `read_session` gives a tool output's size only, and
   a thought only when `thoughts` is asked for.
-- Three readers outside sessions ask for these kinds, and now get them from an Antigravity
-  session as from Grok Build's and Muse Code's. usage's worker ceiling can match a scope to
-  an agent's first prompt, and its stop at a commit sees the agent's tool calls, each
-  only where your settings or a launch turn it on; rounds' settler, after a claim or a
-  commission, can find the call that ran it. An Antigravity session gave them nothing
-  before, so a scope written for such a prompt never matched.
+  `moxi sessions read --results` withholds every output of a response when any of its calls
+  names a secret path, since the record ties an output to its call by place alone.
 - The API offers interface 13, which adds no name: the number tells a caller that Grok
   Build's and Muse Code's readers have the four fixes below.
 - `records_since` on a Grok Build or Muse Code file that ends on a prompt whose turn

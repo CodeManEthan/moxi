@@ -304,7 +304,9 @@ way), and it adds four commands:
   its `Result:` line, redacted as the messages are and then cut to its first and last
   4,000 characters, with a line saying how many were cut between them. A result whose
   call names a secret path (secrets' `secret_path`), or whose call is not among the turns
-  read, says its output is withheld instead. `--results` needs the secrets module and
+  read, says its output is withheld instead. So does every output of an Antigravity
+  response that made such a call, since its record ties an output to a call by place
+  alone. `--results` needs the secrets module and
   refuses without it (exit 3), naming why and `moxi install secrets`; without the flag
   no tool output is printed. Without `--harness` it reads
   the session from whichever harness's non-archive roots hold it, and asks the archive folders

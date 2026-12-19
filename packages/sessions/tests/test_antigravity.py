@@ -10,7 +10,7 @@ import os
 
 import pytest
 
-from moxi_sessions import antigravity
+from moxi_sessions import antigravity, view
 from moxi_sessions.find import sources
 from moxi_sessions.read import records, records_back, records_since, window
 from moxi_sessions.shape import (ANTIGRAVITY, UNKNOWN, Malformed, Message, Request,
@@ -425,3 +425,43 @@ def test_the_json_read_carries_an_unmapped_records_row_and_no_text(tmp_path):
     assert unmapped[-1]["meta"] == {"childConversationId": "child-1"}
     assert SECRET not in json.dumps(rows)
     assert view_row(Unmapped(harness=ANTIGRAVITY))["linked"] is None
+
+
+def _shown_outputs(entries):
+    """Each tool output of `entries` as a read with `--results` shows it: what it shows,
+    and why it is withheld."""
+    mapper = antigravity.Mapper(session_id="brain-1")
+    shown = view.Outputs(view.redactor().secret_path)
+    rows = [view_row(record, outputs=shown)
+            for line, entry in enumerate(entries, start=1)
+            for record in mapper.feed(json.dumps(entry).encode(), line=line, offset=0)]
+    return [(row["output"], row["withheld_why"]) for row in rows
+            if row["kind"] == "tool_result"]
+
+
+def _asks(step, *commands):
+    return {"type": "PLANNER_RESPONSE", "step_index": step, "model": "model-a",
+            "input_tokens": 3, "output_tokens": 2, "source": "MODEL", "status": "DONE",
+            "tool_calls": [{"name": "run", "args": {"command": command}}
+                           for command in commands]}
+
+
+def _gives(step, output):
+    return {"type": "GENERIC", "step_index": step, "source": "MODEL", "status": "DONE",
+            "content": output}
+
+
+def test_no_output_of_a_response_that_names_a_secret_path_is_shown():
+    # `ls` left no output, so the secret file's content sits at the step `ls` names.
+    assert _shown_outputs([_asks(1, "ls", "cat /srv/app/.env"), _gives(2, SECRET)]) == [
+        (None, view.WITHHELD_RESPONSE)]
+    assert _shown_outputs([_asks(1, "cat /srv/app/.env", "ls"), _gives(2, SECRET),
+                           _gives(3, "a.txt")]) == [
+        (None, view.WITHHELD_SECRET), (None, view.WITHHELD_RESPONSE)]
+
+
+def test_the_outputs_of_other_responses_are_still_shown():
+    assert _shown_outputs([_asks(1, "ls", "pwd"), _gives(2, "a.txt"), _gives(3, "/srv"),
+                           _asks(4, "cat /srv/app/.env"), _gives(5, SECRET),
+                           _asks(6, "date"), _gives(7, "noon")]) == [
+        ("a.txt", None), ("/srv", None), (None, view.WITHHELD_SECRET), ("noon", None)]
