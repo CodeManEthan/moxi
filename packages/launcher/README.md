@@ -1878,7 +1878,11 @@ launcher never clears or compacts a session at a context limit.
   context passes the launch's `warn_at` mark, the agent is told it may relaunch itself
   with a handoff. The line opens "This launch lets you recycle yourself", rides on
   usage's notice as one line, and comes at every rise past the mark: after a compaction,
-  the next rise past it is told again. A launch's self relaunch is accepted only where
+  the next rise past it is told again. When the launch log is busy, or the answer comes
+  too late for that tool call, the line comes on its own with a later tool call or the
+  next prompt, and usage's log says so if it is lost. An endpoint that runs an
+  older launcher than the one that last moved the launch log on still tells its session: it
+  reads the log without writing it, and logs both schema versions once. A launch's self relaunch is accepted only where
   it is set to `relaunch` and its session can recycle itself: a Claude launch in a slot,
   where slots run, not in a scratch folder, with a handoff folder (with notes installed,
   a notes directory for its folder). It is told only where it is also warned at a mark,
