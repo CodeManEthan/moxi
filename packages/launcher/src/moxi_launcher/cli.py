@@ -267,6 +267,7 @@ def _request(args: argparse.Namespace):
     return api.LaunchRequest(seat=args.seat, project_preset=args.project_preset,
                              typed=typed, extra=tuple(parsed.extra),
                              tail=parsed.tail,
+                             extra_source="the command line",
                              off_posture=args.off_posture, left_out=left_out,
                              children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),

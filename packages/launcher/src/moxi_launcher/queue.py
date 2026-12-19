@@ -773,6 +773,15 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) 
             "job without --again", row="preset")
     if rotation.off_posture_rows(held, found.defaults, str(own)):
         raise off_posture(preset)
+    extra = (held.values.get(catalog.EXTRA) if catalog.EXTRA in held.values
+             else found.defaults.get(catalog.EXTRA))
+    if extra:
+        source = f"preset {preset}" if catalog.EXTRA in held.values else "[defaults]"
+        try:
+            catalog.refuse_passthrough(str(own), extra, source=source)
+        except catalog.PassedPrompt as exc:
+            raise QueueRefused(exc.code, exc.problem, exc.hint, row="preset",
+                               exit_code=exc.exit_code) from None
 
 
 def off_posture(preset: str) -> QueueRefused:

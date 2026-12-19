@@ -202,7 +202,9 @@ import contextvars
 import dataclasses
 import logging
 import os
+import shlex
 import sqlite3
+import sys
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -515,6 +517,8 @@ class LaunchRequest:
     #: a plain composer records it as the launch's `reach` line when it adds none.
     #: None when a folder was passed or no round job was read.
     queue_dirs_line: str | None = None
+    #: Where `extra` came from, for a refusal that must name it.
+    extra_source: str = "the API"
 
 
 @dataclass(frozen=True)
@@ -997,6 +1001,108 @@ def _with_remote(values: Mapping[str, object], remote: Remote | None
 # -- the parts ----------------------------------------------------------------------------
 
 
+def _extra_source(request, resolved) -> str:
+    """Where the resolved pass-through words came from, in refusal wording."""
+    source = resolved.sources.get(catalog.EXTRA)
+    if source == presets.DEFAULTS:
+        return "[defaults]"
+    if source == presets.PRESET and resolved.preset_kind and resolved.preset_name:
+        return f"preset {resolved.preset_kind}.{resolved.preset_name}"
+    if source == presets.TYPED:
+        return str(getattr(request, "extra_source", None) or "the API")
+    return "the API"
+
+
+def _typed_command_words(request, harness: str) -> list[str] | None:
+    """A fresh request's typed rows as canonical launcher words, or None when a typed
+    empty value has no command-line spelling."""
+    words: list[str] = []
+    for name, value in dict(getattr(request, "typed", {}) or {}).items():
+        if name in (catalog.EXTRA, "brief", "brief_file", "handoff"):
+            continue
+        row = catalog.row(harness, name)
+        if row is None:
+            return None
+        option = row.option
+        if isinstance(value, list):
+            if not value:
+                return None
+            words += [f"{option}={item}" for item in value]
+        elif row.type == "bool":
+            words.append(option if bool(value) else f"--no-{option[2:]}")
+        elif row.optional_value:
+            if value is True:
+                words.append(option)
+            elif value is False:
+                return None
+            else:
+                words.append(f"{option}={value}")
+        else:
+            words.append(f"{option}={value}")
+    return words
+
+
+def _shell_command(argv: Sequence[str], *, windows: bool | None = None) -> str:
+    """`argv` quoted for this system's interactive shell family."""
+    windows = sys.platform == "win32" if windows is None else windows
+    if windows:
+        return " ".join("'" + str(word).replace("'", "''") + "'" for word in argv)
+    return shlex.join(list(argv))
+
+
+def _rewritten_command(request, resolved,
+                       issues: Sequence[catalog.PassthroughIssue]) -> str | None:
+    """A command-line request with bare prompt words moved to its brief, or None when
+    the same request cannot be represented safely."""
+    if _extra_source(request, resolved) != "the command line":
+        return None
+    values = resolved.values
+    if (values.get("brief") or values.get("brief_file") or values.get("handoff")
+            or str(resolved.posture).startswith(presets.WITH)
+            or getattr(request, "round_step", None)):
+        return None
+    if not issues or any(issue.reason != "prompt" or issue.flag is not None
+                         for issue in issues):
+        return None
+    extra = [str(word) for word in values.get(catalog.EXTRA) or ()]
+    omitted = {position for issue in issues for position in range(issue.start, issue.stop)}
+    prompt = " ".join(extra[position] for position in sorted(omitted))
+    if not prompt:
+        return None
+    typed = _typed_command_words(request, resolved.harness)
+    if typed is None:
+        return None
+    argv = ["moxi", "launcher", "run"]
+    if request.seat:
+        argv += ["--seat", request.seat]
+    if request.project_preset:
+        argv += ["--project-preset", request.project_preset]
+    if request.off_posture:
+        argv.append("--off-posture")
+    for name in request.left_out:
+        argv += ["--leave-out", str(name)]
+    for child in request.children:
+        argv += ["--child", str(child)]
+    if request.declaration:
+        argv += ["--declaration", request.declaration]
+    argv += [*typed, "--brief", prompt]
+    passed = [word for position, word in enumerate(extra) if position not in omitted]
+    if passed:
+        argv += ["--", *passed]
+    return _shell_command(argv)
+
+
+def _refuse_passed_words(request, resolved) -> None:
+    """Apply the catalog's pass-through check with this request's source and rewrite."""
+    extra = [str(word) for word in resolved.values.get(catalog.EXTRA) or ()]
+    issues = catalog.passthrough_issues(resolved.harness, extra, resolved.mode)
+    catalog.refuse_passthrough(
+        resolved.harness, extra, resolved.mode,
+        source=_extra_source(request, resolved),
+        rewritten=_rewritten_command(request, resolved, issues),
+    )
+
+
 def _resolve(request, env: Mapping[str, str] | None = None, *,
              draw_name: bool = True):
     if getattr(request, "replay", False):
@@ -1008,14 +1114,15 @@ def _resolve(request, env: Mapping[str, str] | None = None, *,
         rotation_account=getattr(request, "rotation_account", None),
         selected=getattr(request, "selected_account", None))
     appended = tuple(getattr(request, "append_flags", ()) or ())
-    if not appended:
-        return resolved
-    values = dict(resolved.values)
-    values[catalog.EXTRA] = [*values.get(catalog.EXTRA, ()), *appended]
-    sources = {**resolved.sources, catalog.EXTRA: presets.TYPED}
-    return dataclasses.replace(
-        resolved, values=MappingProxyType(values), sources=MappingProxyType(sources),
-        chosen=frozenset((*resolved.chosen, catalog.EXTRA)))
+    if appended:
+        values = dict(resolved.values)
+        values[catalog.EXTRA] = [*values.get(catalog.EXTRA, ()), *appended]
+        sources = {**resolved.sources, catalog.EXTRA: presets.TYPED}
+        resolved = dataclasses.replace(
+            resolved, values=MappingProxyType(values), sources=MappingProxyType(sources),
+            chosen=frozenset((*resolved.chosen, catalog.EXTRA)))
+    _refuse_passed_words(request, resolved)
+    return resolved
 
 
 _REUSE_JOB_ROWS = frozenset({

@@ -848,6 +848,50 @@ class HeldPositional(Owned):
         Refused.__init__(self, None, problem, hint)
 
 
+def _shown_passed_word(word: str) -> str:
+    """A passed word for a refusal: control characters removed and at most 80
+    characters, quoted so an empty word is visible."""
+    clean = "".join(char for char in word if char.isprintable())[:80]
+    return repr(clean)
+
+
+class PassedPrompt(Refused):
+    """A passed word the harness reads as its prompt, or whose place is unclear."""
+
+    code = "passed-prompt"
+
+    def __init__(self, harness: str, issue: PassthroughIssue, source: str,
+                 rewritten: str | None = None):
+        self.harness = harness
+        self.issue = issue
+        self.source = source
+        self.rewritten = rewritten
+        shown = _shown_passed_word(issue.word)
+        if issue.reason == "unclear":
+            problem = (f"the word {shown} from {source} follows {issue.flag}, and Moxi "
+                       "does not know whether the harness reads it as that flag's value "
+                       "or as a prompt")
+            hint = (f"write the value attached, as {issue.flag}=VALUE, or move prompt "
+                    "text to the launch's brief")
+        elif issue.reason == "separator":
+            problem = (f"the second -- from {source} and the words after it cannot be "
+                       "passed to {harness}")
+            hint = "leave the second -- out, and move prompt text to the launch's brief"
+        else:
+            problem = f"the word {shown} from {source} would be a prompt to {harness}"
+            if rewritten is not None:
+                hint = f"run this command instead:\n{rewritten}"
+            elif source == "the page":
+                hint = "move the text from Extra flags to Brief"
+            elif source == "[defaults]":
+                hint = "move the text from [defaults] extra_flags to brief or brief_file"
+            elif source.startswith("preset "):
+                hint = f"move the text from {source}'s extra_flags to brief or brief_file"
+            else:
+                hint = "give the text with --brief, --brief-file or a handoff instead"
+        super().__init__(EXTRA, problem, hint)
+
+
 class HeldValue(Owned):
     """A passed-on value or config key a launch never passes on (`HELD_VALUES`,
     `HELD_KEYS`), though the harness takes the flag."""
@@ -2726,7 +2770,7 @@ def parse(argv: Sequence[str], harness: str, *,
         if harness == "claude" and name == "settings":
             refuse_posture_settings(harness, str(values[name]))
     extra = [*unknown, *tail]
-    refuse_passthrough(harness, extra)
+    refuse_passthrough(harness, extra, prompt_words=False)
     return Parsed(harness, MappingProxyType(values), tuple(unknown), tuple(extra),
                   tuple(tail))
 
@@ -2743,8 +2787,9 @@ def typed_harness(argv: Sequence[str]) -> str | None:
     return namespace.harness
 
 
-def refuse_passthrough(harness: str, tokens: Sequence[str],
-                       mode: str | None = None) -> None:
+def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = None, *,
+                       source: str = "the API", rewritten: str | None = None,
+                       prompt_words: bool = True) -> None:
     """Raise `Owned` when a token of `tokens`, flags passed on to `harness`, spells an
     owned or a posture row in any of its modes, `PostureFlag` when it is a flag with
     no row that sets what a posture row sets (`POSTURE_FLAGS`), `HeldFlag` when it is a
@@ -2820,6 +2865,10 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
         word = _first_word(harness, tokens, words.switches)
         if word is not None and word not in words.commands:
             raise HeldPositional(word, harness, str(mode))
+    if prompt_words:
+        issues = passthrough_issues(harness, tokens, mode)
+        if issues:
+            raise PassedPrompt(harness, issues[0], source, rewritten)
 
 
 def _first_word(harness: str, tokens: Sequence[str],

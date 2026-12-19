@@ -602,6 +602,28 @@ def test_the_window_keeps_its_first_command_slot():
         catalog.PassthroughIssue(0, 1, "prompt", "hello"),
     )
 
+
+def test_the_refusal_names_a_clean_bounded_word_and_its_source():
+    word = "start\n" + "x" * 100
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        catalog.refuse_passthrough("claude", [word], source="the page")
+    assert caught.value.code == "passed-prompt"
+    assert caught.value.row == catalog.EXTRA
+    assert caught.value.source == "the page"
+    assert "\n" not in caught.value.problem
+    assert "x" * 75 in caught.value.problem
+    assert "x" * 76 not in caught.value.problem
+    assert caught.value.hint == "move the text from Extra flags to Brief"
+
+
+def test_an_unclear_word_names_the_flag_and_attached_form():
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        catalog.refuse_passthrough("claude", ["--new", "value"],
+                                   source="preset seat.worker")
+    assert caught.value.issue.reason == "unclear"
+    assert "--new" in caught.value.problem and "preset seat.worker" in caught.value.problem
+    assert "--new=VALUE" in caught.value.hint
+
 @pytest.mark.parametrize(("harness", "tail", "row"), [
     ("claude", ["--session-id", "x"], "session_id"),
     ("claude", ["--resume", "x"], "resume"),

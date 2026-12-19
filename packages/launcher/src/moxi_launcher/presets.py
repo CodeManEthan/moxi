@@ -966,14 +966,16 @@ def _passed_on_problem(where: str, key: str, value: object,
     for harness in harnesses:
         try:
             if key == catalog.EXTRA:
-                catalog.refuse_passthrough(harness, value)
+                source = "[defaults]" if where == DEFAULTS else f"preset {where}"
+                catalog.refuse_passthrough(harness, value, source=source)
             elif key == CONFIG:
                 catalog.refuse_held_keys(harness, value)
                 catalog.refuse_posture_keys(harness, value)
                 catalog.refuse_config_keys(harness, value)
             elif key == "settings":
                 catalog.refuse_posture_settings(harness, str(value))
-        except (Owned, catalog.NoPassthrough, catalog.ConfigKey) as exc:
+        except (Owned, catalog.NoPassthrough, catalog.ConfigKey,
+                catalog.PassedPrompt) as exc:
             return Problem.of(where, key, exc)
     return None
 
