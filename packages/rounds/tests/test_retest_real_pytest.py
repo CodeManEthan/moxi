@@ -93,7 +93,7 @@ git("worktree", "add", "-q", "--detach", str(place), main)
 lander = batching._Pass("proj-a", settings=found, candidate_ci=None, env=None, comms=None,
                         say=lambda _line: None, clock=time.time)
 (place / ".env").mkdir()
-(place / ".env" / "kept").write_text("environment")
+(place / ".env" / "kept").write_text("kept")
 
 def batch(name):
     queue_file.append("proj-a", {
@@ -123,7 +123,7 @@ out["new beside"] = retest("new-beside", "tests/test_a.py::test_new",
 out["shared"] = retest("shared", "tests/test_imported.py::test_shared",
                        "tests/test_inherited.py::TestChild::test_inherited")
 
-for kind in ("file", "folder", "nested repo"):
+for kind in ("file", "directory", "nested repo"):
     candidate_left = place / "candidate-left"
     if kind == "file":
         candidate_left.write_text("left by the candidate")
@@ -134,7 +134,7 @@ for kind in ("file", "folder", "nested repo"):
             git("init", "-q", cwd=candidate_left)
     out[f"leftover {kind}"] = retest(
         f"leftover-{kind.replace(' ', '-')}", "tests/test_a.py::test_leftover")
-out["ignored environment kept"] = (place / ".env" / "kept").read_text()
+out["ignored path kept"] = (place / ".env" / "kept").read_text()
 
 other = root.parent / "not-the-lander"
 git("worktree", "add", "-q", "--detach", str(other), main)
@@ -148,7 +148,12 @@ out["wrong place"] = {"run": run, "problem": problem,
                       "kept": (other / "do-not-remove").read_text()}
 lander.place = place
 
-gone = pathlib.Path(tempfile.gettempdir())
+gone = root / "gone-temp"
+gone.mkdir()
+for key in ("TMPDIR", "TEMP", "TMP"):
+    os.environ[key] = str(gone)
+tempfile.tempdir = None
+assert pathlib.Path(tempfile.gettempdir()) == gone
 shutil.rmtree(gone)
 out["dropped temp"] = list(lander_module._drop_missing_temp())
 out["gone temp"] = lander.retest_batch(
@@ -235,16 +240,16 @@ def test_a_test_main_has_by_import_or_inheritance_is_run_there(found):
         (["failed", "failed"], "fails at main")] * 2
 
 
-@pytest.mark.parametrize("kind", ["file", "folder", "nested repo"])
+@pytest.mark.parametrize("kind", ["file", "directory", "nested repo"])
 def test_candidate_untracked_leftovers_cannot_make_the_test_fail_at_main(found, kind):
     event = found[f"leftover {kind}"]
     assert (event["state"], event["verdict"]) == ("read", "new")
     assert event["tests"][0]["main"] == ["passed", "passed"]
     assert event["tests"][0]["candidate"] == "failed"
-    assert found["ignored environment kept"] == "environment"
+    assert found["ignored path kept"] == "kept"
 
 
-def test_a_retest_refuses_to_clear_any_folder_but_the_landers_own(found):
+def test_a_retest_only_clears_the_landers_own_worktree(found):
     refused = found["wrong place"]
     assert refused["run"] is None
     assert refused["problem"].startswith("refused to clear ")
@@ -252,13 +257,13 @@ def test_a_retest_refuses_to_clear_any_folder_but_the_landers_own(found):
     assert refused["kept"] == "kept"
 
 
-def test_a_deleted_inherited_temporary_folder_does_not_stop_a_retest(found):
+def test_a_deleted_inherited_temp_path_does_not_stop_a_retest(found):
     event = found["gone temp"]
     assert found["dropped temp"] == ["TMPDIR", "TEMP", "TMP"]
     assert (event["state"], event["verdict"]) == ("read", "new")
 
 
-def test_a_temporary_folder_inside_a_moxi_folder_is_refused_and_the_reason_names_the_log(
+def test_a_temp_path_inside_moxi_home_is_refused_and_the_reason_names_the_log(
         found):
     guarded = found["guarded"]
     assert (guarded["state"], guarded["why"]) == (

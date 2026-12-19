@@ -298,7 +298,7 @@ def test_a_run_end_falls_back_with_its_stable_reason(
     "could not start",
     "busy",
 ], ids=["passed", "failed", "time", "could-not-start", "busy"])
-def test_the_report_s_folder_is_fresh_for_a_run_and_gone_however_it_ends(
+def test_each_report_place_is_fresh_for_a_run_and_gone_however_it_ends(
         repo, ready, fake, lander_pass, configure, tmp_path, monkeypatch, plan):
     configure_retest(configure, repo)
     ready()
@@ -321,7 +321,7 @@ def test_the_report_s_folder_is_fresh_for_a_run_and_gone_however_it_ends(
     assert list(temp.iterdir()) == []
 
 
-def test_no_temporary_folder_for_the_report_falls_back_and_says_why(
+def test_no_temp_place_for_the_report_falls_back_and_says_why(
         repo, ready, fake, lander_pass, configure, tmp_path, monkeypatch):
     configure_retest(configure, repo)
     ready()

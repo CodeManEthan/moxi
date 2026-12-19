@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import calendar
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -145,7 +146,7 @@ def _run_once_with_gone_temp(monkeypatch, tmp_path, action) -> list[str]:
     return said
 
 
-def test_a_deleted_inherited_temporary_folder_does_not_stop_a_generated_rebuild(
+def test_a_deleted_inherited_temp_path_does_not_stop_a_generated_rebuild(
         repo, monkeypatch, tmp_path):
     repo.commit("generated.txt", "base\n")
     repo.commit("generate.py", "open('generated.txt', 'w').write('rebuilt\\n')\n")
@@ -160,7 +161,8 @@ def test_a_deleted_inherited_temporary_folder_does_not_stop_a_generated_rebuild(
                        capture_output=True, check=False, text=True)
         rebuilt.append(rebuilding.rebuild(
             repo.root, {"paths": ["generated.txt"], "timeout_s": 60,
-                        "commands": [f"{sys.executable} generate.py"]}, "merge side"))
+                        "commands": [shlex.join([sys.executable, "generate.py"])]},
+            "merge side"))
 
     said = _run_once_with_gone_temp(monkeypatch, tmp_path, action)
 
@@ -168,7 +170,7 @@ def test_a_deleted_inherited_temporary_folder_does_not_stop_a_generated_rebuild(
     assert sum("using the system temporary folder" in line for line in said) == 1
 
 
-def test_a_deleted_inherited_temporary_folder_does_not_stop_a_merge_hook(
+def test_a_deleted_inherited_temp_path_does_not_stop_a_merge_hook(
         repo, monkeypatch, tmp_path):
     repo.git("checkout", "-qb", "side")
     repo.commit("side.txt", "side\n")
@@ -364,7 +366,7 @@ def test_the_lander_gets_the_tools_credentials_and_moxi_settings_of_its_starter(
     assert lander.lander_env(env) == {key: env[key] for key in env if key != "OTHER"}
 
 
-def test_the_lander_keeps_the_temporary_folder_of_its_starter():
+def test_the_lander_keeps_its_starters_temp_paths():
     env = {"TMPDIR": "/t", "TEMP": "/t1", "TMP": "/t2", "OTHER": "x"}
     assert lander.lander_env(env) == {"TMPDIR": "/t", "TEMP": "/t1", "TMP": "/t2"}
     assert lander.lander_env({"PATH": "/bin"}) == {"PATH": "/bin"}
