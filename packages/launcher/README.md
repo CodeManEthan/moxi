@@ -1573,10 +1573,15 @@ completion notice of a background shell or a subagent. The handoff doesn't know 
 the run ends `changed` (`later-turn`) with the session left as it was, and the session is
 told to bring its handoff up to date and run the command again. That note waits until no
 turn is open, for up to `relaunch.wait_s`, and isn't sent once the agent has asked again, so
-the launcher's own word never calls off the next relaunch. One gap is left: when the
-session's turns endpoint is replaced while the turn the agent asked in is still open, and
-that turn ends before the new endpoint is up, the next turn is taken for the one the agent
-asked in and doesn't call the relaunch off.
+it never calls off the next relaunch. The note of a relaunch that gave up waiting goes at
+once: it can call off one that the agent asked for in the turn still open then, once. An
+agent that gets one message after another may have to ask more than once.
+
+Two gaps are left, both when the session's turns endpoint is replaced while the turn the
+agent asked in is still open. If that turn ends before the new endpoint is up, the next turn
+is taken for the one the agent asked in and doesn't call the relaunch off. If the new
+endpoint is read before it has taken the open turn over, the relaunch is called off without
+need, and the agent asks again.
 
 Before it touches the session, a relaunch checks that its own launch, on the model it
 comes back on, would be accepted now: at the arm, at a director's call, again in the job
