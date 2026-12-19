@@ -300,6 +300,8 @@ def test_a_session_read_at_its_turn_or_its_end_is_read_whole(harness, mode, monk
     monkeypatch.setattr(api, "records_since", noted)
     run(mode, harness, made.session_id)
     assert cursors == [None]        # at a session's end, the walk after it reads it no more
+    run()
+    assert cursors == [None]        # nor does a later walk: the file hasn't changed since
     assert found("zebra", results=True) == set() and found("walrus0") and found("walrus3")
 
 
@@ -308,8 +310,10 @@ def test_a_session_read_at_its_turn_or_its_end_is_read_whole(harness, mode, monk
 @opens_the_index
 def test_a_version_rebuild_brings_back_no_row_of_a_source_it_read_whole(monkeypatch):
     """One session in two places, one of them gone: the row the gone file gave is kept,
-    and the one the file still there no longer gives is not."""
+    and the last turn the file still there has lost is not."""
     here, gone = session("grok"), session("grok", group="%2Felsewhere")
+    here.turn("gnu")
+    keep = len(here.lines)
     here.turn("zebra")
     here.write()
     gone.turn("walrus")
@@ -322,8 +326,7 @@ def test_a_version_rebuild_brings_back_no_row_of_a_source_it_read_whole(monkeypa
         conn.execute("INSERT INTO sources (harness, source, session_id) "
                      "VALUES ('grok', ?, ?)", (str(gone.path), gone.session_id))
         conn.close()
-    here.lines.clear()
-    here.turn("gnu")
+    del here.lines[keep:]
     here.write()
     monkeypatch.setattr(rows, "redact_version", lambda: 10_000)
     run("rebuild")
