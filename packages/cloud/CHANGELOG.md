@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 (2026-12-18)
+
 - `moxi_cloud.api.fire(name, text)` starts a run of a scheduled task you made on
   claude.ai through its API trigger, from any process: the new `tasks` setting names
   each task's Fire URL, and its token is the file `<name>.token` in cloud's state folder,

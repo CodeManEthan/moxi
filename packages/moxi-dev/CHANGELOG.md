@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2 (2026-12-18)
+
 - What other packages' tests take from moxi-dev imports without moxi-publishing,
   moxi-secrets or Ruff, as a release test's fence (moxi-dev installed without its
   requirements) has it: `moxi_dev.keep_sorted` reads Markdown's prose lines from the new

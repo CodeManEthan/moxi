@@ -20,6 +20,14 @@
   a Stop that quotes such a steer asks the same. Neither does once the run limit refuses
   the child's tools, except that a child run headless on a Claude host is still asked with
   its calls spent: its endpoint knows only the seconds.
+## 0.2.11 (2026-12-18)
+
+- Known problem: the Codex host doesn't start on Windows yet. It reaches Codex's
+  app-server by a Unix socket, which Python doesn't have there, so it ends with "module
+  'socket' has no attribute 'AF_UNIX'". `codex_host_available()` still answers True.
+- turns offers interface 7, which adds `acp_profile(name)`, the ACP profile registered for
+  a harness or None, and `acp_command(profile, env)`, the command the ACP host starts for
+  it, with the `acp.commands` setting read.
 - An ACP session keeps a chat in its host's memory: the person's messages with their
   delivery state (`queued`, `delivered`, `steered`, `held` or `failed`), the agent's
   text and thoughts, its plan, its tool calls, its permission prompts and questions, and
