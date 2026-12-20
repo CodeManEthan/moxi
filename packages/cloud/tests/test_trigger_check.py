@@ -249,12 +249,13 @@ def test_a_build_made_at_a_time_that_doesnt_read_is_told_alone(teller):
 def test_a_ledger_no_list_ever_fed_says_so(teller):
     done, _ = run()
     assert kinds(done) == ["not-fed"]
-    assert done.shown[0].key == ("triggers", "not-fed", "never")
-    assert "no full RemoteTrigger list has reached the trigger ledger ever" \
+    assert done.shown[0].key == ("triggers", "not-fed", "fresh", "never")
+    assert "no RemoteTrigger list page has fed the trigger ledger ever" \
         in done.shown[0].text
+    assert "returns only the newest page" in done.shown[0].text
 
 
-def test_a_list_older_than_fresh_s_says_not_fed_once_for_that_list(teller):
+def test_a_feeding_list_older_than_fresh_s_says_not_fed_once_for_that_time(teller):
     write_config('[triggers_check]\ntell = ["ops"]\nfresh_s = 60\n')
     listed()
     at = ledger.read().last_list
@@ -262,10 +263,49 @@ def test_a_list_older_than_fresh_s_says_not_fed_once_for_that_list(teller):
     fresh, _ = run(now=last + 30)
     assert fresh.shown == []
     stale, _ = run(now=last + 90)
-    assert kinds(stale) == ["not-fed"] and stale.shown[0].key[2] == at
+    assert kinds(stale) == ["not-fed"]
+    assert stale.shown[0].key == ("triggers", "not-fed", "fresh", at)
     assert "fresh for 1m)" in stale.shown[0].text
     again, _ = run(now=last + 120)
     assert again.shown == []
+
+
+def test_each_list_page_that_did_not_feed_is_told_even_after_a_later_page_fed(teller):
+    one = trigger(1, "Read the notes.", ["acme/loadout"])
+    ledger.record("list", {"data": [one], "has_more": True})
+    rows = [json.loads(raw) for raw in ledger.path().read_text().splitlines()]
+    gap_at = next(line["at"] for line in rows if line["kind"] == "list")
+    ledger.record("list", {"data": [one], "has_more": False})
+    fed_at = ledger.read().last_list
+
+    done, _ = run(now=trigger_check._epoch(fed_at) + 30)
+
+    assert kinds(done) == ["not-fed"]
+    assert done.shown[0].key == ("triggers", "not-fed", "list", gap_at)
+    assert "did not prove a continuous newest-first page" in done.shown[0].text
+    assert "returns only the newest page" in done.shown[0].text
+    again, _ = run(now=trigger_check._epoch(fed_at) + 40)
+    assert again.shown == []
+
+
+def test_a_gap_line_and_freshness_line_at_the_same_time_have_distinct_keys(
+        teller, monkeypatch):
+    write_config('loadout_repo = "acme/loadout"\n[triggers_check]\n'
+                 'tell = ["ops"]\nfresh_s = 60\n')
+    at = "2026-12-09T06:00:00Z"
+    monkeypatch.setattr(ledger, "_stamp", lambda: at)
+    one = trigger(1, "Read the notes.", ["acme/loadout"])
+    ledger.record("list", {"data": [one], "has_more": True})
+    ledger.record("list", {"data": [one], "has_more": False})
+
+    done, _ = run(now=trigger_check._epoch(at) + 90)
+
+    lines = [line for line in done.shown if line.kind == "not-fed"]
+    assert [line.key for line in lines] == [
+        ("triggers", "not-fed", "list", at),
+        ("triggers", "not-fed", "fresh", at),
+    ]
+    assert len(teller.calls) == 2
 
 
 # -- refusals --------------------------------------------------------------------------
@@ -358,6 +398,15 @@ def test_the_cli_runs_the_check_and_refuses_bad_settings(teller, capsys):
     write_config('[triggers_check]\nfresh_s = 0\n')
     assert cli.main(["triggers", "check"]) == 1
     assert "triggers_check.fresh_s" in capsys.readouterr().err
+
+
+def test_the_check_help_names_both_not_fed_lines(capsys):
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["triggers", "check", "--help"])
+    assert caught.value.code == 0
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "each RemoteTrigger list page that did not feed the ledger" in shown
+    assert "when no page fed it within triggers_check.fresh_s" in shown
 
 
 def test_the_cli_says_when_another_check_holds_the_lock(monkeypatch, capsys):

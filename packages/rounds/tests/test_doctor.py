@@ -816,3 +816,17 @@ def test_a_legacy_drift_ignore_has_a_warn_row_with_its_fix(write_config):
     assert row.fix == "move its globs to bookkeeping.paths and remove drift_ignore"
     write_config('[projects.proj-a]\nbookkeeping = { paths = ["docs/ledger.tsv"] }\n')
     assert not any(name.startswith("bookkeeping") for name in by_name())
+
+
+@pytest.mark.parametrize("tail", [b'{"event": "run", "sta', b'{"event": "run"}'])
+def test_the_doctor_names_a_queue_file_that_ends_in_a_line_with_no_line_end(
+        monkeypatch, tail):
+    from moxi_rounds import lander, queue_file
+
+    monkeypatch.setattr(lander, "queue_repos", lambda: ["proj-a"])
+    path = queue_file.queue_file("proj-a")
+    assert "no line end" not in repr(list(doctor._queues()))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(tail)
+    (row,) = doctor._queues()
+    assert "no line end" in repr(row) and str(path) in row.fix

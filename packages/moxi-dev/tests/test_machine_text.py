@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
 from moxi_dev import check, machine_text
-from moxi_dev.machine_text import (CODE, Hit, SetUnavailable, check_text, is_scanned, is_test,
-                                   manager_commands, scan, user_dirs)
+from moxi_dev.machine_text import (CODE, Hit, SecretsMissing, SetUnavailable, check_text,
+                                   is_scanned, is_test, manager_commands, scan, user_dirs)
 
 
 def cmd(text: str) -> str:
@@ -678,3 +679,42 @@ def test_a_list_secrets_can_t_read_exits_2_from_only_machine(repo, monkeypatch, 
     assert capsys.readouterr().err == (
         "moxi-dev check: the machine-text step could not read your private-names list "
         "(private_names.words: not a list); run moxi config secrets check\n")
+
+
+#: The line a check without moxi-secrets stops on.
+NO_SECRETS = ("moxi-dev check: the machine-text step needs moxi-secrets to read your "
+              "private-names list, and it is not installed; install moxi-dev with its "
+              "requirements\n")
+
+
+def without_secrets(monkeypatch):
+    """moxi-secrets made unimportable, as an install without moxi-dev's requirements has it."""
+    monkeypatch.setitem(sys.modules, "moxi_secrets", None)
+
+
+def test_without_secrets_one_file_finds_no_name_and_the_scan_stops(repo, monkeypatch):
+    write(repo, "README.md", "hello\n")
+    without_secrets(monkeypatch)
+    assert check_text("a.md", "ask ann\n") == []
+    with pytest.raises(SecretsMissing):
+        scan(repo)
+
+
+def test_without_secrets_the_check_exits_2(repo, monkeypatch, capsys):
+    write(repo, "pyproject.toml", "[tool.uv.workspace]\nmembers = []\n")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
+        "-m", "start")
+    for name in ("tags", "references", "names", "ruff", "renames", "release", "reads"):
+        monkeypatch.setattr(check._Steps, name, lambda self: True)
+    without_secrets(monkeypatch)
+    result = check.check(repo, static=True)
+    assert result.code == 2 and result.machine == "not run"
+    assert capsys.readouterr().err == NO_SECRETS
+
+
+def test_without_secrets_only_machine_exits_2(repo, monkeypatch, capsys):
+    write(repo, "README.md", "hello\n")
+    without_secrets(monkeypatch)
+    assert check.only(repo, "machine") == 2
+    assert capsys.readouterr().err == NO_SECRETS

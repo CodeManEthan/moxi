@@ -19,13 +19,14 @@ every setting before it writes anything:
   one-harness list (`needs-one-harness`);
 - the target: `headless` or `slot`; `terminal` is refused (`no-terminal`), since a tick
   has no terminal;
-- the preset: one that exists and launches the job's harness; one whose posture rows
-  differ from `[defaults]` only as a rotation entry's own preset with `off_posture`
-  (`off-posture-preset`);
+- the preset: one that exists and launches the job's harness; a rotation entry's own is
+  refused (`entry-preset`), since the job-level preset would apply wherever it lands;
+  one whose posture rows differ from `[defaults]` is refused (`off-posture-preset`);
 - the folder: one that exists (`no-cwd`);
 - who is told: where comms is installed, a configured comms queue owner, `--notify` or
   `queue.notify_default` (`no-notify`);
-- the declaration: one the launcher's declaration check takes;
+- a supplied declaration: accepted with a warning but not checked or kept, because the
+  queue declares each run after it chooses the entry;
 - a round's step (`--round`, `--step`, `--stage`; `moxi_launcher.round_step`): rounds'
   facts for it, the job's folder its worktree or the round's folder (a typed `--cwd`
   refused, `round-cwd`), held alone with `--one-per folder` for a round's own step
@@ -108,7 +109,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc, times
 
-from . import catalog, queue_store, rotation, round_step, run_limit, store
+from . import accounts, catalog, queue_store, quota, rotation, round_step, run_limit, store
 
 #: The settings key holding the round step key `(round, stage, step, brief_sha256)` of a
 #: job the tick's pull made (`moxi_launcher.round_pull`); a copy by `--again` drops it.
@@ -145,6 +146,9 @@ _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 DEVICE_NAMES = frozenset(["CON", "PRN", "AUX", "NUL",
                           *(f"COM{n}" for n in range(10)), *(f"LPT{n}" for n in range(10))])
 _ANY = "any"
+#: The warning for an obsolete declaration supplied to an agent queue job.
+DECLARATION_WARNING = ("the queue declares each run for the lane that takes it; the "
+                       "supplied --declaration value is not kept and stays unused")
 
 
 class QueueRefused(catalog.Refused):
@@ -311,8 +315,9 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "git repository", "give --cwd in a git repository, or "
                                "leave --pre-merge out", row="pre_merge")
         settings["caller_cwd"] = here
+        at_launch = []
         if preset is not None:
-            _preset_ok(preset, harnesses[0], env)
+            at_launch = _preset_ok(preset, harnesses[0], env)
             settings["preset"] = preset
         _bound_over_run_limit(settings, harnesses, work, env)
         notify = asked.notify or (found_step.lead if step_led else None) \
@@ -327,9 +332,6 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "config set launcher queue.notify_default NAME, or set "
                                "comms policy.queue_owner")
         _notify_on(settings, asked.notify_on)
-        if asked.declaration is not None:
-            _declaration_ok(asked.declaration, preset, here, env)
-            settings["declaration"] = asked.declaration
         if asked.reuse is False:
             settings["reuse"] = False
         if base is not None:
@@ -339,7 +341,10 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         job_id = asked.job_id or _default_id(conn, asked.brief_file, base)
         _id_ok(job_id)
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
-        warnings = _entries_ok(work, harnesses, env)
+        warnings = [*at_launch, *_entries_ok(work, harnesses, env)]
+        if asked.declaration is not None:
+            warnings.append({"code": "declaration-not-used",
+                             "said": DECLARATION_WARNING})
         job_dir = str(settings.get("cwd") or here)
         job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env),
                               work=work, harness=harness_column(harnesses),
@@ -740,10 +745,11 @@ def _in_git(path: str) -> bool:
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 
-def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) -> None:
-    """Refuse a preset that is missing, of another harness, or setting posture rows
-    other than `[defaults]` when no rotation entry takes it as its own off-posture
-    preset."""
+def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None
+               ) -> list[dict[str, str]]:
+    """Refuse a preset that is missing, of another harness, a rotation entry's own,
+    or setting posture rows other than `[defaults]`. Returns the warning of a settings
+    file that is left to the launch to judge."""
     from . import presets
 
     found = presets.read(env=env)
@@ -761,9 +767,33 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) 
     if harness is not None and own != harness:
         raise QueueRefused("preset-harness", f"preset {preset} launches {own}, not "
                            f"{harness}", "name a preset of the job's harness", row="preset")
-    if rotation.off_posture_rows(held, found.defaults, str(own)) and not any(
-            item.preset == preset and item.off_posture for item in rotation.entries(found)):
+    entry = next((item for item in rotation.entries(found) if item.preset == preset), None)
+    if entry is not None:
+        raise QueueRefused(
+            "entry-preset", f"preset {preset} is rotation entry {entry.name}'s own preset",
+            "a queued job's --preset applies wherever it lands; leave --preset out, so "
+            "the entry that takes it supplies its own; for an --again copy, queue a new "
+            "job without --again", row="preset")
+    given = rotation.preset_settings(held, found.defaults, str(own))
+    if given is not None and given.problem is not None:
+        raise QueueRefused("settings-unread", f"preset {preset}: {given.problem}",
+                           catalog.unread_hint(given.value), row="preset")
+    if rotation.off_posture_rows(held, found.defaults, str(own)):
         raise off_posture(preset)
+    extra = (held.values.get(catalog.EXTRA) if catalog.EXTRA in held.values
+             else found.defaults.get(catalog.EXTRA))
+    if extra:
+        source = f"preset {preset}" if catalog.EXTRA in held.values else "[defaults]"
+        try:
+            catalog.refuse_passthrough(str(own), extra, source=source)
+        except (catalog.PassedPrompt, catalog.UnjudgedFlag) as exc:
+            raise QueueRefused(exc.code, exc.problem, exc.hint, row="preset",
+                               exit_code=exc.exit_code) from None
+    if given is None or given.judged:
+        return []
+    return [{"code": "judged-at-launch",
+             "said": f"the settings file {given.value} of preset {preset} is judged at "
+                     "the launch, from the launch's own folder"}]
 
 
 def off_posture(preset: str) -> QueueRefused:
@@ -807,30 +837,6 @@ def _queue_owner(comms: Any) -> str:
         return str(read() or "")
     except Exception:  # noqa: BLE001 -- unreadable policy supplies no owner
         return ""
-
-
-def _declaration_ok(declaration: str, preset: str | None, here: str,
-                    env: Mapping[str, str] | None) -> None:
-    """The launcher's declaration check, now: the declaration is there and unused, and,
-    when the job names its preset, for the name that preset's launch takes."""
-    from . import api, presets
-
-    name = None
-    if preset is not None:
-        kind, _, preset_name = preset.partition(".")
-        request = api.LaunchRequest(seat=preset_name if kind == "seat" else None,
-                                    project_preset=preset_name if kind == "project"
-                                    else None, cwd=here)
-        name = api.launch_name(presets.resolve(request, env=env))
-    check_one = api._declaration_check(declaration, name)
-
-    def unused(found):
-        refused = check_one(found)
-        if preset is None and isinstance(refused, api.DeclarationOtherName):
-            return None
-        return refused
-
-    api._check_declaration(declaration, unused, env)
 
 
 def _default_id(conn, brief_file: str | None, base: queue_store.Job | None, *,
@@ -1209,6 +1215,58 @@ def release(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
                 {"outcome": "released", "job": new.as_json()})
 
 
+def release_room(entry: str, *, env: Mapping[str, str] | None = None) -> Said:
+    """Clear the active quota-card hold recorded for rotation `entry`."""
+    from moxi import accounts as core_accounts
+
+    from . import presets
+
+    found = presets.read(env=env)
+    item = next((one for one in rotation.entries(found) if one.name == entry), None)
+    if item is None:
+        raise QueueRefused("no-entry", f"no rotation entry is named {entry}",
+                           "moxi launcher queue list")
+    effective = dict(found.defaults)
+    if item.preset:
+        kind, _, name = item.preset.partition(".")
+        held_preset = (found.table(kind).get(name)
+                       if kind in presets.KINDS and name else None)
+        if held_preset is not None:
+            effective.update(held_preset.values)
+    account_id = accounts.pin_id(effective, item.harness, env) or item.usage_account
+    if account_id is None:
+        default = core_accounts.default(item.harness, env)
+        account_id = default.id if default is not None else accounts.UNLISTED
+    conn = store.connect(env=env)
+    try:
+        held = quota.hold(conn, item.harness, account_id)
+        if held is None or held.event.job_seq is None:
+            raise QueueRefused(
+                "no-quota-card", f"{entry} has no active quota-card hold",
+                "moxi launcher queue list")
+        job = queue_store.get(conn, held.event.job_seq)
+        if job is None:
+            raise QueueRefused(
+                "no-quota-card", f"{entry} has no active quota-card hold",
+                "moxi launcher queue list")
+        detail = {
+            "entry": entry,
+            "harness": held.event.detail.get("harness"),
+            "quota_event": held.event.id,
+            "usage_account": held.event.detail.get("usage_account"),
+        }
+        changed = queue_store.add_event(
+            conn, job, quota.CLEARED_EVENT, detail,
+            once_key=f"{quota.CLEARED_EVENT}:{held.event.id}")
+    finally:
+        conn.close()
+    if not changed:
+        raise QueueRefused("no-quota-card", f"{entry}'s quota-card hold is already clear",
+                           "moxi launcher queue list")
+    return Said((f"released room for {entry}: quota-card hold cleared",),
+                {"entry": entry, "outcome": "room-released"})
+
+
 def remove(job_id: str, *, end: bool = False,
            env: Mapping[str, str] | None = None) -> Said:
     """Take a job out: one with no run going, or with `end` a running one, whose run is
@@ -1344,5 +1402,5 @@ __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NO
            "harness_column", "harness_list",
            "marks_words",
            "pulled_id",
-           "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
+           "handoff_shown", "hold", "move_first", "off_posture", "release", "release_room", "remove", "run_still_runs",
            "show"]

@@ -3411,14 +3411,15 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** The rows of a sheet group that have no subgroup. A project preset's names line sits
-   * after Name and Project. A new preset's Preset group draws Start from after those. */
+   * after Name and Project. A new preset's Preset group draws Start from after those.
+   * One template whether the names have come or not, so the Name row keeps its element,
+   * and with it the focus and caret, when the names line fills its slot. */
   #sheetLoose(block: SheetBlock, lines: readonly SheetLine[]) {
     const sheet = this.sheet;
     const lead = new Set(["name", "project", "home", "identity"]);
     const creating = sheet?.creating === true && block.key === "preset";
     const names = sheet !== null && block.key === "preset" && this.#withProjects
       ? sheetNames(sheet, this.sheetNamesRead) : null;
-    if (!creating && names === null) return html`<div class="loose">${lines.map((line) => this.#sheetLine(line))}</div>`;
     const heads = lines.filter((line) => lead.has(line.name));
     const rest = lines.filter((line) => !lead.has(line.name));
     return html`<div class="loose">${heads.map((line) => this.#sheetLine(line))}${

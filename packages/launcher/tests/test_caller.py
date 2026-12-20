@@ -94,6 +94,20 @@ def test_a_fresh_caller_child_launches_headless_with_its_duty_and_context():
     assert (duty["tries"], duty["nothing_found"]) == (2, "NOTHING")
 
 
+def test_a_callers_report_duty_takes_the_new_report_fields():
+    write(RECALL.replace(
+        'nothing_found = "NOTHING"',
+        'nothing_found = "NOTHING"\nchecklist = ["claims"]\n'
+        'stream_findings = true\ngroup_by_topic = true\nat_limit = "as-is"'))
+    got, launched = launch()
+    [request] = launched.requests
+    duty = json.loads(request.child.stamps[REPORT_ENV])
+    assert got.end is None
+    assert duty["checklist"] == ["claims"]
+    assert duty["stream_findings"] is True and duty["at_limit"] == "as-is"
+    assert duty["group_by_topic"] is True
+
+
 def test_defaults_change_a_callers_child_and_turn_it_on_for_no_launch():
     write(RECALL + '\n[defaults.child.recall]\nmodel = "haiku"\nhold_cap_s = 30\n')
     got, launched = launch()
@@ -333,6 +347,21 @@ def test_a_kept_end_is_read_and_acked(end, text):
         end, text, "inv-1", "c1")
     assert fake.acks == [("inv-1", CHILD_SID)]
     assert wait(fake).outcome == "pending"
+
+
+def test_an_unchecked_kept_end_is_read_with_its_text_under_the_unchecked_line():
+    child_row(pid=os.getpid())
+    text = ("[turns: unchecked: recall's report was placed without its check settled: "
+            "its check had not finished]\nfound it")
+    fake = FakeTurns({("inv-1", CHILD_SID): {"end": "unchecked",
+                                             "reason": "its check had not finished",
+                                             "text": text, "child": "recall",
+                                             "settled_at": "t"}})
+    got = wait(fake)
+    assert (got.outcome, got.text, got.reason) == (
+        "unchecked", text, "its check had not finished")
+    assert caller.UNCHECKED in caller.OUTCOMES
+    assert fake.acks == [("inv-1", CHILD_SID)]
 
 
 def test_a_child_still_running_at_the_timeout_is_pending():

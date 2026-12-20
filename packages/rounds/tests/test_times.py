@@ -79,7 +79,7 @@ def test_show_sites_follow_kolkata_exactly():
               "kind": "ruling", "rules": None, "stages": None, "chose": None,
               "by": "lead", "at": AT, "said": None, "answers": None,
               "supersedes": None, "revokes": None, "replaced_by": None,
-              "revoked_by": None}
+              "revoked_by": None, "tags": []}
     verdict = {"version": 2, "verdict": "publishable", "pass": "full", "by": "critic",
                "model": "model", "flags": [], "report": "verify.md", "sha256": "abc",
                "at": AT, "recorded_by": "lead", "findings": [], "applied": [],

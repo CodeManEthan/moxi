@@ -71,10 +71,12 @@ session has exited: a new adapter would bind the name to a host that is ending. 
 starters leave a claim whose record says `headless` (`HeadlessEnded`), and the listener
 says that the session ended with its adapter (`listener.headless_ended_line`).
 
-**The session is told.** An adapter the daemon started leaves a one-shot note in the
-session's runtime directory (`NOTE`) with the line its word makes
-(`listener.respawn_line`, the time the old one stopped in it). The listener prints it
-once, at the session's next start or prompt, and removes it (`listener.take_note`).
+**The session is told.** Every respawned adapter gets a note writer. A refusal leaves a
+one-shot refusal note (`REFUSED_NOTE`) in the session's runtime directory; an adapter
+the daemon started leaves its other word in `NOTE`, with the time the old one stopped.
+The listener prints each note once, at the session's next start or prompt, and removes
+it (`listener.take_note`). A refusal is printed before either the event's own line or an
+ordinary note, and neither can replace it before it is printed.
 
 **Wake.** Nothing more is needed for held mail: the new adapter's bind releases the
 name's waiting rows on a passing read (`Daemon._on_register`), and its first look at an
@@ -105,6 +107,8 @@ CLAUDE_KIND = "claude-shim"
 LOCK_PREFIX = "respawn-"
 #: The one-shot note an adapter the daemon started leaves in the session's runtime dir.
 NOTE = "respawn-note.txt"
+#: A refused respawn's one-shot note, kept until the session is told.
+REFUSED_NOTE = "respawn-refused.txt"
 #: How long the daemon reads a dropped adapter's claim socket for it to stop answering,
 #: and how often.
 GONE_WAIT_S = 10.0
@@ -171,11 +175,12 @@ def respawn_adapter(env: dict, key: str, record: dict, *, wait_s: float,
     the record given, with the session's environment `env`, and wait at most `wait_s`
     seconds, for the starting process to leave and the adapter's word together.
 
-    `stopped_at` (the daemon's) asks the adapter for the session's note (`NOTE`): the
-    old one's stop as epoch seconds, or `-` when it isn't known. `systemd_run`, the
-    path of `systemd-run`, starts it in a scope of its own (`starter_argv`); when
-    `systemd-run` fails before the starter runs, the reason is logged and the starter is
-    forked instead, in what is left of `wait_s`.
+    `stopped_at` (the daemon's) gives an ordinary note (`NOTE`) the old adapter's stop
+    as epoch seconds, or `-` when it isn't known. A refusal always leaves
+    `REFUSED_NOTE`, including when the listener started the adapter without a
+    `stopped_at`. `systemd_run`, the path of `systemd-run`, starts it in a scope of its
+    own (`starter_argv`); when `systemd-run` fails before the starter runs, the reason
+    is logged and the starter is forked instead, in what is left of `wait_s`.
 
     Answers the word, `(code, reason)`, `word.STARTING` among them when a new adapter
     already serves the session; None when it didn't come in time (the adapter goes on
@@ -518,9 +523,9 @@ def session_dir(key: str, env: dict) -> Path:
 def main(argv=None) -> int:                               # pragma: no cover - forked
     """`python -m moxi_comms.adapters.respawn <key> <claude pid> <start> <ready fd>
     [<stopped at>]`: fork the adapter and leave. The adapter takes the session's respawn
-    lock, a handle on `claude` (`moxi.proc.Handle`) whose start time it checks, and serves the session as the
-    launch's adapter did. With `<stopped at>` it leaves the session's note at its first
-    word (`note_writer`)."""
+    lock, a handle on `claude` (`moxi.proc.Handle`) whose start time it checks, and serves
+    the session as the launch's adapter did. At its first word it leaves any note the
+    session must hear (`note_writer`)."""
     args = argv if argv is not None else sys.argv[1:]
     key, pid, start, ready = args[:4]
     stopped_at = args[4] if len(args) > 4 else None
@@ -560,19 +565,20 @@ def main(argv=None) -> int:                               # pragma: no cover - f
         env = dict(os.environ)
         session = session_of(key, env)
         session.write()
-        on_word = None if stopped_at is None else note_writer(key, session.dir, stopped_at)
+        on_word = note_writer(key, session.dir, stopped_at)
         return _adapter_process(session, env, harness_pid, handle, ready_fd,
                                 respawned=True, on_word=on_word)
 
 
-def note_writer(key: str, session_dir: Path, stopped_at: str):
-    """`on_word(code, reason)` for an adapter the daemon started: at its first word, the
-    session's note (`NOTE`, 0600, replaced whole) holds the line that word makes
-    (`listener.respawn_line`). `stopped_at` is the old adapter's stop in epoch seconds,
-    or `-`. A `STARTING` word leaves none: the adapter that serves the session says its
-    own."""
+def note_writer(key: str, session_dir: Path, stopped_at: str | None):
+    """`on_word(code, reason)` for a respawned adapter: at its first word, a refusal
+    leaves `REFUSED_NOTE` (0600, replaced whole). When `stopped_at` is the old adapter's
+    stop in epoch seconds, or `-`, `BOUND` and `OFFLINE` instead leave `NOTE` with the
+    line that word makes (`listener.respawn_line`). With no `stopped_at`, those words
+    leave no note. `STARTING` always leaves none: the adapter that serves the session
+    says its own."""
     from .. import claimfile
-    from .word import STARTING
+    from .word import BOUND, OFFLINE, STARTING
 
     said = []
 
@@ -586,17 +592,24 @@ def note_writer(key: str, session_dir: Path, stopped_at: str):
 
         record = claimfile.read(key) or {}
         who = (record.get("claim") or {}).get("qualified") or "this session"
-        at = None if stopped_at == "-" else float(stopped_at)
-        write_note(session_dir, respawn_line(who, (code, reason), stopped_at=at))
+        if code in (BOUND, OFFLINE):
+            if stopped_at is None:
+                return
+            name = NOTE
+        else:
+            name = REFUSED_NOTE
+        at = None if stopped_at in (None, "-") else float(stopped_at)
+        write_note(session_dir, respawn_line(who, (code, reason), stopped_at=at),
+                   name=name)
 
     return on_word
 
 
-def write_note(session_dir: Path, line: str) -> Path:
-    """Write the session's note, 0600, whole: a temporary file renamed over it."""
+def write_note(session_dir: Path, line: str, *, name: str = NOTE) -> Path:
+    """Write the session's note `name`, 0600, whole: a temporary file renamed over it."""
     from moxi import files
 
-    target = Path(session_dir) / NOTE
+    target = Path(session_dir) / name
     files.atomic_write(target, line + "\n", mode=0o600)
     return target
 
@@ -629,6 +642,7 @@ __all__ = [
     "HeadlessEnded",
     "LOCK_PREFIX",
     "NOTE",
+    "REFUSED_NOTE",
     "RESPAWN_CAP",
     "RESPAWN_WINDOW_S",
     "RUNTIME_DIR_ENV",

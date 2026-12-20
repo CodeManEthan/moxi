@@ -144,6 +144,24 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
 - **Claude** readings come from Claude Code's own session report, which turns hands
   usage after each turn. Without turns there are none, and Claude's rows say so. A
   headless `claude -p` run has no turns endpoint, so it gives no Claude reading.
+- A harness with a usage-command reader is read by running that harness's own
+  usage command (its reader says how often, and the switch that turns it off).
+  Before each run the runner checks the program's version, runs the command in
+  an empty folder with a 10-second deadline, and ends only the process it
+  started if the deadline passes or the wait is interrupted. A failed read
+  keeps the stored readings and says why; `--no-pull` runs no harness's usage
+  command.
+- **Antigravity** readings come from `agy usage --json`, run when the newest Antigravity
+  reading is older than `limits.antigravity_pull_after_s` seconds (600). It needs agy
+  1.5.22 or later. agy gives two groups, each with a weekly and a 5-hour window: the
+  Gemini group is Antigravity's main limit (`5h`, `7d`), and the Claude and GPT group
+  reads `5h 3p` and `7d 3p`, which a limit rule names the same way. A window agy says
+  does not apply now reads `unavailable` with that reason. Moxi's usage read sets
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true` to turn agy's self-update off for that one call;
+  agy doesn't document that switch, so a later agy may ignore it and update during a
+  read, as every other agy run does. The read starts agy in usage's own empty
+  `commands/` folder, which agy may list among the folders it has run in. Set
+  `limits.pull_antigravity = false` to start no `agy` process for limits.
 
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
@@ -186,6 +204,16 @@ nothing.
 `room()` says whether a harness has room under a limit rule. You keep the rule. usage
 checks its shape.
 
+The optional `plan` key names the harness whose plan readings the rule reads. Without
+it, the rule reads the harness whose room was asked for. The answer still names that
+entry harness, but its windows, account selection and wording come from `plan`. An
+explicit `usage_account` must belong to the plan harness.
+
+For example, an OpenCode rule with `plan = "codex"` reads Codex's `5h` and `7d`
+readings. It matches the OpenCode lane's spending only when OpenCode uses the same
+ChatGPT account. Another account, an API key or another provider spends a different
+limit, and Moxi cannot inspect OpenCode's sign-in.
+
 A mark names a window and either a percent or a pace. A percent mark is over when the
 used percent is at or past the mark. A pace mark is over when the used percent is
 strictly above its line, `pace` times the fraction of the window already passed, times
@@ -203,7 +231,8 @@ No marks is room. The reason is `no-rule`. A harness with no reader, or a main w
 (`5h` or `7d`) its reader does not give, is no room. The reason is `no-reader`. A window
 such as `7d opus` or `60m` is read from the store, and with no reading the answer says
 the harness has not reported it in the history it keeps. `windows(harness)` names the
-main windows a reader gives. Claude and Codex each give `5h` and `7d`; Grok gives `7d`.
+main windows a reader gives. Claude, Codex and Antigravity each give `5h` and `7d`; Grok
+gives `7d`.
 
 The first match decides. A mark that is over means no room, and `room_at` is when that
 mark stops being over if only the clock moves. Two marks over take the later `room_at`,
@@ -213,8 +242,8 @@ reason as its state (`stale`, `unread` or `unavailable`), and room follows
 left under it. A known no beats a window that cannot be told. usage schedules nothing
 from `room_at`.
 
-`check_rule(harness, rule)` lists every problem with the rule's shape, then a harness
-with no reader or a main window that reader does not give. It reads no reading.
+`check_rule(harness, rule)` lists every problem with the rule's shape, then a selected
+plan harness with no reader or a main window that reader does not give. It reads no reading.
 `rule(rule)` reads the same shape and raises `RuleError` at the first problem. `room()`
 checks a rule the same way whether it gets a mapping or a `Rule`.
 
@@ -275,12 +304,21 @@ retry sends it recorded as offline or cache-unread, for up to an hour. Without t
 
 ### Accounts and queued jobs
 
-`[[usage_account]]` rows give a stable `id`, display `name`, `harness`, and `home`.
+Accounts come from the core `accounts` list. Once that list has a row for a harness, a
+`[[usage_account]]` row is optional and adds only `id` and `plan`. The harness defaults
+to Claude when the row omits it. Usage ignores `name`, `home`, `default`, and `harness`
+in that row because the core list decides them; `moxi doctor usage` names those keys as
+removable. Add and name an account in the core list, then add a usage row only when you
+want to configure its tier or window shape.
+
+Before the core list has a row for a harness, usage keeps reading its old account rows
+in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
 `home = "default"` means the harness's normal home; another absolute or home-relative
 path selects that harness home. One row per harness may set `default = true`; a sole row
-is the default automatically. Optional `plan` facts carry the account's tier and window
-shape. Source roots are derived from the core harness table, normalized, and must not
-overlap.
+is the default automatically. Source roots for these rows may not overlap. Usage asks
+sessions for an account's transcript root when the harness's home variable selects it.
+For a legacy OpenCode, Muse, or Antigravity row with a folder home, that folder itself is
+the source root.
 
 The launcher selects an account before a queued run, stamps its id, and brackets the run
 with `begin_job` and `finish_job`. usage records the account and plan epoch at the start,
@@ -497,16 +535,31 @@ does nothing on a crossing. The wait is per handler, and turns bounds the whole 
 call by its own `after_tool.wait_ms` (300). A handler should return at once and start any
 slow work on its own.
 
+A handler's line comes once for each rise, also when the first ask goes wrong. One that
+answers after its wait has its line kept, and the next tool call gives it. One that raises
+is asked again with the same crossing on the next tool call, three times in all, each
+inside the same wait; then one log line says the line is lost and why. One that answers
+nothing is not asked again. A prompt that comes before the next tool call asks and gives
+the same way, and gives the other waiting lines too. All of it ends when the context falls
+back below the mark: a line still waiting is dropped, with a log line, and the next rise
+asks again. After a compaction or a clear, a kept line waits for the first reading past
+it, which says whether the session is still past the mark.
+
 A line counts as said only once it is back in turns' hands inside that bound. turns hands
 the listener the bound's end, and with less than 50 ms of it left the listener answers
 nothing: the notice stays armed and is said on the next call, and lines that are waiting
 (an agent's line for its parent, the handlers' lines, the stop text) wait on. A crossing
 still counts once its handlers have run, and a stop once its latch is written, so neither
 acts twice; only their lines wait. With a turns too old to hand the bound's end, every
-answer counts as in time.
+answer counts as in time. One gap is left: an answer that usage judged in time and turns
+lets go of before it arrives (saving the mark took the last 50 ms, say) is lost, its
+notice and lines with it, and only turns' log says the listener was late.
 
 Fired marks and waiting lines are kept in `STATE/usage/marks/`, so a restarted endpoint
-doesn't say a mark twice or lose a line; a session's file goes when its endpoint ends. At
+doesn't say a mark twice or lose a line; a session's file goes when its endpoint ends. An
+endpoint that dies while a handler is being asked has the new one ask again. A handler that
+gives its line once for each rise, as the launcher's does, answers nothing then if it had
+already recorded the line as given, and the line is lost; the launcher's log says so. At
 most 4,000 characters of waiting lines are kept, the newest; when older ones are dropped,
 the answer that sends the rest starts with a line saying how many. `moxi usage marks SESSION` prints a
 session's marks, thresholds and states; `moxi usage marks` lists the fired marks on disk.
@@ -559,7 +612,9 @@ or `git add [--] <path>...`; and a new `git commit` with `-a`/`--all`,
 and history-rewriting forms such as `--amend` are refused;
 writing, editing and reading (with a `limit`) `.md` files under the handoff folder and
 under the round folder (when it names an existing folder), and Codex's `apply_patch` of
-such files;
+such files (on OpenCode, its `write`, `edit` and `read` with `filePath` or `path`, its
+`bash` with `command` and `workdir`, and its `apply_patch` with `patchText`; comms' tools
+by OpenCode's names, `comms_send` and the rest);
 `moxi repo rules`; comms' tools and `moxi comms send`, `reply`, `agents`, `whoami`,
 `history` and `remove` on the shell; `moxi launcher handoff dir`;
 `moxi launcher relaunch --self --handoff FILE` with FILE a `.md` file under the handoff
@@ -665,7 +720,8 @@ the fixed token rule.
 Markers live in `STATE/usage/ceiling/<session>/<agent>/`; `moxi usage marks` lists the
 agents past the ceiling. The guard covers Claude and Codex subagents, but a Codex child's
 own prompt is encrypted, so it cannot match a scope and falls under the default fixed-token
-rule. Turns runs no guard on OpenCode.
+rule. On OpenCode the guard runs through turns' plugin for each call of a child session,
+and reads OpenCode's own tools as the stop does (below).
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a
@@ -1323,10 +1379,11 @@ With its `connector` extra (`moxi install usage --with connector`), usage gives 
 connector, Moxi's MCP door for the Claude apps, one tool: `refresh_usage`. Ask Claude how your usage stands, in text chat or voice mode, and it
 answers from usage's own records on this machine:
 
-- each plan window of Claude, Codex and Grok, as `moxi usage limits --no-pull` shows it: the
-  percent used, when it resets, when it fills at the recent rate if that comes first,
-  and when those figures were last reported. A reading over 10 minutes old is marked stale, and a window that
-  has reset since its reading says so;
+- each plan window of Claude, Codex, Grok and Antigravity, as
+  `moxi usage limits --no-pull` shows it: the percent used, when it resets, when it fills
+  at the recent rate if that comes first, and when those figures were last reported. A
+  reading over 10 minutes old is marked stale, and a window that has reset since its
+  reading says so;
 - today's estimated cost at API prices, as the `daily` report gives it, with the day's
   bounds, whether every model in it was priced, and how long ago the index behind it was
   brought up to date. When the index's last pass is over 10 minutes old, the tool first

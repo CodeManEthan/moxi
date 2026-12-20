@@ -15,7 +15,6 @@ here; a `register` on the daemon socket never causes a spawn.
     # takes_policy_directors = false   # none of the box's [policy] directors
     # model   = "opencode/minimax-m3.1-flash-free"   # the launch default; a list names
     #                                                # the fallbacks after it, in order
-    # binary  = "/home/me/.opencode/bin/opencode"
     # session_file = ".../opencode/coder@proj-a.json"
 
 **The model is a launch default, and every model named here must be a free one.** The
@@ -26,9 +25,13 @@ model and never adds a credential, a key or a provider entry; the OpenCode sign-
 environment the person starts the wrapper with are theirs and are used as they are.
 
 **A row that names no `model` gets `DEFAULT_MODELS`, in order.** Before it starts the
-server, the wrapper has OpenCode refresh its model list
-(`opencode.OpenCodeAdapter.refresh_models`), so a model retired since OpenCode last
-fetched the list is not offered and the next one is chosen.
+host, the wrapper has OpenCode refresh its model list (`opencode_models.refresh`), so a
+model retired since OpenCode last fetched the list is not offered and the next one is
+chosen. The choice reaches turns' OpenCode host as flags (`row_flags`).
+
+**A row names no binary.** turns' OpenCode host finds OpenCode on PATH, then in its
+installer's directory, for every hosted launch; a row that names `binary` is refused at
+load (`BINARY_REFUSED`). To run another version, put it first on PATH.
 
 **The session loads the person's own configuration.** The server runs with the
 environment the wrapper was started in, so it reads the person's OpenCode config and
@@ -88,6 +91,7 @@ class OpenCodeAgent:
     cwd: str
     session_file: Path | None       # None only in a roster built to check rows
     models: list = field(default_factory=lambda: list(DEFAULT_MODELS))
+    #: None from every roster: a row that names `binary` is refused (`BINARY_REFUSED`).
     binary: str | None = None
     directors: list = field(default_factory=list)   # qualified at load, one spelling
     #: The part of `directors` only the box's `[policy] directors` gave (`load`).
@@ -174,6 +178,19 @@ def _models_ok(model) -> bool:
             and all(isinstance(m, str) and "/" in m for m in models))
 
 
+#: Why a row's `binary` is refused.
+BINARY_REFUSED = ("binary is not a row key: turns' OpenCode host finds OpenCode on PATH, "
+                  "then in its installer's directory; to run another version, put it "
+                  "first on PATH")
+
+
+def row_flags(model: str | None) -> list[str]:
+    """A roster row's settings as turns' OpenCode host flags, beside `--cwd` (the row's
+    `cwd`): the launch model the wrapper chose from the row's `model` list, when one
+    was. Its directors are comms' own and reach no host flag."""
+    return ["--model", model] if model else []
+
+
 def _entry(path, qualified: str, section, *, check: bool = False) -> OpenCodeAgent:
     head = roster_rows.parse_head(
         "opencode", path, qualified, section, _ENTRY_KEYS,
@@ -189,16 +206,16 @@ def _entry(path, qualified: str, section, *, check: bool = False) -> OpenCodeAge
                           f"them, not {model!r}")
 
     declared = roster_rows.parse_directors(where, section)
-    binary = section.get("binary")
-    if binary is not None and not isinstance(binary, str):
-        raise ConfigError(f"{where}: binary must be a path, not {binary!r}")
+    if "binary" in section:
+        raise ConfigError(f"{where}: {BINARY_REFUSED}")
     return OpenCodeAgent(
         qualified=qualified, name=head.name, scope=head.scope,
         cwd=head.cwd, session_file=(Path(section["session_file"]) if section.get("session_file")
                       else None if check else session_path(qualified)),
-        models=list(models), binary=binary, directors=declared,
+        models=list(models), directors=declared,
         takes_policy_directors=roster_rows.parse_takes_policy(where, section))
 
 
-__all__ = ["BINARY", "DEFAULT_MODEL", "DEFAULT_MODELS", "INSTALL_DIR", "OpenCodeAgent", "Roster",
-           "ConfigError", "from_table", "load", "resolve_binary", "session_path"]
+__all__ = ["BINARY", "BINARY_REFUSED", "DEFAULT_MODEL", "DEFAULT_MODELS", "INSTALL_DIR",
+           "OpenCodeAgent", "Roster", "ConfigError", "from_table", "load", "resolve_binary",
+           "row_flags", "session_path"]

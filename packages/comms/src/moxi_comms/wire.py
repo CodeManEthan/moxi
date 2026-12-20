@@ -54,9 +54,12 @@ VERSIONS = (1, 1)
 #: `granted-senders` is a `send` under a granted sender (`grants.py`), to its recipient
 #: alone, carrying the invocation id in `report`; a client sends under one only when
 #: the hello lists it.
+#: `grant-findings` is a granted send whose kind is a finding. A client posts one only
+#: when the hello lists it; a daemon started earlier would store it as a final report.
 CAPABILITIES = frozenset({
     "connector",
     "expiry",
+    "grant-findings",
     "granted-senders",
     "interrupt",
     "mcp",

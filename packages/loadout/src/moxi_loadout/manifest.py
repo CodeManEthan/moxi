@@ -15,7 +15,7 @@ read here with the standard library's `tomllib`; nothing here writes.
     skills = ["app-deploy"]
     agents = ["app-lead"]
     [skill.review]
-    harnesses = ["claude"]           # default: every row of the core's harness table
+    harnesses = ["claude"]           # default: every loadout adapter on this machine
     [agent.app-lead]
     codex = { model = "o4" }         # extra Codex keys for the agent's Codex file
     [hook.guard-rm]

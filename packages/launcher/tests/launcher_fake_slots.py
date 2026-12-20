@@ -61,6 +61,8 @@ The script's keys, each with its default:
   null, "full": true, "dead": false, "rows": [...]}`, NAME a screen constant's name; the
   read gives that `Screen` itself, as slots does. `dead` is the pane's `pane_dead`, `rows`
   the rows the read gives. Default: no screen.
+- `capture`: what `capture` reads: `{"text": ... or null, "dead": false, "why": ...}`.
+  By default it has no text and says the slot has no run pane.
 - `answers`: what each `answer_screen` gives in turn, the last repeated: `{"outcome": ...,
   "why": ..., "capture": ..., "keys": [...], "dead": ...}`, `outcome` one of slots' words
   (`gone`, `ended`, `not-ended`, `mismatch`, `ended-without-screen`, `no-pane`); `why` is
@@ -216,13 +218,15 @@ class Items:
 class Screen:
     name: str
     phrases: tuple[str, ...]
-    option: str
+    option: str | None
     move: bool
     then: str
     marker: str = "❯"
     items: Items | None = None
     ruled: bool = True
     answerable: bool = True
+    card: bool = False
+    foot: bool = False
 
 
 @dataclass(frozen=True)
@@ -233,6 +237,15 @@ class Seen:
     rows: tuple[str, ...] = ()
     dead: bool = False
     pane_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Capture:
+    slot: int
+    pane_id: str | None
+    text: str | None = None
+    dead: bool = False
+    why: str = ""
 
 
 @dataclass(frozen=True)
@@ -283,13 +296,25 @@ AGY_FILE_ACCESS = Screen(
     phrases=("Allow access to this file?", "No, deny access"),
     option="Yes, allow access", move=True, then="gone", marker=">", ruled=True,
     answerable=False)
+AGY_QUOTA = Screen(
+    name="AGY_QUOTA",
+    phrases=("⚠", "Resets", "Error ID:"),
+    option=None, move=False, then="gone", marker=">", ruled=False,
+    answerable=False, foot=True)
+AGY_CARD = Screen(
+    name="AGY_CARD",
+    phrases=("↑/↓ Navigate", "esc to cancel"),
+    option="(any)", move=True, then="gone", marker=">", ruled=True,
+    answerable=False, card=True)
 AGY_TRUST_DIR = Screen(
     name="AGY_TRUST_DIR",
     phrases=("Accessing workspace:", "Do you trust the contents of this project?",
              "Antigravity CLI requires permission to read, edit, and execute files here."),
     option="Yes, I trust this folder", move=True, then="gone", marker=">", ruled=False,
     answerable=False)
-SCREENS = {"AGY_FILE_ACCESS": AGY_FILE_ACCESS,
+SCREENS = {"AGY_CARD": AGY_CARD,
+           "AGY_FILE_ACCESS": AGY_FILE_ACCESS,
+           "AGY_QUOTA": AGY_QUOTA,
            "AGY_TRUST_DIR": AGY_TRUST_DIR,
            "CLAUDE_TRUST_DIR": CLAUDE_TRUST_DIR,
            "CLAUDE_DEV_CHANNELS": CLAUDE_DEV_CHANNELS,
@@ -583,6 +608,15 @@ def read_screen(slot, screens) -> Seen:
     return Seen(SCREENS[name] if name else None, frame.get("full", True),
                 frame.get("why", ""), tuple(frame.get("rows", ())),
                 bool(frame.get("dead", False)), "%7")
+
+
+def capture(slot) -> Capture:
+    record("capture", slot=slot)
+    found = script().get("capture") or {
+        "text": None, "why": f"slot {slot} has no run pane"}
+    text = found.get("text")
+    return Capture(int(slot), "%7" if text is not None else None, text=text,
+                   dead=bool(found.get("dead", False)), why=str(found.get("why", "")))
 
 
 def answer_screen(slot, screen, wait_s=5) -> Answer:

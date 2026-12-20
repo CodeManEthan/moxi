@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `moxi slots create` returns only once each new slot's own shell runs, so a slot just made
+  is never refused as "not idle" while it is still starting.
+## 0.1.2 (2026-12-18)
+
+- `AGY_QUOTA` recognizes Antigravity CLI's quota card at the transcript's foot, in
+  both its 1.5.x form (`Individual quota reached`, `Resets in`) and agy 1.6.0's form
+  (`You've reached your ... quota limit`, a `Resets` clock time), each whole.
+  `read_screen` can report it, while `answer_screen` refuses it because the card is read
+  only.
+- The exit dialog's background-work table is read when Claude Code pads it and wraps it
+  in a narrow pane.
+- `AGY_CARD` recognizes any Antigravity CLI card by its question, numbered options,
+  navigation row and cancel footer. `read_screen` can report it, while `answer_screen`
+  refuses it because only a person answers the card.
 - `capture(slot)` gives a slot's run pane's visible rows as plain text, a `Capture`
   (`text`, `rows`, `dead`, `pane_id`, `why`), through the backend's read that
   `read_screen` uses: tmux `capture-pane -p`, or WezTerm `get-text` on native Windows.
@@ -80,10 +94,20 @@
   19045 with WezTerm `20240203-110809-5046fc22`. Live macOS verification against tmux,
   launchd and the GUI keychain is still pending, so package operating-system classifiers
   remain Linux-only until that verification passes.
+- Native Windows now reads a home tab idle by matching its `WEZTERM_PANE` to the home
+  shell and checking that shell's direct children. The read supports `cmd.exe`,
+  `powershell.exe` and `pwsh.exe`; Git Bash, WSL and other shells read busy and the doctor
+  warns. A changed title no longer changes the result. A shell-named program, a
+  background child and an exited home shell read busy. Where no process carries a home
+  pane, `moxi doctor slots` gives the fix for both causes it can't tell apart: an exited
+  shell (remove with `--force`, then create) and a changed `WEZTERM_PANE` (set it back).
+- The Windows child read cannot see work performed inside the shell process or an
+  orphaned child whose parent exited, so either can read idle while work still runs.
 - `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
-  --json`; it says whether the slot's one home pane runs its starting shell or has died.
-  An unnamed start now skips a free or ended slot whose home pane runs another program.
-  Named starts are unchanged.
+  --json`; it says whether the slot's one home pane is ready for an unnamed start. On
+  tmux, a dead home pane is ready; on native Windows, only a live supported shell with no
+  direct child is ready. An unnamed start skips a free or ended slot whose home pane is
+  not ready. Named starts are unchanged.
 - When a run ends, its slot switches to its shell window instead of leaving the dead
   run window selected.
 

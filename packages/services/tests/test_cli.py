@@ -377,6 +377,7 @@ def test_triggered_off_systemd_is_refused(fake, capsys, supervisor, store_path):
     assert not store_path.exists()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd takes a unit's kind from its suffix")
 def test_adopting_a_systemd_service_with_a_schedule_does_not_send_the_user_to_timer(
         fake, capsys):
     fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)

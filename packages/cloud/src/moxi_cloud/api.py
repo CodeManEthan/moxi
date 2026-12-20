@@ -16,7 +16,15 @@ agent's session with cloud's `triggers_guard.round` on, its task is judged as th
 gate judges a cloud start, and a refusal gives the judge's reasons. It never raises for a
 case it refuses: `Started.refused` says why and `code` is 1.
 
+`fire(name, text) -> Started` starts one run of a scheduled task you made on claude.ai,
+named in cloud's `tasks` setting, through its API trigger, with `text` as the run's fire
+payload (`moxi_cloud.fire` has every step). Its `Started` has `how="fire"` and the run's
+link in `session`. It never raises for a case it refuses.
+
 `Started` is a start's result and `Line` one line of it.
+
+Interface 2 adds `start(..., notes=(), own_notes=True)`, `Started.notes` and
+`notes_choices(key=None, root=None) -> NotesChoices` for a launch picker.
 """
 
 from __future__ import annotations
@@ -30,10 +38,12 @@ SKIPPED = "skipped"
 WARNING = "warning"
 NOT_CHECKED = "not-checked"
 STATES = (DONE, SKIPPED, WARNING, NOT_CHECKED)
-#: The ways a session starts.
+#: The ways `start` starts a session.
 LINK = "link"
 CLI = "cli"
 HOWS = (LINK, CLI)
+#: A run of a scheduled task, started through its API trigger (`fire`).
+FIRE = "fire"
 
 
 @dataclass(frozen=True)
@@ -47,16 +57,48 @@ class Line:
 
 
 @dataclass(frozen=True)
+class NotesGiven:
+    """One export a start gave: `given` is attached, in-task, left-out or none;
+    `export` notes' state for it, or None when left out; `repo` the GitHub
+    owner/name or the own-server host."""
+
+    name: str
+    own: bool
+    given: str
+    export: str | None = None
+    repo: str | None = None
+    line: str = ""
+
+
+@dataclass(frozen=True)
+class NotesChoice:
+    name: str
+    label: str
+    own: bool
+    pickable: bool
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class NotesChoices:
+    available: bool
+    reason: str = ""
+    place_refused: str | None = None
+    choices: tuple = ()
+
+
+@dataclass(frozen=True)
 class Started:
     """What a start did.
 
-    `ok` is true when the link was made or `claude --cloud` exited 0; `how` is `link` or
-    `cli`; `project` the project repo's `owner/name`, or None when refused before it was
-    known; `data_repos` the `owner/name` of each data repo the session gets or must
-    attach, in link order; `lines` every line of the start's steps and `--cli`'s cost
-    lines; `link` the session link (`how="link"`); `session` the first session URL
-    `claude` printed (`how="cli"`); `output` `claude`'s output as plain lines
-    (`how="cli"`); `refused` the refusal line, or None; `code` the exit code the CLI uses.
+    `ok` is true when the link was made, `claude --cloud` exited 0 or a fire gave a
+    session link; `how` is `link`, `cli` or `fire`; `project` the project repo's
+    `owner/name`, or None when refused before it was known; `data_repos` the `owner/name`
+    of each data repo the session gets or must attach, in link order; `lines` every line
+    of the start's steps and `--cli`'s cost lines; `link` the session link (`how="link"`);
+    `session` the first session URL `claude` printed (`how="cli"`), or the run's link
+    (`how="fire"`); `output` `claude`'s output as plain lines (`how="cli"`); `refused` the
+    refusal line, or None; `code` the exit code the CLI uses.
     """
 
     ok: bool
@@ -69,15 +111,32 @@ class Started:
     output: tuple[str, ...] = ()
     refused: str | None = None
     code: int = 0
+    notes: tuple = ()
 
 
 def start(*, key: str | None = None, root: str | os.PathLike | None = None,
-          task: str | None = None, how: str = LINK) -> Started:
+          task: str | None = None, how: str = LINK, notes=(), own_notes: bool = True) -> Started:
     """Start a session for a project; see the module's docs."""
     from .start import start as _start
 
-    return _start(key=key, root=root, task=task, how=how)
+    return _start(key=key, root=root, task=task, how=how, notes=tuple(notes),
+                  own_notes=own_notes)
 
 
-__all__ = ["CLI", "DONE", "HOWS", "LINK", "Line", "NOT_CHECKED", "SKIPPED", "STATES",
-           "Started", "WARNING", "start"]
+def fire(name: str, text: str) -> Started:
+    """Start one run of the scheduled task `name` with `text`; see the module's docs."""
+    from .fire import fire as _fire
+
+    return _fire(name, text)
+
+
+def notes_choices(*, key: str | None = None, root: str | os.PathLike | None = None) -> NotesChoices:
+    """Every export a picker may offer for this place; never raises."""
+    from .start import notes_choices as _choices
+
+    return _choices(key=key, root=root)
+
+
+__all__ = ["CLI", "DONE", "FIRE", "HOWS", "LINK", "Line", "NOT_CHECKED", "NotesChoice",
+           "NotesChoices", "NotesGiven", "SKIPPED", "STATES", "Started", "WARNING",
+           "fire", "notes_choices", "start"]

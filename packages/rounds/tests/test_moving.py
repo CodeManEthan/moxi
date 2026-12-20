@@ -17,6 +17,7 @@ B = "proj-a/b-round"
 SAID = "Do agent-read times follow the settings?"
 ASKED_AT = "2026-01-02T03:04:05Z"
 MOVED_AT = "2026-02-03T04:05:06Z"
+LEFT_AT = "2026-02-03T04:05:07Z"
 
 
 @pytest.fixture
@@ -102,9 +103,11 @@ def from_a_round(rounds, blocks=None):
 
 # -- adopting a question of the project's list -------------------------------------------
 
-def test_an_adopted_question_arrives_holding_up_every_stage(rounds, capsys):
+def test_an_adopted_question_arrives_holding_up_every_stage(rounds, capsys, monkeypatch):
     ask("proj-a")
     before = count(round_log(rounds)), count(project_log(rounds))
+    times = iter((MOVED_AT, LEFT_AT))
+    monkeypatch.setattr(log, "stamp", lambda: next(times, LEFT_AT))
 
     assert main(["ask", A, "--adopt", "P1", "--as", "curator"]) == 0
 
@@ -114,8 +117,9 @@ def test_an_adopted_question_arrives_holding_up_every_stage(rounds, capsys):
         "text": SAID, "from": "comms:11", "blocks": "all", "state": "open",
         "asked_by": "scout", "asked_at": ASKED_AT, "moved_from": "P1"}
     [left] = added(project_log(rounds), before[1])
-    assert left == {"actor": "curator", "type": "question.changed", "at": arrived["at"],
+    assert left == {"actor": "curator", "type": "question.changed", "at": left["at"],
                     "id": "P1", "state": "moved", "moved_to": f"{A}:Q1"}
+    assert left["at"] >= arrived["at"]
     out, err = capsys.readouterr()
     assert out == f"Q1: {SAID}\nblocks: all   from: comms:11\nmoved from: P1\n"
     assert err == ""
@@ -393,9 +397,12 @@ def test_a_pointer_of_no_known_shape_is_refused_at_an_adoption(rounds):
 
 # -- the operator's move -----------------------------------------------------------------
 
-def test_the_operators_move_puts_a_rounds_question_on_the_projects_list(rounds, capsys):
+def test_the_operators_move_puts_a_rounds_question_on_the_projects_list(
+        rounds, capsys, monkeypatch):
     ask(A, "B1,B2")
     before = count(round_log(rounds)), count(project_log(rounds))
+    times = iter((MOVED_AT, LEFT_AT))
+    monkeypatch.setattr(log, "stamp", lambda: next(times, LEFT_AT))
 
     assert main(["ask", "proj-a", "--move", f"{A}:Q1", "--record", "comms:20",
                  "--as", "planner"]) == 0
@@ -408,9 +415,10 @@ def test_the_operators_move_puts_a_rounds_question_on_the_projects_list(rounds, 
         "held": ["B1", "B2"]}
     [left] = added(round_log(rounds), before[0])
     assert left == {
-        "actor": "planner", "type": "ruling.recorded", "at": arrived["at"], "id": "C1",
+        "actor": "planner", "type": "ruling.recorded", "at": left["at"], "id": "C1",
         "record": "comms:20", "kind": "process", "rules": "move:Q1", "question": "Q1",
         "state": "moved", "moved_to": "P1"}
+    assert left["at"] >= arrived["at"]
     out, err = capsys.readouterr()
     assert out == (f"P1: {SAID}\nblocks: none   from: comms:11\n"
                    f"moved from: {A}:Q1, where it held up B1,B2\n"

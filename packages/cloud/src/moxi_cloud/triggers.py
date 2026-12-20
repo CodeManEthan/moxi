@@ -404,8 +404,9 @@ def judge_call(action: object, body: object, facts: Facts) -> Verdict:
         return _refused(
             f"this {action} sets the trigger's {sets}. Send the trigger's brief "
             "(job_config.ccr.events) and its sources (job_config.ccr.session_context."
-            "sources) together, so the brief is judged against the repositories it will "
-            "run with.")
+            "sources) together, with job_config.ccr.environment_id, so the brief is "
+            "judged against the repositories it will run with and RemoteTrigger can "
+            "accept the job_config.")
     found = Verdict(PASSED)
     if whole and facts.round_on:
         found = judge_brief(read.brief, read.urls or (), facts)

@@ -51,14 +51,15 @@ Model facts (`moxi_usage.models`):
 
 Limits (`moxi_usage.limits`):
 
-* `limits(*, harness=None, usage_account=None, now=None, pull=True)`: one `Row` per plan window of Claude,
-  Codex and Grok, or of one `harness`, at `now` (epoch seconds; None is the clock): its
+* `limits(*, harness=None, usage_account=None, now=None, pull=True)`: one `Row` per plan window of
+  every harness in `harnesses.LIMITS`, or of one `harness`, at `now` (epoch seconds; None is the clock): its
   state (`fresh`, `reset` or `unavailable`, with a reason), percent used, reset time,
   the age of its reading, counted from the last report of those figures, when the window
   is filling, `full_at`, the time it
   reaches 100% at the recent rate, and, under interface 2, `opened`, when the window
   started (None when the readings cannot say). With `pull`, a Codex reading older than
-  `limits.codex_pull_after_s` is refreshed through turns when turns is installed. Returns
+  `limits.codex_pull_after_s` is refreshed through turns when turns is installed, and
+  each harness's usage-command reader runs when its reading is due. Returns
   `Limits`, whose `pull` says what the pull did. What a reading did not say, and every
   fact of a window with no reading, is `UNKNOWN`; the state's reason says which.
 * Under interface 5, `readings(harness, limit_id, minutes, *, now=None, env=None)`: one
@@ -110,7 +111,7 @@ Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.win
 * `check_rule(harness, mapping)`: every problem with the rule's shape, and a harness
   with no reader or a main window its reader does not give. It reads no reading.
 * `windows(harness)`: the main windows that harness's reader can give (`5h` and `7d`
-  for Claude and Codex, `7d` for Grok), or none when it has no reader.
+  for Claude, Codex and Antigravity, `7d` for Grok), or none when it has no reader.
 
 Passive job observations (under interface 12; `moxi_usage.jobs`):
 
@@ -128,8 +129,9 @@ Passive job observations (under interface 12; `moxi_usage.jobs`):
 Launcher account selection (under interface 12; `moxi_usage.client`):
 
 * `account_home(harness, usage_account=None)`: the selected account id, source root and
-  non-secret harness-home variable/value. A harness with two configured accounts needs
-  an explicit id. A default account removes the harness-home override.
+  non-secret harness-home variable/value. Once the core accounts list has a row of the
+  harness, an omitted id selects its default. Before then, a harness with two configured
+  usage accounts needs an explicit id. A default account removes the harness-home override.
 * `state_home()`: the canonical usage state directory resolved by this process.
 * `ACCOUNT_ENV`: the launch stamp that records the selected account id.
 * `STATE_HOME_ENV`: the locator for the installation's canonical store, never an account

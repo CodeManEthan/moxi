@@ -182,6 +182,26 @@ def test_an_alert_past_its_bound_owes_none(clock, comms, monkeypatch):
     assert comms.to("watcher") == []
 
 
+def test_retry_reads_the_record_alike_however_many_subject_alerts_it_keeps(clock, comms,
+                                                                         monkeypatch):
+    """Alerts that owe no heads-up cost `retry_told` no record read of their own."""
+    comms.deliveries = {"lead": "held-cold"}
+    for n in range(12):
+        teller.tell(MODULE, "rounds", KEY[:-1] + (f"t{n}",), "lead", ALERT,
+                    heads_up=SUBJECT)
+    reads = []
+    real = teller._read
+    monkeypatch.setattr(teller, "_read", lambda *a, **k: reads.append(1) or real(*a, **k))
+    teller.retry_told(MODULE)
+    keyed = len(reads)
+    clock.advance(teller.TELL_BOUND_S + 1)
+    reads.clear()
+    teller.retry_told(MODULE)
+    past = len(reads)
+    assert (keyed, past) == (3, 3)
+    assert len(comms.to("watcher")) == 12
+
+
 def test_a_heads_up_retried_runs_no_recheck_and_is_not_returned(clock, comms):
     comms.deliveries = {"lead": "held-cold"}
     comms.script = ["sent", "offline"]

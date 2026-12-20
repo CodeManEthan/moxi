@@ -605,6 +605,11 @@ class FakeBackend:
                                  triggers=named[0] if named else None))
         return enabled_by_socket(units, out, self._static)
 
+    def definition(self, ref: str, fence: Fence):
+        from moxi.units import Definition
+
+        return Definition(ref, self.name, problem="the fake backend reads no definition")
+
     def log(self, unit: UnitRef) -> str | None:
         if unit.kind == "socket":
             return "journalctl --user " + " ".join(f"-u {i}" for i in unit.ids)

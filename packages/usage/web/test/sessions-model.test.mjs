@@ -143,13 +143,12 @@ test("a share is a whole percent rounded down, never 0% above zero, null without
 });
 
 test("a session without a typed name is named as the Sessions page names it, day words and all", () => {
-  const zone = { clock: (at) => UTC.clock(at), day: (at) => UTC.day(at), start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000 };
   const starts = ["2026-11-08 18:45", "2026-11-08 00:05", "2026-11-07 22:25", "2026-11-01 08:52",
                   "2026-10-01 07:00"];
   for (const start of starts) {
     for (const folder of ["/work/proj-a", null]) {
       const row = { harness: "claude", folder, name: null, started: at(start) };
-      assert.equal(sessionName(row, TODAY, UTC).name, rowName(row, TODAY, zone).name, `${start} ${folder}`);
+      assert.equal(sessionName(row, TODAY, UTC).name, rowName(row, TODAY, UTC).name, `${start} ${folder}`);
     }
   }
 });

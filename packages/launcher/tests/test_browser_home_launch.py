@@ -170,7 +170,7 @@ def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_the
     # Every harness the catalog Home read offers a Claude launch, by its table display name.
     [claude] = [found for found in read.value.json()["harnesses"] if found["name"] == "claude"]
     [offered] = [found["values"] for found in claude["fields"] if found["name"] == "harness"]
-    assert offered[0] == "claude", offered
+    assert offered[0] == "antigravity", offered
     assert rows("harness") == [harnesses.display_name(value, env=ui_shell.env) for value in offered]
     # Each harness is led by its mark.
     marks = menu.locator('[data-list="harness"] .row moxi-ui-harness')
@@ -246,7 +246,8 @@ def test_the_chip_menu_shows_each_harness_name_whole(fake, ui_page, ui_shell, wi
     menu = piece.locator('[data-menu="chip"]')
     expect(menu.locator('[data-list="harness"] .row moxi-ui-harness').first).to_be_visible()
     names = menu.evaluate(HARNESS_NAMES)
-    assert [name["text"] for name in names][0] == harnesses.display_name("claude", env=ui_shell.env)
+    assert [name["text"] for name in names][0] == harnesses.display_name(
+        "antigravity", env=ui_shell.env)
     # Nothing of a name is hidden: it fits its column, wrapping if it must.
     assert all(name["needs"] <= name["has"] and name["inside"] for name in names), names
     lists = {key: menu.locator(f'[data-list="{key}"]').bounding_box() for key in ("harness", "model")}

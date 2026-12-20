@@ -245,7 +245,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
              "skip_git_check": bool(values.get("scratch")) and mode_ == "exec"}
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_wrapper_flags(HARNESS, identity, extra)
-    catalog.refuse_passthrough(HARNESS, extra, mode_)
+    catalog.refuse_passthrough(HARNESS, extra, mode_,
+                               off_posture=bool(values.get("off_posture")))
     fit = catalog.fit(HARNESS, mode_, {**values, **owned}, ctx.chosen)
     not_applied = fit.not_applied
     catalog.refuse_posture_keys(HARNESS, fit.applied.get("config") or (), mode_)

@@ -1466,10 +1466,30 @@ def test_limits_sends_each_window_with_its_dollars_as_a_list():
     assert five["dollars"] == [{"name": "usedDollars", "value": 3.5},
                                {"name": "credits limit_usd", "value": 20.0}]
     assert five["observed_at"].endswith("Z") and five["unknown"] == []
+    assert (five["usage_account_id"], five["usage_account_name"]) == ("codex", "Codex")
     seven = windows[("codex", "7d")]
     assert seven["state"] == "unavailable" and seven["used_percent"] is None
     assert "used_percent" in seven["unknown"] and "age_s" not in seven["unknown"]
     assert windows[("claude", "5h")]["state"] == "unavailable"
+
+
+def test_limits_name_the_account_of_each_row(tmp_path):
+    homes = {ident: tmp_path / ident for ident in ("one", "two")}
+    write_config(
+        f'[[usage_account]]\nid = "one"\nname = "One"\nharness = "codex"\n'
+        f'home = {json.dumps(str(homes["one"]))}\ndefault = true\n'
+        f'[[usage_account]]\nid = "two"\nname = "Two"\nharness = "codex"\n'
+        f'home = {json.dumps(str(homes["two"]))}\n')
+    now = time.time()
+    put_readings(*(Reading("codex", "codex", 300, "primary", used, now + 3600, now - 60,
+                           "rollout", source_root=str(homes[ident] / "sessions"),
+                           usage_account_id=ident)
+                   for ident, used in (("one", 10.0), ("two", 80.0))))
+    body = get("/api/limits")
+    five = {(r["usage_account_id"], r["usage_account_name"]): r["used_percent"]
+            for r in body["rows"] if (r["harness"], r["label"]) == ("codex", "5h")}
+    assert five == {("one", "One"): 10.0, ("two", "Two"): 80.0}
+    assert all(set(row) == set(page.WINDOW.items) for row in body["rows"])
 
 
 def test_limits_carry_when_each_window_opened():

@@ -171,7 +171,8 @@ def test_the_block_names_each_copy_what_an_edit_does_and_how_to_let_it_go(repo, 
             "from its source, or delete it, then end the build")
     lines = list(made.block.lines)
     assert lines[lines.index(line) - 1] == (
-        "         (logs and probes only: removed when the build ends)")
+        "         (logs and probes only: rounds removes it when the build ends; never "
+        "remove it yourself)")
 
 
 def test_a_block_with_nothing_brought_has_no_such_line(repo, opened, write_config):

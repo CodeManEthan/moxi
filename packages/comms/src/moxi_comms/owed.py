@@ -24,7 +24,8 @@ So a verified once ask owes its recipient one reply whoever sent it, and the
 operator's mail owes on any posture but none and optional. The ledger holds the rest.
 
 **Paid.** By `R`'s own message to `A`, after `M`, whose posture is not `once`. An
-operator debt is paid only by a message to `operator`.
+operator debt uses the name its message carried and is also paid by a message to
+`operator`.
 
 **The loop-breaker.** A director-branch message threaded to a message that was
 `R`'s payment to `A` owes nothing unless it is `[reply-once]`. A referent whose standing
@@ -115,8 +116,8 @@ def _as_id(value) -> int:
 
 @dataclass
 class Debt:
-    """One owed message. `author` is the name a payment must address: `operator` for
-    every operator-branch debt, whatever lane the operator typed on."""
+    """One owed message. `author` is the name its message carried and a payment must
+    address. An operator-branch message without a name falls back to `operator`."""
 
     message_id: str
     author: str
@@ -166,8 +167,8 @@ class Ledger:
         message_id = str(payload.get("message_id") or "")
         if not message_id.isdigit() or message_id in self.debts:
             return None
-        author = OPERATOR if branch == BRANCH_OPERATOR else str(
-            (payload.get("author") or {}).get("name") or "")
+        author = str((payload.get("author") or {}).get("name") or
+                     (OPERATOR if branch == BRANCH_OPERATOR else ""))
         debt = Debt(message_id=message_id, author=author, branch=branch,
                     reply_to=payload.get("reply_to"),
                     posture=str(payload.get("posture") or "open"), at=at,
@@ -178,8 +179,9 @@ class Ledger:
     def owed_rows(self, now: float) -> list[dict]:
         """The debts still owed at `now` (under `OWED_TTL` old), oldest id first, as the
         claim socket's `mail` answers them: {message_id, author, delivered_at, why},
-        `why` being the branch the debt owes through (`operator`, `director` or
-        `peer`). Changes nothing: an expired debt is left for `expire`."""
+        `author` being the name its message carried and `why` the branch the debt owes
+        through (`operator`, `director` or `peer`). Changes nothing: an expired debt is
+        left for `expire`."""
         live = [d for d in self.debts.values() if now - d.at < constants.OWED_TTL]
         return [{"message_id": d.message_id, "author": d.author,
                  "delivered_at": d.delivered_at, "why": d.branch}

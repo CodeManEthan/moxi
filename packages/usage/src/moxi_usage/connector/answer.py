@@ -835,7 +835,7 @@ def window_name(row: Mapping[str, Any]) -> str:
     it when it is not the harness's main one (`weekly opus`)."""
     minutes = row["window_minutes"]
     word = None if minutes is None else _WINDOW_WORDS.get(minutes, f"{minutes}-minute")
-    if row["limit"] == MAIN_LIMIT[row["harness"]]:
+    if row["limit"] == MAIN_LIMIT.get(row["harness"]):
         return word or "a window"
     return f"{word} {row['limit']}" if word else row["limit"]
 
@@ -872,7 +872,11 @@ def harness_text(harness: str, rows: list[Mapping[str, Any]], *,
                  history_days: int) -> str | None:
     """One harness's line: how long ago it was read, then each window. None with no
     rows."""
-    name = _HARNESS_NAMES[harness]
+    name = _HARNESS_NAMES.get(harness)
+    if name is None:
+        from moxi.harnesses import display_name
+
+        name = display_name(harness)
     if not rows:
         return None
     if all(row["why"] == WHY_NO_TURNS for row in rows):
