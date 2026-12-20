@@ -78,6 +78,7 @@ Standard library only, like the rest of `moxi_turns.guards`.
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import KW_ONLY, dataclass, field
 
@@ -90,8 +91,10 @@ MARK_KINDS = ("operator", "redirect", "heredoc", "dollar", "backtick", "backslas
 SCRIPT_SOURCES = ("argument", "heredoc", "here-string", "pipe")
 #: How a `${...}` starts whose default or alternate bash splits into words where it is
 #: used: a name and one of `-`, `:-`, `+`, `:+`, `=` and `:=`.
-_SPLIT_VALUE = re.compile(r"!?(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[^]\n]*\])?|[0-9]+|[@*#?$!])"
-                          r":?[-+=]")
+_SPLIT_VALUE = re.compile(r"!?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!])(:?[-+=])")
+_SUBSCRIPTED = re.compile(r"!?[A-Za-z_][A-Za-z0-9_]*\[")
+_SPLIT_OPERATOR = re.compile(r":?[-+=]")
+_BRACKET = re.compile(r"[]\n]")
 #: The blanks bash splits a value's words at.
 _BLANKS = " \t\n"
 _BLANK_RUN = re.compile(r"[ \t\n]+")
@@ -195,6 +198,103 @@ def read_shell(text: object, *, dialect: str = "sh") -> ShellText:
     return ShellText(commands, tuple(ordered))
 
 
+class _Lines:
+    """What every reader of one text looks up in it: its lines, and its next bracket.
+
+    Each nested reader has its own end. A line starting at that end is outside the reader,
+    so a heredoc body starting there is unclosed even when its delimiter is empty.
+    """
+
+    __slots__ = ("t", "tables", "low", "stop")
+
+    def __init__(self, text):
+        self.t, self.tables, self.low, self.stop = text, {}, 0, -1
+
+    def closing(self, i, n, delim, *, strip):
+        """The start of the first line at or after `i`, before `n`, that is `delim`."""
+        table = self.tables.get(strip)
+        if table is None:
+            table, j = {}, 0
+            for line in self.t.split("\n"):
+                table.setdefault(line.lstrip("\t") if strip else line, []).append(j)
+                j += len(line) + 1
+            self.tables[strip] = table
+        starts = table.get(delim, ())
+        k = bisect.bisect_left(starts, i)
+        return starts[k] if k < len(starts) and starts[k] < n else -1
+
+    def bracket(self, i):
+        """The first `]` or newline at or after `i`; the text's end when none is there."""
+        if not self.low <= i <= self.stop:
+            found = _BRACKET.search(self.t, i)
+            self.low, self.stop = i, found.start() if found else len(self.t)
+        return self.stop
+
+
+class _Split:
+    """A `${...}` bash splits: whether it assigns, and the parts of its default in order,
+    each a kind ("text", "blank" or "quoted") and a string, a _Split, or a list of both."""
+
+    __slots__ = ("assigns", "parts")
+
+    def __init__(self, *, assigns):
+        self.assigns, self.parts = assigns, []
+
+
+def _flat(node):
+    """A split value's text, unsplit. Walks with a stack of its own."""
+    out, stack = [], [iter(node.parts)]
+    while stack:
+        for _kind, got in stack[-1]:
+            if isinstance(got, str):
+                out.append(got)
+                continue
+            stack.append(iter(got.parts if isinstance(got, _Split) else got))
+            break
+        else:
+            stack.pop()
+    return "".join(out)
+
+
+def _split_words(node):
+    """A split value's words: each character is placed once, whatever the nesting."""
+    if node.assigns:
+        return _BLANK_RUN.split(_flat(node))
+    done, cur, apart = [], [], False
+    stack = [iter(node.parts)]
+    while stack:
+        for kind, got in stack[-1]:
+            if kind == "blank":
+                apart = True
+                continue
+            if apart:
+                done.append("".join(cur))
+                cur, apart = [], False
+            if isinstance(got, str):
+                cur.append(got)
+            elif isinstance(got, list):
+                holder = _Split(assigns=False)
+                holder.parts = got
+                cur.append(_flat(holder))
+            elif got.assigns:
+                first, *more = _BLANK_RUN.split(_flat(got))
+                cur.append(first)
+                if more:
+                    done.append("".join(cur))
+                    done.extend(more[:-1])
+                    cur = [more[-1]]
+            else:
+                stack.append(iter(got.parts))
+                break
+        else:
+            stack.pop()
+            if apart and stack:
+                done.append("".join(cur))
+                cur, apart = [], False
+    done.append("".join(cur))
+    return done + [""] if apart else done
+
+
 class _Word:
     """A word being read."""
 
@@ -214,14 +314,19 @@ class _Word:
         """The words bash makes of this word with each split `${...}` used."""
         if not self.splits:
             return ()
-        out = [""]
+        out: list[str] = []
+        cur: list[str] = []
         for k, piece in enumerate(self.chars):
             words = self.splits.get(k)
             if words is None:
-                out[-1] += piece
+                cur.append(piece)
             else:
-                out[-1] += words[0]
-                out.extend(words[1:])
+                cur.append(words[0])
+                if len(words) > 1:
+                    out.append("".join(cur))
+                    out.extend(words[1:-1])
+                    cur = [words[-1]]
+        out.append("".join(cur))
         return tuple(f for f in out if f)
 
     def sub(self, text: str) -> None:
@@ -269,8 +374,9 @@ class _Reader:
     """What the three dialects' readers share: the commands so far, the word being read,
     and the redirect waiting for its target."""
 
-    def __init__(self, text: str, marks: list[ShellMark], end: int):
+    def __init__(self, text: str, marks: list[ShellMark], end: int, lines=None):
         self.t, self.n, self.marks = text, end, marks
+        self.lines = _Lines(text) if lines is None else lines
         self.done: list[tuple[_Command, str]] = []
         self.cur = _Command()
         self.word: _Word | None = None
@@ -378,8 +484,13 @@ _RUNS_NOTHING = frozenset({"}", "fi", "done", "esac", "for", "select", "case", "
 
 
 class _Sh(_Reader):
-    def __init__(self, text: str, marks: list[ShellMark], end: int):
-        super().__init__(text, marks, end)
+    def __init__(self, text: str, marks: list[ShellMark], end: int, lines=None, *,
+                 discarded: bool = False):
+        super().__init__(text, marks, end, lines)
+        #: Whether this reader is only finding where a substitution ends, so no
+        #: one reads the bodies it takes.
+        self.discarded = discarded
+        self.restart()
         self.heredocs: list[tuple[_Redir, str, bool]] = []
         #: The open `case`s: "subject", "in", "pattern" or "body" each.
         self.cases: list[str] = []
@@ -405,23 +516,39 @@ class _Sh(_Reader):
         """Whether the next word of the command being read names what it runs."""
         if self.cases and self.cases[-1] != "body":
             return False
-        return _past_reserved(self.cur.words, self.cur.plain) == len(self.cur.words)
+        return self.past >= len(self.cur.words)
+
+    def restart(self) -> None:
+        """A command starts: no word is read."""
+        self.past, self.was_past, self.after_time, self.named = 0, True, False, None
+
+    def count(self, text: str, *, plain: bool) -> None:
+        """Take the word just added into the place past the reserved words."""
+        m = len(self.cur.words) - 1
+        self.was_past = self.past >= m
+        timed, self.after_time = self.after_time, False
+        if self.past == m:
+            if timed and text == "-p":
+                self.past = m + 1
+            elif plain and text in _STARTERS:
+                self.past, self.after_time = m + 1, text == "time"
+            elif plain and text == "function":
+                self.past = m + 2
+        if self.past <= m and self.named is None and not _is_assignment(text):
+            self.named = text
 
     def for_position(self) -> bool:
         ws = self.cur.words
         return (bool(ws) and self.cur.plain[-1] and ws[-1].text in ("for", "select")
                 and (not self.cases or self.cases[-1] == "body")
-                and _past_reserved(ws[:-1], self.cur.plain[:-1]) == len(ws) - 1)
+                and self.was_past)
 
     def keeps_value(self, text: str) -> bool:
         """Whether bash assigns the next word's value without splitting it: an assignment
         before the command word, or one a declaration builtin is given."""
         if not _is_assignment(text):
             return False
-        k = _past_reserved(self.cur.words, self.cur.plain)
-        named = next((w.text for w in self.cur.words[k:] if not _is_assignment(w.text)),
-                     None)
-        return named is None or named in _DECLARES
+        return self.named is None or self.named in _DECLARES
 
     def add_word(self, sw: ShellWord, *, plain: bool, end: int | None = None) -> None:
         text = sw.text
@@ -449,9 +576,11 @@ class _Sh(_Reader):
         if self.testing and plain and text == "]]":
             self.testing = False
         super().add_word(sw, plain=plain, end=end)
+        self.count(text, plain=plain)
 
     def operator(self, op: str, position: int) -> None:
         super().operator(op, position)
+        self.restart()
         self.testing = False
 
     def took_target(self, r: _Redir, w: _Word) -> None:
@@ -652,10 +781,10 @@ class _Sh(_Reader):
             w.plain = False
             return end
         if nxt == "{":
-            split: list[tuple[list[str], str]] | None = None if in_double else []
+            split = None if in_double else []
             end, written = self.value(i, i + 2, w.subs, split)
             if split:
-                w.splits[len(w.chars)] = split[0][0]
+                w.splits[len(w.chars)] = _split_words(split[0])
             w.chars.append("${" + written)
             w.plain = False
             return end
@@ -678,7 +807,8 @@ class _Sh(_Reader):
     def closing(self, i: int) -> int:
         """Where the `)` closing a substitution whose text starts at `i` is, read as the
         shell reads it; the end when none closes it."""
-        return _Sh(self.t, self.marks, self.n).read(i, close=True)
+        return _Sh(self.t, self.marks, self.n, self.lines,
+                   discarded=True).read(i, close=True)
 
     def backtick(self, i: int, *, in_double: bool) -> int:
         self.mark("backtick", i)
@@ -758,62 +888,57 @@ class _Sh(_Reader):
         return n, "".join(out)
 
     def value(self, open_position: int, i: int, subs: list[str],
-              split: list[tuple[list[str], str]] | None = None) -> tuple[int, str]:
+              split: list[_Split] | None = None) -> tuple[int, str]:
         """A `${...}` opened at `open_position`, from just inside its brace: where it ends
         and its text from `i` as written, each substitution in it a NUL (its text joins
         `subs`).
 
         Given a `split` list, a closed `${...}` whose operator bash splits its default or
-        alternate for (`_SPLIT_VALUE`) adds to it that text's words and the text itself,
-        quotes taken off and each substitution a NUL. The words are split at its unquoted
-        blanks; one that starts or ends with a blank comes with an empty word there, so
-        the word around it is joined only where bash joins it. With `=` or `:=` bash
-        splits the value it assigned, so a quoted blank splits too. A `${...}` of this kind
-        inside it gives its own words where it stands outside quotes, and its text as one
-        piece inside them; any other `${...}` inside it is kept as written."""
+        alternate for (`_SPLIT_VALUE`) adds to it a `_Split` that holds the parts of that
+        text in order, each a (kind, text) pair, a `_Split` or a list of pairs, with
+        quotes taken off and each substitution a NUL. Its blanks are parts of their own
+        kind; one that starts or ends with a blank comes with an empty word there when
+        its words are made, so the word around it is joined only where bash joins it.
+        With `=` or `:=` bash splits the value it assigned, so a quoted blank splits
+        too. A `${...}` of this kind inside it stands as its own `_Split` where it
+        stands outside quotes, and as one part of a quoted run's list inside them; any
+        other `${...}` inside it is kept as written."""
         t, n = self.t, self.n
         out: list[str] = []
-        found = _SPLIT_VALUE.match(t, i, n) if split is not None else None
-        words_from = found.end() if found else n
-        words = [""]
-        apart = False
-        assigned: list[str] = []
-
-        def put(text: str, *more: str) -> None:
-            nonlocal apart
-            if apart:
-                words.append("")
-                apart = False
-            words[-1] += text
-            words.extend(more)
+        found, words_from = None, n
+        if split is not None:
+            head = _SUBSCRIPTED.match(t, i, n)
+            if head:
+                j = self.lines.bracket(head.end())
+                got = _SPLIT_OPERATOR.match(t, j + 1, n) if j < n and t[j] == "]" else None
+                if got:
+                    found, words_from = _Split(assigns=got.group().endswith("=")), got.end()
+            else:
+                got = _SPLIT_VALUE.match(t, i, n)
+                if got:
+                    found, words_from = _Split(assigns=got.group().endswith("=")), got.end()
+        parts = found.parts if found else []
 
         while i < n:
             c = t[i]
             reading = i >= words_from
             start = len(out)
             if reading and t.startswith("${", i):
-                inner: list[tuple[list[str], str]] = []
+                inner: list[_Split] = []
                 i, written = self.value(i, i + 2, subs, inner)
                 out.append("${" + written)
-                if inner:
-                    put(*inner[0][0])
-                    assigned.append(inner[0][1])
-                else:
-                    put(out[-1])
-                    assigned.append(out[-1])
+                parts.append(("text", inner[0] if inner else out[-1]))
                 continue
             j = self.inner_expansion(i, subs, out)
             if j is not None:
                 if reading:
-                    put("".join(out[start:]))
-                    assigned.append("".join(out[start:]))
+                    parts.append(("text", "".join(out[start:])))
                 i = j
                 continue
             if c == "\\" and i + 1 < n:
                 out.append(t[i:i + 2])
                 if reading and t[i + 1] != "\n":
-                    put(t[i + 1])
-                    assigned.append(t[i + 1])
+                    parts.append(("text", t[i + 1]))
                 i += 2
                 continue
             if c == "'":
@@ -821,43 +946,34 @@ class _Sh(_Reader):
                 j = n - 1 if j < 0 else j
                 out.append(t[i:j + 1])
                 if reading:
-                    put(t[i + 1:j])
-                    assigned.append(t[i + 1:j])
+                    parts.append(("text", t[i + 1:j]))
                 i = j + 1
                 continue
             if c == '"':
-                piece: list[str] = []
+                piece: list[tuple[str, str | _Split]] = []
                 i = self.value_double(i, subs, out, piece if reading else None)
                 if reading:
-                    put("".join(piece))
-                    assigned.append("".join(piece))
+                    parts.append(("quoted", piece))
                 continue
             out.append(c)
             i += 1
             if c == "}":
                 if found and split is not None:
-                    text = "".join(assigned)
-                    if found.group().endswith("="):
-                        split.append((_BLANK_RUN.split(text), text))
-                    else:
-                        split.append((words + [""] if apart else words, text))
+                    split.append(found)
                 return i, "".join(out)
             if reading:
-                assigned.append(c)
-                if c in _BLANKS:
-                    apart = True
-                else:
-                    put(c)
+                parts.append(("blank" if c in _BLANKS else "text", c))
         self.mark("unclosed", open_position)
         return n, "".join(out)
 
     def value_double(self, i: int, subs: list[str], out: list[str],
-                     piece: list[str] | None = None) -> int:
+                     piece: list[tuple[str, str | _Split]] | None = None) -> int:
         """A `"..."` inside `${...}` at `i`, read as `double` reads one, so a `'` or `}`
         in it is an ordinary character: where it ends, with its text as written on `out`
-        and each substitution's text on `subs`. Given a `piece` list, its text as bash
-        gives it goes there too: escapes taken off, each substitution a NUL, and a
-        `${...}` whose default bash splits given as that default's text, unsplit."""
+        and each substitution's text on `subs`. Given a `piece` list, the parts of its
+        text as bash gives it go there too, each a (kind, text) pair whose text is a
+        string or a `_Split`: escapes taken off, each substitution a NUL, and a
+        `${...}` whose default bash splits standing as its own `_Split`."""
         t, n = self.t, self.n
         out.append('"')
         i += 1
@@ -871,7 +987,7 @@ class _Sh(_Reader):
                 out.append(t[i:i + 2])
                 if piece is not None:
                     d = t[i + 1]
-                    piece.append(("" if d == "\n" else d) if d in '$`"\\\n' else c + d)
+                    piece.append(("text", ("" if d == "\n" else d) if d in '$`"\\\n' else c + d))
                 i += 2
                 continue
             if c == "`":
@@ -881,24 +997,24 @@ class _Sh(_Reader):
                 subs.append(text)
                 out.append("\0")
                 if piece is not None:
-                    piece.append("\0")
+                    piece.append(("text", "\0"))
                 i = j
                 continue
             if piece is not None and t.startswith("${", i):
-                inner: list[tuple[list[str], str]] = []
+                inner: list[_Split] = []
                 i, written = self.value(i, i + 2, subs, inner)
                 out.append("${" + written)
-                piece.append(inner[0][1] if inner else out[-1])
+                piece.append(("text", inner[0] if inner else out[-1]))
                 continue
             j = self.inner_expansion(i, subs, out) if c == "$" else None
             if j is not None:
                 if piece is not None:
-                    piece.append("".join(out[start:]))
+                    piece.append(("text", "".join(out[start:])))
                 i = j
                 continue
             out.append(c)
             if piece is not None:
-                piece.append(c)
+                piece.append(("text", c))
             i += 1
         return n
 
@@ -973,17 +1089,12 @@ class _Sh(_Reader):
         t, n = self.t, self.n
         pending, self.heredocs = self.heredocs, []
         for r, delim, quoted in pending:
-            start = j = i
-            found = False
-            while j < n:
+            start = i
+            j = self.lines.closing(i, n, delim, strip=r.strip)
+            if j >= 0:
                 k = t.find("\n", j, n)
-                stop = n if k < 0 else k
-                line = t[j:stop]
-                if (line.lstrip("\t") if r.strip else line) == delim:
-                    body_end, i, found = j, (n if k < 0 else k + 1), True
-                    break
-                j = n if k < 0 else k + 1
-            if not found:
+                body_end, i = j, (n if k < 0 else k + 1)
+            else:
                 body_end = i = n
                 self.mark("unclosed", r.position)
             self.take_body(r, start, body_end, quoted=quoted)
@@ -999,12 +1110,14 @@ class _Sh(_Reader):
         t = self.t
         r.body = t[start:end]
         # For `<<-` the shell drops the leading tabs of each body line before it reads it.
+        # A reader only finding a substitution's end keeps its bodies unread, so it
+        # leaves that work undone.
         if quoted:
-            r.input = _untab(r.body) if r.strip else r.body
+            r.input = _untab(r.body) if r.strip and not self.discarded else r.body
             return
         # An unquoted body as the shell expands it: only `$`, backticks and `\\` act. Its
         # substitutions are found by a reader of the body alone, which marks nothing.
-        body = _Sh(t, [], end)
+        body = _Sh(t, [], end, self.lines)
         out: list[str] = []
         i = start
         while i < end:
@@ -1024,7 +1137,7 @@ class _Sh(_Reader):
                 out.append(c)
                 i += 1
                 continue
-            out.append(_untab(t[i:j]) if r.strip else t[i:j])
+            out.append(_untab(t[i:j]) if r.strip and not self.discarded else t[i:j])
             i = j
         r.input = "".join(out)
 
@@ -1075,18 +1188,39 @@ class _Ps(_Reader):
         """Add `sw`, split where an assignment's operator is written against what follows
         it (`$x=Stop-Process`, `$x =Stop-Process`): PowerShell ends a variable at `=`, so
         the pipeline after it starts a word of its own."""
-        while end is not None and _ps_targets_only([w.text for w in self.cur.words]):
-            cut = _ps_assignment_cut(sw.text, first=not self.cur.words)
-            if cut is None or self.t[sw.position:sw.position + cut] != sw.text[:cut]:
+        text, at = sw.text, 0
+        while end is not None and self.targets:
+            cut = _ps_cut(text, at, first=not self.cur.words)
+            if cut is None or not self.t.startswith(text[at:cut], sw.position + at):
                 break
-            position = sw.position + cut
-            rest = sw.text[cut:]
+            self.take(_shell_word(text[at:cut], sw.position + at, (), is_sub=False), plain=True)
+            at = cut
+        if at:
+            position, rest = sw.position + at, text[at:]
             is_sub = (rest == "\0" and len(sw.subs) == 1
                       and self.whole_sub(self.t[position:end]))
-            super().add_word(_shell_word(sw.text[:cut], sw.position, (), is_sub=False),
-                             plain=True)
             sw = _shell_word(rest, position, sw.subs, is_sub=is_sub, kept=sw._kept_escape)
+        self.take(sw, plain=plain, end=end)
+
+    targets, group_starts = True, True
+
+    def operator(self, op: str, position: int) -> None:
+        super().operator(op, position)
+        self.targets = self.group_starts = True
+
+    def take(self, sw: ShellWord, *, plain: bool, end: int | None = None) -> None:
+        """Add `sw` as it stands, and move on whether the words so far are assignments
+        and then targets only."""
         super().add_word(sw, plain=plain, end=end)
+        word, first = sw.text, self.group_starts
+        if not self.targets:
+            return
+        if not first and word in _PS_ASSIGNMENTS:
+            self.group_starts = True
+        elif not _ps_target_piece(word, first=first):
+            self.targets = False
+        else:
+            self.group_starts = word.lstrip(",").endswith(_PS_ASSIGNMENTS)
 
     def read(self, i: int, *, close: bool = False) -> int:
         t, n = self.t, self.n
@@ -1495,6 +1629,27 @@ def _ps_assignment_cut(word: str, *, first: bool) -> int | None:
         for op in _PS_ASSIGNMENTS:
             if word.startswith(op, position) and position + len(op) < len(word):
                 return position + len(op) if position else None
+        if ch == "=":
+            return None
+    return None
+
+
+def _ps_cut(word: str, at: int, *, first: bool) -> int | None:
+    """`_ps_assignment_cut` of `word` from `at`, as a place in `word`."""
+    n = len(word)
+    if not first:
+        for op in _PS_ASSIGNMENTS:
+            if word.startswith(op, at) and n > at + len(op):
+                return at + len(op)
+    if not word.startswith(("$", "["), at):
+        return None
+    for position in range(at, n):
+        ch = word[position]
+        if ch in "\0\"' \t":
+            return None
+        for op in _PS_ASSIGNMENTS:
+            if word.startswith(op, position) and position + len(op) < n:
+                return position + len(op) if position > at else None
         if ch == "=":
             return None
     return None

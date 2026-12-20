@@ -346,10 +346,13 @@ def test_item_notes_name_each_entry_the_sentences_name(lo):
         ("hook", "guard-rm", "codex", "trust"),
         ("hook", "guard-rm", "codex", "unconfirmed"),
         ("hook", "guard-rm", "opencode", "no-hooks"),
+        ("hook", "guard-rm", "pi", "writes-nothing"),
         ("permissions", "git-reads", "codex", "unconfirmed"),
         ("permissions", "ls-reads", "codex", "unconfirmed"),
         ("permissions", "git-reads", "opencode", "unconfirmed"),
         ("permissions", "ls-reads", "opencode", "unconfirmed"),
+        ("permissions", "git-reads", "pi", "writes-nothing"),
+        ("permissions", "ls-reads", "pi", "writes-nothing"),
         ("mcp", "docs", "opencode", "unconfirmed"),
     }
     # The sentences stay for the terminal.
@@ -395,7 +398,7 @@ def test_each_global_file_says_what_loadout_adds_there(lo):
     done = install.status_plan()
     forms = {f["harness"]: f["form"]
              for f in install.global_preview_of(done.plan, done.run)["files"]}
-    assert forms == {"claude": "line", "codex": "block"}
+    assert forms == {"claude": "line", "codex": "block", "pi": "block"}
     codex = harness.global_file("codex")
     codex.parent.mkdir(parents=True, exist_ok=True)
     codex.write_text("theirs\n")
@@ -403,4 +406,4 @@ def test_each_global_file_says_what_loadout_adds_there(lo):
     done = install.status_plan()
     forms = {f["harness"]: f["form"]
              for f in install.global_preview_of(done.plan, done.run)["files"]}
-    assert forms == {"claude": "placed", "codex": "left"}
+    assert forms == {"claude": "placed", "codex": "left", "pi": "placed"}

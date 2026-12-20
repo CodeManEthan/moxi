@@ -27,7 +27,7 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from test_browser_list import env_of, sid
+from test_browser_list import clock_pattern, env_of, in_zone, sid
 from test_browser_running import running_topic
 from test_browser_transcript import named
 
@@ -107,6 +107,8 @@ def seed(env: dict[str, str]) -> None:
 @pytest.fixture(scope="module")
 def full_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("full")))
+    # Times are shown in the zone the shell's time setting names.
+    in_zone(shell)
     seed(shell.env)
     return shell
 
@@ -136,8 +138,10 @@ def at_phone(page: Any, ui_width_check) -> None:
 
 
 @pytest.mark.skipif(not (has("comms") and has("launcher")), reason="comms and launcher are not installed")
-def test_a_running_bound_session_heads_with_its_name_where_and_launch(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_running_bound_session_heads_with_its_name_where_and_launch(full_shell, ui_contexts, ui_times,
+                                                                      ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
+    clock = clock_pattern(ui_times)
     stubs = Stubs(page)
     stubs.spans = [{"qualified": "builder-1@atlas", "from": time.time() - 600, "until": None},
                    {"qualified": "atlas-lead@atlas", "from": time.time() - 900, "until": time.time() - 600}]
@@ -148,10 +152,11 @@ def test_a_running_bound_session_heads_with_its_name_where_and_launch(full_shell
     expect(top.locator('[data-line="name"]')).to_have_text("builder-1@atlas")
     expect(top.locator('[data-line="where"]')).to_have_text("slot 2 · atlas")
     expect(top.locator('[data-line="session"]')).to_have_text(
-        re.compile(rf"^claude · claude-model-y · effort high · started (?:today|yesterday) {T} · 7 prompts$"))
+        re.compile(rf"^claude · claude-model-y · effort high · started (?:today|yesterday) {clock} · 7 prompts$"))
     if has("usage"):
         expect(top.locator('[data-line="usage"]')).to_have_text(" · $4.13 · context 61,200 of 200,000 tokens")
-    expect(top.locator('[data-line="cache"]')).to_have_text(re.compile(rf"^warm until (?:today )?{T}$"))
+    expect(top.locator('[data-line="cache"]')).to_have_text(re.compile(rf"^warm until (?:tomorrow )?{clock}$"))
+    ui_times.check(top)
     expect(top.locator('[data-part="state"] moxi-launcher-state')).to_have_count(1)
     # A launch runs it, so there is nothing to resume.
     expect(top.locator('[data-line="resume"]')).to_have_count(0)
@@ -162,8 +167,8 @@ def test_a_running_bound_session_heads_with_its_name_where_and_launch(full_shell
 
 
 @pytest.mark.skipif(not has("comms"), reason="comms is not installed")
-def test_a_session_comms_never_bound_keeps_the_lists_name_and_offers_resume(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_session_comms_never_bound_keeps_the_lists_name_and_offers_resume(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     Stubs(page)
     panel = open_page(page)
     top = head(panel)
@@ -177,10 +182,11 @@ def test_a_session_comms_never_bound_keeps_the_lists_name_and_offers_resume(full
     expect(top.locator('[data-part="state"] > *')).to_have_count(0)
     at_phone(page, ui_width_check)
     expect(top.locator('[data-line="session"]')).to_contain_text(" · 7 prompts")
+    ui_times.check(page)
 
 
-def test_a_session_with_no_count_of_prompts_leaves_the_count_out(full_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_session_with_no_count_of_prompts_leaves_the_count_out(full_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(full_shell).pages[0]
     Stubs(page)
 
     def no_count(route: Any) -> None:
@@ -196,21 +202,23 @@ def test_a_session_with_no_count_of_prompts_leaves_the_count_out(full_shell, ui_
         re.compile(rf"^claude · claude-model-x · started (?:today|yesterday) {T}$"))
     at_phone(page, ui_width_check)
     expect(top.locator('[data-line="session"]')).not_to_contain_text("prompt")
+    ui_times.check(page)
 
 
 @pytest.mark.skipif(not has("comms"), reason="comms is not installed")
-def test_a_failed_name_read_drops_only_the_name(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_a_failed_name_read_drops_only_the_name(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell).pages[0]
     stubs = Stubs(page)
     stubs.name_status = 500
     panel = open_page(page)
     expect(head(panel).locator('[data-line="name"]')).to_have_text("fix-tooltips")
     expect(head(panel).locator('[data-line="session"]')).to_be_visible()
     expect(panel.locator('li.msg[data-role="user"]')).to_have_count(5)
+    ui_times.check(page)
 
 
-def test_a_small_install_reads_no_other_module_and_draws_none_of_their_facts(small_shell, ui_contexts, ui_width_check):
-    page = ui_contexts(small_shell).pages[0]
+def test_a_small_install_reads_no_other_module_and_draws_none_of_their_facts(small_shell, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context(small_shell).pages[0]
     asked: list[str] = []
     page.on("request", lambda request: asked.append(request.url))
     panel = open_page(page)
@@ -226,3 +234,4 @@ def test_a_small_install_reads_no_other_module_and_draws_none_of_their_facts(sma
     at_phone(page, ui_width_check)
     expect(top.locator('[data-line="session"]')).to_contain_text(" · 7 prompts")
     assert not [url for url in asked if any(f"/m/{name}/api/" in url for name in OTHERS)]
+    ui_times.check(page)

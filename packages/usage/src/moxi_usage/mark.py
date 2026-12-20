@@ -2,7 +2,9 @@
 
 turns calls `on_tool(event)` after each tool call it lets reach usage's row, in the
 session's endpoint, and `floor(event)` at each `ready` and after each call of the row, for
-the context below which the main loop's calls skip the row. `gone(event)` is called when
+the context below which the main loop's calls skip the row. `on_prompt(event)`, its prompt
+listener, gives the main session what still waits for it when a prompt comes before the
+next tool call. `gone(event)` is called when
 the endpoint is ending. turns may call `on_tool` on several threads at once.
 
 **Readers and purposes.** A reader is the main session or one of its agents; each has
@@ -39,10 +41,12 @@ context is its newest folded request's, and its thresholds are the live ones its
 gives (`thresholds.point`).
 
 turns hands the file the harness writes (`record_path`); the main session's source is
-built from it, or found by session id where a harness names no file. An agent's source is
-its own file: on Codex the event's `record_path` already is; elsewhere it is the
-session's `subagents()` entry for the agent. Each source is held per reader, with no
-size bound, so each later read sees the file as it has grown.
+built from it, or found by session id where a harness names no file. A harness usage
+has no reader for (`moxi_usage.harnesses.SESSIONS`) is one it knows nothing about: the
+listener answers None for it and its floor is `NEVER`. An agent's source is its own
+file: on Codex the event's `record_path` already is; elsewhere it is the session's
+`subagents()` entry for the agent. Each source is held per reader, with no size bound,
+so each later read sees the file as it has grown.
 
 **One step per reader.** A reader's read, fold and firing are one step under the
 reader's own lock, which a call takes without waiting: a call that finds it held skips
@@ -85,10 +89,22 @@ them twice would be wrong: a crossing is fired once its handlers have run, and t
 stop's latch is written when it fires. Their lines (the handlers' and the stop text)
 join the waiting lines when the answer can't go out in time.
 
+**A crossing's line comes once, whatever went wrong the first time.** A handler still at
+work when its wait is over is not asked again: its thread adds the late line to the
+waiting lines, as that crossing's own. A handler that raised is asked again with the same
+crossing on the next call, `HANDLER_TRIES` times in all, and then one log line says its
+line is lost and why. One that answers None has nothing to say and is settled. All of it
+ends when the crossing re-arms: its waiting lines are dropped, a later answer is dropped
+too, both logged, and the next rise asks the handlers again. While no reading tells
+whether the crossing still stands (the main reader is catching up, or no request was read
+since a compaction or a clear) its lines stay waiting and no handler is asked again. One
+way to lose a line is left: turns lets go of the call in the instant between the last
+look at the deadline and the answer's return, and nothing here can see that.
+
 **State.** In memory per session, in the endpoint's process, and in the session's file
 `STATE/usage/marks/<harness>-<session_id>.json` (written with `moxi.files.update`): the
-fired notice and crossing (on a firing and on a re-arm) and the waiting lines (when one is
-added and when they are sent), so an endpoint that starts again neither fires twice nor
+fired notice and crossing (on a firing and on a re-arm), the waiting lines (when one is
+added and when they are sent) and what the fired crossing still owes (`owed`), so an endpoint that starts again neither fires twice nor
 loses a line. At most `WAITING_CHARS` characters of waiting lines are kept, the newest;
 older ones are dropped, and the answer that sends the rest starts with one line saying
 how many were dropped. `gone` deletes the files of the sessions the endpoint held, and the
@@ -110,7 +126,7 @@ latched or off, it is `NEVER`, since the listener has nothing to do. turns reads
 floor again at each `ready` and after each call.
 
 **Fail open.** Every error is logged once per kind and the listener answers None. A
-crossing handler's error, or one that runs past `marks.handler_wait_ms`, costs only its
+crossing handler's error, or one that runs past `marks.handler_wait_ms`, holds up only its
 own line.
 """
 
@@ -162,6 +178,9 @@ COMMIT_MARGIN_S = 0.05
 #: The most characters of waiting lines a session keeps (each line's own, and one for
 #: each line break between them); the oldest are dropped first.
 WAITING_CHARS = 4000
+#: How many times one crossing handler is asked about one crossing, the first ask included,
+#: before its line is given up as lost.
+HANDLER_TRIES = 3
 #: The share of a session's context window no mark may pass.
 WINDOW_SHARE = 0.9
 #: The logger a problem goes to.
@@ -285,13 +304,36 @@ class _Reader:
                 if p.fired_at is not None}
 
 
+class _Owed:
+    """What one crossing still owes its session, kept until the crossing re-arms. `tries`
+    counts the asks of each handler that has not answered yet, `asking` names those being
+    asked now (one that ran past its wait among them), and `lines` are the crossing's own
+    among the session's waiting lines."""
+
+    __slots__ = ("crossing", "tries", "asking", "lines")
+
+    def __init__(self, crossing: Crossing):
+        self.crossing = crossing
+        self.tries: dict[str, int] = {}
+        self.asking: set[str] = set()
+        self.lines: list[str] = []
+
+    def is_open(self) -> bool:
+        return bool(self.tries or self.lines)
+
+    def as_record(self) -> dict:
+        return {"crossing": self.crossing.as_dict(), "tries": dict(self.tries),
+                "lines": list(self.lines)}
+
+
 class _Session:
     """One session's readers. `readies` counts the `ready` events that may start a cycle
     unseen; `unsettled` is the count at the newest one still waiting for a step whose read
-    began after it, else None."""
+    began after it, else None, and `cycle_at` that one's time. `owed` is the fired
+    crossing's account, None while the crossing is armed."""
 
     __slots__ = ("harness", "session_id", "lock", "source", "readers", "pending", "dropped",
-                 "readies", "unsettled")
+                 "readies", "unsettled", "cycle_at", "owed")
 
     def __init__(self, harness: str, session_id: str):
         self.harness = harness
@@ -303,6 +345,8 @@ class _Session:
         self.dropped = 0                     # how many older lines the cap has dropped
         self.readies = 0
         self.unsettled: int | None = None
+        self.cycle_at: float | None = None
+        self.owed: _Owed | None = None
 
     def reader(self, agent_id: str | None) -> _Reader:
         found = self.readers.get(agent_id)
@@ -310,21 +354,65 @@ class _Session:
             found = self.readers[agent_id] = _Reader(agent_id)
         return found
 
-    def wait(self, lines: list[str]) -> None:
-        """Add `lines` to the waiting lines, cut to `WAITING_CHARS`. Hold `lock`."""
+    def wait(self, lines: list[str], owed: _Owed | None = None) -> None:
+        """Add `lines` to the waiting lines, cut to `WAITING_CHARS`; with `owed`, as that
+        crossing's own. Hold `lock`."""
         self.pending, dropped = waiting_cut(self.pending + lines)
         self.dropped += dropped
+        if owed is not None:
+            owed.lines += lines
+        if self.owed is not None:
+            for line in [line for line in self.owed.lines if line not in self.pending]:
+                self.owed.lines.remove(line)
+                _warn(f"a crossing's line of {len(line)} characters is lost past the waiting "
+                      "lines' cap")
+
+    def is_current(self) -> bool:
+        """Whether the main reader's newest reading tells if the fired crossing still
+        stands: it has caught up, and no compaction or clear came after the request it
+        read last. Hold `lock`."""
+        main = self.readers.get(None)
+        if main is None or not main.caught_up or self.unsettled is not None:
+            return False
+        return self.cycle_at is None or main.at is None or main.at >= self.cycle_at
+
+    def _held(self) -> list[str]:
+        """The waiting lines that can't go out yet: the crossing's own, while no reading
+        says whether it still stands. Hold `lock`."""
+        if self.owed is None or not self.owed.lines or self.is_current():
+            return []
+        return list(self.owed.lines)
+
+    def sendable(self) -> bool:
+        """True while a line waits that can go out now. Hold `lock`."""
+        return bool(self.dropped) or len(self.pending) > len(self._held())
 
     def take(self) -> list[str]:
-        """The waiting lines to send, the cut line first when lines were dropped, and
-        none left waiting. Hold `lock`."""
-        out = ([cut_line(self.dropped)] if self.dropped else []) + self.pending
-        self.pending, self.dropped = [], 0
+        """The waiting lines to send, the cut line first when lines were dropped; only
+        those that can't go out yet are left waiting. Hold `lock`."""
+        held = self._held()
+        out = ([cut_line(self.dropped)] if self.dropped else [])
+        out += [line for line in self.pending if line not in held]
+        self.pending, self.dropped = held, 0
+        if self.owed is not None:
+            self.owed.lines = list(held)
         return out
 
     def waiting(self) -> bool:
         """True while a line waits. Hold `lock`."""
         return bool(self.pending or self.dropped)
+
+    def forget_crossing(self) -> None:
+        """The crossing is over (its context fell below the mark): end its account and drop
+        its waiting lines. Hold `lock`."""
+        owed, self.owed = self.owed, None
+        if owed is None or not owed.is_open():
+            return
+        for line in owed.lines:
+            if line in self.pending:
+                self.pending.remove(line)
+        _warn("the context fell below the crossing mark before its line went out; the next "
+              "rise past the mark asks the handlers again")
 
 
 def waiting_cut(lines: list[str]) -> tuple[list[str], int]:
@@ -453,9 +541,26 @@ def _load(session: _Session) -> None:
                     held.fired_at = float(rec["fired_at"])
                     held.tokens, held.threshold = rec.get("tokens"), rec.get("threshold")
                     held.model = rec.get("model")
+            session.owed = _owed_of(session, doc.get("owed"))
     except Exception:  # noqa: BLE001 - fail open: the file is a guard, not the state
         _fail("load", "the fired marks on disk could not be read; this session starts "
                       "with none, or with the waiting lines alone")
+
+
+def _owed_of(session: _Session, rec) -> _Owed | None:
+    """The fired crossing's account from its record `rec`; None unless it is the account of
+    the crossing the main reader holds fired."""
+    main = session.readers.get(None)
+    held = main.purposes.get(CROSSING) if main is not None else None
+    if held is None or held.fired_at is None or not isinstance(rec, dict):
+        return None
+    crossing = Crossing(**rec["crossing"])
+    if (crossing.mark, crossing.at) != (held.mark, held.fired_at):
+        return None
+    owed = _Owed(crossing)
+    owed.tries = {str(name): int(tries) for name, tries in rec["tries"].items()}
+    owed.lines = [line for line in rec["lines"] if line in session.pending]
+    return owed
 
 
 def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> None:
@@ -474,6 +579,8 @@ def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> Non
         with session.lock:
             fired = reader.fired()
             lines, dropped = list(session.pending), session.dropped
+            owed = session.owed
+            owing = owed.as_record() if owed is not None and owed.is_open() else None
         doc = None
         if old is not None:
             try:
@@ -491,6 +598,10 @@ def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> Non
             doc["waiting"] = {"lines": lines, "dropped": dropped}
         else:
             doc.pop("waiting", None)
+        if owing is not None:
+            doc["owed"] = owing
+        else:
+            doc.pop("owed", None)
         doc.update({"schema": SCHEMA, "harness": session.harness,
                     "session_id": session.session_id, "marks": marks,
                     "updated_at": now, "readers": readers})
@@ -523,6 +634,14 @@ def in_time(event) -> bool:
 
 def _text(value) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def _reads(harness: str) -> bool:
+    """Whether usage reads `harness`'s session records. turns may name a harness usage
+    has no reader for; its sessions have no context to read and no mark to fire."""
+    from .harnesses import SESSIONS
+
+    return harness in SESSIONS
 
 
 def _main_source(session: _Session, event):
@@ -717,7 +836,7 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
     the event's `deadline` is read on `time.monotonic()`."""
     harness = _text(getattr(event, "harness", None))
     session_id = _text(getattr(event, "session_id", None))
-    if harness is None or session_id is None:
+    if harness is None or session_id is None or not _reads(harness):
         return None
     if now is None:
         import time
@@ -735,25 +854,31 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
     due: tuple | None = None                     # the notice to send: (mark, tokens, ...)
     crossed: Crossing | None = None
     stopped: str | None = None
-    changed = False
+    changed = stepped = False
     if reader.lock.acquire(blocking=False):  # held: this call answers the waiting lines
+        stepped = True
         try:
             due, crossed, stopped, changed = _step(session, reader, event, wanted, stop,
                                                    now)
         finally:
             reader.lock.release()
-    if changed:
+    owed, entries = _due(session, crossed) if stepped and CROSSING in wanted else (None, [])
+    if changed or entries:
         _save(session, reader, marks, now)
-    handed = run_handlers(crossed) if crossed is not None else []
-    acted = handed + ([stopped] if stopped else [])
+    handed = _ask(session, reader, owed, entries, marks, now)
     if not in_time(event):                       # turns would drop the answer
-        if acted:
-            with session.lock:
-                session.wait(acted)
+        with session.lock:
+            handed = _standing(session, owed, handed)
+            if handed:
+                session.wait(handed, owed)
+            if stopped:
+                session.wait([stopped])
+        if entries or stopped:
             _save(session, reader, marks, now)
         return None
     own: str | None = None
     with session.lock:
+        handed = _standing(session, owed, handed)
         if due is not None:
             mark, tokens, limit, shown, when = due
             held = reader.purpose(NOTICE, mark)
@@ -767,12 +892,50 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
             own = ". ".join([own, *handed])      # one line: the notice, then each handler's
             handed = []
         lines = ([own] if own else []) + handed + ([stopped] if stopped else [])
-        sent = agent_id is None and session.waiting()
+        sent = agent_id is None and session.sendable()
         if sent:
             lines.extend(session.take())
-    if own is not None or sent:
+    if own is not None or sent or entries:
         _save(session, reader, marks, now)
     return "\n".join(lines) if lines else None
+
+
+def on_prompt(event) -> str | None:
+    """turns' prompt listener: what the fired crossing still owes and the lines that wait
+    for the main session, when a prompt comes before the next tool call. It reads no
+    record and fires nothing; else None."""
+    try:
+        env = _env(event)
+        notice, crossing = selected(env)
+        if notice is None and crossing is None and stop_selected(env) is None:
+            return None
+        harness = _text(getattr(event, "harness", None))
+        session_id = _text(getattr(event, "session_id", None))
+        if (getattr(event, "agent_id", None) is not None or harness is None
+                or session_id is None or not _reads(harness)):
+            return None
+        import time
+
+        now = time.time()
+        marks = {NOTICE: notice or OFF, CROSSING: crossing or OFF}
+        session = _session(harness, session_id)
+        with session.lock:
+            reader = session.reader(None)
+        owed, entries = _due(session, None) if crossing is not None else (None, [])
+        if entries:
+            _save(session, reader, marks, now)
+        handed = _ask(session, reader, owed, entries, marks, now)
+        with session.lock:
+            lines = _standing(session, owed, handed)
+            sent = session.sendable()
+            if sent:
+                lines = lines + session.take()
+        if entries or sent:
+            _save(session, reader, marks, now)
+        return "\n".join(lines) if lines else None
+    except Exception:  # noqa: BLE001 - the listener fails open
+        _fail("prompt", "the lines waiting for the session could not be given at a prompt")
+        return None
 
 
 def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
@@ -816,6 +979,8 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
                     if fired_at is not None and tokens < fired_at:
                         held.fired_at = held.tokens = held.threshold = held.model = None
                         changed = True
+                        if name == CROSSING:
+                            session.forget_crossing()
                     continue
                 if limit is None or tokens < limit:
                     continue
@@ -827,6 +992,8 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
                 changed = True
                 crossed = Crossing(session.harness, session.session_id, mark, tokens,
                                    limit, shown, when)
+                session.forget_crossing()        # one of another mark, if any
+                session.owed = _Owed(crossed)
         if stop is not None:
             stopped = _stop(session, stop, tokens, shown, when, _env(event),
                             found.marks[stop].tokens)
@@ -878,6 +1045,8 @@ def floor(event) -> int:
         session_id = _text(getattr(event, "session_id", None))
         if harness is None or session_id is None:
             return 0
+        if not _reads(harness):
+            return NEVER                         # no records to read, nothing to fire
         if stop is not None:
             from . import stop as stopping
 
@@ -888,9 +1057,12 @@ def floor(event) -> int:
         session = _session(harness, session_id)
         if (getattr(event, "event", None) == "ready"
                 and getattr(event, "source", None) in CYCLE_READY_SOURCES):
+            import time
+
             with session.lock:
                 session.readies += 1
                 session.unsettled = session.readies
+                session.cycle_at = time.time()
             return 0
         wanted = [(name, mark) for name, mark in ((NOTICE, notice), (CROSSING, crossing))
                   if mark is not None]
@@ -926,17 +1098,22 @@ def gone(event) -> None:
         if harness is not None and session_id is not None:
             held.add((harness, session_id))
         for h, sid in held:
-            path = state_file(h, sid)
-            if path is None:
-                continue
-            for target in (path, path.with_name(path.name + ".lock")):
-                try:
-                    os.remove(target)
-                except FileNotFoundError:
-                    pass
+            _delete(h, sid)
     except Exception:  # noqa: BLE001 - fail open
         _fail("gone", "the fired marks could not be deleted; the doctor sweeps them")
     return None
+
+
+def _delete(harness: str, session_id: str) -> None:
+    """Delete one session's file and its lock file, where they are there."""
+    path = state_file(harness, session_id)
+    if path is None:
+        return
+    for target in (path, path.with_name(path.name + ".lock")):
+        try:
+            os.remove(target)
+        except FileNotFoundError:
+            pass
 
 
 # --- crossing handlers ------------------------------------------------------------------
@@ -964,11 +1141,111 @@ def handler_wait() -> float:
         return 0.2
 
 
-def run_handlers(crossing: Crossing, *, wait: float | None = None) -> list[str]:
-    """Call each crossing handler with `crossing`, one after another, each on a thread of
-    its own waited on for at most `wait` seconds (`marks.handler_wait_ms`). Returns the
-    lines they gave, in order. A handler that raises, overruns or answers something other
-    than text costs only its own line, and is logged.
+def _due(session: _Session, crossed: Crossing | None) -> tuple[_Owed | None, list]:
+    """The fired crossing's account and the handlers to ask now, each counted as asked:
+    every handler for `crossed`, the crossing that fired on this call, else those that
+    raised on an earlier ask, once a reading says the crossing still stands."""
+    with session.lock:
+        owed = session.owed
+        if owed is None or (crossed is None and not owed.tries):
+            return owed, []
+    try:
+        entries = handlers()
+    except Exception as exc:  # noqa: BLE001 - no handlers is no lines
+        _warn(f"the crossing handlers could not be listed, {_described(exc)}; a crossing at "
+              f"{owed.crossing.tokens} tokens is told to none")
+        return owed, []
+    with session.lock:
+        if session.owed is not owed or (crossed is not None and owed.crossing is not crossed):
+            return owed, []
+        if crossed is not None:
+            owed.tries = {_name(entry): 0 for entry in entries}
+        elif not session.is_current():
+            return owed, []
+        due = [entry for entry in entries
+               if _name(entry) in owed.tries and _name(entry) not in owed.asking]
+        for name in {_name(entry) for entry in due}:
+            owed.tries[name] += 1
+            owed.asking.add(name)
+    return owed, due
+
+
+def _ask(session: _Session, reader: _Reader, owed: _Owed | None, entries: list,
+         marks: dict, now: float) -> list[str]:
+    """Ask the handlers `entries` about `owed`'s crossing and return the lines they gave in
+    time. One that answers later has its line added to the session's waiting lines from its
+    own thread, and one that raises is left owed until its tries are used up."""
+    if owed is None or not entries:
+        return []
+
+    def heard(name: str, line: str | None, fault: BaseException | None, *,
+              late: bool) -> None:
+        with session.lock:
+            owed.asking.discard(name)
+            tries = owed.tries.get(name, 0)
+            lost = fault is not None and tries >= HANDLER_TRIES
+            if fault is None or lost:
+                owed.tries.pop(name, None)
+            stands = session.owed is owed
+            if late and line and stands:
+                session.wait([line], owed)
+        if not stands:
+            if late and line:
+                _warn(f"crossing handler {name} answered after the context fell below the "
+                      "mark; its line is dropped")
+        elif lost:
+            _warn(f"crossing handler {name} raised on each of {tries} tries; its line for "
+                  f"the crossing at {owed.crossing.tokens} tokens is lost: "
+                  f"{_described(fault)}")
+        elif fault is not None:
+            _info(f"crossing handler {name} raised {_described(fault)}; it is asked again "
+                  "on the next call")
+        if late and stands and _is_live(session):
+            _save(session, reader, marks, now)
+            with _sessions_lock:
+                forgotten = (session.harness, session.session_id) not in _sessions
+            if forgotten:                        # `gone` came meanwhile: leave no file
+                _delete(session.harness, session.session_id)
+
+    return run_handlers(owed.crossing, entries=entries, heard=heard)
+
+
+def _standing(session: _Session, owed: _Owed | None, handed: list[str]) -> list[str]:
+    """`handed`, the lines just given for `owed`'s crossing, or none when that crossing
+    re-armed while its handlers ran. Hold `session.lock`."""
+    if not handed or session.owed is owed:
+        return handed
+    _warn("the context fell below the crossing mark while its handlers ran; their lines "
+          "are dropped")
+    return []
+
+
+def _is_live(session: _Session) -> bool:
+    """Whether this process still holds `session` (`gone` forgets it)."""
+    with _sessions_lock:
+        return _sessions.get((session.harness, session.session_id)) is session
+
+
+def _name(entry) -> str:
+    return getattr(entry, "name", "?")
+
+
+def _described(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+def run_handlers(crossing: Crossing, *, wait: float | None = None,
+                 entries: list | None = None, heard=None) -> list[str]:
+    """Call each crossing handler (or each of `entries`) with `crossing`, one after
+    another, each on a thread of its own waited on for at most `wait` seconds
+    (`marks.handler_wait_ms`). Returns the lines given in that time, in order. A handler
+    that raises, overruns or answers something other than text costs only its own line, and
+    is logged.
+
+    `heard(name, line, fault, late=...)` is told of every answer: its line or None, and what
+    the handler raised or None, which is then not logged here. An answer that comes after
+    the wait is told with `late` true, on the handler's own thread; without `heard` it is
+    lost.
 
     The bound is per handler, not over them all, and turns keeps its own bound over the
     whole listener call (`after_tool.wait_ms`, 300 ms by default). So two handlers that
@@ -978,46 +1255,68 @@ def run_handlers(crossing: Crossing, *, wait: float | None = None) -> list[str]:
     slow work detached."""
     import threading
 
-    try:
-        entries = handlers()
-    except Exception:  # noqa: BLE001 - no handlers is no lines
-        _fail("handlers", "the crossing handlers could not be listed")
-        return []
+    if entries is None:
+        try:
+            entries = handlers()
+        except Exception:  # noqa: BLE001 - no handlers is no lines
+            _fail("handlers", "the crossing handlers could not be listed")
+            return []
     if not entries:
         return []
     bound = handler_wait() if wait is None else wait
     lines: list[str] = []
     for entry in entries:
-        name = getattr(entry, "name", "?")
+        name = _name(entry)
+        gate = _thread.allocate_lock()           # over `box` and `left`
         box: list = []
+        left: list = []                          # filled once the wait is over
 
-        def call(entry=entry, box=box) -> None:
+        def call(entry=entry, name=name, gate=gate, box=box, left=left) -> None:
             try:
-                box.append((True, entry.load()(crossing)))
+                found = (_line_of(name, entry.load()(crossing)), None)
             except BaseException as exc:  # noqa: BLE001 - a handler's fault is its own
-                box.append((False, exc))
+                found = (None, exc)
+            with gate:
+                box.append(found)
+                late = bool(left)
+            if late and heard is not None:
+                heard(name, *found, late=True)
 
         worker = threading.Thread(target=call, daemon=True,
                                   name=f"usage-crossing-{name}")
-        worker.start()
-        worker.join(bound)
-        if not box:
-            _warn(f"crossing handler {name} did not answer within {int(bound * 1000)} ms; "
-                  "usage answers without its line")
-            continue
-        ok, value = box[0]
-        if not ok:
-            _warn(f"crossing handler {name} raised {type(value).__name__}: {value}; "
-                  "its line is left out")
-        elif value is None:
-            continue
-        elif isinstance(value, str):
-            if value.strip():
-                lines.append(value.strip())
+        try:
+            worker.start()
+        except RuntimeError as exc:              # no thread to be had
+            box.append((None, exc))
         else:
-            _warn(f"crossing handler {name} answered a {type(value).__name__}, not text; "
+            worker.join(bound)
+        with gate:
+            if not box:
+                left.append(True)
+        if left:
+            _warn(f"crossing handler {name} did not answer within {int(bound * 1000)} ms; "
+                  "usage answers this call without its line")
+            continue
+        line, fault = box[0]
+        if heard is not None:
+            heard(name, line, fault, late=False)
+        elif fault is not None:
+            _warn(f"crossing handler {name} raised {_described(fault)}; "
                   "its line is left out")
+        if line:
+            lines.append(line)
     return lines
+
+
+def _line_of(name: str, value) -> str | None:
+    """A handler's answer as its line, None when it has none to give."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    _warn(f"crossing handler {name} answered a {type(value).__name__}, not text; "
+          "its line is left out")
+    return None
 
 
 # --- logging ----------------------------------------------------------------------------
@@ -1039,6 +1338,12 @@ def _warn(message: str) -> None:
     import logging
 
     logging.getLogger(LOGGER).warning(message)
+
+
+def _info(message: str) -> None:
+    import logging
+
+    logging.getLogger(LOGGER).info(message)
 
 
 __all__ = [
@@ -1074,6 +1379,7 @@ __all__ = [
     "in_time",
     "notice_line",
     "observe",
+    "on_prompt",
     "on_tool",
     "read_record",
     "reset",

@@ -36,8 +36,8 @@ takes any object with the same methods, so a test gives it a stand-in.
 - `retest(place, values, report)` runs the setting's focused retest command from
   `place`, expanding the standalone `{tests}` word and writing its output to
   `retest.log`. It removes `report` first and holds the same check line as `local`,
-  admitted by `ci.retest.memory_mib` and capped at it as `local` is. Its result names
-  how the process ended.
+  admitted by `ci.retest`'s own `memory_mib` and `workers` and capped at that memory as
+  `local` is. Its result names how the process ended.
 - `read(place, commit)` reads a candidate's CI at `commit` as `check` reads it
   (`ci.read_runs`), by the workflows the setting gives candidates
   (`ci.Declared.candidate_workflows`), as one `Read`: the whole reading, `cancelled`
@@ -563,7 +563,8 @@ class QueueCi:
             return RetestRun(argv, 127, "could not start", 0.0,
                              str(self.local_log.with_name("retest.log")), {})
         ran = self._held_run(place, argv, timeout_s=declared.timeout_s,
-                             memory_mib=declared.memory_mib, step="queue.retest",
+                             memory_mib=declared.memory_mib, workers=declared.workers,
+                             step="queue.retest",
                              output=self.local_log.with_name("retest.log"), values=values,
                              limit_s=wait_s)
         return RetestRun(ran.argv, ran.exit_code, ran.ended, ran.duration_s, ran.output,

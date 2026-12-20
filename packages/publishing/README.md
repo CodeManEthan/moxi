@@ -307,7 +307,8 @@ Each tag pushed has every tag object of its chain read the same way: tagger and 
 through the message piece's sets and rules. A tag message gets neither the
 `repo/commit-rules` rules nor the leftover-key check, so a `Round:` trailer or a refused
 tag pattern in an annotated tag you write by hand goes public; `moxi publishing tag`
-writes a release tag's message from the CHANGELOG itself.
+writes a release tag's message from the CHANGELOG itself and its `--excuse` reasons,
+which the push piece reads like any tag message.
 
 The push piece asks for no word: the word is [push approval](#push-approval)'s. A repo
 whose push piece still holds the retired `word-required = true` has every push refused,
@@ -429,6 +430,7 @@ full-jobs = [                      # the jobs on the other systems that must pas
     "other (macos-latest)",
     "secrets-windows",
 ]
+excusable-systems = ["macos", "windows"]   # where a tag may excuse a failed job
 ```
 
 A package on `not-ready` is still built and tested; it moves to `ready` by its own commit
@@ -440,6 +442,11 @@ and `moxi-dev check` refuses it. Without `ready`, only `not-ready` counts.
 released, and the gate names the missing key. `full-jobs` names each job by its exact
 name, a matrix leg as GitHub shows it (`other (windows-latest)`), so a leg missing from
 the run refuses rather than passing on its siblings.
+`excusable-systems` names the systems, from `linux`, `macos` and `windows`, on which a
+tag may excuse a `full-jobs` job that did not pass. It defaults to none: left out or
+empty, every `full-jobs` job must pass. Which systems to list is your project's choice;
+a value that is not a list of those names refuses check 3. `check-job` is never
+excusable, whatever the setting says.
 
 ### The tag gate
 
@@ -454,7 +461,8 @@ version V:
    notes carry only the first);
 3. **main and green**: C is on the first-parent line of main, and GitHub has a run of
    `check-workflow` from a push to main at C in which `check-job` and every `full-jobs`
-   job concluded `success` (see [The jobs on other systems](#the-jobs-on-other-systems));
+   job concluded `success`, or was excused (see
+   [The jobs on other systems](#the-jobs-on-other-systems));
 4. **ready**: D is not on `not-ready` at C, and is on `ready` where the table keeps it;
 5. **siblings**: each requirement D places on another member admits at least one
    published version of it (an extra's are reported, not checked);
@@ -482,6 +490,20 @@ which is what GitHub's list of a run's jobs gives by default: a job re-run to gr
 counts as passed, and one that passed and then failed on a re-run counts as failed. When
 the check passes, each `full-jobs` job's conclusion goes in the gate's notes, which
 `moxi publishing tag` and `ci gate` print; when it refuses, the notes name each one too.
+
+A `full-jobs` job that did not pass may be excused, on a system `excusable-systems`
+names. The tag's message ends with one line per excused job, `Excused: JOB (REASON)`,
+JOB being the job's exact name and REASON public text such as a test name or an issue
+link. Check 3 takes the excuse only when the job's system is one `excusable-systems`
+names, and reads that system from the job's runner labels in GitHub's jobs list, never
+from its name: a label starting `ubuntu-`, `windows-` or `macos-`, or a self-hosted
+runner's `Linux`, `Windows` or `macOS` label, matched without regard to case. Labels that
+name no system, or more than one, refuse the excuse; two labels naming one system
+(`ubuntu-latest`, `ubuntu-24.04`) are one. A job missing from the run is never excused,
+since nothing tells its system: a rerun that runs it is the way through. Nor is
+`check-job`, or a job still running. An `Excused` line that names no `full-jobs` job
+excuses nothing, and the notes say so. Each job excused shows its reason in the gate's
+notes, in the release workflow's gate summary, and in the GitHub Release's notes.
 
 Only the names in `full-jobs` are read. Moxi's own list names every job of a whole run of
 `ci.yml` except its `pick` job and `check-job`, on Linux, Windows and macOS alike: the
@@ -560,11 +582,21 @@ each sibling it requires is published. Extras don't order the run.
 
 ### Making a release tag
 
-`moxi publishing tag PACKAGE [--rev REV] [--remote NAME]` runs the gate at REV (default:
-the tip of main as `refs/remotes/origin/<main>` has it, so fetch first) and, when every
-check passes, makes the annotated tag, whose message is the package's CHANGELOG section.
-It pushes nothing: `git push origin <tag>` does, and the push piece runs the gate again.
-It prints each check, and exits 3 when the gate refuses.
+`moxi publishing tag PACKAGE [--rev REV] [--remote NAME] [--excuse JOB=REASON]...` runs
+the gate at REV (default: the tip of main as `refs/remotes/origin/<main>` has it, so fetch
+first) and, when every check passes, makes the annotated tag, whose message is the
+package's CHANGELOG section. It pushes nothing: `git push origin <tag>` does, and the
+push piece runs the gate again. It prints each check, and exits 3 when the gate refuses.
+
+Each `--excuse` excuses one `full-jobs` job that did not pass
+([The jobs on other systems](#the-jobs-on-other-systems)): JOB is its exact name, and
+REASON one line of public text, such as the failing test or an issue link, since the tag
+message goes public. The tag's message gets one `Excused: JOB (REASON)` line per excuse,
+in the order given, after the CHANGELOG section. The gate runs with those excuses, and
+`tag` makes no tag when it would not take each one: a job the setting or its runner
+labels leave unexcusable, one missing from the run or still running, `check-job`, a name
+`full-jobs` doesn't hold, a job named twice, an empty reason, and a job that passed,
+which needs no excuse.
 
 ### The first release of a workspace
 
@@ -597,11 +629,12 @@ the run of `check-job` that the push of `main` starts.
   the tagged tree; one build of the sdist and wheel, tested from a fresh install; the
   published-siblings test of that build; the gate again, judging the files the index may
   already hold against that build; the upload to the index, in the `pypi` environment;
-  and the GitHub Release, with the CHANGELOG section as its notes. The file's opening
+  and the GitHub Release, with the CHANGELOG section and the excused jobs as its notes.
+  The file's opening
   comment says which re-run is for which failure.
 
-Each job holds `contents: read` only, but for `actions: read` where the gate runs,
-`id-token: write` for the upload and `contents: write` for the GitHub Release. The
+Each job holds `contents: read` only, but for `actions: read` where the gate runs and
+where the build writes the notes, `id-token: write` for the upload and `contents: write` for the GitHub Release. The
 upload uses no stored token: it needs a trusted publisher on the index for each package
 (this repo, `release.yml`, environment `pypi`), and a `pypi` environment on GitHub whose
 required reviewer approves each upload. The upload job runs none of the repo's code,
@@ -619,24 +652,54 @@ The steps the workflow runs:
 - `moxi publishing ci gate TAG [--github OWNER/REPO] [--artifact DIR]`: the gate, with
   main read from `origin/<the default branch>`. Without `--artifact` a version the index
   already holds files of passes check 6, since the verify job runs the gate again with
-  the build's files.
-- `moxi publishing ci notes TAG`: the tag's CHANGELOG section.
+  the build's files. When it passes with excused jobs and `GITHUB_STEP_SUMMARY` names a
+  file, as in GitHub Actions, it adds each excused job and its reason to that step
+  summary.
+- `moxi publishing ci notes TAG [--github OWNER/REPO]`: the tag's CHANGELOG section,
+  then, under `### Excused jobs`, each job the tag's message excuses that the gate takes,
+  with its reason: one whose latest attempt in main's run did not pass; then, under
+  `### Siblings tested from the tagged tree`, each sibling `ci siblings` builds from the
+  tagged tree, by name and version. An excuse of a job that went green on a rerun after
+  tagging is left out. GitHub is read only when the message excuses a job.
 - `moxi publishing ci siblings TAG --artifact DIR [--resolution highest|lowest-direct]`:
   the package's whole test suite from a fresh venv that holds only its wheel, its
-  published siblings, the extras whose sibling requirements a published version admits,
-  and the tools of its own `dev` dependency group at the versions `uv.lock` pins; never
-  another workspace member, save one: when the `dev` group names `moxi-dev`, whose pytest
-  plugin the package's conftest loads, it is installed from the checkout with
-  `--no-deps`, beside pytest, pytest-xdist and pytest-timeout at `uv.lock`'s versions,
-  after the siblings are resolved, so it never moves them. It runs once with the newest
-  published siblings each requirement admits and once with the lowest set that
-  resolves, or only at `--resolution`, and reports a sibling the resolver had to raise
-  above its floor, with what raised it. An extra left out is reported, not failed; a required sibling with no
-  published version it admits refuses, naming it. Before any test runs, the run fails if
-  the package imports from anywhere but the venv's site-packages. The suite runs with
-  `MOXI_TEST_TIMED=hold`, over any value the job had, so its timed tests are held as the
-  land check (`moxi-dev check`) holds them and run only in `moxi-dev timed`; a timing
-  bound never runs on the release's runner.
+  published siblings, its extras, and the tools of its own `dev` dependency group at the
+  versions `uv.lock` pins. It runs once with the newest published siblings each
+  requirement admits and once with the lowest set that resolves, or only at
+  `--resolution`, and reports a sibling the resolver had to raise above its floor, with
+  what raised it. A required sibling with no published version it admits refuses, naming
+  it: release that one first. Before any test runs, the run fails if the package imports
+  from anywhere but the venv's site-packages. The suite runs with `MOXI_TEST_TIMED=hold`,
+  over any value the job had, so its timed tests are held as the land check
+  (`moxi-dev check`) holds them and run only in `moxi-dev timed`; a timing bound never
+  runs on the release's runner.
+
+  An extra is installed when each sibling it names is served, and otherwise left out and
+  reported, never failed, its tests skipping:
+
+  - by the index, when a published version admits the requirement; such a sibling comes
+    from the index at both resolutions, even where the tree holds a newer version;
+  - by the package's own wheel, when the requirement names the package itself and
+    admits the version being released; the extras it names are added to the wheel's
+    install line, and each sibling they require is served the same way;
+  - from the tagged tree, when the sibling is on `ready` there (check 4's reading), at a
+    `project.version` the index lacks and the requirement admits: a sibling releasing
+    alongside, so the extra's tests run against the code that ships with it. The sibling
+    is built from the checkout as the release builds a package (`uv build --package`),
+    into a temporary folder of its own, never `DIR`, which the publish job uploads; the
+    venv names it by its wheel at both resolutions. Each sibling its own `dependencies`
+    (and the extras named on it) require on other members is served the same way, or
+    the extra is left out, naming it. The run prints each sibling built, and in GitHub
+    Actions adds them to the step summary under the heading `ci notes` uses.
+
+  A sibling that is not ready is never built, so a module not yet confirmed never holds
+  the others; a ready one whose code at the tag is broken fails the extra's tests, so
+  the release waits on its fix.
+
+  No other workspace member is installed, save one: when the `dev` group names
+  `moxi-dev`, whose pytest plugin the package's conftest loads, it is installed from the
+  checkout with `--no-deps`, beside pytest, pytest-xdist and pytest-timeout at
+  `uv.lock`'s versions, after the siblings are resolved, so it never moves them.
 
 ## GitHub's side
 

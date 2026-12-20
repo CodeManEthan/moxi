@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 
+from moxi_comms import chat_address as address
 from moxi_comms import directory, kinds, sending
 from moxi_comms.config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from moxi_comms.client import DaemonClient, DaemonError, DaemonOffline
@@ -446,6 +447,7 @@ def test_check_messages_newest_first_with_limit_and_read_means_written(rig, tool
 def test_a_failed_write_leaves_the_messages_unread(rig, tools, link):
     ids = [post(rig, [ME], f"m{i}") for i in range(2)]
     assert wait_until(lambda: len(link.pending()) == 2)
+    rig.clock.advance(5)
     got, _ = call(tools, "check_messages", written=False)
     assert [m["id"] for m in got.structured["messages"]] == list(reversed(ids))
     assert wait_until(lambda: len(link.pending()) == 2)
@@ -495,6 +497,7 @@ def test_a_cancel_while_the_digest_opens_leaves_the_mail_unread(rig, tools, link
     daemon opens the digest must not leave the messages in a digest nothing settles."""
     ids = [post(rig, [ME], f"m{i}") for i in range(2)]
     assert wait_until(lambda: len(link.pending()) == 2)
+    rig.clock.advance(5)
     real = link.open_digest
     inside, go_on = threading.Event(), threading.Event()
 
@@ -608,8 +611,9 @@ def sent_id(rig):
 
 def spy_replies_to(rig, monkeypatch):
     """What the daemon's `replies_to` read takes from the record, call by call: the ids it
-    fetches, and `history` for any channel read. Only reads made inside that query
-    count, so the daemon's own routing reads are not mistaken for it."""
+    fetches, and `history` for any channel read; and each answer, with what was `asked`.
+    Only reads made inside that query count, so the daemon's own routing reads are not
+    mistaken for it."""
     inside, fetched, answers = threading.local(), [], []
     real_query = rig.daemon._replies_to_query
     real_get, real_history = rig.record.get_message, rig.record.history
@@ -618,7 +622,7 @@ def spy_replies_to(rig, monkeypatch):
         inside.on = True
         try:
             got = real_query(frame)
-            answers.append(got)
+            answers.append({**got, "asked": dict(frame)})
             return got
         finally:
             inside.on = False
@@ -761,7 +765,14 @@ def test_send_and_wait_finds_the_reply_in_the_record_past_a_full_window(
     assert got.structured["other_unread"] == 64
     assert "64 other unread messages." in got.text
     reply_id = got.structured["reply"]["id"]
-    # Found through the daemon's `replies_to` read, which never read the operator's mail.
+    # The wait asked the daemon's `replies_to` read for this reply. The daemon indexes a
+    # reply just after it hands it over, so the wait can still take it from front mail
+    # first. The read is asked once more here: it finds the reply, and no call of it read
+    # the operator's mail.
+    query = {"identity": ME, "reply_to": got.structured["message_id"],
+             "author": "planner@proj-a"}
+    assert query in [a["asked"] for a in answers]
+    assert wait_until(lambda: ask_replies_to(query)["messages"])
     assert any(m["message_id"] == reply_id for a in answers for m in a["messages"])
     assert to_operator and to_operator[0] not in fetched and "history" not in fetched
     got, _ = call(tools, "check_messages", {"limit": 50})
@@ -1055,3 +1066,95 @@ def test_the_host_finds_comms_provider_and_its_tools_answer_through_it(rig, link
     assert ME in {r["name"] for r in got.structured["agents"]}
     rows = provider.status()
     assert all(isinstance(r, provider_api.StatusRow) for r in rows)
+
+
+# --------------------------------------------------------------------------- a chat mail can't wake
+
+CHAT = "session_" + "a1" * 12
+
+
+def in_wake_state(word):
+    """The address file in wake state `word`, as a ring or a look would leave it."""
+    address.record_session(ME, "session_" + "d4" * 12)
+    end = {"failing": address.BAD, "stale": address.GONE, "works": address.ACCEPTED,
+           "no-command": address.NO_START, "fell-back": address.GONE}.get(word)
+
+    def change(doc):
+        if word == "fell-back":
+            address.ended(doc, doc["session"], address.ACCEPTED, 0)
+            doc = address.with_session(doc, ME, CHAT, 0)
+        if end:
+            address.ended(doc, doc["session"], end, 0, "archived")
+        return doc
+
+    address.update(change)
+    if word == "missing":
+        address.address_path().unlink()
+    assert address.wake_state(address.read(), ME) == word
+
+
+def ringing(tools, identity=ME):
+    tools.ringer = SimpleNamespace(identity=identity, env=None, kick=lambda: None)
+    return tools
+
+
+def each_tool(rig, tools):
+    """One answer of each of the four tools, and one refused send."""
+    for name, args in (("agents", {}), ("send", {"to": "planner@proj-a", "text": "hi"}),
+                       ("check_messages", {}),
+                       ("send_and_wait", {"to": "main@proj-b", "text": "ok?", "wait_s": 1})):
+        got, _ = call(tools, name, args)
+        assert not got.is_error, got.text
+        yield got
+    got, _ = call(tools, "send", {"to": "nobody-ever", "text": "x"})
+    assert got.is_error and got.refusal
+    yield got
+
+
+@pytest.mark.parametrize("word", ["failing", "stale", "missing", "fell-back"])
+def test_each_of_the_four_tools_ends_with_the_line_while_mail_cant_wake_the_chat(
+        rig, tools, word):
+    planner(rig)
+    in_wake_state(word)
+    line = address.wake_line(ME)
+    for got in each_tool(rig, ringing(tools)):
+        assert got.text.endswith("\n" + line) and got.text.count(line) == 1
+        assert got.structured["wake"] == line
+
+
+@pytest.mark.parametrize("word", ["works", "untried", "no-command"])
+def test_no_line_while_mail_wakes_the_chat_or_the_chat_cant_repair_it(rig, tools, word):
+    planner(rig)
+    in_wake_state(word)
+    for got in each_tool(rig, ringing(tools)):
+        assert "startup" not in got.text and "wake" not in got.structured
+
+
+def test_no_line_with_ringing_off(rig, tools):
+    planner(rig)
+    in_wake_state("stale")
+    assert tools.ringer is None
+    for got in each_tool(rig, tools):
+        assert "startup" not in got.text and "wake" not in got.structured
+
+
+def test_only_the_chat_the_address_belongs_to_is_told(rig, tools, link):
+    """A chat under another name has tools of its own, with no ringer: it gets no line,
+    and the line the first one gets names whose it is."""
+    planner(rig)
+    in_wake_state("stale")
+    other = make_tools(rig, link, 5)
+    got, _ = call(other, "agents")
+    assert "wake" not in got.structured
+    got, _ = call(ringing(tools), "agents")
+    assert f"If your startup identifier is {ME}" in got.structured["wake"]
+
+
+def test_the_line_goes_once_startup_gives_an_id(rig, tools):
+    in_wake_state("stale")
+    ringing(tools)
+    got, _ = call(tools, "check_messages")
+    assert "wake" in got.structured
+    address.record_session(ME, CHAT)
+    got, _ = call(tools, "check_messages")
+    assert "wake" not in got.structured

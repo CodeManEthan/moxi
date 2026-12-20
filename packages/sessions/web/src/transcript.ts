@@ -25,8 +25,8 @@
 
 import type { WindowAnswer } from "./feed.ts";
 import type { SessionAnswer } from "./list-feed.ts";
-import { dayWords, folderWords, lastSegment, LOCAL, rowName, sessionPath } from "./list.ts";
-import type { Zone } from "./list.ts";
+import { folderWords, lastSegment, rowName, sessionPath, startWords } from "./list.ts";
+import type { Times } from "/m/ui/client.js";
 import { boxResumeRoute, RESUME, sessionLine } from "./opened.ts";
 import { headerFields, HIDDEN } from "./views.ts";
 import type { FeedState, Field, Target } from "./views.ts";
@@ -80,7 +80,7 @@ export interface HeadView {
  * into Home's box on it; a subagent has none.
  */
 export function headView(target: Target, feed: FeedState<SessionAnswer> | null,
-                         { zone = LOCAL, resumable = false }: { zone?: Zone; resumable?: boolean } = {}): HeadView {
+                         { times, resumable = false }: { times: Times; resumable?: boolean }): HeadView {
   const answer = feed?.value ?? null;
   const view: HeadView = {
     mode: "plain",
@@ -99,8 +99,8 @@ export function headView(target: Target, feed: FeedState<SessionAnswer> | null,
     return { ...view, mode: none ? "plain" : "waiting" };
   }
   if (answer.harness !== target.harness || answer.session !== target.session) return view;
-  const { name, where } = rowName(answer, answer.today, zone);
-  const line = sessionLine(answer, answer.today, zone);
+  const { name, where } = rowName(answer, answer.today, times);
+  const line = sessionLine(answer, answer.today, times);
   return {
     ...view,
     mode: "lines",
@@ -113,8 +113,8 @@ export function headView(target: Target, feed: FeedState<SessionAnswer> | null,
 
 /** The header's facts as `Details` lists them: the viewer's own lines, with the
  * session's folder worded against the account's home folder. */
-export function detailFields(answer: WindowAnswer, home: string | null = null): Field[] {
-  return headerFields(answer).map((field) =>
+export function detailFields(answer: WindowAnswer, times: Times, home: string | null = null): Field[] {
+  return headerFields(answer, times).map((field) =>
     (field.name === "cwd" && field.value !== HIDDEN ? { ...field, value: folderWords(field.value, home) } : field));
 }
 
@@ -128,11 +128,11 @@ export const BY_HAND = "by hand";
  * hand`, `Started by hand`. Null otherwise.
  */
 export function startedLine(target: Target, answer: SessionAnswer | null, byHand: boolean,
-                            zone: Zone = LOCAL): string | null {
+                            times: Times): string | null {
   if (!byHand || answer === null || target.agent !== null || target.harness !== "claude") return null;
   if (answer.harness !== target.harness || answer.session !== target.session || answer.by_program !== false) return null;
   const when = typeof answer.started === "number"
-    ? ` ${dayWords(zone.day(answer.started), answer.today)} ${zone.clock(answer.started)}` : "";
+    ? ` ${startWords(answer.started, answer.today, times)}` : "";
   const where = typeof answer.folder === "string" && answer.folder !== "" ? ` in ${lastSegment(answer.folder)}` : "";
   return when === "" && where === "" ? `Started ${BY_HAND}` : `Started${when}${where}, ${BY_HAND}`;
 }

@@ -181,6 +181,7 @@ def test_each_row_settles_on_the_daemon_as_its_class_says(rig, link, answer, rea
     r = ringing(rig, link, answer)
     ids = [post(rig, f"m{i}") for i in range(2)]
     assert wait_until(lambda: pending_ids(link) == ids)
+    rig.clock.advance(5)
     once(r)
     assert len(r.run.calls) == 1 and ends(r.run.calls[0][2]) == ids
     if read:

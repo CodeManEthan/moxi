@@ -452,8 +452,8 @@ def fill_memory(words, table) -> list[str]:
 
 
 def workers(table) -> int | None:
-    """The `workers` a check's table (the project's `check`, `ci.local`, or a project's
-    lane table) declares: how many test workers one run of its command uses; None when it
+    """The `workers` a check's table (the project's `check`, `ci.local`, `ci.retest`, or a
+    project's lane table) declares: how many test workers one run of its command uses; None when it
     declares none. It is read whatever the `check_lock` settings say."""
     if not isinstance(table, Mapping):
         return None
@@ -1773,6 +1773,7 @@ _RETEST_KEYS = (
     "jobs",
     "memory_mib",
     "timeout_s",
+    "workers",
 )
 #: How long a `reach` command may run when its table leaves `timeout_s` out, in seconds.
 REACH_TIMEOUT_S = 300
@@ -1988,6 +1989,8 @@ def _check_retest(file, where, value) -> None:
                           "give how long one run may take, in seconds: timeout_s = 600")
     if "memory_mib" in value:
         _check_memory_mib(file, f"{where}.memory_mib", value["memory_mib"])
+    if "workers" in value:
+        _check_workers(file, f"{where}.workers", value["workers"])
     if "jobs" in value and (not isinstance(value["jobs"], list)
                             or not all(isinstance(one, str) and one.strip()
                                        for one in value["jobs"])):

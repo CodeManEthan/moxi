@@ -149,17 +149,20 @@ def test_inherited_copies_of_the_hosts_variables_are_dropped(tmp_path, monkeypat
     assert "OPENCODE_CONFIG_CONTENT" not in h.env and h.env["EXTRA"] == "1"
 
 
-def test_options_are_laid_unread_with_turns_instructions_at_every_server_start(host):
+def test_options_are_laid_unread_with_turns_instructions_at_every_server_start(
+        host, tmp_path):
     options = {"model": "prov/free-one", "small_model": "prov/free-one",
                "permission": {"external_directory": "allow", "doom_loop": "deny"},
                "future_key": {"nested": [1, 2]}}
-    s, h, world = host(instructions="Layer one text.", options=options)
+    extra = [str(tmp_path / "one.md"), str(tmp_path / "two.md")]
+    s, h, world = host(instructions="Layer one text.", instruction_files=extra,
+                       options=options)
     path = h.instructions_path
     assert path.parent == h.endpoint.dir
     assert path.read_text() == "Layer one text."
     if sys.platform != "win32":                  # mode bits mean nothing on Windows
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert world.configs == [{**options, "instructions": [str(path)]}]
+    assert world.configs == [{**options, "instructions": [str(path), *extra]}]
     world.servers[-1].kill()
     assert until(lambda: len(world.configs) == 2 and h._ready)
     assert world.configs[1] == world.configs[0]
@@ -179,11 +182,19 @@ def test_no_instructions_lays_the_options_alone(host):
 def test_the_host_is_an_endpoint_that_can_start_and_compact(host):
     s, h, world = host()
     assert s.harness == "opencode"
-    assert s.capabilities == frozenset({"deliver", "only-if-idle", "compact", "agents",
-                                        "environ", "keep"})
+    assert s.capabilities == frozenset({
+        "agents",
+        "clear",
+        "compact",
+        "deliver",
+        "environ",
+        "keep",
+        "only-if-idle",
+        "stop-handler",
+    })
     assert s.session_id == h.session_id and h.session_id.startswith("ses_")
     for call, lacking in ((lambda: s.steer("x"), "steer"),
-                          (lambda: s.command("clear"), "clear"),
+                          (lambda: s.command("clear", stop_shells=True), "stop-shells"),
                           (lambda: s.command("compact", stop_shells=True), "stop-shells")):
         with pytest.raises(TurnsError) as caught:
             call()
@@ -443,26 +454,92 @@ def test_compact_needs_consent_and_an_idle_session(host):
     assert summaries(world) == []
 
 
-def test_listeners_context_the_host_cannot_carry_is_logged_as_dropped(host, monkeypatch,
-                                                                     caplog):
+def test_the_start_context_goes_before_the_first_post_once_and_a_compacts_with_no_reply(
+        host, monkeypatch):
     from moxi_turns.endpoint import Endpoint
     ready = Endpoint.ready
-    monkeypatch.setattr(Endpoint, "ready", lambda self, *a: ready(self, *a) or "ctx")
-    caplog.set_level("INFO", logger="moxi.turns.opencode")
+    monkeypatch.setattr(Endpoint, "ready",
+                        lambda self, source, *a, **kw: ready(self, source, *a, **kw)
+                        or f"ctx-{source}")
     s, h, world = host()
+    assert isinstance(s.deliver("hello").wait_ended(5), Ended)
+    assert isinstance(s.deliver("two").wait_ended(5), Ended)
+    assert until(lambda: len(world.posts()) == 2)
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["ctx-startup\n\nhello", "two"]
     events = watching(s)
     world.fake.compacted(h.session_id)
     assert events.get(timeout=5).source == "compact"
+    assert until(lambda: len(world.posts()) == 3)
+    note = world.posts()[2]
+    assert note["noReply"] is True
+    assert note["parts"] == [{"type": "text", "text": "ctx-compact", "synthetic": True}]
+    assert isinstance(s.deliver("three").wait_ended(5), Ended)
+    assert world.posts()[3]["parts"][0]["text"] == "three"
+    turns_seen = [e for e in _drain(events) if isinstance(e, TurnEnded)]
+    assert note["messageID"] not in [e.turn_id for e in turns_seen]
 
-    def dropped():
-        return [r.getMessage() for r in caplog.records if "was dropped" in r.getMessage()]
 
-    # The host's event thread logs the drop after `Ready` has gone out, so the line can
-    # land after the event reaches the test: wait for it, then assert on what was logged.
-    until(lambda: len(dropped()) >= 2)
-    assert [m.split(" (")[0] for m in dropped()] == [
-        "the listeners' context at startup", "the listeners' context at compact"]
-    assert all("ctx" not in m for m in dropped())
+def test_a_start_context_whose_delivery_is_refused_waits_for_the_next(host, monkeypatch):
+    from moxi_turns.endpoint import Endpoint
+    ready = Endpoint.ready
+    monkeypatch.setattr(Endpoint, "ready",
+                        lambda self, source, *a, **kw: ready(self, source, *a, **kw)
+                        or f"ctx-{source}")
+    s, h, world = host(auto=False)
+    world.fake.type(h.session_id)
+    assert until(lambda: s.facts().turn_open)
+    assert bare(s.deliver("x", only_if_idle=True).wait_started(5)) == Refused("busy-turn")
+    assert world.posts() == []
+    world.fake.finish(h.session_id)
+    assert until(lambda: not s.facts().turn_open)
+    assert isinstance(s.deliver("y").wait_started(5), Started)
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["ctx-startup\n\ny"]
+
+
+def test_a_delivery_handed_during_startup_ready_waits_for_its_context(
+        turns_env, tmp_path, monkeypatch):
+    import queue
+    import threading
+
+    from moxi_turns.endpoint import Endpoint
+
+    ready = Endpoint.ready
+    in_ready, release = queue.Queue(), queue.Queue()
+
+    def held_ready(self, source, *args, **kwargs):
+        context = ready(self, source, *args, **kwargs)
+        if source == "startup":
+            in_ready.put(None)
+            release.get(timeout=PROC_WAIT_S)
+            return "ctx-startup"
+        return context
+
+    monkeypatch.setattr(Endpoint, "ready", held_ready)
+    world = World(tmp_path)
+    h = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode",
+                                 server_factory=world.factory,
+                                 backoff_factory=lambda: itertools.repeat(0.05))
+    endpoint = Endpoint(h, env=h.env).open()
+    starter = threading.Thread(target=h.start, daemon=True)
+    try:
+        starter.start()
+        in_ready.get(timeout=PROC_WAIT_S)
+        session = opencode.turns_client.find(session_id=h.session_id)
+        assert session is not None
+        delivery = session.deliver("hello")
+        with pytest.raises(TimeoutError):
+            delivery.wait_started(0.2)
+        assert world.posts() == []
+        release.put(None)
+        starter.join(PROC_WAIT_S)
+        assert not starter.is_alive()
+        assert isinstance(delivery.wait_ended(PROC_WAIT_S), Ended)
+        assert [p["parts"][0]["text"] for p in world.posts()] == [
+            "ctx-startup\n\nhello"]
+    finally:
+        release.put(None)
+        starter.join(PROC_WAIT_S)
+        end_endpoint(endpoint)
 
 
 def test_running_child_sessions_are_subagents(host):
@@ -781,6 +858,437 @@ def test_a_dead_hosts_dir_is_swept_with_its_instructions(turns_env):
     assert not dead.exists()
 
 
+# -- the stop handler, the prompt context and following /new -------------------------------
+
+def test_a_stop_listener_holds_opencode_once_inside_the_same_turn(
+        host, monkeypatch):
+    import types
+
+    import listener_targets
+    from moxi_turns import listeners
+
+    class Row:
+        name = "sample"
+
+        def load(self):
+            return types.SimpleNamespace(
+                LISTENERS=[("stop", "listener_targets:comms")])
+
+    registry = listeners.load([Row()], order=(), limit=0)
+    monkeypatch.setattr(listeners, "load", lambda *a, **kw: registry)
+    listener_targets.CALLS.clear()
+
+    s, h, world = host()
+    d = s.deliver("hello", only_if_idle=True)
+    assert d.wait_ended(5).outcome == "answer"
+    turn_id = d.wait_started(1).turn_id
+
+    assert [p["parts"][0]["text"] for p in world.posts()] == [
+        "hello",
+        "comms at stop",
+    ]
+    assert listener_targets.CALLS == [
+        ("comms", "stop", h.session_id, None),
+        ("comms", "stop", h.session_id, None),
+    ]
+    assert s.facts().turn_number == 1 and not s.facts().turn_open
+    assert turn_id == d.wait_ended(1).turn_id
+
+
+def test_a_stop_answer_holds_the_turn_once_and_the_next_idle_is_asked_again(host):
+    s, h, world = host()
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        d = s.deliver("hello", only_if_idle=True)
+        assert d.wait_ended(5).outcome == "answer"
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert all(f.turn_id == d.wait_started(1).turn_id for f in seen)
+    assert all(f.task_types == () and f.crons == 0 for f in seen)
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["hello", "hold text"]
+    assert s.facts().turn_number == 1 and not s.facts().turn_open
+
+
+def test_two_answers_for_one_idle_are_one_post(host, monkeypatch):
+    # A stand-in for a second answer beside the stop handler's (a later build's
+    # stop event) joins the handler's answer in one post, in list order.
+    s, h, world = host(auto=False)
+    handler = s.handle_stops(lambda facts: "second")
+    try:
+        answers = iter([["first", "second"], []])
+        monkeypatch.setattr(
+            h, "_hold_answers",
+            lambda turn_id, sid, *, held_before: next(answers))
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 1)
+        assert [p["parts"][0]["text"] for p in world.posts()] == ["first\n\nsecond"]
+        world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+
+
+@pytest.mark.parametrize("answer", [None, "hold text"])
+@pytest.mark.parametrize("idle_kind", ["session.idle", "session.status"])
+def test_the_stop_walk_by_answer_and_idle_kind(host, answer, idle_kind):
+    s, h, world = host(auto=False)
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return answer if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+
+        def idle(owner):
+            if idle_kind == "session.idle":
+                h.on_event({"type": "session.idle", "properties": {"sessionID": owner}})
+            else:
+                h.on_event({"type": "session.status", "properties": {
+                    "sessionID": owner, "status": {"type": "idle"}}})
+
+        idle(h.session_id)
+        if answer is None:
+            assert until(lambda: not s.facts().turn_open)
+            assert world.posts() == []
+        else:
+            assert until(lambda: len(world.posts()) == 1)
+            assert s.facts().turn_open and s.facts().turn_number == 1
+            world.fake.finish(h.session_id)
+            idle(h.session_id)
+            assert until(lambda: not s.facts().turn_open)
+        assert [f.stop_hook_active for f in seen] == (
+            [False] if answer is None else [False, True])
+        assert [(f.task_types, f.crons) for f in seen] == (
+            [((), 0)] if answer is None else [((), 0), ((), 0)])
+    finally:
+        handler.close()
+
+
+def test_a_held_post_left_idle_by_a_204_is_not_ended_by_a_reconcile(host):
+    s, h, world = host(auto=False)
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        # A 204 the server answers before its loop resumes: no user message yet,
+        # and its status still reads idle.
+        world.fake.post_answers.append((204, {}))
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 1 and len(seen) == 1)
+        h.reconcile()
+        assert s.facts().turn_open and s.facts().turn_number == 1
+        assert len(seen) == 1
+        held_mid = world.posts()[0]["messageID"]
+        world.fake.prompt(h.session_id, held_mid, text="hold text")
+        world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert s.facts().turn_number == 1
+
+
+def test_a_held_post_with_no_answer_that_the_server_took_stays_one_turn(host):
+    from fake_opencode import DROP_ADMITTED
+
+    s, h, world = host(auto=False)
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        d = s.deliver("hello", only_if_idle=True)
+        assert isinstance(d.wait_started(5), Started)
+        world.fake.post_answers.append(DROP_ADMITTED)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 2 and len(seen) == 1)
+        time.sleep(0.3)
+        assert s.facts().turn_open and s.facts().turn_number == 1
+        world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["hello", "hold text"]
+    assert s.facts().turn_number == 1
+
+
+def test_a_held_post_with_no_answer_the_server_never_took_ends_at_a_reconcile(
+        host, monkeypatch):
+    s, h, world = host(auto=False)
+    reconcile = h.reconcile
+    monkeypatch.setattr(h, "reconcile", lambda: None)   # the supervisor's own waits
+    seen = []
+    handler = s.handle_stops(
+        lambda facts: seen.append(facts) or "hold text")
+    try:
+        d = s.deliver("hello", only_if_idle=True)
+        assert isinstance(d.wait_started(5), Started)
+        world.fake.post_answers.append(DROP_UNADMITTED)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 2 and h._hold_uncertain)
+        assert s.facts().turn_open
+        reconcile()
+        assert not s.facts().turn_open and s.facts().turn_number == 1
+        assert len(seen) == 1
+    finally:
+        handler.close()
+
+
+def _stalling_hold(world, seen):
+    """A stop handler that holds once, and cuts the stream's events from the
+    held post on, as a stream that drops after the post does."""
+    def on_stop(facts):
+        seen.append(facts)
+        if len(seen) > 1:
+            return None
+        with world.fake.lock:
+            world.fake.stalled = True
+        return "hold text"
+    return on_stop
+
+
+@pytest.mark.parametrize("finished", [False, True],
+                         ids=["busy-at-the-reconnect", "idle-at-the-reconnect"])
+def test_a_204_held_post_the_cut_stream_missed_is_asked_again_at_its_idle(
+        host, finished):
+    s, h, world = host(auto=False)
+    seen = []
+    handler = s.handle_stops(_stalling_hold(world, seen))
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.finish(h.session_id)
+        # The held post is answered 204 and its loop runs unseen.
+        assert until(lambda: len(world.posts()) == 1 and len(seen) == 1)
+        if finished:
+            world.fake.finish(h.session_id)
+        old = h.stream
+        with world.fake.lock:
+            world.fake.stalled = False
+        world.fake.close_streams()
+        assert until(lambda: h.stream is not old and h._ready)
+        if not finished:
+            assert s.facts().turn_open
+            world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert s.facts().turn_number == 1
+
+
+@pytest.mark.parametrize("road", ["stream", "reconcile"])
+def test_a_prompt_typed_after_a_held_post_the_server_never_took_is_asked_at_its_idle(
+        host, monkeypatch, road):
+    s, h, world = host(auto=False)
+    reconcile = h.reconcile
+    monkeypatch.setattr(h, "reconcile", lambda: None)   # the supervisor's own waits
+    seen = []
+
+    def on_stop(facts):
+        seen.append(facts)
+        return "hold text" if len(seen) == 1 else None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.post_answers.append(DROP_UNADMITTED)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(world.posts()) == 1 and h._hold_uncertain)
+        if road == "reconcile":
+            # The stream misses the typed prompt; a reconcile reads it busy.
+            with world.fake.lock:
+                world.fake.stalled = True
+            world.fake.type(h.session_id)
+            reconcile()
+            with world.fake.lock:
+                world.fake.stalled = False
+        else:
+            world.fake.type(h.session_id)
+            assert until(lambda: h._hold_mid is None)
+        assert s.facts().turn_open
+        world.fake.finish(h.session_id)
+        assert until(lambda: not s.facts().turn_open)
+    finally:
+        handler.close()
+    assert [f.stop_hook_active for f in seen] == [False, True]
+    assert s.facts().turn_number == 1
+
+
+def test_one_idle_is_asked_once_when_an_idle_and_a_reconcile_meet(host):
+    import threading
+
+    s, h, world = host(auto=False)
+    seen = []
+    release = threading.Event()
+
+    def on_stop(facts):
+        seen.append(facts)
+        release.wait(5)
+        return None
+
+    handler = s.handle_stops(on_stop)
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.finish(h.session_id)
+        assert until(lambda: len(seen) == 1)
+        reconciling = threading.Thread(target=h.reconcile, daemon=True)
+        reconciling.start()
+        time.sleep(0.3)
+        release.set()
+        reconciling.join(timeout=5)
+        assert until(lambda: not s.facts().turn_open)
+        time.sleep(0.3)
+        assert len(seen) == 1
+    finally:
+        release.set()
+        handler.close()
+
+
+def test_a_held_post_that_fails_ends_the_turn(host, caplog):
+    s, h, world = host(auto=False)
+    handler = s.handle_stops(lambda facts: "hold text")
+    try:
+        world.fake.type(h.session_id)
+        assert until(lambda: s.facts().turn_open)
+        world.fake.post_answers.append((400, {"name": "BadRequest"}))
+        with caplog.at_level(logging.WARNING, logger="moxi.turns.opencode"):
+            world.fake.finish(h.session_id)
+            assert until(lambda: not s.facts().turn_open)
+        assert "the held post" in caplog.text and "400" in caplog.text
+    finally:
+        handler.close()
+
+
+def test_a_child_sessions_idle_asks_no_stop_handler(host):
+    s, h, world = host()
+    seen = []
+    handler = s.handle_stops(lambda facts: seen.append(facts) or "hold text")
+    try:
+        child = world.fake.create_session(parent=h.session_id)["id"]
+        h.on_event({"type": "session.idle", "properties": {"sessionID": child}})
+        h.on_event({"type": "session.status",
+                    "properties": {"sessionID": child, "status": {"type": "idle"}}})
+        time.sleep(0.2)
+        assert seen == []
+    finally:
+        handler.close()
+
+
+def test_every_delivery_carries_the_prompt_context_first(host, monkeypatch):
+    from moxi_turns.endpoint import Endpoint
+    monkeypatch.setattr(Endpoint, "prompt", lambda self, *a, **k: "ctx")
+    s, h, world = host()
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["ctx\n\nhello"]
+
+
+def test_a_deliverys_prompt_has_no_origin_and_keeps_its_by_for_the_listeners(
+        host, monkeypatch):
+    from moxi_turns.endpoint import Endpoint
+    calls = []
+    prompt = Endpoint.prompt
+
+    def recording(self, text=None, origin=None, **kw):
+        calls.append((text, origin, kw.get("delivery_id")))
+        return prompt(self, text, origin, **kw)
+
+    monkeypatch.setattr(Endpoint, "prompt", recording)
+    s, h, world = host()
+    d = s.deliver("hello", only_if_idle=True, by="comms")
+    assert d.wait_ended(5).outcome == "answer"
+    assert calls == [("hello", None, d.id)]
+
+
+def test_following_a_windows_new_session_moves_the_host(host):
+    s, h, world = host()
+    h.window = object()
+    events = watching(s)
+    new_id = world.fake.window_new()["id"]
+    assert until(lambda: h.session_id == new_id)
+    ready = events.get(timeout=5)
+    assert (ready.source, ready.session_id) == ("clear", new_id)
+    assert s.facts().session_id == new_id
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    msgs = world.fake.control("sessions", {})["sessions"][new_id]["messages"]
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+
+
+def test_a_new_session_without_a_window_is_not_followed(host):
+    s, h, world = host()
+    old = h.session_id
+    world.fake.window_new()
+    time.sleep(0.3)
+    assert h.session_id == old
+
+
+def test_following_new_ends_the_open_turn_aborted_and_loses_an_untied_delivery(host):
+    s, h, world = host(auto=False)
+    h.window = object()
+    world.fake.reply_to_prompts = False
+    events = watching(s)
+    d = s.deliver("x")
+    assert until(lambda: s.facts().turn_open)
+    new_id = world.fake.window_new()["id"]
+    lost = d.wait_started(5)
+    assert isinstance(lost, Lost) and lost.reason == "moved"
+    assert until(lambda: h.session_id == new_id)
+    while not isinstance(events.get(timeout=5), TurnEnded):
+        pass
+
+
+def test_following_new_clears_the_old_sessions_context(host):
+    s, h, world = host()
+    h.window = object()
+    _assistant(world, h.session_id, {"input": 300, "output": 50, "reasoning": 0,
+                                     "cache": {"read": 200, "write": 0}})
+    assert until(lambda: h.context_tokens() == 500)
+    new_id = world.fake.window_new()["id"]
+    assert until(lambda: h.session_id == new_id)
+    assert h.context_tokens() is None
+
+
+def test_the_session_tree_is_rooted_at_the_new_session_after_a_follow(host):
+    s, h, world = host()
+    h.window = object()
+    h.endpoint.floors.rows["row"] = object()
+    old = h.session_id
+    old_child = world.fake.create_session(parent=old)["id"]
+    new_id = world.fake.window_new()["id"]
+    assert until(lambda: h.session_id == new_id)
+    new_child = world.fake.create_session(parent=new_id)["id"]
+    time.sleep(0.2)
+
+    assert h.owns_session(new_id) and h.owns_session(new_child)
+    assert not h.owns_session(old) and not h.owns_session(old_child)
+    assert _hook(h, "PostToolUse", old, "oc_old")["foreign"] is True
+
+
 # -- a real child --------------------------------------------------------------------------
 
 def test_launch_spawns_opencode_serve_from_path_and_stops_it(turns_env, tmp_path,
@@ -890,7 +1398,17 @@ def test_the_version_comes_from_opencode_itself(monkeypatch, tmp_path):
     assert opencode.rows()[0].state == "warn"
 
 
-# -- after a tool: observe only ------------------------------------------------------------
+# -- at a tool call: the plugin's pings ----------------------------------------------------
+
+def _hook(h, event, session, tool, call="call_1", tool_input=None):
+    """What the host's hook server answers the ping for one call."""
+    given = {"session_id": session, "tool_name": tool, "tool_use_id": call}
+    if session != h.session_id:
+        given["agent_id"] = session
+    if tool_input is not None:
+        given["tool_input"] = tool_input
+    return h.hook_server.answer({"event": event, "input": given})
+
 
 @pytest.fixture
 def after_rows(monkeypatch):
@@ -954,8 +1472,7 @@ def test_the_floor_gates_only_the_sessions_own_calls_by_its_last_reading(
     time.sleep(0.2)
 
     def asked(tool):
-        world.fake.tool_part(owner[tool], tool, tool, "completed")
-        time.sleep(0.3)
+        _hook(h, "PostToolUse", owner[tool], tool)
         return bool(_after_calls(floored_rows, tool))
 
     owner = {}
@@ -988,62 +1505,68 @@ def test_the_floor_gates_only_the_sessions_own_calls_by_its_last_reading(
     assert asked("oc_e")
 
 
-def test_the_host_has_no_tool_points():
+def test_the_hosts_tool_points_are_the_placed_plugins(monkeypatch):
+    from moxi_turns import opencode_plugin
+
     h = opencode.OpenCodeHarness
+    # No plugin is placed in the tests' own config folder.
     assert h.tool_points() == {"pre": False, "after": False}
     assert opencode.OpenCodeHarness("/").after_tool_point() is None
+    monkeypatch.setattr(opencode_plugin, "points",
+                        lambda env=None: {"pre": True, "after": True, "reason": ""})
+    assert h.tool_points() == {"pre": True, "after": True}
+    assert opencode.OpenCodeHarness("/").after_tool_point() == "after"
 
 
-def test_a_finished_tool_part_tells_the_after_tool_rows_once_and_drops_the_text(
-        host, after_rows, caplog):
-    caplog.set_level("INFO", logger="moxi.turns.opencode")
+def test_the_server_is_started_naming_the_hosts_hook_server(host, monkeypatch):
+    from moxi_turns import codex_hooks
+    from moxi_turns.opencode_plugin import HOST_ENV
+
+    monkeypatch.setenv(HOST_ENV, "an-outer-host")
+    s, h, world = host()
+    assert h.hooks == codex_hooks.hooks_name(h.endpoint.name)
+    assert h.server_env()[HOST_ENV] == h.hooks
+
+
+def test_a_call_after_it_ran_asks_the_rows_and_answers_their_text(host, after_rows):
     s, h, world = host()
     sid = h.session_id
-    part = world.fake.tool_part(sid, "call_1", "oc_echo", "pending")
-    world.fake.tool_part(sid, "call_1", "oc_echo", "running", part_id=part)
-    time.sleep(0.2)
-    assert _after_calls(after_rows, "oc_echo") == []        # not finished yet
-    world.fake.tool_part(sid, "call_1", "oc_echo", "completed", part_id=part)
-    world.fake.tool_part(sid, "call_1", "oc_echo", "completed", part_id=part)  # sent again
-    world.fake.tool_part(sid, "call_2", "oc_fail", "error")
-    assert until(lambda: _after_calls(after_rows, "oc_echo")
-                 and _after_calls(after_rows, "oc_fail"))
-    time.sleep(0.2)
-    # (tool, agent_id, is_error, point, record_path, cwd): the session's own calls.
+    answer = _hook(h, "PostToolUse", sid, "oc_echo")
+    assert answer["ok"] and "foreign" not in answer
+    assert json.loads(answer["line"]) == {"context": "after oc_echo"}
+    # (tool, agent_id, is_error, point, record_path, cwd): the session's own call.
     assert _after_calls(after_rows, "oc_echo") == [
-        ("after", "oc_echo", None, False, "after", None, h.cwd)]
-    assert _after_calls(after_rows, "oc_fail") == [
-        ("after", "oc_fail", None, True, "after", None, h.cwd)]
-
-    def dropped():
-        return [r.getMessage() for r in caplog.records
-                if "after-tool rows' text" in r.getMessage()]
-
-    # The host logs the drop after the rows have answered, so the line can land after
-    # their call is seen: wait for it, then assert on what was logged.
-    assert until(dropped)
-    assert len(dropped()) == 1 and "after oc_" not in dropped()[0]
+        ("after", "oc_echo", None, None, "after", None, h.cwd)]
 
 
-def test_a_subagents_tool_part_carries_its_session_and_a_strangers_is_not_told(
+def test_a_finished_tool_part_in_the_stream_asks_no_row(host, after_rows):
+    s, h, world = host()
+    world.fake.tool_part(h.session_id, "call_1", "oc_echo", "completed")
+    world.fake.tool_part(h.session_id, "call_2", "oc_fail", "error")
+    time.sleep(0.3)
+    assert _after_calls(after_rows, "oc_echo") == []
+    assert _after_calls(after_rows, "oc_fail") == []
+
+
+def test_a_subagents_call_carries_its_session_and_a_strangers_is_left_to_the_ping(
         host, after_rows):
     s, h, world = host()
     child = world.fake.create_session("look", parent=h.session_id)["id"]
     grandchild = world.fake.create_session("deeper", parent=child)["id"]
     stranger = world.fake.create_session("someone else's")["id"]
-    time.sleep(0.2)
-    world.fake.tool_part(stranger, "call_s", "oc_stranger", "completed")
-    world.fake.tool_part(child, "call_c", "oc_child", "completed")
-    world.fake.tool_part(grandchild, "call_g", "oc_grand", "completed")
-    assert until(lambda: _after_calls(after_rows, "oc_grand"))
-    assert until(lambda: _after_calls(after_rows, "oc_child"))
-    time.sleep(0.2)
+    assert until(lambda: h.owns_session(grandchild))
+    assert _hook(h, "PostToolUse", stranger, "oc_stranger") == {
+        "ok": True, "line": None, "block": False, "foreign": True}
+    assert _hook(h, "PreToolUse", stranger, "bash", tool_input={"command": "ls"})[
+        "foreign"] is True
+    _hook(h, "PostToolUse", child, "oc_child")
+    _hook(h, "PostToolUse", grandchild, "oc_grand")
     assert _after_calls(after_rows, "oc_child")[0][2] == child
     assert _after_calls(after_rows, "oc_grand")[0][2] == grandchild
     assert _after_calls(after_rows, "oc_stranger") == []
 
 
-def test_with_no_after_tool_row_a_finished_part_asks_nothing(host, monkeypatch):
+def test_with_no_after_tool_row_a_call_asks_nothing(host, monkeypatch):
     from moxi_turns import listeners
     from moxi_turns.endpoint import Endpoint
 
@@ -1052,9 +1575,59 @@ def test_with_no_after_tool_row_a_finished_part_asks_nothing(host, monkeypatch):
     empty = listeners.load([], order=(), limit=0)   # whatever the workspace installs
     monkeypatch.setattr(listeners, "load", lambda *a, **kw: empty)
     s, h, world = host()
-    world.fake.tool_part(h.session_id, "call_1", "oc_echo", "completed")
-    time.sleep(0.3)
+    assert json.loads(_hook(h, "PostToolUse", h.session_id, "oc_echo")["line"]) == {}
     assert asked == []
+
+
+def test_a_call_before_it_runs_is_judged_by_the_hosts_table(host, monkeypatch):
+    from moxi_turns.guards import run as guards_run
+    from moxi_turns.guards.run import Decision
+
+    s, h, world = host()
+    monkeypatch.setattr(guards_run, "decide",
+                        lambda entries, tool, agent_id, given:
+                        Decision(deny=f"no {tool}") if tool == "bash" else Decision())
+    assert json.loads(_hook(h, "PreToolUse", h.session_id, "bash",
+                            tool_input={"command": "x"})["line"]) == {"deny": "no bash"}
+    assert json.loads(_hook(h, "PreToolUse", h.session_id, "read")["line"]) == {}
+
+
+def test_a_ping_from_a_session_outside_the_tree_gets_the_guards_only_answer(host):
+    """The plugin's ping, run in a hosted session's shell by another OpenCode run: the
+    host leaves the call to the ping, which judges it as the guards-only ping does."""
+    import io
+
+    from moxi_turns import guards_ping
+    from moxi_turns.opencode_plugin import HOST_ENV
+
+    s, h, world = host()
+    stranger = world.fake.create_session("someone else's")["id"]
+
+    class Guards:
+        entries = ()
+        config_ok = False
+        judged = []
+
+        def reload(self):
+            Guards.judged.append("reload")
+            return []
+
+        def close(self):
+            pass
+
+    def ping(session, point):
+        out = io.StringIO()
+        call = {"tool_name": "bash", "tool_input": {"command": "ls"}, "session_id": session,
+                "tool_use_id": "c1"}
+        guards_ping.run("opencode", stream=io.StringIO(json.dumps(call)), out=out,
+                        env={**os.environ, HOST_ENV: h.hooks}, guards=Guards(),
+                        point=point, host=True)
+        return out.getvalue().strip()
+
+    assert ping(stranger, "pre") == "{}" and Guards.judged == ["reload"]
+    assert ping(stranger, "after") == "{}" and Guards.judged == ["reload"]
+    # The host's own session: the host answers, and the ping judges nothing.
+    assert ping(h.session_id, "pre") == "{}" and Guards.judged == ["reload"]
 
 
 # -- the tests' own isolation ----------------------------------------------------------------
@@ -1091,3 +1664,261 @@ def test_a_host_that_ended_on_its_own_is_done_with_its_listeners_when_cleaned_up
     assert until(lambda: h.endpoint.is_gone)
     end_endpoint(h.endpoint)
     assert ("gone_late", h.session_id) in listener_targets.CALLS
+
+
+# -- the report, the prompt box, start text at every Ready, clear ---------------------------
+
+class Reader:
+    """A stand-in for `run_opencode`: answers each read from `answers`, by its first
+    argument, and keeps every call."""
+
+    def __init__(self, **answers):
+        self.answers = answers
+        self.calls = []
+
+    def __call__(self, binary, args, *, env, cwd):
+        self.calls.append((list(args), env.get("OPENCODE_CONFIG_CONTENT"), cwd))
+        answer = self.answers.get(args[0], (1, ""))
+        return answer() if callable(answer) else answer
+
+
+CONFIG = json.dumps({"agent": {"build": {"model": "prov/m1"}}})
+
+
+def test_the_report_is_read_under_the_servers_config_after_each_start(host):
+    paths = iter(["/data/one.db", "/data/two.db"])
+    reader = Reader(db=lambda: (0, f"note\n{next(paths)}\n"), debug=(0, CONFIG))
+    s, h, world = host(options={"model": "prov/m"}, reader=reader)
+    assert (s.cache_source, s.agent_model) == ("/data/one.db",
+                                               {"agent": "build", "model": "prov/m1"})
+    assert [c[0] for c in reader.calls] == [["db", "path"], ["debug", "config"]]
+    assert json.loads(reader.calls[0][1]) == {"model": "prov/m"}
+    assert reader.calls[0][2] == h.cwd
+    world.servers[-1].kill()
+    assert until(lambda: h.cache_source == "/data/two.db" and h._ready)
+    s.refresh()
+    assert s.cache_source == "/data/two.db" and len(reader.calls) == 4
+
+
+@pytest.mark.parametrize("answers,keys", [
+    ({"db": (1, ""), "debug": (0, CONFIG)}, {"agent_model"}),
+    ({"db": (0, "/data/x.db\n"), "debug": (0, "not json")}, {"cache_source"}),
+    ({"db": (0, "  \n"), "debug": (0, json.dumps({"default_agent": "gone"}))}, set()),
+])
+def test_a_report_read_that_failed_leaves_its_key_out(host, answers, keys):
+    s, h, world = host(reader=Reader(**answers))
+    assert {"cache_source", "agent_model"} & set(s.refresh()) == keys
+
+
+def test_default_agent_model_names_the_agent_and_its_model():
+    assert opencode.default_agent_model({}) == {"agent": "build", "model": None}
+    assert opencode.default_agent_model(
+        {"default_agent": "mine", "agent": {"mine": {"model": "p/m", "mode": "all"}}}
+    ) == {"agent": "mine", "model": "p/m"}
+    assert opencode.default_agent_model({"agent": {"build": {"disable": True}}}) is None
+    assert opencode.default_agent_model({"agent": {"build": {"model": "bare"}}}) is None
+    assert opencode.default_agent_model("x") is None
+
+
+def test_the_box_is_unread_and_a_draft_while_a_window_is_open(host):
+    s, h, world = host()
+    assert (h.live().draft, h.live().box) == (False, None)
+    h.window = object()
+    assert (h.live().draft, h.live().box) == (True, None)
+
+
+def test_a_windowed_hosts_command_and_draft_refusing_delivery_are_refused_draft(host):
+    s, h, world = host(env={"MOXI_TURNS_COMMANDS": "clear,compact"})
+    h.window = object()
+    assert s.command("compact", timeout_s=10) == Refused("draft")
+    assert s.command("clear", timeout_s=10) == Refused("draft")
+    assert bare(s.deliver("x", only_if_idle=True, refuse_draft=True).wait_started(5)) \
+        == Refused("draft")
+    assert world.posts() == [] and summaries(world) == []
+
+
+def _with_context(monkeypatch):
+    from moxi_turns.endpoint import Endpoint
+    ready = Endpoint.ready
+    monkeypatch.setattr(Endpoint, "ready",
+                        lambda self, source, *a, **kw: ready(self, source, *a, **kw)
+                        or f"ctx-{source}")
+
+
+def test_a_compacts_start_text_waits_for_the_next_delivery_when_the_session_is_busy(
+        host, monkeypatch):
+    _with_context(monkeypatch)
+    s, h, world = host()
+    assert isinstance(s.deliver("hello").wait_ended(5), Ended)
+    sid = h.session_id
+    world.fake.set_status(sid, "busy")
+    assert until(lambda: h._turn_id is not None)
+    world.fake.compacted(h.session_id)
+    assert until(lambda: h._start_context == "ctx-compact")
+    world.fake.go_idle(sid)
+    assert until(lambda: h._turn_id is None)
+    assert isinstance(s.deliver("two").wait_ended(5), Ended)
+    assert [p["parts"][0]["text"] for p in world.posts()] == ["ctx-startup\n\nhello",
+                                                              "ctx-compact\n\ntwo"]
+
+
+def test_a_start_text_post_that_fails_waits_for_the_next_delivery(host, monkeypatch):
+    _with_context(monkeypatch)
+    s, h, world = host()
+    assert isinstance(s.deliver("hello").wait_ended(5), Ended)
+    world.fake.post_answers.append((500, {"name": "UnknownError"}))
+    world.fake.compacted(h.session_id)
+    assert until(lambda: h._start_context == "ctx-compact")
+    assert isinstance(s.deliver("two").wait_ended(5), Ended)
+    assert world.posts()[-1]["parts"][0]["text"] == "ctx-compact\n\ntwo"
+
+
+def _clearing(host, monkeypatch, **kw):
+    _with_context(monkeypatch)
+    return host(env={"MOXI_TURNS_COMMANDS": "clear"}, **kw)
+
+
+def _readies(events, source="clear"):
+    seen = []
+    until(lambda: seen.extend(_drain(events)) or False, timeout=0.5)
+    return [e for e in seen if type(e).__name__ == "Ready" and e.source == source]
+
+
+def test_clear_without_a_window_moves_to_a_new_session_with_its_start_text(
+        host, monkeypatch):
+    s, h, world = _clearing(host, monkeypatch)
+    assert isinstance(s.deliver("hello").wait_ended(5), Ended)
+    old = h.session_id
+    events = watching(s)
+    ran = s.command("clear", timeout_s=10)
+    new = h.session_id
+    assert new != old and ran == Ran(new)
+    assert [e.session_id for e in _readies(events)] == [new]
+    assert world.fake.selected == []
+    assert until(lambda: len(world.posts()) == 2)
+    note = world.posts()[1]
+    assert note["noReply"] is True and note["parts"][0]["text"] == "ctx-clear"
+    assert [p for m, p, b in world.fake.requests
+            if p.endswith("/prompt_async")][-1] == f"/session/{new}/prompt_async"
+    assert s.refresh()["session_id"] == new
+    assert s.deliver("two", only_if_idle=True).wait_ended(5).outcome == "answer"
+
+
+@pytest.mark.parametrize("post_answer", [None, (500, {"name": "UnknownError"})])
+def test_clear_settles_after_its_start_text_is_posted_or_kept(
+        host, monkeypatch, post_answer):
+    s, h, world = _clearing(host, monkeypatch)
+    assert isinstance(s.deliver("hello").wait_ended(5), Ended)
+    if post_answer is not None:
+        world.fake.post_answers.append(post_answer)
+    settled = []
+
+    def settle(request_id, result):
+        posted = post_answer is None and any(
+            p["parts"][0]["text"] == "ctx-clear" for p in world.posts())
+        kept = h._start_context == "ctx-clear"
+        settled.append((request_id, result, posted or kept))
+
+    from moxi_turns.harness import CommandRequest
+    monkeypatch.setattr(h.endpoint, "command_settled", settle)
+    h._clear(CommandRequest("t-c1", "clear"))
+    result = settled[0]
+    assert result[:2] == ("t-c1", Ran(h.session_id))
+    assert result[2] is True
+    assert h._start_context == (None if post_answer is None else "ctx-clear")
+
+
+def _clear_request(h, monkeypatch):
+    from moxi_turns.harness import CommandRequest
+
+    settled = []
+    monkeypatch.setattr(h.endpoint, "command_settled",
+                        lambda request_id, result: settled.append(result))
+    return CommandRequest("t-c1", "clear"), settled
+
+
+def test_clear_with_a_window_selects_the_new_session_and_follows_it_once(
+        host, monkeypatch):
+    s, h, world = _clearing(host, monkeypatch)
+    h.window = object()
+    old = h.session_id
+    events = watching(s)
+    request, settled = _clear_request(h, monkeypatch)
+    h._clear(request)
+    new = h.session_id
+    assert new != old and settled == [Ran(new)]
+    assert world.fake.selected == [new]
+    time.sleep(0.3)
+    assert [e.session_id for e in _readies(events)] == [new]
+    assert h.session_id == new
+
+
+def test_a_windows_new_session_made_during_the_clears_create_is_followed_after(
+        host, monkeypatch):
+    s, h, world = _clearing(host, monkeypatch)
+    h.window = object()
+    request, settled = _clear_request(h, monkeypatch)
+    made = []
+    create = world.fake.create_session
+
+    def create_twice(title=None, parent=None):
+        if not made:
+            made.append(create()["id"])
+            assert until(lambda: made[0] in (h._created_noted or []))
+        return create(title, parent)
+
+    monkeypatch.setattr(world.fake, "create_session", create_twice)
+    events = watching(s)
+    h._clear(request)
+    assert settled and isinstance(settled[0], Ran)
+    assert h.session_id == made[0]
+    assert [e.session_id for e in _readies(events)] == [settled[0].new_session_id, made[0]]
+
+
+@pytest.mark.parametrize("answer", [(500, {"name": "UnknownError"}), "no-route"])
+def test_a_select_the_server_refused_fails_naming_the_window_and_sends_nothing(
+        host, monkeypatch, answer):
+    s, h, world = _clearing(host, monkeypatch)
+    h.window = object()
+    old = h.session_id
+    if answer == "no-route":
+        world.fake.select_route = False
+        world.fake.missing_route_answer = (502, "text/plain", "bad gateway")
+    else:
+        world.fake.select_answers.append(answer)
+    events = watching(s)
+    request, settled = _clear_request(h, monkeypatch)
+    posts_before = len(world.posts())
+    h._clear(request)
+    assert len(settled) == 1 and isinstance(settled[0], Failed)
+    assert "window" in settled[0].reason and "stays on the old one" in settled[0].reason
+    assert h.session_id == old
+    time.sleep(0.3)
+    assert _readies(events) == []
+    assert len(world.posts()) == posts_before
+    sessions = world.fake.control("sessions", {})["sessions"]
+    assert len(sessions) == 2
+    new = next(k for k in sessions if k != old)
+    world.fake.emit("session.created", {"sessionID": new, "info": {"id": new}})
+    time.sleep(0.3)
+    assert h.session_id == old
+
+
+def test_a_clear_whose_create_fails_settles_failed_and_stays(host, monkeypatch):
+    s, h, world = _clearing(host, monkeypatch)
+    old = h.session_id
+    request, settled = _clear_request(h, monkeypatch)
+    monkeypatch.setattr(world.fake, "create_session",
+                        lambda *a, **kw: (_ for _ in ()).throw(OSError("full")))
+    h._clear(request)
+    assert len(settled) == 1 and isinstance(settled[0], Failed)
+    assert h.session_id == old and h._created_noted is None
+
+
+def test_clear_meets_a_busy_session_and_refuses(host, monkeypatch):
+    s, h, world = _clearing(host, monkeypatch)
+    world.fake.set_status(h.session_id, "busy")
+    assert until(lambda: h._turn_id is not None)
+    request, settled = _clear_request(h, monkeypatch)
+    h._clear(request)
+    assert settled == [Refused("busy-turn")]

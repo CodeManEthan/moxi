@@ -1,9 +1,12 @@
 """Checked usage accounts, source-root attribution, and effective plan values.
 
-An account is identified by its configured id.  Its source root is the only evidence
-used to attribute indexed files and limits readings: process environment, store path and
-the default account never stand in for a root match.  When no rows are configured for a
-harness, an implicit account preserves the old one-root behaviour.
+The accounts are the core accounts list's (`moxi.accounts`); a `[[usage_account]]` row
+adds an account's plan, and names whole accounts only for a harness the core list has
+no row of (`configured`). An account is identified by its configured id. Its source
+root is the only evidence used to attribute indexed files and limits readings: process
+environment, store path and the default account never stand in for a root match. When
+no rows are configured for a harness, an implicit account preserves the old one-root
+behaviour.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -26,6 +29,8 @@ from . import harnesses
 KEY = "usage_account"
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _FIELDS = frozenset({"id", "name", "harness", "home", "default", "plan"})
+#: The fields of a row that the core accounts list decides once it lists the harness.
+_CORE_FIELDS = frozenset({"default", "harness", "home", "name"})
 _PLAN_FIELDS = frozenset({"tier", "windows", "provider_plan_id", "source",
                           "observed_at"})
 _WINDOW_FIELDS = frozenset({"id", "name", "minutes", "allowance", "unit"})
@@ -107,20 +112,50 @@ class AmbiguousAccount(ValueError):
 
 def configured(settings: Settings, *, env: Mapping[str, str] | None = None,
                file: Any = None) -> list[UsageAccount]:
-    """The checked configured rows, in config order.
+    """The checked configured accounts: first every account the core accounts list
+    (`moxi.accounts`) configures, in its order, each with the plan of its usage row if
+    it has one; then the usage rows of harnesses the core list has no row for, in config
+    order, read in full.
 
-    This does not add implicit accounts; use :func:`all_accounts` for the accounts in
-    force.  ``file`` is used only in configuration errors.
+    Once the core list has a row of a harness, a usage row of that harness (`harness`
+    when given, else claude, decides which) adds only its `plan`: its `name`, `home` and
+    `default` are ignored (`ignored` names them), and a row whose `id` is no account the
+    core list gives that harness is refused.  This does not add implicit accounts; use
+    :func:`all_accounts` for the accounts in force.  ``file`` is used only in
+    configuration errors.  Raises `ConfigError` for the core list too.
     """
+    from moxi import accounts as core
+
     rows = settings[KEY]
     where = file if file is not None else settings.file
+    listed = core.configured(env)
+    listed_ids = {account.id for account in listed}
+    listed_harnesses = {account.harness for account in listed}
+    plans: dict[str, tuple[Plan | None, int]] = {}
     out: list[UsageAccount] = []
     ids: set[str] = set()
     defaults: set[str] = set()
     roots: dict[str, list[tuple[str, str]]] = {}
     for number, row in enumerate(rows, start=1):
+        if _row_harness(row) in listed_harnesses:
+            ident, plan = _plan_row(row, number, where)
+            if ident in ids:
+                raise _refuse(where, number, f"repeats the id {ident!r}",
+                              "give every usage account a stable, unique id")
+            ids.add(ident)
+            harness_name = _row_harness(row)
+            if not any(account.id == ident and account.harness == harness_name
+                       for account in listed):
+                raise _refuse(
+                    where, number,
+                    f"has id {ident!r}, which the core accounts list gives no "
+                    f"{harness_name} account",
+                    "give the id of an account in `moxi config moxi`'s accounts, or "
+                    "remove the row")
+            plans[ident] = (plan, number)
+            continue
         account = _account(row, number, where, env)
-        if account.id in ids:
+        if account.id in ids or account.id in listed_ids:
             raise _refuse(where, number, f"repeats the id {account.id!r}",
                           "give every usage account a stable, unique id")
         ids.add(account.id)
@@ -142,9 +177,29 @@ def configured(settings: Settings, *, env: Mapping[str, str] | None = None,
     counts: dict[str, int] = {}
     for account in out:
         counts[account.harness] = counts.get(account.harness, 0) + 1
-    return [replace(account, default=True)
-            if counts[account.harness] == 1 and not account.default else account
-            for account in out]
+    own = [replace(account, default=True)
+           if counts[account.harness] == 1 and not account.default else account
+           for account in out]
+    return [_from_core(account, *plans.get(account.id, (None, 0)), env)
+            for account in listed] + own
+
+
+def ignored(settings: Settings, *, env: Mapping[str, str] | None = None,
+            ) -> list[tuple[int, str, tuple[str, ...]]]:
+    """The usage rows whose `harness`, `home`, `default` or `name` is ignored because the
+    core accounts list has a row of their harness: (row number, id, the keys), in config
+    order.  Raises `ConfigError` when the core list can't be read."""
+    from moxi import accounts as core
+
+    listed_harnesses = {account.harness for account in core.configured(env)}
+    out = []
+    for number, row in enumerate(settings[KEY], start=1):
+        if not isinstance(row, dict) or _row_harness(row) not in listed_harnesses:
+            continue
+        keys = tuple(sorted(set(row) & _CORE_FIELDS))
+        if keys:
+            out.append((number, str(row.get("id")), keys))
+    return out
 
 
 def all_accounts(settings: Settings | None = None, *,
@@ -197,12 +252,22 @@ def compatibility(name: str, settings: Settings | None = None, *,
 def resolve(name: str, source_root: str | Path | None,
             settings: Settings | None = None, *,
             env: Mapping[str, str] | None = None) -> UsageAccount | None:
-    """Resolve an exact normalized source-root match; never use the default as evidence."""
+    """The account a source root belongs to; never use the default as evidence.
+
+    Once the core accounts list has a row of ``name``, that is the account whose home
+    holds the root (`moxi.accounts.account_for_path`); before, the one account whose
+    normalized source root is exactly it."""
     if source_root is None:
         return None
+    found = for_harness(name, settings, env=env)
+    from moxi import accounts as core
+
+    if any(account.harness == name for account in core.configured(env)):
+        owner = core.account_for_path(name, source_root, env)
+        return next((account for account in found
+                     if owner is not None and account.id == owner.id), None)
     root = normalize(source_root, env)
-    matches = [account for account in for_harness(name, settings, env=env)
-               if account.source_root == root]
+    matches = [account for account in found if account.source_root == root]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -394,28 +459,74 @@ def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
 
 def _source_root(name: str, home: str,
                  env: Mapping[str, str] | None) -> str:
+    """The transcript root sessions gives harness ``name`` run with ``home``: its home
+    variable removed for "default", else set to the folder.  When the harness has no
+    home variable, or its sessions root doesn't follow it, a folder home is taken as the
+    root itself."""
     from moxi import harnesses as harness_table
     from moxi_sessions import api as sessions
 
     root_env = dict(os.environ if env is None else env)
     if sys.platform == "win32" and not root_env.get("USERPROFILE") and root_env.get("HOME"):
         root_env["USERPROFILE"] = root_env["HOME"]
+    facts = harness_table.built_in().get(name)
+    variable = facts.own_dir_env if facts is not None else ""
+    if variable:
+        root_env.pop(variable, None)
+    bare = normalize(sessions.root(name, root_env), root_env)
     if home == "default":
-        own_env = harness_table.built_in().get(name)
-        if own_env is not None and own_env.own_dir_env:
-            root_env.pop(own_env.own_dir_env, None)
-        return normalize(sessions.root(name, root_env), root_env)
-    base = Path(home_path_value(home, root_env))
-    suffixes: Mapping[str, Sequence[str]] = {
-        "claude": ("projects",),
-        "codex": ("sessions",),
-        "opencode": ("opencode", "opencode.db"),
-        "muse": ("muse", "sessions"),
-        "grok": ("sessions",),
-        "antigravity": (),
-        "pi": ("sessions",),
-    }
-    return normalize(base.joinpath(*suffixes[name]), root_env)
+        return bare
+    home_dir = home_path_value(home, root_env)
+    if not variable:
+        return home_dir
+    default_home = harness_table.own_dir(name, root_env)
+    root_env[variable] = home_dir
+    found = normalize(sessions.root(name, root_env), root_env)
+    follows_home = found != bare or (
+        default_home is not None
+        and normalize(home_dir, root_env) == normalize(default_home, root_env)
+    )
+    return found if follows_home else home_dir
+
+
+def _from_core(account: Any, plan: Plan | None, number: int,
+               env: Mapping[str, str] | None) -> UsageAccount:
+    """A core accounts-list account as usage counts it: its transcript root is the one
+    sessions gives under the account's environment (`moxi.accounts.env_for`)."""
+    from moxi import accounts as core
+    from moxi_sessions import api as sessions
+
+    root_env = dict(os.environ if env is None else env)
+    if sys.platform == "win32" and not root_env.get("USERPROFILE") and root_env.get("HOME"):
+        root_env["USERPROFILE"] = root_env["HOME"]
+    for variable, value in core.env_for(account).items():
+        if value is None:
+            root_env.pop(variable, None)
+        else:
+            root_env[variable] = value
+    root = normalize(sessions.root(account.harness, root_env), root_env)
+    return UsageAccount(id=account.id, name=account.name, harness=account.harness,
+                        home=account.home, source_root=root, default=account.default,
+                        plan=plan, configured=True, number=number)
+
+
+def _row_harness(row: Any) -> Any:
+    """The harness a usage row is of: its `harness`, else claude."""
+    if not isinstance(row, dict):
+        return None
+    found = row.get("harness", harnesses.CLAUDE)
+    return found if isinstance(found, str) else None
+
+
+def _plan_row(row: Any, number: int, where: Any) -> tuple[str, Plan | None]:
+    """The `id` and `plan` of a row whose other keys the core list decides."""
+    unknown = sorted(set(row) - _FIELDS)
+    if unknown:
+        raise _refuse(where, number, f"has unknown keys: {', '.join(unknown)}",
+                      f"use only {', '.join(sorted(_FIELDS))}")
+    ident = _text(row.get("id"), "id", number, where)
+    plan = None if "plan" not in row else _plan(row["plan"], number, where)
+    return ident, plan
 
 
 def home_path_value(home: str, env: Mapping[str, str] | None = None) -> str:
@@ -474,4 +585,4 @@ def _refuse(where: Any, number: int, problem: str, fix: str) -> ConfigError:
 
 __all__ = ["AmbiguousAccount", "Plan", "PlanWindow", "UsageAccount", "all_accounts",
            "by_id", "compatibility", "configured", "detected_plan", "effective_plan",
-           "for_harness", "home_path_value", "normalize", "resolve"]
+           "for_harness", "home_path_value", "ignored", "normalize", "resolve"]

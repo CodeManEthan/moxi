@@ -17,6 +17,7 @@ import threading
 import uuid
 import warnings
 from importlib import metadata
+from importlib.util import find_spec
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
@@ -31,6 +32,16 @@ from moxi_dev.testing import FenceError
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="the password database, Unix sockets and /tmp are POSIX")
 COPIED_NO_CONFTEST = Path(__file__).parent / "fixtures" / "copied-no-conftest"
+#: The tests that need launcher and memory, which only moxi-dev's dev group installs: a
+#: release test, which installs no workspace member of that group, skips them.
+DEV_MEMBERS = pytest.mark.skipif(
+    find_spec("moxi_launcher") is None or find_spec("moxi_memory") is None,
+    reason="needs moxi-launcher and moxi-memory, which only the dev group installs")
+#: The tests that import every pytest plugin in the workspace, moxi-ui's among them, which
+#: neither moxi-dev's requirements nor its dev group install.
+UI_PLUGIN = pytest.mark.skipif(
+    find_spec("moxi_ui") is None,
+    reason="needs moxi-ui, whose test plugin is one of the workspace's plugins")
 
 
 def real_home() -> Path:
@@ -384,6 +395,7 @@ def test_swallows_the_real_place_refusal():
     assert _tree_bytes(stand_in) == before
 
 
+@DEV_MEMBERS
 def test_a_copied_test_dir_without_a_conftest_is_fenced_or_refused(
         pytester, tmp_path):
     shutil.copytree(COPIED_NO_CONFTEST, pytester.path, dirs_exist_ok=True)
@@ -488,7 +500,8 @@ def test_the_fence_clears_everything_else(monkeypatch):
         "HOME": "/t/home", "XDG_CONFIG_HOME": "/t/home/.config",
         "XDG_DATA_HOME": "/t/home/.local/share", "XDG_STATE_HOME": "/t/home/.local/state",
         "XDG_CACHE_HOME": "/t/home/.cache", "CLAUDE_CONFIG_DIR": "/t/home/.claude",
-        "CODEX_HOME": "/t/home/.codex", "GROK_HOME": "/t/home/.grok",
+        "CODEX_HOME": "/t/home/.codex", "COPILOT_HOME": "/t/home/.copilot",
+        "GROK_HOME": "/t/home/.grok",
         "PI_CODING_AGENT_DIR": "/t/home/.pi/agent", "XDG_RUNTIME_DIR": "/s/run",
         "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
         "MOXI_COMMS_HOME": "/s/comms", "MOXI_ANCHOR_HOME": "/t/home"}
@@ -548,7 +561,8 @@ def test_on_windows_the_fence_moves_the_user_s_dirs_and_keeps_the_system_s(
         "XDG_DATA_HOME": "D:\\t\\home\\.local\\share",
         "XDG_STATE_HOME": "D:\\t\\home\\.local\\state",
         "XDG_CACHE_HOME": "D:\\t\\home\\.cache", "CLAUDE_CONFIG_DIR": "D:\\t\\home\\.claude",
-        "CODEX_HOME": "D:\\t\\home\\.codex", "GROK_HOME": "D:\\t\\home\\.grok",
+        "CODEX_HOME": "D:\\t\\home\\.codex", "COPILOT_HOME": "D:\\t\\home\\.copilot",
+        "GROK_HOME": "D:\\t\\home\\.grok",
         "PI_CODING_AGENT_DIR": "D:\\t\\home\\.pi\\agent", "XDG_RUNTIME_DIR": "D:\\s\\run",
         "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
         "MOXI_COMMS_HOME": "D:\\t\\home\\AppData\\Local\\moxi\\comms",
@@ -1232,6 +1246,8 @@ def _workspace_plugins() -> list[object]:
     return found
 
 
+@DEV_MEMBERS
+@UI_PLUGIN
 def test_every_module_s_session_variables_are_cleared_and_no_plugin_keeps_one():
     from moxi import modules
 
@@ -1699,3 +1715,46 @@ def test_a_live_probe_runs_with_the_word(probes, monkeypatch):
     result = probes.runpytest_subprocess("-p", "no:cacheprovider", "-k", "live")
     result.assert_outcomes(failed=1, passed=1, deselected=6)
     assert "test_live_still_fences_files" in result.stdout.str()
+
+
+#: A child that imports what other packages' tests take from moxi-dev with each of its
+#: requirements that neither the core nor the test tools bring made unimportable, as a
+#: release test's fence (moxi-dev installed without its requirements) leaves them, and runs
+#: the parts those tests run.
+WITHOUT_REQUIREMENTS = """\
+import sys
+for name in ("deptry", "importlinter", "moxi_publishing", "moxi_secrets", "ruff"):
+    sys.modules[name] = None
+from moxi_dev import keep_sorted, machine_text, pronouns, testing
+from moxi_dev.check import cpu_count
+assert [hit.line for hit in keep_sorted.headings("README.md", "# 1. a\\n```\\n# 2. b\\n```\\n")] == [1]
+assert machine_text.check_text("a.md", "plain text\\n") == []
+assert cpu_count() >= 1
+print("imported")
+"""
+
+
+def test_what_other_packages_tests_take_from_moxi_dev_imports_without_its_requirements():
+    done = subprocess.run([sys.executable, "-c", WITHOUT_REQUIREMENTS], env=dict(os.environ),
+                          capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout) == (0, "imported\n"), done.stderr
+
+
+#: A child pytest run of the session variables test with moxi-ui made unimportable and its
+#: plugin not loaded, as a venv with moxi-dev's dev group and no moxi-ui leaves it.
+WITHOUT_UI = """\
+import sys
+sys.modules["moxi_ui"] = None
+import pytest
+sys.exit(pytest.main(["-p", "no:moxi_ui", "-p", "no:cacheprovider", "-q", "-rs",
+                      sys.argv[1] + "::test_every_module_s_session_variables_are_cleared"
+                      "_and_no_plugin_keeps_one"]))
+"""
+
+
+def test_the_session_variables_test_skips_without_moxi_ui():
+    done = subprocess.run([sys.executable, "-c", WITHOUT_UI, __file__], env=dict(os.environ),
+                          cwd=Path(__file__).parents[1], capture_output=True, text=True,
+                          timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "1 skipped" in done.stdout, done.stdout

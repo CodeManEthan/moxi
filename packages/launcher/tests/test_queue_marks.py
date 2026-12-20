@@ -1,4 +1,4 @@
-"""A queued run's context marks and commits: the 1x notice and the 1.5x queue stop asked
+"""A queued run's context marks and commits: the 1x notice and harness queue stop asked
 for every Claude run and every build run from queue facts alone, the same run unmarked
 where a part of the mark path is missing, the queue stop's request and stamps, the slice
 words, settlement by the marks that fired inside the run, and the commits a job makes,
@@ -114,14 +114,35 @@ def test_marks_are_asked_for_every_claude_run_and_every_build_run(
     choice = tick.mark_choice(job, entry(harness))
     assert (choice.intended, choice.missing) == (marked, None)
     if marked:
-        assert {row: request.typed[row] for row in MARKS} == MARKS
+        expected = {"warn_at": "1x", "stop_at": tick.queue_stop_at(harness)}
+        assert {row: request.typed[row] for row in MARKS} == expected
         assert request.context_handoff == tick.CONTEXT_HANDOFF
         assert request.queue_stop == request.typed["handoff_to"]
-        assert choice.as_run() == {"marks": MARKS}
+        assert choice.as_run(harness) == {"marks": expected}
     else:
         assert not set(MARKS) & set(request.typed)
         assert request.context_handoff is None and request.queue_stop is None
-        assert choice.as_run() == {}
+        assert choice.as_run(harness) == {}
+
+
+@pytest.mark.parametrize(("harness", "stop_at"), [
+    ("claude", "1.5x"),
+    ("codex", "2.5x"),
+    ("grok", "1.5x"),
+    ("made-up", "1.5x"),
+])
+def test_a_marked_run_uses_and_records_its_harness_queue_stop(
+        brief, tmp_path, harness, stop_at):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    choice = tick.MarkChoice(intended=True)
+    request = tick.launch_request(
+        job, entry(harness), "r", first=True, marks_choice=choice)
+    assert tick.queue_stop_at(harness) == stop_at
+    assert request.typed["warn_at"] == "1x"
+    assert request.typed["stop_at"] == stop_at
+    assert choice.as_run(harness) == {
+        "marks": {"warn_at": "1x", "stop_at": stop_at}}
 
 
 def test_a_continuation_is_marked_with_its_own_hand_off_file(usage, brief, tmp_path):
@@ -161,7 +182,7 @@ def test_a_preset_cannot_shift_the_marks(brief, tmp_path):
 # -- a missing part leaves the same run unmarked --------------------------------------------
 
 
-def parts(monkeypatch, *, absent=(), lacking=(), readers=None) -> None:
+def parts(monkeypatch, *, absent=(), lacking=(), readers=None, points=None) -> None:
     """Stand in for the installed modules: `absent` not installed, `lacking` installed
     without the interface asked for, and usage reading only `readers`' sessions."""
     real = modules.load
@@ -173,8 +194,14 @@ def parts(monkeypatch, *, absent=(), lacking=(), readers=None) -> None:
             return SimpleNamespace(ok=False, state=modules.BROKEN, api=None)
         found = real(name, interface=interface)
         if name == "usage" and readers is not None:
+            attrs = {"session_readers": lambda: readers}
+            if hasattr(found.api, "cost_multiple"):
+                attrs["cost_multiple"] = found.api.cost_multiple
             return SimpleNamespace(ok=found.ok, state=found.state,
-                                   api=SimpleNamespace(session_readers=lambda: readers))
+                                   api=SimpleNamespace(**attrs))
+        if name == "turns" and points is not None:
+            return SimpleNamespace(ok=found.ok, state=found.state,
+                                   api=SimpleNamespace(opencode_points=points))
         return found
 
     monkeypatch.setattr(modules, "load", load)
@@ -203,6 +230,153 @@ def test_a_grok_build_runs_unmarked_today():
     # Grok's catalog links no usage, so it offers no mark row, and usage reads no Grok
     # sessions.
     assert tick.marks_missing("grok") == "grok's catalog offers no warn_at"
+
+
+def test_an_opencode_build_is_marked_only_with_both_points_for_its_env(
+        brief, tmp_path, monkeypatch):
+    seen = []
+
+    def points(env):
+        seen.append(env)
+        return {"pre": True, "after": True, "reason": ""}
+
+    env = {"OPENCODE_CONFIG_DIR": "/account/config"}
+    parts(monkeypatch, readers=("opencode",), points=points)
+    monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
+    write_rotation(("a1", "opencode", 1))
+    job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
+    request = tick.launch_request(
+        job, entry("opencode"), "r", first=True, mark_env=env)
+    assert {row: request.typed[row] for row in MARKS} == MARKS
+    assert tick.mark_choice(job, entry("opencode"), env=env).marked
+    assert seen == [env, env]
+
+
+@pytest.mark.parametrize(("points", "words"), [
+    ({"pre": False, "after": True, "reason": "the pre point is old"},
+     "the pre point is old"),
+    ({"pre": True, "after": False, "reason": "the after point is missing"},
+     "the after point is missing"),
+])
+def test_an_opencode_build_without_either_point_is_unmarked(
+        brief, tmp_path, monkeypatch, points, words):
+    parts(monkeypatch, readers=("opencode",), points=lambda env: points)
+    monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
+    write_rotation(("a1", "opencode", 1))
+    job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
+    choice = tick.mark_choice(job, entry("opencode"),
+                              env={"OPENCODE_CONFIG_DIR": "/account/config"})
+    assert choice.intended and not choice.marked
+    assert choice.missing == f"{words}; run moxi install turns"
+
+
+def test_an_opencode_build_outside_the_host_is_unmarked(
+        brief, tmp_path, monkeypatch):
+    parts(monkeypatch, readers=("opencode",), points=lambda env: pytest.fail(
+        "points are not read outside host mode"))
+    monkeypatch.setattr(presets, "opencode_host", lambda: None)
+    write_rotation(("a1", "opencode", 1))
+    job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
+    choice = tick.mark_choice(job, entry("opencode"))
+    assert choice.missing == (
+        "turns' OpenCode host can't start here; run moxi install turns")
+
+
+def test_an_opencode_build_reads_points_from_its_resolved_profile(
+        usage, brief, tmp_path, monkeypatch):
+    profile_dir = tmp_path / "account"
+    caller_dir = tmp_path / "caller"
+    seen = []
+
+    def points(env):
+        seen.append(dict(env))
+        own = env.get("OPENCODE_CONFIG_DIR") == str(profile_dir)
+        return {"pre": own, "after": own, "reason": "the wrong profile was read"}
+
+    parts(monkeypatch, readers=("opencode",), points=points)
+    monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
+    monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(caller_dir))
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[seat.account]\nharness = "opencode"\n'
+        f'profile_dir = {catalog.toml_literal(profile_dir)}\n\n'
+        '[rotation.a1]\nharness = "opencode"\nmax_running = 1\n'
+        'preset = "seat.account"\n')
+    add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work", "build")
+    launcher = Launcher()
+
+    run_tick(usage, launcher)
+
+    job = find("j")
+    assert job.last_run["marks"] == MARKS
+    assert {row: launcher.requests[0].typed[row] for row in MARKS} == MARKS
+    assert [env["OPENCODE_CONFIG_DIR"] for env in seen] == [str(profile_dir)]
+
+
+@pytest.mark.parametrize(("stored", "new_points", "marked"), [
+    ({"marks": MARKS}, {"pre": False, "after": False}, True),
+    ({"marks_missing": "the plugin was missing"},
+     {"pre": True, "after": True}, False),
+])
+def test_a_lost_launch_keeps_its_picked_mark_choice(
+        usage, brief, tmp_path, monkeypatch, stored, new_points, marked):
+    seen = []
+
+    def points(env):
+        seen.append(env)
+        return new_points
+
+    parts(monkeypatch, readers=("opencode",), points=points)
+    monkeypatch.setattr(presets, "opencode_host", lambda: "/bin/opencode-host")
+    write_rotation(("a1", "opencode", 1))
+    job = add(brief, tmp_path, "--id", "j", "--harness", "opencode", "--work",
+              "build")
+    run = {"n": 1, "request_id": "rid-1", "entry": "a1", "harness": "opencode",
+           **stored}
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="launching", request_id="rid-1",
+                           entry="a1", runs=[run])
+    finally:
+        conn.close()
+    launcher = Launcher()
+
+    run_tick(usage, launcher)
+
+    request = launcher.requests[0]
+    assert (set(MARKS) <= set(request.typed)) is marked
+    assert {key: find("j").last_run[key] for key in stored} == stored
+    assert seen == []
+
+
+@pytest.mark.parametrize(("recorded_harness", "retry_harness"), [
+    ("claude", "codex"),
+    ("codex", "claude"),
+])
+def test_a_lost_launch_keeps_its_recorded_stop_after_the_entry_changes_harness(
+        usage, brief, tmp_path, recorded_harness, retry_harness):
+    write_rotation(("a1", retry_harness, 1))
+    job = add(brief, tmp_path, "--id", "j", "--work", "build")
+    recorded_marks = {
+        "warn_at": tick.QUEUE_WARN_AT,
+        "stop_at": tick.queue_stop_at(recorded_harness),
+    }
+    run = {"n": 1, "request_id": "rid-1", "entry": "a1",
+           "harness": recorded_harness, "marks": recorded_marks}
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="launching", request_id="rid-1",
+                           entry="a1", runs=[run])
+    finally:
+        conn.close()
+    launcher = Launcher()
+
+    run_tick(usage, launcher)
+
+    request = launcher.requests[0]
+    assert {row: request.typed[row] for row in MARKS} == recorded_marks
+    assert find("j").last_run["marks"] == recorded_marks
 
 
 @pytest.mark.parametrize("harness", ["claude", "grok"])
@@ -431,14 +605,16 @@ def test_a_round_dir_is_not_stamped_without_every_condition(
 def test_the_slice_words_ask_for_the_whole_slice_or_nothing():
     words = tick.CONTEXT_HANDOFF
     assert "the current unit is the whole slice" in words
-    assert "if the slice cannot be finished before the 1.5x stop, commit nothing" in words
+    assert "if the slice cannot be finished before the queue stop, commit nothing" in words
+    assert "1.5x" not in words
     assert "Commit once means once in this run" in words
     assert "make a new commit on top of it" in words
     assert "or amend that commit" in words
     assert ("Never amend, rebase or drop a commit that was on the branch before the job "
             "began") in words
-    assert "If the job's work is finished, write `state: done` and return." in words
-    assert "with work left, write `state: left`" in words
+    assert "If this job's own brief is carried out, write `state: done` and return" in words
+    assert "a check is done once its report is written, whatever it found" in words
+    assert "with work this job's own brief still asks of it left, write `state: left`" in words
     assert "only for work that remains" in words
     assert "relaunch" not in words
 
@@ -469,6 +645,30 @@ def test_a_run_with_no_hand_off_continues_only_after_its_queue_stop(
         assert first["wrap_asked"] is True
         assert first["context_handoff"] == tick.MarksFired(notice, stop).as_json()
         assert tick._context_handoffs(job.runs) == 1
+
+
+@pytest.mark.parametrize(("harness", "record_marks", "words"), [
+    ("codex", True, "its 2.5x context mark"),
+    ("claude", True, "its 1.5x context mark"),
+    ("claude", False, "its queue stop"),
+])
+def test_a_context_stop_names_the_run_stop(
+        usage, brief, tmp_path, monkeypatch, harness, record_marks, words):
+    job = started(usage, brief, tmp_path, harness=harness)
+    if not record_marks:
+        runs = [dict(run) for run in job.runs]
+        runs[-1].pop("marks")
+        conn = store.connect()
+        try:
+            queue_store.update(conn, job.seq, runs=runs)
+        finally:
+            conn.close()
+        job = find("j")
+    fire(monkeypatch, stop=2.0)
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    assert any(words in text for _, _, text in comms.sent)
 
 
 @pytest.mark.parametrize(("first_line", "expected"), [

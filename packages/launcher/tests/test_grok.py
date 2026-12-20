@@ -101,7 +101,7 @@ def test_a_passed_on_flag_that_approves_tools_is_refused(flag):
 
 
 def test_grok_resume_flags_pass_on():
-    catalog.refuse_passthrough("grok", ["--resume", "abc", "--continue"])
+    catalog.refuse_passthrough("grok", ["--resume=abc", "--continue"])
 
 
 # -- one permission_mode for Claude and Grok -------------------------------------------

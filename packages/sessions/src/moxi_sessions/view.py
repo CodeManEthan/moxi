@@ -51,8 +51,9 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from moxi import times
 
 from .shape import CODEX, UNKNOWN, Record, squeezed_first, tool_summary
 
@@ -97,6 +98,7 @@ FIELDS: Mapping[str, tuple[tuple[str, str], ...]] = {
     "hook": (("event", STRING), ("label", STRING), ("outcome", STRING)),
     "malformed": (("why", STRING), ("unterminated", BOOL)),
     "other": (("recognised", BOOL),),
+    "unmapped": (("linked", STRING),),
 }
 
 #: A marker's own fields the row carries, by the marker's name: (field, row key, type).
@@ -282,6 +284,9 @@ def view_row(record: Record, *, redact: Redact | None = None,
             put(row, unknown, key, value, typed)
     elif kind == "limits":
         row["windows"] = _windows(record.windows)
+    elif kind == "unmapped":
+        row["keys"] = list(record.keys)
+        row["meta"] = dict(record.meta)
     elif outputs is not None and kind == "tool_call":
         outputs.note(record)
     elif outputs is not None and kind == "tool_result":
@@ -514,19 +519,6 @@ def harness_label(name: str) -> str:
     return display_name(name)
 #: A synthetic message's first line is shown up to this many characters.
 SYNTHETIC_CUT = 200
-#: What a row with no time shows in the time's place.
-NO_TIME = "(no time)".ljust(20)
-
-
-#: Epoch second 0.
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-
-
-def stamp(epoch: float) -> str:
-    """Epoch seconds as UTC `YYYY-MM-DDTHH:MM:SSZ`, the form `--around` takes back, for
-    any time from year 1 to the end of year 9999 on every system (the system's `gmtime`
-    stops at year 3000 on Windows). Raises OverflowError outside those years."""
-    return (_EPOCH + timedelta(seconds=epoch)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _count(n: int | float) -> str:
@@ -599,10 +591,11 @@ def marker_line(row: Mapping[str, Any]) -> str:
 
 
 def hook_lines(row: Mapping[str, Any], when: str = "") -> list[str]:
-    """A hook row's lines: what the hook did and its label, then its text below."""
+    """A hook row's lines: what the hook did and its label, then its text below. `when`
+    is the row's time as `lines` words it."""
     did = "Hook refused" if row.get("outcome") == "refused" else "Hook added"
     label = row.get("label") or row.get("event")
-    out = [f"{when}  {did}" + (f" ({label})" if isinstance(label, str) else "")]
+    out = [f"{when}  {did}" + (f" ({label})" if isinstance(label, str) else "")]  # noqa: MX7 -- when is lines' moxi.times text
     text = row.get("text") or ""
     out += [f"  {line}" for line in text.split("\n")] if text else []
     if row.get("truncated"):
@@ -647,7 +640,8 @@ def _output_lines(row: Mapping[str, Any]) -> list[str]:
 def lines(row: Mapping[str, Any]) -> list[str]:
     """The lines one row prints as: its time, then what it is, and for a message its text
     below, each line indented two spaces."""
-    when = stamp(row["time"]) if isinstance(row.get("time"), (int, float)) else NO_TIME
+    when = (times.moment(row["time"], show_seconds=True)
+            if isinstance(row.get("time"), (int, float)) else "(no time)")
     kind = row.get("kind")
     if kind == "message":
         text = row.get("text") or ""
@@ -694,5 +688,5 @@ __all__ = ["TEXT_MAX", "SETS", "OUTPUT_KEEP_CHARS", "WITHHELD_SECRET", "WITHHELD
            "Outputs", "Redact", "Redactor", "SecretPath", "Shown", "Turns", "around",
            "cut_message", "cut_output",
            "cut_text",
-           "header_row", "last", "lines", "redactor", "stamp", "summary", "turns_around",
+           "header_row", "last", "lines", "redactor", "summary", "turns_around",
            "turns_last", "view_row", "whole"]

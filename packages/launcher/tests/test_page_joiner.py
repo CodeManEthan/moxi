@@ -17,7 +17,7 @@ from test_page import _send, served
 from test_page_state import quick
 
 from moxi_dev.testing import PROC_WAIT_S
-from moxi_launcher import first, joiner, pagehandlers, slots
+from moxi_launcher import first, joiner, pagehandlers, recycle, slots
 
 #: The launch log of this test's own environment, as the kit's seeds take a shell.
 HERE = SimpleNamespace(env=None)
@@ -619,3 +619,24 @@ def test_an_idle_install_publishes_nothing_after_the_facts(tmp_path, monkeypatch
             stop(feed)
 
     asyncio.run(go())
+
+
+def test_an_opencode_lifetime_is_documented_never_estimated():
+    stamp = epoch("2026-11-22T10:00:00Z")
+    documented = warm(stamp, stamp + 100, ttl_s=1800.0, basis="documented")
+    fact = joiner.cache_fact("opencode", documented, stamp + 100)
+    assert fact == {"state": "warm", "until": "2026-11-22T10:30:00Z", "estimated": False}
+
+
+def test_an_opencode_activity_read_searches_the_database_the_host_reports(monkeypatch):
+    monkeypatch.setattr(recycle, "host_report",
+                        lambda session_id, **kw: {"cache_source": "/data/opencode.db"})
+    asked = []
+    sessions = SimpleNamespace(find=lambda harness, sid, *, root: asked.append(
+        (harness, sid, root)) or SimpleNamespace(hits=[]))
+    row = SimpleNamespace(harness="opencode")
+    launch = SimpleNamespace(row=row, session_id="ses_1", request_id="r1")
+    each = SimpleNamespace(sessions=sessions, env={},
+                           call=lambda fn, *a, **k: fn(*a, **k))
+    assert joiner.read_activity(each, launch) == {"activity": None}
+    assert asked == [("opencode", "ses_1", "/data/opencode.db")]

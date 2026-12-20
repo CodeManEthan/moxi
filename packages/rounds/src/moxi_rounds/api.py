@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 7: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 8: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -65,7 +65,15 @@ Interface 7 widens interface 5's call, with no new call of its own:
 - `stage_build(name, stage)` also gives an open build's `worktree` and `scratch`
   folders, each None where the stage has no open build.
 
-A read never writes: no log, no generated file, and not the index either. Where the
+Interface 8 adds one call, the one call of this API that writes:
+
+- `make_step_scratch(name, step)`: the scratch folder of a round's own step, made
+  where it is missing (`step_scratch.make`). It writes only that folder and its
+  marker, and no log and no index.
+
+A read never writes: no log, no generated file, and not the index either, the one
+exception being `make_step_scratch`, which makes a step's scratch folder and its
+marker and nothing else. Where the
 index is behind a log, or there is none, the read works the answer out from the log
 itself and leaves the index as it found it.
 
@@ -78,7 +86,7 @@ command exits with.
 
 from __future__ import annotations
 
-from . import export, listing, open_builds, showing, waits
+from . import export, listing, open_builds, showing, step_scratch, waits
 from . import step_launch as launch_reads
 from .errors import BadArgument
 
@@ -384,6 +392,24 @@ def stage_build(name: str, stage: str) -> dict:
     return launch_reads.stage_build(name, stage)
 
 
+def make_step_scratch(name: str, step: str) -> dict:
+    """The scratch folder of the round's own step `step` of the round `name`, made
+    where it is missing (interface 8).
+
+    Returns `{"round", "step", "state", "why", "round_dir", "scratch"}`: `state` is
+    `open` (the folder is there with this step's marker, made now or before), `stage
+    step`, `no such step`, `round ended`, `foreign` (something is at the place without
+    this step's marker) or `unmade` (the folder or marker could not be written).
+    `round_dir` is the round's folder, and `scratch` is set only when `open`. This is
+    the one call of this API that writes: only the folder and its marker, and no log
+    and no index.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    return step_scratch.make(name, step)
+
+
 def check_requests(project: str | None = None) -> dict:
     """Each open request for a check in a cloud session (interface 6), across every
     open round or those of `project`: `{"requests", "unreadable"}`. Each request is
@@ -446,6 +472,7 @@ __all__ = [
     "check_due",
     "check_requests",
     "check_runs",
+    "make_step_scratch",
     "operator_items",
     "questions",
     "queue_work",

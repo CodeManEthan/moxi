@@ -15,7 +15,7 @@ one name. It registers with the daemon as one of the daemon's adapter **kinds**:
 |---|---|---|
 | `claude-shim` | `moxi-comms-claude` | a Claude Code session |
 | `codex` | `moxi-comms-codex` | a Codex thread, through `codex app-server` |
-| `opencode` | `moxi comms opencode` (also `moxi-comms-opencode`) | an OpenCode session, through `opencode serve` (see [OpenCode](#opencode)) |
+| `opencode` | `moxi comms opencode` (also `moxi-comms-opencode`) | an OpenCode session, through Moxi turns' OpenCode host (see [OpenCode](#opencode)) |
 | `connector` | none: comms' provider runs in the connector | the Claude apps, through the connector; a person kind |
 | `speech` | none: voice binds it | a person speaking and listening through voice, which binds the operator's name as it; a person kind |
 
@@ -141,6 +141,11 @@ takes mail into it. Claude Code's headless host is that
    transaction. A digest whose turn can't be identified is reported unhandled and
    replays. Replay is the safe direction; a cursor that moved too far is not. No adapter
    writes comms state of its own but its thread or session ids.
+   An adapter binds only a turns endpoint of its own harness (`claude` for Claude
+   Code's, `codex` for Codex's): an endpoint of any other name, one comms has no note
+   for included, is closed and never taken, and its mail waits. What the adapter does
+   with the session follows the session's capabilities: it takes the stop handler only
+   where the session offers `stop-handler`, and steers only where it offers `steer`.
 8. **A recorded session is resumed, never replaced.** Where an adapter resumes a session
    (Codex and OpenCode), the session or thread id lives in STATE, written by
    the adapter. A resume that fails is said out loud and retried; the
@@ -185,12 +190,16 @@ takes mail into it. Claude Code's headless host is that
 
 ## The base
 
-`codex` and `opencode` share one class, `HarnessAdapter` in
-`adapters/harness.py`. It owns
-the daemon binding, the queue and the catch-up hold, the flush path (which opens each
-digest with the daemon before it renders it), the turn-end report, the daemon side of
-supervision and the notifications. An adapter for a CLI is a subclass, its **port**,
-which fills in these hooks:
+`codex` and `opencode` share `HostedAdapter` in `adapters/hosted.py`, on top of
+`HarnessAdapter` in `adapters/harness.py`. The harness base owns the daemon binding, the
+queue and catch-up hold, the flush path, the turn-end report, the daemon side of
+supervision and the notifications. The hosted body owns finding the session by the
+host's process, handing a digest to turns, settling it from the turn's outcome, the stop
+handler and reply check, ready/clear adoption, tool-token registration and the headless
+end. Codex and OpenCode supply only their session record, cache evidence, host lookup
+and data particular to the harness.
+
+An adapter for a CLI is a subclass, its **port**, which fills in these hooks:
 
 | hook | what the port says | default |
 |---|---|---|
@@ -218,19 +227,14 @@ The flush path, in order:
 4. On any other value, record the digest and call `delivered` with the receipt. The base never
    reads a receipt's truth: `None` is a delivery too.
 
-Each port maps its own outcomes to `REQUEUE`:
-
-- **Codex** never returns `REQUEUE`. Its receipt is the digest's id, which is also the
-  `ref` it hands turns, and the digest settles from turns' own outcome: at the end of
-  the turn that names the ref, or at once as `unhandled` when turns refuses it or says it
-  is lost. A refusal or loss carries `hand_in_failed: true`, so that report settles the
-  digest but releases no mail; its rows wait for the next release point. A hand-in whose
-  answer never came is waited on, not put back: the text may already be in a turn.
-- **OpenCode** returns `REQUEUE` when nothing was admitted: the status read before the
-  post doesn't say idle, the post can't connect, or the server answers it with a 5xx, a
-  429 or any refusal. Its receipt is the message id comms chose, also when a post got no
-  answer at all, since the server may have admitted it; the session's message list then
-  says whether it did.
+The Codex and OpenCode hosted ports never return `REQUEUE`. A receipt is the digest's
+id, which is also the `ref` handed to turns, and the digest settles from turns' own
+outcome: at the end of the turn that names the ref, or at once as `unhandled` when turns
+refuses it or says it is lost. A refusal or loss carries `hand_in_failed: true`, so that
+report settles the digest but releases no mail; its rows wait for the next release
+point. A hand-in whose answer never came is waited on, not put back: the text may
+already be in a turn. Codex can steer interrupt mail into a running turn. OpenCode's
+host offers no steer, so interrupt mail waits for idle with the rest.
 
 ## Adding a harness
 
@@ -266,7 +270,7 @@ a loop while supervision brings it back.
 |---|---|---|---|---|
 | Claude Code | `claude-shim` | `moxi comms claude --name <name>`: the session is the terminal it runs in; the wrapper forks the session's adapter process. With `--headless`, nobody sits in it: turns' Claude host runs each turn as a `claude -p` run on the session, and a person can open the session later | the turn's end as Moxi turns reports it: a digest is handled when its turn ends with an answer, and handed again when it was interrupted (Esc), ended in an error or refusal, refused, or lost | supported through Moxi turns; the session must load turns' Claude plugin |
 | Codex | `codex` | `moxi comms codex --name <name>` runs Moxi turns' Codex host in the terminal, with its window, on a new thread for each launch, or on the thread `--resume THREAD_ID` names | the turn's end as the host reports it: handled on an answer, handed again otherwise | experimental; through Moxi turns |
-| OpenCode | `opencode` | `moxi comms opencode <identity>` opens `opencode attach` on a new session for each launch | the first idle after the model saw the digest, when the turn ended with `finish=stop` | experimental |
+| OpenCode | `opencode` | `moxi comms opencode --name <name>` runs Moxi turns' OpenCode host with its window; the roster form chooses a free model and opens the same host | the turn's end as the host reports it: handled on an answer, handed again otherwise | experimental; through Moxi turns |
 
 comms reads a cache clock for both. A Codex thread's clock is the end of its last
 request in its rollout, under the sessions root its wrapper reports; an OpenCode
@@ -288,23 +292,22 @@ pending, and a rollout or row comms does not recognise.
 
 ## A launch binds before its harness starts
 
-The Claude and Codex wrappers start no harness under a name they don't hold. Each forks
+The Claude, Codex and OpenCode wrappers start no harness under a name they don't hold. Each forks
 its session's adapter, which binds the name with the daemon and listens on the claim
-socket, and waits for the adapter's word before it starts `claude` or turns' Codex host.
-Both wait at most 15 seconds. After 2 seconds with no word the wrapper prints one line,
+socket, and waits for the adapter's word before it starts `claude` or turns' hosted
+session. All wait at most 15 seconds. After 2 seconds with no word the wrapper prints one line,
 `moxi-comms-claude: waiting for the comms daemon to bind <name> (up to 15s)` (or
-`moxi-comms-codex: ...`). A bind the daemon doesn't answer in the 15 seconds ends the
+`moxi-comms-codex: ...` or `moxi-comms-opencode: ...`). A bind the daemon doesn't answer in the 15 seconds ends the
 launch: the wrapper prints `<name> was not launched: the comms daemon did not answer in
 15s; try again, or run moxi comms doctor` with the adapter's log, exits 75, and the
-harness never starts. Neither wrapper starts its harness anyway once the wait runs out.
+harness never starts. No wrapper starts its harness anyway once the wait runs out.
 
 The adapter that bound late has nobody to tell. Its word to the wrapper can't be
 delivered, so it lets the name go (the daemon unbinds it and its claim file goes) and
 ends, before it delivers anything; an adapter whose wrapper has already ended when it
 starts never binds. A launcher reads which harnesses' wrappers end this way, and the
-longest of their waits, from comms' API: `ENDS_ON_BIND_TIMEOUT` (`{"claude", "codex"}`)
-and `BIND_WAIT` (15 seconds). The OpenCode wrapper isn't one of them: it binds in its
-own process before it starts OpenCode's server, so it waits for no adapter's word.
+longest of their waits, from comms' API: `ENDS_ON_BIND_TIMEOUT` (`{"claude", "codex",
+"opencode"}`) and `BIND_WAIT` (15 seconds).
 
 A Claude Code session's adapter that dies while `claude` runs is replaced at once, with
 no relaunch and no prompt. Its claim file stays, with a socket that answers no one under a
@@ -512,10 +515,21 @@ launch and launch again.
 
 ## OpenCode
 
-`moxi comms opencode <identity>` (also `"$(uv tool dir)/moxi/bin/moxi-comms-opencode" <identity>`) runs an [OpenCode](https://opencode.ai) session you sit in,
-in the terminal you start it from. It is experimental. It was built and tested on
-OpenCode 1.18.34, with OpenCode Zen's free models (no account and no key) and with a
-local model through Ollama.
+`moxi comms opencode` runs an [OpenCode](https://opencode.ai) session through Moxi
+turns' OpenCode host. It is experimental. The named form takes the host's flags; the
+roster form keeps the free-model choice and opens a window by default:
+
+```text
+moxi comms opencode --name NAME [--scope SCOPE | --global] [--director NAME]...
+                    [--no-policy-directors] [--model M] [--agent A]
+                    [--options-file F] [--instructions-file F]
+                    [--instruction-file F]... [--auto-approve]
+                    [--resume SESSION | --fork SESSION] [--no-window] [--dry-run]
+moxi comms opencode --name NAME [...the same...] --headless [--exit WHEN]...
+                    (--brief TEXT | --brief-file F) [--dry-run]
+moxi comms opencode IDENTITY [--config PATH] [--no-window]
+                    [--notice-hold-s S] [--log-level L] [--dry-run]
+```
 
 ```toml
 # CONFIG/comms/config.toml
@@ -524,56 +538,27 @@ cwd       = "/home/me/src/my-project"    # best at a git root
 directors = ["main"]
 # model   = "opencode/minimax-m3.1-flash-free"  # the launch default; a list adds
 #                                               # fallbacks; none: the shipped list
-# binary  = "/home/me/.opencode/bin/opencode"
 ```
 
-**What runs.** The wrapper registers the identity, then starts one
-`opencode serve --hostname 127.0.0.1 --port 0` for it, with the identity and the wrapper's claim socket stamped into
-the server's environment. OpenCode runs a session's tools in the server's own process,
-so that is what the agent's shell has, and `moxi comms send` from there sends as the
-identity through the claim socket. One server per identity, never shared. The server gets a password made for
-this launch (`OPENCODE_SERVER_PASSWORD`), which the wrapper holds; the password keeps
-other users and web pages out, not other processes of your own user, which can read the
-server's environment. The wrapper creates a new session for each launch and keeps it
-while it runs; if that session is gone during the launch, it says so and posts nothing
-more. It opens `opencode attach <url> -s <session>` in your terminal. Closing the window
-stops the wrapper and takes the identity offline. If the server dies, the window closes and reopens on the server the
-wrapper starts in its place.
+**What runs.** The wrapper checks the whole host line with turns' own parser, starts the
+adapter, waits for its bind, writes layer one followed by the caller's instructions,
+then passes each repeatable `--instruction-file` after that file, and starts
+`moxi-turns-opencode-host`. The host owns `opencode serve`, the event stream,
+the window, prompt posting, supervision and the session tree. The wrapper opens the
+host's window unless `--no-window` or `--headless`; the roster form opens it too. A bind
+the daemon does not answer in 15 seconds exits 75 and starts no host.
 
-**How mail arrives.** The wrapper posts each digest to the server
-(`POST /session/:id/prompt_async`) under a message id it chooses. The window is a client
-of the same server and shows the turn as it runs. Nothing is typed into the window, so
-what you have half-typed in its input box stays as it is. The wrapper posts only into
-an idle session: it reads the session's status immediately before each post, and after
-its own post it waits for that turn to end before the next. Mail that arrives meanwhile
-goes as the next digest. Mail sent with `--interrupt` waits for idle too, and
-`moxi comms agents --seats` says so on an OpenCode name's row: `interrupt delivers at
-idle`.
+The host finds `opencode` on PATH and then in OpenCode's installer directory. A roster
+row that names `binary` is refused; there is no `--opencode` flag. Put the wanted
+version first on PATH to pin it. With no `opencode` binary the wrapper exits 1 before
+the bind.
 
-**What it can't prevent.** OpenCode's session has one loop. A prompt that arrives while
-a turn runs is taken at that turn's next step, and the running turn's own reply is never
-written.
-
-- If you press Enter in the few milliseconds between the wrapper's status read and the
-  server admitting its post, the digest lands in your turn, and the reply you asked for
-  may not be written. On loopback that window is a few milliseconds, plus the few
-  milliseconds between your Enter and the server marking the session busy. This is the
-  harness's remaining risk.
-- If you submit a prompt while a digest's turn runs, your prompt takes that turn over:
-  the model answers you, and the digest's own reply may not be written. The digest still
-  counts as delivered, since the model saw it.
-
-**When a digest is acked.** On the first idle after an assistant message answering the
-digest appears, when the turn ended with `finish=stop`. A turn that ends by an abort or
-an error is reported unhandled, and the digest is handed again.
-
-**Failures.** A post that can't connect, a busy session, a 5xx or a 429 is tried again
-after a second, and a run of five or more is said once in the status line. Any other
-refusal (a 400, a wrong password, a session that is gone) stops mail into the session for
-the rest of the launch and is said once; the undelivered messages come again at the next
-launch. An event stream that closes, or sends nothing for 30 seconds (OpenCode sends a
-heartbeat every 10), is reopened, and the session's messages are read again before any
-more mail goes in.
+**How mail arrives.** The adapter hands each digest to turns' host with `deliver`; the
+host posts it into the idle session and reports the turn that took it. The digest is
+handled when that turn answers and handed again on an error, abort, refusal or loss.
+Mail that arrives while a turn runs waits for its end. The OpenCode host offers no
+steer, so `--interrupt` mail waits too; `moxi comms agents --seats` says `interrupt
+delivers at idle` on the name's row.
 
 **Your configuration.** The session loads your own OpenCode setup, as it does when you
 run OpenCode yourself: your OpenCode config and sign-in, your `~/.claude/CLAUDE.md`, and
@@ -585,12 +570,12 @@ and writes into it. `scripts/opencode-home-check.py` shows what a session would 
 from your HOME, without running a model.
 
 **The model.** The launch sets OpenCode's `model` and `small_model` to the first model of
-the roster's `model` that the server offers free. A row that names no model gets comms'
+the roster's `model` that `opencode models` lists as free. A row that names no model gets comms'
 shipped list, in order: `opencode/minimax-m3.1-flash-free`, `opencode/glm-5.3-flash-free`
 and `opencode/deepseek-v4.1-flash-free`, the free OpenCode Zen models that keep no data
 and train on none by [Zen's terms](https://opencode.ai/docs/zen/) as read on 2026-10-20.
 MiniMax M3.1 Flash Free is free there for a limited time; when it is retired, a launch
-takes the next. If the server offers none of the row's models, the launch uses the first
+takes the next. If the listing offers none of the row's models, the launch uses the first
 free Zen model offered. A launch on any model but the row's first says which before the
 window opens, in the wrapper's log and in the identity's status line, and says whether
 it is one of the shipped zero-retention defaults or a model that may keep or train on
@@ -602,40 +587,35 @@ the session uses. A model you pick in the window is yours, and the session keeps
 in later launches, since a session runs on the model it last used; it may keep or train
 on what the session sends it, your `CLAUDE.md` and skill descriptions included. The
 launch default applies to new sessions and to OpenCode's side requests, such as a new
-session's title. A request that runs on any model but the launch default is written to
-the wrapper's log and its status line, and nothing more is done.
+session's title.
 
 **The model list.** OpenCode keeps the list of models it offers in
 `~/.cache/opencode/models.json` (under `$XDG_CACHE_HOME` when that is set) and refreshes
-it in the background, so a server that has just started can still read a list from
-before a model was retired, and choose it. Before it starts the server, the wrapper
-therefore runs `opencode models --refresh` under the server's environment, which fetches
-the list and writes it at once (about 1.5 s and a 6 MB download), and chooses the model
-from what the new server then offers. It gives the refresh 20 seconds. A refresh that
-fails or takes longer leaves the list as it stands, and the launch says so before the
-window opens, with how long ago the list was written. The file it refreshes is your
-own OpenCode model cache, which OpenCode rewrites itself every hour. `--dry-run` runs no
-refresh and says that a launch will. Two gaps remain: OpenCode's published list can lag
-Zen, so a model Zen has retired and the list does not yet mark is still chosen and
-fails at its first request; and a server the wrapper did not start keeps the list it
-read when it started.
+it in the background. Before the host starts, the wrapper runs `opencode models
+--refresh`, then reads `opencode models --verbose --pure` under the configuration the
+host will use. It orders the free results by the model-list file; if that file is
+pointed elsewhere, missing or unreadable, it keeps the command's order and logs one
+line. A failed listing ends the launch before the bind. A refresh that fails or takes
+longer leaves the list as it stands, and the launch says so before the window opens,
+with how long ago the list was written. `--dry-run` runs no refresh and says that a
+launch will.
 
 **The status line.** While the window covers the terminal, the wrapper's status lines
-go to its log under `STATE/comms/opencode/` and to the identity's session file there.
-`moxi comms explain <identity>` prints the newest ones, and when the window closes the
-wrapper prints its model notes and any refusal again.
+go to the identity's session file under `STATE/comms/opencode/`, and its log is
+`STATE/comms/logs/opencode-<key>.log`. `moxi comms explain <identity>` prints the
+newest ones.
 
 **Not contained.** OpenCode runs shell commands with no sandbox, as your user. The
 launch config allows file tools outside the project (the shell reaches those files
 anyway) and denies a tool call that keeps repeating itself (OpenCode's `doom_loop`
 ask), so a session nobody is watching never waits on a question. Don't describe an OpenCode agent as contained.
 
-**One session.** The wrapper reads and posts into the session this launch created only.
+**One session.** The host reads and posts into the session this launch created or resumed.
 If you open another session in the window (/sessions), mail still goes to the launch's
 session, and you see it when you switch back. /new and /clear are followed: the server
-hears of the new session when you submit its first prompt, and from then on mail goes
-there, starting with any digest still pending in the old one. Until that first prompt
-the wrapper cannot know, and mail still goes to the old session.
+reports the new top-level session when you submit its first prompt, the adapter adopts
+it, and from then on mail goes there. A digest posted into the old session but not yet
+tied to a turn is handed again in the new one.
 
 ## Send-only names
 

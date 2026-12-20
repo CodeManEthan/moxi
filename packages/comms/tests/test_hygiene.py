@@ -83,8 +83,8 @@ def test_the_verbs_that_act_stay_four():
     `claude` is the WRAPPER: it starts a Claude Code session with a comms identity and
     forks the session's adapter, which binds the name as any session binds it. The verb
     itself posts nothing and reaches no credential, so the acting four are still four.
-    `codex` is the same wrapper for a Codex session, through turns' Codex host, and
-    `opencode` for an OpenCode session, through its own server.
+    `codex` is the same wrapper for a Codex session, through turns' Codex host,
+    `opencode` for an OpenCode session, through its own server, and `pi` for a Pi session.
 
     `migrate` is the STORE verb: it moves comms 0.2's files into comms.db through the
     store's one opener, as the daemon's start does, or with `--dry-run` says what that
@@ -103,13 +103,13 @@ def test_the_verbs_that_act_stay_four():
            == "verb"][0]
     assert set(sub.choices) == {"send", "reply", "agents", "history", "help", "whois",
                                 "explain", "cache", "doctor", "owner", "whoami",
-                                "claude", "codex", "opencode", "migrate", "remove",
+                                "claude", "codex", "opencode", "pi", "migrate", "remove",
                                 "reserved",
                                 "send-only", "exit-session", "status", "notices"}
     acting = {"send", "reply", "agents", "history"}
     reading = {"help", "whois", "explain", "cache", "doctor", "owner"}
     claim = {"whoami", "exit-session", "status"}
-    wrapper = {"claude", "codex", "opencode"}
+    wrapper = {"claude", "codex", "opencode", "pi"}
     store_verb = {"migrate", "reserved", "send-only", "notices"}
     # `remove` acts only on the sender's own message, taking back what it sent.
     withdraw = {"remove"}
@@ -128,12 +128,12 @@ def test_the_verbs_that_act_stay_four():
                                                                     cli.cmd_owner}
 
 
-def test_the_built_in_adapter_kinds_stay_five():
+def test_the_built_in_adapter_kinds_stay_six():
     """The compiled-in enum against a literal, in the shape `test_the_verbs_that_act_stay
     _four` uses: a closed set stays closed by being written down twice, in two places that
     have to be changed together.
 
-    comms' own register kinds are `claude-shim | codex | opencode | connector | speech`;
+    comms' own register kinds are `claude-shim | codex | opencode | pi | connector | speech`;
     any other kind comes from a module's entry point in `moxi.comms.kinds`
     (test_kinds.py). An unknown kind is refused at the frame, not discovered later at
     delivery time. A name that sends and receives nothing is a reserved name, which binds
@@ -141,8 +141,8 @@ def test_the_built_in_adapter_kinds_stay_five():
     """
     from moxi_comms.daemon import ADAPTER_KINDS
 
-    assert ADAPTER_KINDS == ("claude-shim", "codex", "opencode", "connector", "speech")
-    assert len(set(ADAPTER_KINDS)) == 5
+    assert ADAPTER_KINDS == ("claude-shim", "codex", "opencode", "pi", "connector", "speech")
+    assert len(set(ADAPTER_KINDS)) == 6
 
 
 def test_the_daemon_holds_no_posting_credential(rig):

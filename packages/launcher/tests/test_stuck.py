@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import stuck, store
+from moxi_launcher import api, outside, stuck, store
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 TIMES = [f"2026-12-12T12:{minute:02d}:00.000000Z" for minute in range(10)]
@@ -19,6 +19,11 @@ class Cache:
     def last_requests(self, harness, session_id, **options):
         return SimpleNamespace(kind=self.kind, newest_at=self.newest_at,
                                reason=self.reason)
+
+
+class UnreadCache:
+    def last_requests(self, harness, session_id, **options):
+        pytest.fail("an unmarked session must not read request transcripts")
 
 
 class Slots:
@@ -60,8 +65,10 @@ class Comms:
 
 
 @pytest.fixture
-def conn(tmp_path):
-    db_conn = store.connect(tmp_path / "launcher.db")
+def conn(tmp_path, monkeypatch):
+    db = tmp_path / "launcher.db"
+    monkeypatch.setattr(store, "path", lambda env=None: db)
+    db_conn = store.connect(db)
     store.insert(db_conn, request_id="launch", by="ann", harness="claude", target="slot",
                  cwd="/work", values={"director": ["boss"]}, argv=["claude"], env={},
                  posture="operator", session_id=SID, slot="3", identity="worker")
@@ -81,9 +88,10 @@ def input_run(conn, kind, position):
         mode = "self" if kind == "note" else "director"
         run = store.insert_run(conn, kind="relaunch", mode=mode, request_id="launch",
                                session_id=SID, by="launcher", state="acting", at=at)
-        if kind == "exit":
+        if kind in ("exit", "unmatched"):
             store.add_run_event(conn, run.run_id, "exit", at=at)
-            store.end_run(conn, run.run_id, "not-exited", word="no-dialog",
+            store.end_run(conn, run.run_id, "not-exited",
+                          word="no-dialog" if kind == "exit" else "dialog-unmatched",
                           at=TIMES[position + 1])
         else:
             store.end_run(conn, run.run_id, "expired", at=TIMES[position + 1])
@@ -149,6 +157,29 @@ def test_one_stuck_mark_and_one_tell_are_kept_for_a_stretch(conn):
     assert comms.operator[0][-1] is True
 
 
+@pytest.mark.parametrize(("setting", "expected"), [
+    ("off", 0),
+    ("restart", 1),
+    ("tell", 0),
+])
+def test_a_new_stuck_mark_triggers_one_outside_run_only_at_restart(
+        conn, monkeypatch, setting, expected):
+    input_run(conn, "clear", 0)
+    second = input_run(conn, "exit", 2)
+    started = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda *args, **kwargs: started.append((args, kwargs)))
+    current = {"relaunch.stuck": setting, "relaunch.fallback": ""}
+
+    stuck.after(conn, row(conn), SID, second.run_id, cache=Cache(), slots_api=Slots(),
+                secrets_api=Secrets(), comms=None, current=current)
+    third = input_run(conn, "note", 4)
+    stuck.after(conn, row(conn), SID, third.run_id, cache=Cache(), slots_api=Slots(),
+                secrets_api=Secrets(), comms=None, current=current)
+
+    assert len(started) == expected
+
+
 def test_off_marks_and_keeps_no_unredacted_pane_but_tells_nobody(conn):
     input_run(conn, "clear", 0)
     latest = input_run(conn, "exit", 2)
@@ -166,3 +197,114 @@ def test_an_ended_relaunch_run_names_each_unanswered_input_kind(conn):
     assert stuck.run_has_input(exit_run, store.run_events(conn, exit_run.run_id))
     note_run = input_run(conn, "note", 2)
     assert stuck.run_has_input(note_run, store.run_events(conn, note_run.run_id))
+
+
+def test_a_dialog_it_could_not_answer_counts_as_no_dialog_does_with_its_own_word(conn):
+    first = input_run(conn, "exit", 0)
+    latest = input_run(conn, "unmatched", 2)
+    found = stuck.read(conn, row(conn), SID, cache=Cache())
+    assert [(item.kind, item.word) for item in found.inputs] == [
+        ("exit", "no-dialog"), ("exit", "dialog-unmatched")]
+    assert found.stuck and first.word == "no-dialog"
+    assert stuck.EXIT_UNANSWERED == {"dialog-unmatched", "no-dialog"}
+    assert latest.word == stuck.DIALOG_UNMATCHED
+
+
+def test_two_dialogs_it_could_not_answer_mark_the_session_stuck(conn):
+    input_run(conn, "unmatched", 0)
+    latest = input_run(conn, "unmatched", 2)
+    found = stuck.after(conn, row(conn), SID, latest.run_id, cache=Cache(),
+                        slots_api=Slots(), secrets_api=Secrets(), comms=None,
+                        current={"relaunch.stuck": "off"})
+    assert found.stuck and found.count == 2
+    assert any(event.kind == "stuck" for event in store.run_events(conn, latest.run_id))
+
+
+def test_a_relaunch_ended_at_a_dialog_it_could_not_answer_carries_an_input(conn):
+    run = input_run(conn, "unmatched", 0)
+    assert (run.outcome, run.word) == ("not-exited", "dialog-unmatched")
+    assert stuck.run_has_input(run, store.run_events(conn, run.run_id))
+
+
+def test_the_api_reads_only_a_current_stuck_mark(conn, monkeypatch):
+    cache = Cache()
+    monkeypatch.setattr(stuck, "_cache_api", lambda: cache)
+    input_run(conn, "clear", 0)
+    latest = input_run(conn, "exit", 2)
+
+    assert api.stuck(SID) is False
+    stuck.after(conn, row(conn), SID, latest.run_id, cache=cache, slots_api=Slots(),
+                secrets_api=Secrets(), comms=None,
+                current={"relaunch.stuck": "off"})
+    conn.commit()
+    assert api.stuck(SID) is True
+
+    cache.newest_at = store.parse_time(TIMES[4]).timestamp()
+    assert api.stuck(SID) is False
+
+
+def test_the_api_does_not_read_requests_for_an_unmarked_session(conn, monkeypatch):
+    monkeypatch.setattr(stuck, "_cache_api", lambda: UnreadCache())
+
+    assert api.stuck(SID) is False
+
+
+def test_the_api_reads_false_without_a_launch_or_readable_requests(conn, monkeypatch):
+    input_run(conn, "clear", 0)
+    latest = input_run(conn, "exit", 2)
+    cache = Cache()
+    stuck.after(conn, row(conn), SID, latest.run_id, cache=cache, slots_api=Slots(),
+                secrets_api=Secrets(), comms=None,
+                current={"relaunch.stuck": "off"})
+    monkeypatch.setattr(stuck, "_cache_api",
+                        lambda: Cache(kind="unknown", reason="subagents unreadable"))
+
+    assert api.stuck("not-launched") is False
+    assert api.stuck(SID) is False
+
+
+class AskedCache:
+    def __init__(self):
+        self.asked = []
+
+    def last_requests(self, harness, session_id, **options):
+        self.asked.append((harness, session_id, options))
+        return SimpleNamespace(kind="read", newest_at=None, reason=None)
+
+
+def opencode_row(conn, request_id="oc"):
+    store.insert(conn, request_id=request_id, by="ann", harness="opencode",
+                 target="headless", cwd="/work", values={}, argv=["opencode"], env={},
+                 posture="operator", session_id="ses_1")
+    return store.get(conn, request_id)
+
+
+def test_an_opencode_count_reads_requests_from_the_database_the_host_reports(
+        conn, monkeypatch):
+    from moxi_launcher import recycle
+
+    monkeypatch.setattr(recycle, "host_report",
+                        lambda session_id, **kw: {"cache_source": "/data/opencode.db",
+                                                  "agent_model": None})
+    cache = AskedCache()
+    assert stuck.read(conn, opencode_row(conn), "ses_1", cache=cache).kind == "read"
+    assert cache.asked == [("opencode", "ses_1", {"cache_source": "/data/opencode.db"})]
+
+
+def test_an_opencode_count_with_no_live_host_passes_no_database(conn, monkeypatch):
+    from moxi_launcher import recycle
+
+    monkeypatch.setattr(recycle, "host_report", lambda session_id, **kw: {})
+    cache = AskedCache()
+    stuck.read(conn, opencode_row(conn), "ses_1", cache=cache)
+    assert cache.asked == [("opencode", "ses_1", {})]
+
+
+def test_a_claude_count_asks_the_host_for_nothing(conn, monkeypatch):
+    from moxi_launcher import recycle
+
+    monkeypatch.setattr(recycle, "host_report",
+                        lambda session_id, **kw: pytest.fail("asked the host"))
+    cache = AskedCache()
+    stuck.read(conn, row(conn), SID, cache=cache)
+    assert "cache_source" not in cache.asked[0][2]

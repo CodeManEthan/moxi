@@ -42,17 +42,17 @@ def test_the_set_s_harness_names_are_every_shipped_row_s_home_variable():
     from moxi.terminal import _record
 
     homes = {row.own_dir_env for row in harnesses.built_in().values() if row.own_dir_env}
-    assert homes == {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "GROK_HOME",
-                     "PI_CODING_AGENT_DIR"}
+    assert homes == {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME",
+                     "OPENCODE_CONFIG_DIR", "GROK_HOME", "PI_CODING_AGENT_DIR"}
     assert homes <= _record.FIXED
 
 
 def test_a_home_variable_of_a_row_of_yours_is_not_in_the_set():
     import moxi.config
 
-    moxi.config.add_item("moxi", "harnesses", {"name": "copilot", "programs": ["copilot"],
-                                               "own_dir_env": "COPILOT_HOME"}, by="test")
-    assert not in_set("COPILOT_HOME", fold=False)
+    moxi.config.add_item("moxi", "harnesses", {"name": "kilo", "programs": ["kilo"],
+                                               "own_dir_env": "KILO_HOME"}, by="test")
+    assert not in_set("KILO_HOME", fold=False)
 
 
 @pytest.mark.parametrize("name", [

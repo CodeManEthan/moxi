@@ -238,12 +238,6 @@ def codex_threads_dir(env=None) -> Path:
     return state_dir(env) / "codex"
 
 
-def opencode_runtime_dir(env=None) -> Path:
-    """RUNTIME/comms/opencode -- what an `opencode` wrapper writes for its own server's launch:
-    the layer-one instructions file the server reads by absolute path."""
-    return runtime_dir(env) / "opencode"
-
-
 def opencode_sessions_dir(env=None) -> Path:
     """STATE/comms/opencode -- session-id <-> identity for the `opencode` adapter, and
     the wrapper's log and status lines.

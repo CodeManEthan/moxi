@@ -62,8 +62,10 @@
 //                             took is one this runner's UserPromptSubmit asked about
 //              turn.uncarried {turn_id}  the turn the session report carried is not open:
 //                             the record no longer held it at the re-check (below)
-//              turn.complete  {turn_id, reason, is_aborted, answer}  answer: the turn's
-//                             final visible text
+//              turn.complete  {turn_id, reason, is_aborted, answer, synthetic?,
+//                             error_kind?, error?, resets_at?}  answer: the turn's
+//                             final visible text; a synthetic error turn (no usage)
+//                             carries the StopFailure kind and the stated reset
 //              submit.close   {delivery, end, reason}  the submit settled: end is resolve,
 //                             drop (reason: the gate's code, else `dropped`; `unsupported`
 //                             when the gate is not loaded and nothing was submitted) or
@@ -642,6 +644,8 @@ let ended = false
 let helloSeen: () => void = () => {}
 let helloP = new Promise<void>(resolve => { helloSeen = resolve })
 let turnOpen: string | null = null
+/** The StopFailure kept for the open main turn: its error kind and one-line details. */
+let stopFailure: { kind: string | null; details: string | null } | null = null
 /** The opening prompt text of the current (or just-ended) main turn, for `replyFromMessages`. */
 let turnPromptText = ''
 /** The steers appended into the open main turn, in order, each until its turn.complete. */
@@ -2567,6 +2571,33 @@ function noteContext(reading: Json): void {
   if (typeof tokens === 'number' && Number.isFinite(tokens)) contextTokens = tokens
 }
 
+/** One line of `text`, bounded to 1000 characters. */
+function oneLine(text: unknown): string | null {
+  if (typeof text !== 'string') return null
+  const line = text.split('\n').map(s => s.trim()).find(s => s !== '') ?? '' // noqa: MX7 -- a line of error text, not a stamp
+  return line === '' ? null : line.slice(0, 1000) // noqa: MX7 -- a bound on error text, not a stamp
+}
+
+/** The latest stated reset among windows at or over 100%, as ISO 8601, else null. */
+function syntheticReset(reading: Json): string | null {
+  const limits = reading.rateLimits
+  if (!Array.isArray(limits)) return null
+  let best: string | null = null
+  let bestAt = -Infinity
+  for (const entry of limits) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const e = entry as Json
+    const used = typeof e.percentUsed === 'number' ? e.percentUsed : typeof e.percent === 'number' ? e.percent : null
+    if (used === null || used < 100) continue
+    const raw = e.resetsAt
+    if (typeof raw !== 'string' && typeof raw !== 'number') continue
+    const at = typeof raw === 'number' ? raw * (raw < 1e12 ? 1000 : 1) : Date.parse(raw)
+    if (!Number.isFinite(at)) continue
+    if (at > bestAt) { bestAt = at; best = new Date(at).toISOString() } // noqa: MX7 -- a stored machine stamp on the report wire
+  }
+  return best
+}
+
 /** Posts a reading on /report/usage, not waited for. */
 function postUsage($: Dollar, reading: Json): void {
   if (hello === undefined || ended) return
@@ -2688,6 +2719,7 @@ export const register: Register = on => {
       turnOpen = e.turnId
       turnPromptText = typeof e.text === 'string' ? e.text : ''
       steers = []
+      stopFailure = null
       if (pointed !== null && pointed.turnId === null) pointed.turnId = e.turnId
       stopTimer(win)
       // The report is queued before the hook awaits anything: Claude Code may resolve the
@@ -2701,6 +2733,20 @@ export const register: Register = on => {
       return behind(hook, performance.now(), await next(e))
     } finally {
       timeHook($, 'turn.start', hook)
+    }
+  })
+
+  on('classic.StopFailure', async ($, e, next) => {
+    const hook = watch()
+    try {
+      if ((e as Json).agent_id === undefined && (e as Json).agentId === undefined) {
+        const kind = typeof (e as Json).error === 'string' ? (e as Json).error as string : null
+        const details = oneLine((e as Json).error_details ?? (e as Json).errorDetails ?? (e as Json).details ?? (e as Json).last_assistant_message)
+        stopFailure = { kind, details }
+      }
+      return behind(hook, performance.now(), await next(e))
+    } finally {
+      timeHook($, 'classic.StopFailure', hook)
     }
   })
 
@@ -2735,11 +2781,33 @@ export const register: Register = on => {
           void report($, 'append.held', { delivery: p.delivery })
         }
       }
-      await reportAndWait($, 'turn.complete', { turn_id: e.turnId, reason: e.reason, is_aborted: e.isAborted, answer: e.answer })
+      const failure = stopFailure
+      stopFailure = null
+      const synthetic = e.reason === 'error' && (e as Json).usage === undefined
+      let resetsAt: string | null = null
+      let preReading: Json | null = null
+      if (synthetic) {
+        try {
+          preReading = (await $.session.usage()) as unknown as Json
+          resetsAt = syntheticReset(preReading)
+        } catch (err) {
+          log($, `the synthetic turn's usage was not read: ${String(err)}`)
+        }
+      }
+      const extra: Json = {}
+      if (e.reason === 'error') {
+        extra.synthetic = synthetic
+        if (synthetic) {
+          extra.error_kind = failure?.kind ?? null
+          extra.error = failure?.details ?? oneLine(e.answer) ?? null
+          extra.resets_at = resetsAt
+        }
+      }
+      await reportAndWait($, 'turn.complete', { turn_id: e.turnId, reason: e.reason, is_aborted: e.isAborted, answer: e.answer, ...extra })
       if (win !== null) arm($, win, IDLE_FAIL_MS)
       // A reading at every turn's end, whatever the measures said (the plain call is free).
       try {
-        const reading = (await $.session.usage()) as unknown as Json
+        const reading = preReading ?? (await $.session.usage()) as unknown as Json
         noteContext(reading)
         postUsage($, reading)
       } catch (err) {

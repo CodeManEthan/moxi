@@ -1,0 +1,12 @@
+────────────────────────────────────────────────────────────────────────────────
+  Background work is running
+  The following will stop when you exit:
+
+  scheduled     · runs once in 3h · check the open pull requests and list the
+  task         ones; w…
+
+  ❯ 1. Exit and stop tasks
+    2. Move to background and exit
+    3. Stay
+
+  enter to confirm · esc to cancel

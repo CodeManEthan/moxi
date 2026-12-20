@@ -59,10 +59,11 @@ and to append:
 1. Under the lock: the build of the stage is open; its repo declares a check, or the
    round's flow has the command step named; the build has no open finding; its
    worktree was made on this machine and is there, has the build's branch checked out
-   and holds nothing uncommitted; its scratch folder is there; the build has work (it
-   reads `building` or `merged`); no commit from the tip not on the target's head holds
-   a private file of the repo (finish's gate 11, `private_files.held`). The tip `T` is
-   read then, with the merge-base of `T`
+   and holds nothing uncommitted; its recorded scratch folder is there or, when absent,
+   is recreated empty with its marker; the build has work (it reads `building` or
+   `merged`); no commit from the tip not on the target's head holds a private file of
+   the repo (finish's gate 11, `private_files.held`). The tip `T` is read then, with the
+   merge-base of `T`
    and the target's head. Any of these that does not hold refuses the verb, having run
    nothing. With repo's optional interface 2 available, a repo that registers commit
    proof must also prove every commit from the target's head through `T`.
@@ -948,6 +949,7 @@ class _Look:
     passing: _Passing | None = None
     handed: Handed | None = None
     is_build: bool = False
+    scratch_line: str = ""
 
 
 @dataclass(frozen=True)
@@ -1371,6 +1373,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     def act(view):
         nonlocal pick_read, picked
         found = look(view)
+        if found.scratch_line and say is not None:
+            say(found.scratch_line)
         if step is None:
             field = _gate(found, name=name, stage=stage, env=env)
             if field is not None:
@@ -2376,6 +2380,11 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
         found.unmet.append(Unmet(f"the worktree {worktree} of {stage} is not there",
                                  show))
         return found
+    from . import commissioning
+
+    found.scratch_line = commissioning._restore_scratch(
+        commissioned, scratch, name=name, stage=stage, repo=build.repo,
+        branch=build.branch, again=again)
     if not commissioned.get("scratch") or not scratch.is_dir():
         found.unmet.append(Unmet(
             f"the scratch folder {scratch} of {stage}, where a run's output goes, is "
