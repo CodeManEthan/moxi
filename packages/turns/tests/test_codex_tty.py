@@ -46,6 +46,17 @@ def test_it_is_asked_with_the_callers_flags_and_cwd(fake, tmp_path):
     assert os.path.samefile(asked["cwd"], project)
 
 
+def test_a_wrapper_can_put_its_cli_mode_before_the_features_command(tmp_path):
+    program = console_script(tmp_path, "adapter", """
+import sys
+assert sys.argv[1:4] == ["cli", "features", "list"]
+print("unified_exec_tty stable false")
+""")
+    got = terminal_shells(str(program), env=dict(os.environ), cwd=tmp_path,
+                          program_args=("cli",))
+    assert got == Answer(OFF)
+
+
 def test_a_config_that_does_not_parse_is_unknown_with_codexs_reason(fake, tmp_path):
     program, env, home = fake
     (home / "config.toml").write_text("model = [\n")
