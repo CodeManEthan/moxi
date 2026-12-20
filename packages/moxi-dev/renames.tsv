@@ -8953,6 +8953,9 @@ comms	packages/comms/tests/test_shutdown.py	proc.wait(timeout=20)	keep	timeout	t
 usage	packages/usage/tests/test_allowlist.py	"git -C %s add -- up/.." % repo, want=DOTS_BEFORE_LINKS)	keep	want	want
 usage	packages/usage/tests/test_allowlist.py	name, {"file_path": notes + "/uplink/../outside.md"}, want=DOTS_BEFORE_LINKS)	keep	want	want
 usage	packages/usage/tests/test_allowlist.py	patch(add(notes + "/uplink/../outside.md", "x")), want=DOTS_BEFORE_LINKS)	keep	want	want
+usage	packages/usage/tests/test_page.py	self._gone.set()	keep	set	set
+usage	packages/usage/tests/test_page.py	gathering.set()	keep	set	set
+usage	packages/usage/tests/test_page.py	release.set()	keep	set	set
 comms	packages/comms/tests/test_cold_every_sender.py	"unhandled": unhandled_d}, timeout=5.0)	keep	timeout	timeout
 comms	packages/comms/tests/test_cold_every_sender.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
 comms	packages/comms/tests/test_cold_every_sender.py	return [pushes.client.call("open_digest", {"ids": ids}, timeout=5.0)["digest"]]	keep	timeout	timeout
