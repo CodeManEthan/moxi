@@ -86,7 +86,8 @@ def _unregistered_timer_rows() -> Iterator[Row]:
         if is_own_ref(ref) or (ref.casefold() if windows else ref) in held:
             continue
         name = _register_name(ref, taken)
-        fix = _command(["moxi", "services", "add", name, "--unit", ref, "--enable"])
+        fix = _command(["moxi", "services", "add", name, "--unit", ref, "--timer",
+                        "--enable"])
         yield Row(MODULE, f"timer:{ref}", "warn",
                   f"{ref} is armed, but no services row holds it", fix)
 

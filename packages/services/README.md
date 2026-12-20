@@ -89,8 +89,10 @@ wrongly; 3 refused; 75 busy, try again. Given several ids, a verb acts on each a
 with the worst.
 
 `moxi doctor services` also warns for each timer this account has armed that no services
-row or Moxi unit holds. Its fix is a `moxi services add NAME --unit REF --enable` command:
-the `--enable` keeps the already-running schedule on while services registers it.
+row or Moxi unit holds. Its fix is a
+`moxi services add NAME --unit REF --timer --enable` command: `--timer` preserves its
+kind on every system, and `--enable` keeps the already-running schedule on while services
+registers it.
 
 ## Alerts
 
