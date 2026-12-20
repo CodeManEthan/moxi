@@ -7,6 +7,7 @@
   a changed module that has none and a capped sample when ui's shared kit changes, and
   writes the `index.json` that `moxi rounds render` reads. The README shows a Moxi
   checkout's render command.
+- The contract check counts `code` among the core modules another module may import.
 - `moxi-dev check --with-dependents`, and `--pick` with it, no longer carries a change
   past a dependency group. It follows dependencies and optional dependencies from package
   to package as before, then adds each package whose dependency groups name one it
