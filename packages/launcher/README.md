@@ -2675,7 +2675,9 @@ first-parent line from the HEAD it started on, so a merge it made counts once an
 commit made before a hand-off is not counted again by the next run. `queue show` prints
 `commits: N` with the short ids. One job is meant to make one commit: when a job first
 settles `done` with none or more than one, its notify name is told once, with the count
-and the ids. The count is only reported; it never refuses, holds or changes a job.
+and the ids. A job whose brief carries rounds' fixed line with role build or fix commits
+once for each slice, so it is told only when it made none. The count is only reported; it
+never refuses, holds or changes a job.
 
 What a job leaves uncommitted is read the same way. At a job's first run, before any
 `--pre-merge`, the queue reads `git --no-optional-locks status --porcelain` in the run's

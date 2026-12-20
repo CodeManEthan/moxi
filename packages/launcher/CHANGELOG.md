@@ -6,8 +6,11 @@
   `queue.context_handoffs` as a fix job does: only for a context end whose run made no
   known commit.
 - A queued fix job runs at most 10 sessions in total. A run that would continue it after
-  its 10th fails the job `session-cap`, told with how that run ended and its hand-off
-  file. No setting changes the figure, and a build job has no such cap.
+  its 10th, or try it again after a rate limit, fails the job `session-cap`, told with how
+  that run ended and its hand-off file. No setting changes the figure, and a build job has
+  no such cap.
+- A queued build or fix job that makes several commits is no longer told that one was
+  expected; one that makes none still is.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and

@@ -962,6 +962,36 @@ def test_a_fix_jobs_tenth_run_cut_off_at_its_wall_clock_meets_the_session_cap(
     assert "its hand-off is" not in told
 
 
+def test_a_fix_jobs_tenth_run_that_is_rate_limited_meets_the_session_cap(usage, tmp_path):
+    """A rate-limited run is tried again as a new run, which would be the 11th."""
+    job = on_run(usage, tmp_path, "fix", 10)
+    write_brief_result(job.request_id, "error", "429 Too Many Requests")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason, len(job.runs)) == ("failed", "session-cap", 10)
+    assert job.last_run["end"]["outcome"] == "rate-limited"
+    [told] = [text for _, _, text in comms.sent if "session-cap" in text]
+    assert "the last one ended rate-limited)." in told
+    conn = store.connect()
+    try:
+        kinds = [event.kind for event in queue_store.events(conn, job.seq)]
+    finally:
+        conn.close()
+    assert "lane-backoff" in kinds and "retry" not in kinds
+
+
+def test_a_fix_jobs_ninth_run_that_is_rate_limited_waits_to_be_tried_again(usage, tmp_path):
+    job = on_run(usage, tmp_path, "fix", 9)
+    write_brief_result(job.request_id, "error", "429 Too Many Requests")
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, len(job.runs)) == ("waiting", 9)
+    assert job.last_run["end"]["outcome"] == "rate-limited"
+
+
 def test_a_fix_jobs_tenth_run_that_says_done_is_done(usage, tmp_path, monkeypatch):
     job = on_run(usage, tmp_path, "fix", 10)
     fire(monkeypatch, notice=1.0)
@@ -1028,6 +1058,21 @@ def test_a_done_job_is_told_its_commit_count_only_when_it_is_not_one(
     assert f"  commits: {made}" + (
         f" ({', '.join(oid[:12] for oid in oids)})" if oids else "") in shown.lines
     assert shown.data["commits"] == oids
+
+
+@pytest.mark.parametrize("role", ["build", "fix"])
+@pytest.mark.parametrize(("made", "told"), [(0, 1), (1, 0), (3, 0)])
+def test_a_build_or_fix_job_is_told_its_commit_count_only_when_it_made_none(
+        usage, tmp_path, role, made, told):
+    """Their briefs ask for a commit for each slice, so several are as expected."""
+    job = started(usage, fix_brief(tmp_path, role), tmp_path, git_dir=True)
+    for n in range(made):
+        commit(Path(job.cwd), f"slice {n}")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    assert find("j").state == "done"
+    assert len(commit_notices(comms)) == told
 
 
 def test_commits_across_continuations_are_counted_once(usage, brief, tmp_path):

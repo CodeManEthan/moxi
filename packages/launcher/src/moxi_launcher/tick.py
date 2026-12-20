@@ -277,8 +277,8 @@ WALL_CLOCK_CUTOFFS_DEFAULT = 3
 #: The bounds and default of `queue.context_handoffs`.
 CONTEXT_HANDOFFS = (1, 20)
 CONTEXT_HANDOFFS_DEFAULT = 3
-#: The roles of rounds' fixed line whose jobs spend one only for a run with no known
-#: commit.
+#: The roles of rounds' fixed line whose jobs commit once for each slice: they spend one
+#: only for a run with no known commit, and several commits are as expected.
 COMMITTING_ROLES = ("build", "fix")
 #: How many runs a fix job has in total: one that would continue after them fails.
 FIX_SESSIONS = 10
@@ -2715,7 +2715,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = (f"failed (base-not-done: a base never continues, and its run "
                         f"ended {reason}).", True)
         state, reason = "failed", "base-not-done"
-    elif state == "continuing" and len(runs) >= FIX_SESSIONS and _brief_role(job) == "fix":
+    elif state in ("continuing", "waiting") and len(runs) >= FIX_SESSIONS \
+            and _brief_role(job) == "fix":
+        # A rate-limited run leaves its job waiting: its next try is a run too.
         path = handoff_path(job, run, env)
         written = f"; its hand-off is {path}" if path.is_file() else ""
         tell, behind = (f"failed (session-cap: {FIX_SESSIONS} sessions in total, the last "
@@ -2774,8 +2776,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             and any("commits" in one for one in runs) \
             and not any(one.get("commit_notice") for one in runs[:-1]):
         # Told only where git counted the commits; a run outside a repository counts none.
+        # A build or fix brief asks for a commit for each slice: several are as expected.
         made = job_commits(runs)
-        if len(made) != 1:
+        if not made or (len(made) > 1 and _brief_role(job) not in COMMITTING_ROLES):
             run["commit_notice"] = {"count": len(made)}
             oids = f": {', '.join(oid[:12] for oid in made)}" if made else ""
             events += notices(
