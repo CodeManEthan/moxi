@@ -9167,3 +9167,5 @@ turns	packages/turns/tests/test_acp_chat.py	assert item["state"] == "closed" and
 turns	packages/turns/tests/test_acp_chat.py	self.closed = 0	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	self.closed += 1	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	until(lambda: found.closed == 1)	keep	closed	closed
+turns	packages/turns/src/moxi_turns/acp/grok.py	TABLE_RULE_KINDS = {"any": ASKED_KINDS, "bash": frozenset({"execute"}),	keep	any	any
+turns	packages/turns/src/moxi_turns/acp/grok.py	tool = rule.get("tool", "any")	keep	any	any
