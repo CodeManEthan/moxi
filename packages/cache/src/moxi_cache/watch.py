@@ -516,7 +516,7 @@ class Watcher:
         self._ask_turns = True            # ask turns at the next tick
         #: The folder each process in turns' list uses, by pid and start time, as its
         #: text and its path key; None when it can't be read.
-        self._claude_dirs: dict[tuple[int, float | None], tuple[str, str] | None] = {}
+        self._claude_dirs: dict[tuple[int, float | str], tuple[str, str] | None] = {}
         self._said: dict[str, str] = {}
 
     # -- logging, once per change --------------------------------------------------------
@@ -833,8 +833,10 @@ class Watcher:
 
     def _claude_dir(self, live: Live, seen: Seen) -> tuple[str, str] | None:
         """The folder the process of a session turns lists uses, as its text and its path
-        key, read once for a pid and its start time; None when it can't be read."""
-        key = (live.pid, seen.started)
+        key, read once for a pid and its start time, or for a pid and its session when the
+        start time can't be read, since the pid may then have passed to another process;
+        None when it can't be read."""
+        key = (live.pid, live.session if seen.started is None else seen.started)
         if key not in self._claude_dirs:
             try:
                 claude_dir = self.claude_dir(live.pid)

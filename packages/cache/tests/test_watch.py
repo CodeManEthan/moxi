@@ -1429,6 +1429,23 @@ def test_startless_sessions_need_a_readable_unlisted_folder_and_a_turns_entry(tm
     assert uncovered_now() == []
 
 
+@pytest.mark.parametrize("before", ["other", "spare"])
+def test_a_startless_pid_that_passes_to_another_session_gets_that_sessions_folder(
+        tmp_path, before):
+    folders = {77: tmp_path / before}
+    w, _fake, _listed, _homes = several(
+        tmp_path, {"main": [], "spare": []}, started=lambda pid: None,
+        claude_dir=folders.get, hosted=Hosted([watch.Live(77, A)]))
+    w.tick()
+    assert [e["session"] for e in uncovered_now()] == ([A] if before == "other" else [])
+
+    folders[77] = tmp_path / "third"
+    w.hosted.live = [watch.Live(77, B)]
+    w._ask_turns = True
+    w.tick()
+    assert uncovered_now() == [{"session": B, "pid": 77, "folder": str(folders[77])}]
+
+
 def test_an_uncovered_session_goes_with_its_process_whatever_turns_says(tmp_path):
     ended = set()
     w, _fake, _listed, _homes = hosting(
