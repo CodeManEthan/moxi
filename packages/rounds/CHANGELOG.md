@@ -11,6 +11,8 @@
   the builder commit each slice and hand off between slices, once the session says the
   context passed its mark or where the next slice works in another area. The stage's base
   brief, a split fix and a merge are written as before.
+- A render's lock wait no longer gives up a few ms early on Windows under Python 3.13
+  and later.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.
