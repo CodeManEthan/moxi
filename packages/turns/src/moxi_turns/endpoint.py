@@ -2373,10 +2373,18 @@ class Endpoint:
         return bool(release is not None and release(turn_id))
 
     def interaction_opened(self, record: dict[str, Any]) -> None:
-        """Record one opened interaction, tell watchers and listeners."""
+        """Record one opened interaction and tell watchers. The listeners are told by
+        `interaction_waits`, once policy has judged it."""
         with self._lock:
             self._interactions[str(record["interaction"])] = dict(record)
             self._emit(InteractionOpened(dict(record)))
+
+    def interaction_waits(self, interaction: str) -> None:
+        """Policy has judged this interaction: tell the listeners if it is still open."""
+        with self._lock:
+            record = self._interactions.get(interaction)
+            if record is None or record.get("closed_at") is not None:
+                return
             event = self._event("interaction", interaction=dict(record))
         self._ask(event)
 

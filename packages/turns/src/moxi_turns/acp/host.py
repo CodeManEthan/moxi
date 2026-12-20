@@ -1429,8 +1429,8 @@ class AcpHost(Harness):
         reply = Reply()
         with self._lock:
             self._replies[str(record["interaction"])] = reply
-        if self._guard_answer(record, call):
-            return reply
+        self._guard_answer(record, call)
+        self.endpoint.interaction_waits(str(record["interaction"]))
         return reply
 
     def _elicitation(self, params: dict) -> object:
@@ -1464,6 +1464,7 @@ class AcpHost(Harness):
             if deny is not None:
                 self._answer_record(record, {"action": "decline"},
                                     how="answered", by="policy")
+        self.endpoint.interaction_waits(str(record["interaction"]))
         return reply
 
     def _register_child(self, child_id: str, update: dict) -> None:

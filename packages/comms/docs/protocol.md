@@ -18,7 +18,10 @@ live. Numbers named here are in `src/moxi_comms/constants.py`.
   and what each name is owed stays in the store.
 - **Delivery adapters** connect to the daemon, bind a name, and put mail in front of a
   model at a turn boundary: `claude-shim` (a Claude Code session), `codex` (turns'
-  Codex host) and `opencode` (turns' OpenCode host). The kind `connector` is comms'
+  Codex host), `opencode` (turns' OpenCode host), `pi` (a Pi session, through turns' Pi
+  extension), and `copilot`, `muse`, `antigravity` and `grok` (turns' ACP host). An ACP
+  session of Claude Code, Codex or OpenCode binds as `claude-shim`, `codex` or
+  `opencode`. The kind `connector` is comms'
   provider in the connector, which serves the Claude apps, and `speech` is a person
   speaking through voice, which binds the operator's name as it. Both are person kinds,
   so their mail is never held and their cache is never read.

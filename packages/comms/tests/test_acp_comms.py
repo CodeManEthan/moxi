@@ -14,6 +14,7 @@ import pytest
 from conftest import LAUNCHES, wait_for_queue, wait_until
 from fake_turns import FakeSession, fake_find
 
+import moxi_turns
 from moxi import exit as moxi_exit
 from moxi import paths as moxi_paths
 from moxi_comms import cache, cli, listener, listeners, machine_line
@@ -22,9 +23,9 @@ from moxi_comms.adapters.acp import AcpAdapter, AcpAgent, kind_for
 from moxi_comms.claimhold import ClaimServer
 from moxi_comms.mcp import tools as mcp_tools
 from moxi_comms.paths import daemon_socket
-from moxi_turns.acp.host import launch as launch_acp_host
-from moxi_turns.acp.profiles import Profile
-from moxi_turns.results import SessionEvent
+from moxi_dev.testing import toml_string
+from moxi_turns import SessionEvent
+from test_codex_turns_host import spawn  # noqa: F401 -- the fixture
 
 WORKER = "worker@proj-a"
 LEAD = "lead@proj-a"
@@ -578,7 +579,7 @@ _STUB_ACP_AGENT = textwrap.dedent("""
         if method == "initialize":
             send({"jsonrpc": "2.0", "id": req_id, "result": {
                 "protocolVersion": 1,
-                "agentInfo": {"name": "stub-muse", "version": "1.0"},
+                "agentInfo": {"name": "muse", "version": "1.0"},
                 "agentCapabilities": {},
             }})
         elif method == "session/new":
@@ -586,15 +587,18 @@ _STUB_ACP_AGENT = textwrap.dedent("""
                   "result": {"sessionId": session_id}})
         elif method == "session/prompt":
             pending_prompt = req_id
+            asked = json.dumps(frame["params"]["prompt"])
+            title = next((word for word in ("allowed call", "refused call")
+                          if word in asked), "Run deployment check")
             send({"jsonrpc": "2.0", "id": "perm-1",
                   "method": "session/request_permission",
                   "params": {
                       "sessionId": session_id,
                       "toolCall": {
                           "toolCallId": "tc-1",
-                          "title": "Run deployment check",
+                          "title": title,
                           "kind": "execute",
-                          "rawInput": {"command": "echo SECRET_E2E_VALUE"},
+                          "rawInput": {"command": title + " SECRET_E2E_VALUE"},
                       },
                       "options": [
                           {"optionId": "once", "name": "Allow once",
@@ -608,81 +612,120 @@ _STUB_ACP_AGENT = textwrap.dedent("""
 """)
 
 
-def test_real_acp_host_delivers_mail_and_notifies_director_on_interaction(rig, tmp_path):
+@pytest.fixture
+def acp_worker(rig, tmp_path, spawn):  # noqa: F811
+    """Starts WORKER, with LEAD as its director, as a real ACP session: its adapter, and
+    turns' own host command running the stub agent as Muse. The host process finds comms'
+    listener as an installed session's does. `guard` is the text of a guard file it runs.
+    Returns the adapter and the session."""
+    started: list = []
+
+    def start(*, guard: str | None = None):
+        script = tmp_path / "stub_agent.py"
+        script.write_text(_STUB_ACP_AGENT, encoding="utf-8")
+        words = ", ".join(toml_string(str(word)) for word in (sys.executable, script))
+        config = f"[acp.commands]\nmuse = [{words}]\n"
+        if guard is not None:
+            guard_file = tmp_path / "local_guards.py"
+            guard_file.write_text(guard, encoding="utf-8")
+            config += f"[guards]\nrun = [{toml_string(str(guard_file))}]\n"
+        config_dir = moxi_paths.Layout("turns").config_dir(os.environ)
+        config_dir.mkdir(parents=True, exist_ok=True)
+        (config_dir / "config.toml").write_text(config, encoding="utf-8")
+        agent = _make_agent(tmp_path, harness="muse", directors=(LEAD,))
+        ready: list = []
+
+        def find_host(_pid, _timeout):
+            if not ready:
+                raise TimeoutError("waiting for host")
+            return ready[0]
+
+        adapter = AcpAdapter(
+            agent, find=find_host, harness_pid=os.getpid(),
+            autoreconnect=False, clock=rig.clock, find_step_s=0.05,
+        )
+
+        def on_bound():
+            """Start the host once the name is bound and the claim socket is open, as
+            acp_wrapper does; `adapter.start` returns when the session is found."""
+            env = agent.env(os.environ)
+            env["MOXI_COMMS_CLAIM_SOCKET"] = str(adapter.claims.socket_path)
+            env["MOXI_COMMS_SOCKET"] = str(daemon_socket())
+            with (tmp_path / "acp-host.log").open("wb") as log_fh:
+                spawn([str(moxi_paths.script(acp_wrapper.HOST)), "--harness", "muse",
+                       "--cwd", str(tmp_path)], env=env, stdout=log_fh, stderr=log_fh)
+            ready.append(moxi_turns.wait_ready(session_id="acp-e2e-1", timeout_s=20.0))
+            started.append(ready[0].close)
+
+        adapter._on_bound = on_bound
+        started.append(adapter.stop)
+        adapter.start()
+        assert wait_until(lambda: WORKER in rig.daemon.bindings and adapter.session is not None)
+        return adapter, ready[0]
+
+    yield start
+    for close in started:
+        close()
+
+
+def test_real_acp_host_delivers_mail_and_notifies_director_on_interaction(rig, acp_worker):
     """End-to-end: comms binds a name to a real turns ACP host, delivers mail from the
     director, the agent asks for permission, comms' listener notifies the director with
     who/what/page URL (and no rawInput), and answering on the endpoint completes the turn."""
     assert listeners.LISTENERS[1] == (("interaction",), "moxi_comms.listener:on_interaction")
     lead = rig.shim(name="lead", scope="proj-a")
-    agent_script = tmp_path / "stub_agent.py"
-    agent_script.write_text(_STUB_ACP_AGENT, encoding="utf-8")
+    adapter, session = acp_worker()
+    code, out = rig.cli(["send", "--posture", "none", WORKER, "run the check"],
+                        name="lead", scope="proj-a")
+    assert code == moxi_exit.OK, out
 
-    profile = Profile(
-        name="muse", title="Muse",
-        command=lambda _settings, _env: (sys.executable, str(agent_script)),
-        tested="1.0", version_cmd=("--version",),
-    )
-    acp_agent = _make_agent(tmp_path, harness="muse", directors=(LEAD,))
-    host = None
-    endpoint = None
-    adapter = None
-    try:
-        # Start the adapter first so the claim socket exists before the ACP host opens,
-        # just as acp_wrapper does.
-        ready_endpoint: list = []
+    # Wait for the permission interaction to open and the director notice to arrive.
+    assert wait_until(lambda: len(session.interactions()) == 1, timeout=10.0)
+    wait_for_queue(lead, 1, timeout=10.0)
+    notice = lead.queue[0]["text"]
+    assert WORKER in notice
+    assert "permission prompt: Run deployment check" in notice
+    assert "/m/sessions/muse/acp-e2e-1" in notice
+    assert "SECRET_E2E_VALUE" not in notice
 
-        def find_host(_pid, _timeout):
-            if not ready_endpoint:
-                raise TimeoutError("waiting for host")
-            return ready_endpoint[0]
+    # Answering on the turns endpoint completes the turn and settles the digest,
+    # without sending any second notice.
+    record = session.interactions()[0]
+    assert session.answer_interaction(record["interaction"], {"option": "once"}) is True
+    assert wait_until(lambda: not adapter.hands, timeout=10.0)
+    assert len(lead.queue) == 1
 
-        adapter = AcpAdapter(
-            acp_agent, find=find_host, harness_pid=os.getpid(),
-            autoreconnect=False, clock=rig.clock, find_step_s=0.05,
-        )
 
-        # Launch the real ACP host with the session's stamped env as soon as the
-        # adapter binds and opens its claim socket.
-        def on_bound():
-            nonlocal host, endpoint
-            host_env = acp_agent.env(os.environ)
-            host_env["MOXI_COMMS_CLAIM_SOCKET"] = str(adapter.claims.socket_path)
-            host_env["MOXI_COMMS_SOCKET"] = str(daemon_socket())
-            host, endpoint = launch_acp_host(profile, cwd=tmp_path, env=host_env)
-            import moxi_turns
+_GUARD = """
+from moxi_turns import Allow, Deny, Guard
 
-            ready_endpoint.append(moxi_turns.wait_ready(
-                session_id="acp-e2e-1", timeout_s=5.0))
 
-        adapter._on_bound = on_bound
-        adapter.start()
+def judge(call):
+    command = call.input["command"]
+    if command.startswith("allowed call"):
+        return Allow()
+    if command.startswith("refused call"):
+        return Deny("no")
+    return None
 
-        assert wait_until(lambda: WORKER in rig.daemon.bindings and adapter.session is not None)
-        code, out = rig.cli(["send", "--posture", "none", WORKER, "run the check"],
-                            name="lead", scope="proj-a")
-        assert code == moxi_exit.OK, out
 
-        # Wait for the permission interaction to open and the director notice to arrive.
-        assert wait_until(lambda: endpoint is not None and len(endpoint.interactions()) == 1,
-                          timeout=10.0)
-        wait_for_queue(lead, 1, timeout=10.0)
-        notice = lead.queue[0]["text"]
-        assert WORKER in notice
-        assert "permission prompt: Run deployment check" in notice
-        assert "/m/sessions/muse/acp-e2e-1" in notice
-        assert "SECRET_E2E_VALUE" not in notice
+GUARDS = (Guard("calls", {"acp": ("execute",)}, judge=":judge", step="ask"),)
+"""
 
-        # Answering on the turns endpoint completes the turn and settles the digest,
-        # without sending any second notice.
-        record = endpoint.interactions()[0]
-        assert endpoint.answer_interaction(record["interaction"], {"option": "once"}) is True
-        assert wait_until(lambda: not adapter.hands, timeout=10.0)
-        assert len(lead.queue) == 1
-    finally:
-        if adapter is not None:
-            adapter.stop()
-        if ready_endpoint:
-            ready_endpoint[0].close()
-        if endpoint is not None:
-            endpoint.stop("the test ended")
-            endpoint.wait_closed(10)
+
+def test_a_request_policy_answers_sends_no_notice_and_one_that_waits_sends_one(
+        rig, acp_worker):
+    """turns' real host with a guard that allows one call, refuses the next and leaves the
+    third to the person: the director hears of the third alone."""
+    lead = rig.shim(name="lead", scope="proj-a")
+    _adapter, session = acp_worker(guard=_GUARD)
+    for text in ("allowed call", "refused call"):
+        ended = session.deliver(text, by="test").wait_ended(timeout_s=10)
+        assert ended.outcome == "answer"
+    waits = session.deliver("the person's call", by="test")
+    wait_for_queue(lead, 1, timeout=10.0)
+    [record] = session.interactions()
+    assert session.answer_interaction(record["interaction"], {"option": "once"}) is True
+    assert waits.wait_ended(timeout_s=10).outcome == "answer"
+    [notice] = [item["text"] for item in lead.queue]
+    assert "permission prompt: Run deployment check" in notice

@@ -22,6 +22,9 @@
   `moxi doctor turns` give the same reason and the way out. A launch waits up to 180 seconds
   for OpenCode to install what its plugins need.
 - A time limit on an OpenCode command ends everything the command started, on Windows too.
+- The `interaction` listener event for an open permission prompt or question comes only
+  once policy has judged the request and left it open. A listener is no longer told that a
+  request a guard allows or denies is waiting; it still hears of it when it closes.
 
 ## 0.2.12 (2026-12-19)
 

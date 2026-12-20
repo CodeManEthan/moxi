@@ -7,9 +7,12 @@
   turn boundaries, and interrupt mail into a running turn where the session takes it.
   `copilot`, `muse`, `antigravity` and `grok` are adapter kinds of their own; cache has no
   clock for them, so their mail is never held for a cold cache.
-- When a session with a comms name opens a permission prompt or a question, comms sends
-  each of its directors one `[no reply]` notice: who is waiting, on what (never the tool's
-  input), and the Sessions page's address. It is answered there, not through comms.
+- When a permission prompt or a question in a session with a comms name waits for an
+  answer, comms sends each of the session's directors one `[no reply]` notice: who is
+  waiting, on what, and the Sessions page's address. It is answered there, not through
+  comms. A request Moxi's own policy answers sends none. The notice holds up to 200
+  characters of the title the agent gave the request, which may be the command itself;
+  comms adds nothing else of the tool's input.
 - With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.

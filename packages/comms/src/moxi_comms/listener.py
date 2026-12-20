@@ -316,8 +316,10 @@ def _clean_title(value: object) -> str:
 def interaction_notice_text(who: str, record: Mapping[str, object], *,
                             harness: str | None, session_id: str | None,
                             env=None) -> str:
-    """One director notice for an opened interaction: who waits, on what, and the
-    Sessions page address. Never includes tool input or question schema values."""
+    """One director notice for an interaction that waits: who waits, on what, and the
+    Sessions page address. "On what" is the kind and the title the agent wrote, cut to
+    `INTERACTION_TITLE_MAX_CHARS`, which may be the command itself. The raw tool input and
+    the question's schema are never read."""
     kind = record.get("kind")
     kind_words = "question" if kind == "question" else "permission prompt"
     detail = record.get("detail")
@@ -336,8 +338,9 @@ def interaction_notice_text(who: str, record: Mapping[str, object], *,
 
 
 def on_interaction(event) -> None:
-    """Send one notice to the session's directors when an interaction opens in a session
-    that holds a comms identity and at least one director. Observe only: returns None."""
+    """Send one notice to the session's directors when an interaction waits for an answer
+    in a session that holds a comms identity and at least one director. turns tells an
+    open interaction only once its policy has left it open. Observe only: returns None."""
     if getattr(event, "event", None) != "interaction":
         return None
     record = getattr(event, "interaction", None)

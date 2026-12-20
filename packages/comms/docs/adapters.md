@@ -840,11 +840,13 @@ on the hosted body, `adapters/acp.py`.
   OpenCode, so the adapter asks OpenCode itself (`opencode db path` and `opencode debug
   config`) before it first reports the session. When either read fails, the cache reads
   `unknown` and a send to the session is refused, as for any OpenCode session.
-- **Interaction notices.** When a session with a comms name and a director opens a
-  permission prompt or a question, comms' turns listener
-  (`moxi_comms.listener:on_interaction`) sends each director one `[no reply]` notice: who
-  is waiting, the kind and title of the request (never the tool's input), and the Sessions
-  page's address, `http://127.0.0.1:<port>/m/sessions/<harness>/<session>`. For a harness
+- **Interaction notices.** When a permission prompt or a question in a session with a
+  comms name and a director still waits once turns' policy has judged it, comms' turns
+  listener (`moxi_comms.listener:on_interaction`) sends each director one `[no reply]`
+  notice: who is waiting, the kind and title of the request, and the Sessions page's
+  address, `http://127.0.0.1:<port>/m/sessions/<harness>/<session>`. A request policy
+  answers sends none. The title is the agent's own words, up to 200 characters, and may be
+  the command itself; comms reads nothing else of the tool's input. For a harness
   that page has no session view for, the address is the page's own, whose list shows every
   request that waits. A notice that can't be sent is logged and not tried again.
 - **No answer through comms.** A request is answered on the Sessions page, or by turns' own
