@@ -219,10 +219,8 @@ from the internet through the connector, behind its sign-in.
   last written answer. The clear excludes urgent mail and replies to that name's asks,
   marks the selected rows read only after its answer is written, and removes no record.
   Cleared message bodies remain in the comms database and in `moxi comms history`.
-- No sign-in takes an agent's name: comms takes an identity only when no agent has or had
-  the name and no module or program holds it to send under, or when comms made it for a
-  sign-in before. Each identity reads only its own mail. Two sign-ins of one identity
-  read the same mailbox.
+- Each identity reads only its own mail. Two sign-ins of one identity read the same
+  mailbox.
 - Message bodies, and the names you send to, cross the servers of the app's vendor
   (Anthropic's for Claude) and the tunnel provider's.
 - comms' mint gate decides who can mint a sign-in code. It refuses every process the

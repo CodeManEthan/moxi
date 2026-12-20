@@ -42,7 +42,7 @@ launcher = ["moxi-launcher>=0.1.5,<0.2"]
 cache = ["moxi-cache>=0.1.8,<0.2"]
 # The browser UI shell: with it, comms' panel and its roster of agents show there.
 ui = ["moxi-ui>=0.2.9,<0.3"]
-# The public MCP host: with it, comms' four tools reach the Claude apps through the host,
+# The public MCP host: with it, comms' four tools reach chat apps through the host,
 # as its provider `moxi_comms.connector`, which only the host loads, and the mail waiting
 # for its name is a section of the host's `startup` tool (the host's interface 2, from
 # 0.1.1). That section's line goes through secrets' chat redaction, which this extra
@@ -108,7 +108,7 @@ pi = "moxi_comms.kinds:PI"
 connector = "moxi_comms.kinds:CONNECTOR"
 speech = "moxi_comms.kinds:SPEECH"
 
-# comms' tools in the Claude apps: the public MCP host loads this provider, and nothing in
+# comms' tools in chat apps: the public MCP host loads this provider, and nothing in
 # comms imports it.
 [project.entry-points."moxi.connector.providers"]
 comms = "moxi_comms.connector:PROVIDER"

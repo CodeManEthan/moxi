@@ -446,18 +446,23 @@ def test_with_ringing_off_no_identity_has_a_ringer(rig):
 def test_a_departing_name_waits_no_longer_than_its_bound_on_a_stuck_ringer(rig, monkeypatch):
     monkeypatch.setattr(identities_mod, "RINGER_STOP_WAIT", 0.1)
     host = Host(rig)
+    stopped = threading.Event()
     try:
         host.push(BOT)
         one = host.comms.identities.get(BOT)
 
         async def stuck():
-            await asyncio.sleep(0.5)
+            try:
+                await asyncio.sleep(0.5)
+            finally:
+                stopped.set()
 
         one.tools.ringer.stop = stuck
         host.push()
         assert host.bound() == [ME] and not one.link.bound
     finally:
         host.close()
+    assert stopped.is_set(), "provider shutdown waits for the departing ringer's stop"
 
 
 def test_comms_status_lists_each_bound_app(rig, host):

@@ -24,6 +24,7 @@ import functools
 import logging
 import threading
 from collections.abc import Callable, Iterable
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import dataclass
 
 from .. import app_names
@@ -49,6 +50,8 @@ class Bound:
     link: Link
     tools: Tools
     closed: bool = False
+    ringer_stop: Future[None] | None = None
+    link_stopped: bool = False
 
 
 class Identities:
@@ -67,6 +70,7 @@ class Identities:
         self._unused: dict[str, str] = {}
         self._lock = threading.Lock()
         self._bound: dict[str, Bound] = {}
+        self._departing: set[Bound] = set()
         self._stopped = False
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -80,10 +84,13 @@ class Identities:
         """Stop every ringer, then every link. Nothing is bound afterwards."""
         with self._lock:
             self._stopped = True
-            gone = list(self._bound.values())
+            gone = [*self._bound.values(), *self._departing]
         for one in gone:
             one.closed = True
-            if one.tools.ringer is not None:
+            if one.ringer_stop is not None:
+                await asyncio.wrap_future(one.ringer_stop)
+                one.tools.ringer = None
+            elif one.tools.ringer is not None:
                 await one.tools.ringer.stop()
                 one.tools.ringer = None
         await asyncio.gather(*(asyncio.to_thread(one.link.stop) for one in gone))
@@ -139,9 +146,14 @@ class Identities:
                 return
             gone = [self._bound.pop(name) for name in list(self._bound)
                     if name not in wanted]
+            for one in gone:
+                self._begin_leave(one)
             for name in set(self._unused) - wanted:
                 del self._unused[name]
         for one in gone:
+            if one.ringer_stop is not None:
+                one.ringer_stop.add_done_callback(
+                    functools.partial(self._on_ringer_stopped, one))
             self._leave(one)
         for name in sorted(wanted):
             self.take(name, 0)
@@ -189,27 +201,44 @@ class Identities:
 
     def _leave(self, one: Bound) -> None:
         """Stop `one`'s ringer, then its link. Its mail waits at the daemon."""
-        one.closed = True
-        ringer = one.tools.ringer
-        if ringer is not None:
-            stopped = threading.Event()
-
-            async def stop() -> None:
-                try:
-                    await ringer.stop()
-                finally:
-                    stopped.set()
-
-            def begin() -> None:
-                tasks.append(asyncio.ensure_future(stop()))
-
-            tasks: list[asyncio.Future] = []
-            ringer.cancelled.set()
-            if self._on_loop(begin) and not stopped.wait(RINGER_STOP_WAIT):
+        future = one.ringer_stop
+        if future is not None:
+            try:
+                future.result(RINGER_STOP_WAIT)
+            except FutureTimeout:
                 log.warning("the ringer of %s didn't stop within %g s", one.identity,
                             RINGER_STOP_WAIT)
+            except Exception:
+                log.exception("the ringer of %s failed while stopping", one.identity)
         one.link.stop()
+        with self._lock:
+            one.link_stopped = True
+            if future is None or future.done():
+                self._departing.discard(one)
         log.info("no sign-in acts as %s any more: its binding is closed", one.identity)
+
+    def _begin_leave(self, one: Bound) -> None:
+        """Mark `one` departing and schedule its ringer stop without waiting."""
+        one.closed = True
+        ringer = one.tools.ringer
+        loop = self._loop
+        if ringer is None or loop is None:
+            return
+        ringer.cancelled.set()
+        stop = ringer.stop()
+        try:
+            one.ringer_stop = asyncio.run_coroutine_threadsafe(stop, loop)
+        except RuntimeError:
+            stop.close()
+            return
+        self._departing.add(one)
+
+    def _on_ringer_stopped(self, one: Bound, _future: Future[None]) -> None:
+        """Forget a departure once both its ringer and link have stopped."""
+        with self._lock:
+            one.tools.ringer = None
+            if one.link_stopped:
+                self._departing.discard(one)
 
     def _on_loop(self, fn: Callable[[], None]) -> bool:
         """Run `fn` soon on the connector's loop. False when that loop has closed."""

@@ -303,8 +303,9 @@ module that has one.
 Comms API interface 7 adds the operator tell. A module that has to tell the operator
 directly uses `moxi_comms.api.tell_operator(module, name, key, text, ring_line)`: it
 tells `text` through the teller, once per key, to the connector identity (`claude-app` by
-default), whose mail your Claude chat reads, and, only when that copy is new, rings the chat
-once with `ring_line` (at most 120 characters). A ring that is too soon by 65 seconds or less is
+default), whose mail a sign-in acting as that identity reads, and, only when that copy is
+new, rings the identity's recorded chat once with `ring_line` (at most 120 characters). A
+ring that is too soon by 65 seconds or less is
 waited out and tried once more; `off` and `failed` are returned and not tried again. It
 answers the copy's state and the ring's answer, so two callers that tell one key ring the
 chat once. While comms' config can't be read there is no connector identity: nothing is
@@ -776,10 +777,9 @@ mail, address and rings.
   `claude-app`, and neither app sees the other's mail.
 - **Two sign-ins of one identity share one mailbox.** Whichever checks first takes the
   mail. Give each its own identity to keep them apart.
-- **Which names comms takes.** One that no agent has or had, that isn't a send-only name,
-  an `agent-N` name or yours, or that comms itself made for a sign-in before. The mint
-  refuses any other and says why. If comms can't take the name of a sign-in already made,
-  each of its calls answers `identity-refused`, and `moxi connector status` names it.
+- **Refused names.** The mint asks comms whether it can take the identity and explains any
+  refusal. If comms can't take the name of a sign-in already made, each of its calls
+  answers `identity-refused`, and `moxi connector status` names it.
 - **When the last sign-in of an identity ends**, its binding closes within 30 seconds. Its
   mail waits, and a new sign-in with that name reads it.
 - **What wakes the app.** A ring starts a turn only in a Claude chat that gave `startup`
