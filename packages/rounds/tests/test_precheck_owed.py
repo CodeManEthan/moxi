@@ -7,6 +7,7 @@ lock is in the test's own state folder."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import signal
@@ -847,6 +848,63 @@ def test_a_hold_sent_a_signal_ends_its_command_and_lets_the_place_go(kit, tmp_pa
             if run.poll() is None:
                 run.kill()
     assert not proc.alive(ran) and no_places()
+
+
+#: `HOLDS`, sent the signal `argv[1]` in the moment between its command's start and the
+#: record that names it; the command's pid and start time go to the file `argv[2]`.
+SIGNALLED_AT_START = textwrap.dedent("""
+    import json, os, signal, subprocess, sys
+    from pathlib import Path
+    from moxi import proc
+    from moxi_rounds.cli import main
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    number, told = int(sys.argv[1]), Path(sys.argv[2])
+
+    class Popen(subprocess.Popen):
+        def __init__(self, argv, *given, **options):
+            super().__init__(argv, *given, **options)
+            if argv[-1] == "the held command":
+                first = proc.identity(self.pid)
+                told.write_text(json.dumps([first.pid, first.started]), encoding="utf-8")
+                os.kill(os.getpid(), number)
+
+    subprocess.Popen = Popen
+    sys.exit(main(sys.argv[3:]))
+""")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process with no signal")
+@pytest.mark.parametrize("inside", [False, True], ids=["in its own place", "inside one"])
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_signal_before_the_command_is_recorded_ends_the_command_too(kit, tmp_path, name,
+                                                                       inside):
+    number, told = getattr(signal, name), tmp_path / "told.json"
+    argv = [sys.executable, "-c", SIGNALLED_AT_START, str(int(number)), str(told), "line",
+            "--hold", "proj-a", "--name", "mine", "--", sys.executable, "-c",
+            "import time; time.sleep(300)", "the held command"]
+
+    def run(**more):
+        return subprocess.run(argv, timeout=60, env={**os.environ, **more}).returncode
+
+    if inside:
+        with check_line.slot(checking.lock_file(), {**check_line.me(), "step": "precheck",
+                                                    "repo": "proj-a"}) as taken:
+            assert run(**{proc.RUN_TAG_ENV: taken.tag}) == 128 + number
+    else:
+        assert run() == 128 + number
+    pid, created = json.loads(told.read_text(encoding="utf-8"))
+    assert not proc.alive(proc.ProcId(pid, created)) and no_places()
+
+
+def test_a_signal_held_back_is_raised_once_when_let_go_and_a_later_one_never():
+    signals = checking._Signals()
+    signals.hold_back()
+    signals.on_signal(signal.SIGTERM, None)
+    signals.on_signal(signal.SIGINT, None)
+    with pytest.raises(checking._Signalled) as caught:
+        signals.let_go()
+    signals.let_go()
+    assert caught.value.signum == signal.SIGTERM
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process with no signal")

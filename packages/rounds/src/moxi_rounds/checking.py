@@ -2070,7 +2070,8 @@ def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
 
 def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path,
              output: Path | None, timeout_s: float | None, fix: str = "", cap=None,
-             env: Mapping[str, str] | None = None) -> tuple[int | None, float]:
+             env: Mapping[str, str] | None = None,
+             signals: _Signals | None = None) -> tuple[int | None, float]:
     """Run `argv` in `cwd` under the place `taken` already held, its output to `output`
     (this process's own when None, and then the holder record names none):
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
@@ -2081,29 +2082,43 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path,
     tag, with `env`, else the caller's environment as `gitreads.git_env` gives it, and
     everything it started is ended before this returns, however it ends: SIGINT first,
     then SIGKILL `GRACE_S` later (read at the call). `cap`, when given, is the memory-cap
-    plan made before the place was taken. Raises `RoundsError` with `fix` when the
-    command can't be started."""
+    plan made before the place was taken. `signals` are held back while the command
+    starts, until the record names it (`_run_to_end`). Raises `RoundsError` with `fix`
+    when the command can't be started."""
     check_line.update_holder(taken.path, cwd=str(cwd),
                              **({} if output is None else {"output": str(output)}))
     with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
         return _run_to_end(argv, cwd=cwd, output=output, timeout_s=timeout_s, fix=fix,
-                           cap=cap, env=env, tag=taken.tag,
+                           cap=cap, env=env, tag=taken.tag, signals=signals,
                            on_start=functools.partial(check_line.name_first, taken.path))
 
 
 def _run_to_end(argv: Sequence[str], *, cwd: Path, output: Path | None,
                 timeout_s: float | None, fix: str, cap=None,
                 env: Mapping[str, str] | None = None, tag: str | None = None,
-                on_start: Callable[[proc.ProcId], None] | None = None
-                ) -> tuple[int | None, float]:
+                on_start: Callable[[proc.ProcId], None] | None = None,
+                signals: _Signals | None = None) -> tuple[int | None, float]:
     """The run itself, as `run_held` describes it, with no place of its own: without a
-    `tag`, only what stayed in the command's process group is ended with it."""
+    `tag`, only what stayed in the command's process group is ended with it.
+
+    With `signals`, one that comes while the command starts is raised once `on_start` has
+    returned, where `moxi.proc.run` ends the command on it, so none leaves the command
+    running with its record not written or removed; a command that never started raises it
+    here."""
+    signals = signals or _Signals()
+
+    def started_now(first: proc.ProcId) -> None:
+        if on_start is not None:
+            on_start(first)
+        signals.let_go()
+
     started = time.monotonic()
+    signals.hold_back()
     try:
         done = proc.run(list(argv), timeout_s=timeout_s,
                         env=gitreads.git_env() if env is None else dict(env),
                         cwd=cwd, output=output, capture=False, first_signal="SIGINT",
-                        grace_s=GRACE_S, tag=tag, on_start=on_start,
+                        grace_s=GRACE_S, tag=tag, on_start=started_now,
                         end_leftovers=True, cap=cap)
         code: int | None = done.returncode
     except subprocess.TimeoutExpired:
@@ -2111,6 +2126,8 @@ def _run_to_end(argv: Sequence[str], *, cwd: Path, output: Path | None,
     except OSError as exc:
         raise RoundsError(f"the command {shlex.join(argv)} could not be started in "
                           f"{cwd}: {exc}", fix) from None
+    finally:
+        signals.let_go()
     return code, round(time.monotonic() - started, 3)
 
 
@@ -2122,31 +2139,52 @@ class _Signalled(BaseException):
         self.signum = signum
 
 
+class _Signals:
+    """The signals that end a block (`_signals_raised`): the first raises `_Signalled`, at
+    once or, held back (`hold_back`), when it is let go (`let_go`); a later one does
+    nothing."""
+
+    def __init__(self):
+        self._held = self._raised = False
+        self._came: int | None = None
+
+    def on_signal(self, signum: int, _frame) -> None:
+        if self._came is None:
+            self._came = signum
+            if not self._held:
+                self._raise()
+
+    def hold_back(self) -> None:
+        self._held = True
+
+    def let_go(self) -> None:
+        self._held = False
+        if self._came is not None and not self._raised:
+            self._raise()
+
+    def _raise(self) -> None:
+        self._raised = True
+        raise _Signalled(self._came)
+
+
 @contextmanager
-def _signals_raised() -> Iterator[None]:
+def _signals_raised() -> Iterator[_Signals]:
     """While the block runs, the first SIGTERM, SIGINT or SIGHUP raises `_Signalled` in it
     and a later one does nothing, so what the block ends and removes on its way out is
-    not cut short. A signal this process ignores (`nohup`'s SIGHUP) stays ignored, and a
+    not cut short. The block gets the `_Signals`, to hold one back. A signal this process ignores (`nohup`'s SIGHUP) stays ignored, and a
     thread other than the main one, which can set no handler, changes nothing."""
     import signal
     import threading
 
-    raised = False
-
-    def on_signal(signum: int, _frame) -> None:
-        nonlocal raised
-        if not raised:
-            raised = True
-            raise _Signalled(signum)
-
+    signals = _Signals()
     before = {}
     try:
         if threading.current_thread() is threading.main_thread():
             for name in ("SIGTERM", "SIGINT", "SIGHUP"):
                 signum = getattr(signal, name, None)
                 if signum is not None and signal.getsignal(signum) is not signal.SIG_IGN:
-                    before[signum] = signal.signal(signum, on_signal)
-        yield
+                    before[signum] = signal.signal(signum, signals.on_signal)
+        yield signals
     finally:
         for signum, handler in before.items():
             signal.signal(signum, signal.SIG_DFL if handler is None else handler)
@@ -2159,7 +2197,10 @@ def hold(repo: str, name: str, argv: Sequence[str], *, workers: int = 1,
     (`moxi rounds line --hold`), its input closed and its output this process's own, and
     give the exit code to end with: the command's, 128 plus the signal's number where a
     signal ended it, or 128 plus the number of the SIGTERM, SIGINT or SIGHUP that ended
-    this process's wait or run. It names no round and is recorded in none.
+    this process's wait or run. A signal that comes while the command starts ends it once
+    the holder record names it, so the command never runs uncounted; Windows sends no
+    SIGTERM, a Ctrl+C is held back the same way, and a hold ended outright there takes the
+    command with it, both in one job. It names no round and is recorded in none.
 
     The ticket and the holder record carry step `hold`, the `repo` and the `name`, under
     which its peaks are kept (`check_line.peaks_key`), `workers`, and the memory a run
@@ -2180,7 +2221,8 @@ def hold(repo: str, name: str, argv: Sequence[str], *, workers: int = 1,
     run = {"cwd": Path.cwd(), "output": None, "timeout_s": timeout_s,
            "fix": "give a command that can be run here after --"}
     tag = check_line.new_tag()
-    with _signals_raised():
+    with _signals_raised() as signals:
+        run["signals"] = signals
         try:
             if check_line.inside(path):
                 code, _duration_s = _run_to_end(argv, **run)
