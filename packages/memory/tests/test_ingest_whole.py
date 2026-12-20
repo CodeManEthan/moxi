@@ -3,7 +3,6 @@ in one transaction, and left out with a sessions too old to read them right."""
 
 import os
 import sqlite3
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -14,8 +13,6 @@ from moxi_memory import api as memory_api
 from moxi_memory import index, ingest, links, rows, state, table
 
 T = api.testing
-opens_the_index = pytest.mark.skipif(
-    sys.platform == "win32", reason="Windows: memory's index locks with fcntl")
 both = pytest.mark.parametrize("harness", ["grok", "muse"])
 
 
@@ -75,7 +72,6 @@ def lock_is_free():
 
 # -- found ---------------------------------------------------------------------------------
 
-@opens_the_index
 @both
 def test_a_session_is_found_with_its_answer_its_project_and_its_result(harness, tmp_path):
     project = tmp_path / "gadgets"
@@ -94,7 +90,6 @@ def test_a_session_is_found_with_its_answer_its_project_and_its_result(harness, 
     assert table.row(state.connect(), harness, made.session_id).cwd == str(project)
 
 
-@opens_the_index
 def test_an_index_from_before_gains_the_sessions_on_an_ordinary_walk():
     claude = T.ClaudeTranscript(api.root("claude"))
     claude.user("zebra in claude")
@@ -116,7 +111,6 @@ def test_an_index_from_before_gains_the_sessions_on_an_ordinary_walk():
 
 # -- a file written again ------------------------------------------------------------------
 
-@opens_the_index
 @both
 @pytest.mark.parametrize("grown", [False, True])
 def test_the_turns_a_cut_file_lost_are_found_in_neither_tier(harness, grown):
@@ -142,7 +136,6 @@ def test_the_turns_a_cut_file_lost_are_found_in_neither_tier(harness, grown):
     assert bool(found("walrus3", results=True)) is grown
 
 
-@opens_the_index
 def test_a_source_whose_path_differs_only_by_a_wildcard_character_loses_nothing():
     ids = [f"0190d000-0000-7000-8000-00000000a1{n:02}" for n in range(3)]
     made = [session("grok", session_id=sid, group=group)
@@ -159,7 +152,6 @@ def test_a_source_whose_path_differs_only_by_a_wildcard_character_loses_nothing(
     assert found("zebra1") == {ids[1]} and found("zebra2", results=True) == {ids[2]}
 
 
-@opens_the_index
 @both
 def test_a_line_written_again_with_another_time_takes_it(harness):
     made = session(harness)
@@ -182,7 +174,6 @@ def test_a_line_written_again_with_another_time_takes_it(harness):
 
 # -- a read that doesn't finish ------------------------------------------------------------
 
-@opens_the_index
 @both
 @pytest.mark.parametrize("how", ["fails", "is killed", "is killed as it writes", "is stuck",
                                  "is written again"])
@@ -244,7 +235,6 @@ def test_a_read_that_does_not_finish_changes_nothing_and_is_done_again(harness, 
     assert state.read_waiting(state.connect()) == []
 
 
-@opens_the_index
 @both
 def test_a_file_that_ends_on_a_prompt_with_no_turn_is_read_to_its_end(harness):
     made = session(harness)
@@ -257,7 +247,6 @@ def test_a_file_that_ends_on_a_prompt_with_no_turn_is_read_to_its_end(harness):
 
 # -- who asks ------------------------------------------------------------------------------
 
-@opens_the_index
 @both
 def test_an_unchanged_file_is_not_opened_again(harness, monkeypatch):
     made = session(harness)
@@ -276,7 +265,6 @@ def test_an_unchanged_file_is_not_opened_again(harness, monkeypatch):
     assert run().sources == 0
 
 
-@opens_the_index
 @both
 @pytest.mark.parametrize("mode", ["turn", "gone"])
 def test_a_session_read_at_its_turn_or_its_end_is_read_whole(harness, mode, monkeypatch):
@@ -307,7 +295,6 @@ def test_a_session_read_at_its_turn_or_its_end_is_read_whole(harness, mode, monk
 
 # -- rebuilds ------------------------------------------------------------------------------
 
-@opens_the_index
 def test_a_version_rebuild_brings_back_no_row_of_a_source_it_read_whole(monkeypatch):
     """One session in two places, one of them gone: the row the gone file gave is kept,
     and the last turn the file still there has lost is not."""
@@ -343,7 +330,6 @@ def older(monkeypatch):
         else real(name, interface=interface)))
 
 
-@opens_the_index
 def test_with_an_older_sessions_neither_is_read_or_recorded(monkeypatch):
     for harness in ("grok", "muse"):
         made = session(harness)
@@ -361,7 +347,6 @@ def test_with_an_older_sessions_neither_is_read_or_recorded(monkeypatch):
     assert run().sources == 2       # the first walk with a newer one reads them
 
 
-@opens_the_index
 def test_a_rebuild_with_an_older_sessions_keeps_what_the_index_held(monkeypatch):
     made = session("grok")
     made.turn("zebra")
@@ -375,7 +360,6 @@ def test_a_rebuild_with_an_older_sessions_keeps_what_the_index_held(monkeypatch)
     assert table.row(state.connect(), "grok", made.session_id) is not None
 
 
-@opens_the_index
 def test_a_config_that_lists_four_harnesses_reads_only_those():
     for harness in ("grok", "muse"):
         made = session(harness)
