@@ -41,8 +41,8 @@ Subagents. The host lists Codex's collab subagents from the ``collabAgentToolCal
 items it sees, rebuilt from the thread's history at each resumed load. A spawn that comes
 as a ``subAgentActivity`` item (Codex's ``multi_agent_v2``) carries no state turns can
 follow, so from the first one, live or in the history, the list is not complete for the
-session's life: the agent count reads unknown, and every check that waits for no busy
-subagent (``refuse_agents``, ``compact``) refuses, even with none running.
+thread's life: the agent count reads unknown, and every check that waits for no busy
+subagent (``refuse_agents``, ``clear``, ``compact``) refuses, even with none running.
 
 Steers. The endpoint records a steer and answers its caller at once; ``append`` runs on
 the endpoint's ordered worker, so steers reach ``turn/steer`` one at a time in the order
@@ -56,6 +56,26 @@ steer the endpoint settles meanwhile (its own bound) goes to ``on_expired``, whi
 from ``_steering`` and runs the completions it held. Its ``turn/steer``, if already sent,
 may still be taken by Codex: the caller read ``lost``, and Codex's late answer changes
 nothing.
+
+Cache source. ``cache_source`` is the ``sessions`` folder of the Codex home the
+app-server's environment names, where Codex writes the thread's rollout.
+
+The window. Codex has no call that reads what is typed in its window, so with a window
+the live facts say no draft and an unread box. What promises not to land on a draft is
+refused ``draft`` there instead: a delivery with ``refuse_draft``, and ``clear``.
+
+Clear. ``command`` runs ``clear`` on the endpoint's worker, by a new thread on the same
+app-server connection: ``thread/start`` with the launch's own options and
+``sessionStartSource`` ``clear``, ``verify``, and the opening item. Only when Codex has
+taken that item does the host move: the session id, the rollout, the generation's thread
+and fresh subagent, terminal, usage and prompt records change under one hold of the lock,
+and one ``Ready(clear)`` follows. Any failure before that, the connection's end included,
+leaves the host on the old thread. MCP startup notices that name a thread the host does
+not hold yet are kept while a clear runs, and the new thread's are handed to the settle
+the clear starts. With ``stop_shells`` the old thread's terminals are stopped after the
+move; then the host unsubscribes from the old thread. The first ``SessionStart`` of the
+new thread is asked of the listeners as ``clear`` (``start_source``), so its first turn
+carries the start text of a cleared session.
 
 Compaction. ``command`` runs ``compact`` on the endpoint's worker: with ``stop_shells`` it
 first lists the background terminals (a method-not-found refuses ``unsupported``; any
@@ -130,6 +150,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import doctor as moxi_doctor
+from moxi import harnesses
 from moxi.paths import script
 
 from . import client as turns_client
@@ -146,8 +167,8 @@ from .guards import MAX_WAIT_KEY, MAX_WAIT_MS, ON_KEY, Prompt, ToolCall
 from .guards.run import GuardRunner, decide
 from .guards.seen import STAND_IN_PREFIX
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
-from .results import (SHELL_UNLISTED, Agent, Agents, Failed, LeftShell, Refused, Shells,
-                      StopFacts)
+from .results import (SHELL_UNLISTED, Agent, Agents, Failed, LeftShell, Refused,
+                      Shells, StopFacts)
 
 log = logging.getLogger("moxi.turns.codex")
 
@@ -169,6 +190,8 @@ BACKOFF_JITTER = 0.2
 VERIFY_WAIT = 30.0
 #: How long one ``thread/backgroundTerminals/list`` may take, in seconds.
 TERMINALS_WAIT = 2.0
+#: How long a clear waits for ``thread/unsubscribe`` of the old thread, in seconds.
+UNSUBSCRIBE_WAIT = 2.0
 #: The most output bytes kept for one running terminal.
 TAIL_MAX_BYTES = 4096
 #: The most running terminal buffers kept for one session.
@@ -299,8 +322,8 @@ class _Compaction:
 
 class CodexHarness(Harness):
     name = "codex"
-    can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "compact",
-                     "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
+    can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "clear",
+                     "compact", "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
                      "reply-text",
                      "mcp-token", "environ", "keep"})
     mod_version = None
@@ -344,6 +367,9 @@ class CodexHarness(Harness):
         if env is not None:
             self.env.update({str(key): str(value) for key, value in env.items()})
         self.window_requested = window
+        #: The folder Codex writes this session's rollout under; None when nothing places
+        #: the Codex home.
+        self.cache_source = _sessions_root(self.env)
         #: The Codex program the app-server and the window run: found at `attach` by
         #: `codex.program` (`codex_appserver.program`) when None.
         self.binary = binary
@@ -425,6 +451,11 @@ class CodexHarness(Harness):
         self._unwritten = False      # a fresh thread's rollout is not written yet
         #: The thread has had no turn yet (see "Unturned threads" above).
         self._unturned = False
+        #: The thread the host's last clear opened, whose `Ready(clear)` the host raised.
+        self._cleared: str | None = None
+        #: While a clear runs: the MCP startup notices that name a thread other than the
+        #: session's, since the new thread's can come before its id is known. Else None.
+        self._start_notices: list[dict] | None = None
         self._compacting: _Compaction | None = None
         #: The session's collab subagents by thread id, `(state, final, parent_id)`: the
         #: host's record of Codex's own notices, kept from the item stream and rebuilt from
@@ -433,7 +464,7 @@ class CodexHarness(Harness):
         #: Whether that record holds every subagent: False once a resumed load could not
         #: read the history, until one can.
         self._collab_whole = True
-        #: Set for the session's life once a spawn came as an item turns cannot read
+        #: Set for the thread's life once a spawn came as an item turns cannot read
         #: (``subAgentActivity``), live or in the history: the record is then never whole.
         self._unreadable_spawns = False
         #: Subagents spawned from a subagent's own thread, whose last live notice was not
@@ -1035,7 +1066,7 @@ class CodexHarness(Harness):
         """The collab subagents as the host recorded Codex's notices, and the background
         terminals as `shell`, read from Codex now. Not complete while the app-server is not
         connected, when a resumed load could not read the history, or when the terminals
-        could not be listed; and never again once the session spawned a subagent as a
+        could not be listed; and never again once the thread spawned a subagent as a
         ``subAgentActivity`` item (seen live or in the history), whose state turns cannot
         read. The entries it can read still list."""
         subagents, whole, shells = self._read_agents()
@@ -1079,7 +1110,7 @@ class CodexHarness(Harness):
             unreadable = unreadable or _unreadable_spawn(item)
         if unreadable:
             log.warning("the thread's history holds a subAgentActivity spawn; its subagent "
-                        "list is not complete for the session's life")
+                        "list is not complete for the thread's life")
         return record, True, unreadable
 
     def _carry_nested(self, collab: dict) -> None:
@@ -1123,7 +1154,7 @@ class CodexHarness(Harness):
             if _unreadable_spawn(item):
                 if not self._unreadable_spawns:
                     log.warning("a subagent spawned as a subAgentActivity item; the "
-                                "subagent list is not complete for the session's life")
+                                "subagent list is not complete for the thread's life")
                 self._unreadable_spawns = True
                 return
             _apply_collab(self._collab, item, main)
@@ -1143,7 +1174,8 @@ class CodexHarness(Harness):
             live = self.live()
             if delivery.refuse_agents and live.busy():   # an unknown count is busy
                 reason = "busy-agents"
-            elif delivery.refuse_draft and live.draft:
+            elif delivery.refuse_draft and (live.draft or self.window_requested):
+                # What is typed in a Codex window can't be read, so it may be a draft.
                 reason = "draft"
         if reason is not None:
             self.endpoint.on_refused(delivery.id, reason)
@@ -1229,10 +1261,11 @@ class CodexHarness(Harness):
             self._turn_completed(params)
 
     def command(self, request: CommandRequest) -> None:
-        """On the endpoint's worker: ``compact`` through ``thread/compact/start``. Blocks
-        the worker until Codex answers the send, so a hand-off recorded after the command
-        goes out after it. ``clear`` and ``exit`` are not offered."""
-        if request.name != "compact":
+        """On the endpoint's worker: ``compact`` through ``thread/compact/start``, or
+        ``clear`` through ``thread/start``. Blocks the worker until Codex answers the send
+        (a clear, until the host has moved), so a hand-off recorded after the command goes
+        out after it. ``exit`` is not offered."""
+        if request.name not in ("clear", "compact"):
             self.endpoint.command_settled(request.id, Failed("unsupported"))
             return
         with self._lock:
@@ -1243,20 +1276,25 @@ class CodexHarness(Harness):
         listed = None
         if request.stop_shells:
             # Nothing is stopped yet. A Codex without the list call turns the stop down;
-            # a list that fails otherwise is reported once the compaction has run.
+            # a list that fails otherwise is reported once the command has run.
             try:
                 listed = self._terminals(ws, thread_id)
             except Exception as exc:  # noqa: BLE001 - every failure is reported
                 if proto.method_missing(exc):
-                    log.warning("Codex has no background terminal list (%s); /compact "
-                                "with stop_shells refuses unsupported", exc)
+                    log.warning("Codex has no background terminal list (%s); /%s "
+                                "with stop_shells refuses unsupported", exc, request.name)
                     self.endpoint.command_settled(request.id, Refused("unsupported"))
                     return
                 log.warning("the background terminals could not be listed before "
-                            "/compact (%s); none will be stopped", exc)
+                            "/%s (%s); none will be stopped", request.name, exc)
         # The re-check, just before the send: the ledger, the turn Codex runs, and the
         # live facts (a stop_shells command leaves the terminals out).
         if self.endpoint.command_entering(request.id) is not None:
+            return
+        if request.name == "clear" and self.window_requested:
+            # The window can't be read, so it may hold a draft, and it would stay on the
+            # old thread.
+            self.endpoint.command_settled(request.id, Refused("draft"))
             return
         with self._lock:
             running = self.active_turn_id is not None
@@ -1265,6 +1303,9 @@ class CodexHarness(Harness):
             return
         if self.live().busy(include_shells=not request.stop_shells):
             self.endpoint.command_settled(request.id, Refused("busy-agents"))
+            return
+        if request.name == "clear":
+            self._clear(request, ws, thread_id, listed)
             return
         compaction = _Compaction(request, listed, time.monotonic())
         with self._lock:
@@ -1291,6 +1332,107 @@ class CodexHarness(Harness):
             log.warning("/compact %s did not run: %s", request.id, exc)
             self.endpoint.command_settled(request.id, result)
 
+    def _clear(self, request: CommandRequest, ws, old: str,
+               listed: list[str] | None) -> None:
+        """Open a new thread and move the session to it, once Codex has taken its first
+        item. Any failure before the move settles the command and leaves the session on
+        `old`; neither thread is then sent anything more."""
+        with self._lock:
+            generation = self.generation
+            self._start_notices = []
+        try:
+            new, path = self._open_cleared(ws)
+            with self._lock:
+                if (self.ws is not ws or self.generation is not generation
+                        or generation is None or generation.ended.is_set()):
+                    raise proto.NoReply("the app-server connection ended during the clear")
+                if self.active_turn_id is not None:
+                    result = Refused("busy-turn")     # a turn began on the old thread
+                else:
+                    result = None
+                    self._move(generation, new, path)
+                    notices, self._start_notices = self._start_notices, None
+        except Exception as exc:  # noqa: BLE001 - the command settles on every road
+            if isinstance(exc, proto.AppServerOffline) and not isinstance(exc, proto.NoReply):
+                result = Refused("loading")     # never sent
+            else:
+                result = Failed(f"the new thread could not be opened: "
+                                f"{self._failure_reason(exc)}")
+        if result is not None:
+            with self._lock:
+                self._start_notices = None
+            log.warning("/clear %s did not run: %s; the session stays on thread %s",
+                        request.id, result.reason, old)
+            self.endpoint.command_settled(request.id, result)
+            return
+        for params in notices:
+            if params.get("threadId") == new:
+                self.mcp.on_notified(params)
+        self.endpoint.identify(new, ready="clear")
+        self._set_trouble(None, release=False)
+        # `ready()` would join a settle still running for the old thread; `reload()`
+        # queues one behind it, and waits, so it has a thread of its own.
+        threading.Thread(target=self.mcp.reload, daemon=True,
+                         name="turns-codex-clear-mcp").start()
+        threading.Thread(target=self._leave_thread, args=(request, ws, old, new, listed),
+                         daemon=True, name="turns-codex-leave-thread").start()
+
+    def _open_cleared(self, ws) -> tuple[str, str | None]:
+        """A new thread with its opening item taken: its id and its rollout's path."""
+        answer = ws.call("thread/start", proto.start_thread_params(
+            self.cwd, self.instructions, self.options, source=proto.SOURCE_CLEAR))
+        thread = answer.get("thread") or {}
+        thread_id = thread.get("id")
+        if not thread_id:
+            raise RuntimeError("thread/start returned no thread id")
+        problem = self._verify_answer(answer)
+        if problem:
+            raise _VerifyFailed(problem)
+        try:
+            self._inject_ready_item(ws, thread_id)
+        except proto.NoReply:
+            raise
+        except proto.AppServerOffline as exc:
+            # The thread was opened, so this is no clear that was never sent.
+            raise proto.NoReply(str(exc)) from exc
+        return thread_id, _text(thread.get("path"))
+
+    def _move(self, generation: Generation, thread_id: str, path: str | None) -> None:
+        """Under the lock: the session is on `thread_id` from here, a thread with no turn
+        yet and nothing of the old one's."""
+        self.session_id = generation.thread_id = self._cleared = thread_id
+        self.record_path = path
+        self._unturned = True
+        self.thread_active = False
+        self._cancel_grace()
+        self._shell_session(thread_id)
+        self._collab, self._collab_whole = {}, True
+        self._unreadable_spawns = False
+        self._unconfirmed = set()
+        self._usage = None
+        self._prompts = (None, ())
+        self._prompted_turn = self._opened = None
+        self._placed.clear()
+        self._last_message = (None, None)
+
+    def _leave_thread(self, request: CommandRequest, ws, old: str, new: str,
+                      listed: list[str] | None) -> None:
+        """After a clear's move: stop the old thread's terminals when asked, drop its
+        notices, and report the command ran."""
+        deadline = time.monotonic() + SHELL_STOP_S
+        shells = None
+        if not self.endpoint.command_took_effect(request.id):
+            log.info("/clear %s settled before its move; no terminal is stopped",
+                     request.id)
+        elif request.stop_shells:
+            shells = self._try_stop_terminals(listed, deadline, old)
+        try:
+            ws.call("thread/unsubscribe", proto.unsubscribe_params(old),
+                    timeout=UNSUBSCRIBE_WAIT)
+        except Exception as exc:  # noqa: BLE001 - its notices are passed over anyway
+            log.info("the old thread %s could not be unsubscribed: %s", old, exc)
+        self.endpoint.command_ran(request.id, new_session_id=new, shells=shells)
+
     def on_compacted(self) -> None:
         """A Ready with source ``compact`` was raised (the core settles a plain
         compaction there). The compaction the host sent has taken effect: with
@@ -1310,12 +1452,20 @@ class CodexHarness(Harness):
             log.info("/compact %s settled before its Ready; no terminal is stopped",
                      request.id)
             return
+        with self._lock:
+            thread_id = self.session_id
+        self.endpoint.command_ran(request.id, shells=self._try_stop_terminals(
+            compaction.listed, deadline, thread_id))
+
+    def _try_stop_terminals(self, listed: list[str] | None, deadline: float,
+                            thread_id: str | None) -> Shells | None:
+        """`_stop_terminals`, with None for a stop that failed: it is then reported as one
+        turns cannot vouch for."""
         try:
-            shells = self._stop_terminals(compaction.listed, deadline)
-        except Exception:  # noqa: BLE001 - an unread stop is reported as unvouched
+            return self._stop_terminals(listed, deadline, thread_id)
+        except Exception:  # noqa: BLE001
             log.exception("stopping the background terminals failed")
-            shells = None
-        self.endpoint.command_ran(request.id, shells=shells)
+            return None
 
     def _terminal_entries(self, ws, thread_id: str | None,
                           deadline: float | None = None) -> list[tuple[str, str | None]]:
@@ -1340,7 +1490,10 @@ class CodexHarness(Harness):
             entries.extend(page)
             if cursor is None:
                 with self._lock:
+                    kept = thread_id == self._shells_session_id
                     needs_reconcile = self._shells_needs_reconcile
+                if not kept:
+                    return entries      # another thread's: the records are not its own
                 if needs_reconcile:
                     self._reconcile_terminal_entries(entries, clear_kept=False)
                 else:
@@ -1513,20 +1666,22 @@ class CodexHarness(Harness):
             if isinstance(process_id, (str, int)) and not isinstance(process_id, bool):
                 self._live_shells.pop(str(process_id), None)
 
-    def _stop_terminals(self, listed: list[str] | None, deadline: float) -> Shells:
-        """Terminate each background terminal and read what is left, by `deadline`."""
+    def _stop_terminals(self, listed: list[str] | None, deadline: float,
+                        thread_id: str | None) -> Shells:
+        """Terminate each background terminal of `thread_id` and read what is left, by
+        `deadline`."""
         if listed is None:
             # No list before the command: nothing is stopped, and the report says so.
             return Shells((), (LeftShell(None, SHELL_UNLISTED),), complete=False)
         with self._lock:
-            thread_id, ws = self.session_id, self.ws
+            ws = self.ws
         complete = True
         try:
-            # Read as the stop begins, after the compaction took effect.
+            # Read as the stop begins, after the command took effect.
             ids = self._terminals(ws, thread_id, deadline)
         except Exception as exc:  # noqa: BLE001
             log.warning("the background terminals could not be listed as the stop "
-                        "began (%s); the list from before /compact is used", exc)
+                        "began (%s); the list from before the command is used", exc)
             ids, complete = list(listed), False
         terminated: dict[str, bool] = {}
         why: dict[str, str] = {}
@@ -1749,8 +1904,13 @@ class CodexHarness(Harness):
             if isinstance(params, dict):
                 self._limits_seen(params, "updated")
         elif method == STARTUP_STATUS:
-            if isinstance(params, dict) and params.get("threadId") in (None,
-                                                                      self.session_id):
+            if not isinstance(params, dict):
+                return
+            with self._lock:
+                held = params.get("threadId") in (None, self.session_id)
+                if not held and self._start_notices is not None:
+                    self._start_notices.append(params)
+            if held:
                 self.mcp.on_notified(params)
         elif method == "thread/status/changed":
             active = (params.get("status") or {}).get("type") == "active"
@@ -1961,10 +2121,19 @@ class CodexHarness(Harness):
         )
 
     def start_source(self, source: str | None) -> str | None:
-        """A main-thread `SessionStart`'s source as the listeners are asked with it: a
-        `resume` reads `startup` while the thread is unturned."""
+        """A main-thread `SessionStart`'s source as the listeners are asked with it. While
+        the thread is unturned, one the host's clear opened reads `clear` whatever Codex
+        says, and on any other a `resume` reads `startup`."""
         with self._lock:
+            if self._unturned and self._cleared == self.session_id is not None:
+                return "clear"
             return "startup" if source == "resume" and self._unturned else source
+
+    def start_raised(self, source: str | None) -> bool:
+        """Whether the host already raised the Ready of a `SessionStart` asked as `source`:
+        a `clear` of the thread its own clear opened."""
+        with self._lock:
+            return source == "clear" and self._cleared == self.session_id is not None
 
     def start_answered(self) -> None:
         """The hook server answered the thread's first `SessionStart` since the load: the
@@ -2049,6 +2218,15 @@ class CodexHarness(Harness):
         if (self._supervisor is not None
                 and self._supervisor is not threading.current_thread()):
             self._supervisor.join(timeout=2.0)
+
+
+def _sessions_root(env: Mapping[str, str]) -> str | None:
+    """Where Codex writes its rollouts under `env`: the Codex home's `sessions` folder."""
+    try:
+        home = harnesses.own_dir("codex", env)
+    except LookupError:
+        return None     # no home variable, and nothing places the home
+    return str(home / "sessions") if home is not None else None
 
 
 def _text(value) -> str | None:
