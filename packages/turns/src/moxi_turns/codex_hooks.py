@@ -1015,13 +1015,25 @@ class IpcHookServer:
                 "block": bool(reply.get("block"))}
 
 
+def _unanswered(ping) -> str | None:
+    """The refusal a ping prints once its hook has ended with no answer, or None: only a
+    `PreToolUse` ping carrying a table, for a call that table covers."""
+    if ping.answered or ping.event != "PreToolUse" or ping.refuse is None:
+        return None
+    return _deny(ping.event, CANNOT_CHECK) if refuses(ping.refuse, ping.data) else None
+
+
 class _IpcPing:
     """The ping's `moxi.ipc` path (`--hooks`): forward the hook to the host's
     `IpcHookServer` and print the line it answers."""
 
     def __init__(self, name: str, event: str, source: str | None, wait_s: float,
-                 stamp: float | None = None, io_tools=()):
+                 stamp: float | None = None, io_tools=(), refuse: str | None = None):
         self.name = name
+        #: The deny guards' cover rule (`refuse_table`), on a `PreToolUse` ping only.
+        self.refuse = refuse
+        self.data: dict = {}
+        self.answered = False
         self.event = event
         self.source = source
         self.wait_s = wait_s
@@ -1034,6 +1046,7 @@ class _IpcPing:
     def body(self, data: dict) -> str | None:
         from moxi import ipc
 
+        self.data = data
         self.client = ipc.connect(ipc.address("turns", self.name),
                                   timeout_s=min(PING_TIMEOUT, self.wait_s))
         self.client.hello(HOOKS_VERSIONS)
@@ -1054,7 +1067,10 @@ class _IpcPing:
         """The host rendered the line already."""
         return line
 
+    unanswered = _unanswered
+
     def on_emitted(self, text) -> None:
+        self.answered = True
         try:
             if self.block and self.client is not None:
                 self.client.call(PRINTED_METHOD, timeout_s=PING_TIMEOUT)
@@ -1140,12 +1156,7 @@ class _Ping:
             self.conn.close()
             self.conn = None
 
-    def unanswered(self) -> str | None:
-        """The refusal to print once the hook has ended with no answer, or None: only a
-        `PreToolUse` ping carrying a table, for a call that table covers."""
-        if self.answered or self.event != "PreToolUse" or self.refuse is None:
-            return None
-        return _deny(self.event, CANNOT_CHECK) if refuses(self.refuse, self.data) else None
+    unanswered = _unanswered
 
 
 def _block(event: str, reason: str) -> str:
@@ -1215,9 +1226,10 @@ def main(argv=None) -> int:
 
     if args.hooks is not None:
         ipc_ping = _IpcPing(args.hooks, args.event, args.source, args.wait_s, _STARTED,
-                            io_tools=args.io_tool)
+                            io_tools=args.io_tool, refuse=args.refuse_unanswered)
         run(args.event, ipc_ping.body, seconds=args.wait_s, on_error=ipc_ping.error,
             on_emitted=ipc_ping.on_emitted, render=ipc_ping.render)
+        _refuse_unanswered(ipc_ping, emit)
         return 0
 
     ping = _Ping(Path(args.socket), args.event, args.source, args.wait_s, _STARTED,
@@ -1227,14 +1239,18 @@ def main(argv=None) -> int:
     kwargs = {"render": render} if render is not None else {}
     run(args.event, ping.body, seconds=args.wait_s, on_error=ping.error,
         on_emitted=ping.on_emitted, **kwargs)
-    # The wall is down and nothing was printed: a covered call is refused here.
+    _refuse_unanswered(ping, emit)
+    return 0
+
+
+def _refuse_unanswered(ping, emit) -> None:
+    """The wall is down and nothing was printed: a covered call is refused here."""
     refusal = ping.unanswered()
     if refusal is not None:
         try:
             emit(refusal)
         except OSError as exc:
-            log.warning("Codex hook %s could not print its refusal: %s", args.event, exc)
-    return 0
+            log.warning("hook %s could not print its refusal: %s", ping.event, exc)
 
 
 __all__ = [
