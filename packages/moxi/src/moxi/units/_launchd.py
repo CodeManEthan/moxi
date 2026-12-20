@@ -630,8 +630,7 @@ class LaunchdBackend:
 
     def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
         """Copy and restore the whole plist when its program changed."""
-        from .. import files
-        from ._written import copy_before
+        from ._written import copy_before, restore
 
         ref = self.ids(written.module, written.name, written.kind)[0]
         current = self.program(ref, fence, written)
@@ -648,8 +647,9 @@ class LaunchdBackend:
         if problem is not None:
             return PutBack(written.module, written.name, self.name, copies=copies,
                            problem=problem)
-        files.atomic_write(path, saved.encode("utf-8"), mode=0o644)
-        return PutBack(written.module, written.name, self.name, copies, (path,))
+        changed, left, problem = restore([(path, saved.encode("utf-8"))], mode=0o644)
+        return PutBack(written.module, written.name, self.name, copies, changed, left,
+                       problem)
 
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 

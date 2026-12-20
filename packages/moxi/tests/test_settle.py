@@ -1296,6 +1296,19 @@ def test_a_yes_with_no_person_mark_and_automatic_timer_writes_are_not_approved(
     assert units.written("demo", "snapshot").person is False
 
 
+def test_a_yes_is_not_marked_over_a_record_file_moxi_cannot_read(w, capsys, monkeypatch):
+    w.module(units_from=SWITCHLESS)
+    at_terminal(monkeypatch, "y")
+    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    bad = b'{"version": 9, "units": {"other/row": {"digest": "x", "person": true}}}'
+    _written.path().parent.mkdir(parents=True, exist_ok=True)
+    _written.path().write_bytes(bad)
+    code, out = units_only(capsys)
+    assert "your yes is not recorded" in out and str(_written.path()) in out
+    assert "its write is not recorded" in out
+    assert _written.path().read_bytes() == bad
+
+
 def test_a_person_mark_waits_for_a_failed_write_of_the_same_digest(
         w, capsys, monkeypatch):
     w.module(units_from=SWITCHLESS)

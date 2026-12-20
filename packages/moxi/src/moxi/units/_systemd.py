@@ -1442,34 +1442,43 @@ class SystemdBackend:
         return Program(ref, self.name, past_gate(argv, recorded))
 
     def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
-        """Restore the recorded service and remove effective ``ExecStart`` overrides."""
-        from .. import files
-        from ._written import copy_before
+        """Restore the recorded service and sockets and remove effective ``ExecStart``
+        overrides. A drop-in it can't read is left, named, and the result is not ok."""
+        from ._fence import FenceError
+        from ._written import copy_before, restore
+
+        def back(copies=(), restored=(), left=(), problem=None) -> PutBack:
+            return PutBack(written.module, written.name, self.name, tuple(copies),
+                           tuple(restored), tuple(left), problem)
 
         saved = next(((path, text) for path, text in written.files
                       if path.suffix == ".service"), None)
         if saved is None:
-            return PutBack(written.module, written.name, self.name,
-                           problem="the write record has no systemd service file")
+            return back(problem="the write record has no systemd service file")
         service_path, saved_text = saved
         service = service_path.name
         ran = fence.run("show", "--property=Id,LoadState,DropInPaths", service)
         if not ran.ok:
-            return PutBack(written.module, written.name, self.name, problem=ran.failure())
+            return back(problem=ran.failure())
         block = _by_id(ran, [service]).get(service, {})
         dropins = [Path(value) for value in _one(block, "DropInPaths").split()]
         restores: list[tuple[Path, str | None]] = []
         left: list[Path] = []
-        try:
-            if service_path.read_text(encoding="utf-8") != saved_text:
-                restores.append((service_path, saved_text))
-        except OSError as exc:
-            return PutBack(written.module, written.name, self.name,
-                           problem=f"could not read {service_path}: {exc}")
+        problems: list[str] = []
+        sockets = [(path, text) for path, text in written.files if path.suffix == ".socket"]
+        for path, text in [saved, *sockets]:
+            try:
+                if path.read_text(encoding="utf-8") != text:
+                    restores.append((path, text))
+            except OSError as exc:
+                return back(problem=f"could not read {path}: {exc}")
         for path in dropins:
             try:
                 text = path.read_text(encoding="utf-8")
-            except OSError:
+            except OSError as exc:
+                left.append(path)
+                problems.append(f"could not read the drop-in {path}, which may still set "
+                                f"the program: {exc}")
                 continue
             if not any(line.lstrip().startswith("ExecStart=") for line in text.splitlines()):
                 continue
@@ -1484,25 +1493,22 @@ class SystemdBackend:
             restores.append((path, "\n".join(lines).rstrip() + "\n" if setting else None))
         copies, problem = copy_before(tuple((path, None) for path, _ in restores), keep)
         if problem is not None:
-            return PutBack(written.module, written.name, self.name, copies=copies,
-                           left=tuple(left), problem=problem)
-        changed: list[Path] = []
-        for path, text in restores:
-            if text is None:
-                try:
-                    path.unlink()
-                except FileNotFoundError:
-                    pass
-            else:
-                files.atomic_write(path, text.encode("utf-8"), mode=0o644)
-            changed.append(path)
+            return back(copies, (), left, "; ".join([problem, *problems]))
+        changed, unreached, problem = restore(
+            [(path, None if text is None else text.encode("utf-8"))
+             for path, text in restores], mode=0o644)
+        left += unreached
+        if problem is not None:
+            problems.insert(0, problem)
         if changed:
-            ran = fence.run("daemon-reload")
-            if not ran.ok:
-                return PutBack(written.module, written.name, self.name, copies,
-                               tuple(changed), tuple(left), ran.failure())
-        return PutBack(written.module, written.name, self.name, copies, tuple(changed),
-                       tuple(left))
+            try:
+                ran = fence.run("daemon-reload")
+            except FenceError as exc:
+                problems.insert(0, f"daemon-reload: {exc}")
+            else:
+                if not ran.ok:
+                    problems.insert(0, ran.failure())
+        return back(copies, changed, left, "; ".join(problems) or None)
 
     def _dropin(self, service: str, module: str) -> Path:
         return self.root / f"{service}.d" / dropin_name(module)

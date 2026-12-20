@@ -139,9 +139,11 @@ class PutBack:
     """Files copied and restored by ``moxi.units.put_back``.
 
     ``copies`` are the backup paths made before any change. ``restored`` are the unit
-    files changed. ``left`` are files Moxi could not change, such as a systemd drop-in
-    outside this account's unit folder. ``problem`` names a failed copy or supervisor
-    step; a copy failure leaves every unit file unchanged.
+    files changed. ``left`` are files Moxi could not change or read and that may still
+    set the program, such as a systemd drop-in outside this account's unit folder or one
+    it can't read, and files a failed restore did not reach. ``problem`` names a failed
+    read, copy, restore or supervisor step; a copy failure leaves every unit file
+    unchanged. ``ok`` holds only when the recorded program is back with nothing left.
     """
 
     module: str
@@ -154,7 +156,7 @@ class PutBack:
 
     @property
     def ok(self) -> bool:
-        return self.problem is None
+        return self.problem is None and not self.left
 
 
 @dataclass(frozen=True)

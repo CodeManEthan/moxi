@@ -865,7 +865,10 @@ def _mark_person(change, digest: str) -> None:
     from .units import _written
 
     if terminal.person():
-        _written.mark_person(change.module, change.name, digest)
+        try:
+            _written.mark_person(change.module, change.name, digest)
+        except _written.WriteRecordError as exc:
+            say(f"{change.unit}: your yes is not recorded: {exc}", err=True)
 
 
 def _ask(question: str, *, suggest_yes: bool = False) -> bool:

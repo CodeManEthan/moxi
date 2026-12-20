@@ -766,8 +766,8 @@ class SchtasksBackend:
 
     def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
         """Copy the exported task XML, then register the whole recorded task again."""
-        from .. import files
-        from ._written import copy_before, past_gate
+        from ._fence import FenceError
+        from ._written import copy_before, past_gate, restore
 
         task = self.ids(written.module, written.name, written.kind)[0]
         saved = next(((path, text) for path, text in written.files if path.suffix == ".xml"),
@@ -790,12 +790,20 @@ class SchtasksBackend:
         if problem is not None:
             return PutBack(written.module, written.name, self.name, copies=copies,
                            problem=problem)
-        files.atomic_write(saved_path, saved_text.encode("utf-16"), mode=0o600)
-        ran = fence.run("/create", task, str(saved_path))
+        changed, left, problem = restore([(saved_path, saved_text.encode("utf-16"))],
+                                         mode=0o600)
+        if problem is not None:
+            return PutBack(written.module, written.name, self.name, copies, changed, left,
+                           problem)
+        try:
+            ran = fence.run("/create", task, str(saved_path))
+        except FenceError as exc:
+            return PutBack(written.module, written.name, self.name, copies, changed,
+                           problem=f"/create {task}: {exc}")
         if not ran.ok:
-            return PutBack(written.module, written.name, self.name, copies, (saved_path,),
+            return PutBack(written.module, written.name, self.name, copies, changed,
                            problem=ran.failure())
-        return PutBack(written.module, written.name, self.name, copies, (saved_path,))
+        return PutBack(written.module, written.name, self.name, copies, changed)
 
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 

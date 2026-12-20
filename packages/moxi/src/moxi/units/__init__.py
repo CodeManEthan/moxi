@@ -109,6 +109,7 @@ from ._types import (
 from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
                        start_in_session)
 from ._wrap import unwrap, wrap, wraps
+from ._written import WriteRecordError
 
 
 def ids(module: str, name: str, kind: str = "daemon") -> tuple[str, ...]:
@@ -166,7 +167,11 @@ def definition(ref: str, *, runner=None) -> Definition:
 
 
 def written(module: str, name: str) -> Written | None:
-    """The last complete daemon or timer write for ``module/name``, or None."""
+    """The last complete daemon or timer write for ``module/name``, or None for no record.
+
+    A record file that can't be read, or that a newer Moxi wrote, raises
+    ``WriteRecordError`` naming the file.
+    """
     from . import _written
 
     return _written.read(module, name)
@@ -192,6 +197,8 @@ def program(ref: str, *, runner=None) -> Program:
         return impl.program(ref, _apply.fence(impl, runner), _written.for_ref(impl, ref))
     except FenceError as exc:
         return Program(ref, impl.name, problem=f"{ref}: {exc}; not read")
+    except WriteRecordError as exc:
+        return Program(ref, impl.name, problem=f"{ref}: Moxi's gate can't be told: {exc}")
 
 
 def put_back(module: str, name: str, *, keep: Path, runner=None) -> PutBack:
@@ -199,9 +206,14 @@ def put_back(module: str, name: str, *, keep: Path, runner=None) -> PutBack:
 
     ``keep`` receives each whole pre-change file. A copy failure changes nothing. The
     result names every copy, restored file, and effective file that had to be left alone.
+    It is never raised: a failure it can describe is ``problem``, with what was copied,
+    restored and left until then.
     """
     keep = Path(keep)
-    record = written(module, name)
+    try:
+        record = written(module, name)
+    except WriteRecordError as exc:
+        return PutBack(module, name, _backend.backend(), problem=str(exc))
     if record is None:
         return PutBack(module, name, _backend.backend(),
                        problem=f"{module}/{name} has no complete unit write record")
@@ -212,7 +224,10 @@ def put_back(module: str, name: str, *, keep: Path, runner=None) -> PutBack:
     if impl is None:
         return PutBack(module, name, None, problem=NO_SUPERVISOR)
     with core_lock():
-        return impl.put_back(record, keep, _apply.fence(impl, runner))
+        try:
+            return impl.put_back(record, keep, _apply.fence(impl, runner))
+        except FenceError as exc:
+            return PutBack(module, name, impl.name, problem=f"{module}/{name}: {exc}")
 
 
 def path_source() -> PathSource | None:
@@ -429,14 +444,21 @@ def apply_switch(module: str, key: str, *, runner=None,
 
 __all__ = [
     "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "Definition", "PathSource", "Registered",
-    "Program", "PutBack", "SearchPath", "SessionJob", "SessionStartFailed", "SessionUnavailable", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
-    "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped", "Written",
+    "Program",
+    "PutBack",
+    "SearchPath", "SessionJob", "SessionStartFailed", "SessionUnavailable", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
+    "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
+    "WriteRecordError",
+    "Written",
     "apply", "apply_switch", "backend", "core_lock", "declarations", "definition", "digest",
     "disable",
     "enable", "has_session", "unit_env", "home_tag", "ids",
     "is_listener",
-    "last_runs", "path_source", "plan", "program", "put_back", "recorded_path",
+    "last_runs", "path_source", "plan", "recorded_path",
+    "program",
+    "put_back",
     "register_task", "remove", "remove_task", "restart", "search_path",
     "resume", "start", "start_in_session", "starts", "status", "stop", "switch_problem", "switched_daemons",
     "switched_timers", "timer_turned_on", "unwrap", "unwritten_timers", "wrap", "wraps",
-    "write_fix", "written"]
+    "write_fix",
+    "written"]

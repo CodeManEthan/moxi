@@ -791,6 +791,45 @@ def test_remove_forgets_only_that_modules_write_records(w):
     assert units.written("other", "row") is not None
 
 
+BAD_RECORDS = [
+    pytest.param(b"{not json", id="malformed"),
+    pytest.param(b'{"demo/relay": {"digest": "x"}}', id="no-version"),
+    pytest.param(b'{"version": 2, "units": {"other/row": {"digest": "x"}}}', id="newer"),
+]
+
+
+def test_the_record_file_carries_its_version_and_a_missing_one_is_empty(w):
+    assert not _written.path().exists()
+    assert units.written("demo", "relay") is None
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    [change] = units.plan("demo")
+    w.apply([change])
+    data = json.loads(_written.path().read_text(encoding="utf-8"))
+    assert data["version"] == _written.VERSION and "demo/relay" in data["units"]
+
+
+@pytest.mark.parametrize("bad", BAD_RECORDS)
+def test_a_record_file_moxi_cannot_read_is_refused_by_every_writer_and_reader(w, bad):
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    [change] = units.plan("demo")
+    _written.path().parent.mkdir(parents=True, exist_ok=True)
+    _written.path().write_bytes(bad)
+
+    [done] = w.apply([change])
+    assert not done.ok and all(path.exists() for path in change.paths)
+    assert any(str(_written.path()) in line for line in done.lines)
+    with pytest.raises(units.WriteRecordError, match="unit-writes.json"):
+        _written.mark_person("demo", "relay", units.digest(change.entry))
+    with pytest.raises(units.WriteRecordError, match="unit-writes.json"):
+        units.written("demo", "relay")
+    w.lines.clear()
+    units.remove("demo", say=w.lines.append)
+    assert any(str(_written.path()) in line for line in w.lines)
+    assert _written.path().read_bytes() == bad
+
+
 def test_a_run_time_timer_digest_counts_argv_cwd_and_enabled():
     base = {"argv": ["/a"], "every": "5m", "switch": "s"}
     seen = {units.digest(base)}

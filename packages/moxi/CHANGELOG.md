@@ -11,6 +11,12 @@
   past Moxi's unchanged run gate, and copy every affected file before restoring the
   recorded program. Systemd keeps non-program drop-in lines and leaves system drop-ins
   alone; launchd and Task Scheduler restore the whole plist or task.
+- A systemd socket daemon's record holds its socket files too, and `put_back` restores
+  them. `put_back` always returns a `PutBack`: a failed copy, restore or read is its
+  `problem`, and it is `ok` only when nothing it left (a system drop-in, one it can't
+  read) may still set the program. `unit-writes.json` carries a schema version; one that
+  can't be read or a newer Moxi wrote raises `moxi.units.WriteRecordError` from
+  `written` and is never written over by install, uninstall or the record.
 
 ## 0.1.15 (2026-12-19)
 

@@ -394,12 +394,14 @@ class ApplyIO:
 
     def __init__(self, fence: Fence, *, say: Callable[[str], object] = print,
                  replace: bool = False, on_displaced: Callable[[Path], Path] | None = None,
-                 on_written: Callable[[UnitChange], None] | None = None):
+                 on_written: Callable[[UnitChange], None] | None = None,
+                 on_deleted: Callable[[UnitChange], None] | None = None):
         self.fence = fence
         self._say = say
         self.replace = replace
         self._on_displaced = on_displaced
         self._on_written = on_written
+        self._on_deleted = on_deleted
         self.lines: dict[int, list[str]] = {}
         self.failed: set[int] = set()
         self.written: list[Path] = []
@@ -429,6 +431,8 @@ class ApplyIO:
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+        if self._on_deleted is not None:
+            self._on_deleted(change)
 
     def drop(self, change: UnitChange) -> None:
         for path in change.dropped:

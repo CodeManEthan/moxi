@@ -1,4 +1,11 @@
-"""The last text Moxi wrote for each module daemon and timer."""
+"""The last text Moxi wrote for each module daemon and timer.
+
+`STATE/moxi/unit-writes.json` holds `{"version": 1, "units": {"<module>/<name>": row}}`.
+A row holds every file Moxi wrote for the unit, a systemd daemon's socket files with it.
+A missing file is an empty record. A file that can't be read, isn't this shape, or carries
+a newer version raises `WriteRecordError` to every reader and writer, so nothing writes
+over a record it could not read.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +18,15 @@ from pathlib import Path
 from ._types import UnitChange, Written
 
 FILE = "unit-writes.json"
+VERSION = 1
+
+
+class WriteRecordError(Exception):
+    """`unit-writes.json` can't be read or was written by a newer Moxi; nothing writes it."""
+
+    def __init__(self, where: Path, why: str):
+        self.path = where
+        super().__init__(f"{where} {why}; it is left as it is")
 
 
 def path() -> Path:
@@ -35,18 +51,31 @@ def read(module: str, name: str) -> Written | None:
             or not isinstance(program, list) or not all(isinstance(v, str) for v in program)
             or not isinstance(at, str) or not isinstance(files, list)):
         return None
+    sockets = entry.get("sockets", [])
+    if not isinstance(sockets, list):
+        return None
     saved: list[tuple[Path, str]] = []
-    for item in files:
+    for item in [*files, *sockets]:
         if (not isinstance(item, dict) or not isinstance(item.get("path"), str)
                 or not isinstance(item.get("text"), str)):
             return None
         saved.append((Path(item["path"]), item["text"]))
+    text += "".join(item["text"] for item in sockets)
     return Written(module, name, kind, text, digest, tuple(program), at,
                    person=entry.get("person") is True, files=tuple(saved))
 
 
 def record(change: UnitChange) -> None:
-    """Record a daemon or timer after all of its files were written."""
+    """Record a daemon or timer after all of its files were written.
+
+    A systemd daemon's `socket` change joins the daemon's row as its socket files; a
+    later daemon write keeps them. Raises `WriteRecordError` for a record it can't read.
+    """
+    if change.kind == "socket":
+        _sockets(change.module, change.name, [
+            {"path": str(file), "text": text}
+            for file, text in zip(change.paths, change.texts)])
+        return
     if change.kind not in ("daemon", "timer"):
         return
     from ._declare import digest
@@ -71,22 +100,50 @@ def record(change: UnitChange) -> None:
         }
         if person:
             entry["person"] = True
+        if change.kind == "daemon" and isinstance(old, dict) and "sockets" in old:
+            entry["sockets"] = old["sockets"]
         data[key] = entry
 
     _change(write)
+
+
+def unrecord(change: UnitChange) -> None:
+    """Drop a deleted `socket` change's files from its daemon's row."""
+    if change.kind == "socket":
+        _sockets(change.module, change.name, None)
+
+
+def _sockets(module: str, name: str, items: list[dict] | None) -> None:
+    def edit(data: dict) -> None:
+        key = f"{module}/{name}"
+        entry = data.get(key)
+        if items is None:
+            if isinstance(entry, dict):
+                entry.pop("sockets", None)
+            return
+        if not isinstance(entry, dict):
+            entry = {}
+            data[key] = entry
+        entry["sockets"] = items
+
+    _change(edit)
 
 
 def mark_person(module: str, name: str, digest: str) -> None:
     """Record that a person answered yes for this exact declaration digest.
 
     The partial row is joined with the unit's write later. A later write of another
-    digest replaces it without the mark.
+    digest replaces it without the mark. Raises `WriteRecordError` for a record it can't
+    read.
     """
     def mark(data: dict) -> None:
         key = f"{module}/{name}"
         entry = data.get(key)
         if not isinstance(entry, dict) or entry.get("digest") != digest:
+            sockets = entry.get("sockets") if isinstance(entry, dict) else None
             entry = {"digest": digest}
+            if sockets is not None:
+                entry["sockets"] = sockets
             data[key] = entry
         entry["person"] = True
 
@@ -125,13 +182,21 @@ def copy_before(sources: tuple[tuple[Path, bytes | None], ...], keep: Path
     """Copy every source into ``keep`` before a caller changes any of them.
 
     ``None`` data copies the source file whole with metadata. Bytes are an exported
-    supervisor definition and are written as the copy. Partial copies may remain after a
-    failure, but callers make no unit change when ``problem`` is not None.
+    supervisor definition and are written as the copy. ``keep`` may not be a source's own
+    folder, where the supervisor would read a copy as a unit. Partial copies may remain
+    after a failure, but callers make no unit change when ``problem`` is not None.
     """
     copies: list[Path] = []
+    for source, _ in sources:
+        if _same(keep, source.parent):
+            return (), (f"{keep} is the folder {source.name} is in, where a copy would be "
+                        f"read as a unit; give a folder of its own")
     try:
         keep.mkdir(parents=True, exist_ok=True)
-        for source, data in sources:
+    except OSError as exc:
+        return (), f"could not make {keep} for the copies: {exc}"
+    for source, data in sources:
+        try:
             copy = keep / source.name
             if copy in copies or copy.exists():
                 place = 2
@@ -144,14 +209,44 @@ def copy_before(sources: tuple[tuple[Path, bytes | None], ...], keep: Path
                 from .. import files
 
                 files.atomic_write(copy, data, mode=0o600)
-            copies.append(copy)
-    except OSError as exc:
-        return tuple(copies), f"could not copy {source} before changing it: {exc}"
+        except OSError as exc:
+            return tuple(copies), f"could not copy {source} before changing it: {exc}"
+        copies.append(copy)
     return tuple(copies), None
 
 
+def restore(changes: list[tuple[Path, bytes | None]], *, mode: int
+            ) -> tuple[tuple[Path, ...], tuple[Path, ...], str | None]:
+    """Write each path's bytes, or delete it for None, in order, stopping at a failure.
+
+    Gives the paths changed, the paths left unchanged (the failed one and every one after
+    it) and the failure.
+    """
+    from .. import files
+
+    done: list[Path] = []
+    for place, (target, data) in enumerate(changes):
+        try:
+            if data is None:
+                target.unlink(missing_ok=True)
+            else:
+                files.atomic_write(target, data, mode=mode)
+        except OSError as exc:
+            return (tuple(done), tuple(path for path, _ in changes[place:]),
+                    f"could not restore {target}: {exc}")
+        done.append(target)
+    return tuple(done), (), None
+
+
+def _same(one: Path, other: Path) -> bool:
+    try:
+        return one.resolve() == other.resolve()
+    except (OSError, RuntimeError):
+        return one.absolute() == other.absolute()
+
+
 def forget(module: str) -> None:
-    """Drop every write record for ``module``."""
+    """Drop every write record for ``module``; `WriteRecordError` for an unreadable one."""
     prefix = f"{module}/"
     if not path().exists():
         return
@@ -165,23 +260,41 @@ def forget(module: str) -> None:
 
 def _read() -> dict[str, dict]:
     try:
-        data = json.loads(path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = path().read_bytes()
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except OSError as exc:
+        raise WriteRecordError(path(), f"could not be read: {exc}") from exc
+    return _rows(raw)
+
+
+def _rows(raw: bytes | None) -> dict[str, dict]:
+    """The rows of the file's bytes; `WriteRecordError` unless it is this version's shape."""
+    if raw is None:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise WriteRecordError(path(), f"is not JSON ({exc})") from exc
+    version = data.get("version") if isinstance(data, dict) else None
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise WriteRecordError(path(), "has no schema version Moxi reads")
+    if version > VERSION:
+        raise WriteRecordError(path(), f"is at schema version {version}, newer than the "
+                                       f"{VERSION} this Moxi knows; upgrade moxi")
+    rows = data.get("units")
+    if not isinstance(rows, dict):
+        raise WriteRecordError(path(), "has no table of units")
+    return rows
 
 
 def _change(fn: Callable[[dict], None]) -> None:
     from .. import files
 
     def edit(old: bytes | None) -> bytes:
-        try:
-            data = json.loads(old) if old else {}
-        except ValueError:
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-        fn(data)
+        rows = _rows(old)
+        fn(rows)
+        data = {"units": rows, "version": VERSION}
         return (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
     files.update(path(), edit)
