@@ -46,7 +46,7 @@ from typing import Any
 import h11
 from moxi_ui.loopback.api import NotOurServer, Table, complete, response_headers
 
-from .api import PERSON_HEADER
+from .loopback.person import PERSON_HEADER
 from .router import forwarded
 from .session import person_mark
 from .starter import Conn, Server, ServerGone, StartFailed, Use

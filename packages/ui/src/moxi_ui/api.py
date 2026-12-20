@@ -23,6 +23,8 @@ already declares:
 * `person()` (interface 4): whether the shell marked the current request as coming from
   a browser or phone session opened from the operator's own terminal.
 * `PERSON_HEADER` (interface 4): the header the shell uses for that mark.
+* `PERSON_ENV` (interface 4): the variable Settings puts on its own marked `moxi config`
+  write child.
 
 A page act that writes calls `check` before it writes anything and refuses with the line;
 a page read may show the line as a note. A page part that can't load ui at interface 2
@@ -35,26 +37,32 @@ caller, the shell's own loaders among them, pays nothing for it.
 
 from __future__ import annotations
 
-import contextvars
-
 from .terminal import Where, check, where
 
-__all__ = ["PERSON_HEADER", "check", "person", "where", "Where", "loopback"]
+__all__ = ["PERSON_ENV", "PERSON_HEADER", "check", "person", "where", "Where", "loopback"]
 
-#: The header the shell adds to a proxied request for a person-marked session.
-PERSON_HEADER = "X-Moxi-Person"
-
-_person_request: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "moxi_ui_person_request", default=False)
+#: The variable Settings puts on its own marked `moxi config` write child.
+PERSON_ENV = "MOXI_UI_PERSON"
 
 
 def person() -> bool:
     """Whether the current page request carries the shell's person mark."""
-    return _person_request.get()
+    from .loopback.person import request_mark
+    if request_mark.get():
+        return True
+    # The shell serves its own page without proxying it, so its authenticated session
+    # supplies the same mark directly. Import only on the call: loading the API stays a
+    # standard-library-only operation for module discovery.
+    from .session import person_mark
+    return person_mark.get()
 
 
 def __getattr__(name):
-    """`loopback`, imported on its first read and kept as a plain global after it."""
+    """The loopback names, imported on their first read and kept as plain globals."""
+    if name == "PERSON_HEADER":
+        from .loopback.person import PERSON_HEADER
+        globals()[name] = PERSON_HEADER
+        return PERSON_HEADER
     if name == "loopback":
         from .loopback import api as loopback
         globals()["loopback"] = loopback

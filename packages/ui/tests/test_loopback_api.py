@@ -59,9 +59,21 @@ def test_ui_offers_interface_4_and_names_its_new_api():
     from moxi_ui import module as ui_module
 
     assert ui_module.INTERFACES == frozenset({1, 2, 3, 4})
-    assert {"PERSON_HEADER", "loopback", "person"} <= set(ui_api.__all__)
+    assert {"PERSON_ENV", "PERSON_HEADER", "loopback", "person"} <= set(ui_api.__all__)
+    assert ui_api.PERSON_ENV == "MOXI_UI_PERSON"
     assert ui_api.PERSON_HEADER == "X-Moxi-Person"
     assert ui_api.person() is False
+
+
+def test_person_reads_the_shells_authenticated_session_when_no_proxy_header_exists():
+    from moxi_ui import api as ui_api
+    from moxi_ui.session import person_mark
+
+    token = person_mark.set(True)
+    try:
+        assert ui_api.person() is True
+    finally:
+        person_mark.reset(token)
 
 
 def test_loading_ui_imports_the_base_only_when_loopback_is_read():
