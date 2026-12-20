@@ -485,7 +485,7 @@ def test_a_start_context_whose_delivery_is_refused_waits_for_the_next(host, monk
     monkeypatch.setattr(Endpoint, "ready",
                         lambda self, source, *a, **kw: ready(self, source, *a, **kw)
                         or f"ctx-{source}")
-    s, h, world = host()
+    s, h, world = host(auto=False)
     world.fake.type(h.session_id)
     assert until(lambda: s.facts().turn_open)
     assert bare(s.deliver("x", only_if_idle=True).wait_started(5)) == Refused("busy-turn")
