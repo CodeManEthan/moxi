@@ -597,7 +597,26 @@ class LaunchdBackend:
             for key in sorted(body)))
 
     def armed_timers(self, fence: Fence) -> ArmedTimers:
-        return ArmedTimers(self.name, problem="launchd timer inventory is unavailable")
+        """Scheduled plists in this account's LaunchAgents directory.
+
+        The plist on disk is the account-owned definition; no loaded-domain read is
+        needed to decide whether it belongs to this account.
+        """
+        try:
+            paths = sorted(self.agents.glob("*.plist"))
+        except OSError as exc:
+            return ArmedTimers(self.name,
+                               problem=f"the LaunchAgents directory cannot be read: {exc}")
+        refs = set()
+        for path in paths:
+            body = _load(path)
+            if body is None or not any(key in body for key in (
+                    "StartInterval", "StartCalendarInterval")):
+                continue
+            label = body.get("Label")
+            if isinstance(label, str) and label:
+                refs.add(label)
+        return ArmedTimers(self.name, tuple(sorted(refs)))
 
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 

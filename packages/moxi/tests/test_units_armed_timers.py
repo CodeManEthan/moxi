@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import plistlib
 import subprocess
 
 from moxi import units
 from moxi.units import _backend
 from moxi.units._fence import Fence
+from moxi.units._launchd import LaunchdBackend
+from moxi.units._schtasks import NS, SchtasksBackend
 from moxi.units._systemd import SystemdBackend
 
 
@@ -72,3 +75,68 @@ def test_the_public_call_uses_the_backend_and_runner(tmp_path):
     with _backend.use(SystemdBackend(tmp_path)):
         found = units.armed_timers(runner=manager)
     assert found.backend == "systemd" and found.refs == ("transient.timer",)
+
+
+def _plist(path, label, *, scheduled=True):
+    body = {"Label": label, "ProgramArguments": ["/usr/bin/true"]}
+    if scheduled:
+        body["StartCalendarInterval"] = {"Hour": 3}
+    path.write_bytes(plistlib.dumps(body))
+
+
+def test_launchd_lists_scheduled_plists_from_this_accounts_agents_dir(tmp_path):
+    agents = tmp_path / "you" / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    _plist(agents / "com.example.mine.plist", "com.example.mine")
+    _plist(agents / "com.example.daemon.plist", "com.example.daemon", scheduled=False)
+    system = tmp_path / "Library" / "LaunchAgents"
+    system.mkdir(parents=True)
+    _plist(system / "com.example.system.plist", "com.example.system")
+    (agents / "com.example.user-enabled.plist").symlink_to(
+        system / "com.example.system.plist")
+    other = tmp_path / "other" / "Library" / "LaunchAgents"
+    other.mkdir(parents=True)
+    _plist(other / "com.example.other.plist", "com.example.other")
+
+    found = LaunchdBackend(agents=agents, uid=501).armed_timers(
+        Fence("launchd", lambda *args, **kwargs: None))
+
+    assert found == units.ArmedTimers(
+        "launchd", ("com.example.mine", "com.example.system"))
+
+
+def _task_xml(user, trigger="CalendarTrigger", *, enabled=True):
+    flag = "true" if enabled else "false"
+    return (f'<Task xmlns="{NS}"><Triggers><{trigger}><Enabled>{flag}</Enabled>'
+            f'</{trigger}></Triggers><Principals><Principal><UserId>{user}</UserId>'
+            f'</Principal></Principals><Settings><Enabled>{flag}</Enabled></Settings></Task>')
+
+
+class Scheduler:
+    def __init__(self, user):
+        self.calls = []
+        self.xml = {
+            "\\Mine": _task_xml(user),
+            "\\Microsoft\\Windows\\System": _task_xml(user),
+            "\\Other": _task_xml("PC\\other"),
+            "\\SystemUserTurnedOn": _task_xml(user, "TimeTrigger"),
+            "\\Off": _task_xml(user, enabled=False),
+        }
+
+    def __call__(self, cmd, *, env=None, timeout=None):
+        self.calls.append(tuple(cmd))
+        if "/tn" not in cmd:
+            return _ran(cmd, "".join(f'"{ref}","N/A","Ready"\n' for ref in self.xml))
+        ref = cmd[cmd.index("/tn") + 1]
+        return _ran(cmd, self.xml[ref])
+
+
+def test_task_scheduler_lists_this_users_time_tasks_outside_microsoft():
+    user = "PC\\ana"
+    scheduler = Scheduler(user)
+
+    found = SchtasksBackend(user=user).armed_timers(Fence("schtasks", scheduler))
+
+    assert found == units.ArmedTimers(
+        "schtasks", ("\\Mine", "\\SystemUserTurnedOn"))
+    assert not any("\\Microsoft\\Windows\\System" in call for call in scheduler.calls[1:])

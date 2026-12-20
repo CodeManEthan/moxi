@@ -692,7 +692,30 @@ class SchtasksBackend:
         return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
 
     def armed_timers(self, fence: Fence) -> ArmedTimers:
-        return ArmedTimers(self.name, problem="Task Scheduler timer inventory is unavailable")
+        """Enabled tasks outside `\\Microsoft\\` with an enabled time trigger and this
+        account as principal. The task list and each definition use schtasks' fixed
+        read-only query forms."""
+        listed = fence.run("/query")
+        if not listed.ok:
+            return ArmedTimers(self.name, problem=listed.failure())
+        refs = sorted({row[0] for row in csv.reader(
+            line for line in listed.stdout.splitlines() if line.strip())
+                       if row and row[0].startswith("\\")}, key=str.casefold)
+        own = []
+        for ref in refs:
+            if ref.casefold().startswith("\\microsoft\\"):
+                continue
+            ran = fence.run("/query", ref, "/xml")
+            if not ran.ok:
+                return ArmedTimers(self.name, problem=ran.failure())
+            try:
+                root = ET.fromstring(ran.stdout)
+            except ET.ParseError as exc:
+                return ArmedTimers(
+                    self.name, problem=f"{ref}'s task definition cannot be read: {exc}")
+            if _task_is_armed_timer(root, self.user()):
+                own.append(ref)
+        return ArmedTimers(self.name, tuple(own))
 
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 
@@ -1024,6 +1047,36 @@ def _split(ref: str) -> tuple[str, str]:
     gives `TaskPath` and `TaskName`."""
     head, _, name = _path(ref).rpartition("\\")
     return head + "\\", name
+
+
+def _task_is_armed_timer(root: ET.Element, user: str) -> bool:
+    """Whether task XML is enabled, has an enabled time trigger, and runs as `user`."""
+    principals = [element for element in root.iter() if _local_tag(element) == "Principals"]
+    users = [element.text.strip() for principals_element in principals
+             for element in principals_element.iter()
+             if _local_tag(element) == "UserId" and element.text and element.text.strip()]
+    if not any(value.casefold() == user.casefold() for value in users):
+        return False
+    settings = next((element for element in root.iter()
+                     if _local_tag(element) == "Settings"), None)
+    if settings is not None and _xml_enabled(settings) is False:
+        return False
+    triggers = next((element for element in root.iter()
+                     if _local_tag(element) == "Triggers"), None)
+    return triggers is not None and any(
+        _local_tag(trigger) in ("CalendarTrigger", "TimeTrigger")
+        and _xml_enabled(trigger) is not False for trigger in triggers)
+
+
+def _local_tag(element: ET.Element) -> str:
+    return element.tag.rpartition("}")[2]
+
+
+def _xml_enabled(element: ET.Element) -> bool | None:
+    for child in element:
+        if _local_tag(child) == "Enabled" and child.text:
+            return child.text.strip().casefold() != "false"
+    return None
 
 
 def _listed_tasks(text: str) -> set[str]:

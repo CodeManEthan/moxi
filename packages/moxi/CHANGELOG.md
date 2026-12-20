@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New `moxi.units.armed_timers()`: a read-only inventory of this account's armed timers,
+  with supervisor refs and a problem when the inventory cannot be read. It covers user
+  and transient systemd timers, scheduled LaunchAgents, and this user's time-triggered
+  Task Scheduler tasks outside the Microsoft folder.
+
 ## 0.1.15 (2026-12-19)
 
 - On Windows, Moxi commands started together on a new machine no longer fail with
