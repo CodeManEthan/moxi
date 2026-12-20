@@ -126,13 +126,15 @@ def test_provider_unit_allowance_stays_unknown_without_a_documented_counter():
     assert "no documented muse provider counter" in window.calibration.reasons[0]
 
 
-def _seed_calibration(interval_points, *, window_extra=""):
+def _seed_calibration(interval_points, *, window_extra="", harness="codex",
+                      limit_id="codex", label="5h", minutes=300):
     write_config(
         '[[usage_account]]\n'
-        'id = "codex"\nname = "Codex"\nharness = "codex"\nhome = "default"\n'
-        'plan = { tier = "Team", windows = [{ id = "codex", name = "5h", '
-        f'minutes = 300{window_extra} }}] }}\n')
-    account = accounts.by_id("codex")
+        f'id = "{harness}"\nname = "{harness.title()}"\nharness = "{harness}"\n'
+        'home = "default"\n'
+        f'plan = {{ tier = "Team", windows = [{{ id = "{limit_id}", name = "{label}", '
+        f'minutes = {minutes}{window_extra} }}] }}\n')
+    account = accounts.by_id(harness)
     conn = readings.open_store()
     try:
         epoch_id, mismatch = readings.sync_plan_epoch(
@@ -143,7 +145,7 @@ def _seed_calibration(interval_points, *, window_extra=""):
                 "INSERT INTO readings (harness, limit_id, window_minutes, slot, "
                 "used_percent, resets_at, observed_at, source, source_root, "
                 "usage_account_id, plan_epoch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                ("codex", "codex", 300, "primary", position * 3, 5_000,
+                (harness, limit_id, minutes, "primary", position * 3, 5_000,
                  100 + position * 100, "rollout", account.source_root, account.id,
                  epoch_id))
         conn.commit()
@@ -154,7 +156,7 @@ def _seed_calibration(interval_points, *, window_extra=""):
         file_id = conn.execute(
             "INSERT INTO files (lane, harness, path, part, rank, kind, first_ts, size, "
             "read_at, source_root, usage_account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("codex", "codex", "calibration", "", 0, "rollout", 150, 1, 1_000,
+            (harness, harness, "calibration", "", 0, "rollout", 150, 1, 1_000,
              account.source_root, account.id)).lastrowid
         for position, amount in enumerate(interval_points):
             conn.execute(
@@ -387,29 +389,43 @@ def test_public_usage_points_withholds_a_rate_after_three_disjoint_new_climbs():
     assert window.usage_points_left.value is None
 
 
-def test_a_read_window_with_no_length_makes_the_account_figure_unknown():
-    now = _seed_calibration([1, 1, 1, 1, 1])
+def _points_before_and_after_a_reading_with_no_length(harness, limit_id, extra_limit):
+    now = _seed_calibration([1, 1, 1, 1, 1], harness=harness, limit_id=limit_id,
+                            label="7d", minutes=10_080)
     before = points.usage_points(fresh=False, pull=False, now=now)
     assert before.accounts[0].usage_points_left.value is not None
-    account = accounts.by_id(before.accounts[0].id)
+    assert not any("no length" in note for note in before.notes)
+    account = accounts.by_id(harness)
     conn = readings.open_store()
     try:
         conn.execute(
             "INSERT INTO readings (harness, limit_id, window_minutes, slot, "
             "used_percent, resets_at, observed_at, source, source_root, "
             "usage_account_id, plan_epoch_id) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (account.harness, "codex", "secondary", 95, now + 5_000, now, "rollout",
+            (harness, extra_limit, "secondary", 95, now + 5_000, now, "rollout",
              account.source_root, account.id, before.accounts[0].plan_epoch_id))
         conn.commit()
     finally:
         conn.close()
     result = points.usage_points(fresh=False, pull=False, now=now)
-    account_points = result.accounts[0]
-    assert account_points.windows[0].usage_points_left.value is not None
-    assert account_points.usage_points_left.value is None
-    assert account_points.deciding_window is None
-    assert any(account.name in note and "no length" in note for note in result.notes)
-    assert not any("no length" in note for note in before.notes)
+    assert result.accounts[0].windows[0].usage_points_left.value is not None
+    return before.accounts[0], result.accounts[0], result.notes
+
+
+def test_a_read_window_with_no_length_makes_the_account_figure_unknown():
+    _, after, notes = _points_before_and_after_a_reading_with_no_length(
+        "muse", "allowance", "allowance")
+    assert after.usage_points_left.value is None
+    assert after.deciding_window is None
+    assert any("Muse" in note and "no length" in note for note in notes)
+
+
+def test_a_spend_limit_with_no_length_leaves_the_account_figure_as_it_was():
+    before, after, notes = _points_before_and_after_a_reading_with_no_length(
+        "claude", "plan", "spend_limit")
+    assert after.usage_points_left == before.usage_points_left
+    assert after.deciding_window == before.deciding_window
+    assert not any("no length" in note for note in notes)
 
 
 def test_scalar_uses_every_windows_conservative_left_even_when_output_is_filtered():

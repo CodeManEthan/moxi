@@ -470,7 +470,8 @@ def usage_points(*, usage_account: str | None = None, harness: str | None = None
             minutes = _known_int(row.window_minutes)
             if minutes is not None:
                 limit_rows[(account.id, row.limit_id, minutes)] = row
-            elif _known_number(row.used_percent) is not None:
+            elif (account.harness in limits.CHOSEN_LENGTH
+                  and _known_number(row.used_percent) is not None):
                 lengthless.add(account.id)
         if account.id in lengthless:
             notes.append(f"{account.name}: a window was read with no length, so it can't be "
