@@ -1,6 +1,7 @@
-"""One timer pass: close the install steps this environment carries, retry lander
-notices and Landed lines, start the stages the self-start finds ready, then
-record and tell round stalls.
+"""One timer pass: close the install steps this environment carries, retry the lander
+notices of each repo that has one owed (`_owed`) and the Landed lines, start the stages
+the self-start finds ready, then, while `notices.tell_stalls` is true, record and tell
+round stalls.
 
 A stall is told to the queue owner with the round's lead as a named copy. Where comms
 offers the heads-up (`telling.HEADS_UP_INTERFACE`), the tell passes the stall's subject,
@@ -24,10 +25,86 @@ def _lander_retries(*, env=None, comms=telling.LOAD, settings=None) -> None:
     if not root.is_dir():
         return
     loaded = own.load() if settings is None else settings
+    api = telling.comms_api() if comms is telling.LOAD else comms
     for entry in sorted(root.iterdir(), key=lambda path: path.name):
         if entry.is_dir():
-            telling.handover(entry.name, env=env, comms=comms)
-            _retry_repo(entry.name, env=env, comms=comms, settings=loaded)
+            telling.handover(entry.name, env=env, comms=api)
+            if _owed(entry.name, env=env, comms=api):
+                _retry_repo(entry.name, env=env, comms=api, settings=loaded)
+
+
+def _owed(repo: str, *, env=None, comms) -> bool:
+    """Whether a retry of `repo`'s lander notices has anything to do, from one read of its
+    queue file and one of the lander notices comms keeps for it. True when:
+
+    - comms still has a send to try or to finish;
+    - a result comms holds is not the newest queue row of its recipient (`_unwritten`);
+    - an unresolved queue row with a teller key was never submitted to comms;
+    - comms can't say what it keeps.
+
+    Whether a lander runs is not asked, so one that hangs doesn't silence its notices.
+    False with no comms, which leaves nothing to retry with."""
+    if comms is None:
+        return False
+    try:
+        kept = tuple(comms.told_records(telling.MODULE, prefix=("lander", repo)))
+    except UnfencedTest:
+        raise
+    except Exception:  # what comms keeps is unknown, so the retry looks for itself
+        return True
+    if any(getattr(told, "state", "") == "trying" for told in kept):
+        return True
+    queue = queue_file.read(repo, env)
+    if any(telling._needs_submission(row) and _has_teller_key(row)
+           for row in telling.unresolved(queue)):
+        return True
+    newest = {str(row.get("key")): row for row in queue.told}
+    return any(_unwritten(newest.get(key), result)
+               for told in kept for key, result in _results(told))
+
+
+def _has_teller_key(row: dict) -> bool:
+    """Whether a queue row holds a teller key `Teller.retry` can submit it under."""
+    key = row.get("teller_key")
+    return isinstance(key, list) and all(isinstance(one, str) for one in key)
+
+
+def _results(told) -> list[tuple[str, tuple[str, int, str]]]:
+    """Each queue row key `Teller.reconcile` gives a settled teller record, with the
+    delivery, try number and reason it writes there: one for each recipient, or the
+    owner's row of a notice that resolved none. Empty for a record that names no source,
+    which the retry passes over."""
+    source = str((getattr(told, "fields", None) or {}).get("source_key") or "")
+    if not source:
+        return []
+    sends = tuple(getattr(told, "sends", ()) or ())
+    if not sends:
+        why = getattr(told, "why", "") or "no recipient resolved"
+        return [(f"{source}:owner", (telling.NOBODY, 0, why))]
+    found = []
+    for send in sends:
+        tries = tuple(getattr(send, "tries", ()) or ())
+        last = tries[-1] if tries else None
+        state = str(getattr(send, "state", "unknown"))
+        delivery = (telling.ERROR if getattr(last, "outcome", None) == telling.ERROR
+                    else {"unknown": telling.NOT_SENT}.get(state, state))
+        why = str(getattr(send, "why", "") or getattr(last, "why", "") or "")
+        deliveries = getattr(send, "deliveries", {}) or {}
+        found += [(f"{source}:{name}", (str(deliveries.get(name) or delivery), len(tries), why))
+                  for name in tuple(getattr(send, "to", ()) or ())]
+    return found
+
+
+def _unwritten(newest: dict | None, result: tuple[str, int, str]) -> bool:
+    """Whether the queue's newest row of a key lacks comms' `result` (delivery, try
+    number, reason). A person closed a key whose newest row reads `dropped`, so there
+    only a result that reached someone is lacking."""
+    if newest is None:
+        return True
+    if newest.get("delivery") == telling.DROPPED and result[0] in (
+            *telling.NOT_DELIVERED, *telling.IGNORED):
+        return False
+    return (newest.get("delivery"), newest.get("teller_try"), newest.get("why")) != result
 
 
 def _retry_repo(repo: str, *, env=None, comms, settings) -> None:
@@ -183,7 +260,8 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
          interface: int = telling.HEADS_UP_INTERFACE, clock=time.time) -> list[dict]:
     """Run one pass: close the install steps this environment carries, retry lander
     notices, start the stages the self-start finds ready, then record the round
-    stalls and tell the due ones; return the notice events this pass appended.
+    stalls and tell the due ones; return the notice events this pass appended. While
+    `notices.tell_stalls` is false it reads no round for stalls and records none.
     `comms` is comms' API at `interface` (None for none), `LOAD` to load it."""
     settings = own.load() if settings is None else settings
     now = clock()
@@ -192,6 +270,8 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
     _lander_retries(env=env, comms=api, settings=settings)
     written = _retry_stalls(api, env=env, now=now)
     _start_ready(settings=settings, env=env, comms=api)
+    if not settings["notices.tell_stalls"]:
+        return written
     current: dict[tuple[str, str, str], tuple[dict, object, object]] = {}
     for home in folders.homes(settings)[0]:
         for slug in folders.slugs(home.rounds_dir):

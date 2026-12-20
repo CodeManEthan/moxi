@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `notices.tell_stalls` (true by default) turns off the stall part of the notice timer
+  alone. While it is false the timer closes install steps, retries notices and starts
+  ready stages, but reads no round for stalls, and `next`, the list and the page show
+  none, those found before included.
+- The notice timer retries a repo's lander notices only when one is owed: comms has a
+  send left to try, holds a result the queue file lacks, a row was never submitted, or
+  comms can't say what it keeps. A pass with nothing owed reads each repo's queue file
+  and comms' record of its notices once.
 - A lander pass reads the queue's record once, however many notices are kept: the lander
   keeps the events it has parsed and parses only what was appended since, and folding
   them takes time in step with the file. A notice's result is written only after a second

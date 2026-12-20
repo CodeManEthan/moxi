@@ -2240,8 +2240,12 @@ Every lander notice goes through comms' configured queue owner, with its existin
 (for a landing, only while no owner is set), live builder or director copies
 de-duplicated beside it. The queue log keeps one result
 per resolved recipient and identifies the owner. Sender failures remain under the same
-shared teller key for a later lander or the rounds notice timer to retry. With no comms,
-the queue log records the unattempted owner notice instead of hiding it.
+shared teller key for a later lander or the rounds notice timer to retry. The timer reads
+each repo's queue file and what comms keeps of its notices, and retries only where
+something is owed: a send comms still has to try or finish, a result the newest queue row
+lacks, a row never submitted to comms, or a comms that can't say what it keeps. A dropped
+notice is owed only when it reached someone. Whether a lander runs makes no difference.
+With no comms, the queue log records the unattempted owner notice instead of hiding it.
 
 Queue output has a dedicated unresolved-notices section built from the full append-only
 record. A failed copy remains there even when another copy succeeded or a later unrelated
@@ -2264,7 +2268,13 @@ Durable operator work is exempt, a switch step that is the operator's or waits o
 operator's answer among it. Open stalls appear in `moxi rounds list`, `moxi rounds
 next --json` and the Rounds page even when comms is unavailable. The timer is off until
 `notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
-for a later lander to retry it, and no stall is found, listed or told.
+for a later lander to retry it, and no stall is found or told.
+
+`notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it to
+false and the timer still closes install steps, retries lander notices, Landed lines and
+the stall notices comms already accepted, and starts ready stages, but it reads no round
+for stalls and records none. `moxi rounds list`, `moxi rounds next` and the Rounds page
+then show no stall, those found before included.
 
 ### Throughput
 
