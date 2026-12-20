@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
+  can never act on says so in one warning line and goes on: a model cache has no lifetime
+  for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
+  `recycle_on_expiry = compact`, one whose cache lasts 360 s or less.
 - OpenCode has an `acp` mode for turns' shared ACP host. It takes the launch directory and
   compaction control, preserves the person's OpenCode config environment for the host to
   resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags

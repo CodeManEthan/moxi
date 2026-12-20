@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `api.lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
+  model, 0 for a free one and None for one with no row.
+
 ## 0.1.8 (2026-12-18)
 
 - The watcher keeps clock records for the OpenCode sessions turns' OpenCode host runs,
