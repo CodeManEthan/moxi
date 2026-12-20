@@ -2,7 +2,7 @@
 profile for, runs turns' shared ACP host.
 
     acp  moxi-turns-acp-host --harness H --cwd DIR [--instructions-file F]
-         [--resume SESSION]
+         [--resume SESSION] [--off-posture]
 
 The host spawns the profile's command, speaks ACP to it and serves the session's
 endpoint, so the launcher composes only the host's own flags. The standing
@@ -17,6 +17,8 @@ name. Where the harness's catalog has an `acp` mode, its other rows are checked 
 it: a row the mode takes goes to the host (`--mode`) or, by `--agent-arg`, to the agent's
 own command line; one it does not take is refused when it was chosen for this launch, and
 left out and recorded when it is only a default (`catalog.fit`).
+`--off-posture` goes to the host where the harness's profile reads files for its posture,
+since the host reads them again before each session it opens.
 """
 
 from __future__ import annotations
@@ -24,11 +26,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .. import brief_text, catalog
-from . import common
+from . import common, plain
 from .common import Composition, Context, NotYet, PromptFile
 
 MODE = "acp"
 TARGET = "acp"
+#: Variables a harness's catalog takes out of its other launches and an ACP one keeps: no
+#: row stands in for them here, and Grok without the person's sandbox would run looser.
+KEPT_ENV = {"grok": frozenset({"GROK_SANDBOX"})}
+#: The launcher rows a plain harness takes on no target. Its start posture and its
+#: instructions do reach an ACP session, in the host's instructions file.
+PLAIN_REFUSES = ("identity", "scope", "director", "skills")
 # OpenCode's ACP profile resolves these itself under the same environment it gives the
 # agent. The shared composer must not scrub the person's config sources first.
 OPENCODE_CONFIG_ENV = frozenset({
@@ -61,6 +69,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if values.get("identity") and "comms" in ctx.modules:
         raise NotYet("identity", "an ACP launch with a comms name is not composed yet",
                      "leave the identity out, or launch with another target")
+    for name in PLAIN_REFUSES if catalog.plain(harness) else ():
+        why = plain.not_carried(harness, name)
+        if why is not None and catalog.is_set(values.get(name)):
+            raise NotCarried(name, *why)
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     if extra:
         raise NotCarried(catalog.EXTRA, "turns' ACP host takes no flags passed on",
@@ -97,6 +109,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         argv += ["--instructions-file", instructions_file.path]
     if ctx.resume:
         argv += ["--resume", str(ctx.session_id)]
+    if ctx.acp_off_posture:
+        argv.append("--off-posture")
     for name, value in () if fit is None else fit.applied.items():
         if cat[name].owned:
             continue                          # the directory, on the host's own --cwd
@@ -112,14 +126,16 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     recorded = common.recorded(harness, values, MODE, not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,
                        is_windows=ctx.windows)
-    kept_env = OPENCODE_CONFIG_ENV if harness == "opencode" else frozenset()
+    kept_env = OPENCODE_CONFIG_ENV if harness == "opencode" \
+        else KEPT_ENV.get(harness, frozenset())
     unset = tuple(name for name in cat.env_remove
                   if name not in env and name not in kept_env)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,
                        not_applied=not_applied, unset_env=unset,
-                       compaction_controlled=off is not None)
+                       compaction_controlled=off is not None,
+                       warnings=ctx.acp_warnings)
 
 
 __all__ = ["MODE", "NotCarried", "TARGET", "compose"]

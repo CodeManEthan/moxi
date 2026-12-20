@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Grok Build can run under the shared ACP host. The host knows it by the extensions it
+  names, keeps its own update off, and ends a turn Grok began by itself on Grok's own notice.
+  Before each session it opens, a clear's included, the host reads the files Grok takes its
+  permission mode and rules from. It refuses where one sets another mode, unless it was
+  started with `--off-posture`, and where a mode or an allow rule lets calls that a guard
+  covers run without asking. A guard that misses calls Grok never asks about is named with the
+  reason, and the doctor has rows for the guards, the sandbox and xAI's terms. A call Grok
+  doesn't answer in time is named with Grok's name, and Grok says how to sign in, that it ended
+  before it answered, or that it didn't take its API key.
+- A permission option over ACP is named by its `optionId`, in what is read and in every
+  answer, and a guard with only `acp` entries matches a call by its ACP kind where the
+  harness's tool names are read.
 - turns runs GitHub Copilot CLI over ACP (`copilot --acp`, tested on 1.0.129). Its hooks go
   in a plugin folder for the launch and judge every tool call, a subagent's included, on
   Linux, macOS and Windows; a launch whose calls a guard covers is refused where they can't
