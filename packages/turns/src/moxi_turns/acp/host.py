@@ -194,7 +194,6 @@ class AcpHost(Harness):
         #: The sessions this launch's own hook was heard from, and those of them, with the
         #: host's own, that a clear left behind.
         self._hooked_sessions: set[str] = set()
-        self._left_sessions: set[str] = set()
         self._hook_context: str | None = None
         #: Why the session ends once its turn does: its hooks never ran.
         self._unguarded: str | None = None
@@ -288,6 +287,10 @@ class AcpHost(Harness):
                                   acp_match=True)
         self.guards.reload()
         self.hooks = codex_hooks.hooks_name(endpoint.name)
+        self._say_uncovered()
+
+    def _say_uncovered(self) -> None:
+        """Name the guards that are on and judge none, or not all, of this session's calls."""
         if isinstance(self.profile.hooks, HookPath) and (left := self._not_covering()):
             print(f"moxi-turns-acp-host: {', '.join(left)} name no {self.profile.title} "
                   "tool, so they judge none of this session's calls", file=sys.stderr,
@@ -296,6 +299,20 @@ class AcpHost(Harness):
             print(f"moxi-turns-acp-host: {', '.join(by_kind)} name only ACP kinds of call, "
                   f"and {self.profile.title}'s hook gives no kind, so they judge a call only "
                   f"when {self.profile.title} asks about it", file=sys.stderr, flush=True)
+        if no_tool := self._judging_no_hooked_kind():
+            print(f"moxi-turns-acp-host: {', '.join(no_tool)} name only ACP kinds of call "
+                  f"that no tool at {self.profile.title}'s hook has, so they judge a call "
+                  f"only when {self.profile.title} asks about it", file=sys.stderr,
+                  flush=True)
+
+    def _judging_no_hooked_kind(self) -> list[str]:
+        """The call-step guards that name only ACP kinds, where the harness's hook knows
+        its tools by kind and has none of theirs."""
+        if self.guards is None or not isinstance(self.profile.hooks, HookPath) \
+                or not self.profile.kind_tools:
+            return []
+        return [e.id for e in self.guards.entries if e.step == "call" and e.by_kind
+                and not self._hook_entry(e).calls]
 
     def _not_covering(self) -> list[str]:
         """The guards that are on and name no tool of this harness."""
@@ -430,7 +447,8 @@ class AcpHost(Harness):
                 f"{self.profile.title} over ACP defaults to your own {command}, but it is "
                 f"not on PATH; install {command}, or add {self.name!r} to turns' "
                 "acp.bundled_cli setting")
-        env[variable] = found
+        own = self.profile.own_cli_program
+        env[variable] = found if own is None else own(found)
         return env
 
     def _guard_hook_reason(self, detail: str) -> str | None:
@@ -1070,7 +1088,6 @@ class AcpHost(Harness):
                     self._call("session/close", {"sessionId": self.session_id})
                 self._first_prompt_context = None
                 with self._lock:
-                    self._left_sessions |= {*self._hooked_sessions, str(self.session_id)}
                     self.hook_heard = False
                 response = self._open_session(self._start_context, resume=False)
                 self._remember_options(response, replace=True)
@@ -1079,7 +1096,7 @@ class AcpHost(Harness):
                     raise ProtocolError("session/new returned no sessionId")
                 with self._lock:
                     self.session_id = session_id
-                    self.hook_heard = False
+                    self.hook_heard = session_id in self._hooked_sessions
                 self._apply_mode()
                 self._write_agent_record()
                 self.endpoint.ready("clear", session_id)
@@ -1168,11 +1185,12 @@ class AcpHost(Harness):
             return session_id in self._own_session_ids
 
     def hook_from(self, session_id: str) -> None:
-        """This launch's own hook ran for `session_id`. One of a session a clear left
-        behind says nothing of the session open now."""
-        self._hooked_sessions.add(session_id)
-        if session_id not in self._left_sessions:
-            self.hook_heard = True
+        """This launch's own hook ran for `session_id`. One of another session, left by a
+        clear or begun by the harness itself, says nothing of the session open now."""
+        with self._lock:
+            self._hooked_sessions.add(session_id)
+            if session_id == self.session_id:
+                self.hook_heard = True
 
     def answers_for(self, session_id: str, tool: str) -> bool:
         """Whether this process's hook judges a call, so that turns' user-level Codex hook

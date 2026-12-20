@@ -170,6 +170,8 @@ class Profile:
     #: A process-wide hook path owns every session its private agent process opens.
     hooks_all_sessions: bool = False
     own_cli: tuple[str, str] | None = None
+    #: The program to name for the person's own CLI, from where it was found on `PATH`.
+    own_cli_program: Callable[[str], str] | None = None
     bundled_command: tuple[str, ...] | None = None
     mcp: Mcp = field(default_factory=Mcp)
     #: The harness's own tool name for one tool call, or None to match `calls.acp`.

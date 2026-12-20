@@ -40,8 +40,19 @@ _LABELS = {event.event: event.label for event in (*codex_hooks.EVENTS,
                                                    *codex_hooks.TOOL_EVENTS)}
 
 
-def command(_settings: Mapping[str, object], _env: Mapping[str, str]) -> tuple[str, ...]:
+def command(_settings: Mapping[str, object], env: Mapping[str, str]) -> tuple[str, ...]:
+    """`codex-acp`. npm installs it as a `.cmd` on Windows, which starts only by its path."""
+    if sys.platform == "win32" and (found := shutil.which("codex-acp", path=env.get("PATH"))):
+        return (found,)
     return ("codex-acp",)
+
+
+def own_program(found: str) -> str:
+    """The Codex the adapter is to start. The adapter passes it this launch's hooks as
+    arguments, which npm's `codex.cmd` can't take, so the program behind that is named."""
+    from moxi_turns.codex_appserver import native_program
+
+    return native_program(found)
 
 
 def _config(env: Mapping[str, str]) -> dict:
@@ -76,7 +87,9 @@ def _is_host_hook(group: object) -> bool:
     handlers = group.get("hooks") if isinstance(group, Mapping) else None
     return isinstance(handlers, list) and any(
         isinstance(one, Mapping) and codex_hooks.PING_SCRIPT in str(one.get("command"))
-        and " --hooks " in str(one.get("command")) for one in handlers)
+        # As `form_command` writes it for a POSIX shell and for PowerShell.
+        and any(flag in str(one.get("command")) for flag in (" --hooks ", " '--hooks' "))
+        for one in handlers)
 
 
 def _table(config: dict, name: str) -> dict:
@@ -285,6 +298,7 @@ PROFILE = Profile(
                    shell="powershell" if sys.platform == "win32" else "posix"),
     hooks_all_sessions=True,
     own_cli=(PATH_ENV, "codex"),
+    own_cli_program=own_program,
     mcp=Mcp(reference=reference, bridge=False, shell_filter=True),
     tool_name=tool_name,
     tool_kind=tool_kind,
@@ -303,5 +317,5 @@ PROFILE = Profile(
 
 
 __all__ = ["AIR", "CONFIG_ENV", "MODES", "PATH_ENV", "PROFILE", "SYSTEMS",
-           "command", "doctor_rows", "place", "process_config", "prompt_guard",
-           "reference", "tool_kind", "tool_name"]
+           "command", "doctor_rows", "own_program", "place", "process_config",
+           "prompt_guard", "reference", "tool_kind", "tool_name"]

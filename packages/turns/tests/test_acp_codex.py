@@ -13,6 +13,7 @@ import pytest
 
 from moxi_turns import additions, codex_hooks, codex_tty, doctor
 from moxi_turns.acp import codex, profiles
+from moxi_turns.acp.hookcmd import form_command
 from moxi_turns.acp.host import AcpHost, launch
 from moxi_turns.acp.profiles import HookLaunch, ProcessLaunch
 from moxi_turns.guards import Found, Guard, On
@@ -171,10 +172,12 @@ def test_the_hosts_name_is_a_stamp_of_one_launch():
 
 def test_a_hook_of_a_session_left_by_a_clear_says_nothing_of_the_one_open_now(tmp_path):
     host = AcpHost(codex.PROFILE, cwd=tmp_path)
+    host.session_id = "old"
     host.hook_from("old")
     assert host.hook_heard is True
-    host._left_sessions, host.hook_heard = {"old"}, False  # noqa: SLF001 -- a clear
+    host.session_id, host.hook_heard = "new", False  # a clear
     host.hook_from("old")
+    host.hook_from("a title session the adapter began after the clear")
     assert host.hook_heard is False
     host.hook_from("new")
     assert host.hook_heard is True
@@ -200,14 +203,31 @@ def test_a_guard_that_names_only_acp_kinds_is_judged_at_codexs_hook(
         assert not codex_hooks.refuses(table, {"tool_name": "mcp__x__y", "tool_input": {}})
 
 
-def test_a_launch_inside_a_session_drops_the_outer_hosts_hooks(monkeypatch):
+def test_a_guard_on_a_kind_no_codex_tool_has_is_named_at_launch(tmp_path, capfd):
+    def by_kind(name, *kinds):
+        guard = Guard(name=name, calls={"acp": kinds}, deny="no", on_error="deny")
+        return entry_for(On(Found(f"t.{name}", guard, "py", path="/g.py"), ("list",)),
+                         "codex", 3000, reads_name=True, acp_match=True)
+
+    host = AcpHost(codex.PROFILE, cwd=tmp_path)
+    host.guards = SimpleNamespace(loaded=None, entries=(
+        by_kind("reads", "read", "fetch"), by_kind("runs", "execute", "read"), entry("Bash")))
+    host._say_uncovered()  # noqa: SLF001
+    said = capfd.readouterr().err
+    assert "t.reads name only ACP kinds of call that no tool at Codex's hook has" in said
+    assert "t.runs" not in said and "t.shell" not in said
+
+
+@pytest.mark.parametrize("shell", ["posix", "powershell"])
+def test_a_launch_inside_a_session_drops_the_outer_hosts_hooks(monkeypatch, shell):
     monkeypatch.setattr(codex, "_terminal_answer",
                         lambda _launch: codex_tty.Answer(codex_tty.OFF))
     mine = {"hooks": [{"type": "command", "command": "mine"}]}
     env = {"CODEX_CONFIG": json.dumps({"model": "m", "hooks": {
         "SessionStart": [mine], "state": {"mine": {"trusted_hash": "sha256:mine"}}}})}
     outer = HookLaunch(env, "/run", tuple(
-        (event, f"/bin/moxi-turns-ping {event} --hooks outer --wait-s 3", 9)
+        (event, form_command(["/bin/moxi-turns-ping", event, "--hooks", "outer",
+                              "--wait-s", "3"], shell=shell), 9)
         for event in ("SessionStart", "PreToolUse")), "outer", "Bash")
     codex.place(outer)
     assert "outer" in env["CODEX_CONFIG"]
@@ -245,6 +265,14 @@ def test_the_doctor_asks_the_codex_a_launch_would_run(turns_env, monkeypatch):
 def test_the_doctor_says_which_calls_were_proved_where():
     row = doctor._acp_hook_guard_row(codex.PROFILE)  # noqa: SLF001
     assert "a subagent's call on Linux" in row.detail
+
+
+def test_the_doctors_guard_row_says_what_the_hooks_miss():
+    said = doctor._acp_hook_guard_row(codex.PROFILE).detail  # noqa: SLF001
+    assert "but not text typed into a running shell where the terminal shells row says" in said
+    assert "judges the tools of edit, execute, other and, for any other kind, only" in said
+    muse = doctor._acp_hook_guard_row(profiles.get("muse")).detail  # noqa: SLF001
+    assert "running shell" not in muse and "judges only what Muse asks about" in muse
 
 
 def test_a_lost_ping_stops_the_next_guarded_prompt(tmp_path, monkeypatch):
@@ -332,6 +360,20 @@ def test_the_app_servers_title_and_cleared_sessions_are_owned(tmp_path):
     host = AcpHost(codex.PROFILE, cwd=tmp_path)
     assert host.owns_session("title-session")
     assert not host.owns_session("")
+
+
+def test_on_windows_the_adapter_and_codex_are_named_by_what_npm_installed(
+        tmp_path, monkeypatch):
+    found = {"codex-acp": r"C:\npm\codex-acp.CMD", "codex": r"C:\npm\codex.CMD"}
+    monkeypatch.setattr(codex.shutil, "which", lambda name, **_k: found.get(name))
+    monkeypatch.setattr("moxi_turns.codex_appserver.native_program",
+                        lambda given: given.replace("codex.CMD", "codex.exe"))
+    monkeypatch.setattr(codex, "sys", SimpleNamespace(platform="win32"))
+    assert codex.PROFILE.command({}, {}) == (r"C:\npm\codex-acp.CMD",)
+    host = AcpHost(codex.PROFILE, cwd=tmp_path, env={"PATH": "p"})
+    assert host._cli_env({})["CODEX_PATH"] == r"C:\npm\codex.exe"  # noqa: SLF001
+    monkeypatch.setattr(codex, "sys", SimpleNamespace(platform="linux"))
+    assert codex.PROFILE.command({}, {}) == ("codex-acp",)
 
 
 def test_own_codex_is_default_and_bundled_removes_an_inherited_override(tmp_path, monkeypatch):

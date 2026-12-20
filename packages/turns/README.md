@@ -129,8 +129,10 @@ from that app-server, including its title session, a subagent and a session left
 clear. A deny at a permission ask cancels the turn, for shell commands as for edits. The host
 checks the hook program before every prompt; if it is lost or fails in the middle of a turn,
 Codex runs a covered call with nothing judging it. A Codex you start from a shell of such a
-session is judged by your own Codex config's hook, as from any shell. A session over ACP gives
-no account rate limits.
+session is judged by your own Codex config's hook, as from any shell. A guard that names only
+ACP kinds of call judges Codex's tools of the kinds `edit`, `execute` and `other`; the launch
+names one whose kinds no Codex tool has, which judges a call only when Codex asks about it. A
+session over ACP gives no account rate limits.
 
 With a shell-command guard on, the launch sets `features.unified_exec_tty=false` and asks
 that Codex what took effect. When it stayed off, the session offers guards at the pre-tool
