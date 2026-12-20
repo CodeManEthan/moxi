@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi.owned` gains `tree_problem`, which names the first thing that makes a folder's tree
+  unsafe to remove (a nested mount, an entry on another device, a junction or an entry that
+  can't be read), and `mount_points`, the mounts inside a folder. `TrashLog.retry` now also
+  deletes again an entry whose delete left parts behind. On Windows `delete` clears the
+  read-only attribute that stopped a removal and tries once more.
 - New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
   Moxi file it already loaded differs from the installed copy. The fail-open import
   observer notices updates before later Moxi imports. Installed files are compared on one
