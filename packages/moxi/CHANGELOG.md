@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.16 (2026-12-19)
+
 - `moxi install comms` and `moxi install statusline` now install both from PyPI by name.
   The catalogue this core ships marks no module unreleased any more.
 
