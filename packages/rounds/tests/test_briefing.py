@@ -1,4 +1,4 @@
-"""`brief`: the briefs of an open build's workers, one per slice of a build, one for a
+"""`brief`: the briefs of an open build's workers, one for a build (every slice), one for a
 fix (every open finding, or one brief per group when split) and one for a merge or a
 check, each sized; the build's stage base brief; what each holds, what is refused, and
 that no brief is written over."""
@@ -77,35 +77,46 @@ def fixed_line(round_dir, role):
 
 # -- a build -----------------------------------------------------------------------------
 
-def test_a_build_writes_one_brief_per_slice_in_order_each_marked_and_sized(
-        built, tmp_path):
+def test_a_build_is_one_brief_holding_every_slice_in_order_sized_once(built, tmp_path):
     done = write("build", slices=slices_file(tmp_path, "the log", "the verbs",
                                              "the docs"))
 
-    assert [path.name for path in done.briefs] == [
-        "brief-b1-build-1-s1.md", "brief-b1-build-1-s2.md", "brief-b1-build-1-s3.md"]
-    texts = [path.read_text(encoding="utf-8") for path in done.briefs]
-    for k, text in enumerate(texts, start=1):
-        assert text.startswith('```toml rounds\nstage = "B1"\n```\n\n'
-                               + fixed_line(built, "build") + "\n")
-        assert "1. the log\n2. the verbs\n3. the docs\n" in text
-        assert f"Your slice: {k} of 3." in text
-        assert briefing.STOP_LINE in text
-        assert f"round {ROUND}   stage B1   flow fix" in text
+    assert [path.name for path in done.briefs] == ["brief-b1-build-1.md"]
+    assert done.base.name == "base-b1-1.md"
+    text = done.briefs[0].read_text(encoding="utf-8")
+    assert text.startswith('```toml rounds\nstage = "B1"\n```\n\n'
+                           + fixed_line(built, "build") + "\n")
+    assert f"round {ROUND}   stage B1   flow fix" in text
     base = base_of(built)
-    since = (f"The slices before yours are committed on this branch since the build's "
-             f"base commit {base}: read `git log --stat {base}..HEAD` and their "
-             "sections in b1-build.md before you start.")
-    assert [since in text for text in texts] == [False, True, True]
-    assert [briefing.LAST_SLICE in text for text in texts] == [False, False, True]
+    assert ("## Slices\n\n1. the log\n2. the verbs\n3. the docs\n\n"
+            "Slices already committed on this branch since the build's base commit "
+            f"{base} are done: read `git log --stat {base}..HEAD` and their sections in "
+            "b1-build.md before you start.\n") in text
+    assert "Your slice" not in text and "your slice" not in text
+    assert "Build the slices below, in order, from the design's entry for this stage." in text
+    assert ("After the last slice, close the report with any decision the design left "
+            "open, its weight, and whether it forecloses anything.\n") in text
+    assert (f"{briefing.BUILD_STOP_LINE}\n\n{briefing.FOREGROUND_LINE} "
+            f"{briefing.COMMIT_LINE}") in text
+    assert briefing.STOP_LINE not in text and briefing.FIX_STOP_LINE not in text
     assert [(one["stage"], one["slice"], one["verify"], one["brief"]) for one in
-            sized(built)] == [("B1", None, None, path.name) for path in done.briefs]
+            sized(built)] == [("B1", None, None, "brief-b1-build-1.md")]
+
+
+def test_a_build_brief_takes_the_number_after_earlier_one_slice_briefs(built, tmp_path):
+    for name in ("brief-b1-build-1-s1.md", "brief-b1-build-1-s2.md"):
+        (built / name).write_text("An earlier brief.\n", encoding="utf-8")
+
+    done = write("build", slices=slices_file(tmp_path, "the log"))
+
+    assert (done.base.name, done.briefs[0].name) == ("base-b1-2.md",
+                                                     "brief-b1-build-2.md")
 
 
 def test_a_build_without_slices_or_with_an_empty_file_is_refused(built, tmp_path):
-    with pytest.raises(BadArgument):
+    with pytest.raises(BadArgument, match="a build's brief lists its slices"):
         write("build")
-    with pytest.raises(Refused, match="holds no line"):
+    with pytest.raises(Refused, match="holds no line, and a build's brief lists its slices"):
         write("build", slices=slices_file(tmp_path, "", "  "))
     assert not list(built.glob("brief-*")) and not list(built.glob("base-*"))
 
@@ -124,7 +135,7 @@ def test_the_stage_base_holds_the_block_the_round_files_and_the_repo_asks_only(
     assert "The design's entry for B1." in text
     assert f"`git show {base}:README`" in text
     for absent in ("Brief for round", "```toml rounds", "Your slice", "1. the log",
-                   briefing.STOP_LINE, "Your role"):
+                   briefing.BUILD_STOP_LINE, "Your role"):
         assert absent not in text
     assert all(one["brief"] != done.base.name for one in sized(built))
 
@@ -164,9 +175,9 @@ def test_a_second_call_takes_the_next_number_and_overwrites_nothing(built, tmp_p
     first = write("build", slices=slices_file(tmp_path, "the log"))
     again = write("build", slices=slices_file(tmp_path, "the log"))
 
-    assert first.briefs[0].name == "brief-b1-build-1-s1.md"
+    assert first.briefs[0].name == "brief-b1-build-1.md"
     assert (again.base.name, again.briefs[0].name) == ("base-b1-2.md",
-                                                       "brief-b1-build-2-s1.md")
+                                                       "brief-b1-build-2.md")
     # The same bytes were sized for the same piece already: nothing more is recorded.
     assert again.sized[0].found is True and len(sized(built)) == 1
     assert first.briefs[0].exists() and first.base.exists()
@@ -251,19 +262,25 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def test_help_for_brief_and_rounds_gives_the_one_brief_default(capsys):
+def test_help_for_brief_and_rounds_gives_the_one_brief_build_and_fix(capsys):
     from moxi_rounds import cli as rounds_cli
 
     assert main(["brief", "--help"]) == 0
     brief_help = _flat(capsys.readouterr().out)
     assert "every open finding" in brief_help
     assert "one slice per open finding" not in brief_help
+    assert "one for a build, holding every slice in order" in brief_help
+    assert "one per slice" not in brief_help
     assert main(["--help"]) == 0
     rounds_help = _flat(capsys.readouterr().out)
     assert "every open finding" in rounds_help
+    assert "one for a build, holding every slice in order" in rounds_help
+    assert "one per slice" not in rounds_help
     assert "one per open finding" not in rounds_help
     assert "one per open finding" not in rounds_cli.__doc__
     assert "every open finding" in rounds_cli.__doc__
+    assert "one for a build, holding every slice" in _flat(rounds_cli.__doc__)
+    assert "one per slice" not in _flat(rounds_cli.__doc__)
 
 
 def test_a_fix_reads_a_report_written_before_switches_were_asked_for(built):
@@ -346,8 +363,9 @@ def test_every_role_keeps_to_the_foreground_and_all_but_check_commit_first(
         assert briefing.FOREGROUND_LINE in text, role
         assert (briefing.COMMIT_LINE in text) is (role != "check"), role
     assert "## The foreground\n\n" + briefing.FOREGROUND_LINE in texts["check"]
-    assert (f"{briefing.STOP_LINE}\n\n{briefing.FOREGROUND_LINE} {briefing.COMMIT_LINE}"
-            in texts["build"])
+    for role, stop in (("build", briefing.BUILD_STOP_LINE), ("fix", briefing.FIX_STOP_LINE),
+                       ("merge", briefing.STOP_LINE)):
+        assert f"{stop}\n\n{briefing.FOREGROUND_LINE} {briefing.COMMIT_LINE}" in texts[role]
     for word in ("Claude", "Codex", "Bash", "Monitor", "run_in_background"):
         assert word not in briefing.FOREGROUND_LINE + briefing.COMMIT_LINE
 
@@ -432,13 +450,12 @@ def test_a_stage_that_declared_slices_takes_a_check_brief_only(git_repo, tmp_pat
 
 # -- the command and next ----------------------------------------------------------------
 
-def test_the_command_prints_the_base_then_each_brief(built, tmp_path, capsys):
+def test_the_command_prints_the_base_then_the_one_brief(built, tmp_path, capsys):
     assert main(["brief", ROUND, "B1", "--role", "build", "--slices",
                  str(slices_file(tmp_path, "the log", "the verbs"))]) == 0
 
     assert capsys.readouterr().out.splitlines() == [
-        f"base: {built / 'base-b1-1.md'}", str(built / "brief-b1-build-1-s1.md"),
-        str(built / "brief-b1-build-1-s2.md")]
+        f"base: {built / 'base-b1-1.md'}", str(built / "brief-b1-build-1.md")]
 
 
 def test_the_command_refuses_with_exit_3_and_writes_nothing(built, capsys):
