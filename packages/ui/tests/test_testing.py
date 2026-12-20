@@ -13,6 +13,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 import warnings
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from typing import Any
 import pytest
 from moxi_dev.testing import console_script, short_dir, wait_for
 from moxi_ui import testing as kit
-from moxi_ui.session import LIMIT
+from moxi_ui.session import LIMIT, MAX_AGE
 from moxi_ui.testing import LANDING_PATH, WAIT_S
 from moxi_ui.testing.shell import Session
 from moxi_ui.testing.times import ARRANGEMENTS, TimeArrangement, no_raw_times
@@ -673,11 +674,17 @@ def test_the_clip_check_reads_each_width_with_the_band_hidden_and_shown(ui_page,
 def test_the_stored_sign_in_matches_the_state_a_browser_stores_for_its_own_session(
         ui_browser, ui_contexts, ui_shells, fixture_site):
     shell = ui_shells(site=[fixture_site])
+    # Each expiry is held to the clock around its own sign-in: how long a browser takes to
+    # open between the two says nothing about either. A browser may keep whole seconds.
+    built_from = time.time()
     built = kit._stored_sign_in(shell)
+    built_by = time.time()
     context = ui_contexts(shell, sign_in=False, service_workers="block")
     context.route(kit._another_modules, lambda route: route.abort())
     page = context.new_page()
+    stored_from = time.time()
     shell.sign_in(page)
+    stored_by = time.time()
     stored = context.storage_state()
     page.goto(LANDING_PATH)
 
@@ -686,7 +693,12 @@ def test_the_stored_sign_in_matches_the_state_a_browser_stores_for_its_own_sessi
     [built_key], [stored_key] = built_origin["localStorage"], stored_origin["localStorage"]
     assert built_cookie["value"] != stored_cookie["value"]
     assert built_key["value"] != stored_key["value"]
-    assert abs(built_cookie["expires"] - stored_cookie["expires"]) < 2
+    assert built_from - 1 <= built_cookie["expires"] - MAX_AGE <= built_by + 1
+    assert stored_from - 1 <= stored_cookie["expires"] - MAX_AGE <= stored_by + 1
+    assert built_cookie["sameSite"] == "Strict"
+    if sys.platform == "win32" and ui_browser.browser_type.name == "webkit":
+        # Playwright's WebKit on Windows reports the shell's Strict cookie as "None".
+        built_cookie["sameSite"] = "None"
     built_cookie = {**built_cookie, "value": "session", "expires": 0}
     stored_cookie = {**stored_cookie, "value": "session", "expires": 0}
     built_key = {**built_key, "value": "key"}
