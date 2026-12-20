@@ -12,7 +12,10 @@ A host's entry in the setup's `hosts` holds:
 - `moxi`: the version `moxi --version` gives there, or null for no Moxi;
 - `fail`: `key`, `hostkey` or `connect` to fail as ssh does in that way (exit 255), or
   null;
-- `hang`: true to answer nothing until it is ended.
+- `hang`: true to answer nothing until it is ended;
+- `hup`: a file to append one JSON line to, saying whether SIGHUP is ignored in this
+  stand-in (`ssh`) and in a child it starts as ssh starts its ProxyCommand (`proxy`),
+  before it answers as usual.
 
 A host the setup doesn't hold fails as an unknown host.
 """
@@ -20,6 +23,8 @@ A host the setup doesn't hold fails as an unknown host.
 from __future__ import annotations
 
 import json
+import signal
+import subprocess
 import sys
 import time
 
@@ -41,6 +46,16 @@ SHELL_ANSWERS = {
     "powershell": "%OS%\r\n5\r\n",
     "cmd": "Windows_NT $PSVersionTable.PSVersion.Major\r\n",
 }
+#: A child's program that exits 0 when SIGHUP is ignored in it, and 1 when it isn't.
+HUP_CHILD = ("import signal, sys; "
+             "sys.exit(signal.getsignal(signal.SIGHUP) != signal.SIG_IGN)")
+
+
+def log_hup(path: str) -> None:
+    ignored = {"ssh": signal.getsignal(signal.SIGHUP) == signal.SIG_IGN,
+               "proxy": subprocess.run([sys.executable, "-c", HUP_CHILD]).returncode == 0}
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(ignored) + "\n")
 
 
 def main(argv: list[str]) -> int:
@@ -60,6 +75,8 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(f"ssh: Could not resolve hostname {host}: Name or service not "
                          "known\n")
         return 255
+    if entry.get("hup"):
+        log_hup(entry["hup"])
     if entry.get("hang"):
         time.sleep(120)
         return 0
