@@ -374,7 +374,11 @@ def test_sessions_table_keeps_its_header_line_while_the_rows_scroll(page):
     tab = view_of(panel).locator("[data-part=sessions-tab]")
     table = tab.locator("table[data-table=sessions-tab]")
     box = tab.locator("[data-part=rows]")
-    tab.get_by_role("radiogroup", name="Which sessions").get_by_role("radio", name=re.compile(r"^Last 30 days")).click()
+    # Each chip widens when its count arrives, which moves the ones after it: a press that
+    # began before that can end on another chip, and then picks none.
+    chips = tab.get_by_role("radiogroup", name="Which sessions").get_by_role("radio")
+    expect(chips).to_have_text([re.compile(rf"^{name} \d+$") for name in ("This window", "Running now", "Last 30 days")])
+    chips.last.click()
     expect(table.locator("tbody tr[data-row]").nth(14)).to_be_attached(timeout=15_000)
     expect(table.locator(".badge").first).to_be_visible()
     # Read the range menu and its custom-day inputs before the sticky-header screenshots,
