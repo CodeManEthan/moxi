@@ -67,6 +67,7 @@ DEFAULTS = {
     "check_lock.load_wait_max_s": 0,
     "check_lock.start_free_mib": 0,
     "check_lock.hold_spacing_max_s": 0,
+    "check_lock.between_checks_s": 0,
     "lanes": {},
     "watched_paths_guard.enabled": False,
     "projects": {},
@@ -106,6 +107,7 @@ TYPES = {
     "check_lock.start_spacing_s": "table", "check_lock.load_wait_max_s": "int",
     "check_lock.start_free_mib": "int",
     "check_lock.hold_spacing_max_s": "int",
+    "check_lock.between_checks_s": "int",
     "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
 }
 
@@ -230,7 +232,8 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
         "check_lock.stall_notice_minutes": "minutes",
         "check_lock.workers_max": "test workers", "check_lock.disk_need_mib": "MiB",
         "check_lock.load_wait_max_s": "seconds", "check_lock.start_free_mib": "MiB",
-        "check_lock.hold_spacing_max_s": "seconds"}
+        "check_lock.hold_spacing_max_s": "seconds",
+        "check_lock.between_checks_s": "seconds"}
     assert [(choice["value"], choice["words"]) for choice in
             rows["defaults.ratify"]["choices"]] == [
         ("majors", "the major ones"), ("majors+minors", "major and minor"), ("off", "none")]

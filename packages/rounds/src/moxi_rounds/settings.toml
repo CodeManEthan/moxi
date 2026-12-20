@@ -444,6 +444,15 @@ label = "Longest spacing before a held command"
 line = "0 caps nothing. Read only with start_spacing_s set."
 unit = "seconds"
 
+[check_lock.between_checks_s]
+type = "int"
+default = 0
+doc = "Seconds after a whole check ends in which the runs in the machine's check line that are not whole checks (a pre-check's parts, a plain moxi rounds precheck and moxi rounds line --hold runs) may start ahead of a waiting whole check, as memory and the other limits allow, the run that came first going on through its parts. It opens only when another whole check is waiting as the first ends. It ends early when nothing but whole checks and landers waits or runs, or when the first run waiting can't start, with no other such run holding a place, for a reason that would not hold the waiting whole check too. After it the whole check waits only for what those runs already hold. A lander ignores it, and a check raised above them with moxi rounds line --first does not wait for it. 0 is none. At least 0."
+read = "use"
+label = "Time for other runs between two whole checks"
+line = "0 is none. Opens only when another whole check is waiting."
+unit = "seconds"
+
 [lanes]
 type = "table"
 default = {}

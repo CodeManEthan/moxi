@@ -358,11 +358,14 @@ def test_the_load_gate_is_off_as_shipped(write_config):
     assert read["check_lock.load_wait_max_s"] == 0
     assert read["check_lock.start_free_mib"] == 0
     assert read["check_lock.hold_spacing_max_s"] == 0
+    assert read["check_lock.between_checks_s"] == 0
+    assert checking.lock_limits(read).between_checks_s == 0
 
 
 def test_the_load_gate_reads_as_set_with_the_lowest_load_first(write_config):
     write_config('[check_lock]\nstart_spacing_s = { "15" = 30, "9.5" = 0.5, 18 = 120 }\n'
-                 "load_wait_max_s = 5400\nstart_free_mib = 10000\nhold_spacing_max_s = 30\n")
+                 "load_wait_max_s = 5400\nstart_free_mib = 10000\nhold_spacing_max_s = 30\n"
+                 "between_checks_s = 600\n")
     read = settings.load()
     assert settings.start_spacing(read["check_lock.start_spacing_s"]) == (
         (9.5, 0.5), (15.0, 30.0), (18.0, 120.0))
@@ -370,6 +373,8 @@ def test_the_load_gate_reads_as_set_with_the_lowest_load_first(write_config):
     assert read["check_lock.start_free_mib"] == 10000
     assert read["check_lock.hold_spacing_max_s"] == 30
     assert checking.lock_limits(read).hold_spacing_max_s == 30
+    assert read["check_lock.between_checks_s"] == 600
+    assert checking.lock_limits(read).between_checks_s == 600
 
 
 @pytest.mark.parametrize("text, key, problem", [
@@ -389,6 +394,9 @@ def test_the_load_gate_reads_as_set_with_the_lowest_load_first(write_config):
     ("start_free_mib = true", "check_lock.start_free_mib", None),
     ("hold_spacing_max_s = -1", "check_lock.hold_spacing_max_s", "at least 0"),
     ("hold_spacing_max_s = 1.5", "check_lock.hold_spacing_max_s", None),
+    ("between_checks_s = -1", "check_lock.between_checks_s", "at least 0"),
+    ("between_checks_s = true", "check_lock.between_checks_s", None),
+    ("between_checks_s = 1.5", "check_lock.between_checks_s", None),
 ])
 def test_the_load_gate_refuses_what_cant_be_read(text, key, problem):
     error = refusal(f"[check_lock]\n{text}\n")

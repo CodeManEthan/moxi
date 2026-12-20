@@ -1060,7 +1060,9 @@ class Limits:
     the lowest load first; none reads no load), how long a ticket may wait before the load alone holds nothing
     (`load_wait_max_s`, 0 for never), the free memory there must be
     (`start_free_mib`, 0 for no floor) and the most seconds the spacing holds a held
-    command (`hold_spacing_max_s`, 0 for all of it). `problem` is set while
+    command (`hold_spacing_max_s`, 0 for all of it); and the seconds after a whole check
+    ends in which runs that are not whole checks may start ahead of a waiting one
+    (`between_checks_s`, 0 for none). `problem` is set while
     the settings can't be read: the figures are then the last good ones.
     `pressure_problem` is why the core's config can't be read while no figure read from
     it before stands: while places follow memory no run then starts beside others."""
@@ -1080,6 +1082,7 @@ class Limits:
     load_wait_max_s: int = 0
     start_free_mib: int = 0
     hold_spacing_max_s: int = 0
+    between_checks_s: int = 0
     pressure_max: float = 0.0
     problem: str | None = None
     pressure_problem: str | None = None
