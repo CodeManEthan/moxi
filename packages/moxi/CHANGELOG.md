@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The core now records the exact text, declaration digest, resolved program and time of
+  every module daemon and timer write in `unit-writes.json`; uninstall removes that
+  module's rows. A yes to one of install's four timer questions is marked only when the
+  terminal person test holds and only for the declaration the question showed.
+- New `moxi.units.written(module, name)`, `program(ref)` and
+  `put_back(module, name, keep=...)` expose the write record, read the effective program
+  past Moxi's unchanged run gate, and copy every affected file before restoring the
+  recorded program. Systemd keeps non-program drop-in lines and leaves system drop-ins
+  alone; launchd and Task Scheduler restore the whole plist or task.
+
 ## 0.1.15 (2026-12-19)
 
 - On Windows, Moxi commands started together on a new machine no longer fail with

@@ -64,8 +64,8 @@ from ._backend import ApplyIO, ReadError, Rendered, RenderError, Schedule, Spec,
 from ._fence import Fence, Ran, default_runner, task_refs_env
 from ._home import home_tag
 from ._types import (
-    TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, Program, SearchPath,
-    UnitChange, UnitState, Wrapped, Written)
+    TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, Program, PutBack,
+    SearchPath, UnitChange, UnitState, Wrapped, Written)
 
 #: The task folder that is moxi's namespace on this backend.
 TASK_DIR = "\\Moxi\\"
@@ -763,6 +763,39 @@ class SchtasksBackend:
                     recorded = _task_argv(text)
                     break
         return Program(ref, self.name, past_gate(argv, recorded))
+
+    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
+        """Copy the exported task XML, then register the whole recorded task again."""
+        from .. import files
+        from ._written import copy_before, past_gate
+
+        task = self.ids(written.module, written.name, written.kind)[0]
+        saved = next(((path, text) for path, text in written.files if path.suffix == ".xml"),
+                     None)
+        if saved is None:
+            return PutBack(written.module, written.name, self.name,
+                           problem="the write record has no task XML")
+        saved_path, saved_text = saved
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return PutBack(written.module, written.name, self.name, problem=ran.failure())
+        current = _task_argv(ran.stdout)
+        recorded = _task_argv(saved_text)
+        if current is None or recorded is None:
+            return PutBack(written.module, written.name, self.name,
+                           problem=f"{task} has no readable Exec action")
+        if past_gate(current, recorded) == written.program:
+            return PutBack(written.module, written.name, self.name)
+        copies, problem = copy_before(((saved_path, ran.stdout.encode("utf-16")),), keep)
+        if problem is not None:
+            return PutBack(written.module, written.name, self.name, copies=copies,
+                           problem=problem)
+        files.atomic_write(saved_path, saved_text.encode("utf-16"), mode=0o600)
+        ran = fence.run("/create", task, str(saved_path))
+        if not ran.ok:
+            return PutBack(written.module, written.name, self.name, copies, (saved_path,),
+                           problem=ran.failure())
+        return PutBack(written.module, written.name, self.name, copies, (saved_path,))
 
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 

@@ -135,6 +135,29 @@ class Program:
 
 
 @dataclass(frozen=True)
+class PutBack:
+    """Files copied and restored by ``moxi.units.put_back``.
+
+    ``copies`` are the backup paths made before any change. ``restored`` are the unit
+    files changed. ``left`` are files Moxi could not change, such as a systemd drop-in
+    outside this account's unit folder. ``problem`` names a failed copy or supervisor
+    step; a copy failure leaves every unit file unchanged.
+    """
+
+    module: str
+    name: str
+    backend: str | None
+    copies: tuple[Path, ...] = ()
+    restored: tuple[Path, ...] = ()
+    left: tuple[Path, ...] = ()
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
+
+
+@dataclass(frozen=True)
 class Acted:
     """What one act (`start`, `stop`, `restart`, `enable`, `disable`, `wrap`, `unwrap`)
     did on one unit. `module` is None for a foreign unit."""

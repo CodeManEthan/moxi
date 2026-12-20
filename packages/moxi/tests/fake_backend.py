@@ -615,6 +615,12 @@ class FakeBackend:
 
         return Program(ref, self.name, problem="the fake backend reads no program")
 
+    def put_back(self, written, keep: Path, fence: Fence):
+        from moxi.units import PutBack
+
+        return PutBack(written.module, written.name, self.name,
+                       problem="the fake backend puts no program back")
+
     def log(self, unit: UnitRef) -> str | None:
         if unit.kind == "socket":
             return "journalctl --user " + " ".join(f"-u {i}" for i in unit.ids)

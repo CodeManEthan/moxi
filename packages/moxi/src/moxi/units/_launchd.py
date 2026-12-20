@@ -74,8 +74,8 @@ from ._backend import (
 from ._fence import Fence, Ran
 from ._fence import argv as _argv
 from ._home import home_tag
-from ._types import (Acted, Definition, Program, SearchPath, UnitChange, UnitState, Wrapped,
-                     Written)
+from ._types import (Acted, Definition, Program, PutBack, SearchPath, UnitChange, UnitState,
+                     Wrapped, Written)
 
 #: The mark's comment, around `<module>/<name>`.
 MARK = "<!-- moxi unit: {} -->"
@@ -627,6 +627,29 @@ class LaunchdBackend:
                     recorded = tuple(value)
                 break
         return Program(ref, self.name, past_gate(tuple(argv), recorded))
+
+    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
+        """Copy and restore the whole plist when its program changed."""
+        from .. import files
+        from ._written import copy_before
+
+        ref = self.ids(written.module, written.name, written.kind)[0]
+        current = self.program(ref, fence, written)
+        if not current.ok:
+            return PutBack(written.module, written.name, self.name, problem=current.problem)
+        if current.argv == written.program:
+            return PutBack(written.module, written.name, self.name)
+        saved = next((text for path, text in written.files if path.suffix == ".plist"), None)
+        if saved is None:
+            return PutBack(written.module, written.name, self.name,
+                           problem="the write record has no launchd plist")
+        path = self.plist(ref)
+        copies, problem = copy_before(((path, None),), keep)
+        if problem is not None:
+            return PutBack(written.module, written.name, self.name, copies=copies,
+                           problem=problem)
+        files.atomic_write(path, saved.encode("utf-8"), mode=0o644)
+        return PutBack(written.module, written.name, self.name, copies, (path,))
 
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 

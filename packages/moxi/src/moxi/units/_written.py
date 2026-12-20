@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -117,6 +118,36 @@ def past_gate(argv: tuple[str, ...], recorded: tuple[str, ...] | None) -> tuple[
     if not (direct or module) or argv[:divider + 1] != recorded[:divider + 1]:
         return argv
     return argv[divider + 1:]
+
+
+def copy_before(sources: tuple[tuple[Path, bytes | None], ...], keep: Path
+                ) -> tuple[tuple[Path, ...], str | None]:
+    """Copy every source into ``keep`` before a caller changes any of them.
+
+    ``None`` data copies the source file whole with metadata. Bytes are an exported
+    supervisor definition and are written as the copy. Partial copies may remain after a
+    failure, but callers make no unit change when ``problem`` is not None.
+    """
+    copies: list[Path] = []
+    try:
+        keep.mkdir(parents=True, exist_ok=True)
+        for source, data in sources:
+            copy = keep / source.name
+            if copy in copies or copy.exists():
+                place = 2
+                while (keep / f"{place}-{source.name}").exists():
+                    place += 1
+                copy = keep / f"{place}-{source.name}"
+            if data is None:
+                shutil.copy2(source, copy)
+            else:
+                from .. import files
+
+                files.atomic_write(copy, data, mode=0o600)
+            copies.append(copy)
+    except OSError as exc:
+        return tuple(copies), f"could not copy {source} before changing it: {exc}"
+    return tuple(copies), None
 
 
 def forget(module: str) -> None:

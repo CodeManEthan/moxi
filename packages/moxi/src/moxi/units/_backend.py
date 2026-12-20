@@ -70,8 +70,8 @@ from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
 from ._types import (
-    Acted, Applied, Definition, PathSource, Program, SearchPath, UnitChange, UnitState,
-    Wrapped, Written)
+    Acted, Applied, Definition, PathSource, Program, PutBack, SearchPath, UnitChange,
+    UnitState, Wrapped, Written)
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -692,6 +692,10 @@ class Backend(Protocol):
         A Moxi run gate is removed only when it is byte-for-word the gate in ``written``.
         A failed or missing read gives a ``Program`` with ``problem`` set.
         """
+        ...
+
+    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
+        """Copy every file before changing it, then restore ``written.program``."""
         ...
 
     def log(self, unit: UnitRef) -> str | None:
