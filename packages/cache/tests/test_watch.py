@@ -1412,16 +1412,16 @@ def test_an_unreadable_env_leaves_it_to_the_transcript_then_to_age(tmp_path):
     assert uncovered_now() == [{"session": C, "pid": 79, "folder": None}]
 
 
-def test_startless_sessions_need_a_readable_unlisted_folder_and_a_turns_entry(tmp_path):
-    folders = {77: tmp_path / "other", 78: tmp_path / "spare", 79: None}
+def test_startless_sessions_need_a_readable_unlisted_claude_dir_and_a_turns_entry(tmp_path):
+    claude_dirs = {77: tmp_path / "other", 78: tmp_path / "spare", 79: None}
     w, _fake, _listed, _homes = several(
         tmp_path, {"main": [], "spare": []}, started=lambda pid: None,
-        claude_dir=folders.get,
+        claude_dir=claude_dirs.get,
         hosted=Hosted([watch.Live(77, A), watch.Live(78, B), watch.Live(79, C)]))
 
     w.tick()
     assert uncovered_now() == [{"session": A, "pid": 77,
-                                "folder": str(folders[77])}]
+                                "folder": str(claude_dirs[77])}]
 
     w.hosted.live = RuntimeError("probe failed")
     w._ask_turns = True
@@ -1430,20 +1430,20 @@ def test_startless_sessions_need_a_readable_unlisted_folder_and_a_turns_entry(tm
 
 
 @pytest.mark.parametrize("before", ["other", "spare"])
-def test_a_startless_pid_that_passes_to_another_session_gets_that_sessions_folder(
+def test_a_startless_pid_that_passes_to_another_session_gets_that_sessions_claude_dir(
         tmp_path, before):
-    folders = {77: tmp_path / before}
+    claude_dirs = {77: tmp_path / before}
     w, _fake, _listed, _homes = several(
         tmp_path, {"main": [], "spare": []}, started=lambda pid: None,
-        claude_dir=folders.get, hosted=Hosted([watch.Live(77, A)]))
+        claude_dir=claude_dirs.get, hosted=Hosted([watch.Live(77, A)]))
     w.tick()
     assert [e["session"] for e in uncovered_now()] == ([A] if before == "other" else [])
 
-    folders[77] = tmp_path / "third"
+    claude_dirs[77] = tmp_path / "third"
     w.hosted.live = [watch.Live(77, B)]
     w._ask_turns = True
     w.tick()
-    assert uncovered_now() == [{"session": B, "pid": 77, "folder": str(folders[77])}]
+    assert uncovered_now() == [{"session": B, "pid": 77, "folder": str(claude_dirs[77])}]
 
 
 def test_an_uncovered_session_goes_with_its_process_whatever_turns_says(tmp_path):
