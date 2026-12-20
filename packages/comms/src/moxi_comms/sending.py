@@ -21,7 +21,7 @@ from moxi import exit as moxi_exit
 from moxi import modules
 
 from . import (attribution, cache, chat_address, claimfile, claimhold, config, constants, directory,
-               machine_line, policy, wire)
+               machine_line, policy, wire, words)
 from . import asks as asks_mod
 from .membership import sessions_of
 from .claimhold import AdapterMismatch, ClaimUnreachable
@@ -955,9 +955,10 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
     Every refusal is made by `_send_checks`, in its one order, before anything is
     posted; this function composes, posts and prints what the checks planned. Two
     refusals follow the checks here, because they need the composed bodies and the
-    credential: a message too long to send at all (`_bodies`) and a credential that will
-    not resolve. `--check` runs all of this and stops right before the post
-    (`_say_would_send`), so it refuses wherever send would, in send's words.
+    credential: a message `_bodies` refuses (too long to send at all, or ending in a
+    words line) and a credential that will not resolve. `--check` runs all of this and
+    stops right before the post (`_say_would_send`), so it refuses wherever send would,
+    in send's words.
 
     `author` is `moxi comms reply`'s: the referent's author, from which `_reply_targets` takes
     the recipients now that the sender is known, and says the "replying to" line. A reply
@@ -994,7 +995,7 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
                      interrupt=plan.interrupt, expires_at=expires_at, tail=plan.tail,
                      **plan.marks)
     if bodies is None:
-        return _REFUSED             # over the cap; _bodies said why
+        return _REFUSED             # _bodies said why
     token = None
     if operator_id is not None:
         try:
@@ -2803,7 +2804,8 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
             thread_mark: str | None = None, interrupt: bool = False,
             expires_at: int | None = None, tail: str = "") -> list[str] | None:
     """The postable body for one `send`, as a one-item list, or None when it is over
-    the cap and refused; the refusal is printed here.
+    the cap, or its text or `tail` ends in a words line, and refused; the refusal is
+    printed here.
 
     The record seam declares `max_content_length`, the one cap on one message
     (`record.MAX_CONTENT_LENGTH`). Comms does not split: over the cap, nothing is sent.
@@ -2819,6 +2821,13 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
                                     open_mark=open_mark, cap=cap, no_cap=no_cap,
                                     thread_mark=thread_mark, interrupt=interrupt,
                                     expires_at=expires_at)
+    if words.parse(args.text) or words.parse(f"{args.text}{tail}"):
+        _refuse(ctx, "words-line",
+                f"that message ends in a {words.SIGIL} line, the line that carries the "
+                "operator's exact words, and comms doesn't take one typed into a "
+                "message's text. Nothing was sent. Leave the line out, or put a line of "
+                "your own after it if you are only showing it.")
+        return None
     body = f"{line}\n{args.text}{tail}"
     limit = ctx.record.max_content_length
     if len(body) <= limit:

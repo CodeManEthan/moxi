@@ -50,6 +50,7 @@ def test_the_defaults_with_no_file():
     assert cfg.policy.queue_owner == ""
     assert cfg.policy.heads_up_to == ""
     assert cfg.policy.directors == ("fleet-lead",)
+    assert cfg.words.senders == ()
     assert cfg.provision.operator == "operator"
     assert cfg.block is False
     assert cfg.codex == cfg.opencode == {"defaults": {}, "agents": {}}
@@ -88,6 +89,9 @@ directors = ["boss@global", "lead@acme", "boss"]
 [provision]
 operator = "alice"
 
+[words]
+from = ["desk@global", "relay@acme", "desk"]
+
 [delivery]
 expiry = "6h"
 
@@ -121,6 +125,7 @@ def test_the_file_sets_every_table(monkeypatch):
     assert cfg.policy.queue_owner == "boss"
     assert cfg.policy.heads_up_to == "watcher@acme"
     assert cfg.policy.directors == ("boss", "lead@acme")
+    assert cfg.words.senders == ("desk", "relay@acme")
     assert cfg.provision.operator == "alice"
     assert (cfg.delivery.expiry, cfg.delivery.expiry_seconds) == ("6h", 21600)
     assert cfg.codex["defaults"] == {"sandbox": "workspace-write"}
@@ -179,6 +184,9 @@ BAD_FILES = [
     ('[policy]\ndirectors = ["bad name"]\n', "policy.directors"),
     ('[policy]\ndirectors = ["lead@"]\n', "policy.directors"),
     ('[policy]\ndirectors = [3]\n', "policy.directors"),
+    ('[words]\nfrom = ["bad name"]\n', "words.from"),
+    ('[words]\nfrom = ["lead@"]\n', "words.from"),
+    ('[words]\nfrom = [3]\n', "words.from"),
     ("[provision]\nslots = 0\n", "provision.slots"),
     ("[replay]\nmessages = 0\n", "replay.messages"),
     ("[replay]\nhours = -1\n", "replay.hours"),

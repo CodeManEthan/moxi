@@ -944,6 +944,45 @@ token. A sandbox that denies an agent the token store but lets it read comms'
   the token store and post with it, so the send box gives it nothing new while the rule
   above holds.
 
+## The operator's words in a message
+
+When an agent passes on what you said, a reader can't tell your words from the agent's
+account of them. A message can carry your exact words apart from its text, on its last
+line:
+
+```text
+::words {"said": ["Yes, B first."], "asked": "Which lands first, A or B?"}
+```
+
+`said` is 1 to 8 quotes, each exactly as you said it, and `asked`, optional, is the
+question as it was put to you. None holds a line break, and together they are at most
+1,800 characters. Only the message's last non-empty line counts, and a line that isn't
+exactly this shape is ordinary text. The reader sees the line as it is.
+
+Comms API interface 8 reads it: `moxi_comms.api.operator_words(message_id)` answers the
+quotes and the question when the message's sender may carry your words, and otherwise why
+they don't count. They count from:
+
+- the connector's name (`[connector] identity`), and the names in `[words] from`, which is
+  empty by default. The message has to be verified, and the name has to have been bound
+  as a standing identity when it was sent. Making a name standing later changes no older
+  message.
+- you, from a message sent under the operator's name.
+
+No command, tool or page of comms writes the line in this version, and every send refuses
+a message whose own text ends in one.
+
+**What it doesn't prove.** The line is text, and comms knows only who sent the message.
+
+- Any process running as you can read your comms token, so it can post a message under
+  your name with a words line you never said.
+- A standing name isn't held for its usual session. While nobody holds it, any session
+  launched under it sends as that name, and its words lines count.
+- A relay can put its own account in `said`. comms can't tell that from a quote.
+
+So a program that keeps the words should keep the message's id beside them, which lets you
+look up where they came from.
+
 ## Configuration and files
 
 Nothing needs configuring for the default path. Everything that can be set, every
