@@ -444,9 +444,9 @@ GitHub Copilot CLI runs on this target alone. Its mode takes `model`, `effort` a
 `session_mode`, a posture row that says when Copilot asks before a tool runs;
 `allow-all` and `autopilot` ask nobody, so they need `--off-posture` unless your defaults
 set them. A launch that should ask is refused while `COPILOT_ALLOW_ALL` is set, which
-would turn the asking off unseen. A covered launch is refused before Copilot starts when
-workflow scripts are enabled through Copilot's visible settings, feature-flags variable
-or `acp.commands` words.
+would turn the asking off unseen. While a guard covers a shell command or a file write, a
+launch is refused before Copilot starts when workflow scripts are enabled through Copilot's
+visible settings, feature-flags variable or `acp.commands` words.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in

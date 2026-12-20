@@ -191,7 +191,7 @@ class Profile:
     #: turns' plugin judges them in such a launch.
     guard_gaps: Callable[[ProcessLaunch], tuple[Mapping[str, str], bool]] | None = None
     #: What the guards cannot judge under the person's environment, or None.
-    guard_gap: Callable[[Mapping[str, str]], str | None] | None = None
+    guard_gap: Callable[[Mapping[str, str], tuple[str, ...]], str | None] | None = None
     #: The tool name a question is judged as at the ask step.
     question_tool: str | None = None
     #: What a deny answers when no `reject_once` option is offered.
@@ -208,8 +208,9 @@ class Profile:
     modes: Mapping[str, str | Mapping[str, str]] = field(default_factory=dict)
     #: Whether the host sets the model again after a session opens.
     resend_model: bool = False
-    #: How long the harness may take to open a session, in seconds.
-    open_timeout_s: float = 30
+    #: How long the harness may take to open a session, in seconds, where it needs longer
+    #: than any other step of a start.
+    open_timeout_s: float | None = None
     #: The subagent an update belongs to, where the harness marks it on the update.
     agent_of: Callable[[Mapping[str, object]], str | None] | None = None
     #: Whether a tool call starts a subagent that may outlive it.

@@ -19,7 +19,7 @@ from moxi_turns.acp import copilot, profiles
 from moxi_turns.acp import host as acp_host
 from moxi_turns.acp.profiles import HookLaunch, HookUnplaced, ProcessLaunch
 from moxi_turns.additions import McpServer
-from moxi_turns.guards import Found, Guard, Loaded, On, removal
+from moxi_turns.guards import GUARDS, Found, Guard, Loaded, On, removal
 from moxi_turns.guards import run as guard_run
 
 FAKE = str(Path(__file__).with_name("fake_copilot_acp.py"))
@@ -295,7 +295,8 @@ def test_post_tool_maps_copilots_result_and_subagent(start, monkeypatch):
         "tool_result": {"ok": True}}})
     assert seen == [("Write", {"tool_use_id": "u1", "agent_id": "child-1",
                                 "tool_input": {"path": "w.txt"},
-                                "tool_response": {"ok": True}})]
+                                "tool_response": {"ok": True},
+                                "tool_io_dropped": False})]
     assert json.loads(reply["line"])["additionalContext"] == "remember this"
 
 
@@ -316,6 +317,50 @@ def test_the_ping_carries_copilots_result_to_the_after_tool_rows(start, monkeypa
     assert (tool, given["tool_input"], given["tool_response"]) == (
         "Write", {"path": "w.txt"}, {"ok": True})
     assert "remember this" in said.stdout
+
+
+def test_a_call_too_big_for_the_ping_says_its_input_and_result_were_dropped(
+        start, monkeypatch):
+    host, endpoint = start()
+    seen = []
+    monkeypatch.setattr(endpoint, "after_tool", lambda _tool, **kw: seen.append(kw))
+    host.hook_server.answer({"event": "PostToolUse", "input": {
+        "session_id": host.session_id, "tool_name": "Write", "tool_io_dropped": True}})
+    [given] = seen
+    assert (given["tool_input"], given["tool_response"], given["tool_io_dropped"]) == (
+        None, None, True)
+
+
+@pytest.mark.parametrize("text, by, refused", [
+    ("any questions for me?", "page", False),
+    ("carry on", "page", True),
+    ("any questions for me?", "comms", True),
+])
+def test_question_mode_judges_by_what_the_person_typed_this_turn(start, text, by, refused):
+    [mode] = [one for one in GUARDS if one.name == "question-mode"]
+    host, endpoint = start(guard=mode)
+    endpoint.deliver("hang", by="page")
+    until(lambda: host._pending is not None)  # noqa: SLF001
+    host._prompts = [(by, text)]  # noqa: SLF001 -- the fake reads its orders from the prompt
+    said = host.pre_tool({"tool_name": "AskUserQuestion", "tool_input": {"questions": []}})
+    assert ("deny" in said) is refused
+
+
+def test_a_turns_prompt_and_its_sender_are_kept_for_its_judges(start):
+    host, endpoint = start()
+    endpoint.deliver("hang", by="page")
+    assert until(lambda: host._pending is not None)  # noqa: SLF001
+    assert host._prompts == [("page", "hang")]  # noqa: SLF001
+
+
+def test_the_workflow_switch_in_the_command_words_is_named_at_launch(
+        start, capfd, monkeypatch):
+    monkeypatch.setattr(profiles.Profile, "argv", lambda _self, _settings, _env: (
+        sys.executable, FAKE, "--experimental"))
+    start(guard=Guard(name="nested", calls={"copilot": ("Agent",)}, deny="no"))
+    said = capfd.readouterr().err
+    assert "acp.commands for Copilot includes --experimental" in said
+    assert copilot.WORKFLOW_NOTE in said
 
 
 def test_a_stop_follow_up_is_not_sent_after_the_hook_is_lost(start, monkeypatch):
@@ -361,6 +406,54 @@ def test_a_turn_the_agent_begins_is_opened_and_closed_by_its_events(start, monke
     assert until(lambda: len(seen) == 2) and seen[1] == ("answer", "by itself")
 
 
+def turn_ends(endpoint, monkeypatch):
+    """How each turn ended, in order, beside the real endings."""
+    seen, real = [], endpoint.turn_ended
+    monkeypatch.setattr(endpoint, "turn_ended",
+                        lambda t, how, **k: (seen.append(how), real(t, how, **k)))
+    return seen
+
+
+def test_a_cancelled_turn_the_agent_began_ends_aborted(start, monkeypatch):
+    host, endpoint = start()
+    seen = turn_ends(endpoint, monkeypatch)
+    host._signal("turn-start", None, host.session_id)  # noqa: SLF001
+    assert host.cancel() == "sent"
+    host._signal("turn-end", None, host.session_id)  # noqa: SLF001
+    assert seen == ["aborted"]
+
+
+def test_a_turn_the_agent_began_with_no_hook_heard_ends_the_session(start, monkeypatch):
+    host, endpoint = start(guard=DENY)
+    seen = turn_ends(endpoint, monkeypatch)
+    host.hook_heard = False
+    host._signal("turn-start", None, host.session_id)  # noqa: SLF001
+    host._check_hooks("tool_call")  # noqa: SLF001
+    host._signal("turn-end", None, host.session_id)  # noqa: SLF001
+    assert seen == ["error"] and until(lambda: endpoint.is_gone)
+
+
+def test_a_turn_that_begins_while_a_response_is_late_is_opened(start, monkeypatch):
+    host, endpoint = start()
+    monkeypatch.setattr(acp_host, "IDLE_WAIT_S", 30)
+    delivery = endpoint.deliver("shell", by="test")
+    assert until(lambda: host._idle_timer is not None)  # noqa: SLF001
+    first = host._turn_id  # noqa: SLF001
+    host._signal("turn-start", None, host.session_id)  # noqa: SLF001
+    assert endpoint.wait(delivery.id, "ended", 10).outcome == "answer"
+    assert host._turn_self_started and host._turn_id not in (None, first)  # noqa: SLF001
+
+
+def test_a_foreground_subagent_is_done_when_its_turn_is(start):
+    host, endpoint = start()
+    endpoint.deliver("hang", by="test")
+    assert until(lambda: host._pending is not None)  # noqa: SLF001
+    host._signal("turn-start", "child-1", host.session_id)  # noqa: SLF001
+    assert any(a.busy for a in host.agents().entries)
+    host._signal("turn-end", None, host.session_id)  # noqa: SLF001
+    assert not any(a.busy for a in host.agents().entries)
+
+
 def test_without_events_the_response_ends_the_turn(start):
     _, endpoint = start(env={"FAKE_COPILOT_NO_EVENTS": "1"})
     assert "turn-end" in endpoint.capabilities
@@ -387,7 +480,7 @@ def test_the_mode_and_model_are_set_and_read_back(start):
     host, _ = start(mode="allow-all", model="m2")
     assert record(host)["posture"] == copilot.MODES["allow-all"]
     assert host.options()[2]["currentValue"] == "m2"
-    with pytest.raises(Exception, match="did not take mode"):
+    with pytest.raises(Exception, match="runs in mode '.*', not the '.*' this launch asked for"):
         start(mode="plan", env={"FAKE_COPILOT_KEEPS": "1"})
     with pytest.raises(Exception, match="did not take model 'm2'"):
         start(model="m2", env={"FAKE_COPILOT_KEEPS": "1"})

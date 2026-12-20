@@ -217,6 +217,8 @@ class AcpHost(Harness):
         self._signal_heard = False
         self._cancel_sent = False
         self._stop_passed = False
+        #: The current turn's prompts with their origins, for a guard that reads them.
+        self._prompts: list[tuple[str | None, str]] = []
         self._background = False
         self._busy_tries = 0
         self.name = profile.name
@@ -308,9 +310,6 @@ class AcpHost(Harness):
             print(f"moxi-turns-acp-host: {', '.join(by_kind)} name only ACP kinds of call, "
                   f"and {self.profile.title}'s hook gives no kind, so they judge a call only "
                   f"when {self.profile.title} asks about it", file=sys.stderr, flush=True)
-        if self.profile.guard_gap is not None and self._covering() \
-                and (gap := self.profile.guard_gap(self.env)):
-            print(f"moxi-turns-acp-host: {gap}", file=sys.stderr, flush=True)
 
     def _not_covering(self) -> list[str]:
         """The guards that are on and name no tool of this harness."""
@@ -335,7 +334,7 @@ class AcpHost(Harness):
         try:
             return self._start()
         except Exception as exc:
-            if isinstance(exc, TimeoutError):
+            if isinstance(exc, TimeoutError) and not str(exc):
                 raise ProtocolError(f"{self.profile.title} gave no answer in time while its "
                                     "session was starting") from exc
             why = self._why_refused(exc)
@@ -495,6 +494,9 @@ class AcpHost(Harness):
                 guards=self.guards.entries if self.guards is not None else ())
             if (why := self.profile.guard_check(guarded)) is not None:
                 raise ValueError(why)
+        if self.profile.guard_gap is not None and self._covering() \
+                and (gap := self.profile.guard_gap(self.env, argv)):
+            print(f"moxi-turns-acp-host: {gap}", file=sys.stderr, flush=True)
         agent_env = self._configure(argv, servers)
         self._serve_plugin(agent_env)
         argv = (*argv, *self._register_hooks(agent_env))
@@ -763,10 +765,11 @@ class AcpHost(Harness):
     def _open_call(self, method: str, params: dict):
         """Open a session: within the start's own limit, or as any other call once the
         first session is up."""
+        wait_s = STEP_WAIT_S if self.profile.open_timeout_s is None \
+            else self.profile.open_timeout_s
         if self._started:
-            return self._call(method, params, timeout_s=self.profile.open_timeout_s)
-        return self._start_call(method, params,
-                                max(self.profile.open_timeout_s, self._start_left_s()))
+            return self._call(method, params, timeout_s=wait_s)
+        return self._start_call(method, params, max(wait_s, self._start_left_s()))
 
     def _hooks_registered(self) -> bool:
         hooks = self.profile.hooks
@@ -858,6 +861,7 @@ class AcpHost(Harness):
             self._turn_activity = False
             self._turn_self_started = False
             self._stop_held = False
+            self._prompts = [(delivery.by, delivery.text)]
             self._stop_passed = self._cancel_sent = False
             self._answer = []
             self.chat_delivery(delivery, "delivered")
@@ -987,6 +991,7 @@ class AcpHost(Harness):
                 with self._lock:
                     self._stop_held = True
                 self.endpoint.prompt(reason, "stop", opens=False)
+                self._prompts.append(("stop", reason))
                 self._chat.add("moxi", text=reason, event="stop-held",
                                session_id=self.session_id, turn_id=self._turn_id)
                 self._send_prompt(reason, None)
@@ -1028,6 +1033,7 @@ class AcpHost(Harness):
             self._turn_id = None
             self._delivery_id = None
             self._turn_activity = False
+            self._turn_self_started = False
             self._stop_held = False
             self._stop_passed = self._cancel_sent = False
             self._last_closed_at = time.monotonic()
@@ -1227,7 +1233,7 @@ class AcpHost(Harness):
     def pre_tool(self, frame: dict) -> dict:
         """One call before it runs, from turns' hook or plugin: this host's call-step
         guards judge it."""
-        from moxi_turns.guards import ToolCall
+        from moxi_turns.guards import Prompt, ToolCall
         from moxi_turns.guards.run import decide
 
         tool = frame.get("tool_name")
@@ -1254,11 +1260,13 @@ class AcpHost(Harness):
         if not found.ask:
             return {}
         cwd = frame.get("cwd")
+        with self._lock:
+            prompts = tuple(Prompt(by, text) for by, text in self._prompts)
         call = ToolCall(
             harness=self.name, session_id=self.session_id, agent_id=agent_id, tool=tool,
             tool_use_id=frame.get("tool_use_id") or None, input=given,
             cwd=cwd if isinstance(cwd, str) and os.path.isabs(cwd) else self.cwd,
-            env=self.endpoint.env)
+            env=self.endpoint.env, prompts=prompts)
         answer = self.guards.ask(call, found.ask, step="call")
         if answer.deny is not None:
             return {"deny": answer.deny}
@@ -1277,14 +1285,15 @@ class AcpHost(Harness):
             tool,
             tool_use_id=frame.get("tool_use_id") or None,
             agent_id=agent_id if isinstance(agent_id, str) and agent_id else None,
-            tool_input=dict(given) if isinstance(given, dict) else {},
+            tool_input=dict(given) if isinstance(given, dict) else None,
             tool_response=result,
+            tool_io_dropped=frame.get("tool_io_dropped") is True,
         )
         return {"context": text} if text else {}
 
     def _signal(self, signal: str, agent: str | None, session_id: object) -> None:
-        """One private session event: open or end self-started work, or finish agents."""
-        opened = False
+        """One private session event: the main loop's turn begins or is over, a subagent
+        works, or no subagent is left."""
         with self._lock:
             if self._replaying or session_id != self.session_id:
                 return
@@ -1293,37 +1302,49 @@ class AcpHost(Harness):
                 if agent not in self._children:
                     self._register_child(agent, {})
                 return
-            turn_id = self._turn_id
-            own = self._turn_self_started
-            if signal == "turn-start" and turn_id is None:
-                turn_id = uuid.uuid4().hex
-                self._turn_id = turn_id
+            turn_id, timer = self._turn_id, self._idle_timer
+        if signal == "turn-start":
+            if timer is not None:
+                # The prompt's turn was over and only its response is late.
+                self._idle_over(turn_id)
+            with self._lock:
+                if self._turn_id is not None:
+                    return
+                self._turn_id = turn_id = uuid.uuid4().hex
                 self._turn_self_started = True
+                self._stop_held = self._stop_passed = self._cancel_sent = False
                 self._answer = []
-                opened = True
-            elif signal == "turn-end" and own and turn_id is not None:
-                answer = "".join(self._answer) or None
-                self._turn_id = None
-                self._turn_self_started = False
-                self._last_closed_at = time.monotonic()
-            elif signal == "turn-end" and turn_id is not None \
-                    and self._pending is not None and self._idle_timer is None:
+                self._prompts = []
+            self.endpoint.turn_started(turn_id)
+        elif signal == "turn-end":
+            self._main_loop_idle(turn_id)
+        elif signal == "agents-done":
+            self._end_children()
+
+    def _main_loop_idle(self, turn_id: str | None) -> None:
+        """The agent says its main loop is idle: end a turn it began by itself now, and a
+        prompt's once its response has had `IDLE_WAIT_S` to come."""
+        with self._lock:
+            if turn_id is None or turn_id != self._turn_id:
+                return
+            own, background = self._turn_self_started, self._background
+            aborted = self._cancel_sent
+            if not own and self._idle_timer is None and self._pending is not None:
                 self._idle_timer = threading.Timer(IDLE_WAIT_S, self._idle_over, (turn_id,))
                 self._idle_timer.daemon = True
                 self._idle_timer.start()
-                answer = None
-            else:
-                answer = None
-        if opened and turn_id is not None:
-            self.endpoint.turn_started(turn_id)
-        elif signal == "turn-end" and own and turn_id is not None:
-            self.endpoint.turn_ended(turn_id, "answer", answer=answer)
-        elif signal == "agents-done":
-            with self._lock:
-                self._background = False
-                self._children = {name: child if child.final else
-                                  replace(child, state="done", final=True)
-                                  for name, child in self._children.items()}
+        if not background:
+            self._end_children()
+        if own:
+            self._end_prompt("aborted" if aborted else "answer")
+
+    def _end_children(self) -> None:
+        """No subagent is left working."""
+        with self._lock:
+            self._background = False
+            self._children = {name: child if child.final else
+                              replace(child, state="done", final=True)
+                              for name, child in self._children.items()}
 
     def _check_hooks(self, kind: object) -> None:
         """End a turn whose agent works though no hook of the launch was ever heard, where
@@ -1925,6 +1946,9 @@ class AcpHost(Harness):
                                 f"{exc}") from exc
         now = next((row.get("currentValue") for row in self.options()
                     if row.get("id") == name), None)
+        if name == "mode" and offered and now != value:
+            raise ProtocolError(f"{self.profile.title} runs in mode {now!r}, not the "
+                                f"{value!r} this launch asked for")
         if not offered or now != value:
             raise ProtocolError(f"{self.profile.title} did not take {name} {value!r}; it "
                                 f"has {now!r}")
