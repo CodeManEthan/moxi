@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Landing. Branches a cloud session pushed to an export's repo (`notes-cloud/<id>`) land
+  into the row's notes folder on the snapshot cycle, a row at most once every five
+  minutes, with the new `export.auto_land` setting (true). A file changed here since the
+  export is never overwritten: the session's copy goes beside it as
+  `<stem>.cloud-<id>.<ext>`, a path landing won't write in place goes under
+  `cloud-<id>/`, and a deletion of a file changed here is left; each is a waiting item.
+  Unchanged means git would stage the export's blob for the file, and under `redact` that
+  the redaction gives it back as it is. `moxi notes export land NAME [BRANCH] [--apply]
+  [--json]` lands by hand, a dry run unless `--apply`; `moxi notes export waiting
+  [NAME]... [--done PATH] [--json]` lists and clears the waiting items. The snapshot's
+  prepare step leaves out landing's temporary files. A session path with an empty, `.`,
+  `..` or `.git` part is left out (`notes/unsafe-path`), nothing is written outside the
+  row's folder, and git checks each object landing fetches. A failed fetch leaves the
+  doctor record `land.<name>`; the `exports` doctor row warns while items wait and when
+  `export.auto_land` is on with the snapshot timer off.
 ## 0.1.2 (2026-12-18)
 
 - Interface 3 adds `tree_at`, which writes a read-only copy of a notes folder as it stood
