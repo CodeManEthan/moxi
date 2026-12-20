@@ -2298,12 +2298,14 @@ that leads lasting work) or `one-off` (a session for one task a subagent can't d
 The step prints three facts of the name: its comms state, read the way the launch's own
 identity check reads it; whether a seat of that name is in `presets.toml`; and whether it
 is new, which means no launch has used it (`foo@a` is new even after `foo@b` launched).
-Then an owner line, which says to hand the work to the owner instead when the owner is
-running and is not NAME; the kind; your own rule lines (`declare.rules`, below) under
+Then the name pattern that admitted it, when `declare.names` holds any (below); an owner
+line, which says to hand the work to the owner instead when the owner is running and is
+not NAME; the kind; your own rule lines (`declare.rules`, below) under
 `rules:`; and last the mark, `--declaration ID`. It records the answers in the launch log's
 `declarations` table, which `moxi launcher log --table declarations` lists. It gives no
-mark, and records nothing, for a name comms says is held, reserved or retired (exit 3), an
-owner that is none of the above (exit 3), or a comms daemon that can't be asked or gives
+mark, and records nothing, for a name no pattern of `declare.names` admits (exit 3), a
+name comms says is held, reserved or retired (exit 3), an owner that is none of the above
+(exit 3), or a comms daemon that can't be asked or gives
 no answer it can read (exit 75: try again). Without comms the name's comms state reads
 `absent`, and the owner is looked for among the seats and the launch log.
 
@@ -2316,26 +2318,78 @@ the message or session, so it can't tell whether anyone agreed: the pointer is a
 for a reader, not a proof. A name some launch has used needs no pointer. A pointer of another shape is a bad
 argument (exit 2) whatever the setting.
 
+**Name patterns.** `declare.rules` puts your naming rule in front of the agent as words;
+`declare.names` is the part of it the step enforces. It holds name patterns, empty by
+default, and while it holds any, a name that matches none is refused (`no-name-pattern`,
+exit 3), naming every pattern it tried. A pattern is a name in which every character
+stands for itself, case and all, except three placeholders:
+
+- `<lane>`: a lane, the part of a seat's name in `presets.toml` that a `<lane:new>`
+  pattern matches;
+- `<lane:new>`: a lane, or a new one. A pattern holding it is what makes the lanes: each
+  seat whose name it matches makes the lane it matches there. A name it matches only with
+  a lane no seat has opens a new lane, and is refused without `--approved POINTER`
+  (`new-lane`, exit 3), whatever `declare.new_name` says; with one, it gets the mark and
+  a `pattern:` line naming the lane it opens. A new lane is letters and digits in words
+  joined by single hyphens (`time-format`);
+- `<n>`: a positive whole number with no leading zero (`1`, `12`; not `0` or `01`).
+
+A pattern holds each placeholder at most once, and not both lane placeholders; the whole
+name is matched, `@scope` included. `moxi config set` refuses a pattern of another shape,
+and the step refuses a hand-edited one (`bad-config`). For a rule where leads are standing
+seats, `misc-lead` takes work no lane owns, a second agent on a lane is its helper and
+then numbered workers, and a one-off with no lane is `misc-helper`:
+
+    [declare]
+    names = ["<lane:new>-lead", "misc-lead", "<lane>-helper", "<lane>-worker-<n>",
+             "misc-helper"]
+
+With seats `ops-lead` and `web-lead`, that admits `ops-lead`, `ops-helper`,
+`web-worker-2` and `misc-helper`; refuses `helper-ops` and `ops-worker-0`; and admits
+`docs-lead`, a new lane, only with `--approved`.
+
 The launch carries the mark: `moxi launcher run --declaration ID`. The launch checks it
 before its row is written and refuses it, writing nothing, when no declaration has that
 id (`declaration-unknown`), when another launch used it (`declaration-used`), or when it
-is for another name than the launch takes (`declaration-other-name`). A good one is used
+is for another name than the launch takes (`declaration-other-name`): its comms identity,
+else its seat's name; a launch with neither takes no name and matches no declaration. A
+good one is used
 in the same write as the launch's row, so one declaration makes one launch; a launch that
 fails used its declaration too, and its retry declares again. `relaunch`, `resume`,
 `fork`, `restore` and `unpark` start no new agent and take none.
 
-**The declare guard**, `launcher.declare`, is a turns guard that asks for the mark. Before
-an agent's shell call runs (Claude Code's `Bash` and `PowerShell` tools, Codex's `Bash`, in
-a main session or a subagent), it reads the call through turns' shell reader, as the wake
-guard does, and refuses `moxi launcher run` (or `launcher run`, the shortcut) when it has
-no `--declaration` with a value. The refusal names the step and the flag, so the agent can
-declare and run the launch again. `queue add`, `run --help` and every other verb pass.
-The queue declares each queued run itself, after it chooses the entry. Where
-comms isn't installed it lets every call through, since there a launch takes no name but a
-seat's. It judges only an agent's tool calls: a launch you type in a terminal, or make
-from Home's box, never meets it. It ships off; turn it on with
-`moxi config set launcher declare_guard.enabled true`, which takes effect from each
-session's next start, or name `launcher.declare` on turns' `guards.run`.
+`queue add` takes no declaration: the queue declares each queued run itself, after it
+chooses the entry, for the name that entry's launch takes. A `--declaration` given to
+`queue add` is accepted with a warning and not kept. `run --declaration`, with or without
+`--machine`, refuses a mark a job not yet ended holds in its settings
+(`declaration-queued`).
+
+**The declare check** refuses an agent's launch that carries no `--declaration`, writing
+nothing, with words that name the step and the flag, so the agent can declare and run the
+launch again. It ships off; turn it on with
+`moxi config set launcher declare_guard.enabled true`. Where comms isn't installed it lets
+every launch through, since there a launch takes no name but a seat's. It is made in two
+places:
+
+- **The verb.** `moxi launcher run` (`--machine NAME` included, before the machine is
+  reached) checks it itself at each call: it refuses (`no-declaration`, exit 3) when the process
+  started with one of the harness table's tool marks in its environment (`CLAUDECODE`,
+  `CODEX_THREAD_ID` and the rest, the variables a harness sets for every command its tools
+  run), which is how an agent's call is told. So a launch an agent runs through a variable,
+  a substitution or a script file meets it as a typed one does, on every system. A launch
+  you type in your own terminal carries no mark and never meets it, nor does one you make
+  from Home's box. The launches the launcher makes itself never meet it either: the
+  queue's tick launching a queued job (which it declares itself), `relaunch`, `resume`,
+  `fork`, `restore`, keep-warm, a recycle and a fired child. `--help` passes.
+- **The turns guard**, `launcher.declare`, where turns is installed. Before an agent's
+  shell call runs (Claude Code's `Bash` and `PowerShell` tools, Codex's `Bash`, in a main
+  session or a subagent), it reads the call through turns' shell reader, as the wake guard
+  does, and refuses a `moxi launcher run` (or `launcher run`, the shortcut) that has no
+  `--declaration` with a value, so the call never starts. `queue add`, `run --help` and
+  every other verb pass. What the reader can't see (a launch inside a script file, a
+  command word held in a variable) goes on to the verb, which refuses it there. The guard
+  takes the setting from each session's next start, or from turns' `guards.run` naming
+  `launcher.declare`.
 
 ## The run queue
 
@@ -3081,7 +3135,7 @@ answer), then the jobs running, waiting (with their walk positions and reasons, 
 jobs marked `first`, and held jobs with no position) and the last ended.
 
 `queue show JOB` shows a job's settings, state, why it waits, its walk position and
-whether it was moved first, its runs (each with its hand-off file and that file's first
+whether it was moved first, its declared name and declaration when it has one, its runs (each with its hand-off file and that file's first
 line, or `none written`) and its events; `--json` gives them as `handoffs`. A command has
 no hand-off and instead shows its whole quoted argv, folder, exit status and run log.
 Launching, running and ended jobs have no position.
@@ -3776,11 +3830,14 @@ Set with `moxi config set launcher <key> <value>`:
   as long as its launch. Open park entries are never deleted by age.
 - `declare.rules` (empty): the lines `moxi launcher declare` prints under `rules:`, as
   written: your own naming rule for the agents your agents launch. No code reads them.
+- `declare.names` (empty): the name patterns `moxi launcher declare` admits, with
+  `<lane>`, `<lane:new>` and `<n>`; a name none matches is refused, and a new lane needs
+  `--approved` (see "Declaring a launch"). Empty checks no name.
 - `declare.new_name` (`note`): what `moxi launcher declare` does with a name no launch
   has used: `note` gives the mark with a note, `approval` asks for `--approved` (see
   "Declaring a launch").
-- `declare_guard.enabled` (off): whether the declare guard runs (see "Declaring a
-  launch").
+- `declare_guard.enabled` (off): whether the declare check runs, in `run` and in the
+  turns guard (see "Declaring a launch").
 - `scope_guard.enabled` (off): whether the scope-leave guard runs (see "The scope-leave
   guard").
 - `foreground_guard.enabled` (on): whether the queue-foreground guard runs in headless
