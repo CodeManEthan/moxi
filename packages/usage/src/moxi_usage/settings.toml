@@ -106,6 +106,23 @@ read = "use"
 label = "Read Antigravity's limits"
 group = "Limits"
 
+[limits.grok_pull_after_s]
+type = "int"
+default = 3600
+doc = "Seconds between two reads of Grok's usage screen; 900 or more. Each read starts Grok's whole dashboard off-screen, so it runs at most this often, and not while a reading this fresh is stored."
+read = "use"
+label = "Read Grok's limits every"
+group = "Limits"
+unit = "seconds"
+
+[limits.pull_grok]
+type = "bool"
+default = true
+doc = "Usage opens Grok's dashboard in the background on a private terminal, reads the weekly percent and reset on its /usage screen, and closes it; it sends no prompt and starts no session. Off, no Grok process is started for limits; Grok's log reader still runs."
+read = "use"
+label = "Read Grok's limits"
+group = "Limits"
+
 [limits.max_age_s]
 type = "int"
 default = 900
@@ -134,6 +151,15 @@ label = "Keep usage-point job observations for"
 line = "Raw limit readings keep their separate limits history."
 group = "Limits"
 unit = "days"
+
+[points.burn_hours]
+type = "int"
+default = 24
+doc = "Hours of attributed token flow used for the recent usage-point burn rate; 1 or more."
+read = "use"
+label = "Measure usage-point burn over"
+group = "Limits"
+unit = "hours"
 
 [limits.projection_minutes]
 type = "int"

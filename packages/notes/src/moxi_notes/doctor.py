@@ -27,7 +27,12 @@ them:
 - exports: every row of the exports table keeps its rules and its clone is on `origin`'s
   default branch. `off` with no rows; `fail` naming each row with a problem; `warn` for a
   row whose passes took out files that stay in its remote's history, while the clone's
-  `origin` is still the remote they were pushed to.
+  `origin` is still the remote they were pushed to; `warn` while a row has waiting items
+  from cloud sessions (`moxi notes export waiting`), or its last landing failed; `warn`
+  when `export.auto_land` is on and `snapshot.timer` is off, since with no session
+  running only the timer's passes land. Each row's text says when it last landed and how;
+  the fix names each warning's command (`moxi notes export waiting`, `moxi notes export
+  land NAME`, `moxi config set notes snapshot.timer true`).
 
 Each fix that needs setup again names `moxi notes setup`.
 """
@@ -286,7 +291,9 @@ def _exports(places) -> Row:
     if not table:
         return Row(MODULE, "exports", "off", "no export rows, so no notes folder is "
                    "exported")
-    problems, history, fine = [], [], []
+    from . import land
+
+    problems, history, fine, waits, fixes = [], [], [], [], []
     for row in table:
         seen = export.describe(row, places)
         problem = seen.problem
@@ -302,13 +309,36 @@ def _exports(places) -> Row:
         if kept.get("files") and seen.remote and kept.get("remote") == seen.remote:
             history.append(f"{row.name}: {kept['files']} files taken out stay in "
                            f"{export.remote_label(seen.remote)}'s history")
+        state = export_state.read(row.name)
+        open_items = [i for i in state["waiting"] if land.item_open(i, places.root)]
+        if open_items:
+            waits.append(f"{row.name}: {len(open_items)} waiting from cloud sessions "
+                         f"(moxi notes export waiting {row.name})")
+            fixes.append("moxi notes export waiting")
+        last = state["land"] or {}
+        if last and not last.get("ok"):
+            waits.append(f"{row.name}: the last landing, at {times.moment(last.get('at'))}, ended: "
+                         f"{last.get('line')}")
+            fixes.append(f"moxi notes export land {row.name}")
+        landed = (f", last landed {times.moment(last.get('at'))} ({last.get('line')})" if last
+                  else ", never landed")
         fine.append(f"{row.name} to {export.remote_label(seen.remote)}, last pushed "
-                    f"{times.moment(seen.made) if seen.made else 'never'}")
+                    f"{times.moment(seen.made) if seen.made else 'never'}{landed}")
+    pushed = any(export_state.read(row.name)["made"] for row in table)
+    if (pushed and places.settings["export.auto_land"]
+            and not places.settings["snapshot.timer"]):
+        waits.append("export.auto_land is on and snapshot.timer is off: notes from cloud "
+                     "sessions land only while a session here runs a snapshot pass")
+        fixes.append("moxi config set notes snapshot.timer true")
     if problems:
-        return Row(MODULE, "exports", "fail", "; ".join(problems + history),
+        return Row(MODULE, "exports", "fail", "; ".join(problems + history + waits),
                    "moxi notes export list")
     if history:
-        return Row(MODULE, "exports", "warn", "; ".join(history), HISTORY_FIX)
+        fix = "; ".join(dict.fromkeys([HISTORY_FIX, *fixes]))
+        return Row(MODULE, "exports", "warn", "; ".join(history + waits), fix)
+    if waits:
+        return Row(MODULE, "exports", "warn", "; ".join(waits),
+                   "; ".join(dict.fromkeys(fixes)))
     noun = "row" if len(fine) == 1 else "rows"
     return Row(MODULE, "exports", "ok", f"{len(fine)} {noun}: " + "; ".join(fine))
 

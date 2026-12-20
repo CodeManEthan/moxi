@@ -5,7 +5,14 @@ from __future__ import annotations
 import json
 import os
 
+import pytest
+
 from moxi_sessions.turnend import turn_end
+
+needs_permissions = pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="Windows has no POSIX modes to take a read away with, and permission bits do "
+           "not hold for root")
 
 OPENING = "Brief from launcher, launched by a test: do the work"
 SINCE = 1_700_000_000.0
@@ -271,6 +278,29 @@ def test_a_tracking_entry_that_isnt_a_link_holds_and_another_name_is_ignored(tmp
     found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
     assert found.ended is False and "can't be read as a link" in found.why
     assert "child-1.json.tmp" in found.why
+
+
+@needs_permissions
+@pytest.mark.parametrize("mode", [0o444, 0])
+def test_an_unlistable_tracking_place_holds_the_turn(tmp_path, mode):
+    _write(tmp_path, "s1", [_user(), _final()])
+    subagents_dir = _link(tmp_path, "s1", "child-1.json")
+    _write(tmp_path, "child-1", [_system(), _final(at=AT)])
+    subagents_dir.chmod(mode)
+    try:
+        found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
+    finally:
+        subagents_dir.chmod(0o755)
+    assert found.ended is False and "subagents folder cannot be listed" in found.why
+
+    found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
+    assert found.ended is True
+
+
+def test_a_turn_with_no_tracking_place_is_ended(tmp_path):
+    _write(tmp_path, "s1", [_user(), _final()])
+    found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
+    assert found.ended is True and found.why == "turn ended"
 
 
 def test_the_turn_end_lists_every_tracking_link_with_no_cap(tmp_path):

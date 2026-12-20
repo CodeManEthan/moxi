@@ -38,16 +38,20 @@ root only. While sessions' config names a cut list, the roots are its folders in
 kind `cut` (see [Reading through the list](#reading-through-the-list)).
 
 It finds a session's records, asking each root in turn and saying for each whether it held
-the session, held none, could not be read, or was not asked because the id is not one; only
-a root that was read and held none counts as a miss. It lists every source under a root with
-the keys a caller needs to tell what changed, and lists a session's subagents: Claude Code's
-subagent files, the Codex threads a thread spawned (named in the parent's rollout, each
-found by its thread id), and OpenCode's child sessions. Claude Code's listing of a session
-holds every agent of the session, nested ones included. A Codex listing, like OpenCode's,
+the session, held none, could not be read, or was not asked because the id is not one;
+only a root that was read and held none counts as a miss. It lists every source under a
+root with the keys a caller needs to tell what changed, and lists a session's subagents:
+Claude Code's subagent files, the Codex threads a thread spawned (named in the parent's
+rollout, each found by its thread id), OpenCode's child sessions, and the conversations an
+Antigravity conversation's tracking files name (each file's name, never its content; each
+child found beside its parent). Claude Code's listing of a session holds every agent of
+the session, nested ones included. A Codex listing, like OpenCode's and Antigravity's,
 holds the direct children only: a nested spawn is listed by calling `subagents()` on the
-child's entry. A spawned Codex thread's header names its parent thread, its depth and its
-task. Grok Build subagents are reported as unsupported until a stored child has been read
-and its mapping tested.
+child's entry. An Antigravity child whose transcript isn't there, and an entry in the
+tracking folder that names no child, is named among the parts that could not be read. A
+spawned Codex thread's header names its parent thread, its depth and its task. Grok Build
+subagents are reported as unsupported until a stored child has been read and its mapping
+tested.
 
 ## The records
 
@@ -287,8 +291,9 @@ way), and it adds four commands:
   unless `--limit` asks for another number. Each line is a session: when it started, when
   it last changed (both in the time settings' zone and clock), its harness, the name typed for it in the harness or
   else its folder, and its id. `-` stands for a fact the record did not give. A subagent
-  is not a line of its own. `--since` takes the times `read --around` takes, and
-  `--folder` an absolute path. Nothing a person or a model said is printed unless
+  is not a line of its own: an Antigravity conversation that another listed one's tracking
+  files name is a subagent, and one whose parent isn't there is a line. `--since` takes
+  the times `read --around` takes, and `--folder` an absolute path. Nothing a person or a model said is printed unless
   `--text` is given; then the newest thing said in each session follows its line, cut at
   300 bytes. A root that can't be listed is named on stderr and the others are listed.
 - `moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all] [--results]
@@ -353,9 +358,10 @@ and listed when asked for (`kind` `program`; the others are `main`). A session w
 record does not say how it started is listed with the ones started in a terminal.
 
 A row holds the session's harness, id, path, last change and size, how many subagents it
-has, its folder and start, the name typed for it in the harness (never a title the
-harness made up), its model, the newest thing said in it and the newest prompt a person
-typed. A fact that was not read is None, never zero or an empty text.
+has (for an Antigravity conversation, how many listed ones its tracking files name), its
+folder and start, the name typed for it in the harness (never a title the harness made
+up), its model, the newest thing said in it and the newest prompt a person typed. A fact
+that was not read is None, never zero or an empty text.
 
 A row's `prompt` is the newest message in the whole session that the record marks as
 typed by a person, and nothing else. Claude Code writes that mark (`origin.kind` is
@@ -412,7 +418,8 @@ with the reason, gives no count for that harness, and still lists the others. Wh
 root was listed but a folder or a file under it could not be, its sessions are missing
 from every count; the answer names that harness under `roots` with no reason and with
 `parts`, how many such folders and files there were, and `moxi sessions list` says so on
-stderr. A session whose subagents folder could not be listed has no subagent count.
+stderr. A session whose subagents folder could not be listed, or whose entries could
+not be looked at, has no subagent count, and the rest still answers.
 
 Filters: `harness`, `since` and `until` on the last change, `folder` (the folder the
 session's own record names, with or without a slash at its end) and `find` (the start of an id, or part of the folder's last
@@ -833,8 +840,8 @@ The guard is a nudge, not a boundary. Its known gaps:
 ### The roots a call reaches
 
 Another guard can read a call's paths with the same reader. `named_under(call, roots, *,
-reach=False, escapes=())` takes turns' tool call and a list of absolute roots, and gives,
-in the order given, each root a path the call names is at or under. Any call the
+reach=False, escapes=(), exceptions=None, strict=False)` takes turns' tool call and a list of absolute
+roots, and gives, in the order given, each root a path the call names is at or under. Any call the
 transcript-read guard doesn't judge is read by turns' `touched_files`, so every file a
 write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`,
 OpenCode's and Pi's `write` and `edit`, and each file of a Codex `apply_patch`, both ends
@@ -845,10 +852,52 @@ reaches it. Paths and roots are compared as written and by their real paths, and
 Windows and macOS in any case, since their default volumes name a file in any case. A
 tool or harness neither reader knows reaches nothing. A simple command running one of this
 environment's own `moxi` verbs passes only when the caller names the verb in `escapes`;
-the guard's `guard.transcript_read_escapes` setting is not read. A Pi path Pi's reader
+the guard's `guard.transcript_read_escapes` setting is not read. `exceptions`, `strict`,
+`changed_env` and `find_loopback` are in interface 14. `exceptions` maps a root,
+as `roots` gives it, to folders under it that don't count: a path reaches the root only
+through a form, as written or real, under none of them, while a search from a folder
+holding the root reaches it whatever its exceptions. `find_loopback(text)` gives the first
+loopback origin in a text, read as the local-path cut reads one, or None. A Pi path Pi's reader
 can't place raises ValueError, so a guard that must fail closed can, and a call that needs
 turns' reader raises LookupError when turns can't be loaded. The transcript-read guard
 doesn't call it, and what it refuses is unchanged.
+
+`strict` is for a guard that must fail closed. It reads a tool neither reader knows by its
+input: a `command` or `cmd` as shell text (PowerShell's where the tool's name says so), a
+string under a key that names a path (each line of it, and each piece between blanks that
+starts as a path does, as well as the whole), and any other string that is wholly an
+absolute, `~` or `file:` path or a list of them, or that holds a separator and no blank.
+Prose that mentions a path is not read as one. A path is compared by its real path too, worked out before any `..` is
+folded, and a shell word is one however it is spelled: a bare word, each word of a brace
+list, a `file:` URL, the rest of a short option (`-f/<path>`), and each part that `:`,
+`,`, `;`, `=`, `|` or `@` sets off; on Windows Git Bash's `/c/<path>` is `C:\<path>`. A command that passes by `escapes` passes for its own
+arguments; its leading assignments and its redirects are judged. What can't be read raises
+ValueError: a command nested too deep, a relative path with no working folder, a `~` with
+no home, a `..` after a wildcard, a brace list too long to write out that goes up a
+folder, and a write call whose file can't be read. So does a call past the reader's bounds,
+which keep one call from holding up the guard: 10,000 files and folders looked up, 8 Mi
+characters of paths, 1 Mi characters of command, heredocs included, 64 Ki characters of
+shell text inside it (substitutions and scripts), 20,000 words and commands in all of that,
+and input nested 64 deep. One command in it may open with 64 words that each leave the next
+one a command's first (`{`, `!`, `time`, `if` and the like; a text of them in quotes or a
+heredoc doesn't count), hold 1,000 words in PowerShell, and hold a `${name:-default}` in a
+word of 64 Ki characters. About
+a thousand existing files (fewer the deeper they lie, since each folder above one is looked
+up too), several thousand paths that don't exist, a long heredoc and a large JSON body are
+all within them. A path inside a quoted program or a heredoc's text, one built
+while the command runs, one relative to a folder the command changed to, and a link a
+wildcard finds are not read.
+
+`changed_env(call, names)` gives the first of the environment variables `names` that a
+command in the call may set or unset, or None. A word that holds a variable's whole name
+may, as written or as its brace lists make it, whatever the command: `NAME=x`, `unset NAME`,
+`((NAME = 1))`, `declare -n r=NAME`, and `grep NAME` too. A word that only reads it doesn't:
+`$NAME`, `${NAME}` and the like, but for `${NAME=x}` and `${NAME:=x}`, and PowerShell's
+`$env:NAME` where nothing is assigned to it. `env -i` changes them all. It raises ValueError
+where the command can't be read or names the variable only as it runs (`unset $x`). It
+doesn't see a script written and then run, a name put together as the command runs or
+spelled with an escape, a change another program makes, one made by a heredoc's text, or a
+redirect that keeps its descriptor's number in the variable (`exec {NAME}>file`).
 
 ## The page
 
@@ -1472,7 +1521,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 13 and 15. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 15. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1500,7 +1549,7 @@ child under the same `brain` folder and read by this same rule) has ended its ow
 last turn no later than the parent's last record. `TurnEnd.links` gives the set of
 parent-child tracking links read in an ended tree, so a caller can require two reads
 to agree on it as well as the last record. A tracking entry that isn't a
-link, a child whose record can't be read, a link that names a record already read
+link, a tracking folder that cannot be listed, a child whose record can't be read, a link that names a record already read
 and a last record with no time on either side each hold the turn; a module that
 calls it loads sessions with `interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an
 Antigravity record interface 9 gave as `other` now comes as `unmapped`, so a caller whose
@@ -1518,7 +1567,12 @@ Code's readers are right, so a module that keeps what they give loads sessions w
 `interface=13`. With it, a `records_since` on a file that ends on a held prompt is
 `complete`, an assistant message's `writer` is `model`, `session_of` names a Muse
 session's id, and a Muse header with no recorded `cwd` gives the workspace root.
-Interface 15 is interface 13 with no new name: Antigravity's prompts, thoughts, answers,
+Interface 14 is interface 13 plus `named_under`'s `exceptions` and `strict`,
+`changed_env` and `find_loopback` (see [The roots a call
+reaches](#the-roots-a-call-reaches)); a module that uses them loads sessions with
+`interface=14`. Every call of interface 7 behaves as it did for the other harnesses.
+
+Interface 15 is interface 14 with no new name: Antigravity's prompts, thoughts, answers,
 tool calls and tool outputs come as `message`, `tool_call` and `tool_result` records,
 where they came as `unmapped` or not at all, so a module that keeps what Antigravity's
 sessions say loads sessions with `interface=15`. Antigravity's requests are what they

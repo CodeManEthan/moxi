@@ -72,6 +72,19 @@ def test_a_frozen_version_keeps_the_searches_its_event_holds():
     assert none.searches == ()
 
 
+def test_a_frozen_version_holds_its_event_s_own_block_trace_and_searches():
+    searches = [{"words": "quiet hours", "tags": [], "passed": ["S1"], "hits": ["S1"]}]
+    one = frozen(2, 1, searches=searches)
+    one["declared"] = {"stage": [{"id": "B1", "repo": "proj-a", "branch": "b"}]}
+    one["trace"] = {"passed": True}
+
+    [held] = state.fold([opened(), one]).versions
+
+    assert held.declared is one["declared"]
+    assert held.trace is one["trace"]
+    assert held.searches[0] is one["searches"][0]
+
+
 def test_the_history_is_every_event_in_order():
     log_events = [opened(), event(2, "finish.done", stage="B1", tip="0" * 40),
                   event(3, "round.archived")]
