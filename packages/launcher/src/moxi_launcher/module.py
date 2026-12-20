@@ -169,10 +169,13 @@ COMPONENTS = {
                "home": True, "home_as": "main", "order": 10,
                "doc": "Start a session: what it should do, where and with which model"},
     "running": {"script": "running.js", "title": "Sessions", "contract": 1, "place": "block",
-                "home": True, "home_as": "row", "order": 100,
+                "home": True, "home_as": "row", "about": "session", "order": 100,
                 "doc": "The sessions running now: how many, and opened, the first four",
                 "attributes": {"open": {"type": "bool",
-                                        "doc": "set by Home while the row is shown opened"}}},
+                                        "doc": "set by Home while the row is shown opened"},
+                               "needs-drawn": {"type": "bool",
+                                               "doc": "set by Home while it draws the "
+                                                      "uncovered sessions itself"}}},
     "launches": {"script": "launches.js", "title": "Launches", "contract": 1,
                  "place": "block", "home": True, "home_as": "row", "order": 999,
                  "doc": "The launch log: each launch's state, why one failed, its folder "
@@ -186,6 +189,9 @@ COMPONENTS = {
               "attributes": {"open": {"type": "bool",
                                       "doc": "place usage's limits block beside the queue "
                                              "on a host other than the modules view"}}},
+    "queue-row": {"script": "queue-row.js", "title": "Queue", "contract": 1, "place": "block",
+                  "home": True, "home_as": "row", "order": 400,
+                  "doc": "How many queued jobs run, wait and are held, as Home's figures"},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
