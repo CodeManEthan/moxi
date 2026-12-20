@@ -1605,15 +1605,15 @@ def test_the_summary_takes_the_fresh_main_windows_of_the_harness_read_last():
 def test_the_summary_plans_hold_every_harness_in_the_limits_order():
     now = time.time()
     put_readings(
-        window_reading("codex", 41.0, ago=2 * MINUTE, now=now),
-        window_reading("codex", 60.0, ago=2 * MINUTE, now=now, minutes=readings.SEVEN_DAY,
+        window_reading("codex", 41.0, ago=MINUTE, now=now),
+        window_reading("codex", 60.0, ago=MINUTE, now=now, minutes=readings.SEVEN_DAY,
                        resets=3 * 86400),
-        window_reading("claude", 49.0, ago=MINUTE, now=now))
+        window_reading("claude", 49.0, ago=2 * MINUTE, now=now))
     body = get("/api/summary")
     assert [plan["harness"] for plan in body["plans"]] == ["claude", "codex"]
-    assert body["plans"][0] == body["limits"]
+    assert body["plans"][1] == body["limits"]
     codex = body["plans"][1]
-    assert (codex["observed_at"], codex["seen_at"]) == (limits.iso(now - 2 * MINUTE),) * 2
+    assert (codex["observed_at"], codex["seen_at"]) == (limits.iso(now - MINUTE),) * 2
     assert [(w["window"], w["used_percent"]) for w in codex["windows"]] == [
         ("5h", 41.0), ("7d", 60.0)]
     rows = {row["window_minutes"]: row for row in get("/api/limits")["rows"]
