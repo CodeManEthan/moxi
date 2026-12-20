@@ -93,10 +93,13 @@ from the environment of the process turns names, read once for a pid and its sta
 - The folder can be read: the session is the account's whose home is that folder, by the
   core's path rule (`moxi.accounts.path_key`, equal keys). Any other folder makes it
   uncovered, one inside an account's home included, since Claude Code keeps its sessions
-  apart there.
+  apart there. This still decides when the process start time can't be read; that entry
+  remains only while turns' held list names the same session and pid, and a failed turns
+  read drops it.
 - It can't be: the session is the account's whose home holds its transcript. With no such
   transcript it is uncovered, with no folder, once its process is `health.OLD_S` old: a
-  new session has no transcript yet.
+  new session has no transcript yet. With no start time either, its age isn't known and it
+  isn't named.
 
 An uncovered session is named in the reading only when its record has no clock
 (`health.has_clock`), since one with a clock is timed like any other. The list is worked
@@ -391,11 +394,12 @@ class Listing:
 @dataclass(frozen=True)
 class Uncovered:
     """A live Claude session no watched account covers: the process turns names for it
-    and that process's start time, and the folder it uses, None when it can't be read."""
+    and that process's start time when it can be read, and the folder it uses, None when
+    it can't be read."""
 
     session: str
     pid: int
-    started: float
+    started: float | None
     claude_dir: str | None
 
 
@@ -560,8 +564,11 @@ class Watcher:
             self.listed_at = now
         if turns_read:
             self.uncovered = self._find_uncovered(alone, now)
+        hosted = {(live.session, live.pid) for live in self._hosted}
         self.uncovered = [each for each in self.uncovered
-                          if self.alive(each.pid, each.started)]
+                          if ((each.session, each.pid) in hosted
+                              if each.started is None
+                              else self.alive(each.pid, each.started))]
         return written
 
     def _listings(self) -> list[Listing]:
@@ -687,10 +694,11 @@ class Watcher:
                 self._place(live, seen)
                 path = records.record_path(live.session, self.records_dir)
                 record = None if path is None else records.load(path)
-            if seen.account is not None or seen.started is None:
-                continue
             claude_dir = self._claude_dir(live, seen)
-            if claude_dir is None and now - seen.started < health.OLD_S:
+            if seen.account is not None:
+                continue
+            if claude_dir is None and (seen.started is None
+                                       or now - seen.started < health.OLD_S):
                 continue
             if record is not None and health.has_clock(record):
                 continue

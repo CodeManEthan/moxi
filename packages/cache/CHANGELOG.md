@@ -18,9 +18,10 @@
   watched account holds, with the Claude folder the session uses, in its reading's new
   `uncovered`. The watcher's doctor row and `moxi cache doctor` warn about them; they no
   longer count as sessions without a clock, so the row doesn't fail for them.
-  `api.uncovered()` gives them to other modules, and None while the watcher isn't reading.
-- `api.lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
-  model, 0 for a free one and None for one with no row.
+  Interface 2's `api.uncovered()` gives them to other modules, and None while the watcher
+  isn't reading.
+- Interface 2 adds `api.lifetime_s(harness, provider, model)`: the seconds the lifetime
+  table counts for a model, 0 for a free one and None for one with no row.
 
 ## 0.1.8 (2026-12-18)
 

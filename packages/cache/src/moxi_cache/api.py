@@ -1,8 +1,10 @@
-"""cache's interface 1, the module other Moxi modules reach (`moxi_cache.api`).
+"""cache's interfaces 1 and 2, the module other Moxi modules reach (`moxi_cache.api`).
 
 cache says what a session's cache is; the caller decides what to do about it. A caller
 that has cache as an optional module reaches this module only through
-`moxi.modules.load("cache", interface=1).api`.
+`moxi.modules.load("cache", interface=...).api`. Interface 2 is interface 1 plus
+`lifetime_s` and `uncovered`. cache 0.1.8 offers interface 1 and lacks both names, so a
+caller that uses either new read loads interface 2 and treats that release as absent.
 
 * `read(harness, session_id, ...)`: one session's `Clock`, for a Claude, Codex, OpenCode or
   Pi session (`HARNESSES`). Never raises.
@@ -17,14 +19,14 @@ that has cache as an optional module reaches this module only through
   its main conversation's (the clock's request) and each subagent's, as `Requests`
   (`read` or `unknown`, `REQUESTS_KINDS`; one `SubagentRequest` per subagent). Claude
   and OpenCode sessions. Never raises.
-* `lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
-  model, 0 for a free one, None for one with no row.
+* `lifetime_s(harness, provider, model)` (interface 2): the seconds the lifetime table
+  counts for a model, 0 for a free one, None for one with no row.
 * `TIMED_HARNESSES`: the harnesses whose live sessions the watcher keeps clock records
   for, so the timer asks about them.
 * `clock_records()`: every clock record the watcher keeps, as written, for display
   (`moxi cache timers` and cache's page both list them through it).
-* `uncovered()`: the live Claude sessions with no clock that no account the watcher
-  watches covers, or None while the watcher isn't reading.
+* `uncovered()` (interface 2): the live Claude sessions with no clock that no account the
+  watcher watches covers, or None while the watcher isn't reading.
 * `asking(env)`: the names of the timer subscriptions a watcher started now would ask
   about a process with this environment, the list it would write as a clock record's
   `asks`. Starts nothing, writes nothing.

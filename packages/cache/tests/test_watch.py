@@ -1412,6 +1412,23 @@ def test_an_unreadable_env_leaves_it_to_the_transcript_then_to_age(tmp_path):
     assert uncovered_now() == [{"session": C, "pid": 79, "folder": None}]
 
 
+def test_startless_sessions_need_a_readable_unlisted_folder_and_a_turns_entry(tmp_path):
+    folders = {77: tmp_path / "other", 78: tmp_path / "spare", 79: None}
+    w, _fake, _listed, _homes = several(
+        tmp_path, {"main": [], "spare": []}, started=lambda pid: None,
+        claude_dir=folders.get,
+        hosted=Hosted([watch.Live(77, A), watch.Live(78, B), watch.Live(79, C)]))
+
+    w.tick()
+    assert uncovered_now() == [{"session": A, "pid": 77,
+                                "folder": str(folders[77])}]
+
+    w.hosted.live = RuntimeError("probe failed")
+    w._ask_turns = True
+    w.tick()
+    assert uncovered_now() == []
+
+
 def test_an_uncovered_session_goes_with_its_process_whatever_turns_says(tmp_path):
     ended = set()
     w, _fake, _listed, _homes = hosting(

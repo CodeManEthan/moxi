@@ -1,4 +1,5 @@
-"""The announcement and interface 1, as other modules reach them through `moxi.modules`."""
+"""The announcement and read interfaces, as other modules reach them through
+`moxi.modules`."""
 
 from __future__ import annotations
 
@@ -24,8 +25,8 @@ from conftest import claude_config, write_cache_config
 SRC = Path(api.__file__).parent
 
 
-def test_the_announcement_offers_interface_1():
-    assert module.INTERFACES == frozenset({1})
+def test_the_announcement_offers_interfaces_1_and_2():
+    assert module.INTERFACES == frozenset({1, 2})
     assert module.API == "moxi_cache.api"
     assert module.CLI == "moxi_cache.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -39,17 +40,23 @@ def test_load_finds_the_module_and_its_api():
     assert found.ok, found
     assert found.api is api
     modules.reset()
-    assert not modules.load("cache", interface=2).ok
+    assert modules.load("cache", interface=2).api is api
+    modules.reset()
+    assert not modules.load("cache", interface=3).ok
 
 
 def test_interface_1_holds_its_names():
     assert {"read", "KINDS", "CODES", "MISSING", "open_store", "projects_root",
             "clock_records", "asking", "last_requests", "Requests", "SubagentRequest",
-            "REQUESTS_KINDS", "uncovered"} <= set(api.__all__)
+            "REQUESTS_KINDS"} <= set(api.__all__)
     assert api.REQUESTS_KINDS == ("read", "unknown")
     assert "subagents-unreadable" in api.CODES
     assert api.KINDS == ("warm", "cold", "fresh", "no-cache", "unknown")
     assert repr(api.MISSING) == "MISSING"
+
+
+def test_interface_2_adds_lifetime_and_uncovered():
+    assert {"lifetime_s", "uncovered"} <= set(api.__all__)
 
 
 @pytest.mark.parametrize("public_module", [api, opencode])
@@ -159,7 +166,7 @@ def test_the_installed_version_is_the_one_the_pyproject_declares():
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
     assert metadata.version("moxi-cache") == declared
-    assert module.INTERFACES == frozenset({1})
+    assert module.INTERFACES == frozenset({1, 2})
 
 
 # --- asking -----------------------------------------------------------------------------------
