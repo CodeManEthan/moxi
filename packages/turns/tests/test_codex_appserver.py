@@ -74,7 +74,7 @@ def test_off_windows_every_failed_connect_means_no_server(monkeypatch, code):
     assert not socket_answers("app.sock")
 
 
-def waiting(monkeypatch, *answers):
+def waiting(monkeypatch, answers):
     """An AppServer with a live child whose socket gives `answers` in turn, the last again
     and again: an exception is raised."""
     left = list(answers)
@@ -93,18 +93,18 @@ def waiting(monkeypatch, *answers):
 
 def test_the_wait_goes_on_past_a_busy_moment(monkeypatch):
     busy = OSError(10055, "queue full")
-    child = waiting(monkeypatch, False, busy, TimeoutError("slow"), True)
+    child = waiting(monkeypatch, [False, busy, TimeoutError("slow"), True])
     assert child.wait_for_socket(timeout=20, interval=0.001)
 
 
 def test_the_wait_gives_the_last_error_when_its_time_runs_out(monkeypatch):
-    child = waiting(monkeypatch, OSError(10055, "queue full"))
+    child = waiting(monkeypatch, [OSError(10055, "queue full")])
     with pytest.raises(OSError, match="queue full"):
         child.wait_for_socket(timeout=0.05, interval=0.001)
 
 
 def test_the_wait_ends_at_once_on_a_path_too_long(monkeypatch):
-    child = waiting(monkeypatch, OSError(errno.ENAMETOOLONG, "too long"), True)
+    child = waiting(monkeypatch, [OSError(errno.ENAMETOOLONG, "too long"), True])
     with pytest.raises(OSError, match="too long"):
         child.wait_for_socket(timeout=20, interval=0.001)
 
