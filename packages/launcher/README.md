@@ -2913,7 +2913,7 @@ bound, where it came from (`job` or `entry`) and when it ends by.
 
 **A run of a rounds step that records its own result.** A run that claims a rounds step
 which records its own result (a design or build re-check, a drift re-check, a retro, a
-step report) is read at each tick through rounds' `launch_results` (interface 8): a run
+step report) is read at each tick through rounds' `launch_results` (interface 10): a run
 whose claimed rounds step has its result recorded is ended and its job is done
 (`result-recorded`), its session ended as `queue remove --end` ends it and its tree a tick
 later if its harness still lives; a job `--keep-open` is marked and left open. Such a job

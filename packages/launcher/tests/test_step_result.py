@@ -9,10 +9,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
-from moxi import proc
+from moxi import modules, proc
 from moxi_launcher import queue, queue_store, round_step, step_result, store, tick
 from test_queued_check import all_events, events, find
 from test_round_step import Rounds
@@ -27,7 +28,7 @@ SLEEPER = ("import subprocess, sys, time\n"
 
 
 class Results:
-    """rounds' read API at interface 8: `launch_results` answers from `answers`."""
+    """rounds' read API at interface 10: `launch_results` answers from `answers`."""
 
     def __init__(self) -> None:
         self.answers: dict[str, dict] = {}
@@ -117,6 +118,20 @@ def rounds(monkeypatch, tmp_path):
 @pytest.fixture
 def results() -> Results:
     return Results()
+
+
+@pytest.mark.parametrize("offered, read", [
+    (frozenset(range(1, 9)), False), (frozenset({*range(1, 9), 10}), True)],
+    ids=["step-scratch-only", "launch-results"])
+def test_the_result_is_read_only_at_the_interface_that_offers_it(
+        monkeypatch, offered, read):
+    """Interface 8 is another call of rounds (`make_step_scratch`), so a rounds offering
+    that and no more is not asked for a result."""
+    api = Results()
+    monkeypatch.setattr(modules, "available", lambda name: name == "rounds")
+    monkeypatch.setattr(modules, "load", lambda name, interface=None: SimpleNamespace(
+        ok=interface in offered, api=api if interface in offered else None))
+    assert step_result.rounds_api() is (api if read else None)
 
 
 @pytest.fixture

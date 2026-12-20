@@ -491,7 +491,7 @@ def test_check_due_refuses_bad_arguments_and_unknown_rounds(checked_build):
         api.check_due("proj-a/no-such-round", "B1")
 
 
-# -- launch_results (interface 8) ---------------------------------------------------------
+# -- launch_results (interface 10) --------------------------------------------------------
 
 def _logged(round_dir: Path, kind: str, fields: dict, at: str | None = None) -> dict:
     from moxi_rounds import log
@@ -530,7 +530,7 @@ def test_launch_results_reads_a_design_recheck_recorded_under_its_launch(full_ro
         "result": {"kind": "design", "pass": "re-check", "verdict": "fold-first",
                    "report": "r.md", "n": verdict["n"], "at": verdict["at"]}}}
     assert "launch_results" in api.__all__
-    assert modules.load("rounds", interface=8).api is api
+    assert modules.load("rounds", interface=10).api is api
 
 
 @pytest.mark.parametrize("pass_", ["re-check", "drift"])

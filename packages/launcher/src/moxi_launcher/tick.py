@@ -480,7 +480,7 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
          check_api: Any = ..., result_api: Any = ...) -> Ticked:
     """Run one tick. `room_api` is usage's room interface, `teller` comms' teller (None:
     none), `launch` the launcher's `api.launch`, `rounds_api` rounds' read API at
-    interface 2, `check_api` at interface 4 and `result_api` at interface 8 (None: none);
+    interface 2, `check_api` at interface 4 and `result_api` at interface 10 (None: none);
     each found as installed when left out."""
     try:
         with files.lock(lock_path(env), timeout_s=0):

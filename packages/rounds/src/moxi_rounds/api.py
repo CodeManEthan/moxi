@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 8: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 8 and 10: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`

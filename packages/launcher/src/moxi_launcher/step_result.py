@@ -3,7 +3,7 @@ rounds holds that result from one of its runs, and a run that ends without it is
 
 A run claims its step in rounds with its launch's request id (`MOXI_LAUNCHER_REQUEST`),
 and rounds stamps the verdict it records from inside that launch with the same id. rounds'
-read API (interface 8, `launch_results(launches, since, steps)`) answers, for each asked
+read API (interface 10, `launch_results(launches, since, steps)`) answers, for each asked
 id whose launch claimed a step that records its own result, or whose job was queued with
 `--step` for one, the claim and the first such verdict (`result`), or `result` None while
 there is none. A builder's claim, a claim of a step that records no report, and a job
@@ -48,7 +48,7 @@ from moxi import times
 from . import live, queue, queue_store, round_step, store
 
 #: rounds' read API interface that offers `launch_results`.
-ROUNDS_INTERFACE = 8
+ROUNDS_INTERFACE = 10
 #: The key a run that has its step's result recorded carries.
 RESULT = "result"
 #: The outcome, reason and event kind of a recorded result.
