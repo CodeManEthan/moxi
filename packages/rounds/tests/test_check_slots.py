@@ -989,7 +989,9 @@ def test_the_holder_record_of_each_place_is_json(fenced, holder):
 
 # -- before any start: the free-memory floor, the load and the seconds between starts ------
 
-SPACING = ((10.0, 15.0), (15.0, 30.0), (18.0, 120.0))
+SPACING = ((10.0, 15.0), (15.0, 30.0), (20.0, 120.0))
+#: The `run_tag` of a place the line started last, as `started_ago` records it.
+TAG = "a" * 32
 
 
 def part(name: str = "proj-a/parts", part: str = "tests:a", **more) -> dict:
@@ -1018,10 +1020,12 @@ def at_load(monkeypatch, load: float) -> None:
     monkeypatch.setattr(check_line, "load_now", lambda: load)
 
 
-def started_ago(seconds: float) -> str:
-    """Record a start of the line `seconds` ago; the record's text."""
+def started_ago(seconds: float, **more) -> str:
+    """Record a start of the line `seconds` ago, of the run tagged `TAG` on place 1, with
+    `more` in its place; the record's text."""
     path = check_line.last_start_file(lock())
-    path.write_text(json.dumps({"at_s": time.time() - seconds}), encoding="utf-8")
+    path.write_text(json.dumps({"at_s": time.time() - seconds, "k": 1, "run_tag": TAG,
+                                **more}), encoding="utf-8")
     return path.read_text(encoding="utf-8")
 
 
@@ -1042,9 +1046,9 @@ def refused_as(named: dict, **options) -> str:
 @pytest.mark.parametrize("load, since_s, any_load, reason, spacing_s", [
     (9.9, 14, False, "spacing", 15), (9.9, 15, False, None, 15),
     (10.0, 29, False, "spacing", 30), (10.0, 30, False, None, 30),
-    (17.9, 119, False, "spacing", 120), (17.9, 120, False, None, 120),
+    (19.9, 119, False, "spacing", 120), (19.9, 120, False, None, 120),
     (9.9, None, False, None, 15),
-    (18.0, None, False, "load", 120), (40.0, 9999, False, "load", 120),
+    (20.0, None, False, "load", 120), (40.0, 9999, False, "load", 120),
     (40.0, 119, True, "spacing", 120), (40.0, 120, True, None, 120),
     (40.0, None, True, None, 120)])
 def test_the_lowest_load_the_machine_is_under_spaces_the_starts(
@@ -1055,7 +1059,7 @@ def test_the_lowest_load_the_machine_is_under_spaces_the_starts(
                               available=plenty if beside else never)
     assert found.reason == (reason or ("beside" if beside else "alone"))
     assert (found.k is None) is (reason is not None)
-    assert (found.load, found.load_max, found.spacing_s) == (load, 18.0, spacing_s)
+    assert (found.load, found.load_max, found.spacing_s) == (load, 20.0, spacing_s)
 
 
 @pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside"])
@@ -1076,32 +1080,112 @@ def test_with_nothing_set_a_start_reads_no_load_and_keeps_no_record(fenced, monk
     assert not check_line.last_start_file(lock()).exists()
 
 
-def test_a_start_is_recorded_and_the_next_waits_out_the_spacing(fenced, monkeypatch):
-    at_load(monkeypatch, 12.0)
-    on = check_line.Limits(at_once=1, need_mib=0, start_spacing_s=SPACING)
-    assert take_as(part(), limits=on).k == 1
-    assert 0 <= check_line.since_last_start(lock()) < 15
-    assert refused_as(fields(), limits=on).endswith(
-        "; waiting between starts: 30 s apart at load 12.0, the last 0 s ago")
-    started_ago(31)
-    assert take_as(fields(), limits=on).k == 1
+#: A process that takes a place of the line at `argv[1]` as a part, its start spaced, and
+#: holds it until its stdin closes.
+HOLDS_PLACE = """
+import sys
+from pathlib import Path
+from moxi_rounds import check_line
+check_line.load_now = lambda: 5.0
+limits = check_line.Limits(at_once=3, need_mib=0, start_spacing_s=((10.0, 15.0),))
+named = {**check_line.me(), "round": "proj-a/parts", "stage": "B1", "step": "precheck",
+         "repo": "proj-a", "part": "tests:a"}
+with check_line.slot(Path(sys.argv[1]), named, memory_mib=100, limits=lambda: limits,
+                     wait=False, available=lambda: 10**6):
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+
+
+@pytest.fixture
+def first_start(fenced, started, monkeypatch):
+    """The line's last start: a part that holds place 1 from a process of its own, at a
+    load of 5. Gives the process and its holder record."""
+    at_load(monkeypatch, 5.0)
+    run = subprocess.Popen([PY, "-c", HOLDS_PLACE, str(lock())], stdin=subprocess.PIPE,
+                           stdout=subprocess.PIPE, text=True)
+    try:
+        assert run.stdout.readline().strip() == "held"
+        yield run, check_line.read_holder(lock())
+    finally:
+        if run.poll() is None:
+            run.kill()
+        run.communicate(timeout=PROC_WAIT_S)
+
+
+SPACED = check_line.Limits(at_once=3, need_mib=0, start_spacing_s=SPACING)
+
+
+def test_the_next_start_waits_out_the_spacing_while_the_last_started_run_holds_its_place(
+        first_start):
+    run, held_now = first_start
+    kept = json.loads(check_line.last_start_file(lock()).read_text(encoding="utf-8"))
+    assert kept == {"at_s": kept["at_s"], "k": 1, "run_tag": held_now["run_tag"]}
+    assert 0 <= time.time() - kept["at_s"] < 60
+
+    started_ago(1, run_tag=held_now["run_tag"])
+    assert refused_as(fields(), limits=SPACED, memory_mib=100).endswith(
+        "; waiting between starts: 15 s apart at load 5.0, the last 1 s ago")
+    started_ago(16, run_tag=held_now["run_tag"])
+    assert take_as(fields(), limits=SPACED, memory_mib=100).k == 2
+
+    started_ago(1, run_tag=held_now["run_tag"])
+    run.stdin.close()
+    run.wait(timeout=PROC_WAIT_S)
+    assert take_as(fields(), limits=SPACED, memory_mib=100).k == 1
+
+
+@pytest.mark.parametrize("orphan", [False, pytest.param(True, marks=POSIX)],
+                         ids=["nothing left", "its run still runs"])
+def test_a_killed_holder_spaces_the_next_start_only_while_its_run_lives(
+        first_start, started, orphan):
+    run, held_now = first_start
+    if orphan:
+        started([PY, "-c", SLEEP], tag=held_now["run_tag"], setsid=True)
+    run.kill()
+    run.wait(timeout=PROC_WAIT_S)
+    started_ago(1, run_tag=held_now["run_tag"])
+    if orphan:
+        assert "15 s apart" in refused_as(fields(), limits=SPACED, memory_mib=100)
+    else:
+        assert take_as(fields(), limits=SPACED, memory_mib=100).k == 1
+
+
+@pytest.mark.parametrize("more", [{"run_tag": "b" * 32}, {"k": 2}, {"k": None},
+                                  {"run_tag": None}],
+                         ids=["place taken since", "another place", "no place", "no tag"])
+def test_a_last_start_whose_run_no_place_names_holds_nothing(
+        fenced, holder, monkeypatch, more):
+    at_load(monkeypatch, 5.0)
+    hold_as(holder, 1, "merge", run="proj-a/lander", run_tag=TAG)
+    started_ago(1)
+    assert "15 s apart" in refused_as(fields(), limits=SPACED, memory_mib=100)
+    started_ago(1, **more)
+    assert take_as(fields(), limits=SPACED, memory_mib=100).k == 2
 
 
 def test_the_lines_say_the_load_and_the_floor(fenced, monkeypatch):
     at_load(monkeypatch, 21.0)
     on = check_line.Limits(at_once=1, need_mib=0, start_spacing_s=SPACING)
     assert refused_as(fields(), limits=on).endswith(
-        "; waiting for the machine's load: 21.0, a start needs it under 18")
+        "; waiting for the machine's load: 21.0, a start needs it under 20")
     on = check_line.Limits(at_once=1, need_mib=0, start_free_mib=10240)
     assert refused_as(fields(), limits=on, available=lambda: 8192).endswith(
         "; waiting for free memory: 8.0G available, any start needs 10.0G")
 
 
-@pytest.mark.parametrize("at_s", ["1e999", '"soon"', "null"])
+@pytest.mark.parametrize("said", [
+    '{"at_s": 1e999, "k": 1, "run_tag": "t"}', '{"at_s": "soon", "k": 1, "run_tag": "t"}',
+    '{"at_s": null, "k": 1, "run_tag": "t"}', '{"at_s": 1}', '{"at_s": 1, "k": 1}',
+    '{"at_s": 1, "run_tag": "t"}', "[]", "{"])
 def test_a_last_start_that_cant_be_read_or_is_ahead_of_the_clock_holds_nothing(
-        fenced, at_s):
-    check_line.last_start_file(lock()).write_text(f'{{"at_s": {at_s}}}', encoding="utf-8")
-    assert check_line.since_last_start(lock()) is None
+        fenced, said):
+    path = check_line.last_start_file(lock())
+    places = [check_line.Held(1, {"run_tag": "t"})]
+    path.write_text('{"at_s": 1, "k": 1, "run_tag": "t"}', encoding="utf-8")
+    assert check_line.since_last_start(lock(), places, now_s=4.0) == 3.0
+    path.write_text(said, encoding="utf-8")
+    assert check_line.since_last_start(lock(), places) is None
 
 
 def waiting_since(named: dict, seconds: float) -> None:
@@ -1113,13 +1197,15 @@ def waiting_since(named: dict, seconds: float) -> None:
         check_line.files.atomic_write(one.path, json.dumps({**one.fields, "since": since}))
 
 
+@pytest.mark.parametrize("ends", ["the spacing passes", "the run lets its place go"])
 def test_a_ticket_that_waited_the_limit_frees_the_first_in_line_but_keeps_the_spacing(
-        fenced, monkeypatch):
+        fenced, holder, monkeypatch, ends):
     """The clock is each ticket's own: a run whose earlier part ran long starts it anew."""
     monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
     at_load(monkeypatch, 50.0)
+    last = hold_as(holder, 1, "precheck", run="proj-a/last", run_tag=TAG)
     started_ago(60)
-    reader = Reader(at_once=1, need_mib=0, start_spacing_s=SPACING, load_wait_max_s=600)
+    reader = Reader(at_once=2, need_mib=0, start_spacing_s=SPACING, load_wait_max_s=600)
     waiter = Waiter(reader, named=part(line_n=1), available=plenty)
     try:
         waiter.polls(3)
@@ -1133,7 +1219,10 @@ def test_a_ticket_that_waited_the_limit_frees_the_first_in_line_but_keeps_the_sp
         waiter.polls(3)
         assert waiter.taken is None
         assert "120 s apart at load 50.0" in waiter.said[-1]
-        started_ago(121)
+        if ends == "the spacing passes":
+            started_ago(121)
+        else:
+            last.stdin.close()
         wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
         assert waiter.failed is None and behind.exists()
     finally:
@@ -1141,17 +1230,21 @@ def test_a_ticket_that_waited_the_limit_frees_the_first_in_line_but_keeps_the_sp
 
 
 def test_a_held_command_keeps_the_spacing_and_the_floor_but_waits_for_no_load(
-        fenced, monkeypatch):
+        fenced, holder, monkeypatch):
     at_load(monkeypatch, 50.0)
-    on = check_line.Limits(at_once=1, need_mib=0, start_spacing_s=SPACING,
+    on = check_line.Limits(at_once=2, need_mib=0, start_spacing_s=SPACING,
                            start_free_mib=10000)
-    started_ago(60)
-    assert "120 s apart at load 50.0" in refused_as(command(), limits=on)
-    started_ago(121)
-    assert "any start needs" in refused_as(command(), limits=on, available=lambda: 9999)
+    last = hold_as(holder, 1, "precheck", run_tag=TAG)
+    started_ago(119)
+    assert "120 s apart at load 50.0" in refused_as(command(), limits=on, memory_mib=100)
+    last.stdin.close()
+    last.wait(timeout=PROC_WAIT_S)
     assert "machine's load" in refused_as(part(), limits=on)
-    assert take_as(command(), limits=on).k == 1
-    assert check_line.since_last_start(lock()) < 60
+    assert "any start needs" in refused_as(command(), limits=on, available=lambda: 9999)
+    taken = take_as(command(), limits=on)
+    kept = json.loads(check_line.last_start_file(lock()).read_text(encoding="utf-8"))
+    assert (kept["k"], kept["run_tag"]) == (taken.k, taken.tag) == (1, taken.tag)
+    assert time.time() - kept["at_s"] < 60
 
 
 # -- a run of several tickets --------------------------------------------------------------

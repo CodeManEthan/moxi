@@ -98,13 +98,16 @@ pressure, then disk, names the wait.
 
 **Before any start**, with no place held too, the line reads its gate (`Gate`), each
 limit off unless set: the free memory there must be (`check_lock.start_free_mib`), and by
-the machine's 1-minute load (`load_now`) the seconds since the line's last start, kept in
-`check.last-start.json` (`check_lock.start_spacing_s`: the figure of the lowest load the
-machine is under). At or above the highest load nothing starts until a live ticket has
-waited `check_lock.load_wait_max_s`; then the first in line starts whatever the load,
-the highest load's seconds after the last start. A command held a place by hand (step
-`hold`, `name` in place of a round) keeps the spacing but is never held by the load
-itself. These are tested after the limits above.
+the machine's 1-minute load (`load_now`) the seconds since the line's last start
+(`check_lock.start_spacing_s`: the figure of the lowest load the machine is under). **The
+spacing counts only while the run started last still holds its place**
+(`since_last_start`), an orphan's included: `check.last-start.json` keeps when it started,
+its place and its `run_tag`, and once it has let that place go the next start waits for no
+spacing. At or above the highest load nothing starts until a live ticket has waited
+`check_lock.load_wait_max_s`; then the first in line starts whatever the load, the highest
+load's seconds after the last start while that run holds its place. A command held a place
+by hand (step `hold`, `name` in place of a round) keeps the spacing but is never held by
+the load itself. These are tested after the limits above.
 
 **A lander** waits for whole checks and other landers alone. The places of pre-check
 parts and held commands, orphans of them too, are neither held nor free to it: it takes
@@ -257,7 +260,8 @@ PEAKS_FILE = "check.peaks.json"
 #: run's own part), beside the check lock, in RSS; in PSS the name carries the measure
 #: (`package_peaks_file`).
 PACKAGE_PEAKS_FILE = "check.package-peaks.json"
-#: When the line last started a run, beside the check lock (`start_spacing_s`).
+#: When the line last started a run, the place it took and its `run_tag`, beside the
+#: check lock (`start_spacing_s`).
 LAST_START_FILE = "check.last-start.json"
 #: A ticket's or holder record's `step` when it is one part of a build's pre-check, and
 #: when it is a command held a place by hand (`moxi rounds line --hold`). A lander's run
@@ -1036,9 +1040,9 @@ class Limits:
     such limit); and the memory pressure above which no run starts beside others while
     places follow memory (`pressure_max`, the core's `memory_gate.psi_some_avg60_max` as
     the caller read it, not a rounds setting; 0 reads no pressure); and what is read
-    before every start but a lander's: the seconds between starts by the load
-    (`start_spacing_s`, pairs of a load and its seconds, the lowest load first; none
-    reads no load), how long a ticket may wait before the load alone holds nothing
+    before every start but a lander's: the seconds between starts by the load, while the
+    run started last holds its place (`start_spacing_s`, pairs of a load and its seconds,
+    the lowest load first; none reads no load), how long a ticket may wait before the load alone holds nothing
     (`load_wait_max_s`, 0 for never) and the free memory there must be
     (`start_free_mib`, 0 for no floor). `problem` is set while
     the settings can't be read: the figures are then the last good ones.
@@ -1492,17 +1496,24 @@ def load_now() -> float:
 
 
 def last_start_file(lock_path: Path) -> Path:
-    """The record of when the line last started a run, beside the check lock."""
+    """The record of the run the line started last, beside the check lock: when
+    (`at_s`), its place (`k`) and its `run_tag`."""
     return lock_path.with_name(LAST_START_FILE)
 
 
-def since_last_start(lock_path: Path, *, now_s: float | None = None) -> float | None:
-    """The seconds since the line last started a run; None when it has no record of one,
-    or one ahead of the clock."""
+def since_last_start(lock_path: Path, held: Iterable[Held], *,
+                     now_s: float | None = None) -> float | None:
+    """The seconds since the line last started a run, while that run still holds its place
+    among those `held`: the place its record names is held under its `run_tag`, an
+    orphan's too. None once it has let the place go, and where the record is missing,
+    can't be read, names no place or no tag, or is ahead of the clock."""
     try:
         found = json.loads(last_start_file(lock_path).read_text(encoding="utf-8"))
-        at_s = float(found["at_s"])
+        at_s, k, tag = float(found["at_s"]), found["k"], found["run_tag"]
     except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not tag or not any(one.k == k and one.record is not None
+                          and one.record.get("run_tag") == tag for one in held):
         return None
     since = (time.time() if now_s is None else now_s) - at_s
     return since if since >= 0 else None
@@ -1667,7 +1678,7 @@ class Decision:
     the free memory any start needs (`start_free_mib`), when read; when the load is
     read, that reading (`load`), the highest load a start is given at (`load_max`), the
     seconds kept between starts at it (`spacing_s`) and those since the last one
-    (`since_start_s`, None with no start known); and for a lander that waits, the lowest
+    (`since_start_s`, None when its run holds no place now); and for a lander that waits, the lowest
     place it could take (`free_k`), since some it doesn't read are held."""
 
     k: int | None
@@ -1698,7 +1709,7 @@ class Gate:
     """What a start is held to whether or not another run holds a place: the free memory
     there must be (`free_mib`, 0 for no floor), and the seconds between starts by the
     load (`spacing_s`, as `Limits.start_spacing_s`), counted from the last one
-    (`since_start_s`, None with none known). With `any_load` a load at or above the
+    (`since_start_s`, None when its run holds no place now). With `any_load` a load at or above the
     highest figure holds nothing: that figure's seconds are then the spacing."""
 
     free_mib: int = 0
@@ -1775,7 +1786,8 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
       which every caller gives; none given reads no disk) is at least `disk_need_mib`.
     - the gate, read with no place held too: `available()` is at least its floor, the
       load (`load()`, `load_now` when None) is under its highest figure, and the seconds
-      it gives have passed since the line's last start (`Gate`); None holds nothing."""
+      it gives have passed since the line's last start, where its run still holds its
+      place (`Gate`); None holds nothing."""
     held_t = tuple(held)
     gate = gate or Gate()
     if not held:
@@ -1926,13 +1938,14 @@ def disk_reader(lock_path: Path, record: Mapping) -> Callable[[], int]:
     return read
 
 
-def _gate(lock_path: Path, record: Mapping, limits: Limits) -> Gate:
-    """What holds the start of the run `record` names, now. The load alone holds no held
-    command (step `hold`), and no one once a live ticket has waited `load_wait_max_s`."""
+def _gate(lock_path: Path, record: Mapping, limits: Limits, held: list[Held]) -> Gate:
+    """What holds the start of the run `record` names, now, beside the places `held`. The
+    load alone holds no held command (step `hold`), and no one once a live ticket has
+    waited `load_wait_max_s`."""
     if not limits.start_spacing_s:
         return Gate(free_mib=limits.start_free_mib)
     return Gate(free_mib=limits.start_free_mib, spacing_s=limits.start_spacing_s,
-                since_start_s=since_last_start(lock_path),
+                since_start_s=since_last_start(lock_path, held),
                 any_load=(record.get("step") == HOLD_STEP
                           or _waited_out(lock_path, limits.load_wait_max_s)))
 
@@ -1974,7 +1987,7 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapp
                           alone=record.get("alone") is True,
                           disk_need_mib=limits.disk_need_mib,
                           disk=disk_reader(lock_path, record),
-                          gate=None if first else _gate(lock_path, record, limits))
+                          gate=None if first else _gate(lock_path, record, limits, held))
         if first and decision.k is None:
             decision = replace(decision, free_k=min(free, default=None))
         if decision.k is not None:
@@ -2404,9 +2417,9 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, limits: Limits,
     """Write the holder record of the place decided on, with the system's `measure`
     and what its run is expected to reach in it (`expect_mib`): its own need's estimate
     when it has one, else its repo's figure when that measure's peaks file gives it, and
-    for a pre-check part or a held command the `need_mib` it was admitted on; and, but for
-    a lander (`first`), when the line last started a run, where starts are spaced. Under
-    the line's lock."""
+    for a pre-check part or a held command the `need_mib` it was admitted on; and, where
+    starts are spaced and but for a lander (`first`), that this run is the line's last
+    start (`last_start_file`). Under the line's lock."""
     path = slot_path(lock_path, decision.k)
     measure = system_measure()
     if decision.own_need is not None:
@@ -2418,8 +2431,8 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, limits: Limits,
                               measure=measure, peak_runs=limits.peak_runs,
                               peak_min_runs=limits.peak_min_runs)
     if limits.start_spacing_s and not first:
-        _retry_change(lambda: files.atomic_write(last_start_file(lock_path),
-                                                 json.dumps({"at_s": time.time()})))
+        _retry_change(lambda: files.atomic_write(last_start_file(lock_path), json.dumps(
+            {"at_s": time.time(), "k": decision.k, "run_tag": tag})))
     write_holder(path, {**record, "check_lock": decision.k, "measure": measure,
                         **({} if expect is None else {"expect_mib": expect})})
     workers = record.get("workers")

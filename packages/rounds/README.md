@@ -2748,8 +2748,8 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `check_lock.peak_min_runs` | `5` | how many peaks a repo and step, or a part, need before their figure is read; at least 1, at most `peak_runs` |
 | `check_lock.by_memory` | `false` | whether the number of runs holding the check lock follows memory rather than `at_once`; read only with `need_mib` above 0 (see The machine's check lock) |
 | `check_lock.workers_max` | `0` | how many test workers the runs holding the check lock may use together; 0 reads no budget; read with `at_once` above 1 or with `by_memory` (see The machine's check lock) |
-| `check_lock.start_spacing_s` | `{}` | the seconds between two starts in the check line, by load: each key a 1-minute load average, each value the seconds while the load is under it; at or above the highest key nothing starts; empty reads no load (see The machine's check lock) |
-| `check_lock.load_wait_max_s` | `0` | the seconds a ticket waits before the first in line may start whatever the load, still spaced; 0 is never; read only with `start_spacing_s` set |
+| `check_lock.start_spacing_s` | `{}` | the seconds between two starts in the check line, by load: each key a 1-minute load average, each value the seconds while the load is under it, counted only while the run started last still holds its place; at or above the highest key nothing starts; empty reads no load (see The machine's check lock) |
+| `check_lock.load_wait_max_s` | `0` | the seconds a ticket waits before the first in line may start whatever the load, still spaced while the run started last holds its place; 0 is never; read only with `start_spacing_s` set |
 | `check_lock.start_free_mib` | `0` | the free memory, in MiB, there must be before any run but a lander's takes a place, one with no place held included; 0 reads none |
 | `check_lock.disk_need_mib` | `0` | the free disk, in MiB, a run needs where it runs to start beside running ones; 0 reads no disk; read with `at_once` above 1 or with `by_memory`, whatever `need_mib` says (see The machine's check lock) |
 | `lanes` | `{}` | this machine's own settings for a lane's machine, `[lanes.<name>]`, `<name>` a machine of the machines record: `shared_lock` only (see Lanes) |
@@ -3534,16 +3534,19 @@ lander's, one with no place held too. `check_lock.start_free_mib` is the free me
 there must be. `check_lock.start_spacing_s` reads the machine's 1-minute load (psutil's
 `getloadavg`; on Windows it reads 0 until it has sampled): the seconds since the line's
 last start must be those of the lowest key the load is under, and at or above the highest
-key nothing starts. Once a ticket has waited `check_lock.load_wait_max_s` seconds, counted
-from when it was taken, the first in line starts whatever the load, the highest key's
-seconds after the last start. The order stays, and the free memory, the memory need, the
-workers and the rest still hold. The last start is kept in `check.last-start.json` beside
-the check lock. The waiting line names the limit: `waiting for the machine's load: 21.3,
-a start needs it under 18`.
+key nothing starts. The spacing is there so that a start sees what the one before it took,
+so it counts only while the run started last still holds its place: once that run has let
+its place go, the next start waits for no spacing. Once a ticket has waited
+`check_lock.load_wait_max_s` seconds, counted from when it was taken, the first in line
+starts whatever the load, the highest key's seconds after the last start while that run
+holds its place. The order stays, and the free memory, the memory need, the
+workers and the rest still hold. The last start, with its place and its run's tag, is kept
+in `check.last-start.json` beside the check lock. The waiting line names the limit: `waiting for the machine's load: 21.3,
+a start needs it under 20`.
 
 ```toml
 [check_lock]
-start_spacing_s = { "10" = 15, "15" = 30, "18" = 120 }
+start_spacing_s = { "10" = 15, "15" = 30, "20" = 120 }
 load_wait_max_s = 5400
 start_free_mib = 10000
 ```
@@ -3561,8 +3564,8 @@ exit code. Use it for work as heavy as a check that rounds does not start, such 
 builder's own static checks, so the line keeps room for it. It declares `--workers` (1
 when left out) and the `memory_mib` of REPO's check table, else `check_lock.need_mib`,
 and its peaks are kept under `hold:<name>`, read as a part's are. It keeps the spacing of
-`start_spacing_s`, but the load alone never holds it: at or above the highest key it
-starts that key's seconds after the last start. COMMAND ends at the `timeout_s` of REPO's
+`start_spacing_s`, but the load alone never holds it: at or above the highest key its
+spacing is that key's seconds. COMMAND ends at the `timeout_s` of REPO's
 check table, else 3600 s, with exit code 1. A SIGTERM, SIGINT or SIGHUP to the hold ends
 COMMAND and everything it started, lets the place go and exits 128 plus the signal's
 number. Run inside a place of the line, such as by a pre-check part's command, it takes

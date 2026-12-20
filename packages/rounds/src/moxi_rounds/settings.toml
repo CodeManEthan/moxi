@@ -412,7 +412,7 @@ unit = "MiB"
 [check_lock.start_spacing_s]
 type = "table"
 default = {}
-doc = "The seconds between two starts in the machine's check line, by how loaded the machine is: each key a 1-minute load average above 0, each value the seconds that must have passed since the line's last start while the load is under that key, the lowest key the load is under giving the figure. At or above the highest key nothing starts, until check_lock.load_wait_max_s. Such as { \"10\" = 15, \"15\" = 30 }. Read before every start, one with no place held included, except a lander's. A moxi rounds line --hold run keeps the spacing but is never held by the load itself: at or above the highest key it starts that key's seconds after the last start. Empty reads no load and keeps no spacing. The load is psutil's getloadavg, which on Windows reads 0 until it has sampled."
+doc = "The seconds between two starts in the machine's check line, by how loaded the machine is: each key a 1-minute load average above 0, each value the seconds that must have passed since the line's last start while the load is under that key, the lowest key the load is under giving the figure. It counts only while the run started last still holds its place: once that run has let the place go, the next start waits for no spacing. At or above the highest key nothing starts, until check_lock.load_wait_max_s. Such as { \"10\" = 15, \"15\" = 30 }. Read before every start, one with no place held included, except a lander's. A moxi rounds line --hold run keeps the spacing but is never held by the load itself: at or above the highest key its spacing is that key's seconds. Empty reads no load and keeps no spacing. The load is psutil's getloadavg, which on Windows reads 0 until it has sampled."
 read = "use"
 label = "Seconds between check starts, by load"
 line = "Each key a load average, each value seconds. Nothing starts at or above the highest key."
@@ -420,7 +420,7 @@ line = "Each key a load average, each value seconds. Nothing starts at or above 
 [check_lock.load_wait_max_s]
 type = "int"
 default = 0
-doc = "Seconds a run may wait in the machine's check line before the first in line may start whatever the load, past the highest key of check_lock.start_spacing_s. Counted for each ticket from when it was taken, so the time a run spends running does not count. The spacing, the memory, the test workers and check_lock.start_free_mib still hold then, and the order stays. 0 is never. At least 0. Read only with check_lock.start_spacing_s set."
+doc = "Seconds a run may wait in the machine's check line before the first in line may start whatever the load, past the highest key of check_lock.start_spacing_s. Counted for each ticket from when it was taken, so the time a run spends running does not count. While the run started last still holds its place, the highest key's seconds must still have passed since it started; the memory, the test workers and check_lock.start_free_mib still hold too, and the order stays. 0 is never. At least 0. Read only with check_lock.start_spacing_s set."
 read = "use"
 label = "Wait before the load no longer holds a check"
 line = "0 is never. Read only with start_spacing_s set."
