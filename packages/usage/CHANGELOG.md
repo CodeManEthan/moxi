@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Usage page's tables draw a line under the header row and between rows, which a sticky
+  header or column keeps while it scrolls; the Token kinds rows are divided the same way,
+  and the Prices tab's unpriced line is edged.
 - `moxi usage limits` and the Usage page read Antigravity's plan limits from `agy usage
   --json` (agy 1.5.22 or later): the Gemini group's 5-hour and weekly windows as its
   main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,
@@ -212,9 +215,6 @@
   now reads `not reported` with its last-report time. It no longer ages the harness's
   whole limits line, while room rules still count it as a reset window at 0% used.
 - Chart grid lines and empty heat cells now paint with the quiet `track` theme token.
-- The Usage page's tables draw a line under the header row and between rows, which a sticky
-  header or column keeps while it scrolls; the Token kinds rows are divided the same way,
-  and the Prices tab's unpriced line is edged.
 - Internal: the harnesses usage reads are named once, in `moxi_usage.harnesses`, and every
   list of them (the `--harness` choices, the page's query values, the connector's, the
   latches') reads from there; nothing a user sees changes.
