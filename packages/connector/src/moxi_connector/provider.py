@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1 to 9, the one part of it a provider reaches.
+connector's interfaces 1 to 10, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -38,6 +38,10 @@ bounds the calls together, and adds each line to the answer under its declared k
 line is one line of at most `REPLY_LINE_MAX_CHARS` characters with something visible in
 it (`reply_line_problem`), and the key is none of `RESERVED_KEYS`. Answers given at the
 same time under one identity may share one call of the function.
+Interface 10 adds `SESSION_WORDS`: a function that takes the chat's session id may answer
+one of these words, what its module knows of the id. Takers built for older interfaces
+answer none and work unchanged; a provider answers one only where the interface it loaded
+has `SESSION_WORDS`.
 
 **Identities (interface 8).** A grant (a sign-in or a key) may name an identity, a name
 of `IDENTITY_PATTERN`; the connector gives it no other meaning. A call gets it as
@@ -116,9 +120,25 @@ connector checks its form, and hands an id that passes, never one that fails, to
 `on_identified_session` or else the `on_chat_session` of every started provider that
 declares one, each in a thread of its own started with the call's section reads. It waits for each at most 1 second and never past
 the sections' deadline; a function that raises or runs longer is logged and counted, never
-shown to the chat, and never fails `startup`. The function runs off the event loop, so it
+shown to the chat, and never fails `startup`; when no other took the id, `startup` says it
+can't tell whether the id was saved. The function runs off the event loop, so it
 calls nothing of the event loop, and it is called once per `startup` call that gives an
 id, the same id again included.
+
+Under interface 10 each of those functions, `on_chat_session_as` included, may answer one
+of `SESSION_WORDS` for an id it took, and `startup` shows that word's line:
+
+- `works`: the last message sent to this id was accepted, so mail can wake the chat;
+- `refused-before`: a message to this id was refused, as archived or not found. The id is
+  kept all the same;
+- `no-command`: the id is kept, but the `claude` command that would wake the chat couldn't
+  be found or started when last tried;
+- `not-tested`: the id is kept, and nothing is known of it yet.
+
+The provider says only what it already knows, and sends nothing to find out. None, or
+anything that isn't text, says the id was taken and adds no line; so does text that isn't
+one of the words, which is logged without the text. A provider that won't message the chat
+at all answers None.
 
 A `note` is the module's own words with no data in them, like a section's title: one line
 of at most `NOTE_MAX_CHARS` characters. It needs no redaction. A note out of bounds is
@@ -258,6 +278,9 @@ _BLANK = frozenset("\u115f\u1160\u2800\u3164\uffa0")
 _DID_MAX_LINES = 16
 #: The final effect line after a call records more than `_DID_MAX_LINES` keyless effects.
 _DID_OVERFLOW = "Further completed work was omitted."
+#: Interface 10: what a session taker may answer of an id it took. Where two providers
+#: answer one, `startup` shows the first in this order.
+SESSION_WORDS = ("works", "refused-before", "no-command", "not-tested")
 #: Interface 4's exact identifier form and longest length.
 IDENTIFIER_PATTERN = r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
 #: Interface 8: the form of a grant's identity.
@@ -406,12 +429,13 @@ class Provider:
     #: Interface 2: the provider's section of `startup`, or None.
     section: Section | None = None
     #: Interface 3: what takes the calling chat's session id from `startup`, or None.
-    on_chat_session: Callable[[str], None] | None = None
+    #: From interface 10 it may answer one of `SESSION_WORDS`, as may the two below.
+    on_chat_session: Callable[[str], str | None] | None = None
     #: Interface 3: one line of fixed text `startup` shows above its sections, or None.
     note: str | None = None
     #: Interface 6: what takes the call's identifier and the chat's session id from
     #: `startup` in place of `on_chat_session`, answering False when it didn't take it.
-    on_identified_session: Callable[[str, str], bool] | None = None
+    on_identified_session: Callable[[str, str], bool | str] | None = None
     #: Interface 8: "caller", "none", or None (unset).
     identity: str | None = None
     #: Interface 8: takes the identity of every live grant, for a "caller" provider.
@@ -419,7 +443,7 @@ class Provider:
     #: Interface 8: a refusal text for an identity the provider won't act as, or None.
     check_identity: Callable[[str], str | None] | None = None
     #: Interface 8: takes the calling chat's session id with the grant's identity.
-    on_chat_session_as: Callable[[str, str | None], None] | None = None
+    on_chat_session_as: Callable[[str, str | None], str | None] | None = None
     #: Interface 9: the fixed structured-value key for `reply_line`.
     reply_key: str | None = None
     #: Interface 9: one line for an answer, from the grant's identity, or None.
@@ -758,8 +782,8 @@ __all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS",
            "KIND_PATTERN", "LEVELS", "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S",
            "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "REPLY_KEY_PATTERN",
            "REPLY_LINE_MAX_CHARS", "RESERVED_KEYS", "Reading", "Result",
-           "SECTION_KINDS", "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS",
-           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier",
+           "SECTION_KINDS", "SESSION_WORDS", "Section", "StatusRow", "TIMEOUT",
+           "TITLE_MAX_CHARS", "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "check_identifier",
            "check_identity_name", "declares_identity", "filekit", "identifier_component",
            "identity_problem", "note_problem", "refused_field", "reply_line_problem",
            "reply_problem",
