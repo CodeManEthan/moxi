@@ -1,0 +1,21 @@
+{
+  "tip": "50ef8a85dbd454c9fb49dfec7ab257c6c53a7cbc",
+  "base": "d9b4a98a63ca6db105b3d74ee45ab2f4f89b7180",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base d9b4a98a63ca6db105b3d74ee45ab2f4f89b7180",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54: 'git worktree add --relative-paths' is unknown to it (added in 2.48), so git exits 129",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 869,
+  "notes": "git 2.43.0 (the git-core PPA was blocked by the proxy). launcher: 9969 passed, 0 skipped, 1 failed (old git); its browser tests ran and passed (Playwright Chromium 1248 linked to the preinstalled 1243). Every static step passed; npm ci worked."
+}
