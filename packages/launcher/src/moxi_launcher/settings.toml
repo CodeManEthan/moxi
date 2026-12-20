@@ -535,3 +535,13 @@ label = "Session's swap"
 line = "In MiB; 0 starts sessions in no job scope."
 group = "Memory caps"
 unit = "MiB"
+
+[muse.use_api_key]
+type = "bool"
+default = false
+doc = "Let Muse launches use your own Meta API key: a launch made where META_API_KEY is set leaves it in the run's environment, and Muse bills the key even when it is signed in to an account. Off, the launcher takes the key out of every Muse launch, so a run bills the Muse subscription."
+read = "use"
+label = "Muse runs use my Meta API key"
+line = "Where META_API_KEY is set, Muse runs bill that key, not your Muse subscription."
+group = "Muse"
+hurts = { when = "on", says = "bills your Meta API key for Muse runs", confirm = "Every Muse run launched where META_API_KEY is set, queued runs too, bills that key and not your Muse subscription." }

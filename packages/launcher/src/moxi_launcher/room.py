@@ -37,6 +37,7 @@ USAGE_INTERFACE: int | None = 12
 ASK_S = 10.0
 USAGE_MISSING = "usage-missing"
 USAGE_ERROR = "usage-error"
+OWN_KEY = "own-key"
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,10 @@ def _plain(value: Any) -> Any:
 
 NO_RULE = Answer(has_room=True, wrap=False, reason="no-rule",
                  why="no limit rule: always room")
+#: The answer for a lane whose runs bill the person's own API key: the plan's readings
+#: aren't what they spend, so its marks neither hold a job nor wrap a run up.
+BILLS_OWN_KEY = Answer(has_room=True, wrap=False, reason=OWN_KEY,
+                       why="runs bill your own API key, so the plan's limits don't hold it")
 
 
 def usage_api() -> Any | None:
@@ -245,6 +250,7 @@ def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[s
     return check
 
 
-__all__ = ["ASK_S", "NO_RULE", "USAGE_ERROR", "USAGE_INTERFACE", "USAGE_MISSING", "Answer",
-           "UsageMissing", "ask", "at_limit", "expected", "has_rule", "limit_reached",
-           "no_readings", "pulls", "rule_checker", "usage_api"]
+__all__ = ["ASK_S", "BILLS_OWN_KEY", "NO_RULE", "OWN_KEY", "USAGE_ERROR",
+           "USAGE_INTERFACE", "USAGE_MISSING", "Answer", "UsageMissing", "ask",
+           "at_limit", "expected", "has_rule", "limit_reached", "no_readings",
+           "pulls", "rule_checker", "usage_api"]

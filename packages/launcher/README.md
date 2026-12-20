@@ -292,8 +292,24 @@ refused. On Windows, where `muse` is the batch file
 `muse.cmd`, a terminal launch with a brief is refused (`batch-prompt`): launch it
 headless, or in the terminal without a brief. Muse has no folder flag: it works in the
 folder it starts in. `META_API_KEY` is taken out of every Muse launch's environment and
-of the doctor's help runs, so a run bills your Muse subscription. A person with only a
-Meta API key cannot use Muse over ACP through Moxi; Muse must also have an account sign-in.
+of the doctor's help runs, so a run bills your Muse subscription and Muse must be signed
+in to an account. To have Muse runs use your own Meta API key instead, set `moxi config set
+launcher muse.use_api_key true`. It is off by default. While it is on:
+
+- A terminal, slot, headless or ACP launch made where `META_API_KEY` is set leaves it in
+  the run's environment. Muse uses the key even when it is signed in to an account, so the
+  launch warns "this run bills your Meta API key" and its record keeps the same under
+  `own_key`, never the key's value.
+- Where no key is set, the run uses the account as before.
+- A queued job follows it too: the queue's own environment must hold the key. A lane whose
+  runs bill the key is not held, wrapped up or cut off by Muse's plan limits. A `limit`
+  that names another harness's `plan` still holds.
+- A relaunch or resume carries a key only by name, as for any credential: add
+  `META_API_KEY` to `relaunch.pass_env` (`relaunch.director_pass_env` for a director's).
+  Without it the new run uses the account.
+- `moxi doctor launcher` shows `muse.api-key`, which says what is billed. With the setting
+  off it warns when a key is set that Muse launches won't get.
+
 A passed-on
 `--contributor-mode off`, or a `-c`/`--config` key that starts with `contributor`, is
 refused: contributor mode stays as you set it in Muse, and `--contributor-mode on`

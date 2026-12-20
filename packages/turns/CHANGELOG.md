@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The doctor's warning about a set `META_API_KEY` moved from turns' Muse rows to the
+  launcher's `muse.api-key` row: the launcher takes the key out and has the setting that
+  keeps it.
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
   of turns' own for the launch, beside yours, and judge every tool call; a launch whose
   calls a guard covers is refused where they can't be placed, and a turn ends when none

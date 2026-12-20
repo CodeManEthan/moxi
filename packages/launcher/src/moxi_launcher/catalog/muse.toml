@@ -181,8 +181,8 @@ checked = "1.5.1"
 composer = "plain"
 command = "muse"
 links = ["slots", "projects"]
-# Taken out so a Muse run always bills the subscription, never an API key in the caller's
-# environment.
+# Taken out so a Muse run bills the subscription, not an API key in the caller's
+# environment, unless the launcher's muse.use_api_key is on (moxi_launcher.own_key).
 env_remove = ["META_API_KEY"]
 
 # Muse has no off switch for its automatic compaction: its soft threshold must stay below
