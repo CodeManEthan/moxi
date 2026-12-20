@@ -148,6 +148,7 @@ def test_the_core_modules_another_module_may_import(repo):
         "archives",
         "catalogue",
         "cli",
+        "code",
         "config",
         "doctor",
         "exit",

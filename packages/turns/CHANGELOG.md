@@ -7,6 +7,8 @@
   block-form instructions, token-referenced MCP servers and process-wide trusted hooks.
   A guarded launch turns terminal shells off only when that Codex confirms the switch,
   and otherwise reports the uncovered input and offers interaction-point guards only.
+- A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
+  weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
   of turns' own for the launch, beside yours, and judge every tool call; a launch whose
   calls a guard covers is refused where they can't be placed, and a turn ends when none

@@ -20,6 +20,7 @@ from launcher_fake_harness import Harness
 from moxi_launcher import (api, catalog, cli, forkbase, live, presets, queue, queue_store,
                            rotation, store, targets, tick, wrapup)
 from moxi_launcher import brief as brief_result
+from moxi_launcher import round_step
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 FLAG = "--exclude-dynamic-system-prompt-sections"
@@ -1739,6 +1740,31 @@ def test_with_one_lane_a_running_base_is_displaced_and_the_job_starts_that_tick(
     assert [(b.state, b.cause) for b in builds()] == [("displaced", "first"),
                                                      ("building", "first")]
     assert base_job().state == "running"
+
+
+def test_a_base_is_not_ended_for_a_round_step_whose_tier_refuses_its_lane(world):
+    base = running_base(world)
+    job = world.add("j")
+    step = {"round": "p/r", "stage": "B2", "step": "check"}
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, settings={
+            **job.settings, round_step.ROUND_STEP: step,
+            round_step.ROUND_TIER: {"tier": "second", "models": {"claude": "opus"}}})
+    finally:
+        conn.close()
+    asked = []
+
+    def step_launch(*named):
+        asked.append(named)
+        return {**step, "cwd": job.cwd, "branch": "b", "tier": "second",
+                "models": {"codex": "sol"}, "default_model": None, "role": "checker",
+                "lead": None, "work": "check"}
+
+    tick.tick(room_api=Room(), teller=None, at=T0 + timedelta(seconds=60),
+              rounds_api=SimpleNamespace(step_launch=step_launch, queue_work=list))
+    assert asked and find("j").state == "waiting"
+    assert find(base.job_id).state == "running"
 
 
 def test_with_one_lane_a_launching_base_is_cancelled_before_its_harness_starts(world):
