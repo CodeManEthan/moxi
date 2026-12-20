@@ -135,7 +135,29 @@ tool call or new usage, its sender is told that the agent gave no answer to it. 
 drops a text that starts with `/` and names no command this way. A resumed session's first
 prompt can be missed here, when its agent repeats an old usage reading the host never saw.
 
-turns ships two ACP profiles, OpenCode's and Muse Code's. OpenCode runs as `opencode acp`
+turns ships three ACP profiles: Codex's, OpenCode's and Muse Code's. Codex runs as
+`codex-acp` (tested on 2.12.1), using your installed `codex` by default; put `codex` in
+`acp.bundled_cli` to use the adapter's bundled CLI. The launch's `CODEX_CONFIG` is merged,
+not replaced. Moxi adds its process-wide hooks and per-launch trust there, keeps your hook
+groups and permission settings, carries tokened MCP servers by `bearer_token_env_var`, and
+keeps those token variables out of model-run shells. The hooks judge every `PreToolUse`
+from that app-server, including its title session, a subagent and a session left from before
+clear. A deny at a permission ask cancels the turn, for shell commands as for edits. The host
+checks the hook program before every prompt; if it is lost or fails in the middle of a turn,
+Codex runs a covered call with nothing judging it. A Codex you start from a shell of such a
+session is judged by your own Codex config's hook, as from any shell. A guard that names only
+ACP kinds of call judges Codex's tools of the kinds `edit`, `execute` and `other`; the launch
+names one whose kinds no Codex tool has, which judges a call only when Codex asks about it. A
+session over ACP gives no account rate limits.
+
+With a shell-command guard on, the launch sets `features.unified_exec_tty=false` and asks
+that Codex what took effect. When it stayed off, the session offers guards at the pre-tool
+point and checks again before every prompt. Otherwise it says that text typed into a running
+shell is unseen (and full-access asks nothing), offers only `interaction-guards`, and refuses
+`--needs-guards`. Turning terminal shells off removes terminal dialogue—prompts, REPLs,
+debuggers and full-screen programs—but keeps long commands, polling, Ctrl-C and large output.
+
+OpenCode runs as `opencode acp`
 (tested on 1.19.5). The host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
 over the object you export there: what Moxi doesn't set stays yours, and your instruction
 files follow the session's. A value that is not a JSON object refuses the launch and names
@@ -663,6 +685,9 @@ alone does this; no other guard does, yours included.
 - **Under turns' Codex host** the feature is off from the session's start, whatever your
   config or a project's says, and a launch whose options set it to true is refused. A guard
   turned on later reaches the session's typed text at its next start.
+- **Under the ACP Codex host** it is off for that launch when a shell-command guard is on
+  and that Codex confirms the switch took effect. The host checks again before each prompt;
+  otherwise it launches with `interaction-guards` and names the uncovered terminal input.
 - **In runs you start by hand** it comes from your Codex config. `moxi install turns` writes
   `unified_exec_tty = false` under `[features]` there and says so. It writes only where your
   Codex lists the feature and the file doesn't name it, so a value you set stays. Every

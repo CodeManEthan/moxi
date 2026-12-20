@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
+  workspace-write, agent or full-access mode through turns' shared ACP host.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may
