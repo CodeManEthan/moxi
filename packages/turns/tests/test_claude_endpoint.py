@@ -22,8 +22,7 @@ from moxi_turns import claude_leg as leg
 from moxi_turns import claude_endpoint, claude_stale, client, listeners, protocol
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
-from moxi_turns import old_code as old_code_mod
-from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW, WAKE_FLOOR_ROW, Endpoint
+from moxi_turns.endpoint import WAKE_FLOOR_ROW, Endpoint
 from moxi_turns.listeners import Listener, Registry
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
@@ -34,10 +33,10 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32",
 def claude(turns_env):
     made = []
 
-    def make(*, registry=None, session="s-1", pid=None, env=None):
+    def make(*, registry=None, session="s-1", pid=None):
         r, w = pipe_pair()
         harness = ClaudeHarness(w, pid=os.getpid() if pid is None else pid)
-        ep = Endpoint(harness, registry=registry or Registry(), env=env)
+        ep = Endpoint(harness, registry=registry or Registry())
         ep.prepare()
         harness.serve(str(ep.dir / protocol.MOD_SOCK))
         runner = FakeRunner(r)
@@ -1954,138 +1953,6 @@ def test_a_waiting_finding_publishes_a_floor_and_rides_the_tool_result(claude):
     assert runner.post(leg.PATH_AFTER_TOOL, {
         "call": {"tool": "Read", "tool_use_id": "u2", "agentId": None},
         "rows": []}) == {"ok": True, "context": None}
-
-
-OLD_READING = {"state": "old", "packages": ["turns"], "since": 100.0, "why": None}
-OLD_LINE = "finish, hand off and restart"
-
-
-def _arm_old_code(claude, monkeypatch, *, registry=None):
-    monkeypatch.setattr(old_code_mod, "_line",
-                        lambda env, harness_pid: env.get(old_code_mod.OLD_CODE_LINE_ENV))
-    env = dict(os.environ, **{old_code_mod.OLD_CODE_LINE_ENV: OLD_LINE})
-    ep, runner = claude(registry=registry, env=env)
-    ep._code.look = lambda: dict(OLD_READING)
-    ep.refresh_code()
-    assert runner.next_line() == {"op": "floors", "rows": {OLD_CODE_FLOOR_ROW: 0}}
-    return ep, runner
-
-
-def test_the_old_code_line_rides_only_a_main_tool_result_twice(claude, monkeypatch):
-    ep, runner = _arm_old_code(claude, monkeypatch)
-    assert turns.find(session_id="s-1").facts().turn_number == 0
-    assert runner.post(leg.PATH_AFTER_TOOL, {
-        "call": {"tool": "Read", "agentId": "sub-1"},
-        "rows": [OLD_CODE_FLOOR_ROW]}) == {"ok": True, "context": None}
-    assert OLD_CODE_FLOOR_ROW in ep.gate_floors()
-
-    assert runner.post(leg.PATH_AFTER_TOOL, {
-        "call": {"tool": "Read", "agentId": None},
-        "rows": [OLD_CODE_FLOOR_ROW]}) == {"ok": True, "context": OLD_LINE}
-    assert runner.next_line() == {"op": "floors", "rows": {}}
-    assert turns.find(session_id="s-1").facts().turn_number == 0
-    assert ep.session()["code"]["asked"] == ep._old_code.asked
-
-    ep._old_code.asked[0] -= old_code_mod.SECOND_REQUEST_AFTER_S
-    ep.refresh_code()
-    assert runner.next_line() == {"op": "floors", "rows": {OLD_CODE_FLOOR_ROW: 0}}
-    assert runner.post(leg.PATH_AFTER_TOOL, {
-        "call": {"tool": "Bash", "agentId": None},
-        "rows": [OLD_CODE_FLOOR_ROW]}) == {"ok": True, "context": OLD_LINE}
-    assert runner.next_line() == {"op": "floors", "rows": {}}
-    assert len(ep.session()["code"]["asked"]) == 2
-    ep._old_code.asked[0] -= old_code_mod.SECOND_REQUEST_AFTER_S
-    ep.refresh_code()
-    assert OLD_CODE_FLOOR_ROW not in ep.gate_floors()
-    assert runner.post(leg.PATH_AFTER_TOOL, {
-        "call": {"tool": "Bash", "agentId": None}, "rows": []}) \
-        == {"ok": True, "context": None}
-
-
-@pytest.mark.parametrize("kind", ["person", "delivered"])
-def test_the_old_code_line_rides_any_main_prompt_through_the_runner(
-        claude, monkeypatch, kind):
-    ep, runner = _arm_old_code(claude, monkeypatch)
-    origin = "composer"
-    if kind == "delivered":
-        delivery = turns.find(session_id="s-1").deliver("start here")
-        line = runner.next_line()
-        assert line["delivery"] == delivery.id
-        assert runner.enter(line["nonce"], draft=False, agents=0)["verdict"] == "pass"
-        origin = None
-    answer = runner.post(leg.PATH_CONTEXT, {
-        "event": "prompt", "session_id": "s-1", "text": "start here",
-        "origin": origin, "wait_ms": 1000, "abandon_ms": 2000})
-    assert answer == {"ok": True, "context": OLD_LINE}
-    assert ep._old_code.given == 1 and not ep._old_code.loaned
-
-
-def test_a_late_old_code_answer_keeps_the_line(claude, monkeypatch):
-    def slow(_event):
-        time.sleep(0.03)
-        return "listener text"
-
-    registry = Registry((Listener("slow", frozenset({"prompt"}),
-                                  f"{__name__}:slow", _fn=slow),))
-    ep, runner = _arm_old_code(claude, monkeypatch, registry=registry)
-    ep.prompt_wait_s = 0
-    monkeypatch.setattr(endpoint_mod, "RUNNER_ASK_MARGIN_S", 0)
-    answer = runner.post(leg.PATH_CONTEXT, {
-        "event": "prompt", "session_id": "s-1", "text": "hello",
-        "origin": "composer", "wait_ms": 1000})
-    assert answer == {"ok": True, "context": None}
-    assert ep._old_code.waiting() and ep._old_code.given == 0
-
-
-@pytest.mark.parametrize("lost", ["abandoned", "cancelled"])
-def test_an_abandoned_or_cancelled_old_code_answer_puts_the_line_back(
-        claude, monkeypatch, lost):
-    started = threading.Event()
-    release = threading.Event()
-
-    def block(_event):
-        started.set()
-        release.wait(2)
-        return None
-
-    registry = Registry((Listener("slow", frozenset({"prompt"}),
-                                  f"{__name__}:block", _fn=block),))
-    ep, runner = _arm_old_code(claude, monkeypatch, registry=registry)
-    body = {"event": "prompt", "session_id": "s-1", "text": "hello",
-            "origin": "composer", "wait_ms": 1}
-    if lost == "abandoned":
-        body["abandon_ms"] = 30
-    first = runner.post(leg.PATH_CONTEXT, body)
-    assert first["pending"] is True and started.wait(1)
-    if lost == "cancelled":
-        assert runner.post(leg.PATH_CONTEXT, {"ask": first["ask"], "cancel": True}) \
-            == {"ok": True, "cancelled": True}
-    else:
-        deadline = time.monotonic() + 1
-        while ep.harness._context_tasks and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert ep.harness._context_tasks == {}
-    release.set()
-    deadline = time.monotonic() + 2
-    while not ep._old_code.waiting() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert ep._old_code.waiting() and ep._old_code.given == 0
-
-
-def test_a_failed_old_code_answer_puts_the_line_back(claude, monkeypatch):
-    ep, runner = _arm_old_code(claude, monkeypatch)
-    original = ep.harness._context
-
-    def fail(body, *, answer_loan=False):
-        original(body, answer_loan=answer_loan)
-        raise RuntimeError("the answer failed")
-
-    monkeypatch.setattr(ep.harness, "_context", fail)
-    status, _ = post(runner.mod_sock, leg.PATH_CONTEXT, {
-        "event": "prompt", "session_id": "s-1", "text": "hello",
-        "origin": "composer", "wait_ms": 1000})
-    assert status == 500
-    assert ep._old_code.waiting() and ep._old_code.given == 0
 
 
 def test_an_after_tool_events_cwd_is_the_launch_dir_not_the_calls(claude):

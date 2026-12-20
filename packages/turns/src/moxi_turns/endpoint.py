@@ -91,13 +91,11 @@ from typing import Any
 
 from moxi.paths import Layout
 
-from . import code as turns_code
 from . import config as turns_config
 from . import held_copy as turns_held_copy
 from . import invocations as turns_invocations
 from . import kept as turns_kept
 from . import listeners as turns_listeners
-from . import old_code as turns_old_code
 from . import report as turns_report
 from . import run_limit as turns_run_limit
 from . import tool_list as turns_tool_list
@@ -161,8 +159,6 @@ AWAIT_STEP_S = 0.5
 #: The after-tool floor row sent at 0 while hidden wake items wait, and left out once
 #: they are taken. Not a listener row: an ask that names it asks no listener.
 WAKE_FLOOR_ROW = "turns.wake"
-#: The after-tool floor row sent at 0 while the process owes its update request.
-OLD_CODE_FLOOR_ROW = "turns.old-code"
 #: How long past this endpoint's own bound a harness still waits for an after-tool
 #: or prompt answer. Past that the answer is not shown, so wake items are not taken
 #: for it.
@@ -389,30 +385,15 @@ class _Holder:
     asks: dict[int, list] = field(default_factory=dict)
 
 
-@dataclass
-class _AnswerLoan:
-    """Context held until a runner accepts its prompt answer or gives it back."""
-
-    wake: list[tuple[str, str, str]] | None
-    old_code: bool
-
-
 class Endpoint:
     """The core of one endpoint."""
 
     def __init__(self, harness: Harness, *, env: Mapping[str, str] | None = None,
                  registry: turns_listeners.Registry | None = None,
-                 session_id: str | None = None,
-                 plugin_file: os.PathLike[str] | str | None = None):
+                 session_id: str | None = None):
         self.harness = harness
         #: The session's environment: the endpoint inherits it, and listeners get it.
         self.env: dict[str, str] = dict(os.environ if env is None else env)
-        #: Whether the files already held by this process still match its install.
-        self._code = turns_code.Held(harness.name, self.env, plugin_file=plugin_file)
-        #: The update request this process may owe its main agent.
-        self._old_code = turns_old_code.Request(self.env, harness_pid=self.harness.pid)
-        #: The last presence of its floor handed to, or read by, the harness.
-        self._old_code_waiting = False
         self.layout = Layout(turns_config.MODULE)
         self._config = turns_config.reader(self.env)
         settings = self._config.start()          # a ConfigError here refuses the start
@@ -518,8 +499,6 @@ class Endpoint:
         self._floor_send = threading.Lock()
         #: Wake items taken for a prompt answer the runner has not accepted yet.
         self._wake_loan: list[tuple[str, str, str]] | None = None
-        #: Whether that prompt answer also borrowed the update request.
-        self._old_code_loan = False
         #: The one queued `Message from <child>` delivery, while one exists.
         self._wake_delivery: str | None = None
         #: A child fork's report refusals by agent, and each retry round's round before it.
@@ -764,7 +743,6 @@ class Endpoint:
         if closed:
             protocol.remove_lock(self.address)
         self._end_life()
-        self._code.close()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
@@ -796,7 +774,6 @@ class Endpoint:
         (the OpenCode host's), each only when the harness read it.
         `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
         tool it names whose input and result would not fit a message."""
-        code = self.refresh_code()
         with self._lock:
             answer = {
                 "harness": self.harness.name,
@@ -809,7 +786,6 @@ class Endpoint:
                 "started": self.started_at,
                 "endpoint_version": self.version,
                 "mod_version": self.harness.mod_version,
-                "code": code,
             }
             transport = getattr(self.harness, "transport", None)
             if transport:
@@ -825,23 +801,6 @@ class Endpoint:
         if dropped:
             answer["after_tool_dropped"] = dropped
         return answer
-
-    def refresh_code(self) -> dict:
-        """Read held code and publish a changed update-request floor. Never raises."""
-        try:
-            reading = self._code.look()
-        except Exception as exc:  # noqa: BLE001 -- held-code trouble cannot stop turns
-            reading = {"state": "unknown", "packages": [], "since": None,
-                       "why": f"the held-code reading failed: {exc}"}
-        with self._lock:
-            self._old_code.refresh(reading)
-            waiting = self._old_code.waiting()
-            changed = waiting != self._old_code_waiting
-            self._old_code_waiting = waiting
-            reading["asked"] = list(self._old_code.asked)
-        if changed:
-            self._send_floors()
-        return reading
 
     def _write_hello(self) -> None:
         hello = {"address": self.address, "protocol": protocol.VERSION, **self.session()}
@@ -960,8 +919,7 @@ class Endpoint:
 
     def prompt(self, text: str | None = None, origin: str | None = None, *,
                delivery_id: str | None = None, opens: bool | None = None,
-               api: str | None = None, hold_later: bool = False,
-               answer_loan: bool = False):
+               api: str | None = None, hold_later: bool = False):
         """A prompt entered (UserPromptSubmit), with its text and its origin's kind where
         the harness gives them. Returns the listeners' added context, with each hold a
         fired child opened ended and its lines in it.
@@ -973,8 +931,7 @@ class Endpoint:
         prompt bound counted from this answer). A context that opens a hold always holds
         text: when no listener added any, one line naming the held children.
         `api` is the request API of the session's model where the harness names it,
-        carried on the event. With `answer_loan`, the update request stays on loan until
-        the caller accepts or restores this prompt answer.
+        carried on the event.
 
         The event's `own` is true when the origin is on `prompt.own_origins`, read now.
         `delivery_id` is the delivery the adapter handed in as this prompt, whose `by` and
@@ -1019,23 +976,16 @@ class Endpoint:
             holding, fired_at = self._hold_register(fired) if fired else ([], 0.0)
             later = self._keep_later(holding, fired_at) if holding else None
             wake = self._finish_wake_prompt(started, delivery_id)
-            old_code = self._finish_old_code_prompt(started, answer_loan=answer_loan)
-            parts = [t for t in (*base, wake, old_code) if t]
+            parts = [t for t in (*base, wake) if t]
             if later is not None and not parts:
                 parts = [later.line()]
             return turns_listeners.JOIN.join(parts) or None, later
         if not fired:
             wake = self._finish_wake_prompt(started, delivery_id)
-            old_code = self._finish_old_code_prompt(started, answer_loan=answer_loan)
-            return turns_listeners.JOIN.join(
-                [*base, *([wake] if wake else []), *([old_code] if old_code else [])]) \
-                or None
+            return turns_listeners.JOIN.join([*base, *([wake] if wake else [])]) or None
         lines = self._hold(fired, started)
         wake = self._finish_wake_prompt(started, delivery_id)
-        old_code = self._finish_old_code_prompt(started, answer_loan=answer_loan)
-        return turns_listeners.JOIN.join(
-            [*base, *([wake] if wake else []), *lines,
-             *([old_code] if old_code else [])]) or None
+        return turns_listeners.JOIN.join([*base, *([wake] if wake else []), *lines]) or None
 
     def _recent_turns(self) -> tuple | None:
         """The session's recent turns for this prompt, when a `prompt` row asks for
@@ -1467,72 +1417,25 @@ class Endpoint:
         self._flush_wake_floor()
         return wake
 
-    def _finish_old_code_prompt(self, started: float, *, answer_loan: bool) -> str | None:
-        """Loan a due update request to a prompt answer still inside the runner's wait."""
-        self.refresh_code()
+    def detach_wake_loan(self) -> list[tuple[str, str, str]] | None:
+        """The wake items the last prompt answer took, and not yet accepted or put back."""
         with self._lock:
-            if not self._answer_on_time(started, self.prompt_wait_s):
-                return None
-            line = self._old_code.take()
-            if line is not None:
-                if answer_loan:
-                    self._old_code_loan = True
-                else:
-                    self._old_code.accept()
-                self._old_code_waiting = False
-        if line is not None:
-            self._send_floors()
-        return line
-
-    def _finish_old_code_tool(self, started: float) -> str | None:
-        """Give a due request with a main agent's tool result still inside its wait."""
-        self.refresh_code()
-        with self._lock:
-            if not self._answer_on_time(started, self.after_tool_wait_s):
-                return None
-            line = self._old_code.take()
-            if line is not None:
-                self._old_code.accept()
-                self._old_code_waiting = False
-        if line is not None:
-            self._send_floors()
-        return line
-
-    def detach_wake_loan(self) -> _AnswerLoan | None:
-        """The context the last prompt answer took, until it is accepted or put back."""
-        with self._lock:
-            wake, old_code = self._wake_loan, self._old_code_loan
+            loan = self._wake_loan
             self._wake_loan = None
-            self._old_code_loan = False
-            return _AnswerLoan(wake, old_code) if wake or old_code else None
+            return loan
 
-    def accept_wake_loan(self, loan: _AnswerLoan | None) -> None:
-        """Count a prompt answer's update request once the runner fetched it."""
-        if loan is None or not loan.old_code:
-            return
-        with self._lock:
-            self._old_code.loaned = True
-            self._old_code.accept()
-            self._old_code_waiting = False
-
-    def restore_wake_loan(self, loan: _AnswerLoan | None) -> None:
-        """Put a lost prompt answer's borrowed context back."""
+    def restore_wake_loan(self, loan: list[tuple[str, str, str]] | None) -> None:
+        """Put `loan` back at the front of the hidden queue. A runner that abandoned
+        the answer that carried them calls this."""
         if not loan:
             return
         with self._lock:
-            if loan.wake:
-                was_empty = not self._wake_items
-                self._wake_items = list(loan.wake) + self._wake_items
-                self._wake_waiting = True
-                if was_empty:
-                    self._wake_floor_due = True
-            if loan.old_code:
-                self._old_code.loaned = True
-                self._old_code.restore()
-                self._old_code_waiting = self._old_code.waiting()
+            was_empty = not self._wake_items
+            self._wake_items = list(loan) + self._wake_items
+            self._wake_waiting = True
+            if was_empty:
+                self._wake_floor_due = True
         self._flush_wake_floor()
-        if loan.old_code:
-            self._send_floors()
 
     def _queue_wake(self) -> None:
         """Under the endpoint lock, queue the one visible wake line when needed."""
@@ -1575,11 +1478,7 @@ class Endpoint:
             return None
         started = time.monotonic()
         if not self._after_tool.rows:
-            if agent_id:
-                return None
-            wake = self._finish_wake_tool(started)
-            old_code = self._finish_old_code_tool(started)
-            return turns_listeners.JOIN.join(t for t in (wake, old_code) if t) or None
+            return None if agent_id else self._finish_wake_tool(started)
         if record_path is None:
             record_path = getattr(self.harness, "record_path", None)
         main = not agent_id
@@ -1605,8 +1504,7 @@ class Endpoint:
                             tool_io_dropped=True if named and tool_io_dropped else None)
         heard = self._after_tool.ask(event, rows, reply_text_rows=askers)
         wake = None if agent_id else self._finish_wake_tool(started)
-        old_code = None if agent_id else self._finish_old_code_tool(started)
-        return turns_listeners.JOIN.join(t for t in (wake, heard, old_code) if t) or None
+        return turns_listeners.JOIN.join(t for t in (wake, heard) if t) or None
 
     def load(self) -> None:
         """The adapter learned the session's id for the first time in this process: the
@@ -1640,24 +1538,13 @@ class Endpoint:
                                    reply_text_listeners=reply_text_listeners)
 
     def gate_floors(self) -> dict[str, int]:
-        """Each after-tool row's floor, plus owed-context rows at 0.
+        """Each after-tool row's floor, plus `WAKE_FLOOR_ROW` at 0 while hidden items wait.
 
         A harness that skips the main-loop after-tool trip until some row's floor is
         met still makes the trip then. The row is absent once the items are taken.
         `Floors.values` stays the listener rows alone."""
-        try:
-            reading = self._code.look()
-        except Exception:  # noqa: BLE001 -- a floor read never stops the harness
-            reading = {"state": "unknown"}
-        with self._lock:
-            self._old_code.refresh(reading)
-            wake_waiting = self._wake_waiting
-            old_code_waiting = self._old_code.waiting()
-            self._old_code_waiting = old_code_waiting
         out = self.floors.values()
-        if old_code_waiting:
-            out[OLD_CODE_FLOOR_ROW] = 0
-        if wake_waiting:
+        if self._wake_waiting:
             out[WAKE_FLOOR_ROW] = 0
         return out
 
@@ -4067,5 +3954,5 @@ def _moved(reading: Reading, version_seen: int | None) -> str | None:
 
 __all__ = ["COMMAND_RATE_S", "COMMAND_WAIT_S", "SETTLED_KEPT", "PENDING_TTL_S",
            "SHELL_REPORT_MARGIN_S", "HOLD_STEP_S", "LOST_ENDS", "RUNNER_ASK_MARGIN_S",
-           "OLD_CODE_FLOOR_ROW", "WAKE_FLOOR_ROW", "Endpoint",
+           "WAKE_FLOOR_ROW", "Endpoint",
            "Handed", "LaterHold", "fork_note", "package_version"]

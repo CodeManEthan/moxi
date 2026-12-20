@@ -4,7 +4,7 @@
 // ask, and the session commands.
 
 import { describe, expect, test } from 'claude-code/testing'
-import { PLUGIN_FILE, ROOT_ARGV, SOCK, commandRow, world } from './world'
+import { ROOT_ARGV, SOCK, commandRow, world } from './world'
 import type { World } from './world'
 import { noteReached, noteStands, replyFromMessages, skipsHold, unsent } from '../hooks/register'
 
@@ -394,14 +394,14 @@ describe('the non-interactive rule', () => {
   test('MOXI_TURNS_ENDPOINT set and absolute is the command, and a launch never reads endpoint.json', async ($: E, on) => {
     const w = world(on, { env: { MOXI_TURNS_ENDPOINT: '/opt/launch/bin/moxi-turns-endpoint', MOXI_TURNS_GUARDS_SEEN: '/state/turns/guards-seen.json' } })
     await start($)
-    expect(w.spawned).toEqual([['/opt/launch/bin/moxi-turns-endpoint', '--plugin-file', PLUGIN_FILE]])
+    expect(w.spawned).toEqual([['/opt/launch/bin/moxi-turns-endpoint']])
     expect(w.reads.filter(p => p.endsWith('/endpoint.json'))).toEqual([])
   })
 
   test('MOXI_TURNS_ENDPOINT alone, with no endpoint.json, is enough', async ($: E, on) => {
     const w = world(on, { endpointJson: null, env: { MOXI_TURNS_ENDPOINT: '/opt/launch/bin/moxi-turns-endpoint' } })
     await start($)
-    expect(w.spawned).toEqual([['/opt/launch/bin/moxi-turns-endpoint', '--plugin-file', PLUGIN_FILE]])
+    expect(w.spawned).toEqual([['/opt/launch/bin/moxi-turns-endpoint']])
   })
 
   test('MOXI_TURNS_ENDPOINT set but not absolute spawns nothing, even with a good endpoint.json', async ($: E, on) => {

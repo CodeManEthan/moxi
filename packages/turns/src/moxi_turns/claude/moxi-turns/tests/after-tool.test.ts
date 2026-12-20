@@ -273,18 +273,6 @@ describe('the floors', () => {
     expect(w.submits).toEqual([])
   })
 
-  for (const tokens of [1200, 50_000]) {
-    test(`the old-code row passes the runner gate at ${tokens} tokens`, async ($: E, on) => {
-      const w = world(on)
-      await attached($, w, { floors: { 'usage.rows:after': 60_000, 'turns.old-code': 0 } })
-      await measure($, tokens, ['context'])
-      w.answers['/ask/after-tool'] = { context: 'restart after the handoff' }
-      const r = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x' })
-      expect(afterAsks(w)[0]!.rows).toEqual(['turns.old-code'])
-      expect(r.context).toEqual(['restart after the handoff'])
-    })
-  }
-
   test('an agent\'s call is never gated', async ($: E, on) => {
     const w = world(on)
     await attached($, w, { floors: { 'usage.rows:after': 50_000 } })

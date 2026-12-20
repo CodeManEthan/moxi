@@ -5,9 +5,7 @@
 import { mock } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-export const ROOT_COMMAND = ['/opt/env/bin/moxi-turns-endpoint']
-export const PLUGIN_FILE = decodeURIComponent(new URL('../hooks/register.ts', import.meta.url).pathname)
-export const ROOT_ARGV = [...ROOT_COMMAND, '--plugin-file', PLUGIN_FILE]
+export const ROOT_ARGV = ['/opt/env/bin/moxi-turns-endpoint']
 export const SOCK = '/run/user/1000/moxi/turns/claude-n1/mod.sock'
 
 type Answer = Record<string, unknown> | 'hang' | 'fail' | ((body: Record<string, unknown>) => Promise<Record<string, unknown>>)
@@ -113,7 +111,7 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     /** How `session.send` answers: a result, or a throw when `throw`; a default delivered. */
     sendAnswer: { isDelivered: true } as Record<string, unknown> | 'throw',
   }
-  const endpointJson = options.endpointJson === undefined ? JSON.stringify({ argv: ROOT_COMMAND }) : options.endpointJson
+  const endpointJson = options.endpointJson === undefined ? JSON.stringify({ argv: ROOT_ARGV }) : options.endpointJson
 
   on('session.start', async ($, e) => ({ cwd: e.cwd }))
   on('session.surfaces', async () => ({ value: w.surfaces as never }))

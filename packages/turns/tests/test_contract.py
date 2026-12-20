@@ -147,7 +147,7 @@ CAPABILITIES = {
 #: (a value's kind where the result is a value).
 METHODS = {
     "session": (None, {"harness", "pid", "endpoint_pid", "session_id", "earlier", "cwd",
-                       "nonce", "started", "endpoint_version", "mod_version", "code"}),
+                       "nonce", "started", "endpoint_version", "mod_version"}),
     "facts": (None, "facts"),
     "agents": ("agents", "agents"),
     "shells": ("shells", {"entries", "complete", "at"}),

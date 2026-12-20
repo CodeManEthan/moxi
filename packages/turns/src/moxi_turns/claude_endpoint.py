@@ -92,9 +92,8 @@ submits nothing. The host's endpoint is the session's one endpoint. A Claude Cod
 host's run starts in turn is not the host's child, so its endpoint is the full one.
 
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
-follows each change. While hidden wake items or the old-code request wait, the map also
-names their endpoint-owned row at 0, and omits it once the context is taken. The runner
-asks `/ask/after-tool` after a call
+follows each change. While hidden wake items wait the map also names `WAKE_FLOOR_ROW`
+at 0, and omits it once they are taken. The runner asks `/ask/after-tool` after a call
 ran, naming the rows the floors let through on the main loop (every row for an agent's
 call), and the endpoint asks those rows (`Endpoint.after_tool`), with the call's
 `record_path` (below).
@@ -290,8 +289,8 @@ class _ContextTask:
     done: threading.Event = field(default_factory=threading.Event)
     context: str | None = None
     error: Exception | None = None
-    #: Context the prompt answer took, until the runner accepts or abandons it.
-    loan: Any = None
+    #: Wake items the prompt answer took, until the runner accepts or abandons it.
+    loan: list[tuple[str, str, str]] | None = None
 
 
 class ClaudeHarness(Harness):
@@ -405,7 +404,6 @@ class ClaudeHarness(Harness):
             **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        self.endpoint.refresh_code()
         carry = self._carry                     # a runner report or ask moves its turn
         if carry is not None and path not in (
                 leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
@@ -914,7 +912,7 @@ class ClaudeHarness(Harness):
             slot[1] = body
             slot[0].set()
 
-    def _context(self, body: dict[str, Any], *, answer_loan: bool = False) -> str | None:
+    def _context(self, body: dict[str, Any]) -> str | None:
         event = body.get("event")
         session_id = _opt_str(body, "session_id")
         if event == "ready":
@@ -940,8 +938,7 @@ class ClaudeHarness(Harness):
             opens = body.get("opens")
             return self.endpoint.prompt(text if isinstance(text, str) else None, origin,
                                         delivery_id=self._prompt_delivery(origin),
-                                        opens=opens if isinstance(opens, bool) else None,
-                                        answer_loan=answer_loan)
+                                        opens=opens if isinstance(opens, bool) else None)
         raise leg.BadRequest(f"unknown context event {event!r}")
 
     def _context_answer(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -991,7 +988,7 @@ class ClaudeHarness(Harness):
 
             def answer() -> None:
                 try:
-                    task.context = self._context(body, answer_loan=True)
+                    task.context = self._context(body)
                 except Exception as exc:  # noqa: BLE001 -- returned on the polling request
                     task.error = exc
                 finally:
@@ -1029,7 +1026,6 @@ class ClaudeHarness(Harness):
         if task.error is not None:
             self.endpoint.restore_wake_loan(loan)
             raise task.error
-        self.endpoint.accept_wake_loan(loan)
         return {"context": task.context}
 
     def _prompt_delivery(self, origin: str | None) -> str | None:
@@ -1639,12 +1635,11 @@ def main(argv: list[str] | None = None) -> int:
                         help=argparse.SUPPRESS)
     parser.add_argument("--harness", choices=("claude", "pi"), default="claude",
                         help="the harness whose runner spawned the endpoint")
-    parser.add_argument("--plugin-file", help=argparse.SUPPRESS)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.harness == "pi":
         from . import pi_endpoint
 
-        return pi_endpoint.run(headless=args.headless, plugin_file=args.plugin_file)
+        return pi_endpoint.run(headless=args.headless)
     # The leg owns the real stdout. Anything else that prints (a listener, a library)
     # goes to stderr, so it can never break a line the runner reads.
     leg_out = os.fdopen(os.dup(1), "wb", buffering=0)
@@ -1672,7 +1667,7 @@ def main(argv: list[str] | None = None) -> int:
     from .endpoint import Endpoint
 
     try:
-        ep = Endpoint(harness, plugin_file=args.plugin_file)
+        ep = Endpoint(harness)
     except ConfigError as exc:
         log.error("turns' config cannot be read; no endpoint: %s", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,

@@ -3,7 +3,7 @@
 // the ask step at a permission request.
 
 import { describe, expect, test } from 'claude-code/testing'
-import { ROOT_ARGV, ROOT_COMMAND as ROOT, world } from './world'
+import { ROOT_ARGV as ROOT, world } from './world'
 import type { World } from './world'
 import { HEADLESS, NO_RUN_LIMIT_DENY, NO_TOOL_LIST_DENY, isReportCommand, runLimitDeny, toolListDeny, toolListStamped, toolsListReport, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
 import TABLE from './guard-cases'
@@ -917,7 +917,7 @@ describe('a headless session', () => {
     const w = world(on, { env: { MOXI_TURNS_GUARDS_SEEN: RECORD }, files: { [RECORD]: record({}) } })
     await headless($)
     expect(HEADLESS).toBe('--headless')
-    expect(w.spawned).toEqual([[...ROOT_ARGV, HEADLESS]])
+    expect(w.spawned).toEqual([[...ROOT, HEADLESS]])
     expect(w.reads).toContain(RECORD)
   })
 
