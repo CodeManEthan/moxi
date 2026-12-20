@@ -215,11 +215,12 @@ first while one fails, and its `Services` link opens this page filtered to the p
   does it says `Nothing is down.`, counts the rest by state (running, ready, on
   schedule, stopped by hand, off) and says when the supervisor was read. Then the rows
   you added or adopted, by project and then those with no project, and Moxi's own rows
-  by module. Each row says in plain words what it is doing: since when it runs, when a
-  timer last ran, that its runs spend usage. Open a row to see its state,
-  command, unit, folder, schedule, health check, last runs and the supervisor's own
-  words. With no row of your own the page says what a service is and offers `Add a
-  service`. The page, the modules view's block and the Projects page's project facts
+  by module. An open row keeps its place while its state changes; once closed, it moves
+  to the first group if it needs attention. Each row says in plain words what it is
+  doing: since when it runs, when a timer last ran, that its runs spend usage. Open a row
+  to see its state, command, unit, folder, schedule, health check, last runs and the
+  supervisor's own words. With no row of your own the page says what a service is and
+  offers `Add a service`. The page, the modules view's block and the Projects page's project facts
   follow the rows as they change: while any of them is open, services' page server
   reads the supervisor every 5 seconds and runs the health checks every 30, at most
   eight at a time, and it keeps doing so for a while after the last one closes, until

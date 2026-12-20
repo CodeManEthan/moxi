@@ -7,6 +7,12 @@
   LaunchAgents plist that can't be parsed, for example). It covers user
   and transient systemd timers, scheduled LaunchAgents, and this user's time-triggered
   Task Scheduler tasks outside the Microsoft folder.
+- New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
+  Moxi file it already loaded differs from the installed copy. The fail-open import
+  observer notices updates before later Moxi imports. Installed files are compared on one
+  background worker that neither an import nor a look waits for; a look answers `unknown`
+  until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
+  the process on its first read now makes the process `old` without a timestamp tolerance.
 
 ## 0.1.15 (2026-12-19)
 

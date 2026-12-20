@@ -177,6 +177,24 @@ commit)` answers whether the install holds a commit, and `moxi.source.behind()` 
 commits on each source's branch since its commit change its paths, each by asking git in
 the source repo.
 
+Long-lived Moxi processes can tell when an update replaced code they already loaded.
+`moxi.code.Held(files=None)` records the installed Moxi packages and adds a fail-open
+import observer for that process; importing `moxi.code` alone adds nothing. `files` may
+map a package name to a placed copy, such as a harness plugin, that the process would load
+again after a restart. `moxi.code.look(held)` returns `state` (`current`, `old` or
+`unknown`), the changed `packages`, the update time in `since`, and an explanation in
+`why` when it cannot decide. Imports and looks read only the stamps of the RECORDs and
+placed files, and note which files are loaded. When a stamp moved they start one
+background comparison of the hashes and never wait for it: until it ends a look answers
+`unknown`, and a later look gives what it found. While the newest RECORD is under a minute
+old, or one is missing for under a minute, the answer stays `unknown`, and the next
+comparison starts when a stamp moves again or that minute is over. Once `old`, a process
+stays `old`. On the first read, a RECORD newer than the process means the process started
+during that update and is `old`. A command that installs and then runs Python in the same
+process counts as one process, so it can be asked once to restart; a session started from
+an installed environment does not span its own install. An editable install is `unknown`,
+because its RECORD does not move with its source.
+
 A module asks `moxi.terminal.person()` whether a run is at a person's own terminal. It
 is true only with terminals on both standard input and output, no agent harness above
 the run, and a process walk that can place the run and finds nothing Moxi or an agent

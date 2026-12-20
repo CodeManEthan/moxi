@@ -8,6 +8,7 @@
   while it is registered. When the armed timers can't all be read, one `timer inventory`
   warning says why. This calls the core's timer inventory, so the services release
   needs a core release that includes it.
+- An open row keeps its place while its state changes, then rises when it is closed.
 
 ## 0.1.3 (2026-12-18)
 
