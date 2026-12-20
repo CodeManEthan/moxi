@@ -1,0 +1,23 @@
+{
+  "tip": "38161eb77e506148c12a3a27c2fd059010df8505",
+  "base": "22843df4bec8c7838db244de3619c1aa65420e25",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 22843df4bec8c7838db244de3619c1aa65420e25",
+  "exit": 1,
+  "packages": {
+    "moxi-dev": "passed",
+    "launcher": "failed",
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54: `git worktree add --relative-paths` exits 129 (unknown option, added in git 2.48)",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 1674,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy). All static steps passed; moxi-dev 2724 passed, rounds 7812 passed, launcher 10071 passed + 1 old-git failure. No browser tests are in the touched packages (moxi-dev, launcher, rounds); Chromium launched fine via symlinked /opt/pw-browsers."
+}
