@@ -234,7 +234,7 @@ from .errors import BadArgument, Refused, RoundsError, Unmet
 from .gitreads import Git, GitError, Snapshots
 
 if TYPE_CHECKING:
-    from . import cloud_check
+    from . import cloud_check, precheck_owed
 
 #: The step name a run of the repo's declared check is recorded under.
 CHECK = "check"
@@ -1061,6 +1061,13 @@ def lock_setting(settings, key: str) -> int | bool | tuple:
         return default
 
 
+def declared_mib(settings, table) -> int | None:
+    """The memory a run that is not a repo's whole check declares to the check line, its
+    repo's check `table` at hand: the table's `memory_mib`, else the machine's
+    `check_lock.need_mib`, None when that is 0 too."""
+    return own.memory_mib(table) or lock_setting(settings, "need_mib") or None
+
+
 def lock_limits(settings) -> check_line.Limits:
     """The check lock's figures as `settings` give them (`lock_setting`)."""
     return check_line.Limits(**{key: lock_setting(settings, key) for key in _LOCK_DEFAULTS})
@@ -1242,8 +1249,10 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
           wait_s: float = write.WAIT_S, at: str | None = None,
           env=None, wait: bool = True, say=None, urgent: bool = False,
           lane: str | None = None, if_due: bool = False, ask_again: bool = False,
-          wait_for_result: bool = False, local: bool = False
-          ) -> Ran | CiChecked | NotRun | cloud_check.CloudChecked:
+          wait_for_result: bool = False, local: bool = False, early: bool = False,
+          first: bool = False
+          ) -> (Ran | CiChecked | NotRun | cloud_check.CloudChecked
+                | precheck_owed.Stopped):
     """Run the repo's check for the build of `stage` in the round `name` at its tip,
     and record the run; with `step`, run that command step of the user's own instead,
     and record the run under its name. In a repo that declares `ci`, with neither
@@ -1277,9 +1286,17 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     give a `NotRun`: read under the round's lock before it takes its place in the line,
     and read again once it holds a place of the check lock, or a lane it chose itself
     has placed it (`_Held.on_held`), so a check that ran while it waited in line is
-    yielded to.
+    yielded to. Between the two, for the repo's own check, every part its pre-check still
+    owes runs first, each in a place of its own (`precheck_owed.run_owed`); where a part
+    fails, or the project has the rest wait for a verdict that does not count yet, the
+    check does not run and a `precheck_owed.Stopped` says why. `early` runs the parts the
+    project runs before that verdict, never the check.
 
-    Raises `BadArgument` for no stage, a time limit that is not above 0, `step` with
+    `first` puts the run's tickets ahead of every other waiting check, as `moxi rounds
+    line --first` does; a check that takes no place here is not changed by it.
+
+    Raises `BadArgument` for no stage, a time limit that is not above 0, `early` without
+    `if_due` or with `step`, `step` with
     `full`, `urgent` with `lane`, `step` with `lane`, a `step` whose name no step of
     the user's own can have, `local` with any of `step`, `full`, `ask_again` and
     `wait_for_result`; `ask_again`, `wait_for_result` or `local` for a check that is not
@@ -1299,6 +1316,10 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     if full and step is not None:
         raise BadArgument("--full runs the repo's check, and --step a step of your own",
                           "give one of them")
+    if early and (not if_due or step is not None):
+        raise BadArgument("--early runs the pre-check parts that run before a build's "
+                          "verification, as a part of --if-due, and never a check or a "
+                          "step", "give it with --if-due and without --step")
     if urgent and lane is not None:
         raise BadArgument("--urgent keeps the check on this machine, and --lane sends it "
                           "to another", "give one of them")
@@ -1321,6 +1342,26 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                           f"checked in a cloud session (check_by = \"cloud\"), and the "
                           f"check of {name} {stage} is not: it runs here already",
                           "leave --local out")
+    standing: dict = {}
+    where = write.Where(home.project, home.rounds_dir, slug)
+    if if_due and step is None:
+        from . import precheck_owed
+
+        try:
+            stopped, standing = precheck_owed.run_owed(
+                name, stage, by=by, where=where, settings=settings, early=early,
+                first=first, wait_s=wait_s, at=at, env=env,
+                held=_Held(wait=wait, say=say, env=env, name=name,
+                           again=f"moxi rounds check {name} {stage} --if-due",
+                           limits=LockLimits(settings)),
+                look=lambda view: _look(
+                    view, name=name, stage=stage, step=None, settings=settings,
+                    again=f"moxi rounds check {name} {stage} --if-due", timeout_s=timeout_s,
+                    by_ci_run=False, full=full, findings_wait=False))
+        except _AlreadyChecked as exc:
+            return exc.found
+        if stopped is not None:
+            return stopped
     if in_the_cloud and not local:
         from . import cloud_check
 
@@ -1357,11 +1398,12 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             lock_file(env), at_once=at_once, minutes=check_wait.minutes(settings),
             recipient=lambda fields: check_wait.lead_name(name, settings, env),
             say=say)
-    first: list[_Look] = []
-    where = write.Where(home.project, home.rounds_dir, slug)
+    if first and not standing:
+        standing = {"priority": check_line.above_all(lock_file(env)), "priority_by": by}
+    looks: list[_Look] = []
 
     def checked(state: states.State) -> None:
-        tip = first[0].tip if first else None
+        tip = looks[0].tip if looks else None
         found = _checked_already(state, stage, run_as, name=name, tip=tip)
         if found is not None:
             raise _AlreadyChecked(found)
@@ -1371,7 +1413,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
                  limits=LockLimits(settings), on_poll=alert,
-                 on_held=on_held if if_due else None)
+                 on_held=on_held if if_due else None, standing=standing)
     ran_argv: list = []
 
     gated: list[dict] = []
@@ -1386,12 +1428,12 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             if field is not None:
                 gated.append(field)
             _hand(found, None, env=env)
-            first[0].handed = found.handed
+            looks[0].handed = found.handed
             if not pick_read:
                 picked = _read_pick(found, settings=settings, say=say)
                 pick_read = True
             found.pick, found.pick_dir = picked
-            first[0].pick, first[0].pick_dir = picked
+            looks[0].pick, looks[0].pick_dir = picked
         if found.ci is not None:
             return _by_ci(found, again=again, held=held)
         where = ("the check's command in the settings" if step is None
@@ -1405,7 +1447,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                     alone=found.alone, keep=keep, env=_run_env(found))
 
     def event(view, result):
-        before = first[0]
+        before = looks[0]
         moved = _moved(before, name=name, stage=stage, again=again)
         if moved:
             raise Refused(moved)
@@ -1429,8 +1471,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     def gate_and_keep(view):
         found = look(view)
-        if not first:
-            first.append(found)
+        if not looks:
+            looks.append(found)
         if if_due:
             checked(view.state)
         return found.unmet
@@ -1443,8 +1485,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                 act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
     except _AlreadyChecked as exc:
         return exc.found
-    if first[0].ci is not None:
-        return _ci_checked(first[0], written, name=name, stage=stage)
+    if looks[0].ci is not None:
+        return _ci_checked(looks[0], written, name=name, stage=stage)
     one = written.events[-1]
     return Ran(name=name, stage=stage, step=run_as, commit=one["commit"],
                merge_base=one["merge_base"], argv=tuple(ran_argv[-1]),
@@ -1482,7 +1524,8 @@ class _Held:
     alert (`on_poll`, a `check_wait.Alert`), called at each poll of a wait, None for
     none, and `on_held`, called with no argument once the run holds a place of the
     check lock, or a lane has placed it, before its command starts (`_now_held`); it
-    may raise to run nothing, the place let go. None for none."""
+    may raise to run nothing, the place let go. None for none. `standing` is what the
+    ticket adds of its run: a priority, a kept place in line, a part's id."""
 
     wait: bool = True
     say: object = None
@@ -1494,6 +1537,7 @@ class _Held:
     available: object = None
     on_poll: object = None
     on_held: Callable[[], None] | None = None
+    standing: Mapping = dataclasses.field(default_factory=dict)
 
 
 def _now_held(held: _Held) -> None:
@@ -1519,7 +1563,7 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     fields = {**check_line.me(), "round": held.name,
               "stage": None if build is None else build.stage, "step": held.step,
               "repo": None if build is None else build.repo,
-              **_pick_fields(found)}
+              **_pick_fields(found), **held.standing}
     if now:
         with check_line.slot(path, fields, memory_mib=memory_mib, workers=workers,
                              alone=alone, root=found.worktree,
@@ -1613,7 +1657,7 @@ def _coordinated_fields(found: _Look, held: _Held) -> dict:
     return {**check_line.me(), write.ROUND: held.name,
             "stage": None if build is None else build.stage, "step": held.step,
             "repo": None if build is None else build.repo,
-            **_pick_fields(found),
+            **_pick_fields(found), **held.standing,
             "lanes": list(found.lanes)}
 
 
@@ -2352,7 +2396,11 @@ def _command(state: states.State, build: builds.Build, step: str | None, *, name
 
 
 def _look(view, *, name: str, stage: str, step: str | None, settings, again: str,
-          timeout_s: float | None, by_ci_run: bool, full: bool = False) -> _Look:
+          timeout_s: float | None, by_ci_run: bool, full: bool = False,
+          findings_wait: bool = True) -> _Look:
+    """Read the build of `stage` as a run of its check (or of `step`) needs it, with what
+    stands in the way (`unmet`); without `findings_wait`, less the findings that wait on
+    the lead, which hold a check and no pre-check part."""
     found = _Look(unmet=[])
     state = view.state
     show = f"moxi rounds show {name}"
@@ -2365,7 +2413,8 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
                                  show))
         return found
     found.build = build
-    found.unmet.extend(finding_waits(state, build, name=name))
+    if findings_wait:
+        found.unmet.extend(finding_waits(state, build, name=name))
     if found.unmet:
         return found
     words, own_timeout_s, missing = _command(state, build, step, name=name,
@@ -2671,13 +2720,38 @@ def _gate(found: _Look, *, name: str, stage: str, env=None) -> dict | None:
     read its answer. The record's `precheck` field, None where the repo names no gate.
     Raises `Refused` when the settings can't be read or the gate does not say the tip
     passed."""
-    from . import prechecking
-
     gate = found.gate
     if gate is None:
         return None
     if gate.field is not None:
         return dict(gate.field)
+    said = _gate_said(found, env=env)
+    refused = _gate_answer(said.code, said.stdout, said.stderr, tip=found.tip,
+                           repo=found.build.repo, name=name, stage=stage)
+    if refused is not None:
+        raise Refused([refused])
+    return {"argv": recorded_argv(gate.words), "tip": found.tip,
+            "fingerprint": said.fingerprint, "parts": said.parts}
+
+
+@dataclass(frozen=True)
+class _GateSaid:
+    """What one run of the pre-check's gate said: its exit `code` and output, and what it
+    was handed: how many `parts`, recorded under the settings `fingerprint`."""
+
+    code: int
+    stdout: str
+    stderr: str
+    fingerprint: str
+    parts: int
+
+
+def _gate_said(found: _Look, *, env=None) -> _GateSaid:
+    """Run the gate's command of `found.gate` for `_gate`. Raises `Refused` when the
+    settings can't be read, or the command can't be started or runs past its limit."""
+    from . import prechecking
+
+    gate = found.gate
     read = prechecking.read_settings(gate.settings_words, cwd=found.worktree,
                                      timeout_s=gate.timeout_s)
     _hand(found, read, env=env)
@@ -2697,12 +2771,8 @@ def _gate(found: _Look, *, name: str, stage: str, env=None) -> dict | None:
         raise Refused([Unmet(
             f"the pre-check could not be read: {shlex.join(gate.words)} could not be "
             f"started: {exc}", _unread_fix(repo))]) from None
-    refused = _gate_answer(done.returncode, _said(done.stdout), _said(done.stderr),
-                           tip=found.tip, repo=repo, name=name, stage=stage)
-    if refused is not None:
-        raise Refused([refused])
-    return {"argv": recorded_argv(gate.words), "tip": found.tip,
-            "fingerprint": read.fingerprint, "parts": len(handing)}
+    return _GateSaid(done.returncode, _said(done.stdout), _said(done.stderr),
+                     read.fingerprint, len(handing))
 
 
 def _gate_answer(code: int, stdout: str, stderr: str, *, tip: str, repo: str, name: str,
@@ -2723,7 +2793,9 @@ def _gate_answer(code: int, stdout: str, stderr: str, *, tip: str, repo: str, na
             return Unmet(f"{stage} of {name} has no recorded pre-check pass at its tip: "
                          f"{why.strip()}",
                          f"moxi rounds precheck {name} {stage} again until it says "
-                         f"nothing is owed, then moxi rounds check {name} {stage}")
+                         f"nothing is owed, then moxi rounds check {name} {stage}; "
+                         f"moxi rounds check {name} {stage} --if-due runs the owed parts "
+                         "first")
         if (code == 2 and passed is not True and isinstance(why, str) and why.strip()
                 and isinstance(fix, str) and fix.strip()):
             return Unmet(f"the pre-check could not be read: {why.strip()}", fix.strip())

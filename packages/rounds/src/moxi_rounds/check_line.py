@@ -1447,6 +1447,18 @@ def orphan(lock_path: Path) -> dict | None:
     return found
 
 
+def inside(lock_path: Path, *, env: Mapping[str, str] | None = None) -> bool:
+    """Whether the caller runs in a place of the line already: its environment (`env`,
+    else this process's) carries the tag of a run whose holder record still stands. What
+    it starts is then counted by that place, and must not wait for a second."""
+    tag = (os.environ if env is None else env).get(proc.RUN_TAG_ENV)
+    if not tag:
+        return False
+    found = (read_holder(slot_path(lock_path, k)) for k in places(lock_path, None))
+    return any(one is not None and one.get("run_tag") == tag
+               and (_alive(one) or run_alive(one)) for one in found)
+
+
 def new_tag() -> str:
     """A run's tag: 32 random hex digits, made for that run alone."""
     return secrets.token_hex(16)
@@ -2560,7 +2572,7 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "PEAKS_FILE", "LAST_START_FILE", "PRECHECK_STEP", "HOLD_STEP",
            "PACKAGE_PEAKS_FILE", "Ticket", "line_dir",
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
-           "orphan", "new_tag", "available_mib", "cpu_count", "pressure_now", "load_now",
+           "orphan", "inside", "new_tag", "available_mib", "cpu_count", "pressure_now", "load_now",
            "last_start_file", "since_last_start", "disk_free_mib",
            "Limits", "Gate", "Held", "Need", "own_need", "Decision", "growth_mib", "disk_reader", "decide",
            "memory_words", "workers_words", "pressure_words", "alone_words", "disk_words", "gate_words", "Taken",

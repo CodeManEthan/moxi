@@ -2174,12 +2174,25 @@ def _declare_check(verbs) -> None:
                              "finished, read before it takes its place in the check "
                              "line and again once it holds the check lock; it then says "
                              "so and exits with that run's exit code (0 for a finished "
-                             "build with no run at the tip)")
+                             "build with no run at the tip). Else run every part the "
+                             "build's pre-check owes, each in a place of its own in the "
+                             "check line, then the check; a part that fails ends it, exit "
+                             "1. Where the project's check table sets wait_for_verdict, "
+                             "only the parts precheck_before_verdict names run until a "
+                             "publishable verdict counts at the tip, and it exits 0")
+    parser.add_argument("--early", action="store_true",
+                        help="with --if-due: run only the parts precheck_before_verdict "
+                             "names, whatever the verdict, and never the check; nothing "
+                             "where the project does not set wait_for_verdict")
+    parser.add_argument("--first", action="store_true",
+                        help="put this run ahead of every other waiting check in this "
+                             "machine's check line, its pre-check parts too, as moxi "
+                             "rounds line --first does; a running check is not changed")
     _writes(parser)
 
 
 def _check(args, out) -> int:
-    from . import checking, cloud_check
+    from . import checking, cloud_check, precheck_owed
 
     name, stage = args.round, args.stage
     if name is None:
@@ -2198,7 +2211,11 @@ def _check(args, out) -> int:
                          say=lambda line: print(line, file=sys.stderr, flush=True),
                          urgent=args.urgent, lane=args.lane, if_due=args.if_due,
                          ask_again=args.again, wait_for_result=args.wait,
-                         local=args.local)
+                         local=args.local, early=args.early, first=args.first)
+    if isinstance(ran, precheck_owed.Stopped):
+        for line in ran.lines:
+            print(line, file=out)
+        return ran.exit_code
     if isinstance(ran, checking.CiChecked):
         code = _ci_checked(ran, args, out)
         if ran.passed and ran.reading is not None:
@@ -2386,8 +2403,9 @@ def _declare_precheck(verbs) -> None:
             "the part's result: its commit, that commit's merge-base with the target, the "
             "part, the run id rounds made for it and the settings fingerprint. A result "
             "is recorded only when it carries that run id. Its output goes to "
-            "precheck-<n>.log in the build's scratch folder; it takes no place of the "
-            "machine's check lock. Nothing is recorded when the tip or the worktree "
+            "precheck-<n>.log in the build's scratch folder. It waits for one place of the "
+            "machine's check lock and holds it for the part's run; a part it leaves "
+            "running detached holds none, and --wait takes none. Nothing is recorded when the tip or the worktree "
             "changed while it ran. Exits as the part's command did: 0 when the part "
             "passed or nothing is owed, 1 when it failed, 2 when it couldn't run, 3 when "
             "it runs on detached, or when refused.")
@@ -2409,7 +2427,7 @@ def _declare_precheck(verbs) -> None:
 
 
 def _precheck(args, out) -> int:
-    from . import prechecking
+    from . import precheck_owed, prechecking
 
     name, stage = args.round, args.stage
     if name is None:
@@ -2421,8 +2439,12 @@ def _precheck(args, out) -> int:
         raise BadArgument(f"{name} is named with no stage, and a pre-check is of one build",
                           f"moxi rounds precheck {name} B<n>, or moxi rounds precheck in "
                           "the build's worktree")
-    done = prechecking.precheck(name, stage, by=_actor(args), part=args.part,
-                                wait=args.wait)
+    if args.wait:
+        done = prechecking.precheck(name, stage, by=_actor(args), part=args.part, wait=True)
+    else:
+        done = precheck_owed.one_part(
+            name, stage, by=_actor(args), part=args.part,
+            say=lambda line: print(line, file=sys.stderr, flush=True))
     for line in done.lines:
         print(line, file=out)
     print(f"moxi rounds precheck: {_precheck_words(done)}", file=out)
