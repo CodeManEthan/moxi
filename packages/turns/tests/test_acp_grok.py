@@ -138,13 +138,19 @@ def test_a_key_grok_does_not_take_is_named_and_not_asked_for(hosted, name):
     assert "made-up" not in said and "not signed in" not in said and "or set" not in said
 
 
-def test_an_agent_that_never_answers_is_named_with_the_call(hosted, monkeypatch):
-    real = AcpHost._call  # noqa: SLF001 -- seam test
-    monkeypatch.setattr(AcpHost, "_call", lambda self, method, params=None, **_kw:
-                        real(self, method, params, timeout_s=0.2))
+@pytest.mark.parametrize("method", ["initialize", "session/new"])
+def test_an_agent_that_never_answers_is_named_with_the_call(hosted, monkeypatch, method):
+    # Only the silent call is cut short: the one before it needs the agent's own start.
+    call, start_call = AcpHost._call, AcpHost._start_call  # noqa: SLF001 -- seam test
+    monkeypatch.setattr(AcpHost, "_call", lambda self, name, params=None, timeout_s=30:
+                        call(self, name, params, timeout_s=0.2 if name == method
+                             else timeout_s))
+    monkeypatch.setattr(AcpHost, "_start_call", lambda self, name, params, timeout_s:
+                        start_call(self, name, params, 0.2 if name == method
+                                   else timeout_s))
     with pytest.raises(TimeoutError) as caught:
-        hosted(env={"FAKE_ACP_SILENT": "initialize"})
-    assert str(caught.value) == "Grok Build did not answer initialize within 0.2 s"
+        hosted(env={"FAKE_ACP_SILENT": method})
+    assert str(caught.value) == f"Grok Build did not answer {method} within 0.2 s"
 
 
 # -- the turns it begins by itself ---------------------------------------------------------
