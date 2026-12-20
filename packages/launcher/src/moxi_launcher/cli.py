@@ -208,10 +208,11 @@ class NoPreset(Exception):
 
 def _errors() -> tuple[type[BaseException], ...]:
     """The errors a verb stops on and reports as a refusal, not as a traceback."""
-    from . import catalog, first, handoffs
+    from . import catalog, first, handoffs, scratch
 
     return (catalog.Refused, ConfigError, core_store.StoreError, handoffs.NoKey,
-            handoffs.NoNotesDir, handoffs.TakeRefused, first.HandoffUnreadable, NoPreset)
+            handoffs.NoNotesDir, handoffs.TakeRefused, first.HandoffUnreadable, NoPreset,
+            scratch.ScratchError)
 
 
 def refusal_lines(error: BaseException) -> tuple[str, str | None]:
@@ -1990,7 +1991,8 @@ def _scratch_parsers(verbs) -> None:
                     "the timer, and print what was removed and kept. Never takes a path.")
     remove.add_argument("--owner-gone", action="store_true",
                         help="also remove folders kept only because their owner row is "
-                             "gone, still under D1, D2, D5 and D6")
+                             "gone, after checking the place and marker again, waiting "
+                             "for quiet, and confirming no process uses them")
     remove.add_argument("--json", action="store_true", help="print one JSON object")
 
 

@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from importlib import metadata
 from pathlib import Path
@@ -18,7 +19,7 @@ from moxi import config, files, owned, proc, units
 from moxi import exit as codes
 from moxi_dev.testing import assert_no_raw_times, time_settings
 
-from moxi_launcher import cli, doctor, module, queue_store, scratch, store, tick, waiter, watch
+from moxi_launcher import cli, doctor, module, queue_store, scratch, settings, store, tick, waiter, watch
 
 #: Base UTC timestamp for deterministic age checks (well in the future relative to real
 #: test file creation times so default ctime/mtime are older than `NOW` unless explicitly
@@ -166,6 +167,14 @@ def _link_or_skip(link: Path, target: Path, *, is_dir: bool = True) -> None:
         pytest.skip(f"this account can't make a symlink: {exc}")
 
 
+def _on_another_device(found: os.stat_result) -> os.stat_result:
+    fields = list(found)
+    fields[2] = found.st_dev + 1
+    shown = set(os.stat_result.__match_args__)
+    return os.stat_result(fields, {name: getattr(found, name) for name in dir(found)
+                                   if name.startswith("st_") and name not in shown})
+
+
 # -- settings and timer ------------------------------------------------------------------
 
 
@@ -214,9 +223,7 @@ def test_scratch_timer_declared_without_switch_and_runs_with_queue_off():
     scripts = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["scripts"]
     assert scripts["moxi-launcher-scratch"] == "moxi_launcher.scratch:main"
     # Queue off by default; timer sweeps anyway when scratch.enabled is on.
-    assert config.load("launcher", scratch.settings_of.__globals__["__builtins__"] and
-                       __import__("moxi_launcher.settings", fromlist=["schema"]).schema()
-                       )["queue.enabled"] is False
+    assert config.load("launcher", settings.schema())["queue.enabled"] is False
     conn = _init_store()
     try:
         job = _add_job(conn, "j-timer", state="done", ended_s=NOW - 2 * 3600)
@@ -350,9 +357,7 @@ def test_d1_keeps_symlink_file_reparse_other_device_and_nested_mount(tmp_path, m
     def other_dev(path, *a, **kw):
         st = real_lstat(path, *a, **kw)
         if Path(path).name == real_dir.name:
-            vals = list(st)
-            vals[2] = st.st_dev + 1
-            return os.stat_result(vals)
+            return _on_another_device(st)
         return st
 
     monkeypatch.setattr(os, "lstat", other_dev)
@@ -364,7 +369,7 @@ def test_d1_keeps_symlink_file_reparse_other_device_and_nested_mount(tmp_path, m
     # Nested mount listed by system mount table.
     nested = real_dir / "mounted"
     nested.mkdir()
-    monkeypatch.setattr(scratch, "_mount_table", lambda: [str(nested)])
+    monkeypatch.setattr(owned, "_mount_table", lambda: [str(nested)])
     kept_mnt = scratch.sweep(now=NOW)
     monkeypatch.undo()
     assert {e.name: e.kept.check for e in kept_mnt.kept}[real_dir.name] == scratch.D1
@@ -376,9 +381,7 @@ def test_d1_keeps_symlink_file_reparse_other_device_and_nested_mount(tmp_path, m
     def nested_other_dev(entry):
         st = real_entry_stat(entry)
         if entry.name == "mounted":
-            vals = list(st)
-            vals[2] = st.st_dev + 1
-            return os.stat_result(vals)
+            return _on_another_device(st)
         return st
 
     monkeypatch.setattr(owned, "entry_stat", nested_other_dev)
@@ -512,7 +515,7 @@ def test_d3_launches_live_waiter_reused_pid_spawning_and_ended_paths():
         conn = _init_store()
         try:
             # Kept by D3: live slot launch, live terminal launch (endpoint), live waiter,
-            # reused pid (no pid_started), spawning within grace, no process/no ended event.
+            # reused pid (no pid_started) and spawning within grace.
             _add_launch(conn, "r-slot-live", target="slot", pid=live_pid,
                         pid_started=live_started)
             _add_launch(conn, "r-term-ep-live", target="terminal",
@@ -541,8 +544,9 @@ def test_d3_launches_live_waiter_reused_pid_spawning_and_ended_paths():
             conn.close()
 
         kept_ids = ["r-slot-live", "r-term-ep-live", "r-waiter-live", "r-reused-pid",
-                    "r-spawning-fresh", "r-no-proc"]
+                    "r-spawning-fresh"]
         gone_ids = ["r-ended", "r-failed", "r-slot-dead", "r-term-dead", "r-spawning-old"]
+        gone_ids.append("r-no-proc")
         for rid in kept_ids + gone_ids + ["r-owner-gone"]:
             _make_launch_dir(rid, made_s=NOW - 5 * 86400)
 
@@ -737,6 +741,88 @@ def test_reread_before_removal_keeps_dir_claimed_by_process_between_judge_and_re
     assert place.is_dir()
 
 
+@pytest.mark.parametrize(("changed", "check"), [
+    ("d0", scratch.D0),
+    ("d3", scratch.D3),
+    ("d4", scratch.D4),
+    ("d1", scratch.D1),
+    ("d2", scratch.D2),
+])
+def test_reread_before_removal_rechecks_store_owner_keep_place_and_marker(
+        monkeypatch, changed, check):
+    conn = _init_store()
+    try:
+        job = _add_job(conn, f"j-reread-{changed}", state="done", ended_s=NOW - 2 * 3600)
+    finally:
+        conn.close()
+    place = _make_job_dir(job, made_s=NOW - 3 * 3600)
+
+    if changed == "d0":
+        real_open = scratch._open_stores
+        opens = 0
+
+        @contextmanager
+        def open_stores(env=None):
+            nonlocal opens
+            opens += 1
+            if opens == 2:
+                yield None, "the store became unreadable"
+            else:
+                with real_open(env) as opened:
+                    yield opened
+
+        monkeypatch.setattr(scratch, "_open_stores", open_stores)
+    elif changed in ("d3", "d4"):
+        real_owner = scratch._check_owner
+        owner_reads = 0
+
+        def check_owner(raw_conn, checked_place, marker, *, now):
+            nonlocal owner_reads
+            owner_reads += 1
+            found = real_owner(raw_conn, checked_place, marker, now=now)
+            if owner_reads != 2:
+                return found
+            if changed == "d3":
+                return scratch._OwnerCheck(
+                    state=scratch.STATE_RUNNING,
+                    kept=scratch.Kept(place, scratch.D3, "the owner started again"))
+            return scratch._OwnerCheck(
+                    state=scratch.STATE_ENDED, ended_at=_stamp(NOW + 3600),
+                    ended_at_s=NOW + 3600,
+                is_done_job=True)
+
+        monkeypatch.setattr(scratch, "_check_owner", check_owner)
+    elif changed == "d1":
+        real_place = scratch._check_place
+        place_reads = 0
+
+        def check_place(checked_place, real_root, root_dev):
+            nonlocal place_reads
+            place_reads += 1
+            if place_reads == 2:
+                return scratch.Kept(place, scratch.D1, "the place changed")
+            return real_place(checked_place, real_root, root_dev)
+
+        monkeypatch.setattr(scratch, "_check_place", check_place)
+    else:
+        real_marker = scratch.read_marker
+        marker_reads = 0
+
+        def read_marker(checked_place, *, expected_host=None):
+            nonlocal marker_reads
+            marker_reads += 1
+            if marker_reads == 2:
+                return scratch.Kept(place, scratch.D2, "the marker changed")
+            return real_marker(checked_place, expected_host=expected_host)
+
+        monkeypatch.setattr(scratch, "read_marker", read_marker)
+
+    swept = scratch.sweep(now=NOW)
+
+    assert not swept.removed and place.is_dir()
+    assert swept.kept[0].kept.check == check
+
+
 # -- trash log, failed rename, taken name, partial delete retry --------------------------
 
 
@@ -793,6 +879,38 @@ def test_trash_failed_rename_taken_name_and_retry_from_log(monkeypatch):
     records = files.read_records(scratch.log_file())
     assert any(r.get("act") == owned.DELETED and r.get("entry") == partial_name
                and r.get("gone") is True for r in records)
+
+
+def test_partial_delete_is_unfinished_retried_and_reported_by_doctor(monkeypatch):
+    conn = _init_store()
+    try:
+        job = _add_job(conn, "j-partial", state="done", ended_s=NOW - 2 * 3600)
+    finally:
+        conn.close()
+    place = _make_job_dir(job, made_s=NOW - 3 * 3600)
+    (place / "read-only.txt").write_text("x", encoding="utf-8")
+
+    monkeypatch.setattr(owned, "delete", lambda _path: None)
+    partial = scratch.sweep(now=NOW)
+    monkeypatch.undo()
+
+    assert not partial.removed and [one.name for one in partial.left] == [place.name]
+    assert "unfinished 1" in partial.run_line()
+    trash_place = scratch.trash_dir() / place.name
+    assert not place.exists() and trash_place.is_dir()
+    records = files.read_records(scratch.log_file())
+    assert records[-1]["act"] == owned.DELETED and records[-1]["gone"] is False
+
+    listed = scratch.inspect(now=NOW)
+    assert [(one.name, one.fate) for one in listed.unfinished_trash] == [
+        (place.name, owned.WOULD_DELETE)]
+    row = doctor.scratch_row(now=NOW)
+    assert row.state == "warn" and place.name in row.detail
+
+    retried = scratch.sweep(now=NOW)
+    assert [(one.name, one.fate) for one in retried.trash] == [
+        (place.name, owned.DELETED)]
+    assert not trash_place.exists()
 
 
 # -- time limit and lock -----------------------------------------------------------------
@@ -910,6 +1028,14 @@ def test_cli_scratch_list_and_remove_and_owner_gone(capsys, monkeypatch):
     assert not d_gone.exists()
     assert d_gone_busy.is_dir() and d_live.is_dir() and d_not_ours.is_dir()
 
+    # --owner-gone help names the checks in plain language.
+    with pytest.raises(SystemExit) as helped:
+        cli.main(["scratch", "remove", "--help"])
+    assert helped.value.code == codes.OK
+    help_text = capsys.readouterr().out
+    assert "checking the place and marker again" in help_text
+    assert all(code not in help_text for code in ("D1", "D2", "D5", "D6"))
+
     # scratch remove never takes a path.
     with pytest.raises(SystemExit) as bad:
         cli.main(["scratch", "remove", str(d_not_ours)])
@@ -956,3 +1082,30 @@ def test_doctor_scratch_row_reports_overdue_removable_and_owner_gone():
     assert d_fresh.name not in warn.detail
     assert d_gone1.name in warn.detail and d_gone2.name in warn.detail
     assert warn.fix == "moxi launcher scratch remove --owner-gone"
+
+
+def test_unreadable_root_is_shown_by_list_remove_and_doctor(monkeypatch):
+    problem = "scratch root can't be listed: access denied"
+    monkeypatch.setattr(scratch, "_list_root", lambda root: (root, 1, [], problem))
+
+    listed = scratch.inspect(now=NOW)
+    removed = scratch.sweep(now=NOW)
+    row = doctor.scratch_row(now=NOW)
+
+    assert listed.lines() == [f"scratch folders could not be checked: {problem}"]
+    assert removed.run_line() == f"scratch sweep could not check folders: {problem}"
+    assert row.state == "warn" and problem in row.detail
+
+
+def test_runtime_store_error_is_reported_by_timer_verb_and_doctor(capsys, monkeypatch):
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("database became unreadable")
+
+    monkeypatch.setattr(scratch, "_run_sweep", broken)
+
+    assert scratch.main([]) == codes.ERROR
+    assert "scratch sweep could not run" in capsys.readouterr().err
+    assert cli.main(["scratch", "list"]) == codes.ERROR
+    assert "scratch sweep could not run" in capsys.readouterr().err
+    row = doctor.scratch_row(now=NOW)
+    assert row.state == "warn" and "database became unreadable" in row.detail

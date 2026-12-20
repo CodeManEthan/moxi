@@ -28,9 +28,9 @@ observed. It is `off` without usage or before the first queue tick, `warn` when 
 differ, and `ok` when they agree.
 
 `scratch` inspects the launcher's owned scratch root: `warn` when any removable folder
-has waited more than a day, when any `owner gone` folder is present, or when folders
-cannot be checked because the store is unreadable; `off` when `scratch.enabled` is off
-with nothing waiting or owner gone; and `ok` otherwise.
+has waited more than a day, when any `owner gone` folder or unfinished trash entry is
+present, or when folders cannot be checked because the store is unreadable; `off` when
+`scratch.enabled` is off with nothing waiting, owner gone or unfinished; and `ok` otherwise.
 
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
 launched sessions, without which a session launched with keep-warm is not kept warm. The
@@ -128,18 +128,24 @@ def scratch_row(*, env: Mapping[str, str] | None = None,
 
     try:
         found = scratch.inspect(env=env, now=now)
-    except (ConfigError, OSError) as exc:
+    except ConfigError as exc:
         return Row(MODULE, SCRATCH, "warn",
                    f"the launcher's config can't be read, so the scratch sweep can't "
                    f"read its settings: {exc}")
-    if found.store_error and found.entries:
-        count = len(found.entries)
-        word = "folder" if count == 1 else "folders"
-        return Row(MODULE, SCRATCH, "warn",
-                   f"{count} scratch {word} could not be checked: {found.store_error}")
+    except scratch.ScratchError as exc:
+        return Row(MODULE, SCRATCH, "warn", exc.problem, exc.hint)
+    if found.store_error:
+        if found.entries:
+            count = len(found.entries)
+            word = "folder" if count == 1 else "folders"
+            detail = f"{count} scratch {word} could not be checked: {found.store_error}"
+        else:
+            detail = f"scratch folders could not be checked: {found.store_error}"
+        return Row(MODULE, SCRATCH, "warn", detail)
     overdue = found.overdue
     gone = found.owner_gone_entries
-    if overdue or gone:
+    unfinished = found.unfinished_trash
+    if overdue or gone or unfinished:
         parts = []
         if overdue:
             names = ", ".join(e.name for e in overdue[:SHOWN])
@@ -153,6 +159,13 @@ def scratch_row(*, env: Mapping[str, str] | None = None,
             names = ", ".join(e.name for e in gone)
             word = "folder" if len(gone) == 1 else "folders"
             parts.append(f"{len(gone)} owner gone scratch {word}: {names}")
+        if unfinished:
+            names = ", ".join(e.name for e in unfinished[:SHOWN])
+            more = len(unfinished) - SHOWN
+            if more > 0:
+                names += f" and {more} more"
+            word = "folder" if len(unfinished) == 1 else "folders"
+            parts.append(f"{len(unfinished)} unfinished trash {word}: {names}")
         if not found.enabled:
             parts.append("scratch.enabled is off")
         fix = ("moxi launcher scratch remove --owner-gone" if gone

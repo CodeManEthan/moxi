@@ -18,9 +18,9 @@ every check holds, read in order, the first that fails keeping the folder:
   `waiter.ended_event`, `tick.SPAWN_GRACE_S`): a queue job row matching `seq`, `job_id`
   and `created_at` in an ended state (a `running` job with an ended-by-hand mark has not
   ended), or a launch row with an `ended` event, in state `failed`, whose recorded process
-  or endpoint is gone (with neither process nor recorded waiter alive), or left `spawning`
-  with no pid past the spawn grace. A missing row never counts as an end: it is kept and
-  listed as `owner gone`.
+  or endpoint is gone, whose row has no process or endpoint after its waiter is gone, or
+  left `spawning` with no pid past the spawn grace. A missing row never counts as an end:
+  it is kept and listed as `owner gone`.
 - D4. Keep: the owner's end is older than `scratch.done_keep_days` for a `done` queue job
   or `scratch.keep_days` for every other end.
 - D5. Quiet: the marker was written more than `scratch.quiet_hours` ago and nothing under
@@ -130,6 +130,18 @@ class ScratchBusy(Exception):
         self.holder = holder
         self.problem = f"another scratch sweep is running ({who})"
         self.hint = "try again in a moment"
+        super().__init__(self.problem)
+
+
+class ScratchError(Exception):
+    """The scratch root, trash log or launcher store could not be read or written."""
+
+    code = "scratch-error"
+    exit_code = codes.ERROR
+
+    def __init__(self, exc: BaseException):
+        self.problem = f"the scratch sweep could not run: {exc}"
+        self.hint = "check the launcher's cache and state files, then run it again"
         super().__init__(self.problem)
 
 
@@ -471,67 +483,8 @@ def _check_place(place: Path, real_root: Path, root_dev: int) -> Kept | None:
         return Kept(place, D1, "it is not a directory")
     if found.st_dev != root_dev:
         return Kept(place, D1, "it is on another device than the scratch root")
-    mounted = mount_points(place)
-    if mounted:
-        return Kept(place, D1, f"another filesystem is mounted inside it ({mounted[0]})")
-    dirs_left = [place]
-    while dirs_left:
-        walked_dir = dirs_left.pop()
-        try:
-            with os.scandir(walked_dir) as entries:
-                listed = list(entries)
-        except OSError as exc:
-            return Kept(place, D1, f"{walked_dir} can't be read: {exc.strerror or exc}")
-        for entry in listed:
-            try:
-                entry_info = owned.entry_stat(entry)
-            except OSError as exc:
-                return Kept(place, D1,
-                            f"{entry.path} can't be read: {exc.strerror or exc}")
-            if entry_info.st_dev != root_dev:
-                return Kept(place, D1, f"{entry.path} is on another device")
-            if stat.S_ISDIR(entry_info.st_mode) and owned.is_reparse_point(entry_info):
-                return Kept(place, D1, f"{entry.path} is a junction or mount point")
-            if stat.S_ISDIR(entry_info.st_mode):
-                dirs_left.append(Path(entry.path))
-    return None
-
-
-def mount_points(place: Path) -> list[str]:
-    """Mount points listed by the system strictly inside `place`."""
-    inside = str(place).rstrip(os.sep) + os.sep
-    return sorted(one for one in _mount_table() if one.startswith(inside))
-
-
-def _mount_table() -> list[str]:
-    table = Path("/proc/self/mountinfo")
-    if table.is_file():
-        found = []
-        for line in table.read_text(encoding="utf-8", errors="replace").splitlines():
-            fields = line.split(" ")
-            if len(fields) > 4:
-                found.append(_unescape_mount(fields[4]))
-        return found
-    try:
-        import psutil
-    except ImportError:
-        return []
-    try:
-        return [one.mountpoint for one in psutil.disk_partitions(all=True)]
-    except Exception:  # noqa: BLE001 -- an unreadable mount table leaves the device check standing
-        return []
-
-
-def _unescape_mount(field: str) -> str:
-    out, at = [], 0
-    while at < len(field):
-        if field[at] == "\\" and field[at + 1:at + 4].isdigit():
-            out.append(chr(int(field[at + 1:at + 4], 8)))
-            at += 4
-        else:
-            out.append(field[at])
-            at += 1
-    return "".join(out)
+    problem = owned.tree_problem(place, root_dev)
+    return Kept(place, D1, problem) if problem is not None else None
 
 
 # -- D3: owner ended ---------------------------------------------------------------------
@@ -670,11 +623,9 @@ def _check_owner(conn: sqlite3.Connection, place: Path, marker: Marker, *,
         ended_s = updated_s + tick.SPAWN_GRACE_S
         return _OwnerCheck(state=STATE_ENDED, ended_at=_iso(ended_s),
                            ended_at_s=ended_s, agent=agent)
-    return _OwnerCheck(
-        state=STATE_RUNNING, agent=agent,
-        kept=Kept(place, D3,
-                  f"launch {row.request_id} ({row.state}) has no end event or "
-                  "recorded process"))
+    ended_at, ended_at_s = _latest_launch_time(conn, row)
+    return _OwnerCheck(state=STATE_ENDED, ended_at=ended_at, ended_at_s=ended_at_s,
+                       agent=agent)
 
 
 # -- D4, D5, D6 --------------------------------------------------------------------------
@@ -875,9 +826,11 @@ class Swept:
         """One-line summary for timer logs and `scratch remove`."""
         if self.skipped_disabled:
             return "scratch sweep did nothing: scratch.enabled is off"
-        if self.store_error and self.entries:
-            return (f"scratch sweep kept {len(self.entries)} "
-                    f"folder{'' if len(self.entries) == 1 else 's'}: {self.store_error}")
+        if self.store_error:
+            if self.entries:
+                return (f"scratch sweep kept {len(self.entries)} "
+                        f"folder{'' if len(self.entries) == 1 else 's'}: {self.store_error}")
+            return f"scratch sweep could not check folders: {self.store_error}"
         trash_deleted = sum(1 for t in self.trash if t.fate == owned.DELETED)
         trash_left = sum(1 for t in self.trash if t.fate == owned.LEFT)
         parts = [f"removed {len(self.removed)}", f"kept {len(self.kept)}"]
@@ -886,6 +839,8 @@ class Swept:
         if self.timed_out:
             left_count = len(self.left)
             parts.append(f"{left_count} removable left (time limit {TIME_LIMIT_S:g}s)")
+        elif self.left:
+            parts.append(f"unfinished {len(self.left)}")
         elif trash_left:
             parts.append(f"trash left {trash_left}")
         return "scratch sweep: " + ", ".join(parts)
@@ -893,6 +848,8 @@ class Swept:
     def lines(self) -> list[str]:
         out = [one.line() for one in self.entries]
         out += [one.line() for one in self.trash]
+        if self.store_error and not self.entries:
+            out.append(f"scratch folders could not be checked: {self.store_error}")
         if self.removing or self.skipped_disabled:
             out.append(self.run_line())
         elif not out:
@@ -928,8 +885,11 @@ def inspect(*, env: Mapping[str, str] | None = None, now: float | None = None,
     """Read-only inspection of the scratch root and trash (`scratch list`, `doctor`).
     Takes no lock, writes nothing and creates no store."""
     cfg = read_settings(env) if current is None else current
-    return _run_sweep(cfg, env=env, now=now, removing=False, include_owner_gone=False,
-                      expected_host=expected_host)
+    try:
+        return _run_sweep(cfg, env=env, now=now, removing=False, include_owner_gone=False,
+                          expected_host=expected_host)
+    except (core_store.StoreError, sqlite3.Error, OSError) as exc:
+        raise ScratchError(exc) from exc
 
 
 def sweep(*, env: Mapping[str, str] | None = None, now: float | None = None,
@@ -942,15 +902,17 @@ def sweep(*, env: Mapping[str, str] | None = None, now: float | None = None,
     if respect_enabled and not cfg.enabled:
         return Swept(enabled=False, removing=False, root_dir=scratch_root(env),
                      skipped_disabled=True)
-    where = lock_path(env)
-    where.parent.mkdir(parents=True, exist_ok=True)
     try:
+        where = lock_path(env)
+        where.parent.mkdir(parents=True, exist_ok=True)
         with files.lock(where, timeout_s=0):
             return _run_sweep(cfg, env=env, now=now, removing=True,
                               include_owner_gone=include_owner_gone,
                               expected_host=expected_host)
     except files.LockTimeout as exc:
         raise ScratchBusy(exc.holder) from None
+    except (core_store.StoreError, sqlite3.Error, OSError) as exc:
+        raise ScratchError(exc) from exc
 
 
 def _list_root(root_dir: Path) -> tuple[Path | None, int | None, list[str], str | None]:
@@ -1165,6 +1127,13 @@ def _remove_entry(judged: Entry, raw_place: Path, real_root: Path, root_dev: int
                      kept=Kept(place, REMOVAL, f"could not be moved to trash: {moved.why}"),
                      owner_gone=judged.owner_gone)
 
+    if os.path.lexists(moved):
+        return Entry(name=judged.name, path=place, fate=LEFT,
+                     owner_state=judged.owner_state, marker=marker, agent=judged.agent,
+                     ended_at=judged.ended_at, removable_at=judged.removable_at,
+                     kept=Kept(moved, REMOVAL, "parts of it could not be deleted; a later "
+                               "run tries again"), owner_gone=judged.owner_gone)
+
     return Entry(name=judged.name, path=place, fate=REMOVED,
                  owner_state=judged.owner_state, marker=marker, agent=judged.agent,
                  ended_at=judged.ended_at, removable_at=judged.removable_at,
@@ -1188,10 +1157,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ScratchBusy as exc:
         print(f"{COMMAND}: {exc}", flush=True)
         return exc.exit_code
-    except (ConfigError, OSError) as exc:
+    except ConfigError as exc:
         print(f"{COMMAND}: launcher config can't be read ({exc}); nothing removed",
               file=sys.stderr, flush=True)
         return codes.ERROR
+    except ScratchError as exc:
+        print(f"{COMMAND}: {exc}; nothing removed", file=sys.stderr, flush=True)
+        return exc.exit_code
     print(found.run_line(), flush=True)
     return codes.OK
 
@@ -1237,6 +1209,7 @@ __all__ = [
     "STATE_RUNNING",
     "STATE_UNKNOWN",
     "ScratchBusy",
+    "ScratchError",
     "Settings",
     "Swept",
     "TIMER",
