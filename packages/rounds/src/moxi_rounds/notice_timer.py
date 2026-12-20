@@ -256,7 +256,8 @@ def _install_current(found: dict[tuple[str, str], list[tuple]], settings,
                                str(first.get("recorded_at") or ""),
                                str(first.get("recorded_n") or 0)))
         revision = hashlib.sha256(identity.encode()).hexdigest()
-        steps = [{**one, "round": round_name} for one, round_name, _state, _seen in rows]
+        steps = [{**one, "round_name": round_name}
+                 for one, round_name, _state, _seen in rows]
         group = {"step": "update", "stage": None, "state": "ready",
                  "by": "director", "questions": [], "waits": [], "causes": [],
                  "install_steps": steps, "install_prefix": prefix,
@@ -379,7 +380,8 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
         installs = group.get("install_steps") or ()
         if installs:
             missing = ", ".join(
-                f"{one['round']}{' ' + str(one.get('stage')) if one.get('stage') else ''} "
+                f"{one['round_name']}"
+                f"{' ' + str(one.get('stage')) if one.get('stage') else ''} "
                 f"({one['id']})" for one in installs)
             how = "; ".join(dict.fromkeys(
                 str(one.get("how") or "update the install").rstrip(".")
