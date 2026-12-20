@@ -23,9 +23,10 @@ detached process outside the caller's job on Windows), its output appended to it
 the core. Either way it runs the interpreter that started it, `python -m moxi rounds
 land --repo KEY`, in the repo's root, with the starter's `PATH`, `HOME`, git's and gh's
 credentials (`SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`), the XDG
-roots and every `MOXI_` variable (`ENV_KEPT`, `KEPT_PREFIX`), since a user unit starts
-from the user manager's environment and not the caller's. Its output goes to
-`lander.log` in the repo's queue folder.
+roots, the temporary folder (`TMPDIR`, `TEMP`, `TMP`) and every `MOXI_` variable
+(`ENV_KEPT`, `KEPT_PREFIX`), since a user unit starts from the user manager's
+environment and not the caller's. Its output goes to `lander.log` in the repo's queue
+folder.
 
 **When it exits** (`run`): when `settled` says nothing keeps it: no member waits, no
 batch runs, no message comms could not take is still being tried, and no head the
@@ -63,6 +64,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -82,11 +84,12 @@ TAKE_S = 2.0
 #: How long a lander waits between two passes, in seconds.
 POLL_S = 60.0
 #: The variables a lander is started with besides every `MOXI_` one: what finds the
-#: tools, the account's folders, and git's and gh's credentials.
+#: tools, the account's folders, the temporary folder, and git's and gh's credentials.
 ENV_KEPT = ("PATH", "HOME", "USER", "LANG", "SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN",
             "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
-            "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "VIRTUAL_ENV")
+            "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "VIRTUAL_ENV", "TMPDIR", "TEMP", "TMP")
 KEPT_PREFIX = "MOXI_"
+_TEMP_ENVS = ("TMPDIR", "TEMP", "TMP")
 
 
 def lock_file(repo: str, env=None) -> Path:
@@ -142,6 +145,21 @@ def lander_env(env=None) -> dict[str, str]:
     source = os.environ if env is None else env
     return {key: value for key, value in source.items()
             if key in ENV_KEPT or key.startswith(KEPT_PREFIX)}
+
+
+def _drop_missing_temp(env=None) -> tuple[str, ...]:
+    """Drop temporary-folder variables whose folders are gone and reset Python's
+    cached choice. The dropped variable names, in temporary-folder lookup order."""
+    source = os.environ if env is None else env
+    dropped = []
+    for key in _TEMP_ENVS:
+        value = source.get(key)
+        if value and not Path(value).is_dir():
+            source.pop(key, None)
+            dropped.append(key)
+    if dropped:
+        tempfile.tempdir = None
+    return tuple(dropped)
 
 
 def argv(repo: str) -> list[str]:
@@ -230,7 +248,7 @@ def run(repo: str, *, say: Callable[[str], None] = print,
                 say(f"another lander holds {repo}'s lock: nothing to do")
                 return "held"
             say(f"lander of {repo}: started, pid {os.getpid()}")
-            _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env)
+            _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env, say=say)
         while True:
             # Read again after the release: a member that joined while this lander was
             # on its way out is taken now, or by the lander its finish started.
@@ -242,11 +260,16 @@ def run(repo: str, *, say: Callable[[str], None] = print,
                     say(f"lander of {repo}: another lander took the lock, exiting")
                     return "handed"
                 say(f"lander of {repo}: a member joined as it exited; going on")
-                _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env)
+                _work(repo, step=step, poll_s=poll_s, sleep=sleep, env=env, say=say)
 
 
-def _work(repo, *, step, poll_s, sleep, env) -> None:
+def _work(repo, *, step, poll_s, sleep, env, say) -> None:
     while True:
+        dropped = _drop_missing_temp(env)
+        if dropped:
+            names = ", ".join(dropped)
+            say(f"lander of {repo}: {names} named a missing temporary folder; using "
+                "the system temporary folder")
         step(repo)
         if settled(repo, queue_file.read(repo, env), env=env):
             return
