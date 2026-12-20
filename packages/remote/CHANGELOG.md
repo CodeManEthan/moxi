@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add the opt-in hourly stale-work sweep, run on the sending machine through the core's
+  timer writer. Record each pass and report missing targets, stale passes and machines
+  that could not be swept through `moxi doctor remote`.
+
 ## 0.1.0 (2026-12-18)
 
 - Add `moxi remote run`: ship a git worktree or an empty tree to a recorded machine,
