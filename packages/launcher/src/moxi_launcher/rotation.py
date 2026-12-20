@@ -30,13 +30,15 @@ in one repository shares; a job of that work then forks it instead of starting f
 Each `[[rotation.NAME.fork_base]]` table (`FORK_BASE_KEYS`) names `work` (a work the
 entry accepts), `repo` (a folder in the repository; the base runs there), `ref` (the ref
 whose commit the base read, resolved in `repo`), `brief_file` (the base's own reading
-brief), `inputs` (the files it reads) and `builds_per_day` (how many bases the table may
-build in any 24 hours, 1 to 96, default 8). A table has no count of jobs and no age: a
+brief), `inputs` (the files it reads), optional `model` (the model the base runs on) and
+`builds_per_day` (how many bases the table may build in any 24 hours, 1 to 96, default
+8). A table has no count of jobs and no age: a
 table written for an older launcher may still set `min_jobs` or `max_age_s`
 (`IGNORED_FORK_BASE_KEYS`), each warned as ignored (`fork-base-ignored`) whatever its
-value, and neither is kept or used. Only an in-rotation Claude entry with the
-`headless` target takes one, and one table per repository and work. `moxi_launcher.forkbase`
-builds and serves the bases.
+value, and neither is kept or used. Only an in-rotation Claude entry with the `headless`
+target takes one. Tables for one repository and work may name different models; a model
+value may appear only once, with a missing model counting as a value.
+`moxi_launcher.forkbase` builds and serves the bases.
 
 `check(presets)` checks every entry and `check_entry` one; each problem is a
 `presets.Problem` whose `where` is `rotation.NAME`. An entry with an error gets no work;
@@ -69,7 +71,8 @@ WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial", "command"
 KEYS = ("harness", "usage_account", "in_rotation", "preset", "off_posture",
         "max_running", "accepts", "target", "wall_clock_s", "limit", "fork_base")
 #: A fork-base table's keys.
-FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "builds_per_day")
+FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "model",
+                  "builds_per_day")
 #: Keys an older launcher's fork-base table took, accepted now and ignored with a warning.
 IGNORED_FORK_BASE_KEYS = ("max_age_s", "min_jobs")
 #: The warning code of an ignored fork-base key.
@@ -105,11 +108,13 @@ class ForkBase:
     ref: str
     brief_file: str
     inputs: tuple[str, ...]
+    model: str | None = None
     builds_per_day: int = BUILDS_PER_DAY_DEFAULT
 
     def as_json(self) -> dict:
         return {"work": self.work, "repo": self.repo, "ref": self.ref,
                 "brief_file": self.brief_file, "inputs": list(self.inputs),
+                "model": self.model,
                 "builds_per_day": self.builds_per_day}
 
 
@@ -125,6 +130,7 @@ def fork_base(values: Mapping[str, object]) -> ForkBase:
         work=str(get("work") or ""), repo=str(get("repo") or ""), ref=str(get("ref") or ""),
         brief_file=str(get("brief_file") or ""),
         inputs=tuple(str(p) for p in inputs) if isinstance(inputs, list) else (),
+        model=get("model") if isinstance(get("model"), str) and get("model") else None,
         builds_per_day=get("builds_per_day") if _whole(get("builds_per_day"))
         else BUILDS_PER_DAY_DEFAULT)
 
@@ -165,7 +171,7 @@ class Entry:
         return next((b for b in self.fork_bases if b.work == work), None)
 
     def fork_bases_for(self, work: str) -> tuple[ForkBase, ...]:
-        """The entry's fork-base tables for `work`, one per repository, in file order."""
+        """The entry's fork-base tables for `work`, in file order."""
         return tuple(b for b in self.fork_bases if b.work == work)
 
     def as_json(self) -> dict:
@@ -420,8 +426,8 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
     list of tables, an unknown key, an entry that is not an in-rotation Claude entry with
     the headless target (`fork-base-entry`), a work the entry does not accept, a `repo`,
     `brief_file` or input that is not an absolute path, a `ref` that is no ref's name, a
-    number out of range, and a second table for one repository and work
-    (`fork-base-twice`). Warnings, which leave the entry its work and send the table's
+    number out of range, a model the harness refuses, and a second table for one
+    repository, work and model (`fork-base-twice`). Warnings, which leave the entry its work and send the table's
     jobs fresh naming why: a `repo`, `brief_file` or input that is not a readable folder
     or file now (`fork-base-unreadable`), and a `ref` that does not resolve in `repo` now
     (`fork-base-ref`). A warning that changes nothing: `min_jobs` or `max_age_s` is
@@ -436,7 +442,7 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
                            "headless target takes a fork base",
                            "move the table to such an entry, or remove it",
                            "fork-base-entry"))
-    seen: dict[tuple[str, str], int] = {}
+    seen: dict[tuple[str, str, str | None], int] = {}
     for n, table in enumerate(value):
         def bad(key: str, problem: str, hint: str, code: str = "bad-value",
                 n: int = n, level: str = ERROR) -> None:
@@ -502,13 +508,27 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
             bad("builds_per_day", f"builds_per_day is {table['builds_per_day']!r}, not a "
                 f"whole number from {low} to {high}",
                 f"write builds_per_day = {BUILDS_PER_DAY_DEFAULT}")
+        model = table.get("model")
+        if "model" in table:
+            row = catalog.row(str(harness), "model") if harness is not None else None
+            try:
+                if row is None:
+                    raise BadValue("model", f"model is not a {harness} row",
+                                   "leave model out")
+                row.check(model)
+            except Refused as exc:
+                bad("model", exc.problem, exc.hint, exc.code)
         if repo_ok and isinstance(work, str):
             from . import forkbase
 
-            key = (work, forkbase.common_dir(str(repo)) or os.path.realpath(str(repo)))
+            key = (work, forkbase.common_dir(str(repo)) or os.path.realpath(str(repo)),
+                   model if isinstance(model, str) and model else None)
             if key in seen:
-                bad("repo", f"tables {seen[key]} and {n} both serve work {work!r} in one "
-                    "repository", "keep one table per repository and work",
+                model_words = (f" and model {model!r}" if model is not None
+                               else " with no model")
+                bad("model", f"tables {seen[key]} and {n} both serve work {work!r} in one "
+                    f"repository{model_words}",
+                    "keep one table per repository, work and model",
                     "fork-base-twice")
             seen.setdefault(key, n)
     return out

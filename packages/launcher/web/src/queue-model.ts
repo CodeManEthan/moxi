@@ -33,12 +33,18 @@ export interface QueueEntry {
   wall_clock_s: number;
   target: string;
   accepts: string[] | null;
+  fork_base: QueueForkBase[];
   has_rule: boolean;
   pulled: boolean;
   answer: QueueAnswer | null;
   refused: string[];
   warnings: string[];
   wrap_marks_note: string | null;
+}
+
+export interface QueueForkBase {
+  work: string;
+  model: string | null;
 }
 
 /** One job in the run queue. A command job has harness `command` and its first three
@@ -242,6 +248,10 @@ function parseEntry(value: unknown): QueueEntry | null {
     wall_clock_s: intOrNull(value.wall_clock_s) ?? 14400,
     target: text(value.target) ?? "headless",
     accepts: Array.isArray(value.accepts) ? texts(value.accepts) : null,
+    fork_base: Array.isArray(value.fork_base) ? value.fork_base.flatMap((table) =>
+      isTable(table) && typeof table.work === "string"
+        ? [{ work: table.work, model: text(table.model) }]
+        : []) : [],
     has_rule: value.has_rule === true,
     pulled: value.pulled === true,
     answer: parseAnswer(value.answer),

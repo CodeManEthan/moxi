@@ -436,12 +436,15 @@ QUEUE_ANSWER = _table(
     room_at=_text(nullable=True), room_expected=_text(nullable=True),
     at=_text(nullable=True),
 )
+#: One fork-base table as the queue page shows it.
+QUEUE_FORK_BASE = _table(work=_text(), model=_text(nullable=True))
 #: One rotation entry, in rotation order, from `queue list`'s data.
 QUEUE_ENTRY = _table(
     name=_text(), harness=_text(), in_rotation=Out("bool"),
     preset=_text(nullable=True), max_running=Out("int"), running=Out("int"),
     wall_clock_s=Out("int"), target=_text(),
     accepts=Out("list", items=Out("string"), nullable=True),
+    fork_base=Out("list", items=QUEUE_FORK_BASE),
     has_rule=Out("bool"), pulled=Out("bool"), answer=QUEUE_ANSWER,
     refused=_texts(), warnings=_texts(), wrap_marks_note=_text(nullable=True),
 )

@@ -127,6 +127,37 @@ max_running = 1
     assert "wrap_marks can't reach its runs" in joined
 
 
+def test_queue_page_data_lists_each_fork_base_model():
+    _write_presets(
+        """
+[rotation.claude]
+harness = "claude"
+accepts = ["check"]
+
+[[rotation.claude.fork_base]]
+work = "check"
+repo = "/no/repo"
+ref = "main"
+brief_file = "/no/brief"
+model = "opus"
+
+[[rotation.claude.fork_base]]
+work = "check"
+repo = "/no/repo"
+ref = "main"
+brief_file = "/no/brief"
+model = "sonnet"
+"""
+    )
+    status, said, _ = get("/api/queue")
+    assert status == 200
+    [entry] = said["entries"]
+    assert entry["fork_base"] == [
+        {"work": "check", "model": "opus"},
+        {"work": "check", "model": "sonnet"},
+    ]
+
+
 def test_wrap_marks_note_is_none_when_turns_reaches_slot_and_warns_without_turns():
     item = rotation.entry("claude", {
         "harness": "claude", "target": "slot",

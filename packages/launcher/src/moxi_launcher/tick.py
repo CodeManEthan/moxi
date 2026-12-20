@@ -51,7 +51,7 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    one whose harness a round step's tier names no model for (`no-tier-model <entry>`;
    the tier read from rounds at each tick, kept on the job when it changed); then
    `full <entry>` or `no-room <entry>: <why>`. The job goes to the first entry with a
-   place and room. Where that entry has a fork-base table for the job's work
+   place and room. Where that entry has a fork-base table for the job's work and model
    (`forkbase.Bases.decide`; the pick first reads the builds whose base jobs ended), the
    job forks an eligible base or starts fresh naming why on its run (`fresh_because`); no
    job waits for a base. Base jobs are not walked there: after every other job, the
@@ -543,7 +543,7 @@ class _Tick:
         #: displacement pass, unless it ended them.
         self.relaunch: list[tuple[queue_store.Job, rotation.Entry, str]] = []
         #: The fork-base keys whose base this tick displaced: built again at a later tick.
-        self.displaced: set[tuple[str, str, str]] = set()
+        self.displaced: set[queue_store.BaseKey] = set()
         #: The running checks' expected peaks, read from rounds at most once a pass.
         self.check_peaks = jobcap.CheckPeaks()
 
@@ -879,13 +879,16 @@ class _Tick:
         """End base job `base_job` for `job`: its build `displaced` and the job `removed`
         at once, `job` told, then its run ended, a failed end said on the tick's lines
         and never undone. False when it had already ended."""
+        from . import forkbase
+
         built = base_job.settings.get("base") or {}
         base = queue_store.get_base(self.conn, int(built["id"])) if built.get("id") else None
         if base is None:
             return False
         run = base_job.last_run or {}
         request_id = run.get("request_id") or base_job.request_id
-        text = (f"queue: {job.chain}: fork base {base.entry}/{base.work} run "
+        text = (f"queue: {job.chain}: fork base "
+                f"{forkbase.base_name(base.entry, base.work, base.model)} run "
                 f"{base_job.job_id} (request {request_id or '-'}) was ended so "
                 f"{job.job_id} could take its lane; the base is built again when a lane "
                 "is idle.")
@@ -975,14 +978,18 @@ class _Tick:
         """End base job `job`, waiting or launching, which no entry accepts or its
         entry's wall-clock bound passes over: `removed` with `why`, its build `displaced`
         (no failed build, nothing asked again), and its asker told."""
+        from . import forkbase
+
         built = job.settings.get("base") or {}
         base = queue_store.get_base(self.conn, int(built["id"])) if built.get("id") else None
         said = ("its entry's wall_clock_s is at or under the run limit its preset gives, "
                 "so no run of it could start there; no base is asked for until that pair "
                 "holds" if why.startswith("row-refused ")
                 else "its entry no longer takes that work or keeps that table")
-        text = (f"queue: {job.chain}: fork base {built.get('entry') or job.entry}/"
-                f"{job.work} job {job.job_id} was ended before it ran ({why}): {said}.")
+        name = (forkbase.base_name(base.entry, base.work, base.model) if base is not None
+                else f"{built.get('entry') or job.entry}/{job.work}")
+        text = (f"queue: {job.chain}: fork base {name} job {job.job_id} was ended before "
+                f"it ran ({why}): {said}.")
         new = queue_store.end_unaccepted(
             self.conn, base, job, why=why,
             events=[queue_store.NewEvent("removed", {"by": "queue", "cause": why}),
