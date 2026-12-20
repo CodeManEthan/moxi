@@ -578,7 +578,8 @@ def test_two_failed_hand_ins_wait_for_a_real_boundary_instead_of_releasing_each_
     send(rig, "second")
     assert wait_until(lambda: len(frame_kinds(frames, "turn")) == 1
                       and bool(a.shim.queue))
-    a.shim.on_turn_boundary(idle=True)
+    with a._lock:
+        a.shim.on_turn_boundary(idle=True)
     assert wait_until(lambda: len(ep.texts) == 2)
     assert wait_until(lambda: len(frame_kinds(frames, "turn")) >= 2)
     time.sleep(1.5)
@@ -1302,13 +1303,20 @@ def test_a_synthetic_hold_with_no_director_tells_the_queue_owner(rig, adapter, e
 
 def test_the_stated_reset_passing_hands_one_probe(rig, adapter, endpoints, monkeypatch):
     _stub_tell(monkeypatch)
-    ep = endpoints(); a = adapter(); assert found(a, ep)
+    skew = [0.0]
+    ep = endpoints()
+    a = adapter(clock=lambda: time.monotonic() + skew[0])
+    assert found(a, ep)
     send(rig, "probe one"); assert wait_until(lambda: len(ep.texts) == 1)
     ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
-                resets_at=time.time() + 0.3)
+                resets_at=time.time() + 3600)
     assert wait_until(lambda: a.limit_hold)
     send(rig, "probe two"); assert wait_until(lambda: len(a.shim.queue) == 1)
-    assert len(ep.texts) == 1
+    skew[0] = 1800
+    assert not a.tick(), "nothing goes in before the reset"
+    assert a.limit_hold and len(a.shim.queue) == 1 and len(ep.texts) == 1
+    skew[0] = 3601
+    a.tick()
     assert wait_until(lambda: len(ep.texts) == 2, timeout=5), "one probe after the reset"
 
 
@@ -1397,12 +1405,17 @@ def test_a_persons_own_synthetic_turn_holds_mail(rig, adapter, endpoints, monkey
 def test_a_second_synthetic_turn_in_one_episode_tells_no_second_notice(
         rig, adapter, endpoints, monkeypatch):
     told = _stub_tell(monkeypatch)
-    ep = endpoints(); a = adapter(); assert found(a, ep)
+    skew = [0.0]
+    ep = endpoints()
+    a = adapter(clock=lambda: time.monotonic() + skew[0])
+    assert found(a, ep)
     send(rig, "notice one"); assert wait_until(lambda: len(ep.texts) == 1)
     ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
-                resets_at=time.time() + 0.3)
+                resets_at=time.time() + 3600)
     assert wait_until(lambda: len(told) == 1)
     send(rig, "notice probe"); assert wait_until(lambda: len(a.shim.queue) == 1)
+    skew[0] = 3601
+    a.tick()
     assert wait_until(lambda: len(ep.texts) == 2, timeout=5)
     ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
                 resets_at=time.time() + 3600)
@@ -1417,7 +1430,10 @@ def test_the_empty_queue_look_releases_the_waiting_row(
     rig's clock, which moves past it only as the deadline's look goes: every release
     point before the look skips the row, and the look hands it in as the probe."""
     _stub_tell(monkeypatch)
-    ep = endpoints(); a = adapter(); assert found(a, ep)
+    skew = [0.0]
+    ep = endpoints()
+    a = adapter(clock=lambda: time.monotonic() + skew[0])
+    assert found(a, ep)
     looks = []
     real_notify = a.shim.notify_activity
 
@@ -1430,9 +1446,11 @@ def test_the_empty_queue_look_releases_the_waiting_row(
     monkeypatch.setattr(a.shim, "notify_activity", notify)
     send(rig, "waiting row"); assert wait_until(lambda: len(ep.texts) == 1)
     ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
-                resets_at=time.time() + 0.3)
+                resets_at=time.time() + 3600)
     assert wait_until(lambda: a.limit_hold)
     assert not a.shim.queue, "the unhandled row waits at the daemon, not in the shim"
+    skew[0] = 3601
+    a.tick()
     assert wait_until(lambda: len(ep.texts) == 2, timeout=5), \
         "the deadline's look releases the waiting row as one probe"
     assert looks, "the row went in at the look"
@@ -1460,14 +1478,19 @@ def test_interrupt_mail_is_not_steered_into_a_running_turn_under_a_hold(
 def test_the_hold_deadline_waits_when_the_endpoint_is_gone(
         rig, adapter, endpoints, monkeypatch):
     _stub_tell(monkeypatch)
-    ep = endpoints(); a = adapter(); assert found(a, ep)
+    skew = [0.0]
+    ep = endpoints()
+    a = adapter(clock=lambda: time.monotonic() + skew[0])
+    assert found(a, ep)
     send(rig, "gone one"); assert wait_until(lambda: len(ep.texts) == 1)
     ep.end_turn("error", error="limit", synthetic=True, error_kind="rate_limit",
-                resets_at=time.time() + 0.3)
+                resets_at=time.time() + 3600)
     assert wait_until(lambda: a.limit_hold)
     send(rig, "gone probe"); assert wait_until(lambda: len(a.shim.queue) == 1)
     ep.go_away("a plugin reload")
     assert wait_until(lambda: a.session is None)
+    skew[0] = 3601
+    a.tick()
     time.sleep(0.6)
     assert a.limit_hold, "the probe waits for an endpoint"
     assert len(a.shim.queue) == 1, a.shim.queue
