@@ -318,9 +318,13 @@ def _own_child_writes(commands: Sequence[ShellCommand]) -> dict[int, frozenset[s
                 and previous in ("", ";", "\n", "&")
                 and command.ended_by not in ("|", "&", "(")
                 and all(_PLAIN_ASSIGNMENT.fullmatch(text) for text in texts)):
-            placed[index] = frozenset(name for name, _, value in
-                                      (text.partition("=") for text in texts)
-                                      if value == "$!")
+            assignments = [text.partition("=") for text in texts]
+            placed[index] = frozenset(
+                name for name, _, value in assignments
+                if value == "$!" and sum(
+                    other_name == name for other_name, _, _ in assignments
+                ) == 1
+            )
         for text in lead:
             if text == "case":
                 case_depth += 1
@@ -335,6 +339,7 @@ def _own_child_writes(commands: Sequence[ShellCommand]) -> dict[int, frozenset[s
         previous = command.ended_by
         if _writes_unnamed(command, at):
             return {}
+        seen.update(_attached_option_writes(command, at))
         safe_from = _safe_arguments_from(command, at)
         whole_arithmetic = (
             any(text.startswith("((") for text in lead)
@@ -376,6 +381,26 @@ def _own_child_writes(commands: Sequence[ShellCommand]) -> dict[int, frozenset[s
     if arithmetic & unknown_values:
         return {}
     return {index: names - seen for index, names in placed.items()}
+
+
+def _attached_option_writes(command: ShellCommand, at: int | None) -> frozenset[str]:
+    """Variable names attached to a writing builtin's option."""
+    if at is None:
+        return frozenset()
+    name = _base(command.words[at])
+    written: set[str] = set()
+    for word in command.words[at + 1:]:
+        text = word.text
+        attached = ""
+        if name in ("printf", "print") and text.startswith("-v"):
+            attached = text[2:]
+        elif name == "wait" and text.startswith("-"):
+            before, found, after = text[1:].partition("p")
+            if found and not set(before) - {"f", "n"}:
+                attached = after
+        if _NAME_TOKEN.fullmatch(attached):
+            written.add(attached)
+    return frozenset(written)
 
 
 def _writes_unnamed(command: ShellCommand, at: int | None) -> bool:

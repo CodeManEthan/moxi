@@ -158,7 +158,9 @@ def test_non_assigning_arguments_do_not_drop_last_background_pid_trust(middle):
     "eval child=211",
     "eval 'child=211'",
     "a=chi; eval \"${a}ld=211\"",
+    "printf -vchild 211",
     "wait -n -p child",
+    "wait -n -pchild",
     "coproc child { :; }",
     "declare -n r=child; r=211",
     "printf -v \"$name\" 211",
@@ -167,6 +169,7 @@ def test_non_assigning_arguments_do_not_drop_last_background_pid_trust(middle):
     "read -p child other",
     "mapfile -C child rows",
     "cat <<E\n${child:=211}\nE",
+    "child=$! child=211",
 ])
 def test_a_write_the_reader_cannot_place_drops_last_background_pid_trust(write):
     assert actions(f"sleep 9 & child=$!\n{write}\nkill $child")[-1] == KillAction(
