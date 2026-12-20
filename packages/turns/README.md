@@ -85,9 +85,10 @@ Claude Code plugins that ship inside the package; Codex sessions run under a hos
 launches, in its caller or as a process of its own (the internal entry
 `moxi-turns-codex-host`, installed with the `codex` extra), which starts a thread, resumes
 one (`--resume THREAD_ID`) or forks one (`--fork THREAD_ID`: a new thread holding a copy
-of its conversation, live or not); OpenCode sessions run under a host that is
-experimental: no real run has confirmed it yet. It too runs in its caller or as a process
-of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
+of its conversation, live or not). The Codex host's `session` answer carries the
+`sessions` folder of its Codex home as `cache_source`. OpenCode sessions run under an
+experimental host: no real run has confirmed it yet. It too runs in its caller or as a
+process of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
 one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
 `opencode attach` in its terminal unless it runs with `--no-window`. With no window it
 answers every permission ask of its session and its subagents' at once, `reject`
@@ -105,8 +106,7 @@ first) and `compact`. A window's prompt box can't be read, so while a window is 
 the host reports a draft and turns holds every command there. After each server start
 it reads OpenCode's database path and the default agent's model under the server's
 environment, and its `session` answer carries them as `cache_source` and
-`agent_model` when the reads succeeded. The Codex host's `session` answer carries the
-`sessions` folder of its Codex home as `cache_source`. It judges and tells its own session's tool
+`agent_model` when the reads succeeded. It judges and tells its own session's tool
 calls and its subagents' through turns' plugin (below, "Under turns' OpenCode host").
 `moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
 object the host lays into its server.

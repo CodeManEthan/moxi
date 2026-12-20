@@ -542,6 +542,35 @@ def test_a_clear_opens_a_thread_and_the_session_follows_it(clearing):
     app.complete()
 
 
+def test_a_plain_delivery_waiting_across_a_clear_opens_the_new_threads_first_turn(
+        clearing):
+    s, ep, harness, made = clearing()
+    app = made[0]
+    opening = threading.Event()
+    release = threading.Event()
+
+    def hold_open(params):
+        opening.set()
+        release.wait(5)
+
+    app.on_call["thread/inject_items"] = hold_open
+    answers = []
+    command = threading.Thread(
+        target=lambda: answers.append(s.command("clear", timeout_s=5)), daemon=True)
+    command.start()
+    assert opening.wait(2)
+    delivery = s.deliver("after")
+    release.set()
+    command.join(5)
+
+    assert answers == [Ran("thread-2")]
+    assert delivery.wait_started(2).turn_id == "turn-1"
+    assert [params["threadId"] for method, params in app.calls
+            if method == "turn/start"] == ["thread-2"]
+    app.complete()
+    delivery.wait_ended(2)
+
+
 def test_a_clear_leaves_nothing_of_the_old_thread_in_the_hosts_records(clearing):
     s, ep, harness, made = clearing()
     app = made[0]
