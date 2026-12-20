@@ -16,6 +16,7 @@ from moxi import cli as umbrella, modules, times
 from moxi_sessions import catalog, cli, view
 from moxi_sessions.shape import SHAPE
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession, fork, research_pair
+from test_find import conversation
 
 SID = "aaaaaaaa-1111-4111-8111-111111111111"
 
@@ -542,6 +543,21 @@ def test_list_without_secrets_says_so_once_when_it_prints_text(listed, capsys,
     code, out, err = run(capsys, "list")
     assert (code, err) == (0, "") and TOKEN not in out
     assert json.loads(run(capsys, "list", "--json")[1])["redacted"] is False
+
+
+def test_list_gives_an_antigravity_conversation_one_line_with_its_subagents(
+        listed, own_config, tmp_path, capsys):
+    root = tmp_path / "antigravity"
+    conversation(root, "parent", "child-a", "child-b")
+    conversation(root, "child-a")
+    conversation(root, "child-b")
+    write_config(own_config, f"[antigravity]\nsessions = {toml_string(root)}\n")
+
+    code, out, _err = run(capsys, "list", "--harness", "antigravity", "--json")
+
+    assert code == 0
+    assert [(row["session"], row["subagents"]) for row in json.loads(out)["rows"]] == [
+        ("parent", 2)]
 
 
 def test_list_names_a_configured_root_it_could_not_list_and_lists_the_others(

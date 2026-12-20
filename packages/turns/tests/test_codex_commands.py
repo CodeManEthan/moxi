@@ -1,5 +1,5 @@
-"""Compaction on the Codex host, and stopping its background terminals with it
-(`stop_shells`), against synthetic app-server answers and the host's own hook server."""
+"""Compaction and clear on the Codex host, and stopping its background terminals with
+them (`stop_shells`), against synthetic app-server answers and the host's own hook server."""
 
 from __future__ import annotations
 
@@ -146,12 +146,12 @@ def watch(session):
     return events
 
 
-def test_the_codex_host_offers_compact_and_stop_shells_but_not_clear_or_exit(codex):
+def test_the_codex_host_offers_clear_compact_and_stop_shells_but_not_exit(codex):
     s, ep, harness, app = codex()
-    assert {"compact", "stop-shells"} <= s.capabilities
-    assert not {"clear", "exit"} & s.capabilities
+    assert {"clear", "compact", "stop-shells"} <= s.capabilities
+    assert "exit" not in s.capabilities
     with pytest.raises(TurnsError) as caught:
-        s.command("clear")
+        s.command("exit")
     assert caught.value.code == 1002
 
 
@@ -396,3 +396,401 @@ def until(cond, timeout=PROC_WAIT_S):
     while not cond() and time.monotonic() < deadline:
         time.sleep(0.01)
     return cond()
+
+
+# -- clear -------------------------------------------------------------------------------
+
+class ClearClient(CompactClient):
+    """An app-server whose `thread/start` opens `thread-1`, `thread-2` and so on, each with
+    background terminals of its own."""
+
+    def __init__(self, harness, **kwargs):
+        super().__init__(harness, **kwargs)
+        if not hasattr(harness, "_fake_threads"):
+            harness._fake_threads = []
+            harness._fake_shells = {}
+        self.threads = harness._fake_threads
+        self.shells = harness._fake_shells
+        #: method -> an exception it raises, or a function called with its params.
+        self.on_call: dict = {}
+
+    def call(self, method, params=None, timeout=None):
+        act = self.on_call.get(method)
+        if isinstance(act, BaseException):
+            self.calls.append((method, params))
+            raise act
+        if act is not None:
+            answer = act(params)
+            if answer is not None:
+                self.calls.append((method, params))
+                return answer
+        if method == "thread/start":
+            self.calls.append((method, params))
+            self.threads.append(f"thread-{len(self.threads) + 1}")
+            return {"thread": {"id": self.threads[-1], "path": f"/r/{self.threads[-1]}.jsonl"}}
+        if method == "thread/resume":
+            self.calls.append((method, params))
+            return {"thread": {"id": params["threadId"], "status": {"type": "idle"}}}
+        if method == "thread/unsubscribe":
+            self.calls.append((method, params))
+            return {"status": "unsubscribed"}
+        if method.startswith("thread/backgroundTerminals/"):
+            self.terminals = self.shells.setdefault(params["threadId"], [])
+        return super().call(method, params, timeout)
+
+
+class NoWindow:
+    """A window that opens nothing."""
+
+    def __init__(self, host, **kwargs):
+        pass
+
+    def start(self):
+        return self
+
+    def stop(self):
+        pass
+
+
+@pytest.fixture
+def clearing(turns_env, monkeypatch):
+    monkeypatch.setenv("MOXI_TURNS_COMMANDS", "clear,compact")
+    hosts = []
+
+    def make(registry=None, **kwargs):
+        harness = None
+        made = []
+
+        def clients(**given):
+            client = ClearClient(harness, **given)
+            made.append(client)
+            return client
+
+        kwargs.setdefault("window", False)
+        harness = CodexHarness(
+            turns_env, ping=["/env/bin/moxi-turns-ping"], client_factory=clients,
+            app_server_factory=FakeAppServer, window_factory=NoWindow, **kwargs,
+        )
+        endpoint = Endpoint(harness, session_id=None, registry=registry).open()
+        hosts.append(endpoint)
+        harness.start()
+        session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+        return session, endpoint, harness, made
+
+    yield make
+    for endpoint in hosts:
+        end_endpoint(endpoint)
+
+
+def readies(events):
+    return [(e.source, e.session_id) for e in events if type(e).__name__ == "Ready"]
+
+
+def session_start(harness, source, session_id):
+    """Codex's SessionStart hook, as its ping sends it: the context it is answered."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(str(harness.hook_server.socket_path))
+    conn = protocol.LineConn(sock)
+    try:
+        conn.send({"event": "SessionStart", "session_id": session_id, "source": source})
+        return conn.recv(3.0).get("context")
+    finally:
+        conn.close()
+
+
+def start_listener():
+    from moxi_turns import listeners
+
+    asked = []
+
+    def answer(event):
+        asked.append((event.source, event.session_id, event.record_path))
+        return f"context at {event.source}"
+
+    listener = listeners.Listener("sample", frozenset({"start"}), "sample.module:answer",
+                                  _fn=answer)
+    return listeners.Registry((listener,), order=("sample",)), asked
+
+
+def test_a_clear_opens_a_thread_and_the_session_follows_it(clearing):
+    s, ep, harness, made = clearing(options={"model": "sample"}, instructions="rules")
+    app = made[0]
+    events = watch(s)
+    assert {"clear", "compact"} <= s.capabilities and "exit" not in s.capabilities
+    before = len(app.calls)
+    assert s.command("clear", timeout_s=5) == Ran("thread-2")
+    sent = [(m, p) for m, p in app.calls[before:]
+            if m in ("thread/start", "thread/inject_items", "thread/unsubscribe")]
+    assert [m for m, _ in sent] == ["thread/start", "thread/inject_items",
+                                    "thread/unsubscribe"]
+    assert sent[0][1] == {"model": "sample", "cwd": harness.cwd, "approvalPolicy": "never",
+                          "developerInstructions": "rules", "sessionStartSource": "clear"}
+    assert sent[1][1]["threadId"] == "thread-2"
+    assert sent[2][1] == {"threadId": "thread-1"}
+    assert until(lambda: readies(events) == [("clear", "thread-2")])
+    s.refresh()
+    assert s.session_id == "thread-2"
+    assert ep.session()["earlier"] == ["thread-1"]
+    assert harness.record_path == "/r/thread-2.jsonl"
+    # The host's own tool hook judges the new thread's calls, and no more the old one's.
+    harness.pre_matcher = "Bash"
+    assert harness.answers_for("thread-2", "Bash")
+    assert not harness.answers_for("thread-1", "Bash")
+    delivery = s.deliver("after", only_if_idle=True)
+    assert delivery.wait_started(2).turn_id == "turn-1"
+    assert [p["threadId"] for m, p in app.calls if m == "turn/start"] == ["thread-2"]
+    app.complete()
+
+
+def test_a_plain_delivery_waiting_across_a_clear_opens_the_new_threads_first_turn(
+        clearing):
+    s, ep, harness, made = clearing()
+    app = made[0]
+    opening = threading.Event()
+    release = threading.Event()
+
+    def hold_open(params):
+        opening.set()
+        release.wait(5)
+
+    app.on_call["thread/inject_items"] = hold_open
+    answers = []
+    command = threading.Thread(
+        target=lambda: answers.append(s.command("clear", timeout_s=5)), daemon=True)
+    command.start()
+    assert opening.wait(2)
+    delivery = s.deliver("after")
+    release.set()
+    command.join(5)
+
+    assert answers == [Ran("thread-2")]
+    assert delivery.wait_started(2).turn_id == "turn-1"
+    assert [params["threadId"] for method, params in app.calls
+            if method == "turn/start"] == ["thread-2"]
+    app.complete()
+    delivery.wait_ended(2)
+
+
+def test_a_clear_leaves_nothing_of_the_old_thread_in_the_hosts_records(clearing):
+    s, ep, harness, made = clearing()
+    app = made[0]
+    app.on_notification("thread/tokenUsage/updated", {
+        "threadId": "thread-1", "tokenUsage": {"last": {"totalTokens": 9000}}}, None)
+    app.on_notification("item/completed", {"threadId": "thread-1", "item": {
+        "type": "collabAgentToolCall", "senderThreadId": "thread-1",
+        "receiverThreadIds": ["sub"], "agentsStates": {"sub": {"status": "completed"}}}},
+        None)
+    harness.prompt_seen("turn-0", "old words")
+    assert harness.context_tokens() == 9000 and len(s.agents().entries) == 1
+    assert s.command("clear", timeout_s=5) == Ran("thread-2")
+    assert harness.context_tokens() is None
+    assert s.agents().entries == () and s.agents().complete
+    assert harness._prompts == (None, ())
+    # The old thread's late notices change nothing.
+    app.on_notification("thread/tokenUsage/updated", {
+        "threadId": "thread-1", "tokenUsage": {"last": {"totalTokens": 9000}}}, None)
+    app.on_notification("turn/started", {"threadId": "thread-1", "turn": {"id": "late"}}, None)
+    assert harness.context_tokens() is None and not s.facts().turn_open
+
+
+def _second_verify_refuses():
+    answers = iter([None, "sandbox is 'x', not 'y'"])
+    return lambda answer: next(answers)
+
+
+@pytest.mark.parametrize("method,act,words", [
+    ("thread/start", proto.CodexError(-32603, "no room"), "no room"),
+    ("thread/start", proto.NoReply("timed out"), "timed out"),
+    ("thread/start", lambda params: {"thread": {}}, "no thread id"),
+    ("thread/inject_items", proto.CodexError(-32603, "item refused"), "item refused"),
+    ("thread/inject_items", proto.AppServerOffline("send failed"), "send failed"),
+    (None, None, "sandbox is"),
+], ids=["start-error", "start-unanswered", "no-id", "item-refused", "item-unsent", "verify"])
+def test_a_clear_that_fails_stays_on_the_old_thread(clearing, method, act, words):
+    s, ep, harness, made = clearing(
+        verify=_second_verify_refuses() if method is None else None)
+    app = made[0]
+    events = watch(s)
+    if method is not None:
+        app.on_call[method] = act
+    result = s.command("clear", timeout_s=5)
+    assert isinstance(result, Failed) and words in result.reason
+    assert app.calls[-1][0] in ("thread/start", "thread/inject_items")   # nothing after it
+    assert harness.session_id == harness.generation.thread_id == "thread-1"
+    assert harness._start_notices is None
+    app.on_call.clear()
+    delivery = s.deliver("still here", only_if_idle=True)
+    delivery.wait_started(2)
+    assert [p["threadId"] for m, p in app.calls if m == "turn/start"] == ["thread-1"]
+    app.complete()
+    delivery.wait_ended(2)
+    assert readies(events) == []
+
+
+def test_a_clear_never_sent_is_refused_loading(clearing):
+    s, ep, harness, made = clearing()
+    made[0].on_call["thread/start"] = proto.AppServerOffline("not connected")
+    assert s.command("clear", timeout_s=5) == Refused("loading")
+    assert harness.session_id == "thread-1"
+
+
+def test_a_connection_that_ends_during_a_clear_keeps_the_old_thread(clearing):
+    s, ep, harness, made = clearing()
+    app = made[0]
+
+    def drop(params):
+        app.on_call.clear()
+        app.connected = False
+        app.on_close()
+
+    app.on_call["thread/inject_items"] = drop
+    result = s.command("clear", timeout_s=5)
+    assert isinstance(result, Failed) and "ended during the clear" in result.reason
+    assert until(lambda: len(made) > 1 and harness.generation.ready.is_set())
+    assert [p["threadId"] for m, p in made[1].calls if m == "thread/resume"] == ["thread-1"]
+    assert harness.session_id == "thread-1"
+
+
+def test_a_turn_begun_on_the_old_thread_during_a_clear_refuses_it(clearing):
+    s, ep, harness, made = clearing()
+    app = made[0]
+    app.on_call["thread/inject_items"] = lambda params: app.on_notification(
+        "turn/started", {"threadId": "thread-1", "turn": {"id": "own"}}, None)
+    assert s.command("clear", timeout_s=5) == Refused("busy-turn")
+    assert harness.session_id == "thread-1" and s.facts().turn_open
+
+
+def test_a_clear_stops_only_the_old_threads_terminals(clearing):
+    s, ep, harness, made = clearing()
+    app = made[0]
+    app.shells["thread-1"] = ["p1"]
+    assert s.command("clear") == Refused("busy-agents")
+    assert methods(app, "thread/start") == ["thread/start"]      # the launch's own
+
+    def begins(params):
+        app.shells["thread-2"] = ["p1", "n1"]
+        app.on_notification("item/started", {"threadId": "thread-2", "item": {
+            "type": "commandExecution", "id": "i1", "processId": "n1"}}, None)
+
+    seen = harness._leave_thread
+    harness._leave_thread = lambda *args: (begins(None), seen(*args))
+    assert s.command("clear", stop_shells=True, timeout_s=10) == Ran(
+        "thread-2", Shells(("p1",), (), complete=True))
+    assert app.shells == {"thread-1": [], "thread-2": ["p1", "n1"]}
+    assert [p["threadId"] for m, p in app.calls
+            if m == "thread/backgroundTerminals/terminate"] == ["thread-1"]
+    assert [e["id"] for e in s.shells()["entries"]] == ["n1"]
+    assert ("thread/unsubscribe", {"threadId": "thread-1"}) in app.calls
+
+
+def test_a_clear_past_its_bound_moves_but_stops_no_terminal(clearing):
+    s, ep, harness, made = clearing()
+    app = made[0]
+    ep.pending_ttl_s = 0.3
+    app.shells["thread-1"] = ["p1"]
+    release = threading.Event()
+    app.on_call["thread/inject_items"] = lambda params: release.wait(5) and None
+    result = s.command("clear", stop_shells=True, timeout_s=10)
+    assert isinstance(result, Failed) and result.reason.startswith("expired")
+    release.set()
+    assert until(lambda: "thread/unsubscribe" in methods(app))
+    assert harness.session_id == "thread-2"
+    assert app.shells["thread-1"] == ["p1"]
+
+
+def test_a_clear_refuses_a_turn_and_a_subagent_list_it_cannot_read(clearing):
+    s, ep, harness, made = clearing()
+    app = made[0]
+    delivery = s.deliver("work", only_if_idle=True)
+    delivery.wait_started(2)
+    assert s.command("clear") == Refused("busy-turn")
+    app.complete()
+    delivery.wait_ended(2)
+    app.on_notification("item/completed", {"threadId": "thread-1", "item": {
+        "type": "subAgentActivity", "kind": "started", "agentThreadId": "sub"}}, None)
+    assert s.command("clear") == Refused("busy-agents")
+    assert len(methods(app, "thread/start")) == 1
+
+
+def test_a_clear_settles_the_new_threads_mcp_servers(clearing, monkeypatch):
+    s, ep, harness, made = clearing(options={"config": {"mcp_servers": {"comms": {}}}})
+    app = made[0]
+    listed, told = [], []
+
+    def mcp(method, params, timeout):
+        listed.append((method, (params or {}).get("threadId")))
+        return {"data": [{"name": "comms", "runtimeStatus": "connected"}]}
+
+    harness.fake_mcp = mcp
+    on_notified = harness.mcp.on_notified
+    monkeypatch.setattr(harness.mcp, "on_notified",
+                        lambda params: (told.append(params["threadId"]), on_notified(params)))
+
+    def notices(params):
+        # The new thread's notice comes before the answer that names it.
+        for thread in ("thread-2", "elsewhere"):
+            app.on_notification(codex_module.STARTUP_STATUS, {
+                "threadId": thread, "name": "comms", "status": "ready"}, None)
+        assert told == []
+
+    app.on_call["thread/start"] = notices
+    assert s.command("clear", timeout_s=5) == Ran("thread-2")
+    assert told == ["thread-2"]
+    assert until(lambda: ("mcpServerStatus/list", "thread-2") in listed)
+    app.on_notification(codex_module.STARTUP_STATUS, {
+        "threadId": "elsewhere", "name": "comms", "status": "ready"}, None)
+    assert told == ["thread-2"] and harness._start_notices is None
+
+
+@pytest.mark.parametrize("said,reconnect", [("clear", False), ("startup", False),
+                                            ("resume", True)])
+def test_a_cleared_threads_first_turn_gets_the_start_text_of_a_clear(
+        clearing, said, reconnect):
+    registry, asked = start_listener()
+    s, ep, harness, made = clearing(registry)
+    events = watch(s)
+    assert s.command("clear", timeout_s=5) == Ran("thread-2")
+    # The move asks no listener: the text belongs to the first turn's hook.
+    assert asked == []
+    if reconnect:
+        made[0].connected = False
+        made[0].on_close()
+        assert until(lambda: len(made) > 1 and harness.generation.ready.is_set())
+    delivery = s.deliver("first", only_if_idle=True)
+    delivery.wait_started(2)
+    assert session_start(harness, said, "thread-2") == "context at clear"
+    assert asked == [("clear", "thread-2", "/r/thread-2.jsonl")]
+    assert until(lambda: not harness._unturned)
+    made[-1].complete()
+    delivery.wait_ended(2)
+    assert [r for r in readies(events) if r[0] == "clear"] == [("clear", "thread-2")]
+    # A later SessionStart of the thread is what Codex says it is.
+    assert session_start(harness, "resume", "thread-2") == "context at resume"
+
+
+def test_a_window_refuses_what_could_land_on_a_draft_and_nothing_else(clearing):
+    s, ep, harness, made = clearing(window=True)
+    app = made[0]
+    # What the window holds is not read, and the facts say so.
+    facts = s.facts()
+    assert facts.draft is False and facts.box is None
+    assert s.deliver("nudge", only_if_idle=True,
+                     refuse_draft=True).wait_started(2).reason == "draft"
+    assert s.command("clear") == Refused("draft")
+    assert len(methods(app, "thread/start")) == 1 and harness.session_id == "thread-1"
+    delivery = s.deliver("mail", only_if_idle=True)
+    assert delivery.wait_started(2).turn_id == "turn-1"
+    app.complete()
+    delivery.wait_ended(2)
+
+
+def test_a_window_still_takes_a_compact(clearing):
+    s, ep, harness, made = clearing(window=True)
+    assert s.command("compact", timeout_s=5) == Ran(None)
+
+
+def test_with_no_window_a_delivery_that_refuses_drafts_goes_in(clearing):
+    s, ep, harness, made = clearing()
+    delivery = s.deliver("nudge", only_if_idle=True, refuse_draft=True)
+    assert delivery.wait_started(2).turn_id == "turn-1"
+    made[0].complete()

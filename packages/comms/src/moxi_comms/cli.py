@@ -836,8 +836,15 @@ def cmd_doctor(args, ctx: Context) -> int:
     for name in DOCTOR_BINARIES:
         path = moxi_paths.which(name, {**os.environ, **ctx.env})
         row(name, f"{path}, {_binary_version(path)}" if path else "not on PATH")
-        if name == "codex" and sys.platform == "win32":
-            row("", CODEX_SANDBOX_UNPROVED)
+        if name == "codex":
+            from .adapters.codex_wrapper import _host_refusal
+
+            reason = _host_refusal(ctx.env)
+            if reason is not None:
+                row("", "moxi comms codex is refused here, as turns' Codex host can't "
+                    f"start: {reason}")
+            if sys.platform == "win32":
+                row("", CODEX_SANDBOX_UNPROVED)
 
     socket_path = ctx.socket_path or daemon_socket()
     try:

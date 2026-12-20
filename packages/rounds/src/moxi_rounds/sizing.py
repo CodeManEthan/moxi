@@ -1,7 +1,7 @@
 """Sizing a brief: the check that what a worker is handed is one piece of work, small
 enough, before the worker starts.
 
-A worker gets one slice: one mechanism or one file group, well under an hour. rounds
+A slice is one mechanism or one file group, well under an hour. rounds
 starts no worker, so it can't stop a launch; it makes the rule a command the lead runs
 on the brief itself, and shows a slice no brief was sized for.
 

@@ -128,6 +128,31 @@ def session_dir_of(env) -> Path | None:
     return session_dir if session_dir.is_dir() else None
 
 
+def take_file(session_dir: Path, name: str) -> str | None:
+    """Take `name` from `session_dir` once, before reading it.
+
+    The file is moved over this process's previous taken file, so a removal failure
+    cannot block the next take on Windows. None means no file was moved; an unreadable
+    or empty file that was moved answers "".
+    """
+    from moxi import files
+
+    taken = session_dir / f".{name}.taken.{os.getpid()}"
+    try:
+        files.replace(session_dir / name, taken)
+    except OSError:
+        return None
+    try:
+        return taken.read_text().strip()
+    except OSError:
+        return ""
+    finally:
+        try:
+            taken.unlink()
+        except OSError:
+            pass
+
+
 def take_note(env, name: str | None = None) -> str | None:
     """The line in this session's respawn note `name` (`respawn.NOTE` by default),
     taken once: the note is renamed away before it is read, so two events at once print
@@ -138,17 +163,7 @@ def take_note(env, name: str | None = None) -> str | None:
     if session_dir is None:
         return None
     name = NOTE if name is None else name
-    taken = session_dir / f".{name}.taken.{os.getpid()}"
-    try:
-        os.rename(session_dir / name, taken)
-    except OSError:
-        return None
-    try:
-        return taken.read_text().strip() or None
-    except OSError:
-        return None
-    finally:
-        taken.unlink(missing_ok=True)
+    return take_file(session_dir, name) or None
 
 
 def answer(event) -> str | None:
@@ -202,9 +217,8 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
     the claim file, so the next start or prompt tries again and says the same. A refusal
     that comes after this wait is kept in a one-shot note and said at the next event. A
     headless session's adapter is not replaced: the line says the session ends with it
-    (`headless_ended_line`). On Windows the session's wrapper replaces its adapter itself
-    (`session.Keeper`), so none is started here and the gone adapter is only logged at
-    info."""
+    (`headless_ended_line`). On Windows a start or prompt leaves an ask for the session's
+    wrapper (`session.Keeper`) and says that a new adapter is binding."""
     from . import claimfile
     from .adapters import respawn
     from .claimhold import CLAIM_SOCKET_ENV
@@ -215,14 +229,20 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
     for key, record in claimfile.all_records(env):
         if record.get("socket") != str(value) or not claimfile.adapter_gone(record):
             continue
+        who = (record.get("claim") or {}).get("qualified") or "this session"
         if respawn.WRAPPER_REPLACES:
+            try:
+                respawn.check_record(record)
+            except respawn.HeadlessEnded:
+                return headless_ended_line(who)
+            except respawn.CannotRespawn as exc:
+                return mail_stopped_line(who, f"a new one can't be started: {exc}")
             # Imported here: turns imports this module at every start and prompt, and
             # logging would weigh on each.
             import logging
 
             logging.getLogger("comms.listener").info(respawn.WRAPPER_REPLACES_LINE, key)
-            return None
-        who = (record.get("claim") or {}).get("qualified") or "this session"
+            return respawn_line(who, None) if respawn.ask_wrapper(key, env) else None
         try:
             word = respawn.respawn_adapter(env, key, record, wait_s=wait_s)
         except respawn.HeadlessEnded:
@@ -418,5 +438,6 @@ __all__ = [
     "respawn_line",
     "session_dir_of",
     "sessions_page_url",
+    "take_file",
     "take_note",
 ]
