@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote
+from urllib.parse import unquote
 
 import pytest
 from playwright.sync_api import expect
@@ -75,8 +75,8 @@ def page(shell, work_dir, ui_contexts):
 class Cloud:
     """The page's cloud routes answered: the slots' read with `cloud_offered` set to
     `offered` and `cloud_notes_offered` to `notes`, each cloud start with `answer`, its body
-    kept in `sent`, and each notes read with `choices`, its query kept in `asked`. With
-    `hold` set, a notes read waits in `held` until the test answers it."""
+    kept in `sent`, and each notes read with `choices`, its query kept decoded in
+    `asked`. With `hold` set, a notes read waits in `held` until the test answers it."""
 
     def __init__(self, page, *, offered: bool = True, answer: dict | None = None,
                  notes: bool = False, choices: dict | None = None):
@@ -93,7 +93,7 @@ class Cloud:
                                              "cloud_notes_offered": self.notes})
 
     def _notes(self, route) -> None:
-        self.asked.append(route.request.url.split("?", 1)[1])
+        self.asked.append(unquote(route.request.url.split("?", 1)[1]))
         if self.hold:
             self.held.append(route)
             return
@@ -246,7 +246,7 @@ def test_the_notes_line_draws_clouds_choices_and_a_press_sends_what_changed(page
     piece.locator("textarea").fill("fix the cart")
     piece.locator(".go").click()
     expect(piece.locator('.said [data-line="cloud-ready"]')).to_be_visible()
-    assert cloud.asked == [f"cwd={quote(str(work_dir), safe='')}"]
+    assert cloud.asked == [f"cwd={work_dir}"]
     assert cloud.sent == [{"cwd": str(work_dir), "task": "fix the cart",
                            "notes": ["books", "maps"], "own_notes": False}]
 
@@ -304,10 +304,9 @@ def test_a_place_change_reads_again_and_picks_the_own_row_again(page, shell, wor
     there = {**CHOICES, "choices": [choice("there", own=True), choice("books")]}
     cloud.choices = there
     piece.locator(".where .face").click()
-    piece.locator(f'[data-menu="where"] .prow[data-place$="/{work_dir.name}"]').click()
+    piece.locator(f'[data-menu="where"] .prow[data-place$="{work_dir.name}"]').click()
     expect(face).to_have_text("there, books▾")
-    assert cloud.asked == [f"cwd={quote(str(other), safe='')}",
-                           f"cwd={quote(str(work_dir), safe='')}"]
+    assert cloud.asked == [f"cwd={other}", f"cwd={work_dir}"]
     # Another choice on the caret hides the line and holds the picks; Cloud again reads anew.
     run_menu(piece).locator('button[data-run="Your terminal"]').click()
     expect(notes_line(piece)).to_have_count(0)
