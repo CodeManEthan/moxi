@@ -310,8 +310,11 @@ MINIMA: Mapping[str, tuple[int, str]] = {
                             "and the readings cannot be rebuilt"),
     "points.history_days": (1, "0 would delete every ended job observation on the next "
                             "prune, and the observation cannot be rebuilt whole"),
+    "points.burn_hours": (1, "0 hours cannot measure a burn rate"),
     "limits.projection_minutes": (1, "0 would turn the burn-rate projection off"),
     "limits.codex_pull_after_s": (0, "a reading cannot be stale before it is taken"),
+    "limits.grok_pull_after_s": (900, "each read starts Grok's whole dashboard, so it runs "
+                                 "at most every 15 minutes"),
     "limits.max_age_s": (0, "a reading's age is never below 0"),
     "limits.muse_pull_after_s": (0, "a reading cannot be stale before it is taken"),
     "limits.antigravity_pull_after_s": (0, "a reading cannot be stale before it is taken"),

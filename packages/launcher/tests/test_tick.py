@@ -4106,6 +4106,116 @@ def test_a_hand_end_never_overwrites_an_end_settled_meanwhile(usage, brief, tmp_
 # -- a run's own hand-off ------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("handoff_exists", [True, False])
+def test_a_replacement_fix_jobs_first_run_inherits_the_old_jobs_hand_off(
+        usage, tmp_path, handoff_exists):
+    write_rotation(("a1", HARNESS_A, 1))
+    fixed = tmp_path / "fix.md"
+    round_name = "site/fix"
+    fixed.write_text(
+        f"Brief for round {round_name}, stage B2, role fix; lead site-lead; round folder "
+        f"{tmp_path / 'round'}.\n\nFix it.\n")
+    old = add(fixed, tmp_path, "--id", "old-fix")
+    conn = store.connect()
+    try:
+        old = queue_store.update(conn, old.seq, state="continuing", runs=[{"n": 1}])
+    finally:
+        conn.close()
+    assert old is not None
+    inherited = tick.handoff_path(old, old.last_run or {"n": 1})
+    inherited.parent.mkdir(parents=True, exist_ok=True)
+    inherited.write_text("state: left\n\nContinue.\n")
+    new = add(fixed, tmp_path, "--id", "new-fix", "--handoff-of", "old-fix")
+    if not handoff_exists:
+        inherited.unlink()
+
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    [request] = launcher.requests
+    if handoff_exists:
+        assert request.typed["handoff"] == str(inherited)
+    else:
+        assert "handoff" not in request.typed
+    conn = store.connect()
+    try:
+        launch = next(event for event in queue_store.events(conn, new.seq)
+                      if event.kind == "launch")
+    finally:
+        conn.close()
+    assert launch.detail["handoff"] == str(inherited)
+    assert bool(launch.detail.get("handoff_missing")) == (not handoff_exists)
+
+
+@pytest.mark.parametrize(("ended", "inherits"), [
+    ((), True),
+    (("rate-limited", "rate-limited"), True),
+    (("done", "rate-limited"), False),
+    (("rate-limited", "done"), False),
+])
+def test_one_earlier_run_that_carried_the_work_on_ends_the_inherited_hand_off(
+        ended, inherits):
+    runs = [{"n": n, "end": {"outcome": outcome}} for n, outcome in enumerate(ended, 1)]
+    run_n = len(runs) + 1
+    job = SimpleNamespace(settings={queue.HANDOFF_OF: {"handoff": "old.md"}},
+                          runs=[*runs, {"n": run_n}])
+    assert tick._inherited_handoff(job, run_n) == ("old.md" if inherits else None)
+
+
+def test_a_replacement_fix_job_keeps_the_old_hand_off_until_a_run_is_not_rate_limited(
+        usage, tmp_path):
+    write_rotation(("c1", HARNESS_B, 1))
+    fixed = tmp_path / "fix.md"
+    round_name = "site/fix"
+    fixed.write_text(
+        f"Brief for round {round_name}, stage B2, role fix; lead site-lead; round folder "
+        f"{tmp_path / 'round'}.\n\nFix it.\n")
+    old = add(fixed, tmp_path, "--id", "old-fix", "--harness", HARNESS_B)
+    conn = store.connect()
+    try:
+        old = queue_store.update(conn, old.seq, state="continuing", runs=[{"n": 1}])
+    finally:
+        conn.close()
+    assert old is not None
+    inherited = tick.handoff_path(old, old.last_run or {"n": 1})
+    inherited.parent.mkdir(parents=True, exist_ok=True)
+    inherited.write_text("state: left\n\nContinue.\n")
+    add(fixed, tmp_path, "--id", "new-fix", "--harness", HARNESS_B,
+        "--handoff-of", "old-fix")
+
+    launcher = Launcher(argv=("moxi", "comms", "codex", "--headless"))
+    start = datetime.now(timezone.utc)
+    run_tick(usage, launcher, at=start)
+    for ended, again in ((0, 1), (1, 3)):
+        job = find("new-fix")
+        # What a rate-limited run wrote itself is never carried on.
+        tick.handoff_path(job, job.last_run).write_text("state: left\n\nstale\n")
+        write_brief_result(job.request_id, "error", "429 Too Many Requests")
+        end_row(job.request_id, 0)
+        run_tick(usage, launcher, at=start + timedelta(minutes=ended))
+        if again == 3:
+            inherited.unlink()
+        run_tick(usage, launcher, at=start + timedelta(minutes=again))
+
+    job = find("new-fix")
+    own = tick.handoff_path(job, job.last_run)
+    own.write_text("state: left\n\nMore to do.\n")
+    write_brief_result(job.request_id, "answer")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher, at=start + timedelta(minutes=4))
+    assert [request.typed.get("handoff") for request in launcher.requests] == [
+        str(inherited), str(inherited), None, str(own)]
+    conn = store.connect()
+    try:
+        launches = [event.detail for event in queue_store.events(conn, job.seq)
+                    if event.kind == "launch"]
+    finally:
+        conn.close()
+    assert [(detail.get("handoff"), detail.get("handoff_missing"))
+            for detail in launches] == [
+        (str(inherited), None), (str(inherited), None), (str(inherited), True),
+        (None, None)]
+
+
 def _end_job(job_id: str, status: int = 0) -> queue_store.Job:
     job = find(job_id)
     end_row(job.request_id, status)

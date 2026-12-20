@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 13 and 15, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 15, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -34,7 +34,11 @@ account contract: `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_h
 A caller that selects a usage account or brackets a queued run loads usage with
 `interface=12`. Interface 13 is interface 12 plus `STOP_AT_COMMIT_ENV`, the name of the
 commit switch's stamp, marked below. A caller that stamps the switch loads usage with
-`interface=13`. Interface 15 is interface 13 plus the read-only stored sign-in reads,
+`interface=13`.
+Interface 14 adds comparable usage points: the fixed bundle converter, account
+calibration and planner tables, and recent job profiles. A caller that plans work in
+the common unit loads usage with `interface=14`.
+Interface 15 is interface 14 plus the read-only stored sign-in reads,
 marked below: `signin_state`, `signin_states` and `SigninResult`. A caller that reads
 account sign-in state loads usage with `interface=15`.
 
@@ -131,6 +135,18 @@ Passive job observations (under interface 12; `moxi_usage.jobs`):
   The returned `JobResult` names the session and telemetry states and row counts. A
   failed read remains a recorded end and an unavailable or error state; repeating the
   same call retries safely.
+
+Comparable usage points (under interface 14; `moxi_usage.points`):
+
+* `job_usage_points(*, tokens)`: convert one `NormalizedTokenVector` under bundle v1,
+  preserving every absent class and the bundle fingerprint in `JobUsagePoints`.
+* `usage_points(*, usage_account=None, harness=None, window=None, fresh=True,
+  pull=True, now=None, env=None)`: account windows with provider percentage evidence,
+  calibrated common-point capacity and headroom, burn and fill time as `UsagePoints`.
+* `usage_point_jobs(*, work=None, since=None, env=None)`: recent queued jobs grouped by
+  work label as `UsagePointJobs`, with their source rows and exact model audit fields.
+* `BUNDLE_VERSION`, `BUNDLE_QUANTITIES`, and `BUNDLE_FINGERPRINT` are bundle v1's
+  immutable public provenance.
 
 Launcher account selection (under interface 12; `moxi_usage.client`):
 
@@ -325,6 +341,24 @@ _HOMES: dict[str, str] = {
     ), "mark"),
     **dict.fromkeys(("cost_multiple",), "thresholds"),
     **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
+    **dict.fromkeys((
+        "BUNDLE_FINGERPRINT",
+        "BUNDLE_QUANTITIES",
+        "BUNDLE_VERSION",
+        "Calibration",
+        "JobUsagePoints",
+        "NormalizedTokenVector",
+        "ProvenancedNumber",
+        "TOKEN_CLASSES",
+        "UsageAccountPoints",
+        "UsagePointJobs",
+        "UsagePointProfile",
+        "UsagePoints",
+        "UsageWindowPoints",
+        "job_usage_points",
+        "usage_point_jobs",
+        "usage_points",
+    ), "points"),
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),
     **dict.fromkeys(("signin_state", "signin_states", "SigninResult"), "signin"),

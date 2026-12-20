@@ -38,16 +38,20 @@ root only. While sessions' config names a cut list, the roots are its folders in
 kind `cut` (see [Reading through the list](#reading-through-the-list)).
 
 It finds a session's records, asking each root in turn and saying for each whether it held
-the session, held none, could not be read, or was not asked because the id is not one; only
-a root that was read and held none counts as a miss. It lists every source under a root with
-the keys a caller needs to tell what changed, and lists a session's subagents: Claude Code's
-subagent files, the Codex threads a thread spawned (named in the parent's rollout, each
-found by its thread id), and OpenCode's child sessions. Claude Code's listing of a session
-holds every agent of the session, nested ones included. A Codex listing, like OpenCode's,
+the session, held none, could not be read, or was not asked because the id is not one;
+only a root that was read and held none counts as a miss. It lists every source under a
+root with the keys a caller needs to tell what changed, and lists a session's subagents:
+Claude Code's subagent files, the Codex threads a thread spawned (named in the parent's
+rollout, each found by its thread id), OpenCode's child sessions, and the conversations an
+Antigravity conversation's tracking files name (each file's name, never its content; each
+child found beside its parent). Claude Code's listing of a session holds every agent of
+the session, nested ones included. A Codex listing, like OpenCode's and Antigravity's,
 holds the direct children only: a nested spawn is listed by calling `subagents()` on the
-child's entry. A spawned Codex thread's header names its parent thread, its depth and its
-task. Grok Build subagents are reported as unsupported until a stored child has been read
-and its mapping tested.
+child's entry. An Antigravity child whose transcript isn't there, and an entry in the
+tracking folder that names no child, is named among the parts that could not be read. A
+spawned Codex thread's header names its parent thread, its depth and its task. Grok Build
+subagents are reported as unsupported until a stored child has been read and its mapping
+tested.
 
 ## The records
 
@@ -287,8 +291,9 @@ way), and it adds four commands:
   unless `--limit` asks for another number. Each line is a session: when it started, when
   it last changed (both in the time settings' zone and clock), its harness, the name typed for it in the harness or
   else its folder, and its id. `-` stands for a fact the record did not give. A subagent
-  is not a line of its own. `--since` takes the times `read --around` takes, and
-  `--folder` an absolute path. Nothing a person or a model said is printed unless
+  is not a line of its own: an Antigravity conversation that another listed one's tracking
+  files name is a subagent, and one whose parent isn't there is a line. `--since` takes
+  the times `read --around` takes, and `--folder` an absolute path. Nothing a person or a model said is printed unless
   `--text` is given; then the newest thing said in each session follows its line, cut at
   300 bytes. A root that can't be listed is named on stderr and the others are listed.
 - `moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all] [--results]
@@ -353,9 +358,10 @@ and listed when asked for (`kind` `program`; the others are `main`). A session w
 record does not say how it started is listed with the ones started in a terminal.
 
 A row holds the session's harness, id, path, last change and size, how many subagents it
-has, its folder and start, the name typed for it in the harness (never a title the
-harness made up), its model, the newest thing said in it and the newest prompt a person
-typed. A fact that was not read is None, never zero or an empty text.
+has (for an Antigravity conversation, how many listed ones its tracking files name), its
+folder and start, the name typed for it in the harness (never a title the harness made
+up), its model, the newest thing said in it and the newest prompt a person typed. A fact
+that was not read is None, never zero or an empty text.
 
 A row's `prompt` is the newest message in the whole session that the record marks as
 typed by a person, and nothing else. Claude Code writes that mark (`origin.kind` is
@@ -412,7 +418,8 @@ with the reason, gives no count for that harness, and still lists the others. Wh
 root was listed but a folder or a file under it could not be, its sessions are missing
 from every count; the answer names that harness under `roots` with no reason and with
 `parts`, how many such folders and files there were, and `moxi sessions list` says so on
-stderr. A session whose subagents folder could not be listed has no subagent count.
+stderr. A session whose subagents folder could not be listed, or whose entries could
+not be looked at, has no subagent count, and the rest still answers.
 
 Filters: `harness`, `since` and `until` on the last change, `folder` (the folder the
 session's own record names, with or without a slash at its end) and `find` (the start of an id, or part of the folder's last
@@ -1500,7 +1507,7 @@ child under the same `brain` folder and read by this same rule) has ended its ow
 last turn no later than the parent's last record. `TurnEnd.links` gives the set of
 parent-child tracking links read in an ended tree, so a caller can require two reads
 to agree on it as well as the last record. A tracking entry that isn't a
-link, a child whose record can't be read, a link that names a record already read
+link, a tracking folder that cannot be listed, a child whose record can't be read, a link that names a record already read
 and a last record with no time on either side each hold the turn; a module that
 calls it loads sessions with `interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an
 Antigravity record interface 9 gave as `other` now comes as `unmapped`, so a caller whose

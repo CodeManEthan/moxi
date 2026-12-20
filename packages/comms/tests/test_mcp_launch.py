@@ -481,6 +481,7 @@ def test_a_codex_launch_stamps_the_pair_for_the_host_and_names_the_tools(
             f"moxi.paths.script = lambda name: __import__('pathlib').Path("
             f"{str(fake_host.script)!r})\n"
             "moxi_turns.codex_host_available = lambda: True\n"
+            "moxi_turns.codex_host_refusal = lambda env=None: None\n"
             "from moxi_comms.adapters import codex_wrapper\n"
             "raise SystemExit(codex_wrapper.main(['--name', 'coder', '--no-window']))\n")
     proc = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ),

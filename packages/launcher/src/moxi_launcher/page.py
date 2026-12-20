@@ -17,6 +17,10 @@
                         one top-level user child definition written
     POST /api/child-preset-remove
                         one top-level user child definition removed
+    POST /api/cloud-start
+                        a cloud session started through cloud's start API, for a link
+                        the user opens on claude.ai: cloud's lines, then the link or
+                        cloud's refusal; nothing goes in the launch log
     GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
     GET  /api/form      the value of each row a launch takes from the shipped defaults,
                         `[defaults]` and at most one preset, for one harness: what the
@@ -569,10 +573,12 @@ SLOT = _table(number=Out("int"), state=_text(), launchable=Out("bool"),
 #: used or read; `unread` is true only where slots is installed and can run and its
 #: slots could not be read. `default` is the choice a launch starts with: `target` is
 #: `slot` or `terminal`, and `slot` the one a launch naming none takes now, or null to
-#: take a new one.
+#: take a new one. `cloud_offered` is true where cloud is installed and loads, so a
+#: session may be started in the cloud.
 TARGETS = {**STANDING, "slots": Out("list", items=SLOT), "new_slot": Out("bool"),
            "unread": Out("bool"),
-           "default": _table(target=_text(), slot=Out("int", nullable=True))}
+           "default": _table(target=_text(), slot=Out("int", nullable=True)),
+           "cloud_offered": Out("bool")}
 
 
 #: The name a launch would take. `name` is the template rendered now, null while
@@ -741,6 +747,25 @@ CHILD_ATTACHMENT_SAVE = {
     "detach": Field("bool", required=False),
 }
 
+#: A cloud start as the page asks for it: one place, a project's key or a folder (`scratch`
+#: is refused, as is two places or none), and the text in the box as the task.
+CLOUD_START = {
+    "project": Field("string", required=False, max=QUERY_MAX),
+    "cwd": Field("string", required=False, max=PATH_MAX),
+    "scratch": Field("bool", required=False),
+    "task": Field("string", required=False),
+}
+#: One line of a cloud start, as cloud gives it: the piece it is about, its state (`done`,
+#: `skipped`, `not-checked` or `warning`) and its text.
+CLOUD_LINE = _table(piece=_text(), state=_text(), text=_text(mark="redact"))
+#: What a cloud start answers. `lines` are cloud's, in its order, on every answer, a
+#: refused one included; `link` is the session's link to open, set only when it started;
+#: `project` is the project cloud started it for. `refused` is the launcher's refusal
+#: before cloud was asked, or cloud's own as `cloud-refused`, its line the problem.
+CLOUD_STARTED = {**ACTED, "lines": Out("list", items=CLOUD_LINE),
+                 "link": _text(nullable=True, mark="redact"),
+                 "project": _text(nullable=True)}
+
 #: Whose launches a read is about: a seat's, else a project's, else a folder's. The first
 #: of the three that is given decides.
 _WHOSE = {"seat": Field("string", required=False, max=QUERY_MAX),
@@ -773,6 +798,8 @@ PAGE = lb.Page(
                  body=CHILD_PRESET_SAVE, returns=CHILD_PRESET_SAVED),
         lb.Route("/api/child-preset-remove", "act", _target("remove_child_preset"),
                  body=CHILD_PRESET_REMOVE, returns=CHILD_PRESET_REMOVED),
+        lb.Route("/api/cloud-start", "act", _target("cloud_start"), body=CLOUD_START,
+                 returns=CLOUD_STARTED),
         lb.Route("/api/events", "read", _target("events"), stream=True,
                  topics={"sessions": _table(**STANDING,
                                             sessions=Out("list", items=SESSION_STATE)),
@@ -871,6 +898,9 @@ __all__ = [
     "AGENT_NAMES",
     "CACHE",
     "CATALOG",
+    "CLOUD_LINE",
+    "CLOUD_START",
+    "CLOUD_STARTED",
     "FIELD",
     "FORM",
     "FORM_MODE",

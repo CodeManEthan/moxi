@@ -965,7 +965,7 @@ def test_a_fix_job_fails_the_session_cap_where_its_tenth_run_would_continue(
     run_tick(usage)
     job = find("j")
     assert (job.state, len(job.runs)) == ("running", 10)
-    add(fix_brief(tmp_path), tmp_path, "--id", "k", "--after", "j")
+    add(fix_brief(tmp_path, "build"), tmp_path, "--id", "k", "--after", "j")
     path = tick.handoff_path(job, job.last_run)
     hand_off(job)
     comms = Comms()
