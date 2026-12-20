@@ -523,6 +523,17 @@ def test_fill_pace_age_bounds_and_reasons_are_in_json_and_real_text():
     assert "[estimate, local-only, model-blind]" in fills
 
 
+def test_climbs_from_another_machine_alone_give_no_rate():
+    now = _seed_vector_calibration([[]] * 6, [3] * 6)
+    account = points.usage_points(fresh=False, pull=False, now=now).accounts[0]
+    window = account.windows[0]
+    assert (window.calibration.state, window.calibration.intervals) == ("collecting", 6)
+    assert window.calibration.reasons == ("no climb holds a request this index has read",)
+    assert window.capacity.value is window.capacity_conservative.value is None
+    assert window.capacity_optimistic.value is None
+    assert window.usage_points_left.value is account.usage_points_left.value is None
+
+
 def test_the_text_table_names_the_absent_classes():
     value = points.ProvenancedNumber(
         value=2, provenance_labels=("estimate", "local-only"),

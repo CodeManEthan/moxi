@@ -713,9 +713,11 @@ def _calibrate(account: accounts.UsageAccount, window: accounts.PlanWindow,
                                 uncertainty=(MODEL_BLIND,), absent_classes=absent)
     span = None if not complete else max(item.end for item in complete) - min(
         item.start for item in complete)
-    if len(complete) < MIN_INTERVALS or movement < MIN_QUANTA:
-        reasons = (f"needs {MIN_INTERVALS} class-consistent intervals and "
-                   f"{MIN_QUANTA:g} percentage points of movement",)
+    enough = len(complete) >= MIN_INTERVALS and movement >= MIN_QUANTA
+    if not enough or not any(item.total.value for item in complete):
+        reasons = ("no climb holds a request this index has read",) if enough else (
+            f"needs {MIN_INTERVALS} class-consistent intervals and "
+            f"{MIN_QUANTA:g} percentage points of movement",)
         return Calibration(state="collecting", method=None, intervals=len(complete),
                            partial_intervals=partial, percent_delta=movement, span_s=span,
                            usage_points_per_percent=unknown, conservative=unknown,

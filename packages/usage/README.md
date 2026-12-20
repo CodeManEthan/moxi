@@ -351,7 +351,8 @@ fallback. A class fit publishes each class's percent-per-token and tokens-per-pe
 rate. Plan changes never share a rate. Each window publishes conservative, typical and
 optimistic capacity and remaining-point values. A climb with no local requests counts in
 the conservative value through the rate over all climbs, so work on another machine
-lowers it without making it zero. The account shorthand takes the least
+lowers it without making it zero. When no climb has a local request, the window stays
+collecting, because nothing says what a point costs. The account shorthand takes the least
 conservative remaining value across every window, even when `--window` narrows the rows
 shown. Capacity and remaining points stay unknown while evidence is collecting, the plan
 is incomplete, or configured and detected plan facts disagree.
