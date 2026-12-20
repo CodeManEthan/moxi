@@ -4,6 +4,19 @@
 
 - A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
   weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
+- The Codex host offers `clear` on a session with no window: it opens a new thread on the
+  same app-server (`thread/start` with `sessionStartSource` `clear`), moves the session to
+  it once Codex has taken its first item, and follows it with one `Ready(clear)`. A clear
+  that fails before that leaves the session on its old thread. The new thread's first turn
+  gets the start text of a cleared session, its MCP servers are settled, and with
+  `stop_shells` the old thread's background terminals are stopped.
+- In a Codex window the host refuses a delivery with `refuse_draft`, and a `clear`, with
+  `draft`: what is typed there can't be read. A delivery with `refuse_draft` went in
+  before. Every other act in a Codex window works as it did, and `facts` still reads
+  `draft` false and `box` null there.
+- The Codex host's `session` answer carries `cache_source`, the `sessions` folder of its
+  Codex home.
+
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
   of turns' own for the launch, beside yours, and judge every tool call; a launch whose
   calls a guard covers is refused where they can't be placed, and a turn ends when none

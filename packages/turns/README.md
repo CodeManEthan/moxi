@@ -60,6 +60,21 @@ whether older output was cut, and the time of its newest output. The host keeps 
 64 tails in memory and drops each when its command ends; `complete` is false if the cap
 dropped one. Claude Code and OpenCode endpoints do not offer this capability.
 
+A Codex session without a window takes `clear`: the host opens a new thread on the same
+app-server and moves the session to it once Codex has taken the thread's first item. A
+clear that fails before that leaves the session on its old thread. The new thread's first
+turn gets the start text a cleared Claude Code session gets. `clear` and `compact` need to
+know that no subagent is at work. On a model whose subagents Codex reports in a form turns
+can't follow (Codex 0.153.0 does on `gpt-5.6-sol` and `gpt-5.6-terra`), both are refused
+`busy-agents` from the thread's first subagent on.
+
+Codex gives turns no way to read what is typed in its window. So with a window open, the
+host refuses a `clear`, and a delivery that asks not to land on a draft (`refuse_draft`),
+with `draft`. Everything else goes in without a look at the prompt box: `compact`, a
+delivery (comms mail, the launcher's note at the end of a run, a later brief handed to a
+running child) and turns' own lines about a child's report. `facts` reads `draft` false
+and `box` null there, which means not read.
+
 Each session turns can reach has an endpoint with a Unix socket and a ledger of the
 session's turns (a small process of its own for a Claude Code session, and part of the
 host turns runs for a Codex or OpenCode session), so whether a session is idle and whether
@@ -70,9 +85,10 @@ Claude Code plugins that ship inside the package; Codex sessions run under a hos
 launches, in its caller or as a process of its own (the internal entry
 `moxi-turns-codex-host`, installed with the `codex` extra), which starts a thread, resumes
 one (`--resume THREAD_ID`) or forks one (`--fork THREAD_ID`: a new thread holding a copy
-of its conversation, live or not); OpenCode sessions run under a host that is
-experimental: no real run has confirmed it yet. It too runs in its caller or as a process
-of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
+of its conversation, live or not). The Codex host's `session` answer carries the
+`sessions` folder of its Codex home as `cache_source`. OpenCode sessions run under an
+experimental host: no real run has confirmed it yet. It too runs in its caller or as a
+process of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
 one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
 `opencode attach` in its terminal unless it runs with `--no-window`. With no window it
 answers every permission ask of its session and its subagents' at once, `reject`
