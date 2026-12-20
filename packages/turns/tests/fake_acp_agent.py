@@ -63,7 +63,7 @@ for line in sys.stdin:
             result(pending_client, {"client_answer": frame.get("result")})
             pending_client = None
         continue
-    if method is None and request_id in ("perm-1", "elic-1"):
+    if method is None and request_id in ("perm-1", "elic-1", "grok-q"):
         if pending_prompt is not None:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": pending_session,
@@ -213,6 +213,19 @@ for line in sys.stdin:
                       "requestedSchema": {"type": "object", "properties": {
                           "colour": {"type": "string"}}}}})
             continue
+        if text in ("ask-grok-question", "ask-grok-child-question"):
+            pending_prompt = request_id
+            pending_session = params["sessionId"]
+            pending_interaction = "grok-q"
+            question_meta = {"_meta": {"x.ai/requestingSessionId": "child-9"}} \
+                if text == "ask-grok-child-question" else {}
+            send({"jsonrpc": "2.0", "id": "grok-q",
+                  "method": "_x.ai/ask_user_question", "params": {
+                      "sessionId": params["sessionId"], "toolCallId": "call-q",
+                      "questions": [{"question": "Pick?", "options": [
+                          {"label": "A", "description": "a"},
+                          {"label": "B", "description": "b"}]}], **question_meta}})
+            continue
         if text.startswith("show-env "):
             text = os.environ.get(text.partition(" ")[2], "unset")
         if text == "exit-agent":
@@ -235,10 +248,18 @@ for line in sys.stdin:
     elif method == "session/close":
         if request_id is not None:
             result(request_id, {})
+    elif method == "_x.ai/interject":
+        result(request_id, {"status": "queued"})
+    elif method == "_x.ai/subagent/list_running":
+        result(request_id, {"subagents": json.loads(
+            os.environ.get("FAKE_ACP_SUBAGENTS", "[]"))})
+    elif method == "_x.ai/task/list":
+        result(request_id, {"tasks": json.loads(os.environ.get("FAKE_ACP_TASKS", "[]"))})
     elif method == "test/request-client":
         pending_client = request_id
-        send({"jsonrpc": "2.0", "id": "from-agent", "method": "test/echo",
-              "params": params})
+        send({"jsonrpc": "2.0", "id": "from-agent",
+              "method": params.get("method", "test/echo"),
+              "params": params.get("params", params)})
     elif method == "test/emit":
         send({"jsonrpc": "2.0", **params})
         result(request_id, {})

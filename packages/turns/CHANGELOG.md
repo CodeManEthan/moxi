@@ -2,13 +2,19 @@
 
 ## Unreleased
 
+- Grok Build's private ACP extensions now carry questions, mid-turn steering, session
+  notifications, subagents and background tasks. Client hooks registered on every session
+  give Grok pre- and after-tool points, including in always-approve mode and in subagents;
+  a covered call is denied if its guard cannot be judged. Grok's own tool names now cover
+  turns' removal, no-nested-agents, question-mode, tool-list and run-limit guards. The
+  posture check also reads every permission switch documented by Grok 1.0.116 from its
+  managed and requirements layers, including macOS MDM, and refuses unread files.
 - Grok Build can run under the shared ACP host. The host knows it by the extensions it
   names, keeps its own update off, and ends a turn Grok began by itself on Grok's own notice.
   Before each session it opens, a clear's included, the host reads the files Grok takes its
   permission mode and rules from. It refuses where one sets another mode, unless it was
-  started with `--off-posture`, and where a mode or an allow rule lets calls that a guard
-  covers run without asking. A guard that misses calls Grok never asks about is named with the
-  reason, and the doctor has rows for the guards, the sandbox and xAI's terms. An ACP call
+  started with `--off-posture`. The doctor has rows for the guards, the sandbox and xAI's
+  terms. An ACP call
   that gets no answer in time now says which harness and which call, a harness that needs a
   sign-in says how, and one that ends before it answers or doesn't take its API key says so.
 - A permission option over ACP is named by its `optionId`, in what is read and in every
