@@ -387,12 +387,25 @@ def _open_rounds(settings) -> tuple[list[tuple[str, object]], list[str]]:
 
 
 def _installed_text(marked: list[Closed]) -> str:
-    listed = ", ".join(
+    """The Installed line for `marked`, steps of one install. When every step closed
+    at one source commit, the line names it once for the install; when they closed at
+    several, the steps are grouped by commit, each group followed by its own."""
+    by_commit: dict[str, list[Closed]] = {}
+    for one in marked:
+        by_commit.setdefault(one.commit, []).append(one)
+    prefix = marked[0].prefix
+    if len(by_commit) == 1:
+        return (f"Installed: {_listed(marked)}; the install at {prefix} is at "
+                f"{marked[0].commit[:12]}.")
+    groups = "; ".join(f"{_listed(steps)} at {commit[:12]}"
+                       for commit, steps in by_commit.items())
+    return f"Installed: {groups}; the install at {prefix} carries each at that commit."
+
+
+def _listed(marked: list[Closed]) -> str:
+    return ", ".join(
         f"{one.name}{' ' + one.stage if one.stage else ''} ({one.switch_id})"
         for one in marked)
-    first = marked[0]
-    return (f"Installed: {listed}; the install at {first.prefix} is at "
-            f"{first.commit[:12]}.")
 
 
 def _tell_installed(marked: list[Closed], to: list[str], *, comms: Any) -> None:

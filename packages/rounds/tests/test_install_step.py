@@ -556,6 +556,42 @@ def test_installed_closes_an_open_round_of_any_project(git_repo, tmp_path):
     assert marked_of(ours) and marked_of(theirs) and marked_of(missed) == []
 
 
+def test_installed_names_each_closed_step_with_its_own_source_commit(
+        git_repo, tmp_path, write_config, monkeypatch):
+    landing = git_repo.rev()
+    other_root = tmp_path / "other-root"
+    other_root.mkdir()
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(git_repo.root), branch="main", paths=["README"],
+                 commit="a" * 40,
+                 extra=[{"root": str(other_root), "repo": str(other_root),
+                         "branch": "main", "commit": "b" * 40, "dirty": False,
+                         "paths": ["."]}])
+    monkeypatch.setattr(install_steps.source, "carries",
+                        lambda _repo, _landing, prefix=None: True)
+    add_project("proj-a", git_repo.root, tmp_path / "notes-a")
+    add_project("proj-b", other_root, tmp_path / "notes-b")
+    put_switch("proj-a/one", landing=landing, prefix=prefix)
+    put_switch("proj-b/two", landing=landing, prefix=prefix, repo="proj-b")
+    put_switch("proj-a/three", landing=landing, prefix=prefix, stage="B2")
+    write_config('[defaults]\nlanded_to = ["fleet-lead"]\n')
+    comms = FakeComms()
+
+    closed = install_steps.installed(by="lead", prefix=str(prefix), comms=comms)
+
+    assert sorted((one.name, one.commit[0]) for one in closed.marked) == [
+        ("proj-a/one", "a"), ("proj-a/three", "a"), ("proj-b/two", "b")]
+    (line,) = comms.to("fleet-lead")
+    switch_id = "N" + "1"
+    groups = {
+        "a": (f"proj-a/one B1 ({switch_id}), proj-a/three B2 ({switch_id}) at "
+              "aaaaaaaaaaaa"),
+        "b": f"proj-b/two B1 ({switch_id}) at bbbbbbbbbbbb"}
+    order = list(dict.fromkeys(one.commit[0] for one in closed.marked))
+    assert line == (f"Installed: {'; '.join(groups[one] for one in order)}; the install "
+                    f"at {prefix} carries each at that commit.")
+
+
 def test_a_local_origin_is_closed_through_the_sources_repo(git_repo, tmp_path):
     landing = git_repo.rev()
     checkout = tmp_path / "checkout"

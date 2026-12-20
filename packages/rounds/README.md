@@ -1192,7 +1192,7 @@ step it closed (`closed alpha/search N3 B1: the install at /opt/app on build-hos
 at abcdef123456`) and `nothing closed` when it closed none. A missing, unreadable or
 not-done record closes nothing. A run that closes steps sends one `Installed:` line to
 their projects' `landed_to` names, listing every round, stage and switch it closed and
-the installed commit. It sends no separate `On:` line for a stage whose only open
+the source commit each was closed at. It sends no separate `On:` line for a stage whose only open
 switch was that install step. The notices timer runs the same close on each pass.
 `mark ROUND N1 --done` on an install step does that read and refuses while this
 environment does not carry the landing, naming the record's commit. `--record PTR`
@@ -1239,7 +1239,10 @@ lines goes anywhere: the switches still show wherever the operator looks.
 An open install step comes first instead: `Landed, not installed yet: <round> <stage>
 is on <target> (<commit>, batch <id>). The install at <prefix> doesn't carry it yet
 (N<n>); <how>.` Other open switches follow in the groups above. The closing run sends
-`Installed: <round> <stage> (N<n>); the install at <prefix> is at <commit>.`.
+`Installed: <round> <stage> (N<n>); the install at <prefix> is at <commit>.`. When the
+steps it closed are carried by different source commits, it groups them by commit and
+names each group's own: `Installed: <round> <stage> (N<n>) at <commit>; <round> <stage>
+(N<n>) at <commit>; the install at <prefix> carries each at that commit.`.
 
 **Where the operator sees them.** Every open switch with no answer, due or not, and
 every due step that is the operator's, each once, is listed with what waits on the
