@@ -175,6 +175,22 @@ test("groups with projects: each key, then No project, then Moxi, risen rows lif
     [NO_PROJECT, null, false, ["services/loose"]],
     [MOXI, null, true, ["cache/clean", "slots/server", "ui/shell", "cache/watch"]],
   ]);
+
+  const before = his("down", "atlas");
+  const held = grouped(list, true, WHEN, false, before);
+  assert.deepEqual(held.risen, []);
+  assert.deepEqual(held.groups[0].rows.map((r) => r.id),
+                   ["services/api", "services/db", "services/down"]);
+  assert.equal(held.groups[0].rows[2], list.find((item) => item.id === "services/down"));
+  assert.deepEqual(grouped(list, true, WHEN, false, list[4]).risen.map((r) => r.id),
+                   ["services/down"]);
+  // Its project is the newest one, so a list filtered to that project draws no other group.
+  const moved = grouped([list[4]], true, WHEN, false, his("down", "old"));
+  assert.deepEqual(moved.groups.map((g) => g.label), ["atlas"]);
+  // A Moxi row switched off while it is open stays where it was among Moxi's rows.
+  const on = moxi("cache", "watch");
+  assert.deepEqual(grouped(list, true, WHEN, false, on).groups.at(-1).rows.map((r) => r.id),
+                   ["cache/clean", "cache/watch", "slots/server", "ui/shell"]);
 });
 
 test("groups without projects: Yours, then Moxi; no key shown; an empty group is left out", () => {

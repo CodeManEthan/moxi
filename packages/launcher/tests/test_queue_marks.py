@@ -473,6 +473,45 @@ def test_a_marked_round_brief_stamps_its_confirmed_existing_dir(
     assert asked == ["p/from-brief"]
 
 
+def test_a_tick_reads_a_rounds_dir_once_and_asks_again_only_after_a_failed_read(
+        brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    round_name = "p/from-brief"
+    round_dir = tmp_path / "rounds" / "p" / "from-brief"
+    round_dir.mkdir(parents=True)
+    brief.write_text(
+        '```toml rounds\nstage = "B3"\n```\n\n'
+        f"Brief for round {round_name}, stage B3, role build; lead lead-a; "
+        f"round folder {round_dir}.\n")
+    asked, fails = [], [True]
+
+    def round_data(name):
+        asked.append(name)
+        if fails and fails.pop():
+            raise OSError("the read failed")
+        return {tick._ROUND_DIR_FIELD: str(round_dir)}
+
+    monkeypatch.setattr(round_step, "rounds_api",
+                        lambda: SimpleNamespace(round_data=round_data))
+    job, item, stamped = add(brief, tmp_path, "--id", "j"), entry(HARNESS_A), []
+
+    def run(self):
+        for _ in range(4):
+            request = tick.launch_request(job, item, "r", first=True)
+            stamped.append(request.stamps.get("MOXI_USAGE_STOP_ROOT"))
+        return tick.Ticked((), {"outcome": "ok"})
+
+    monkeypatch.setattr(tick._Tick, "run", run)
+    tick.tick()
+    assert stamped == [None, str(round_dir), str(round_dir), str(round_dir)]
+    assert asked == [round_name] * 2, "the failed read, then one that counts for the tick"
+    tick.tick()
+    assert asked == [round_name] * 3, "the next tick reads again"
+    tick.launch_request(job, item, "r", first=True)
+    tick.launch_request(job, item, "r", first=True)
+    assert asked == [round_name] * 5, "outside a tick nothing is kept"
+
+
 def test_an_explicit_round_decides_over_the_brief_line(brief, tmp_path, monkeypatch):
     write_rotation(("a1", HARNESS_A, 1))
     round_name = "p/brief"
