@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Each command a check runs (the check, `ci.local`, a lane's run, the lander's candidate
+  runs, a pre-check part) gets a `PYTEST_DEBUG_TEMPROOT` folder of its own (`mxc-*`, in
+  the caller's root, the system temp folder or `/tmp`, whichever first is short enough for
+  a test's Unix socket), removed when it passes and kept when it fails (the newest 3), so
+  concurrent checks can't remove each other's temp trees.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.

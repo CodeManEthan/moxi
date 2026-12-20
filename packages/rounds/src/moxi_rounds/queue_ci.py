@@ -14,7 +14,8 @@ takes any object with the same methods, so a test gives it a stand-in.
   check lock for the run, as a check's run does (`check_line.slot`), its ticket first in
   line (`first`), admitted beside running checks by `ci.local`'s own `memory_mib`; the
   waiting lines go to `say`, and a wait calls the alert `new_alert` makes for it
-  (`check_wait.Alert`) at each poll. The command runs with the place's tag, its first
+  (`check_wait.Alert`) at each poll. The command runs with the place's tag, a temp
+  folder of its own in `PYTEST_DEBUG_TEMPROOT` (`check_temp.held`), its first
   process named in the holder record, its memory sampled into it (`check_line.sampling`),
   and everything it started is ended before the place is let go. With
   `memory_cap.checks`, it runs in a check cap at `memory_mib`, planned before the place
@@ -95,7 +96,7 @@ from pathlib import Path
 
 from moxi import config, files, proc
 
-from . import check_line, checking, ci, gitreads, rebuilding, retesting
+from . import check_line, check_temp, checking, ci, gitreads, rebuilding, retesting
 from . import failures as failing
 from .errors import RoundsError, UnfencedTest
 
@@ -454,20 +455,31 @@ class QueueCi:
             except OSError:
                 output_start = 0
             try:
-                with check_line.sampling(taken.path,
-                                         peak_runs=taken.limits.peak_runs):
-                    done = proc.run(list(argv), timeout_s=timeout_s,
-                                    env=gitreads.git_env(), cwd=place, output=output,
-                                    tag=taken.tag,
-                                    on_start=partial(on_start, taken.path),
-                                    end_leftovers=True, cap=cap)
-                code: int | None = done.returncode
-                ended = "signal" if code < 0 else "exit"
-            except subprocess.TimeoutExpired:
-                code, ended = None, "time"
-            except OSError:
+                with check_temp.held(gitreads.git_env(),
+                                     about={"argv": list(argv), "cwd": str(place),
+                                            "output": str(output)}) as temp:
+                    began = time.monotonic()
+                    code: int | None = None
+                    ended = "time"
+                    try:
+                        with check_line.sampling(taken.path,
+                                                 peak_runs=taken.limits.peak_runs):
+                            code = proc.run(list(argv), timeout_s=timeout_s,
+                                            env=temp.env, cwd=place, output=output,
+                                            tag=taken.tag,
+                                            on_start=partial(on_start, taken.path),
+                                            end_leftovers=True, cap=cap).returncode
+                        ended = "signal" if code < 0 else "exit"
+                    except subprocess.TimeoutExpired:
+                        pass
+                    duration_s = round(time.monotonic() - began, 1)
+                    temp.ended(code)
+            except (OSError, RoundsError) as exc:
                 code, ended = 127, "could not start"
-            duration_s = round(time.monotonic() - began, 1)
+                duration_s = round(time.monotonic() - began, 1)
+                if isinstance(exc, RoundsError):
+                    files.atomic_write(output, f"the command could not be started: {exc}\n",
+                                       mode=0o600)
         capped = checking.cap_fields(cap, code, output)
         if ended in ("exit", "signal") and (capped.get("cap_end") == "memory"
                                             or _memory_end(output, output_start)):

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi.paths.PYTEST_DEBUG_TEMPROOT_ENV` names pytest's temp-root variable, and
+  `moxi.paths.TEST_TREE_MAX_BYTES` the room a test run's tree takes below its temp root,
+  sockets included.
+
 ## 0.1.15 (2026-12-19)
 
 - On Windows, Moxi commands started together on a new machine no longer fail with
