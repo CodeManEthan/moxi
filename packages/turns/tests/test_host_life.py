@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import signal
 import sys
+import threading
 import time
 import weakref
 from types import SimpleNamespace
@@ -12,8 +13,9 @@ from types import SimpleNamespace
 import pytest
 
 from moxi import proc as moxi_proc
-from moxi_turns import claude_host, codex, codex_host
+from moxi_turns import claude_host, codex, codex_host, opencode, opencode_host
 from moxi_turns import endpoint as endpoint_module
+from moxi_turns.acp import host as acp_host
 from moxi_turns.host_life import _Life, _Stopped
 
 
@@ -147,6 +149,27 @@ def test_a_stop_that_is_caught_and_forgotten_is_raised_again():
     assert life.reason == "first"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows can't interrupt a lock wait")
+@pytest.mark.parametrize("dropped", [False, True])
+def test_an_ask_ends_one_long_wait_of_the_main_thread(dropped, monkeypatch):
+    with _installed() as life:
+        started = time.monotonic()
+        with pytest.raises(_Stopped):
+            if dropped:
+                _lose_in_finalizer(lambda: signal.raise_signal(signal.SIGTERM), monkeypatch)
+            else:
+                threading.Timer(0.1, life.on_lifeline).start()
+            threading.Event().wait(20)
+        assert time.monotonic() - started < 10
+
+
+def test_a_life_whose_thread_never_started_can_be_ended():
+    life = _Life()
+    # As a stop leaves it that lands in `install` before the thread's start.
+    life._retry_thread = threading.Thread(target=life._retry, daemon=True)  # noqa: SLF001 -- that state
+    life.disarm()
+
+
 class _Endpoint:
     def __init__(self, harness=None, **_kwargs):
         self.harness = harness
@@ -174,7 +197,7 @@ class _Endpoint:
 
 @pytest.mark.parametrize("phase", ["launch", "wait"])
 def test_the_codex_host_repeats_a_signal_lost_during_launch_or_wait(
-        phase, monkeypatch, tmp_path):
+        phase, monkeypatch, tmp_path, capsys):
     ignored = []
     monkeypatch.setattr(sys, "unraisablehook", lambda args: ignored.append(args.exc_type))
     monkeypatch.setattr(moxi_proc, "lifeline_kind", lambda: None)
@@ -203,6 +226,9 @@ def test_the_codex_host_repeats_a_signal_lost_during_launch_or_wait(
     assert ignored == [_Stopped]
     if phase == "wait":
         assert endpoint.stops == ["the Codex host was stopped (SIGTERM)"]
+    else:
+        assert "the launch was stopped before the session was ready (SIGTERM)" \
+            in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("phase", ["launch", "wait"])
@@ -252,3 +278,74 @@ def test_the_claude_host_repeats_a_signal_lost_during_launch_or_wait(
     assert ignored == [_Stopped]
     assert endpoint.stops == ["the Claude host was stopped (SIGTERM)"]
     assert endpoint.harness.ended == [("the host is ending", True)]
+
+
+class _EndingEndpoint(_Endpoint):
+    """Ends the way `end` says, and is asked to stop again while it stops."""
+
+    def __init__(self, end):
+        super().__init__(SimpleNamespace(session_id="session-1", fatal=None, env={},
+                                         start=lambda: None,
+                                         end_run=lambda *_args, **_kwargs: None))
+        self.end = end
+        self.stopped_whole = False
+
+    def wait_closed(self, _timeout_s):
+        if self.end == "stopped":
+            signal.raise_signal(signal.SIGTERM)
+        if self.end == "failed":
+            raise OSError("the wait failed")
+        return True
+
+    def stop(self, reason):
+        super().stop(reason)
+        for _ in range(3):
+            signal.raise_signal(signal.SIGTERM)
+            time.sleep(0.06)
+        self.stopped_whole = True
+
+
+def _codex_main(endpoint, monkeypatch, tmp_path):
+    monkeypatch.setattr(codex_host, "launch_args",
+                        lambda _argv: {"cwd": str(tmp_path), "window": False})
+    monkeypatch.setattr(codex, "_launch", lambda **_kwargs: (object(), endpoint))
+    return codex_host.main([])
+
+
+def _opencode_main(endpoint, monkeypatch, tmp_path):
+    monkeypatch.setattr(opencode_host, "launch_args",
+                        lambda _argv: {"cwd": str(tmp_path), "window": False})
+    monkeypatch.setattr(opencode, "_launch", lambda **_kwargs: (object(), endpoint))
+    return opencode_host.main([])
+
+
+def _acp_main(endpoint, monkeypatch, tmp_path):
+    monkeypatch.setattr(acp_host, "launch", lambda *_args, **_kwargs: (object(), endpoint))
+    return acp_host.main(["--harness", "opencode", "--cwd", str(tmp_path)])
+
+
+def _claude_main(endpoint, monkeypatch, tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("the Claude host refuses Windows")
+    monkeypatch.setattr(claude_host, "parse",
+                        lambda _argv: SimpleNamespace(session_id="session-1"))
+    monkeypatch.setattr(claude_host, "check_claude", lambda *_args: None)
+    monkeypatch.setattr(claude_host, "guard_check", lambda _plan: [])
+    monkeypatch.setattr(claude_host, "ClaudeHostHarness",
+                        lambda *_args, **_kwargs: endpoint.harness)
+    monkeypatch.setattr(endpoint_module, "Endpoint", lambda *_args, **_kwargs: endpoint)
+    return claude_host.main(["--cwd", str(tmp_path)])
+
+
+@pytest.mark.parametrize("end", ["stopped", "failed", "ended"])
+@pytest.mark.parametrize("run", [_codex_main, _opencode_main, _acp_main, _claude_main])
+def test_a_host_that_has_begun_to_end_hears_no_later_ask(run, end, monkeypatch, tmp_path):
+    monkeypatch.setattr(moxi_proc, "lifeline_kind", lambda: None)
+    monkeypatch.setattr(codex_host, "_log_to", lambda **_kwargs: None)
+    endpoint = _EndingEndpoint(end)
+    with _installed():  # puts the test run's own handlers back afterwards
+        status = run(endpoint, monkeypatch, tmp_path)
+        for _ in range(3):
+            signal.raise_signal(signal.SIGTERM)
+    assert status == (1 if end == "failed" else 0)
+    assert endpoint.stopped_whole is (end != "ended")

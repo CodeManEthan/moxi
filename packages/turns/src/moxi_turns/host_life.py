@@ -20,7 +20,10 @@ class _Life:
     """Keeps the first reason a host was asked to end, and raises `_Stopped` for it in
     the main thread. Python drops an exception raised in a weak reference's callback or
     a finalizer, so a raise that was dropped is made again. One still on its way up is
-    not: the launch it passes through may be cleaning up."""
+    not: the launch it passes through may be cleaning up.
+
+    On Linux and macOS an ask ends a wait the main thread is blocked in. Windows can't
+    interrupt such a wait, so there the ask is heard once that one wait is over."""
 
     def __init__(self):
         self.reason: str | None = None
@@ -33,15 +36,16 @@ class _Life:
         self._retry_thread: threading.Thread | None = None
 
     def install(self) -> None:
-        for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"):
-            number = getattr(signal, name, None)
-            if number is not None:
-                signal.signal(number, self._on_signal)
+        # The thread first: from the first handler on, a dropped raise is made again.
         if self._retry_thread is None:
             self._retry_thread = threading.Thread(
                 target=self._retry, daemon=True, name="turns-host-stop"
             )
             self._retry_thread.start()
+        for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"):
+            number = getattr(signal, name, None)
+            if number is not None:
+                signal.signal(number, self._on_signal)
 
     def _on_signal(self, signum, _frame) -> None:
         if self.reason is None:
@@ -65,7 +69,16 @@ class _Life:
         while not self._ended:
             time.sleep(_RETRY_S)
             if not self._ended and not self._on_its_way():
-                _thread.interrupt_main(signal.SIGTERM)
+                self._signal_main()
+
+    @staticmethod
+    def _signal_main() -> None:
+        """Run the handler in the main thread. A real signal also wakes a lock wait or a
+        read there; `interrupt_main`, all that Windows has, only marks one as pending."""
+        if hasattr(signal, "pthread_kill"):
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+        else:
+            _thread.interrupt_main(signal.SIGTERM)
 
     def ask(self, reason: str) -> None:
         """Ask the host to end, from any thread."""
@@ -73,7 +86,7 @@ class _Life:
             self.reason = reason
         self._wake.put(None)
         if not self._ended:
-            _thread.interrupt_main(signal.SIGTERM)
+            self._signal_main()
 
     def on_lifeline(self) -> None:
         """Ask the host to end because its lifeline closed."""
@@ -83,5 +96,5 @@ class _Life:
         """The host has begun to end: no later ask raises."""
         self._ended = True
         self._wake.put(None)
-        if self._retry_thread is not None:
-            self._retry_thread.join(_RETRY_S * 2)
+        if self._retry_thread is not None and self._retry_thread.is_alive():
+            self._retry_thread.join()
