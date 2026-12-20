@@ -485,7 +485,7 @@ def test_a_start_context_whose_delivery_is_refused_waits_for_the_next(host, monk
     monkeypatch.setattr(Endpoint, "ready",
                         lambda self, source, *a, **kw: ready(self, source, *a, **kw)
                         or f"ctx-{source}")
-    s, h, world = host()
+    s, h, world = host(auto=False)
     world.fake.type(h.session_id)
     assert until(lambda: s.facts().turn_open)
     assert bare(s.deliver("x", only_if_idle=True).wait_started(5)) == Refused("busy-turn")
@@ -1081,8 +1081,10 @@ def test_a_204_held_post_the_cut_stream_missed_is_asked_again_at_its_idle(
         world.fake.type(h.session_id)
         assert until(lambda: s.facts().turn_open)
         world.fake.finish(h.session_id)
-        # The held post is answered 204 and its loop runs unseen.
-        assert until(lambda: len(world.posts()) == 1 and len(seen) == 1)
+        # The held post is answered 204 and its loop runs unseen. The fake lists a request
+        # before it runs it, so wait for the turn the post starts.
+        assert until(lambda: len(world.posts()) == 1 and len(seen) == 1
+                     and world.fake.sessions[h.session_id]["running"] is not None)
         if finished:
             world.fake.finish(h.session_id)
         old = h.stream
