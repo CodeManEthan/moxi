@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A message is booked as handed only when the current binding also retains its complete
+  payload. A failed author or room read, or a delivery-book write that cannot complete,
+  leaves the mail waiting for another release point instead of hiding it. The connector's
+  clear also keeps ordinary mail an earlier check counted but could not list. Restart the
+  daemon and connector after updating; until both restart, the running pair does not have
+  the full delivery and clear protection.
 - With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.

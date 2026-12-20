@@ -748,8 +748,9 @@ whether it may repeat because an earlier answer was cut before the connector wro
 range, the total still waiting and an exact `clear_upto` message id. Set `clear_upto`
 only when you ask the app to clear older mail, and only to the bound from its last
 written `check_messages` answer. A clear marks ordinary mail at or below that id read
-after the clear answer is written. It keeps urgent mail and replies to the name's asks,
-and every cleared message remains in `moxi comms history`.
+after the clear answer is written. It keeps urgent mail, replies to the name's asks and
+ordinary mail that the check counted but could not list yet. Every cleared message
+remains in `moxi comms history`.
 
 comms also gives the connector's `startup` tool, which a new chat calls first, its
 `mail` section, titled `Mail for you`: one line naming that name, how many messages wait

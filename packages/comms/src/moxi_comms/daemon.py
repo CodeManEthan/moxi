@@ -26,7 +26,7 @@ Contract anchors:
     at unbind. An unhandled digest's rows, the rows a binding held at its unbind, and
     a hand-off whose socket send failed wait again. Rows are never trimmed by age;
   * the audience mark: an absent audience on a reply is
-    filled in at `_deliver` from an in-memory index of effective audiences, and what
+    filled in at `_payload` from an in-memory index of effective audiences, and what
     the index cannot answer is delivered as `unknown`, never fetched. The index holds
     three values: a tag, known none, or unknown, and unknown never decays
     into known none down a chain or on a re-index;
@@ -45,7 +45,7 @@ Contract anchors:
     `re:` points at, who the session is waiting on, and whether mail is on its way. The
     daemon decides nothing from it; the shim does. Memory only, forward-only, a derived
     index of the record.
-  * the hand-over index: `handed_at` holds, per (name, message id), when `_deliver`
+  * the hand-over index: `handed_at` holds, per (name, message id), when `_push`
     handed the message to that name's binding, in memory, trimmed past `THREAD_IDLE`.
     With `started_at` and the held and pending sets it answers the send verb's
     `query kind="readable"`, which the verb reads to tell when a thread went idle for
@@ -624,7 +624,7 @@ class Daemon:
         self._ping_seq: dict[object, dict[str, int]] = {}
         self.rescans = 0
         self._last_trim = 0.0
-        #: (qualified, message id) -> when `_deliver` handed that message to that name's
+        #: (qualified, message id) -> when `_push` handed that message to that name's
         #: binding, by this daemon's clock. Memory only, under `_lock`; the trim drops
         #: entries older than `THREAD_IDLE`. It answers `query kind="readable"`.
         self.handed_at: dict[tuple[str, str], float] = {}
@@ -1172,8 +1172,8 @@ class Daemon:
         if upto is not None and not upto.isdigit():
             raise Refusal("unread: `upto` must be a message id")
 
-        rows = self.books.rows(b.qualified)
         with self._lock:
+            rows = self.books.rows(b.qualified)
             payloads = {**b.window_payloads, **b.overflow}
         now = self.clock()
         live = []
@@ -1193,34 +1193,46 @@ class Daemon:
             kind = self._unread_kind(b.qualified, message_reply_to, interrupt=interrupt)
             is_front = (kind is not None and timestamp is not None
                         and now - _epoch(timestamp) < constants.ASK_TTL)
+            message_author = None
+            if payload is not None:
+                message_author = (payload.get("author") or {}).get("name")
+            elif reply_to is not None and str(message_reply_to) == reply_to:
+                try:
+                    message_author = self.attribute(msg, live=False).qualified
+                except Exception:                                  # noqa: BLE001
+                    log.exception("unread could not attribute candidate reply %s",
+                                  row.message_id)
             live.append({"row": row, "payload": payload, "timestamp": timestamp,
                          "reply_to": (None if message_reply_to is None
                                       else str(message_reply_to)),
+                         "author": message_author,
                          "kind": kind, "front": kind if is_front else None})
 
         reply_id = None
         reply_state = None
         if reply_to is not None:
-            found = self._replies_to_query(
-                {"identity": b.qualified, "reply_to": reply_to, "author": author})[
-                    "messages"]
-            if found:
-                reply_id = found[0]["message_id"]
-                by_id = {item["row"].message_id: item for item in live}
-                item = by_id.get(reply_id)
-                if item is not None:
-                    state = item["row"].state
-                    reply_state = {
-                        books_mod.HANDED: "handed",
-                        books_mod.IN_DIGEST: "held",
-                        books_mod.WAITING: "waiting",
-                    }.get(state, "waiting")
-                elif self.books.answered_digest_holds(b.qualified, reply_id):
-                    reply_state = "shown"
+            item = next((candidate for candidate in live
+                         if candidate["reply_to"] == reply_to
+                         and candidate["author"] == author), None)
+            if item is not None:
+                reply_id = item["row"].message_id
+                reply_state = {
+                    books_mod.HANDED: "handed",
+                    books_mod.IN_DIGEST: "held",
+                    books_mod.WAITING: "waiting",
+                }.get(item["row"].state, "waiting")
+            else:
+                found = self._replies_to_query(
+                    {"identity": b.qualified, "reply_to": reply_to, "author": author})[
+                        "messages"]
+                if found:
+                    reply_id = found[0]["message_id"]
+                    if self.books.answered_digest_holds(b.qualified, reply_id):
+                        reply_state = "shown"
+                    else:
+                        reply_state = "absent"
                 else:
                     reply_state = "absent"
-            else:
-                reply_state = "absent"
 
         listed = []
         for item in live:
@@ -1255,13 +1267,22 @@ class Daemon:
         oldest = min(timed, key=lambda item: _epoch(item["timestamp"])) if timed else None
         newest = max(timed, key=lambda item: _epoch(item["timestamp"])) if timed else None
         backlog = [item["row"].message_id for item in live if item["front"] is None]
+        backlog_upto = max(backlog, key=_as_id) if backlog else None
+        unlisted = sorted((item["row"].message_id for item in live
+                           if item["kind"] is None
+                           and (item["row"].state != books_mod.HANDED
+                                or item["payload"] is None)
+                           and backlog_upto is not None
+                           and _as_id(item["row"].message_id) <= _as_id(backlog_upto)),
+                          key=_as_id)
         answer = {
             "messages": listed,
             "total": len(live),
             "front_total": sum(item["front"] is not None for item in live),
             "oldest_at": None if oldest is None else oldest["timestamp"],
             "newest_at": None if newest is None else newest["timestamp"],
-            "backlog_upto": max(backlog, key=_as_id) if backlog else None,
+            "backlog_upto": backlog_upto,
+            "unlisted": unlisted,
         }
         if reply_to is not None:
             answer["reply_state"] = reply_state
@@ -2564,7 +2585,8 @@ class Daemon:
         finally:
             self._end_pass(memo)
 
-    def _route_recipients(self, msg, ml, author: Author, memo, opens, backlog) -> None:
+    def _route_recipients(self, msg, ml, author: Author | None, memo, opens,
+                          backlog) -> None:
         """The per-recipient half of `_route`: resolve, index the ask, queue or claim,
         and deliver. Split out so `_route` can feed the sent index after it.
 
@@ -2578,7 +2600,7 @@ class Daemon:
         routed = through is not None and _as_id(msg.id) <= through
         for position, tag in enumerate(ml.recipients):
             r = self.resolve(tag)
-            if opens or ml.reply_to is not None:
+            if author is not None and (opens or ml.reply_to is not None):
                 opening = self._index_ask(msg, ml, author, r, opens=opens, opening=opening)
             if routed:
                 # Routed before this pass: its rows are in the books, or it was acked.
@@ -2616,39 +2638,71 @@ class Daemon:
                 # one guarded reading of "handled?" for bound and unbound alike
                 if self._past_cursor(q, msg.id, memo):
                     continue
+            if author is None:
+                with self._lock:
+                    if backlog or not self._past_cursor(q, msg.id, memo):
+                        self._queue_add(q, msg.id, _epoch(msg.timestamp))
+                continue
+            try:
+                payload = self._payload(msg, ml, author, backlog=backlog)
+            except Exception:                                      # noqa: BLE001
+                log.exception("building the delivery payload for msg=%s to %s failed; "
+                              "it waits for the next release point", msg.id, q)
+                with self._lock:
+                    if backlog or not self._past_cursor(q, msg.id, memo):
+                        self._queue_add(q, msg.id, _epoch(msg.timestamp))
+                continue
             with self._lock:
                 if msg.id in self.queue.get(q, {}) or msg.id in r.binding.delivered:
                     # A row waits for a release point; a handed id is not handed again.
                     continue
-            flagged = _flagged(ml, q)
-            clock = now = begun = None
-            for attempt in range(2):
-                if not flagged:
-                    clock, now, begun = self._gate_read(r.binding, memo, fresh=attempt > 0)
-                with self._lock:
-                    passes = not flagged and _passes(ml, position, clock, now)
-                    if (not passes and not flagged and attempt == 0
-                            and r.binding.releases_begun != begun):
-                        # A release of the name began after this read did, and the row
-                        # would be queued behind it: the read may have met the record's
-                        # lag that release read past. One more read decides.
-                        continue
-                    if not passes:
+            with self._name_lock(q):
+                outcome = "had"
+                for binding_attempt in range(2):
+                    with self._lock:
+                        current = self.bindings.get(q)
+                    if current is None:
+                        outcome = "ended"
+                        break
+                    r.binding = current
+                    flagged = _flagged(ml, q)
+                    clock = now = begun = None
+                    for attempt in range(2):
                         if not flagged:
-                            log.info("queued msg=%s for %s: cache %s at delivery", msg.id,
-                                     q, self._describe(clock))
+                            clock, now, begun = self._gate_read(
+                                r.binding, memo, fresh=attempt > 0)
+                        with self._lock:
+                            passes = not flagged and _passes(ml, position, clock, now)
+                            if (not passes and not flagged and attempt == 0
+                                    and r.binding.releases_begun != begun):
+                                # A release of the name began after this read did, and the
+                                # row would be queued behind it: the read may have met the
+                                # record's lag that release read past. One more read
+                                # decides.
+                                continue
+                            if not passes:
+                                if not flagged:
+                                    log.info("queued msg=%s for %s: cache %s at delivery",
+                                             msg.id, q, self._describe(clock))
+                                if backlog or not self._past_cursor(q, msg.id, memo):
+                                    self._queue_add(q, msg.id, _epoch(msg.timestamp))
+                                outcome = "queued"
+                            else:
+                                outcome = self._claim(r.binding, payload)
+                        break
+                    if outcome != "ended":
+                        break
+                    log.info("binding for %s ended before msg=%s was claimed; looking "
+                             "for its replacement", q, msg.id)
+                if outcome == "push":
+                    # Live delivery: no queued mail goes with it. A queued message goes
+                    # out only at a release point of its own name, never because this one
+                    # went.
+                    self._push(r.binding, payload)
+                elif outcome == "ended" and r.tier in (TIER_CHOSEN, TIER_STANDING):
+                    with self._lock:
                         if backlog or not self._past_cursor(q, msg.id, memo):
                             self._queue_add(q, msg.id, _epoch(msg.timestamp))
-                        live = False
-                    else:
-                        live = self._claim(r.binding, msg.id)
-                break
-            if not live:
-                continue
-            # Live delivery: no queued mail goes with it. A queued message goes out only
-            # at a release point of its own name, never because this one went.
-            with self._name_lock(q):
-                self._deliver(r.binding, msg, ml, author, backlog=backlog)
 
     # ------------------------------------------------------------------ routing
     def _cursor(self, qualified: str) -> str | None:
@@ -2711,12 +2765,18 @@ class Daemon:
                     if self._unrouted is None or seen < self._unrouted:
                         self._unrouted = seen
             return
-        author = self.attribute(msg, live=not backlog)
+        try:
+            author = self.attribute(msg, live=not backlog)
+        except Exception:                                          # noqa: BLE001
+            log.exception("reading the author of msg=%s failed; its recipients wait for "
+                          "the next release point", msg.id)
+            author = None
         memo = {} if cursor_memo is None else cursor_memo
         # The ask index: whether this message can open an ask is a per-message fact; the
         # index is fed per resolved recipient, right after the resolve and before any of
         # the loop's `continue`s, so every recipient is seen.
-        opens = ml.posture == POSTURE_ONCE and author.attribution == attribution.VERIFIED
+        opens = (author is not None and ml.posture == POSTURE_ONCE
+                 and author.attribution == attribution.VERIFIED)
         try:
             self._route_recipients(msg, ml, author, memo, opens, backlog)
             if seen is not None:
@@ -2727,7 +2787,8 @@ class Daemon:
             # feeds the index), so no `owed` query can see an answer in the
             # index that is not yet counted as handed. In `finally`: a recipient that
             # raised costs that recipient, never the index's view of the record.
-            self._index_sent(msg, ml, author)
+            if author is not None:
+                self._index_sent(msg, ml, author)
             if cursor_memo is None:
                 # A live message is a pass of its own; a rescan ends its pass itself.
                 self._end_pass(memo)
@@ -2759,7 +2820,7 @@ class Daemon:
                        lambda: self.books.on_routed(through))
 
     def _index_ask(self, msg, ml, author: Author, r: Resolution, *, opens: bool,
-                   opening: bool | None) -> bool | None:
+                   opening: bool | None, recipient_only: bool = False) -> bool | None:
         """Feed the ask index from one resolved recipient of one routed message.
 
         **Open.** A verified part-1 `[reply-once]` message (`opens`) gets an entry the
@@ -2773,7 +2834,8 @@ class Daemon:
         relaxes, and the verb re-checks on the record anyway.
 
         Returns `opening` for the next recipient. Under the lock, because live routing
-        and the boot rescan route concurrently.
+        and the boot rescan route concurrently. `recipient_only` lets a release whose
+        live author read failed add that release's one recipient to the recovered ask.
         """
         with self._lock:
             if opens:
@@ -2783,7 +2845,7 @@ class Daemon:
                         self.asks[msg.id] = {"asker": author.qualified,
                                              "at": _epoch(msg.timestamp), "open": set()}
                         self._trim_asks()
-                entry = self.asks.get(msg.id) if opening else None
+                entry = self.asks.get(msg.id) if opening or recipient_only else None
                 if (entry is not None and r.resolvable and not r.send_only
                         and r.qualified != author.qualified):
                     entry["open"].add(r.qualified)
@@ -3128,22 +3190,41 @@ class Daemon:
             log.info("unbind %s: %d handed message(s) not yet handled are queued again",
                      b.qualified, len(added))
 
-    def _claim(self, binding: Binding, message_id: str) -> bool:
-        """Atomically claim a message for a binding. Live routing, catch-up and a release
-        race by construction; the claim is what makes at-least-once not mean
-        twice-in-one-breath."""
+    def _claim(self, binding: Binding, payload: dict) -> str:
+        """Claim, retain and book one payload as a single daemon-lock section.
+
+        The answer tells the caller whether the id was already held, the binding ended,
+        booking failed, the payload waits in overflow, or the caller should push it.
+        """
+        message_id = str(payload["message_id"])
         with self._lock:
             if message_id in binding.delivered or message_id in self.withdrawn:
-                return False
+                return "had"
+            if self.bindings.get(binding.qualified) is not binding:
+                return "ended"
             binding.delivered.add(message_id)
+            if len(binding.window) >= WINDOW or binding.overflow:
+                binding.overflow[message_id] = payload
+                outcome = "stored"
+            else:
+                binding.window.add(message_id)
+                binding.window_payloads[message_id] = payload
+                outcome = "push"
+            booked = self._book(
+                "hand a row of", binding.qualified,
+                lambda: self.books.hand(binding.qualified, message_id,
+                                        binding.history_id))
+            if not booked:
+                binding.delivered.discard(message_id)
+                binding.window.discard(message_id)
+                binding.window_payloads.pop(message_id, None)
+                binding.overflow.pop(message_id, None)
+                self._queue_add(binding.qualified, message_id,
+                                _epoch(payload["timestamp"]))
+                return "unbooked"
             if _as_id(message_id) > _as_id(binding.handed_max):
                 binding.handed_max = message_id      # the `owed` query's `undelivered`
-            # Its row, handed to this binding: made for a live send, taken from
-            # `waiting` for a release. The row stays until the name acks it.
-            self._book("hand a row of", binding.qualified,
-                       lambda: self.books.hand(binding.qualified, message_id,
-                                               binding.history_id))
-            return True
+            return outcome
 
     # ------------------------------------------------------------------ gone mail
     def _note_message(self, msg, ml) -> None:
@@ -3292,19 +3373,21 @@ class Daemon:
                 self.sweep_expired()
 
     # ------------------------------------------------------------------ the queue
-    def _book(self, what: str, qualified: str, write) -> None:
+    def _book(self, what: str, qualified: str, write) -> bool:
         """One write to the delivery books. Never raises: a write that fails is logged,
         and memory stays the authority for this daemon's life. The row it would have
         changed is wrong in the store until the next change to it, and the next boot's
-        fence and rescan read the store as it is."""
+        fence and rescan read the store as it is. True means the write completed."""
         try:
             write()
         except Exception:                                          # noqa: BLE001
             log.exception("could not %s %s in the delivery books; this daemon keeps "
                           "going on what it holds in memory", what, qualified)
+            return False
         else:
             if what.startswith("drop"):
                 self._request_expiry_notice_dispatch()
+            return True
 
     def _request_expiry_notice_dispatch(self) -> None:
         """Schedule a pass and preserve a trigger that overlaps the active pass."""
@@ -3807,10 +3890,30 @@ class Daemon:
                         earliest_due = due if earliest_due is None else min(
                             earliest_due, due)
                         continue                              # still backing off
-                if not self._claim(binding, mid):
+                try:
+                    author = self.attribute(msg, live=False)
+                    payload = self._payload(msg, ml, author, backlog=False, held=True)
+                except Exception:                                  # noqa: BLE001
+                    log.exception("release for %s: building %s failed; that row waits "
+                                  "for the next release point", q, mid)
                     continue
-                self._deliver(binding, msg, ml, self.attribute(msg, live=False),
-                              backlog=False, held=True)
+                outcome = self._claim(binding, payload)
+                if outcome == "ended":
+                    break
+                if outcome not in ("push", "stored"):
+                    continue
+                # A live author read that failed could not feed these derived indexes.
+                # A release adds only its own recipient to an ask; another recipient's
+                # later release adds that recipient in turn. Feed them only after the
+                # whole claim succeeds, as live routing does.
+                r = Resolution(q, binding.name, binding.scope, q, binding.tier, binding)
+                opens = (ml.posture == POSTURE_ONCE
+                         and author.attribution == attribution.VERIFIED)
+                self._index_ask(msg, ml, author, r, opens=opens, opening=None,
+                                recipient_only=True)
+                self._index_sent(msg, ml, author)
+                if outcome == "push":
+                    self._push(binding, payload)
                 handed += 1
         if earliest_due is not None:
             self._arm_backoff_release(binding, earliest_due, flagged=flagged)
@@ -4094,11 +4197,12 @@ class Daemon:
                 lock = self._release_locks[qualified] = threading.RLock()
             return lock
 
-    def _deliver(self, binding: Binding, msg, ml, author: Author, *, backlog: bool,
-                 held: bool = False) -> None:
+    def _payload(self, msg, ml, author: Author, *, backlog: bool,
+                 held: bool = False) -> dict:
+        """Build everything a delivery frame needs before the message is claimed."""
         # The audience fill-in lives HERE, the one point live routing, the rescan and
-        # register replay all pass through, so all three deliver the same payload. A
-        # defect in it costs the audience fields, never the delivery.
+        # register replay all pass through, so all three build the same payload. A defect
+        # in it costs the audience fields, never the delivery.
         try:
             audience, audience_source = self._audience_of(msg, ml)
         except Exception:
@@ -4157,15 +4261,7 @@ class Daemon:
             # Handed from the queue: the recipient is told it waited, and how long.
             # Replay and live delivery send no `held`.
             payload["held"] = True
-        with self._lock:
-            if len(binding.window) >= WINDOW or binding.overflow:
-                # The window is full, or older mail already waits for room in it: this
-                # one waits behind it, so a live message never overtakes an older one.
-                binding.overflow[msg.id] = payload
-                return
-            binding.window.add(msg.id)
-            binding.window_payloads[msg.id] = payload
-        self._push(binding, payload)
+        return payload
 
     def _push(self, binding: Binding, payload: dict) -> None:
         """Hand one `deliver` frame to the binding's connection, whose writer sends it
@@ -4175,6 +4271,10 @@ class Daemon:
         connection drops after this is queued at its unbind, which re-queues every id
         handed and not handled."""
         mid = payload["message_id"]
+        with self._lock:
+            if mid not in binding.window:
+                self.handed_at[(binding.qualified, mid)] = self.clock()
+                return
         if binding.conn.closed:
             log.warning("delivery to %s failed (connection closed); msg=%s is queued",
                         binding.qualified, mid)

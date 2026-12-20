@@ -193,7 +193,10 @@ def test_a_front_read_failure_after_send_keeps_the_message_id(
 def test_clear_requires_the_written_bound_splits_large_digests_and_keeps_history(
         rig, tools, link):
     ids = [post(rig, f"old {n}") for n in range(700)]
-    assert wait_until(lambda: int(link.unread({"limit": 0}).get("total") or 0) == 700)
+    assert wait_until(
+        lambda: int(link.unread({"limit": 0}).get("total") or 0) == 700,
+        interval=0.1,
+    )
     got, _ = call(tools, "check_messages", {"limit": 1})
     bound = got.structured["clear_upto"]
     assert bound == ids[-1]
@@ -258,6 +261,104 @@ def test_clear_is_forgotten_on_restart_and_keeps_held_and_above_bound(
     remaining, _ = call(tools, "check_messages", {"limit": 10})
     assert {m["id"] for m in remaining.structured["messages"]} == {held_id, above}
     assert below not in {m["id"] for m in remaining.structured["messages"]}
+
+
+@pytest.mark.parametrize("rebind", [False, True])
+def test_clear_keeps_mail_the_bound_counted_before_its_payload_was_available(
+        rig, tools, link, monkeypatch, rebind):
+    real_attribute = rig.daemon.attribute
+    readable = [False]
+
+    def delayed_attribute(msg, *, live=False):
+        if "payload later" in msg.content and not readable[0]:
+            raise RuntimeError("author unavailable")
+        return real_attribute(msg, live=live)
+
+    monkeypatch.setattr(rig.daemon, "attribute", delayed_attribute)
+    message_id = post(rig, "payload later")
+    assert wait_until(lambda: link.unread({"limit": 0})["unlisted"] == [message_id])
+    clear_me = post(rig, "clear me")
+    page = post(rig, "page")
+    assert wait_until(lambda: len(link.pending()) == 2)
+
+    first, _ = call(tools, "check_messages", {"limit": 1})
+    bound = first.structured["clear_upto"]
+    assert [message["id"] for message in first.structured["messages"]] == [page]
+    readable[0] = True
+
+    if rebind:
+        old_client = link._require()
+        old_client.close()
+
+        def rebound():
+            try:
+                return link.bound and link._require() is not old_client
+            except DaemonOffline:
+                return False
+
+        assert wait_until(rebound)
+
+    cleared, _ = call(tools, "check_messages", {"clear_upto": bound})
+    assert cleared.structured["cleared"] == 1
+    assert cleared.structured["kept"] == 1
+    assert clear_me not in {payload["message_id"] for payload in link.pending()}
+    assert "mail the earlier check couldn't list" in cleared.text
+    again, _ = call(tools, "check_messages", {"limit": 1})
+    assert [message["id"] for message in again.structured["messages"]] == [message_id]
+
+
+def test_clear_keeps_an_unlisted_message_after_another_calls_digest_returns(
+        rig, tools, link):
+    held = post(rig, "held by another call")
+    clear_me = post(rig, "clear me")
+    page = post(rig, "page")
+    assert wait_until(lambda: len(link.pending()) == 3)
+    digest = link.open_digest([held])["digest"]
+
+    first, _ = call(tools, "check_messages", {"limit": 1})
+    assert [message["id"] for message in first.structured["messages"]] == [page]
+    bound = first.structured["clear_upto"]
+    link.settle(digest, handled=False)
+    assert wait_until(lambda: held in {payload["message_id"] for payload in link.pending()})
+
+    cleared, _ = call(tools, "check_messages", {"clear_upto": bound})
+    assert cleared.structured["cleared"] == 1
+    assert cleared.structured["kept"] == 1
+    assert clear_me not in {payload["message_id"] for payload in link.pending()}
+    again, _ = call(tools, "check_messages", {"limit": 1})
+    assert [message["id"] for message in again.structured["messages"]] == [held]
+
+
+def test_an_older_daemons_answer_without_unlisted_keeps_the_old_clear_behavior(
+        rig, tools, link, monkeypatch):
+    ids = [post(rig, f"old daemon {n}") for n in range(3)]
+    assert wait_until(lambda: len(link.pending()) == 3)
+    real_unread = link.unread
+
+    def without_unlisted(params=None):
+        answer = dict(real_unread(params))
+        answer.pop("unlisted", None)
+        return answer
+
+    monkeypatch.setattr(link, "unread", without_unlisted)
+    first, _ = call(tools, "check_messages", {"limit": 1})
+    cleared, _ = call(
+        tools, "check_messages", {"clear_upto": first.structured["clear_upto"]})
+    assert cleared.structured["cleared"] == 2
+    assert cleared.structured["kept"] == 0
+    assert {message["id"] for message in first.structured["messages"]} == {ids[-1]}
+
+
+def test_check_offers_no_clear_when_every_unshown_message_is_unlisted(
+        rig, tools, link):
+    held = post(rig, "held elsewhere")
+    assert wait_until(lambda: len(link.pending()) == 1)
+    link.open_digest([held])
+
+    got, _ = call(tools, "check_messages", {"limit": 1})
+
+    assert got.structured["messages"] == []
+    assert got.structured["clear_upto"] is None
 
 
 def test_a_held_urgent_message_is_released_as_front_on_the_next_call(
