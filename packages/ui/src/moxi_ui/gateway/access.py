@@ -462,7 +462,7 @@ class Access:
         return kept
 
     def _sign_in(self, device: Device) -> Static:
-        session_id, key = self.store.mint(owner=device.id)
+        session_id, key = self.store.mint(owner=device.id, person=device.person)
         id_hash = hashlib.sha256(session_id.encode("ascii")).hexdigest()
         self.audit("signin", {"device": device.id, "session": session_hash(id_hash)})
         return signed_in_answer(session_id, key, device.id)
@@ -474,9 +474,10 @@ class Access:
 
     def _begin_pairing(self, code: object, name: str) -> Static:
         kept = self._where()
-        if not self.tickets.redeem(code):
+        person = self.tickets.redeem_with_person(code)
+        if person is None:
             return self._refuse("pairing", PAIR_BEGIN)
-        state = self.pairings.begin(name)
+        state = self.pairings.begin(name, person=person)
         options = passkeys.creation_options(rp_id=kept.host, user_id=state.user_id,
                                             name=name, challenge=state.challenge)
         return _json(200, {"pairing": state.id, "options": options})
@@ -509,7 +510,7 @@ class Access:
                 public_key=made.public_key if made else None,
                 sign_count=made.sign_count if made else 0, host=kept.host,
                 provider=kept.provider, change=kept.change,
-                replaces=replaces.id if replaces else None)
+                replaces=replaces.id if replaces else None, person=state.person)
         except Full as full_exc:
             return _json(409, {"error": str(full_exc)})
         self._known[device.id] = device
