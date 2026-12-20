@@ -606,6 +606,40 @@ def test_a_row_one_harness_cannot_do_skips_it_with_a_warning(brief, capsys):
     assert job["settings"]["max_budget_usd"] == 5.0
 
 
+def test_the_adds_entry_check_reads_only_the_harnesses_left(brief, capsys):
+    """A harness the job skips is no harness that can run it: the add's word on entries
+    is the one the harnesses left would get alone."""
+    write_presets(PRESETS + "\n[rotation.grok]\nharness = \"grok\"\n")
+    argv = ("--brief-file", str(brief), "--add-dir", str(brief.parent))
+    rotation.save("claude", {"in_rotation": False})
+    data = json.loads(_json_add(capsys, *argv, "--harness", "grok,claude"))
+    assert [warning["code"] for warning in data["warnings"]] == [
+        "harness-setting-skip", "only-out-of-rotation"]
+    assert data["warnings"][1]["entries"] == [{"name": "claude", "harness": "claude"}]
+    rotation.save("claude", {"accepts": ["check"]})
+    err = refused(capsys, "add", *argv, "--harness", "grok,claude",
+                  code="no-entry-accepts")
+    assert "no entry takes work build on harness claude" in err
+    assert "the job skips grok: grok takes no add_dir" in err
+    assert len(jobs()) == 1
+
+
+@pytest.mark.parametrize("harness", [("--harness", "claude,codex"), ()])
+def test_a_skipped_harnesss_bound_does_not_refuse_the_add(brief, capsys, harness):
+    """Codex can't take a run limit, so its entry's short bound bears on no run of it."""
+    rotation.save("codex", {"wall_clock_s": 600})
+    data = json.loads(_json_add(capsys, "--brief-file", str(brief), *harness,
+                                "--run-limit-s", "3600"))
+    assert data["job"]["settings"]["run_limit_s"] == 3600
+    assert [(warning["code"], warning["harness"]) for warning in data["warnings"]] == [
+        ("harness-setting-skip", "codex")]
+    rotation.save("claude", {"wall_clock_s": 600})
+    err = refused(capsys, "add", "--brief-file", str(brief), *harness,
+                  "--run-limit-s", "3600", code="wall-clock-under-run-limit",
+                  exit_code=codes.USAGE)
+    assert "rotation entry claude" in err
+
+
 def test_a_row_no_harness_can_do_is_refused_naming_each(brief, capsys):
     add_dir = str(brief.parent)
     err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "grok",

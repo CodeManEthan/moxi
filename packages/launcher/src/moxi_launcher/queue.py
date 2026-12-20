@@ -58,7 +58,8 @@ every setting before it writes anything:
 - an entry to run on: an entry of the presets, in rotation or out of it, that takes the
   job's work on one of its harnesses (every entry, for `any`), else `no-entry-accepts`,
   naming the entries that take the work on another harness or saying none does. A
-  presets file that can't be read is refused as it says. When only entries out of
+  presets file that can't be read is refused as it says. This check and the wall
+  clock's read only the harnesses that can take the job's settings. When only entries out of
   rotation take it, the job is added with a warning naming them (in `--json`, the
   `warnings` list); a job's `--again` copy is checked the same way.
 
@@ -351,7 +352,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if preset is not None:
             at_launch = _preset_ok(preset, harnesses[0], env)
             settings["preset"] = preset
-        _bound_over_run_limit(settings, harnesses, work, env)
+        _bound_over_run_limit(settings, can_run_on, work, env)
         notify = asked.notify or (found_step.lead if step_led else None) \
             or (base.notify if base else None) \
             or (found_step.lead if found_step is not None else None) or notify_default
@@ -381,7 +382,10 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
              "reason": why.reason}
             for harness, why in cannot
         ]
-        warnings = [*at_launch, *harness_warnings, *_entries_ok(work, harnesses, env)]
+        # A skipped harness's entry is none this job can run on.
+        warnings = [*at_launch, *harness_warnings,
+                    *_entries_ok(work, can_run_on if harnesses is not None else None, env,
+                                 skipped=cannot)]
         if asked.declaration is not None:
             warnings.append({"code": "declaration-not-used",
                              "said": DECLARATION_WARNING})
@@ -636,11 +640,14 @@ def entry_words(items: Sequence[rotation.Entry]) -> str:
 
 
 def _entries_ok(work: str, harnesses: Sequence[str] | None,
-                env: Mapping[str, str] | None) -> list[dict[str, Any]]:
+                env: Mapping[str, str] | None, *,
+                skipped: Sequence[tuple[str, _HarnessCannot]] = ()
+                ) -> list[dict[str, Any]]:
     """Refuse an agent job no entry of the presets, in rotation or out of it, takes on
     one of its harnesses (`no-entry-accepts`), naming the entries that take its work on
     another harness. When only entries out of rotation take it, the job is added and
-    this returns the warning that says so; else no warning."""
+    this returns the warning that says so; else no warning. `harnesses` are those that
+    can take the job's settings; the refusal names the `skipped` ones and why."""
     from . import presets
 
     found = presets.read(env=env)
@@ -651,7 +658,8 @@ def _entries_ok(work: str, harnesses: Sequence[str] | None,
         if others:
             raise QueueRefused(
                 "no-entry-accepts", f"no entry takes work {work} on {on}; it is taken "
-                f"by {entry_words(others)}",
+                f"by {entry_words(others)}"
+                + "".join(f"; the job skips {one}: {why.reason}" for one, why in skipped),
                 "give --harness with one of those entries' harnesses, or add the work to "
                 "an entry's accepts in the presets file", row="work")
         if not any(item.harness in catalog.HARNESSES
