@@ -152,6 +152,15 @@ line = "Raw limit readings keep their separate limits history."
 group = "Limits"
 unit = "days"
 
+[points.burn_hours]
+type = "int"
+default = 24
+doc = "Hours of attributed token flow used for the recent usage-point burn rate; 1 or more."
+read = "use"
+label = "Measure usage-point burn over"
+group = "Limits"
+unit = "hours"
+
 [limits.projection_minutes]
 type = "int"
 default = 60

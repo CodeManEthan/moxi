@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `moxi usage points` gives every account and harness the same fixed four-class work
+  unit: 1,000 fresh-input, 10,000 cache-read, 800 cache-write and 200 output tokens per
+  whole bundle. It passively calibrates account-window capacity from attributed token
+  flow and provider percentage movement, keeps absent classes and provenance labels
+  explicit, shows bounded capacity, burn, provider pace, reset and labelled fill time,
+  and profiles recent queued jobs with `points jobs`. JSON keeps the jobs' source rows
+  and exact model audit fields. Python interface 14 exposes the converter, planner
+  results, class calibration rates and immutable bundle fingerprint. Account plan
+  allowances may name a matching period and reset anchor, and `points.burn_hours` sets
+  the recent burn window.
+
 - Usage reads Grok's weekly limit off the `/usage` screen of Grok's dashboard. Once an
   hour (`limits.grok_pull_after_s`, 3600, at least 900) it starts `grok dashboard` in
   the background, off-screen, on a private terminal with Grok's self-update off. It types

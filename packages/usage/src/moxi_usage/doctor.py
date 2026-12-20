@@ -21,6 +21,9 @@ at what usage's answers rest on:
   `warn` when the last pass could not read it, so a rollout imported from elsewhere may
   be counted twice, or when rollouts carrying only the desktop app's `originator` mark
   were counted, naming how many.
+* `points`: bundle v1's fingerprint, how many configured accounts have complete plans,
+  and how much account-attributed token and window evidence is available for passive
+  calibration. Missing evidence is collecting, not a fault.
 * `marks`: deletes the warn-at mark's fired-mark files and the stop's latches older than
   `marks.max_age_days` and the worker ceiling's agent markers older than `ceiling.max_age_days`, and says how
   many it deleted and kept; `warn` when one could not be deleted, or when the worker
@@ -84,6 +87,7 @@ def rows(*, now: float | None = None,
         yield from model_rows(found, now=when, env=env)
         yield index_row(found, now=when)
         yield imports_row(found)
+        yield points_row(found, env=env)
     finally:
         found.close()
     yield marks_row(now=when, env=env)
@@ -372,6 +376,59 @@ def imports_row(found: IndexOpen) -> Row:
     return Row(MODULE, "codex.imports", "ok",
                f"{imported} rollout{'s' if imported != 1 else ''} left out as imported, "
                "by their turn ids or the imports file")
+
+
+def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row:
+    """Bundle provenance and the passive calibration evidence available now."""
+    import sqlite3
+
+    import moxi.store
+
+    from . import accounts, points, readings, settings
+
+    try:
+        configured = accounts.all_accounts(settings.current(env), env=env)
+    except ConfigError as exc:
+        return Row(MODULE, "points", "warn",
+                   f"usage's accounts cannot be read: {exc}", _CONFIG)
+    complete = sum(account.plan is not None and account.plan.complete
+                   for account in configured)
+    requests = 0
+    if found.conn is not None:
+        try:
+            requests = found.conn.execute(
+                "SELECT count(*) FROM claimed WHERE usage_account_id IS NOT NULL"
+            ).fetchone()[0]
+        except sqlite3.Error as exc:
+            return Row(MODULE, "points", "warn",
+                       f"the account-attributed token evidence cannot be read: {exc}",
+                       _INDEX)
+    windows = 0
+    path = readings.path(env)
+    if path.exists():
+        try:
+            conn = moxi.store.connect(path, create=False)
+            try:
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                if version > len(readings.STEPS):
+                    return Row(
+                        MODULE, "points", "warn",
+                        f"the readings store is at schema version {version}, newer than "
+                        f"this usage's {len(readings.STEPS)}", "upgrade moxi-usage")
+                windows = conn.execute(
+                    "SELECT count(*) FROM readings WHERE usage_account_id IS NOT NULL "
+                    "AND used_percent IS NOT NULL").fetchone()[0]
+            finally:
+                conn.close()
+        except (moxi.store.StoreError, sqlite3.Error, OSError) as exc:
+            return Row(MODULE, "points", "warn",
+                       f"the passive calibration evidence cannot be read: {exc}")
+    return Row(
+        MODULE, "points", "ok",
+        f"bundle v{points.BUNDLE_VERSION} {points.BUNDLE_FINGERPRINT[:12]}; "
+        f"{complete} of {len(configured)} accounts have complete plans; "
+        f"{requests} attributed requests and {windows} attributed window readings "
+        f"available (each rate collects until {points.MIN_INTERVALS} qualifying intervals)")
 
 
 # --- marks ------------------------------------------------------------------------------

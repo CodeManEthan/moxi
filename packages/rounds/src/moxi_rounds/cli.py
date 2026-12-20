@@ -3666,10 +3666,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
         parser.print_usage(sys.stderr)
         print(f"{prog}: name a verb", file=sys.stderr)
         return codes.USAGE
-    from . import quiet, write
+    from . import needs, quiet, write
 
     try:
-        with write.watching() as writes:
+        with write.watching() as writes, needs.reading():
             code = _VERBS[args.verb](args, sys.stdout)
         _say_closed(writes, sys.stdout)
         return code

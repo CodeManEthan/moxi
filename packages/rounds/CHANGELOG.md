@@ -12,6 +12,10 @@
   and the check is not run twice. Hand install updates can use the same
   gate, which waits politely for 30 minutes by default and exits 75 without running the
   command if live work remains at its give-up time.
+- A round whose stage needs another round's stage no longer folds that round's log again
+  for every need, step and past event in one call: `moxi rounds next` on such a round at
+  its retro took minutes and now takes seconds. A fold no longer copies each frozen
+  version's design block. The read API offers `reading()` (interface 9).
 - `moxi rounds brief --role build` writes one brief, `brief-<b>-build-<n>.md`, holding
   every line of `--slices` in order, where it wrote one brief per line. Its stop line has
   the builder commit each slice and hand off between slices, once the session says the
