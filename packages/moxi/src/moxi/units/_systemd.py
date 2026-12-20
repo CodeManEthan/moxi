@@ -1443,7 +1443,8 @@ class SystemdBackend:
 
     def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
         """Restore the recorded service and sockets and remove effective ``ExecStart``
-        overrides. A drop-in it can't read is left, named, and the result is not ok."""
+        overrides. A drop-in it can't read, or a service, socket or drop-in that is not
+        UTF-8 text, is left, named, and the result is not ok."""
         from ._fence import FenceError
         from ._written import copy_before, restore
 
@@ -1470,12 +1471,16 @@ class SystemdBackend:
             try:
                 if path.read_text(encoding="utf-8") != text:
                     restores.append((path, text))
+            except UnicodeDecodeError as exc:
+                left.append(path)
+                problems.append(f"{path} is not UTF-8 text, so it was not compared or "
+                                f"restored: {exc}")
             except OSError as exc:
                 return back(problem=f"could not read {path}: {exc}")
         for path in dropins:
             try:
                 text = path.read_text(encoding="utf-8")
-            except OSError as exc:
+            except (OSError, UnicodeDecodeError) as exc:
                 left.append(path)
                 problems.append(f"could not read the drop-in {path}, which may still set "
                                 f"the program: {exc}")

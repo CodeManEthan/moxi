@@ -728,6 +728,27 @@ def test_systemd_put_back_names_an_unreadable_drop_in_and_is_not_ok(tmp_path):
     assert service.read_text() == saved and not readable.exists()
 
 
+@pytest.mark.parametrize("which", ["service", "drop-in"])
+def test_systemd_put_back_names_a_file_that_is_not_utf8_and_is_not_ok(tmp_path, which):
+    service, saved = _edited_service(tmp_path)
+    inside = tmp_path / "moxi-demo-backup.service.d"
+    inside.mkdir()
+    dropin = inside / "10-program.conf"
+    dropin.write_text("[Service]\nExecStart=\nExecStart=/opt/alone\n")
+    binary = service if which == "service" else dropin
+    binary.write_bytes(b"[Service]\nExecStart=/opt/\xff\xfe\n")
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep",
+                                runner=_systemd_runner((dropin,)))
+    assert not result.ok and str(binary) in result.problem
+    assert result.left == (binary,)
+    assert binary.read_bytes() == b"[Service]\nExecStart=/opt/\xff\xfe\n"
+    if which == "service":
+        assert result.restored == (dropin,) and not dropin.exists()
+    else:
+        assert result.restored == (service,) and service.read_text() == saved
+
+
 @pytest.mark.parametrize("bad", [b"{not json", b'{"version": 2, "units": {}}'])
 def test_put_back_and_program_name_a_record_they_cannot_read(tmp_path, bad):
     service, _ = _edited_service(tmp_path)
