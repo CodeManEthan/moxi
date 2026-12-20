@@ -849,6 +849,23 @@ def test_the_first_turn_text_is_the_first_turns_own_with_the_posture_second():
         "Brief from launcher, launched by ann\nstart posture: operator\n\ngo")
 
 
+def test_a_direct_first_turn_is_prepared_and_a_delivered_one_is_not(tmp_path):
+    named = tmp_path / "notes.md"
+    named.write_text("private")
+    values = claude_values(cwd=str(tmp_path), target="headless")
+    direct = claude.compose(values, ctx(brief=f"read @{named}"))
+    assert direct.brief == f"read @{named}"
+    assert direct.prompt.endswith(f"read `@{named}`")
+
+    values = claude_values(cwd=str(tmp_path), target="slot")
+    delivered = claude.compose(
+        values,
+        ctx(brief=f"read @{named}", modules=frozenset({"turns"})),
+    )
+    assert delivered.prompt is None
+    assert delivered.first.endswith(f"read @{named}")
+
+
 def test_a_handoff_alone_owes_a_first_turn():
     got = claude.compose(claude_values(handoff="/h/x.md"),
                          ctx(handoff_text="notes", modules=frozenset({"turns"})))
