@@ -8,6 +8,8 @@
   give `no-tier-model` as its reason for a full lane that a newer tier would allow.
 - A running fork base is no longer ended for a round step whose tier names no model for the
   base's lane.
+- The queue reads a round's folder once a tick, not several times for each job. With many
+  queued jobs of long rounds a tick took minutes, and nothing started until it ended.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
