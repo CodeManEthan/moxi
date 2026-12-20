@@ -1,0 +1,20 @@
+{
+  "tip": "dadf2263be8ef17505bf7ffc248a6c1a13f0fbae",
+  "base": "510da52c5c191e3cf456a9630ebeba5287852ec8",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 510da52c5c191e3cf456a9630ebeba5287852ec8",
+  "exit": 1,
+  "packages": {
+    "cache": "failed",
+    "comms": "failed"
+  },
+  "failed_ids": [
+    "times (static): packages/cache/src/moxi_cache/claude.py:258"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "duration_s": 244,
+  "failure_text": {
+    "times (static): packages/cache/src/moxi_cache/claude.py:258": "moxi-dev check: packages/cache/src/moxi_cache/claude.py:258: time: stamp in text \u2014 fix: call moxi.times.<form> (times.<form> on a page), or mark the line `# noqa: MX7 -- <why>`\nmoxi-dev check: a static step failed, so the check stops before the packages' steps"
+  },
+  "notes": "Static step 'times' failed on claude.py:258 (f\"limit-blocked{since}: ...\"), a line new since base, so the check stopped: no suites, web, or browser tests ran (comms marked failed as not run). git 2.43.0 (PPA blocked); Chromium 1243 symlinked as 1248 and launched fine; npm ci ok."
+}
