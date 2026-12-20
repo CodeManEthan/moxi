@@ -20,7 +20,7 @@ import pytest
 from moxi import proc
 
 from moxi_rounds import (check_line, checking, commissioning, errors, log, opening,
-                         precheck_owed, prechecking, skips)
+                         precheck_owed, prechecking, skips, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
@@ -476,6 +476,48 @@ def test_a_round_that_stays_locked_is_given_up(build, kit, monkeypatch, slept):
     with pytest.raises(errors.Locked):
         check()
     assert len(slept) < precheck_owed.MOST_RUNS and set(slept) == {60.0}
+
+
+@pytest.mark.parametrize("given", [{}, {"wait": False}, {"early": True}],
+                         ids=["waits", "no wait", "early"])
+@pytest.mark.parametrize("setting", ["nothing set", "a part owed"])
+def test_a_round_locked_before_a_part_is_owed_is_refused_after_one_wait(
+        build, kit, holder, slept, setting, given):
+    kit.configure(gated=setting == "a part owed")
+    kit.plan("tests:a")
+    path = write.round_lock("proj-a", "a-round")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    holder(path)
+    with pytest.raises(errors.Locked):
+        check(wait_s=0.1, **given)
+    assert slept == [] and kit.calls() == []
+
+
+def test_a_gate_that_owes_nothing_leaves_a_locked_round_to_the_check(build, kit, monkeypatch,
+                                                                      slept):
+    kit.plan()
+    real, looks = write.look, []
+
+    def look(*given, **options):
+        looks.append(1)
+        if len(looks) > 2:
+            raise locked()
+        return real(*given, **options)
+
+    monkeypatch.setattr(write, "look", look)
+    with pytest.raises(errors.Locked):
+        check()
+    assert slept == []
+
+
+def test_with_no_wait_a_locked_round_is_not_tried_again_for_an_owed_part(build, kit,
+                                                                          monkeypatch, slept):
+    kit.plan("tests:a")
+    monkeypatch.setattr(prechecking, "precheck",
+                        lambda *_given, **_options: (_ for _ in ()).throw(locked()))
+    with pytest.raises(errors.Locked):
+        check(wait=False)
+    assert slept == [] and no_places()
 
 
 def test_a_tip_that_moves_between_parts_ends_it(build, kit, monkeypatch):

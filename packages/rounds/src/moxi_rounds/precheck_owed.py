@@ -28,9 +28,12 @@ any of its tickets had, which the check's own ticket takes too.
 
 **A part that runs on detached** keeps its place: the part is read every `WAIT_EVERY_S`
 until it ends, or the check table's `timeout_s` is up. A part that can't run because one
-rounds started earlier at this tip still runs is waited on the same way. While another
-rounds command holds the round's lock the place is let go and the part tried again after
-`LOCKED_WAIT_S`, at most `MOST_RUNS` times. One call runs at most `MOST_RUNS` parts.
+rounds started earlier at this tip still runs is waited on the same way. Once a part is
+known to be owed, and the run waits in line at all, another rounds command that holds the
+round's lock ends nothing: the place is let go and the part tried again after
+`LOCKED_WAIT_S`, at most `MOST_RUNS` times. Until then a round that stays locked raises
+`Locked`, as it does for a check with no pre-check. One call runs at most `MOST_RUNS`
+parts.
 """
 
 from __future__ import annotations
@@ -181,7 +184,8 @@ def run_owed(name: str, stage: str, *, by: str, where: write.Where, held, settin
 @dataclass
 class _Run:
     """One call of `run_owed`: its arguments, its standing in line, the tip it reads,
-    and how many tries it made (`tries`) and parts it saw pass (`passed`)."""
+    how many tries it made (`tries`) and parts it saw pass (`passed`), and whether a part
+    is known to be owed (`owes`)."""
 
     name: str
     stage: str
@@ -197,6 +201,7 @@ class _Run:
     tip: str | None = None
     tries: int = 0
     passed: int = 0
+    owes: bool = False
 
     def say(self, line: str) -> None:
         if self.held.say is not None:
@@ -206,9 +211,9 @@ class _Run:
         return Stopped(self.name, self.stage, self.tip, code, lines)
 
     def owed_parts(self, *, early: bool) -> Stopped | None:
-        if not early and self._patiently(self._is_elsewhere):
+        if not early and self._is_elsewhere():
             return None
-        state, build, found = self._patiently(self._read)
+        state, build, found = self._read()
         table = self._table_of(build)
         holds = table.get("wait_for_verdict") is True
         counts = not holds or self._counts(state)
@@ -298,11 +303,14 @@ class _Run:
 
     def _patiently(self, act: Callable):
         """What `act()` gives, tried again after `LOCKED_WAIT_S` while another rounds
-        command holds the round's lock; `act` holds no place once it has raised."""
+        command holds the round's lock, where a part is owed and the run waits (`owes`,
+        `held.wait`); else the lock is raised. `act` holds no place once it has raised."""
         while True:
             try:
                 return act()
             except Locked as exc:
+                if not (self.owes and self.held.wait):
+                    raise
                 self.tries += 1
                 if self.tries >= MOST_RUNS:
                     raise
@@ -346,6 +354,7 @@ class _Run:
                 todo = self._patiently(lambda: self._owed(only, none_left=none_left))
                 if not todo:
                     return None
+                self.owes = True
             if self.tries >= MOST_RUNS:
                 return self.stopped(1, f"{self.name} {self.stage} at {self.tip[:12]}: "
                                        f"still owed after {MOST_RUNS} runs")
