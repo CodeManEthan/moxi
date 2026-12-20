@@ -29,13 +29,15 @@ from pathlib import Path
 
 from moxi_turns.codex_hooks import render_claude
 
-from .profiles import HookLaunch, HookPath, HookUnplaced, Mcp, NotInstalled, Profile
+from .profiles import (HookLaunch, HookPath, HookUnplaced, Mcp, NotInstalled, ProcessLaunch,
+                       Profile)
 
 
 #: The systems a deny was seen to stop every kind of call on.
 SYSTEMS = ("darwin", "linux", "win32")
 ALLOW_ALL_ENV = "COPILOT_ALLOW_ALL"
 ASSISTED_ENV = "COPILOT_ASSISTED_APPROVAL"
+FEATURE_FLAGS_ENV = "COPILOT_CLI_ENABLED_FEATURE_FLAGS"
 TRUTHY = frozenset({"1", "on", "true", "y", "yes"})
 #: Copilot's code for a session it doesn't have.
 NO_SESSION_CODE = -32002
@@ -57,12 +59,11 @@ PLUGIN = "copilot-plugin"
 #: The project files whose `disableAllHooks` stops turns' hooks too.
 PROJECT_SETTINGS = (".github/copilot/settings.json", ".github/copilot/settings.local.json",
                     ".claude/settings.json", ".claude/settings.local.json")
-_HOOKS_OFF = re.compile(r'"disableAllHooks"\s*:\s*true\b')
 #: A folder in the path of the `copilot` VS Code puts on PATH, which only offers a download.
 _STAND_INS = frozenset({"copilot-shim", "copilotCli"})
-WORKFLOW_NOTE = ("Copilot's experimental features are on, so a workflow's own script runs "
-                 "without a hook: the guards judge its agents' calls, not what the script "
-                 "does itself")
+WORKFLOW_NOTE = ("a workflow's own script can run shell commands and write files without "
+                 "Copilot sending a hook")
+UNCHECKED = "Managed settings and GitHub-side rollout flags are not checked"
 
 
 def _is_stand_in(found: str) -> bool:
@@ -103,20 +104,89 @@ def _plugin(commands: tuple) -> dict[str, str]:
     }
 
 
-def hooks_off(cwd: str) -> Path | None:
-    """The project settings file that sets `disableAllHooks`, from `cwd` up to the root of
-    its git repository, or None. Read as text, since the file may hold comments."""
+def _jsonc(text: str) -> Mapping[str, object]:
+    """Read Copilot's JSON-with-comments form: comments, trailing commas and a BOM."""
+    text = text.removeprefix("\ufeff")
+    out: list[str] = []
+    at, end = 0, len(text)
+    while at < end:
+        char = text[at]
+        if char == '"':
+            after = at + 1
+            while after < end and text[after] != '"':
+                after += 2 if text[after] == "\\" else 1
+            out.append(text[at:after + 1])
+            at = after + 1
+        elif text.startswith("//", at):
+            after = text.find("\n", at)
+            at = end if after < 0 else after
+        elif text.startswith("/*", at):
+            after = text.find("*/", at + 2)
+            at = end if after < 0 else after + 2
+        elif char == ",":
+            after = at + 1
+            while after < end and text[after] in " \t\r\n":
+                after += 1
+            rest = text[after:]
+            while rest.startswith(("//", "/*")):
+                mark = text.find("\n" if rest.startswith("//") else "*/", after)
+                after = end if mark < 0 else mark + (1 if rest.startswith("//") else 2)
+                while after < end and text[after] in " \t\r\n":
+                    after += 1
+                rest = text[after:]
+            if not rest.startswith(("}", "]")):
+                out.append(char)
+            at += 1
+        else:
+            out.append(char)
+            at += 1
+    given = json.loads("".join(out))
+    if not isinstance(given, dict):
+        raise ValueError("the top level is not an object")
+    return given
+
+
+def _settings(path: Path) -> tuple[Mapping[str, object] | None, str | None]:
+    """One Copilot settings file, and why an existing one cannot be read."""
+    try:
+        return _jsonc(path.read_text(encoding="utf-8-sig")), None
+    except FileNotFoundError:
+        return None, None
+    except (OSError, UnicodeError, ValueError) as exc:
+        return None, f"{path} cannot be read as Copilot settings ({exc})"
+
+
+def _project_settings(cwd: str) -> Iterator[tuple[Path, Mapping[str, object] | None,
+                                                   str | None]]:
+    """Only the project settings files Copilot reads, up to this repository's root."""
     here = Path(cwd)
     tree = [here, *here.parents]
     root = next((n for n, one in enumerate(tree) if (one / ".git").exists()), 0)
     for tree_dir in tree[:root + 1]:
         for name in PROJECT_SETTINGS:
             path = tree_dir / name
-            try:
-                if _HOOKS_OFF.search(path.read_text(encoding="utf-8", errors="replace")):
-                    return path
-            except OSError:
-                continue
+            given, problem = _settings(path)
+            if given is not None or problem is not None:
+                yield path, given, problem
+
+
+def hooks_off(cwd: str) -> Path | None:
+    """The project settings file that sets `disableAllHooks`, from `cwd` up to the root of
+    its git repository, or cannot be read as Copilot settings; else None."""
+    for path, given, problem in _project_settings(cwd):
+        if problem is not None or given.get("disableAllHooks") is True:
+            return path
+    return None
+
+
+def _hooks_problem(cwd: str) -> str | None:
+    """Why project settings can stop this launch's hooks, or None."""
+    for path, given, problem in _project_settings(cwd):
+        if problem is not None:
+            return f"{problem}; fix or remove that file"
+        if given.get("disableAllHooks") is True:
+            return (f"{path} sets disableAllHooks, which in a folder Copilot trusts stops "
+                    "turns' hooks too; set it to false or take it out of that file")
     return None
 
 
@@ -133,9 +203,8 @@ def check(launch: HookLaunch) -> str | None:
             kept = False
         if not kept:
             return f"turns' plugin file {path} is gone or changed"
-    if (found := hooks_off(launch.cwd)) is not None:
-        return (f"{found} sets disableAllHooks, which in a folder Copilot trusts stops "
-                "turns' hooks too; take it out of that file")
+    if (problem := _hooks_problem(launch.cwd)) is not None:
+        return problem
     return None
 
 
@@ -234,25 +303,53 @@ def refused(error: Exception) -> str | None:
     return None
 
 
-def _experimental(env: Mapping[str, str]) -> bool:
-    try:
-        given = json.loads((home(env) / "settings.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(given, dict) and given.get("experimental") is True
+def _experimental(env: Mapping[str, str]) -> tuple[Path, bool, str | None]:
+    path = home(env) / "settings.json"
+    given, problem = _settings(path)
+    extensions = given.get("extensions") if given is not None else None
+    off = isinstance(extensions, Mapping) and extensions.get("enabled") is False
+    return path, bool(given is not None and given.get("experimental") is True and not off), problem
 
 
 def guard_gap(env: Mapping[str, str]) -> str | None:
     """What the guards can't judge under the person's settings, or None."""
-    return WORKFLOW_NOTE if _experimental(env) else None
+    _path, on, problem = _experimental(env)
+    return problem or (WORKFLOW_NOTE if on else None)
+
+
+def guard_check(launch: ProcessLaunch) -> str | None:
+    """Refuse a covered launch whose workflow scripts can run outside the hooks."""
+    covering = [entry.id for entry in launch.guards if getattr(entry, "step", None) == "call"]
+    if not covering:
+        return None
+    path, on, problem = _experimental(launch.env)
+    place = way = None
+    if problem is not None:
+        place = problem
+        way = "fix or remove that file"
+    elif on:
+        place = f"{path} sets experimental to true"
+        way = "set experimental to false, or set extensions.enabled to false"
+    flags = {one.strip().upper() for one in launch.env.get(FEATURE_FLAGS_ENV, "").split(",")}
+    enabled = sorted(flags & {"EXTENSIONS"})
+    if place is None and enabled:
+        place = f"{FEATURE_FLAGS_ENV} enables {', '.join(enabled)}"
+        way = f"remove {' and '.join(enabled)} from {FEATURE_FLAGS_ENV}"
+    if place is None and "--experimental" in launch.argv:
+        place = "acp.commands for Copilot includes --experimental"
+        way = "remove --experimental from acp.commands.copilot"
+    if place is None:
+        return None
+    return (f"{', '.join(covering)} cannot cover Copilot workflow scripts: {place}; "
+            f"{WORKFLOW_NOTE}; {way}")
 
 
 def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
     """Copilot's own rows: (name, state, detail)."""
     gap = guard_gap(env)
+    workflow = gap or "Copilot's visible workflow switches are off"
     yield ("ACP copilot workflows", "warn" if gap else "ok",
-           gap or "Copilot's experimental features are not on in its settings; with them on, "
-                  "a workflow's own script would run without a hook")
+           f"{workflow}; {UNCHECKED}")
     why = launch_rule({"env": env}, None)
     yield ("ACP copilot asking", "warn" if why else "ok",
            why or "no variable of yours turns Copilot's asking off")
@@ -274,7 +371,8 @@ PROFILE = Profile(
     self_start=True,
     idle_signal="assistant.idle",
     hooks=HookPath(systems=SYSTEMS, place=place, check=check, render=render, shell="argv",
-                   events=("SessionStart", "PreToolUse", "Stop"), all_sessions=True),
+                   events=("SessionStart", "PreToolUse", "PostToolUse", "Stop"),
+                   after=True, all_sessions=True),
     mcp=Mcp(reference=server_reference),
     tool_name=lambda call: call.get("name") if isinstance(call.get("name"), str) else None,
     question_tool="AskUserQuestion",
@@ -290,6 +388,7 @@ PROFILE = Profile(
     before_resume=before_resume,
     refused=refused,
     guard_gap=guard_gap,
+    guard_check=guard_check,
     doctor_rows=doctor_rows,
 )
 

@@ -91,6 +91,10 @@ class _HookServer(codex_hooks.IpcHookServer):
     def answer(self, params) -> dict:
         params = params if isinstance(params, dict) else {}
         given = params.get("input")
+        if params.get("event") == "PostToolUse" and isinstance(given, dict) \
+                and "tool_result" in given and "tool_response" not in given:
+            given = {**given, "tool_response": given["tool_result"]}
+            params = {**params, "input": given}
         sid = given.get("session_id") if isinstance(given, dict) else None
         mine = sid == self.harness.session_id or (
             isinstance(self.harness.profile.hooks, HookPath)
@@ -405,6 +409,9 @@ class AcpHost(Harness):
                          "--wait-s", f"{wait_s:g}"]
                 if event == "PreToolUse" and table is not None:
                     words += ["--refuse-unanswered", table]
+                if event == "PostToolUse":
+                    for tool in self.endpoint.after_tool_io:
+                        words += ["--io-tool", tool]
                 commands.append((event, form_command(words, shell=path.shell),
                                  math.ceil(wait_s + HOOK_MARGIN_S)))
             launch = HookLaunch(agent_env, str(self.endpoint.dir), tuple(commands), self.cwd)
@@ -486,6 +493,12 @@ class AcpHost(Harness):
             raise ValueError(why)
         argv = (*argv, *self.agent_args)
         servers, notes = self._mcp_servers()
+        if self.profile.guard_check is not None:
+            guarded = ProcessLaunch(
+                argv=argv, cwd=self.cwd, env=self.env, servers=servers,
+                guards=self.guards.entries if self.guards is not None else ())
+            if (why := self.profile.guard_check(guarded)) is not None:
+                raise ValueError(why)
         agent_env = self._configure(argv, servers)
         self._serve_plugin(agent_env)
         argv = (*argv, *self._register_hooks(agent_env))
@@ -1262,7 +1275,8 @@ class AcpHost(Harness):
         if not isinstance(tool, str) or not tool:
             return {}
         given = frame.get("tool_input")
-        result = frame.get("tool_result")
+        result = frame.get("tool_response") if "tool_response" in frame \
+            else frame.get("tool_result")
         agent_id = frame.get("agent_id")
         text = self.endpoint.after_tool(
             tool,

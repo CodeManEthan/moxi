@@ -8,6 +8,7 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,7 +16,7 @@ from moxi import proc
 from moxi_turns import doctor
 from moxi_turns.acp import copilot, profiles
 from moxi_turns.acp import host as acp_host
-from moxi_turns.acp.profiles import HookLaunch, HookUnplaced
+from moxi_turns.acp.profiles import HookLaunch, HookUnplaced, ProcessLaunch
 from moxi_turns.additions import McpServer
 from moxi_turns.guards import Found, Guard, Loaded, On, removal
 from moxi_turns.guards import run as guard_run
@@ -142,6 +143,46 @@ def test_the_project_files_are_read_up_to_the_repository_root(tmp_path):
     assert copilot.hooks_off(str(inner)) == root / ".claude" / "settings.json"
 
 
+@pytest.mark.parametrize("text", [
+    '\ufeff{ // line\n "disableAllHooks": true, }',
+    '{"disableAllHooks": /* block */ true}',
+    '{"disableAllHook\\u0073": true}',
+])
+def test_project_settings_use_copilots_json_with_comments(tmp_path, text):
+    project = tmp_path / "project"
+    settings = project / ".github" / "copilot" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    (project / ".git").mkdir()
+    settings.write_text(text, encoding="utf-8")
+    assert copilot.hooks_off(str(project)) == settings
+
+
+@pytest.mark.parametrize("text", [
+    '// "disableAllHooks": true\n{}',
+    '{"disableAllHooks": "true"}',
+    '{"disableAllHooks": 1}',
+])
+def test_project_settings_that_do_not_turn_hooks_off_are_ignored(tmp_path, text):
+    project = tmp_path / "project"
+    settings = project / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    (project / ".git").mkdir()
+    settings.write_text(text)
+    assert copilot.hooks_off(str(project)) is None
+    nested = project / "nested"
+    nested.mkdir()
+    (nested / "settings.json").write_text('{"disableAllHooks": true}')
+    assert copilot.hooks_off(str(nested)) is None
+
+
+def test_an_unreadable_project_settings_file_refuses_a_covered_launch(start, tmp_path):
+    settings = tmp_path / "project" / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text('{"disableAllHooks":')
+    with pytest.raises(ValueError, match=r"settings\.json cannot be read.*fix or remove"):
+        start(guard=DENY)
+
+
 def test_a_missing_ping_program_places_no_hook(tmp_path):
     launch = HookLaunch({}, str(tmp_path), (("Stop", [str(tmp_path / "gone"), "Stop"], 8),),
                         str(tmp_path))
@@ -154,8 +195,52 @@ def test_guards_that_miss_something_are_named_at_launch(start, tmp_path, capfd):
     assert "t.writes name no Copilot tool" in capfd.readouterr().err
     (tmp_path / "copilot").mkdir()
     (tmp_path / "copilot" / "settings.json").write_text('{"experimental": true}')
+    with pytest.raises(ValueError, match="t.writes cannot cover Copilot workflow scripts"):
+        start(guard=DENY)
+
+
+@pytest.mark.parametrize("text", [
+    '\ufeff{ // ours\n "experimental": true, }',
+    '{"experimenta\\u006c": /* ours */ true}',
+])
+def test_experimental_settings_refuse_a_covered_launch(start, tmp_path, text):
+    settings = tmp_path / "copilot" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"t\.writes.*settings\.json sets experimental"):
+        start(guard=DENY)
+
+
+def test_disabling_extensions_keeps_a_covered_launch(start, tmp_path):
+    settings = tmp_path / "copilot" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text('{"experimental": true, "extensions": {"enabled": false}}')
     start(guard=DENY)
-    assert copilot.WORKFLOW_NOTE in capfd.readouterr().err
+
+
+def test_only_the_feature_flag_that_enables_workflows_refuses(start):
+    with pytest.raises(ValueError, match=f"{copilot.FEATURE_FLAGS_ENV} enables EXTENSIONS"):
+        start(guard=DENY, env={copilot.FEATURE_FLAGS_ENV: "EXTENSIONS"})
+    start(guard=DENY, env={copilot.FEATURE_FLAGS_ENV: "DYNAMIC_WORKFLOWS"})
+
+
+def test_the_acp_command_and_bad_settings_refuse_only_when_a_guard_covers(tmp_path):
+    entry = SimpleNamespace(id="t.writes", step="call")
+    launch = ProcessLaunch(argv=("copilot", "--acp", "--experimental"), cwd=str(tmp_path),
+                           env={"COPILOT_HOME": str(tmp_path)}, guards=(entry,))
+    assert "acp.commands" in copilot.guard_check(launch)
+    assert copilot.guard_check(replace(launch, guards=())) is None
+    (tmp_path / "settings.json").write_text("{")
+    assert "cannot be read as Copilot settings" in copilot.guard_check(launch)
+
+
+def test_the_doctor_uses_the_launch_refusals_words(tmp_path, monkeypatch):
+    entry = SimpleNamespace(id="t.writes", step="call")
+    launch = ProcessLaunch(argv=("copilot", "--acp", "--experimental"), cwd=str(tmp_path),
+                           env={}, guards=(entry,))
+    monkeypatch.setattr(doctor, "_guard_launch", lambda *_a, **_k: launch)
+    row = doctor._acp_hook_guard_row(copilot.PROFILE)  # noqa: SLF001
+    assert row.state == "fail" and row.detail == copilot.guard_check(launch)
 
 
 # -- permissions -------------------------------------------------------------------------
@@ -173,6 +258,38 @@ def test_a_permission_no_guard_refuses_stays_the_persons(start):
     assert endpoint.wait(delivery.id, "ended", 0.3) is None or endpoint.interactions()
     endpoint.answer_interaction(one["interaction"], {"option": "allow_once"})
     assert "allow_once" in endpoint.wait(delivery.id, "ended", 10).answer
+
+
+def test_post_tool_maps_copilots_result_and_subagent(start, monkeypatch):
+    host, endpoint = start()
+    hooks = json.loads((host.endpoint.dir / copilot.PLUGIN / "hooks.json").read_text())["hooks"]
+    assert "PostToolUse" in hooks and host.tool_points()["after"] is True
+    seen = []
+    monkeypatch.setattr(endpoint, "after_tool",
+                        lambda tool, **kw: seen.append((tool, kw)) or "remember this")
+    reply = host.hook_server.answer({"event": "PostToolUse", "input": {
+        "session_id": "child-1", "agent_id": "child-1", "tool_name": "Write",
+        "tool_use_id": "u1", "tool_input": {"path": "w.txt"},
+        "tool_result": {"ok": True}}})
+    assert seen == [("Write", {"tool_use_id": "u1", "agent_id": "child-1",
+                                "tool_input": {"path": "w.txt"},
+                                "tool_response": {"ok": True}})]
+    assert json.loads(reply["line"])["additionalContext"] == "remember this"
+
+
+def test_a_stop_follow_up_is_not_sent_after_the_hook_is_lost(start, monkeypatch):
+    host, endpoint = start(guard=DENY, env={"FAKE_COPILOT_NO_STOP": "1"})
+    called = []
+
+    def stop(_facts):
+        called.append(True)
+        (host.endpoint.dir / copilot.PLUGIN / "hooks.json").unlink()
+        return "more"
+
+    monkeypatch.setattr(endpoint, "on_stop", stop)
+    delivery = endpoint.deliver("hello", by="test")
+    assert until(lambda: endpoint.is_gone)
+    assert called and endpoint.wait(delivery.id, "ended", 10).outcome == "error"
 
 
 # -- turns -------------------------------------------------------------------------------
@@ -305,7 +422,9 @@ def test_the_doctor_rows_name_the_workflow_gap_and_the_variable(tmp_path):
     assert [s for _, s, _ in copilot.doctor_rows({"COPILOT_HOME": str(tmp_path)})] == ["ok"] * 3
     (tmp_path / "settings.json").write_text('{"experimental": true}')
     rows = {name: (state, said) for name, state, said in copilot.doctor_rows(env)}
-    assert rows["ACP copilot workflows"] == ("warn", copilot.WORKFLOW_NOTE)
+    assert rows["ACP copilot workflows"][0] == "warn"
+    assert copilot.WORKFLOW_NOTE in rows["ACP copilot workflows"][1]
+    assert copilot.UNCHECKED in rows["ACP copilot workflows"][1]
     assert "COPILOT_ALLOW_ALL" in rows["ACP copilot asking"][1]
 
 

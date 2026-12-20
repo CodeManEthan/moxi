@@ -8,7 +8,8 @@
   run, and a session that loses them ends before its next prompt. Copilot's session events
   end a turn while an attached shell still runs. The removal, no-nested-agents and question
   mode guards cover Copilot. `moxi-turns-acp-host` takes `--mode`, `--keep-stricter`,
-  `--model` and `--agent-arg`, and reads back what it set.
+  `--model` and `--agent-arg`, and reads back what it set. A covered launch is refused when
+  workflow scripts can bypass the hooks. Copilot's post-tool hook runs after-tool rows.
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
   of turns' own for the launch, beside yours, and judge every tool call; a launch whose
   calls a guard covers is refused where they can't be placed, and a turn ends when none

@@ -541,7 +541,7 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
     for name in profiles.names():
         profile = profiles.get(name)
         if isinstance(profile.hooks, profiles.HookPath):
-            yield _acp_hook_guard_row(profile)
+            yield _acp_hook_guard_row(profile, settings)
         elif profile.guard_note is not None:
             yield _acp_guard_row(profile, unguarded.get(name, {}),
                                  plugin_judged.get(name, {}), settings)
@@ -550,8 +550,17 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
                 yield moxi_doctor.Row(MODULE, title, state, detail)
 
 
-def _acp_hook_guard_row(profile) -> moxi_doctor.Row:
+def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
     """Whether the guards see every call of a harness that takes turns' hooks here."""
+    if profile.guard_check is not None:
+        try:
+            launch = _guard_launch(profile, settings)
+            if (problem := profile.guard_check(launch)) is not None:
+                return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "fail", problem)
+        except Exception as exc:  # noqa: BLE001 -- a doctor reports a failed check
+            return moxi_doctor.Row(
+                MODULE, f"ACP {profile.name} guards", "fail",
+                f"the pre-launch guard check failed: {type(exc).__name__}: {exc}")
     here = sys.platform in profile.hooks.systems
     if here and profile.pre_tool_complete:
         systems = ", ".join({"darwin": "macOS", "linux": "Linux", "win32": "Windows"}

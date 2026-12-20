@@ -36,6 +36,8 @@ def say(text, agent=None):
 
 def hook(name, **given):
     """One hook's output, read as the real one reads it."""
+    if name == "Stop" and env.get("FAKE_COPILOT_NO_STOP"):
+        return {}
     out = {}
     for one in hooks.get(name, ()):
         done = subprocess.run([one["exec"], *one["args"]], capture_output=True, text=True,

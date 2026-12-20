@@ -127,7 +127,12 @@ tool's included, also when Copilot asks nobody. The host checks the plugin and p
 hook settings before it opens a session and before each prompt. A turn ends when Copilot
 says its main loop is idle, and a background subagent is listed until Copilot says the
 session is idle. `COPILOT_ALLOW_ALL` turns Copilot's asking off while the session still
-reports it on, so a launch that should ask is refused until you unset it.
+reports it on, so a launch that should ask is refused until you unset it. While a
+call-step guard covers Copilot, the launch is also refused before Copilot starts when
+workflow scripts are enabled in Copilot's settings, its feature-flags variable or the
+`acp.commands` words; the reason names the guard, the source and how to turn it off.
+Managed settings and GitHub-side rollout flags are not checked. Copilot's post-tool hook
+runs after-tool rows, including for a subagent, and carries the tool's input and result.
 
 OpenCode runs as `opencode acp`
 (tested on 1.19.5). The host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
