@@ -38,6 +38,8 @@
 - Where Grok or Muse has no store on the machine and nothing in the index, setup, the
   doctor and the text of `moxi memory status` don't mention it.
 - The doctor's `start` row asks only about harnesses turns has a start for.
+- Recall's session and start locks no longer give up a few ms before their timeout on
+  Windows under Python 3.13 and later.
 
 ## 0.1.1 (2026-12-18)
 
