@@ -1,0 +1,23 @@
+{
+  "tip": "40e7f7a8a33f30bc930d6c3e407c71fe88b0f080",
+  "base": "d9b4a98a63ca6db105b3d74ee45ab2f4f89b7180",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base d9b4a98a63ca6db105b3d74ee45ab2f4f89b7180",
+  "exit": 1,
+  "packages": {
+    "moxi": "failed",
+    "comms": "not run",
+    "moxi-dev": "not run",
+    "launcher": "not run",
+    "services": "not run"
+  },
+  "failed_ids": [
+    "names (MX3) packages/moxi/tests/test_store_claim.py"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "duration_s": 257,
+  "failure_text": {
+    "names (MX3) packages/moxi/tests/test_store_claim.py": "moxi-dev check: packages/moxi/tests/test_store_claim.py:167: MX3: database connection: database connection is bound as 'held'; use conn or <what>_conn\nmoxi-dev check: packages/moxi/tests/test_store_claim.py:269: MX3: environment mapping: binding 'environment' uses another word for the mapping; use env\nmoxi-dev check: packages/moxi/tests/test_store_claim.py:272: MX3: database connection: database connection is bound as 'held'; use conn or <what>_conn\nmoxi-dev check: packages/moxi/tests/test_store_claim.py:332: MX3: directory: definition 'test_site_folders_win_over_repository_and_symlink_shapes' uses folder or directory; name which directory as <what>_dir\nmoxi-dev check: packages/moxi/tests/test_store_claim.py:349: MX3: directory: definition 'test_a_git_folder_or_file_makes_a_checkout' uses folder or directory; name which directory as <what>_dir\nmoxi-dev check: packages/moxi/tests/test_store_claim.py:484: MX3: directory: definition 'test_each_site_folder_is_installed_also_under_a_home_that_is_a_repository' uses folder or directory; name which directory as <what>_dir\nmoxi-dev check: packages/moxi/tests/test_store_claim.py:488: MX3: directory: binding 'folders' uses folder or directory; name which directory as <what>_dir\nmoxi-dev check: packages/moxi/tests/test_store_claim.py:499: MX3: environment mapping: definition 'test_an_environment_at_a_checkouts_root_does_not_make_its_code_installed' uses another word for the mapping; use env\nmoxi-dev check: a static step failed, so the check stops before the packages' steps\nmoxi-dev check: commit 3dbc6d22f4da | packages: moxi, comms, moxi-dev, launcher, services | lock pass | tags pass | refs pass | names fail | ruff pass | renames pass | release pass | pronouns pass | machine pass | times pass | reads pass | stamps not run | web not run | sync not run | lint not run | no suites run | timed not run | durations none | temp disk | memory not capped (no systemd user manager) | total 255.8s | exit 1"
+  },
+  "notes": "Static step 'names' failed on 8 MX3 naming findings in packages/moxi/tests/test_store_claim.py, a file new in this build (not in base), so the check stopped before stamps/web/lint/suites: no test suites or browser tests ran (Chromium was ready via symlink 1248->1243). Other packages read 'not run'. git is 2.43.0 (git-core PPA blocked by proxy); npm ci succeeded."
+}
