@@ -23,13 +23,40 @@ from typing import Any, ClassVar
 #: the guard list at its tool calls. `after-tool`: an `after-tool` row's text reaches the
 #: model after the tool. `usage`: the session reports usage (Claude's readings, Codex's
 #: limits). `mcp-token`: the Codex host's `mcp.reload`. `environ`: the `environ` method.
+#: `reply-text`: listener events can carry the main loop's visible assistant text.
 #: `fork`: the `fork` method, a fork of the session's main loop. `keep`: the `keep` option
 #: of `deliver`, `fork` and `fork.continue`, and the `ack` method. `stale-agents`: the
 #: endpoint judges which `waiting` subagents are stale, and every reader of its agent list
 #: (`agents`, `facts.agents`, the busy checks) reads them `idle`.
-CAPABILITIES = ("deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
-                "compact", "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
-                "mcp-token", "environ", "fork", "keep", "stale-agents")
+CAPABILITIES = (
+    # keep-sorted start
+    "after-tool",
+    "agents",
+    "cancel",
+    "chat",
+    "clear",
+    "compact",
+    "deliver",
+    "environ",
+    "exit",
+    "fork",
+    "guards",
+    "interaction-guards",
+    "interactions",
+    "keep",
+    "mcp-token",
+    "only-if-idle",
+    "options",
+    "reply-text",
+    "shells",
+    "stale-agents",
+    "steer",
+    "stop-handler",
+    "stop-shells",
+    "turn-end",
+    "usage",
+    # keep-sorted end
+)
 
 #: The most names one `environ` call may ask.
 ENV_MAX_NAMES = 64
@@ -361,7 +388,8 @@ class TurnEnded(_Notification):
 
     `deliveries` holds every delivery the turn took: the opening one first (`opened`),
     then each steered one in the order taken (`steered`). `command` is as on
-    `TurnStarted`. `error` is the harness's one-line error when it supplied one.
+    `TurnStarted`. `error` is the harness's one-line error when it supplied one;
+    `stop_reason` is the ACP reason, or None on another transport.
     """
 
     METHOD = "turn.ended"
@@ -373,6 +401,10 @@ class TurnEnded(_Notification):
     deliveries: tuple[DeliveryRef, ...] = ()
     command: str | None = None
     error: str | None = None
+    stop_reason: str | None = None
+    synthetic: bool = False
+    error_kind: str | None = None
+    resets_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -382,6 +414,31 @@ class Gone(_Notification):
 
     METHOD = "session.gone"
     reason: str
+
+
+@dataclass(frozen=True)
+class InteractionOpened(_Notification):
+    """An interaction opened: `interaction` is its record as the host minted it."""
+
+    METHOD = "interaction.opened"
+    interaction: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class InteractionClosed(_Notification):
+    """An interaction closed: `interaction` is its record with `how` and `by` set."""
+
+    METHOD = "interaction.closed"
+    interaction: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ChatItems(_Notification):
+    """Changed chat items after ``cursor``'s preceding value."""
+
+    METHOD = "chat.items"
+    items: tuple[dict[str, Any], ...] = ()
+    cursor: int = 0
 
 
 # -- values -----------------------------------------------------------------------------
@@ -425,6 +482,8 @@ class Facts(_Value):
     ended_at: float | None = None
     box: str | None = None
     live_error: str | None = None
+    #: The count of open interactions; None where the session has none to count.
+    interactions: int | None = None
 
 
 @dataclass(frozen=True)
@@ -531,18 +590,22 @@ class Ended(_Value):
     ref: str | None = None
     answer: str | None = None
     error: str | None = None
+    synthetic: bool = False
+    error_kind: str | None = None
+    resets_at: float | None = None
 
 
 @dataclass(frozen=True)
 class Ran(_Value):
     """A session command ran. After `clear`, `new_session_id` is the new session's id;
     after `compact`, None. `shells` reports the stop of a command given `stop_shells`, and
-    is None without it."""
+    is None without it. `warning` is the warning an `exit` carried, or None."""
 
     KIND = "ran"
     _NESTED = {"shells": Shells}
     new_session_id: str | None = None
     shells: Shells | None = None
+    warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -560,9 +623,11 @@ class Failed(_Value):
 class Passed(_Value):
     """The wire's answer to an `exit` the harness's gate let through. It is not a result a
     caller sees: the library turns it into `Ran` once the harness process is gone, or
-    `Failed("not-exited")` when it still runs after the bound."""
+    `Failed("not-exited")` when it still runs after the bound. `warning` is the warning
+    the exit carried, which that `Ran` keeps, or None."""
 
     KIND = "passed"
+    warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -685,6 +750,16 @@ class SessionEvent:
     #: visible assistant text in the current turn so far, read live from the harness;
     #: None when no row asked, there is no visible text yet, or the harness gives none.
     reply_text: str | None = None
+    #: On `interaction`: the interaction's record as it opened, or as it closed.
+    interaction: dict[str, Any] | None = None
+    #: On `turn`, for a session that owes a report: true while its report is still on
+    #: its way to the parent (held with its invocation open, or accepted and posting),
+    #: false once the duty has ended; None for a session that owes none.
+    report_held: bool | None = None
+    #: On `ready` of an ACP host: its initialize detail (the selected protocol
+    #: version, its agent info, its capability names, its auth method ids and its
+    #: sign-in kind), as the host read it; None for every other harness.
+    acp_initialize: dict[str, Any] | None = None
 
 
 #: How a prompt waits for a child it fired: not at all, up to `wait_s`, or until the
@@ -701,8 +776,10 @@ class Fired:
     else `wait_s`; `lifetime`, `until-report` (a newer firing of the same child supersedes
     an open one) or `with-parent`; `delivery`, `with-prompt` or `while-running`, and
     `late_report`, where a `with-prompt` report that arrives after its prompt has gone
-    goes. turns registers the invocation whatever the hold, and keeps the prompt until
-    each hold has ended."""
+    goes; `life_s`, the open invocation's bound from `launched`; and `lost_notice`, the
+    line the session is told in place of turns' own when the invocation ends with no
+    report placed (empty for turns' own). turns registers the invocation whatever the
+    hold, and keeps the prompt until each hold has ended."""
 
     invocation: str
     child: str
@@ -712,6 +789,19 @@ class Fired:
     lifetime: str = "until-report"
     delivery: str = "while-running"
     late_report: str = "at-once"
+    #: Once `launched` arrives, how long the invocation may stay open; None for no bound.
+    life_s: float | None = None
+    lost_notice: str = ""
+
+
+@dataclass(frozen=True)
+class KeptText:
+    """A `start` listener's answer for text the start context keeps whole, in place of
+    plain text (or in a list beside it): turns takes every kept text's length off the
+    start total first, in list order, and shares what is left over the entries' plain
+    texts. A kept text is cut only when the kept texts together pass the total."""
+
+    text: str
 
 
 _KINDS: dict[str, type[_Value]] = {
@@ -719,7 +809,19 @@ _KINDS: dict[str, type[_Value]] = {
                               Passed, StopFacts)}
 
 _METHODS: dict[str, type[_Notification]] = {
-    cls.METHOD: cls for cls in (Ready, TurnStarted, TurnSteered, TurnEnded, Gone)}
+    cls.METHOD: cls for cls in (
+        # keep-sorted start
+        ChatItems,
+        Gone,
+        InteractionClosed,
+        InteractionOpened,
+        Ready,
+        TurnEnded,
+        TurnStarted,
+        TurnSteered,
+        # keep-sorted end
+    )
+}
 
 #: The notifications a `watch` connection carries, in no particular order.
 NOTIFICATIONS = tuple(_METHODS)
@@ -747,17 +849,69 @@ def from_notification(method: str, params: Any):
         raise ValueError(f"malformed {method} notification: {exc}") from None
 
 
-__all__ = ["CAPABILITIES", "ENV_MAX_NAMES", "MCP_SETTLE_S", "OUTCOMES",
-           "DELIVERY_REFUSALS", "COMMAND_REFUSALS",
-           "READY_SOURCES", "COMMANDS", "COMMAND_WAIT_S", "STOP_SHELLS_WAIT_S",
-           "DELIVERY_HOW", "AGENT_KINDS", "AGENT_STATES",
-           "BUSY_STATES", "BOX_STATES", "LIVE_ERRORS", "REF_MAX_BYTES", "ERROR_GONE",
-           "ERROR_CAPABILITY",
-           "ERROR_STOP_HANDLER_TAKEN", "ERRORS", "REFUSED_GONE", "LOST_UNTIED",
-           "LOST_EXPIRED", "LOST_UNKNOWN", "LOST_UNANSWERED", "LOST_DENIED", "LOST_GONE",
-           "FAILED_UNANSWERED",
-           "FAILED_TIMEOUT", "SHELL_UNLISTED", "NOTIFICATIONS", "check_ref",
-           "DeliveryRef", "OpenTurn", "Agent", "LeftShell", "Shells", "Ready",
-           "TurnStarted", "TurnSteered", "TurnEnded", "Gone", "Facts", "Agents", "Started",
-           "Refused", "Lost", "Ended", "Ran", "Failed", "Passed", "StopFacts",
-           "SessionEvent", "HOLDS", "Fired", "from_wire", "from_notification"]
+__all__ = [
+    # keep-sorted start
+    "AGENT_KINDS",
+    "AGENT_STATES",
+    "Agent",
+    "Agents",
+    "BOX_STATES",
+    "BUSY_STATES",
+    "CAPABILITIES",
+    "COMMANDS",
+    "COMMAND_REFUSALS",
+    "COMMAND_WAIT_S",
+    "ChatItems",
+    "DELIVERY_HOW",
+    "DELIVERY_REFUSALS",
+    "DeliveryRef",
+    "ENV_MAX_NAMES",
+    "ERRORS",
+    "ERROR_CAPABILITY",
+    "ERROR_GONE",
+    "ERROR_STOP_HANDLER_TAKEN",
+    "Ended",
+    "FAILED_TIMEOUT",
+    "FAILED_UNANSWERED",
+    "Facts",
+    "Failed",
+    "Fired",
+    "Gone",
+    "HOLDS",
+    "InteractionClosed",
+    "InteractionOpened",
+    "KeptText",
+    "LIVE_ERRORS",
+    "LOST_DENIED",
+    "LOST_EXPIRED",
+    "LOST_GONE",
+    "LOST_UNANSWERED",
+    "LOST_UNKNOWN",
+    "LOST_UNTIED",
+    "LeftShell",
+    "Lost",
+    "MCP_SETTLE_S",
+    "NOTIFICATIONS",
+    "OUTCOMES",
+    "OpenTurn",
+    "Passed",
+    "READY_SOURCES",
+    "REFUSED_GONE",
+    "REF_MAX_BYTES",
+    "Ran",
+    "Ready",
+    "Refused",
+    "SHELL_UNLISTED",
+    "STOP_SHELLS_WAIT_S",
+    "SessionEvent",
+    "Shells",
+    "Started",
+    "StopFacts",
+    "TurnEnded",
+    "TurnStarted",
+    "TurnSteered",
+    "check_ref",
+    "from_notification",
+    "from_wire",
+    # keep-sorted end
+]

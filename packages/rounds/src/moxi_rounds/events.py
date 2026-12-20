@@ -281,6 +281,16 @@ TYPES = _types(
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
                "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",
                "carried", "precheck")),
+    # The proof run of a stage's target systems was read at its build's tip: the
+    # stage, the tip (`commit`) and its merge-base with the target, the target
+    # `systems`, the proof run's id (`run`), branch (`ref`) and `url` (each None with no
+    # proof run), the reference branch (`reference`) and the reference run's id
+    # (`reference_run`, None with none), and for each system its `reading`, its `own`
+    # failures and its `excused` ones (`readings`).
+    EventType("systems.read",
+              ("stage", "commit", "merge_base", "systems", "run", "ref", "url",
+               "reference", "reference_run", "readings"),
+              required=("stage", "commit", "merge_base", "systems", "readings")),
     # The render command ran for a build: the stage, where the set was shot (`shot_at`:
     # `tip`, or `base` for the pages as they were before the build), the argv run, the
     # tip read before it ran, the exit code, the set's folder, how many pages its index
@@ -326,9 +336,14 @@ TYPES = _types(
     EventType("decision.raised", ("id", "record", "by"), required=("id", "record", "by")),
     # A switch was recorded: its id (`N<n>`), the config `key` it sets as
     # `MODULE:KEY` or, with no key, `what` it is, `how` it is turned on, who it `needs`
-    # (`lead` or `operator`), the `stage` it lands with, and `install` when the core
-    # read its key as an install question.
-    EventType("switch.recorded", ("id", "key", "what", "how", "needs", "stage", "install"),
+    # (`lead` or `operator`, or `director` for an install step rounds records at
+    # finish), the `stage` it lands with, and `install` when the core read its key as
+    # an install question. An install step also carries its `kind` (`install`), the
+    # `landing`, the build's `repo`, and the finishing environment's `prefix` and
+    # `host`.
+    EventType("switch.recorded",
+              ("id", "key", "what", "how", "needs", "stage", "install", "kind",
+               "landing", "repo", "prefix", "host"),
               required=("id", "how", "needs")),
     # A switch was said again: the `stage` attached, `how` or `needs` restated, and
     # `install` when the core read its key as an install question.
@@ -358,9 +373,9 @@ TYPES = _types(
     # A build's finish completed at this tip; `first_commit_at` is when the build's first
     # commit past its base was committed, written where git gave it.
     EventType("finish.done", ("stage", "tip", "first_commit_at")),
-    # A finish at this tip left one thing behind: `what` it is (`worktree`, `scratch`
-    # or `branch`), `where` (the folder, or the branch's name) and `why`, in the words
-    # the finish said it with.
+    # A finish at this tip left one thing behind: `what` it is (`worktree`, `scratch`,
+    # `shots` or `branch`), `where` (the folder, or the branch's name) and `why`, in the
+    # words the finish said it with.
     EventType("finish.kept", ("stage", "tip", "what", "where", "why"),
               required=("stage", "what", "where", "why")),
     # A build of a queue project joined its repo's queue at its tip `tip`, the target's

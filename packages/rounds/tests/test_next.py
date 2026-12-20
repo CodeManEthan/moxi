@@ -625,6 +625,59 @@ def warned(capsys, what: str) -> list[dict]:
     return [one for one in found["warnings"] if one["what"] == what]
 
 
+@pytest.fixture
+def web_build(git_repo, tmp_path, write_config, capsys):
+    """`web_build(config="")`: B1 of a round in `fix`, commissioned in proj-a, whose
+    root is the test's git repo, under `config`. Gives the git repo of its worktree."""
+    from moxi import cli
+    from moxi_rounds import commissioning
+
+    assert cli.main(["projects", "add", "proj-a", "--root", str(git_repo.root)]) == 0
+    assert cli.main(["projects", "set", "proj-a", "--notes-root",
+                     str(tmp_path / "notes")]) == 0
+
+    def make(config: str = ""):
+        write_config(config)
+        opening.open_round(ROUND, description="a placeholder round", by="planner",
+                           flow="fix")
+        path = log.round_log(tmp_path / "notes" / "rounds" / "a-round")
+        log.append(path, "stage.declared",
+                   {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+                   by="planner")
+        made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+        capsys.readouterr()
+        return type(git_repo)(made.worktree)
+
+    return make
+
+
+def test_a_build_that_changes_web_files_with_no_render_command_is_warned_of(
+        web_build, capsys):
+    work = web_build()
+    assert warned(capsys, next_step.RENDER_UNJUDGED) == []
+
+    work.commit("page.html", "<p>a page</p>")
+
+    [one] = warned(capsys, next_step.RENDER_UNJUDGED)
+    assert one["text"] == ("B1 changes web files and proj-a sets no render.command, so no "
+                           "agent looks at its pages")
+    assert "set projects.proj-a.render.command" in one["fix"]
+    assert f"warning: {one['text']}" in run(capsys, "next", ROUND)
+
+
+def test_a_build_that_changes_no_web_file_is_not_warned_of(web_build, capsys):
+    web_build().commit("tool.py", "print('a tool')")
+
+    assert warned(capsys, next_step.RENDER_UNJUDGED) == []
+
+
+def test_a_build_commissioned_with_a_render_command_is_not_warned_of(web_build, capsys):
+    web_build('[projects.proj-a.render]\ncommand = ["./shoot", "{shots}"]\n').commit(
+        "page.html", "<p>a page</p>")
+
+    assert warned(capsys, next_step.RENDER_UNJUDGED) == []
+
+
 def test_a_design_edited_since_it_was_frozen_is_warned_of(round_dir, capsys):
     fold(round_dir)
     assert warned(capsys, "design-changed") == []

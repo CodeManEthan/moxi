@@ -1,7 +1,8 @@
 """Recognising a launched session that has stopped taking input.
 
 An unanswered input is an expiry clear that ended unconfirmed, a relaunch exit that
-ended ``not-exited`` at ``no-dialog``, or a self relaunch's note that was lost or
+found no dialog, or a dialog it could not answer, and did not exit (``not-exited`` at
+``no-dialog`` or ``dialog-unmatched``), or a self relaunch's note that was lost or
 unconfirmed.  Two unanswered inputs after the newest model request of the session or
 one of its subagents mark the session stuck.
 
@@ -29,6 +30,9 @@ UNSCANNED = "[REDACTED:unscanned]"
 UNCONFIRMED = frozenset({"timeout", "unanswered"})
 NOTE_UNANSWERED = frozenset({"lost", "unconfirmed"})
 NO_DIALOG = "no-dialog"
+DIALOG_UNMATCHED = "dialog-unmatched"
+#: The words of a relaunch ended ``not-exited`` that count as an unanswered input.
+EXIT_UNANSWERED = frozenset({DIALOG_UNMATCHED, NO_DIALOG})
 KIND = "stuck"
 
 
@@ -65,7 +69,8 @@ def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
     """Read the unanswered inputs of ``session_id`` after its newest model request.
 
     ``unknown`` when cache is absent, older than ``last_requests``, or its read is not
-    ``read``.  No caller acts on an unknown reading.
+    ``read``.  No caller acts on an unknown reading.  A session whose host reports its
+    cache (OpenCode's) is read with the database the host reports, ``cache_source``.
     """
     api = _cache_api() if cache is LOOK else cache
     last_requests = getattr(api, "last_requests", None)
@@ -81,6 +86,10 @@ def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
     root = recycle.claude_projects(api, row)
     if root is not None:
         options["projects_root"] = root
+    if recycle.CACHE_ROOTS.get(row.harness) == "host":
+        source = recycle.host_report(session_id).get("cache_source")
+        if source is not None:
+            options["cache_source"] = source
     try:
         requests = last_requests(row.harness, session_id, **options)
     except Exception as exc:  # noqa: BLE001 -- an unread request history acts on nothing
@@ -117,6 +126,14 @@ def after(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_i
     if setting != "off":
         _tell(conn, row, session_id, run_id, found, setting, comms=comms,
               current=current)
+    if setting == "restart":
+        from . import job, outside
+
+        outside.restart(conn, row, session_id, reading=found,
+                        cache=job.LOOK if cache is LOOK else cache,
+                        slots_api=job.LOOK if slots_api is LOOK else slots_api,
+                        comms=job.LOOK if comms is LOOK else comms,
+                        current=current, now=now)
     return found
 
 
@@ -124,7 +141,7 @@ def run_has_input(run: store.Run, events: Sequence[store.RunEvent]) -> bool:
     """Whether an ended relaunch run carries an unanswered input."""
     if run.kind != "relaunch" or run.open:
         return False
-    if run.outcome == "not-exited" and run.word == NO_DIALOG:
+    if run.outcome == "not-exited" and run.word in EXIT_UNANSWERED:
         return True
     return run.mode == "self" and any(
         event.kind == "note" and event.detail.get("verdict") in NOTE_UNANSWERED
@@ -148,11 +165,11 @@ def _inputs(conn: sqlite3.Connection, row: store.LaunchRow,
                                   Input("clear", run.run_id, event.at, run.word)))
             if run.kind != "relaunch":
                 continue
-            if run.outcome == "not-exited" and run.word == NO_DIALOG:
+            if run.outcome == "not-exited" and run.word in EXIT_UNANSWERED:
                 event = next((event for event in events if event.kind == "exit"), None)
                 if event is not None:
                     marks.append((event.at, event.id,
-                                  Input("exit", run.run_id, event.at, NO_DIALOG)))
+                                  Input("exit", run.run_id, event.at, run.word)))
             if run.mode == "self":
                 for event in events:
                     verdict = str(event.detail.get("verdict") or "")
@@ -165,15 +182,18 @@ def _inputs(conn: sqlite3.Connection, row: store.LaunchRow,
 
 def _marked(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
             newest_request_at: float | None) -> bool:
-    for request_id in store.chain(conn, row.request_id):
-        for run in store.runs(conn, request_id=request_id):
-            if run.session_id != session_id:
-                continue
-            if any(event.kind == KIND and (newest_request_at is None
-                                           or _epoch(event.at) > newest_request_at)
-                   for event in store.run_events(conn, run.run_id)):
-                return True
-    return False
+    marks = conn.execute(
+        "WITH RECURSIVE chain(id) AS (SELECT ? UNION "
+        "SELECT CASE n.k WHEN 0 THEN l.relaunch_of ELSE l.resume_of END "
+        "FROM launches l JOIN chain c ON l.request_id = c.id "
+        "CROSS JOIN (SELECT 0 AS k UNION ALL SELECT 1) n "
+        "WHERE (CASE n.k WHEN 0 THEN l.relaunch_of ELSE l.resume_of END) IS NOT NULL) "
+        "SELECT e.at FROM chain c JOIN runs r ON r.request_id = c.id "
+        "JOIN run_events e ON e.run_id = r.run_id "
+        "WHERE r.session_id = ? AND e.kind = ?",
+        (row.request_id, session_id, KIND))
+    return any(newest_request_at is None or _epoch(at) > newest_request_at
+               for (at,) in marks)
 
 
 def _pane(row: store.LaunchRow, slots_api: Any, secrets_api: Any) -> dict[str, Any]:
@@ -295,6 +315,8 @@ def _words(exc: BaseException) -> str:
 
 __all__ = [
     # keep-sorted start
+    "DIALOG_UNMATCHED",
+    "EXIT_UNANSWERED",
     "Input",
     "KIND",
     "LOOK",

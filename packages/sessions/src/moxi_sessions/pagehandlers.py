@@ -32,8 +32,8 @@ the `error` sentence.
 **The home folder.** The list's answer and an opened session's carry `home`, the home
 folder of the account this server runs as (`Path.home()`), so the page can word a folder
 under it with `~`. It is null when the account has no home folder to name. An opened
-session's answer also carries `today`, the server's local date, as the list's does, so
-the header over a transcript can say a time's day from that one answer.
+session's answer also carries `today`, the date in the time settings' zone, as the list's
+does, so the header over a transcript can say a time's day from that one answer.
 
 **Finding the session.** `find(harness, session)` asks the harness's root as this server's
 environment and sessions' config give it; the page server runs in the browser shell's
@@ -151,6 +151,11 @@ def _before(harness: str, before: str | None) -> Any:
 
 
 # -- the reads ------------------------------------------------------------------------------
+
+def phone(call: Any) -> dict[str, Any]:
+    """`GET /api/phone`: nothing private; its gateway flag mounts the page for a phone."""
+    return {"shape": SHAPE}
+
 
 def window(call: Any) -> dict[str, Any]:
     """`GET /api/window?harness=&session=[&agent=][&turns=][&before=]`: the session's last
@@ -416,7 +421,7 @@ def session(call: Any) -> dict[str, Any]:
         raise lb.Refused(f"the list holds no {harness} session {name}: a subagent, or a "
                          "thread another thread started, is not in the list")
     out = {"shape": SHAPE, **_row(opened), "reply": cut_message(opened["reply"]),
-           "today": lists.local_day(now), "home": _home()}
+           "today": lists.shown_day(now), "home": _home()}
     _place([out])
     if opened["subagents"] is not None:
         out["subagents"] = [
@@ -461,7 +466,7 @@ def projects(call: Any) -> dict[str, Any]:
     and loses no count, so the route still answers `up`; so does a harness that is not
     on the machine, which has no sessions."""
     recent_s, now = _recent_s(), time.time()
-    out: dict[str, Any] = {"shape": SHAPE, "now": now, "today": lists.local_day(now),
+    out: dict[str, Any] = {"shape": SHAPE, "now": now, "today": lists.shown_day(now),
                            "home": _home(), "recently_s": recent_s, "state": UP,
                            "detail": None, "projects": [], "folders": [], "more": 0}
     found = modules.load("projects", interface=PROJECTS_INTERFACE)
@@ -520,5 +525,5 @@ def _log_unread_once(unread: list[dict[str, Any]]) -> None:
 
 
 __all__ = ["PROJECTS_INTERFACE", "PROJECTS_OFF", "PROJECTS_UNREADABLE",
-           "SESSIONS_UNREADABLE", "work_dirs", "listing", "more", "projects", "session",
+           "SESSIONS_UNREADABLE", "phone", "work_dirs", "listing", "more", "projects", "session",
            "subagents", "view_row", "window"]

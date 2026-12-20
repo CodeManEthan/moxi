@@ -12,7 +12,7 @@ to the build (`_gated`), with a line saying it runs before the check; the one wa
 question reaches the operator (through the lead); the switch verb, for a setting the
 build adds that is off by default (`_switch_line`); who finishes and what must be true
 first; for a stage that names `systems`, each target system with the test machine the
-fix is proved on and the lead's push of the repo's `ci.full_ref` ref before finish
+fix is proved on and the lead's push of the tip's proof ref before finish
 (`_systems_line`); what the build step reads; the rulings
 the build follows, each with the operator's words kept with it and the question or
 decision it answers; the stage's slices; the operator's skips that reach it; the round's
@@ -32,10 +32,12 @@ one. Nothing else from the register is in the block.
 **The target systems line** names, for each system, the first test machine of that
 system the machines record holds and reaches over ssh, read as the block is printed
 (`settings.target_machine`); with machines not installed, its record unreadable or no
-such machine, the line leaves the machine out. It ends with the lead's push of the tip,
-before finish, to the repo's `ci.full_ref` template with `{branch}` filled in
-(`ci.ref_for`); a repo whose `ci` names no `full_ref`, or that declares no `ci`, gets no
-push clause.
+such machine, the line leaves the machine out. It ends with the lead's push of the
+checked tip, before finish, to its proof ref: the repo's `ci.full_ref` prefix, then
+`<B12>-<branch>`, `<B12>` the first 12 hex digits of the tip's merge-base with the
+target (`system_check.proof_ref`), and says that `moxi rounds check` prints the
+commands; a repo whose `ci` names no `full_ref`, or that declares no `ci`, gets no push
+clause.
 
 **What the lead is told** after the block, by the same call that commissioned the
 build, is each standing ruling that stands, names the stage's repo in its scope and is
@@ -56,8 +58,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (answering, builds, checklist, corrections, flows, rebuilding, render_step,
-               ruling, skips, stages, tracing)
+from . import (answering, builds, checklist, corrections, flows, places, rebuilding,
+               render_step, ruling, skips, stages, tracing)
 from . import settings as own
 from . import state as states
 
@@ -186,8 +188,8 @@ def _systems_line(stage: states.Stage | None, settings, repo: str,
                   branch: str) -> list[str]:
     """The line for a stage that names `systems`: each system, with the test machine the
     machines record gives it, where it gives one, and, where the repo's `ci` names a
-    `full_ref`, the lead's push of the tip to that template filled with `branch` before
-    finish; nothing for a stage that names none."""
+    `full_ref`, the lead's push of the checked tip to its proof ref, that template's
+    prefix then `<B12>-<branch>`, before finish; nothing for a stage that names none."""
     from . import ci
 
     if stage is None or not stage.systems:
@@ -199,8 +201,10 @@ def _systems_line(stage: states.Stage | None, settings, repo: str,
         parts.append(f"{system}: prove the fix{where} with moxi remote run")
     declared = ci.declared(settings, repo)
     if declared is not None and declared.full_ref is not None:
-        parts.append(f"before finish your lead pushes "
-                     f"{ci.ref_for(declared.full_ref, branch)} at your tip")
+        parts.append(f"before finish your lead pushes your checked tip to "
+                     f"{ci.ref_for(declared.full_ref, f'<B12>-{branch}')}, <B12> its "
+                     "merge-base's first 12 hex digits; moxi rounds check prints the "
+                     "commands")
     return [f"target systems: {'; '.join(parts)}"]
 
 
@@ -281,7 +285,7 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
         f"repo {repo}   branch {branch}   base {base[:7]}   target {target}",
         f"worktree {worktree}",
         f"scratch  {scratch}",
-        "         (logs and probes only: removed when the build ends)",
+        f"         (logs and probes only: {places.SCRATCH_RULE})",
         *(_brought_line(one) for one in brought),
         f"you run {_NUMBERS.get(len(commands), len(commands))} commands, from the "
         f"worktree: {', '.join(commands)}",

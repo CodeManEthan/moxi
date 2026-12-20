@@ -25,7 +25,7 @@ import pytest
 from moxi import exit as codes
 from moxi import proc
 
-from moxi_dev import check, stamp, temp, testing
+from moxi_dev import check, release, stamp, tags, temp, testing
 from moxi_dev.testing import can_symlink, need_symlinks, wait_for
 from test_release import METADATA, release_files
 
@@ -393,6 +393,62 @@ def test_another_dev_group_edge_still_picks(dev_repo):
     assert picked(dev_repo) == ["ui", "connector"]
 
 
+# Dependency groups at the end and in the middle of a chain: cache's group takes launcher,
+# the core's takes cache, and comms names cache in an extra and in a group.
+EDGE_LAYOUT = {
+    "moxi": ("moxi", [], {}, {"dev": ["moxi-cache"]}),
+    "launcher": ("moxi-launcher", ["moxi"], {}, {}),
+    "rounds": ("moxi-rounds", ["moxi", "moxi-launcher"], {}, {}),
+    "cloud": ("moxi-cloud", ["moxi"], {"rounds": ["moxi-rounds"]}, {}),
+    "cache": ("moxi-cache", ["moxi"], {}, {"dev": ["moxi-launcher"]}),
+    "comms": ("moxi-comms", ["moxi"], {"cache": ["moxi-cache"]}, {"dev": ["moxi-cache"]}),
+    "notes": ("moxi-notes", ["moxi", "moxi-comms"], {}, {}),
+    "slots": ("moxi-slots", ["moxi"], {}, {}),
+}
+
+
+@pytest.fixture
+def edges(tmp_path):
+    write_workspace(tmp_path, EDGE_LAYOUT)
+    packages = check.load_workspace(tmp_path)
+
+    def of(name: str) -> list[str]:
+        return [p.dir for p in check.pick(packages, [f"packages/{name}/x.py"],
+                                          with_dependents=True)]
+
+    return of
+
+
+def test_a_package_reached_by_its_dev_group_is_picked_and_its_dependents_are_not(edges):
+    # cache by its dev group; not comms, which takes cache, nor the core, whose dev group
+    # takes it and which every package depends on.
+    assert "cache" in edges("launcher")
+    assert not {"moxi", "comms", "notes", "slots"} & set(edges("launcher"))
+
+
+def test_dependencies_and_extras_carry_a_change_on(edges):
+    assert edges("launcher") == ["launcher", "rounds", "cloud", "cache"]
+
+
+def test_a_package_named_by_an_extra_and_a_dev_group_carries_a_change_on(edges):
+    assert edges("cache") == ["moxi", "cache", "comms", "notes"]
+
+
+def test_a_dev_group_naming_a_package_reached_through_others_is_picked(edges):
+    # A change to the core reaches launcher by a dependency, whatever else names it.
+    assert edges("moxi") == list(EDGE_LAYOUT)
+    assert edges("rounds") == ["rounds", "cloud"]
+
+
+def test_the_two_kinds_of_edge_are_read_apart(tmp_path):
+    write_workspace(tmp_path, EDGE_LAYOUT)
+    read = {p.dir: (p.requires, p.dev_requires) for p in check.load_workspace(tmp_path)}
+    assert read["moxi"] == (frozenset(), {"moxi-cache"})
+    assert read["cache"] == ({"moxi"}, {"moxi-launcher"})
+    assert read["cloud"] == ({"moxi", "moxi-rounds"}, frozenset())
+    assert read["comms"] == ({"moxi", "moxi-cache"}, frozenset())
+
+
 def test_with_every_dev_group_naming_the_check_its_change_picks_every_package(dev_repo):
     commit_file(dev_repo, "packages/moxi-dev/x.py")
     assert picked(dev_repo) == list(DEV_LAYOUT)
@@ -498,10 +554,10 @@ def test_requirement_names_are_normalized():
     assert check.requirement_name("  ") is None
 
 
-def declared_dependents(root: Path, dist: str) -> set[str]:
-    """The folders of `dist`'s package and of every package that declares an edge to one
-    of them, directly or through another: its dependencies, extras and dependency groups,
-    read from each member's pyproject.toml. An edge to the check counts for nothing."""
+def declared_edges(root: Path) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """The edges each member's pyproject.toml declares to another member, read here apart
+    from the check, as folders: those of its dependencies and extras, and those only its
+    dependency groups name. An edge to the check counts for nothing."""
     members = tomllib.loads((root / "pyproject.toml").read_text())[
         "tool"]["uv"]["workspace"]["members"]
 
@@ -509,27 +565,39 @@ def declared_dependents(root: Path, dist: str) -> set[str]:
         return re.sub(r"[-_.]+", "-", re.split(r"[\s\[;<>=!~(@,]", requirement.strip(),
                                                maxsplit=1)[0]).lower()
 
-    dists, edges = {}, {}
-    for member in members:
-        data = tomllib.loads((root / member / "pyproject.toml").read_text())
+    read = {Path(member).name: tomllib.loads((root / member / "pyproject.toml").read_text())
+            for member in members}
+    dirs = {name(data["project"]["name"]): package_dir
+            for package_dir, data in read.items()}
+    run, dev = {}, {}
+    for package_dir, data in read.items():
         project = data["project"]
         strings = list(project.get("dependencies", []))
         for extra in project.get("optional-dependencies", {}).values():
             strings += extra
-        for group in data.get("dependency-groups", {}).values():
-            strings += [entry for entry in group if isinstance(entry, str)]
-        package_dir = Path(member).name
-        dists[package_dir] = name(project["name"])
-        edges[package_dir] = {name(s) for s in strings} - {"moxi-dev", dists[package_dir]}
-    reached = {package_dir for package_dir, own in dists.items() if own == dist}
-    grew = True
-    while grew:
-        grew = False
-        for package_dir, needs in edges.items():
-            if package_dir not in reached and needs & {dists[f] for f in reached}:
-                reached.add(package_dir)
-                grew = True
+        grouped = [entry for group in data.get("dependency-groups", {}).values()
+                   for entry in group if isinstance(entry, str)]
+        own = {"moxi-dev", name(project["name"])}
+        run[package_dir] = {dirs[n] for n in set(map(name, strings)) - own if n in dirs}
+        dev[package_dir] = {dirs[n] for n in set(map(name, grouped)) - own
+                            if n in dirs} - run[package_dir]
+    return run, dev
+
+
+def reached_by(edges: dict[str, set[str]], start: set[str]) -> set[str]:
+    """`start` and every folder with an edge to one of them, directly or through another."""
+    reached = set(start)
+    while more := {one for one, needs in edges.items() if needs & reached} - reached:
+        reached |= more
     return reached
+
+
+def declared_dependents(root: Path, package_dir: str) -> set[str]:
+    """The folder, every one that reaches it by dependencies and extras, and each whose
+    dependency groups name one of those."""
+    run, dev = declared_edges(root)
+    reached = reached_by(run, {package_dir})
+    return reached | {one for one, needs in dev.items() if needs & reached}
 
 
 def test_the_real_workspace_picks_by_the_same_rule():
@@ -545,7 +613,7 @@ def test_the_real_workspace_picks_by_the_same_rule():
     assert {"moxi", "sessions", "turns", "cache", "comms", "moxi-dev"} <= set(dirs)
     # A root path a package's tests read picks that package and its dependents, not every
     # package; the rest of .github none.
-    memory_dependents = declared_dependents(REPO, "moxi-memory")
+    memory_dependents = declared_dependents(REPO, "memory")
     assert "memory" in memory_dependents
     assert set(of("README.md")) == memory_dependents
     assert "publishing" in of(".github/workflows/release.yml")
@@ -556,20 +624,47 @@ def test_the_real_workspace_picks_by_the_same_rule():
     # A sessions change picks sessions and every package that declares an edge to a
     # picked one, read here from the pyproject files themselves, so a dev group that
     # gains a member moves the expected set with it.
-    sessions_dependents = declared_dependents(REPO, "moxi-sessions")
+    sessions_dependents = declared_dependents(REPO, "sessions")
     assert {"sessions", "cache", "usage", "memory"} <= sessions_dependents
     assert set(of("packages/sessions/src/moxi_sessions/__init__.py")) == (
         sessions_dependents)
     assert of("packages/moxi/src/moxi/__init__.py") == dirs
     assert of("packages/moxi-dev/src/moxi_dev/check.py") == dirs
     assert of("uv.lock") == dirs
-    # A turns change picks its declared dependents, which may reach every package through
-    # a dev-group edge from the core package. Every package lists moxi-dev in its dev
-    # group, so only the edges to it would have carried publishing to every package.
+    # Every package lists moxi-dev in its dev group, so only the edges to it would have
+    # carried publishing to every package.
     assert set(of("packages/turns/src/moxi_turns/__init__.py")) == declared_dependents(
-        REPO, "moxi-turns")
+        REPO, "turns")
     assert len(of("packages/publishing/src/moxi_publishing/__init__.py")) < len(dirs)
     assert "connector" in of("packages/ui/src/moxi_ui/__init__.py")
+
+
+def test_only_what_lies_past_a_dependency_group_is_left_out_of_the_real_pick():
+    """For a change in each package of this repository, the pick against the one that
+    follows every edge, dependency groups too, from package to package. Each package left
+    out has no dependency or extra that leads to the change, and is reached only past a
+    package whose dependency group names one the pick followed."""
+    packages = _real_workspace()
+    run, dev = declared_edges(REPO)
+    every_edge = {one: run[one] | dev[one] for one in run}
+    for package in packages:
+        if package.dist == check.CHECK_DIST:
+            continue    # a change there picks every package
+        changed = package.dir
+        chosen = {p.dir for p in check.pick(packages, [f"packages/{changed}/src/x.py"],
+                                            with_dependents=True)}
+        carried = reached_by(run, {changed})
+        assert carried <= chosen, changed
+        # The dependency-group edges the pick stops at, `package -> what its group names`.
+        stops = {f"{one} -> {needed}" for one in chosen - carried
+                 for needed in dev[one] & carried}
+        past = reached_by(every_edge, {changed}) - chosen
+        assert not past or stops, changed
+        # With those edges taken away nothing past them is reached, so each package left
+        # out was reached through one of them.
+        cut = {one: {needed for needed in needs if f"{one} -> {needed}" not in stops}
+               for one, needs in every_edge.items()}
+        assert reached_by(cut, {changed}) == carried, (changed, sorted(past), sorted(stops))
 
 
 EVERY = "every package"
@@ -1268,7 +1363,7 @@ def _no_whole_tree_step(monkeypatch):
     """Make every whole-tree step fail loudly if it runs."""
     def ran(*args, **kw):
         raise AssertionError("a whole-tree step ran")
-    for module in (check.tags, check.refs, check.naming, check.ruff_check,
+    for module in (tags, check.refs, check.naming, check.ruff_check,
                    check.pronouns, check.machine_text, check.reads):
         monkeypatch.setattr(module, "scan", ran)
     monkeypatch.setattr(check, "_stamps", ran)
@@ -1768,11 +1863,14 @@ def test_with_node_and_node_modules_the_built_files_are_compared(repo, monkeypat
     runs = Runs()
     result = run_check(repo, runs, full=True, env={"PATH": _tools(tmp_path, "node", "npm")})
     assert result.code == 0 and "| web pass |" in result.line()
-    lock, web, sync, *_ = runs.calls
-    # The npm `which` found, so Windows's npm.cmd starts too.
+    lock, web, node_tests, sync, *_ = runs.calls
+    # The npm `which` found, so Windows's npm.cmd starts too; --full runs every
+    # workspace's Node tests after the compare.
     npm = program_path(tmp_path / "bin", "npm")
     assert [os.path.normcase(web[0][0]), *web[0][1:]] == [
         os.path.normcase(npm), "run", "check"] and web[1] == repo
+    assert [os.path.normcase(node_tests[0][0]), *node_tests[0][1:]] == [
+        os.path.normcase(npm), *check.NODE_TESTS] and node_tests[1] == repo
 
 
 def test_a_built_file_that_differs_fails_before_the_sync(repo, monkeypatch, tmp_path):
@@ -1870,7 +1968,23 @@ def test_full_without_node_leaves_the_compare_out_whatever_changed(
             "no node on PATH\n") in err and WEB_TOUCHED not in err
 
 
-def test_a_scoped_check_that_changed_a_web_input_compares_with_node(
+def _npm_calls(runs, tmp_path):
+    """The arguments of each npm command the check ran, each started by the npm `which`
+    found."""
+    npm = os.path.normcase(program_path(tmp_path / "bin", "npm"))
+    found = [cmd for cmd, _, _ in runs.calls if Path(cmd[0]).stem == "npm"]
+    assert all(os.path.normcase(cmd[0]) == npm for cmd in found)
+    return [cmd[1:] for cmd in found]
+
+
+NODE_TESTS = ["test", "--workspaces", "--if-present"]
+
+
+def test_the_node_tests_are_the_batch_s_web_line():
+    assert check.NODE_TESTS == tuple(NODE_TESTS)
+
+
+def test_a_scoped_check_that_changed_a_web_input_compares_then_runs_every_node_test(
         repo, monkeypatch, tmp_path, capsys):
     commit_file(repo, "packages/sessions/web/src/page.ts")
     _with_page(repo, monkeypatch)
@@ -1878,10 +1992,63 @@ def test_a_scoped_check_that_changed_a_web_input_compares_with_node(
     runs = Runs()
     result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
     assert result.code == 0 and "| web pass |" in result.line()
-    npm = program_path(tmp_path / "bin", "npm")
-    assert [[os.path.normcase(cmd[0]), *cmd[1:]] for cmd, _, _ in runs.calls
-            if Path(cmd[0]).stem == "npm"] == [[os.path.normcase(npm), "run", "check"]]
+    assert _npm_calls(runs, tmp_path) == [["run", "check"], NODE_TESTS]
     assert "were not compared" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("rel", ["tools/web/build.mjs", "package-lock.json"])
+def test_a_root_web_input_runs_the_node_tests_too(repo, monkeypatch, tmp_path, rel):
+    commit_file(repo, rel)
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs()
+    run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert _npm_calls(runs, tmp_path) == [["run", "check"], NODE_TESTS]
+
+
+def test_a_failing_node_test_fails_the_web_step_before_the_sync(repo, monkeypatch, tmp_path):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs({lambda cmd, cwd: Path(cmd[0]).stem == "npm" and cmd[1] == "test": 1})
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 1 and runs.suites() == []
+    assert "| web fail | sync not run |" in result.line()
+    assert not any(cmd[:2] == ["uv", "sync"] for cmd, _, _ in runs.calls)
+
+
+def test_a_failed_compare_runs_no_node_test(repo, monkeypatch, tmp_path):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs({lambda cmd, cwd: Path(cmd[0]).stem == "npm" and cmd[1] == "run": 1})
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 1 and "| web fail | sync not run |" in result.line()
+    assert _npm_calls(runs, tmp_path) == [["run", "check"]]
+
+
+@pytest.mark.parametrize("rel", ["packages/sessions/x.py",
+                                 "packages/sessions/src/moxi_sessions/web/page.js"])
+def test_a_change_with_no_web_input_compares_but_runs_no_node_test(
+        repo, monkeypatch, tmp_path, rel):
+    commit_file(repo, rel)
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs()
+    result = run_check(repo, runs, env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 0 and "| web pass |" in result.line()
+    assert _npm_calls(runs, tmp_path) == [["run", "check"]]
+
+
+def test_a_package_check_compares_but_runs_no_node_test(repo, monkeypatch, tmp_path):
+    commit_file(repo, "packages/sessions/web/src/page.ts")
+    _with_page(repo, monkeypatch)
+    (repo / "node_modules").mkdir()
+    runs = Runs()
+    result = run_check(repo, runs, with_dependents=False, named=["sessions"],
+                       env={"PATH": _tools(tmp_path, "node", "npm")})
+    assert result.code == 0 and "| web pass |" in result.line()
+    assert _npm_calls(runs, tmp_path) == [["run", "check"]]
 
 
 def test_no_page_picked_runs_no_compare(repo, monkeypatch, tmp_path):
@@ -2108,9 +2275,9 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     monkeypatch.setattr(check, "worker_args", lambda *a: pytest.fail("read workers"))
     monkeypatch.setattr(check.stamp, "check_stamps", lambda *a, **kw: pytest.fail("stamps"))
     scanned = []
-    for module, function in ((check.tags, "scan"), (check.refs, "scan"),
+    for module, function in ((tags, "scan"), (check.refs, "scan"),
                              (check.naming, "scan"), (check.ruff_check, "scan"),
-                             (check.release, "audit"), (check.pronouns, "scan"),
+                             (release, "audit"), (check.pronouns, "scan"),
                              (check.machine_text, "scan"), (check.times, "scan"),
                              (check.reads, "scan")):
         real = getattr(module, function)
@@ -2297,9 +2464,9 @@ def test_a_leave_out_that_leaves_nothing_checks_as_an_empty_pick(repo):
 @pytest.mark.parametrize("given", [{"named": ["cache"]}, {"left_out": ["cache"]}])
 def test_the_static_steps_run_whatever_the_selection(repo, monkeypatch, given):
     scanned = []
-    for module, step in ((check.tags, "scan"), (check.refs, "scan"),
+    for module, step in ((tags, "scan"), (check.refs, "scan"),
                          (check.naming, "scan"), (check.ruff_check, "scan"),
-                         (check.release, "audit"), (check.pronouns, "scan"),
+                         (release, "audit"), (check.pronouns, "scan"),
                          (check.machine_text, "scan")):
         real = getattr(module, step)
         monkeypatch.setattr(
@@ -2324,7 +2491,7 @@ def test_a_name_naming_no_package_stops_the_check_before_any_step(repo, monkeypa
                                                                   capsys, option, args):
     runs = Runs()
     monkeypatch.setattr(check, "_run", runs)
-    monkeypatch.setattr(check.tags, "scan", lambda root: pytest.fail("a step ran"))
+    monkeypatch.setattr(tags, "scan", lambda root: pytest.fail("a step ran"))
     monkeypatch.chdir(repo)
     assert check.main(["--full", *args]) == 2
     out, err = capsys.readouterr()
@@ -2438,7 +2605,7 @@ def test_a_file_naming_no_test_file_stops_the_check_before_any_step(repo, monkey
                                                                     capsys, option, given):
     runs = Runs()
     monkeypatch.setattr(check, "_run", runs)
-    monkeypatch.setattr(check.tags, "scan", lambda root: pytest.fail("a step ran"))
+    monkeypatch.setattr(tags, "scan", lambda root: pytest.fail("a step ran"))
     monkeypatch.chdir(repo)
     args = [one for name in given for one in (option, name)]
     assert check.main(["--full", "--package", "cache", *args]) == 2

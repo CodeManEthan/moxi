@@ -1,14 +1,18 @@
-"""The ready recorder: the session resolver's feed, for Claude and Codex alike.
+"""The ready recorder: the session resolver's feed, for every harness and target.
 
 turns calls it at every `ready` (a session's start, resume, clear or compaction), at
 `load` (a Claude endpoint first learned its session id) and at `gone`, in the session's
 endpoint process, and ignores its answer. For a launch this endpoint holds
 (`listeners.claim`):
 
-- at `ready`, the event's session id joins the launch's ids, with the event's source, and
-  becomes the row's id when it has none; the row moves to `ready` when it is still
+- at `ready`, the event's session id joins the launch's ids, with the event's source
+  (`acp` for a startup on the `acp` target), and becomes the row's id when it has none; the row moves to `ready` when it is still
   `spawning` or `started`. So a clear, a resume or a compaction in the launched session
   adds its new id, and a nested session's ids never join;
+- at `ready`, the event's `record_path`, the file the harness writes this session's
+  records to (turns' Pi adapter fills it), is kept with the session id as a
+  `record-path` event (`RECORD_EVENT`), unless the newest one for that id names the same
+  file; `recorded_path` reads it back, and a Pi fork names its parent by it;
 - at `load`, the claim is the point: an endpoint that replaced the launch's own takes the
   launch at its start. The event's id joins the launch's ids with source `load` (an id
   already known is left as it is), and nothing else is written. A later `ready` of this
@@ -46,6 +50,8 @@ import time
 
 from . import listeners, store
 
+#: The launch event that keeps a ready's `record_path` with its session id.
+RECORD_EVENT = "record-path"
 #: How long the drain waits in all for the held endpoint to end, in seconds.
 OVERLAP_WAIT_S = 5.0
 #: How often the drain checks whether the held endpoint has ended, in seconds.
@@ -133,11 +139,36 @@ def _record(conn, row: store.LaunchRow, event) -> None:
             _load_added = learned
         return
     if session_id:
-        source = getattr(event, "source", None)
-        store.learn_session(conn, row.request_id, session_id,
-                            source if source in store.SOURCES else "startup",
+        store.learn_session(conn, row.request_id, session_id, _source(row, event),
                             replace_load=learned == _load_added)
+        path = getattr(event, "record_path", None)
+        if (isinstance(path, str) and path
+                and recorded_path(conn, row.request_id, session_id) != path):
+            store.add_event(conn, RECORD_EVENT, {"path": path}, request_id=row.request_id,
+                            session_id=session_id)
     store.set_state(conn, row.request_id, "ready")
+
+
+def _source(row: store.LaunchRow, event) -> str:
+    """The `session_ids` source of a ready's id: the event's source, `startup` when it
+    names none this log knows, and `acp` for a startup on the `acp` target, where turns'
+    ACP host names the id the agent gave."""
+    source = getattr(event, "source", None)
+    if source not in store.SOURCES:
+        source = "startup"
+    if source == "startup" and row.target == "acp":
+        return "acp"
+    return source
+
+
+def recorded_path(conn, request_id: str, session_id: str) -> str | None:
+    """The record file the newest `ready` of launch `request_id` gave for its session
+    `session_id`; None when none gave one."""
+    for event in reversed(store.events(conn, request_id)):
+        if event.kind == RECORD_EVENT and event.session_id == session_id:
+            path = event.detail.get("path")
+            return path if isinstance(path, str) and path else None
+    return None
 
 
 def _gone(event) -> None:
@@ -154,4 +185,4 @@ def _gone(event) -> None:
         conn.close()
 
 
-__all__ = ["OVERLAP_STEP_S", "OVERLAP_WAIT_S", "observe"]
+__all__ = ["OVERLAP_STEP_S", "OVERLAP_WAIT_S", "RECORD_EVENT", "observe", "recorded_path"]

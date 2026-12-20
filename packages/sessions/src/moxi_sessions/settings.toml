@@ -33,7 +33,7 @@ common = true
 [muse.sessions]
 type = "path"
 default = ""
-doc = "Where Muse Code sessions are read when no root is handed in; unset, it is ${XDG_DATA_HOME:-~/.local/share}/muse/sessions in the reading process's environment."
+doc = "Where Muse Code sessions are read when no root is handed in; unset, it is $MUSE_SESSIONS_DIR when that is set, else ${XDG_DATA_HOME:-~/.local/share}/muse/sessions in the reading process's environment."
 read = "use"
 label = "Muse Code sessions"
 common = true
@@ -132,3 +132,11 @@ doc = "Claude Desktop's data folders to look in; empty looks in the system's usu
 read = "use"
 label = "Claude Desktop folders"
 line = "Folders holding Claude Desktop's local-agent-mode-sessions; empty looks in the system's usual ones."
+
+[cut_list]
+type = "path"
+default = ""
+doc = "A cut list, the file of transcript files and the byte each is read to that moxi_sessions.api.make_cut_list writes for a moment; empty by default. When set, past sessions are read only from the named list, never from the live roots, each file up to its entry's byte; its folders are roots of kind cut, which the transcript-read guard covers. An entry that no longer checks out is refused as changed since the snapshot, and moxi doctor sessions counts such entries."
+read = "use"
+label = "Cut list"
+line = "A cut list that past sessions are read only from, up to each entry's byte; not set by default."

@@ -81,40 +81,44 @@ dev = ["moxi-dev"]
 # concluded success in that run before a tag releases: every job of a whole run of
 # check-workflow but its pick job and check-job, on Linux, Windows and macOS. The jobs a
 # whole run schedules come from tools/ci/pick.py's table, and moxi-dev's tests hold this
-# list equal to it.
+# list equal to it. excusable-systems names the systems, from linux, macos and windows,
+# on which a tag may excuse a full-jobs job that did not pass. Left out, it is none,
+# and every full-jobs job must pass. Never excused, whatever it says: check-job, a
+# job still running, and a job missing from the run (a rerun that runs it is the way).
 [tool.moxi-publishing]
-not-ready = [
+not-ready = []
+ready = [
     "moxi",
-    "moxi-sessions",
-    "moxi-turns",
     "moxi-cache",
+    "moxi-cloud",
     "moxi-comms",
-    "moxi-usage",
-    "moxi-dev",
-    "moxi-launcher",
-    "moxi-repo",
-    "moxi-secrets",
-    "moxi-projects",
-    "moxi-slots",
-    "moxi-services",
-    "moxi-ui",
-    "moxi-notes",
-    "moxi-loadout",
-    "moxi-tunnel",
     "moxi-connector",
-    "moxi-rounds",
-    "moxi-publishing",
-    "moxi-memory",
-    "moxi-statusline",
+    "moxi-dev",
     "moxi-directories",
     "moxi-fleet",
-    "moxi-cloud",
+    "moxi-launcher",
+    "moxi-loadout",
     "moxi-machines",
+    "moxi-memory",
+    "moxi-notes",
+    "moxi-projects",
+    "moxi-publishing",
     "moxi-remote",
+    "moxi-repo",
+    "moxi-rounds",
+    "moxi-secrets",
+    "moxi-services",
+    "moxi-sessions",
+    "moxi-slots",
+    "moxi-statusline",
+    "moxi-tunnel",
+    "moxi-turns",
+    "moxi-ui",
+    "moxi-usage",
 ]
-ready = []
 check-workflow = "ci.yml"
 check-job = "linux"
+excusable-systems = ["macos", "windows"]
 full-jobs = [
     "browser (ui, chromium)",
     "browser (ui, firefox)",
@@ -154,8 +158,10 @@ full-jobs = [
     "other (macos-latest, group-2)",
     "other (macos-latest, group-3)",
     "rounds-windows (first)",
+    "rounds-windows (second)",
     "rounds-windows (rest)",
     "rounds-macos (first)",
+    "rounds-macos (second)",
     "rounds-macos (rest)",
     "every-os (windows-latest, moxi)",
     "every-os (windows-latest, cache)",

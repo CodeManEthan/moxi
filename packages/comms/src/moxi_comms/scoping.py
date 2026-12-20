@@ -76,3 +76,12 @@ def tag_matches(tag: str, identity: str) -> bool:
     `x@S` never matches the global x. The daemon matches its sent index with it, and the
     verbs match the record with it, with no daemon call."""
     return identity_of(tag) == identity
+
+
+def tag_matches_address(tag: str, identity: str, *, operator: bool) -> bool:
+    """Does `tag` name `identity`, including the operator address rule?
+
+    An operator name is also addressed by a tag naming `operator`. Other identities
+    keep the exact `tag_matches` rule.
+    """
+    return tag_matches(tag, identity) or (operator and identity_of(tag) == OPERATOR_NAME)

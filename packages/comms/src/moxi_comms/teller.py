@@ -26,10 +26,21 @@ A key's lines from its newest `key` line on fold into one `Told`. A torn last li
 line that is not a JSON object are skipped (the next write first ends a torn line, so it
 never joins the line after it), and a line of an unknown `v` or `kind` is
 left out of the fold. A key is kept for its `keep_days` after its last line; after that it
-reads as never told. A write under the lock that finds the file's first key past its keep
-rewrites the file without every key past its keep. When the rewrite raises, the hold reads
-the file again, so its records and fold match the file, and a file the rewrite did not
-replace is tried again at the next write.
+reads as never told. A line other than `key` whose `at` is at or past the keep end of its
+key's lines before it is left out too, so a key past its keep never comes back.
+
+**Reads.** Each process keeps one index per record file (`_Index`): the `moxi.files.Mark`
+of its last read and, per key, a summary made of numbers (the offset of each line, its
+keep and bound ends, whether it is settled), never a line's text. Every read refreshes it
+through `files.open_onward`: when the file is the one the mark was kept for, only the
+lines after it are parsed, else the whole file. A call then parses the lines of the keys
+it answers about, by offset, from the handle its refresh checked. With a `.1` beside the
+record, every call reads both files whole.
+
+**The rewrite.** Before a hold's first write, the record is rewritten when its dead bytes
+(lines no kept key's newest generation holds) are above zero and at least a quarter of
+its kept bytes: the kept lines stay, raw and in order. A rewrite that raises leaves the
+file to the next write.
 
 **The heads-up.** A key told with `heads_up` (a one-line subject) owes one heads-up per
 named recipient (a name in `to`) whose delivery, in a send that posted, reads
@@ -52,13 +63,14 @@ only after a read under the same lock finds no lines for it.
 
 from __future__ import annotations
 
+import heapq
 import json
 import os
 import re
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -260,25 +272,53 @@ def _reads(line, key) -> bool:
             and line.get("kind") in _KINDS and _epoch(line.get("at")) is not None)
 
 
-def _fold_in(gens: dict, line: dict, key: tuple) -> None:
-    """One step of the fold: a line the fold reads, of `key`, into `gens`."""
+@dataclass
+class _Gen:
+    """A key's newest generation while a read folds it: one entry per line it keeps (the
+    caller says what an entry is), its keep and its last line's time."""
+
+    keep_days: float
+    last_at: float
+    entries: list
+    kept_bytes: int = 0
+    started: bool = True        # its `key` line is in this read
+    serial: int = 0
+    counted_dead: bool = False
+
+    @property
+    def keep_end(self) -> float:
+        return self.last_at + self.keep_days * _DAY_S
+
+
+def _fold_in(gens: dict, line: dict, key: tuple, entry) -> bool:
+    """The fold's one step: a line the fold reads, of `key`, into `gens` (key -> `_Gen`),
+    kept as `entry`. A `key` line starts the key again; any other line joins the key's
+    generation unless its `at` is at or past the keep end of the lines before it (a late
+    line, left out). Whether the line joined."""
+    at = _epoch(line["at"])
     if line["kind"] == "key":
         gens.pop(key, None)
-        gens[key] = [line]
-    elif key in gens:
-        gens[key].append(line)
+        gens[key] = _Gen(_number(line.get("keep_days"), TELL_KEEP_DAYS), at, [entry])
+        return True
+    gen = gens.get(key)
+    if gen is None or at >= gen.keep_end:
+        return False
+    gen.entries.append(entry)
+    gen.last_at = max(gen.last_at, at)
+    return True
 
 
 def _generations(records: list) -> dict:
     """key -> its lines from its newest readable `key` line on, ordered by that line's
-    place in the file (newest key last). Lines before a key's first `key` line, and lines
-    the fold doesn't read, are left out. Each line's key is checked once."""
+    place in the file (newest key last). Lines before a key's first `key` line, lines the
+    fold doesn't read and late lines (`_fold_in`) are left out. Each line's key is checked
+    once."""
     gens: dict = {}
     for line in records:
         key = _line_key(line)
         if _reads(line, key):
-            _fold_in(gens, line, key)
-    return gens
+            _fold_in(gens, line, key, line)
+    return {key: gen.entries for key, gen in gens.items()}
 
 
 def _last_at(gen: list) -> float:
@@ -502,9 +542,311 @@ def _lock_path(module: str, env=None) -> Path:
     return paths.told_dir(env) / f"{module}.lock"
 
 
-def _read(module: str, env=None) -> list:
-    """Every line of `module`'s record (`OSError` when it can't be read)."""
-    return files.read_records(record_path(module, env))
+# --------------------------------------------------------------------------- the index
+
+@dataclass
+class _Summary:
+    """What a process keeps of one key between calls: numbers, never a line's text. The
+    offset of each line of its newest generation (its `key` line first), the bytes of its
+    lines from that `key` line on (lines the fold doesn't read included), its last line's
+    time, keep end and bound end, whether it is settled (`_settled`), whether its head
+    names a heads-up subject, and whether it is a heads-up's own key."""
+
+    offsets: tuple
+    kept_bytes: int
+    last_at: float
+    keep_end: float
+    bound_end: float
+    settled: bool
+    heads_up: bool
+    of_heads_up: bool
+    serial: int = field(default=0, compare=False)
+    counted_dead: bool = field(default=False, compare=False)
+
+
+def _settled(fold: _Fold) -> bool:
+    """Whether a key owes no step at any later time to a caller that wrote none of its
+    lines: its recipients' read ended, or every send ended or has a last try whose
+    outcome is present and not one the teller tries again. Sound, not complete: a key
+    this doesn't call settled is decided as any key is."""
+    if fold.sends is None:
+        return fold.recipient_end is not None
+    for one in fold.sends:
+        if one.ended is not None:
+            continue
+        if not one.tries:
+            return False
+        outcome = one.tries[-1]["outcome"]
+        if outcome is None or _retried(fold, outcome):
+            return False
+    return True
+
+
+def _summary(lines: list, *, offsets: tuple = (), kept_bytes: int = 0,
+             serial: int = 0) -> _Summary:
+    fold = _fold_lines(lines)
+    head = fold.head
+    last = _last_at(lines)
+    return _Summary(offsets=offsets, kept_bytes=kept_bytes, last_at=last,
+                    keep_end=last + _number(head.get("keep_days"), TELL_KEEP_DAYS) * _DAY_S,
+                    bound_end=fold.first + fold.bound_s, settled=_settled(fold),
+                    heads_up=isinstance(head.get("heads_up"), str),
+                    of_heads_up=head.get("heads_up_of") is not None, serial=serial)
+
+
+def _parsed(raw: bytes) -> tuple[dict | None, tuple | None]:
+    """A raw line as a JSON object and its key (`_line_key`), checked once."""
+    try:
+        line = json.loads(raw)
+    except ValueError:
+        return None, None
+    if not isinstance(line, dict):
+        return None, None
+    return line, _line_key(line)
+
+
+class _Stale(Exception):
+    """A line the index points at is not the line it folded: read the file whole."""
+
+
+class _Index:
+    """One told log's summaries in this process, read from the file and never written
+    to it: the `files.Mark` of its last read, a `_Summary` per key of the fold (newest
+    `key` line last), the bytes of the lines read, kept and dead for the rewrite trigger,
+    heap of keep ends, one entry per generation folded since the last full read. Used
+    only under its own lock (`_viewed`)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self) -> None:
+        self.mark = None
+        self.sums: dict = {}
+        self.total = self.kept = self.dead = 0
+        self.heap: list = []
+        self.serial = 0
+
+    def refresh(self, onward) -> None:
+        """Fold what `onward` holds past the mark: the lines after it when the reader
+        found the file the same, else the whole file. A key a new line touches is
+        folded again from its lines, read by offset, and the new ones. Raises `_Stale`
+        when a line it points at is not the line it folded."""
+        if not onward.same:
+            self.reset()
+        work: dict = {}
+        for start, raw in onward.lines():
+            self._take(onward, work, start, raw)
+        for key, gen in work.items():
+            recheck_expiry = gen.counted_dead
+            if gen.started:
+                self.serial += 1
+                gen.serial = self.serial
+            lines = [line for _start, line in gen.entries]
+            summary = _summary(lines, offsets=tuple(start for start, _line in gen.entries),
+                               kept_bytes=gen.kept_bytes, serial=gen.serial)
+            if gen.started:
+                self.sums.pop(key, None)
+            self.sums[key] = summary
+            self.kept += gen.kept_bytes
+            if gen.started or recheck_expiry:
+                heapq.heappush(self.heap, (summary.keep_end, summary.serial, key))
+        self.mark = onward.mark()
+
+    def _take(self, onward, work: dict, start: int, raw: bytes) -> None:
+        """One line of a read into the fold and the byte counts. A generation in `work`
+        is outside the counts until the read ends."""
+        size = len(raw)
+        self.total += size
+        line, key = _parsed(raw)
+        if key is None:
+            self.dead += size
+            return
+        gen = work.get(key)
+        summary = self.sums.get(key) if gen is None else None
+        if not _reads(line, key):
+            if gen is not None:
+                gen.kept_bytes += size
+            elif summary is not None:
+                summary.kept_bytes += size
+                if summary.counted_dead:
+                    self.dead += size
+                else:
+                    self.kept += size
+            else:
+                self.dead += size
+            return
+        if line["kind"] == "key":
+            if gen is not None:
+                self.dead += gen.kept_bytes
+                self.sums.pop(key, None)
+            elif summary is not None:
+                self._retire(summary)
+                self.dead += summary.kept_bytes
+                del self.sums[key]
+            _fold_in(work, line, key, (start, line))
+            work[key].kept_bytes = size
+            return
+        if gen is None:
+            if summary is None or _epoch(line["at"]) >= summary.keep_end:
+                self.dead += size
+                return
+            gen = work[key] = self._load(onward, key, summary)
+        if _fold_in(work, line, key, (start, line)):
+            gen.kept_bytes += size
+        else:
+            self.dead += size
+
+    def _retire(self, summary: _Summary) -> None:
+        """Take a summary's bytes out of the counts."""
+        if summary.counted_dead:
+            self.dead -= summary.kept_bytes
+        else:
+            self.kept -= summary.kept_bytes
+
+    def _load(self, onward, key: tuple, summary: _Summary) -> _Gen:
+        """A key's generation as a read left it, its lines read by offset."""
+        entries = []
+        for start in summary.offsets:
+            line, found = _parsed(onward.line_at(start))
+            if found != key or not _reads(line, found):
+                raise _Stale(start)
+            entries.append((start, line))
+        self._retire(summary)
+        return _Gen(_number(entries[0][1].get("keep_days"), TELL_KEEP_DAYS),
+                    summary.last_at, entries, kept_bytes=summary.kept_bytes, started=False,
+                    serial=summary.serial, counted_dead=summary.counted_dead)
+
+    def expire(self, now: float) -> None:
+        """Count each generation whose keep has ended by `now` as dead."""
+        while self.heap and self.heap[0][0] <= now:
+            _end, serial, key = heapq.heappop(self.heap)
+            summary = self.sums.get(key)
+            if summary is None or summary.serial != serial or summary.counted_dead:
+                continue
+            if now < summary.keep_end:
+                heapq.heappush(self.heap, (summary.keep_end, serial, key))
+                continue
+            summary.counted_dead = True
+            self.kept -= summary.kept_bytes
+            self.dead += summary.kept_bytes
+
+
+_indexes: dict[str, _Index] = {}
+_indexes_guard = threading.Lock()
+
+
+def _index_for(path: Path) -> _Index:
+    with _indexes_guard:
+        return _indexes.setdefault(os.path.abspath(path), _Index())
+
+
+def _older(path: Path) -> Path:
+    """The older generation `files.read_records` reads beside a log."""
+    return path.with_name(path.name + ".1")
+
+
+class _IndexView:
+    """A refreshed index and the handle its refresh checked: a key's lines are read by
+    offset from that handle and parsed for the caller alone."""
+
+    def __init__(self, index: _Index, onward):
+        self._index = index
+        self._onward = onward
+
+    def __contains__(self, key) -> bool:
+        return key in self._index.sums
+
+    def keys(self) -> list:
+        return list(self._index.sums)
+
+    def summary(self, key) -> _Summary | None:
+        return self._index.sums.get(key)
+
+    def lines(self, key) -> list:
+        summary = self._index.sums.get(key)
+        if summary is None:
+            return []
+        return [json.loads(self._onward.line_at(start)) for start in summary.offsets]
+
+    def rewrite_due(self, now: float) -> bool:
+        """The rewrite rule: dead bytes above zero and at least a quarter of the kept."""
+        index = self._index
+        index.expire(now)
+        return index.dead > 0 and 4 * index.dead >= index.kept
+
+
+class _WholeView:
+    """Both files of a log with a `.1` beside it, read whole and folded, as
+    `files.read_records` reads them."""
+
+    def __init__(self, records: list):
+        self._gens = _generations(records)
+        self._sums: dict = {}
+
+    def __contains__(self, key) -> bool:
+        return key in self._gens
+
+    def keys(self) -> list:
+        return list(self._gens)
+
+    def summary(self, key) -> _Summary | None:
+        if key not in self._gens:
+            return None
+        if key not in self._sums:
+            self._sums[key] = _summary(self._gens[key])
+        return self._sums[key]
+
+    def lines(self, key) -> list:
+        return list(self._gens.get(key) or ())
+
+    def rewrite_due(self, now: float) -> bool:
+        return False
+
+
+@contextmanager
+def _viewed(path: Path) -> Iterator:
+    """The told log `path` as this process's index of it, refreshed from the file, for
+    one read step: the handle the refresh checked stays open for the `with` block alone.
+    A missing file is an empty index; with a `.1` beside it, both files read whole."""
+    if _older(path).exists():
+        yield _WholeView(files.read_records(path))
+        return
+    index = _index_for(path)
+    with index.lock, ExitStack() as stack:
+        onward = None
+        for _attempt in range(2):
+            try:
+                onward = stack.enter_context(files.open_onward(path, index.mark))
+            except FileNotFoundError:
+                index.reset()
+                onward = None
+                break
+            try:
+                index.refresh(onward)
+                break
+            except _Stale:
+                stack.close()
+                index.reset()
+            except BaseException:
+                index.reset()
+                raise
+        yield _IndexView(index, onward)
+
+
+def _drop(path: Path) -> None:
+    """Forget this process's index of `path`: its next read is a full read."""
+    index = _index_for(path)
+    with index.lock:
+        index.reset()
+
+
+@contextmanager
+def _read(module: str, env=None) -> Iterator:
+    """`module`'s record for one read step (`_viewed`); `OSError` when it can't be
+    read."""
+    with _viewed(record_path(module, env)) as view:
+        yield view
 
 
 def told_records(module: str, *, key=None, prefix=None, env=None) -> tuple[Told, ...]:
@@ -516,13 +858,16 @@ def told_records(module: str, *, key=None, prefix=None, env=None) -> tuple[Told,
     lead = None if prefix is None else as_prefix(prefix)
     now = _clock()
     out = []
-    for each, gen in _generations(_read(module, env)).items():
-        if wanted is not None and each != wanted:
-            continue
-        if lead is not None and not selects(lead, each):
-            continue
-        if _kept(gen, now):
-            out.append(_told(module, gen, now))
+    with _read(module, env) as view:
+        if wanted is not None:
+            keys = [wanted] if wanted in view else []
+        else:
+            keys = view.keys()
+        for each in keys:
+            if lead is not None and not selects(lead, each):
+                continue
+            if now < view.summary(each).keep_end:
+                out.append(_told(module, view.lines(each), now))
     return tuple(out)
 
 
@@ -532,55 +877,35 @@ _gates_guard = threading.Lock()
 
 @contextmanager
 def _held(module: str, *, env=None) -> Iterator[_Held]:
-    """`module`'s record under its lock, read once on entry: this process's threads
-    queue on a gate of their own first, so only another process makes it wait, for
-    `LOCK_WAIT_S` before `moxi.files.LockTimeout`."""
+    """`module`'s record under its lock: this process's threads queue on a gate of their
+    own first, so only another process makes it wait, for `LOCK_WAIT_S` before
+    `moxi.files.LockTimeout`."""
     lock_path = _lock_path(module, env)
     with _gates_guard:
         gate = _gates.setdefault(os.path.abspath(lock_path), threading.Lock())
     with gate:
         with files.lock(lock_path, timeout_s=LOCK_WAIT_S):
-            yield _Held(module, record_path(module, env), _read(module, env))
+            yield _Held(module, record_path(module, env))
 
 
 class _Held:
-    """The record under its lock: what it held when read, and the lines written since.
-    Its fold is made once, from the lines read, and each line this hold writes is folded
-    in as it is written; a rewrite folds the kept lines again. Nothing of it outlives the
-    hold: the next hold reads the file again."""
+    """The record under its lock. Each read refreshes this process's index from the file
+    and closes its handle before the hold writes; after each append the index learns the
+    line from the file."""
 
-    def __init__(self, module: str, path: Path, records: list):
+    def __init__(self, module: str, path: Path):
         self.module = module
         self.path = path
         self.pruned = False
         self.mended = False
-        self._index(records, [_line_key(each) for each in records])
-
-    def _index(self, records: list, keys: list) -> None:
-        """The hold's fold of `records`, whose keys (`_line_key`) are `keys`: each key's
-        generation and the place of its newest readable `key` line."""
-        self.records, self.keys = records, keys
-        self.gens: dict = {}
-        self.starts: dict = {}
-        for place, (line, key) in enumerate(zip(records, keys, strict=True)):
-            self._fold(place, line, key)
-
-    def _fold(self, place: int, line: dict, key) -> None:
-        if _reads(line, key):
-            if line["kind"] == "key":
-                self.starts[key] = place
-            _fold_in(self.gens, line, key)
-
-    def _reread(self) -> None:
-        """Fold the file as it is now. A rewrite's raise can come after the file was
-        already replaced, and the hold's records then match the file."""
-        records = files.read_records(self.path)
-        self._index(records, [_line_key(each) for each in records])
 
     def generation(self, key: tuple, now: float) -> list:
-        """A copy of `key`'s lines, or none when it has none or is past its keep."""
-        gen = self.gens.get(key)
-        return list(gen) if gen and _kept(gen, now) else []
+        """`key`'s lines, or none when it has none or is past its keep."""
+        with _viewed(self.path) as view:
+            summary = view.summary(key)
+            if summary is None or now >= summary.keep_end:
+                return []
+            return view.lines(key)
 
     def write(self, key: tuple, seen: tuple, line: dict, *, durable: bool = False) -> bool:
         """Write `line` for `key` only when the key's newest line is still the one its
@@ -591,26 +916,33 @@ class _Held:
         return True
 
     def append(self, line: dict, *, durable: bool = False) -> None:
-        """Write `line` with no rule: a try's own outcome. Prunes first, once per hold,
-        then ends a torn last line, so it stays a line of its own that the reader skips."""
+        """Write `line` with no rule: a try's own outcome. Rewrites first when the rule
+        says so, once per hold, then ends a torn last line, so it stays a line of its own
+        that the reader skips."""
         self._prune()
         self._mend()
         files.append_record(self.path, line, max_bytes=None, durable=durable)
-        key = _line_key(line)
-        self.records.append(line)
-        self.keys.append(key)
-        self._fold(len(self.records) - 1, line, key)
+        with _viewed(self.path):
+            pass
 
     def _mend(self) -> None:
         """Once per hold: when the file's last byte is not a newline (a writer killed
-        mid-line), write one, so the next line never joins the torn one."""
+        mid-line), write one, so the next line never joins the torn one. Reads the last
+        byte alone unless it mends."""
         if self.mended:
             return
+        data = b""
         try:
-            data = self.path.read_bytes()
+            with open(self.path, "rb") as fh:
+                end = fh.seek(0, os.SEEK_END)
+                if end:
+                    fh.seek(end - 1)
+                    if fh.read(1) != b"\n":
+                        fh.seek(0)
+                        data = fh.read()
         except FileNotFoundError:
-            data = b""
-        if data and not data.endswith(b"\n"):
+            pass
+        if data:
             # A mend that can't write raises, as a line that can't be written does, and
             # the hold stays unmended: appending after a torn line would join the two and
             # lose the new one.
@@ -618,32 +950,79 @@ class _Held:
         self.mended = True
 
     def _prune(self) -> None:
-        """When the file's first key is past its keep, rewrite the file without every
-        key past its keep. A line the fold doesn't read stays with its key's kept lines."""
+        """Once per hold: when the file's dead bytes are above zero and at least a
+        quarter of its kept bytes, rewrite it with only the kept lines of the fold
+        (`_kept_text`). A rewrite that raises leaves the file to the next hold. Either
+        way this process's next read of it is a full read."""
         if self.pruned:
             return
         self.pruned = True
         now = _clock()
-        starts, gens, keys = self.starts, self.gens, self.keys
-        first = next((place for place, each in enumerate(self.records)
-                      if _reads(each, keys[place])), None)
+        if _older(self.path).exists():
+            self._prune_whole(now)
+            return
+        with _viewed(self.path) as view:
+            due = view.rewrite_due(now)
+        if not due:
+            return
+        try:
+            files.atomic_write(self.path, _kept_text(self.path, now))
+        except OSError:
+            pass
+        finally:
+            _drop(self.path)
+
+    def _prune_whole(self, now: float) -> None:
+        """With a `.1` beside the log: when the first key of both files is past its keep,
+        rewrite the log with every kept key's lines of both."""
+        records = files.read_records(self.path)
+        keys = [_line_key(each) for each in records]
+        gens: dict = {}
+        starts: dict = {}
+        for place, (line, key) in enumerate(zip(records, keys, strict=True)):
+            if _reads(line, key):
+                if line["kind"] == "key":
+                    starts[key] = place
+                _fold_in(gens, line, key, line)
+        first = next((place for place, key in enumerate(keys)
+                      if _reads(records[place], key)), None)
         if first is None:
             return
         first_key = keys[first]
-        if starts.get(first_key) == first and _kept(gens[first_key], now):
+        if starts.get(first_key) == first and now < gens[first_key].keep_end:
             return
-        kept = {each for each, gen in gens.items() if _kept(gen, now)}
-        places = [place for place, key in enumerate(keys)
-                  if key in kept and place >= starts[key]]
-        keep = [self.records[place] for place in places]
-        text = "".join(json.dumps(each, separators=(",", ":"), ensure_ascii=False) + "\n"
-                       for each in keep)
+        kept = {key for key, gen in gens.items() if now < gen.keep_end}
+        text = "".join(json.dumps(records[place], separators=(",", ":"),
+                                  ensure_ascii=False) + "\n"
+                       for place, key in enumerate(keys)
+                       if key in kept and place >= starts[key])
         try:
             files.atomic_write(self.path, text)
         except OSError:
-            self._reread()
-            return
-        self._index(keep, [keys[place] for place in places])
+            pass
+
+
+def _kept_text(path: Path, now: float) -> bytes:
+    """The told log's kept lines at `now`, raw, in file order: each key still kept, its
+    lines from its newest readable `key` line on, lines the fold doesn't read included,
+    late lines left out. Reads the file once, through a handle it closes before it
+    returns."""
+    gens: dict = {}
+    try:
+        with files.open_onward(path) as onward:
+            for start, raw in onward.lines():
+                line, key = _parsed(raw)
+                if key is None:
+                    continue
+                if _reads(line, key):
+                    _fold_in(gens, line, key, (start, raw))
+                elif key in gens:
+                    gens[key].entries.append((start, raw))
+    except FileNotFoundError:
+        return b""
+    kept = sorted(entry for gen in gens.values() if now < gen.keep_end
+                  for entry in gen.entries)
+    return b"".join(raw for _start, raw in kept)
 
 
 def _mark(gen: list) -> tuple:
@@ -988,7 +1367,8 @@ def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
     except (OSError, files.LockTimeout):
         pass
     try:
-        gen = _generations(_read(module)).get(key) or mine
+        with _read(module) as view:
+            gen = view.lines(key) or mine
     except OSError:
         gen = mine
     return _told(module, gen, _clock(), overlay=overlay)
@@ -1067,8 +1447,12 @@ def heads_up_text(module: str, recipient: str, subject: str, delivery: str,
     when, and why comms holds it (from its `delivery`)."""
     from moxi import times
 
+    from . import config
+
     if delivery == "unbound":
         why = f"no session holds {recipient}"
+    elif delivery == "waiting" and recipient == config.load().connector.identity:
+        why = f"the {recipient} chat can't be woken"
     elif delivery == "waiting":
         why = f"{recipient}'s session has no endpoint yet"
     else:
@@ -1086,9 +1470,10 @@ def _heads_up_name() -> str:
     return policy.heads_up_to or policy.queue_owner
 
 
-def _owed_heads_ups(key: tuple, gen: list, gens: dict, now: float) -> list:
+def _owed_heads_ups(key: tuple, gen: list, gens, now: float) -> list:
     """`(recipient, delivery, sent at)` for each heads-up `key` owes and has no key of its
-    own yet: none for a key told with no subject, past its bound, or not yet resolved."""
+    own yet in `gens` (the fold's keys): none for a key told with no subject, past its
+    bound, or not yet resolved."""
     fold = _fold_lines(gen)
     if not isinstance(fold.head.get("heads_up"), str) or fold.sends is None:
         return []
@@ -1121,15 +1506,16 @@ def send_heads_ups(module: str, key) -> tuple[Told, ...]:
     load, and a heads-up `tell` refuses send nothing; the next `retry_told` tries
     again."""
     key = as_key(key)
+    now = _clock()
     try:
-        gens = _generations(_read(module))
+        with _read(module) as view:
+            summary = view.summary(key)
+            if summary is None or now >= summary.keep_end:
+                return ()
+            gen = view.lines(key)
+            owed = _owed_heads_ups(key, gen, view, now)
     except OSError:
         return ()
-    gen = gens.get(key)
-    now = _clock()
-    if not gen or not _kept(gen, now):
-        return ()
-    owed = _owed_heads_ups(key, gen, gens, now)
     if not owed:
         return ()
     try:
@@ -1181,12 +1567,18 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     touched: list = []
     while True:
         now = _clock()
-        gens = _generations(_read(module))
-        owed = [key for key, gen in gens.items()
-                if (lead is None or selects(lead, key)) and _kept(gen, now)
-                and _next_step(_fold_lines(gen), now, [], set()) is not None]
-        for key in owed:
-            own = recheck if gens[key][0].get("heads_up_of") is None else None
+        with _read(module) as view:
+            # A settled key owes no step (`_settled`): only the others are read.
+            owed = []
+            for key in view.keys():
+                summary = view.summary(key)
+                if ((lead is None or selects(lead, key)) and not summary.settled
+                        and now < summary.keep_end
+                        and _next_step(_fold_lines(view.lines(key)), now, [],
+                                       set()) is not None):
+                    owed.append((key, summary.of_heads_up))
+        for key, of_heads_up in owed:
+            own = None if of_heads_up else recheck
             if _pass(module, key, mine=[], overlay={}, recheck=own) \
                     and key not in touched:
                 touched.append(key)
@@ -1194,14 +1586,18 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
             break
         wait, last = _hold(until, wait)
     now = _clock()
-    gens = _generations(_read(module))
-    for key, gen in gens.items():
-        if ((lead is None or selects(lead, key)) and isinstance(gen[0].get("heads_up"), str)
-                and _kept(gen, now)):
-            send_heads_ups(module, key)
-    gens = _generations(_read(module))
-    return tuple(_told(module, gens[key], now) for key in gens
-                 if key in touched and gens[key][0].get("heads_up_of") is None)
+    with _read(module) as view:
+        # Only a kept key with a subject, inside its bound, can owe a heads-up, so no
+        # other key's lines are read; `send_heads_ups` reads again.
+        due = [key for key in view.keys()
+               if (lead is None or selects(lead, key)) and view.summary(key).heads_up
+               and now < view.summary(key).keep_end and now < view.summary(key).bound_end
+               and _owed_heads_ups(key, view.lines(key), view, now)]
+    for key in due:
+        send_heads_ups(module, key)
+    with _read(module) as view:
+        return tuple(_told(module, view.lines(key), now) for key in view.keys()
+                     if key in touched and not view.summary(key).of_heads_up)
 
 
 # --------------------------------------------------------------------------- the dry run
@@ -1222,7 +1618,8 @@ def _dry_run(module: str, key: tuple, head: dict) -> Told:
 
     now = _clock()
     try:
-        gen = _generations(_read(module)).get(key)
+        with _read(module) as view:
+            gen = view.lines(key)
     except OSError:
         gen = None
     if gen and _kept(gen, now):

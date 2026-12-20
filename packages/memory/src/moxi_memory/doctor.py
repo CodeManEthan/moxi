@@ -413,7 +413,8 @@ def _start(harnesses) -> Row:
     from .listeners import LISTENERS
 
     broken = []
-    for _events, target in LISTENERS:
+    for row in LISTENERS:
+        target = row[1]
         module, _, name = target.partition(":")
         try:
             getattr(importlib.import_module(module), name)
