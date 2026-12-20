@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## 0.1.15 (2026-12-19)
+
+- On Windows, Moxi commands started together on a new machine no longer fail with
+  "Permission denied" on the device-id file.
+- `moxi install NAME` now installs the modules that are on PyPI. The catalogue this core
+  ships no longer marks them unreleased; only comms and statusline keep the mark, until
+  the first core release after theirs.
+
+## 0.1.14 (2026-12-18)
+
+- GitHub's Copilot CLI is a harness the core ships a row for, `copilot`: the agent test
+  names a command its tools run, lines and pages call it Copilot CLI,
+  `moxi.harnesses.own_dir("copilot")` finds its folder (`COPILOT_HOME`, else
+  `~/.copilot`), and the terminal record holds `COPILOT_HOME`.
+- `moxi.proc.run(..., terminal=True)` takes `keys`, a callable shown the terminal's plain
+  text that returns what to type into its input (bytes, or text as UTF-8): on Linux and
+  macOS through the pseudo-terminal, written non-blocking, and on Windows through the
+  pseudo-console's input, written from a thread of its own. A write never holds the run
+  past its deadline, nothing is written at or after it, and what is left unwritten when
+  the run ends is dropped. `watch` and `keys` are now also called after each 0.25 s with
+  nothing read, so they see a still screen. `keys` without `terminal=True` raises
+  `ValueError`; without `keys` nothing is written, as before.
+- `moxi.proc.run` takes `leave_tree=True` for a command whose own process is the only
+  one the run may end. It waits on that process through temporary output files, leaving
+  every process the command started alone after an exit, timeout or interrupt. On
+  Windows, the command starts without opening a console window.
+- `moxi.files.shared_lock` holds a lock file shared: readers don't block each other, and
+  `lock` and readers exclude each other, on Windows, macOS and Linux.
+  `moxi.files.lock_held` says whether a process holds a lock file through `lock`, and
+  creates nothing.
 - New `files.open_onward`, with `Onward`, `Mark` and `HEAD_BYTES`: a forward read of one
   file from a kept position, yielding raw complete lines with their starts and resuming
   only after checks of the file's identity, size, head and optional tail.

@@ -5,7 +5,9 @@ A queue project (`land = "queue"`) keeps one file per repo, `queue.jsonl` in the
 object with `event` (its kind, one of `KINDS`) and `at`; every write appends under the
 file's lock (`append`, `appending`), and the file never rolls, since the queue is read
 from the whole of it. Nothing else holds the queue's state: `read` folds the file into a
-`Queue` each time.
+`Queue` each time. While `kept` is open for a repo, this process keeps the events it has
+parsed and parses only what was appended since, and `read` folds those; a process that
+reads the file once opens nothing.
 
 The kinds:
 
@@ -103,14 +105,17 @@ all the same: its `landed`, naming `left_late`, follows the `left`. Waiting memb
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from moxi import exit as exits
 from moxi import files
 
 from . import log, paths, write
+from .errors import RoundsError
 
 #: The folder, in rounds' state directory, of each repo's queue folder.
 QUEUE_DIR = "queue"
@@ -190,6 +195,113 @@ def queue_dir(repo: str, env=None) -> Path:
 
 def queue_file(repo: str, env=None) -> Path:
     return queue_dir(repo, env) / QUEUE_FILE
+
+
+@dataclass
+class _Kept:
+    """The events one process keeps of one queue file while `kept` is open: the parsed
+    `events`, the onward read's `mark` at their end, the file's `(size, time of change)`
+    then (`stamp`), and whether the file ends in a line with no line end (`partial`)."""
+
+    events: list[dict] = field(default_factory=list)
+    mark: files.Mark | None = None
+    stamp: tuple[int, int] | None = None
+    partial: bool = False
+
+    def reset(self) -> None:
+        self.events, self.mark, self.stamp, self.partial = [], None, None, False
+
+
+#: The kept events of each open queue file, by its path, and how many `kept` blocks
+#: hold each; `_kept_lock` guards both, so two threads of one process can read.
+_kept_lock = threading.Lock()
+_kept_open: dict[str, _Kept] = {}
+_kept_depth: dict[str, int] = {}
+
+
+@contextmanager
+def kept(repo: str, env=None) -> Iterator[None]:
+    """Keep the parsed events of the repo's queue file in this process for the block:
+    while it is open, `read` and `appending` parse only what was appended since the
+    last read, through the core's onward read, and each call still folds its own
+    `Queue`. The events are shared between those queues, so nothing may change one.
+    Outside the block every read parses the whole file, as before."""
+    key = str(queue_file(repo, env))
+    with _kept_lock:
+        if key not in _kept_open:
+            _kept_open[key] = _Kept()
+            _kept_depth[key] = 0
+        _kept_depth[key] += 1
+    try:
+        yield
+    finally:
+        with _kept_lock:
+            _kept_depth[key] -= 1
+            if _kept_depth[key] <= 0:
+                del _kept_open[key], _kept_depth[key]
+
+
+def _refresh(entry: _Kept, path: Path) -> None:
+    """Bring `entry`'s events up to the file at `path`, under `_kept_lock`: parse only
+    what was appended since `entry`'s mark, or the whole file when the onward read's
+    checks refuse the mark or the file kept its size with another time of change. A
+    last line with no line end is left for the next read (`entry.partial`); a file
+    taken away reads as no events."""
+    try:
+        before = path.stat()
+    except FileNotFoundError:
+        entry.reset()
+        return
+    mark = entry.mark
+    if entry.stamp is not None and before.st_size == entry.stamp[0] \
+            and before.st_mtime_ns != entry.stamp[1]:
+        mark = None
+    try:
+        with files.open_onward(path, mark) as onward:
+            whole = not onward.same
+            new = [json.loads(raw) for _start, raw in onward.lines() if raw.strip()]
+            new_mark = onward.mark()
+            new_stamp = (onward.end, onward.stat.st_mtime_ns)
+            partial = onward.position < onward.end
+    except FileNotFoundError:
+        entry.reset()
+        return
+    entry.events = new if whole else entry.events + new
+    entry.mark, entry.stamp, entry.partial = new_mark, new_stamp, partial
+
+
+class EndsPartly(RoundsError, ValueError):
+    """The queue file of `repo` ends in a line with no line end, so it takes no event."""
+
+    exit_code = exits.REFUSED
+
+    def __init__(self, repo: str, path: Path):
+        super().__init__(f"{repo}'s {path.name} ends in a line with no line end: "
+                         "nothing is appended",
+                         f"mend or remove the last line of {path}")
+
+
+def ends_partly(repo: str, env=None) -> bool:
+    """Whether the repo's queue file ends in a line with no line end, read under its lock,
+    so that a line another process is writing is not taken for one."""
+    path = queue_file(repo, env)
+    if not path.exists():
+        return False
+    with files.lock(path.with_name(path.name + ".lock"), timeout_s=60):
+        return _ends_partly(path)
+
+
+def _ends_partly(path: Path) -> bool:
+    """Whether the file at `path` ends in a line with no line end."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, 2)
+            if fh.tell() == 0:
+                return False
+            fh.seek(-1, 2)
+            return fh.read(1) != b"\n"
+    except FileNotFoundError:
+        return False
 
 
 @dataclass
@@ -345,6 +457,12 @@ class Queue:
     waiting_on: dict | None = None
     events: list[dict] = field(default_factory=list)
     candidate_runs: dict[str, str] = field(default_factory=dict)
+    _by_id: dict[str, list[Batch]] = field(
+        default_factory=dict, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        for one in self.batches:
+            self._by_id.setdefault(one.id, []).append(one)
 
     def member(self, name: str, stage: str) -> Member | None:
         return self.members.get((name, stage))
@@ -423,7 +541,12 @@ class Queue:
         return next((one for one in reversed(self.mains) if one.get("head") == head), None)
 
     def batch(self, batch_id: str) -> Batch | None:
-        return next((one for one in self.batches if one.id == batch_id), None)
+        """The first batch of `batch_id`, as the file built it."""
+        return (self._batches_of(batch_id) or [None])[0]
+
+    def _batches_of(self, batch_id: str) -> list[Batch]:
+        """Every batch of `batch_id`, in the order built."""
+        return self._by_id.get(batch_id, [])
 
     def trees(self) -> Trees:
         """The batches as trees: each one's root (parents through `source`, then `on`),
@@ -458,13 +581,21 @@ class Queue:
 
 
 def read(repo: str, env=None) -> Queue:
-    """The repo's queue as its file reads now; empty when there is no file."""
+    """The repo's queue as its file reads now; empty when there is no file. While
+    `kept` is open for the repo, the kept events are brought up to date and folded;
+    otherwise the whole file is parsed. A line ends at its line end only: a text may
+    hold another mark that `str.splitlines` would split at."""
     path = queue_file(repo, env)
+    entry = _kept_open.get(str(path))
+    if entry is not None:
+        with _kept_lock:
+            _refresh(entry, path)
+            return fold(repo, entry.events)
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         text = ""
-    return fold(repo, [json.loads(line) for line in text.splitlines() if line.strip()])
+    return fold(repo, [json.loads(line) for line in text.split("\n") if line.strip()])
 
 
 def fold(repo: str, events: list[dict]) -> Queue:
@@ -509,6 +640,7 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                       group_id=event.get("group_id"), comparison=event.get("comparison"),
                       beside=bool(event.get("beside")))
         queue.batches.append(batch)
+        queue._by_id.setdefault(batch.id, []).append(batch)
         queue.waiting_on = None
         for name, stage, tip in batch.members:
             one = queue.members.get((name, stage))
@@ -534,9 +666,12 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                 batch.regroup_roles = [group.get("role") for group in groups]
                 batch.regroup_ids = [group.get("id") for group in groups]
             if not event.get("keeps_members"):
-                for one in queue.members.values():
-                    if one.state == IN_BATCH and one.batch == batch.id:
-                        one.state = QUEUED
+                for found in queue._batches_of(batch.id):
+                    for name, stage, _tip in found.members:
+                        one = queue.members.get((name, stage))
+                        if one is not None and one.state == IN_BATCH \
+                                and one.batch == batch.id:
+                            one.state = QUEUED
             if ((queue.waiting_on or {}).get("batch") == batch.id
                     or (queue.waiting_on or {}).get("on") == batch.id):
                 queue.waiting_on = None
@@ -589,6 +724,9 @@ def appending(repo: str, env=None) -> Iterator[tuple[Queue, Callable[[dict], dic
     path.parent.mkdir(parents=True, exist_ok=True)
     with files.lock(path.with_name(path.name + ".lock"), timeout_s=60):
         queue = read(repo, env)
+        entry = _kept_open.get(str(path))
+        if (entry.partial if entry is not None else _ends_partly(path)):
+            raise EndsPartly(repo, path)
 
         def add(event: dict) -> dict:
             if event.get("event") not in KINDS:
@@ -619,6 +757,7 @@ __all__ = [
     "CANCEL",
     "EJECTED",
     "ENDED",
+    "EndsPartly",
     "FINISH_DONE",
     "FINISH_OWED",
     "FLAKY",
@@ -651,7 +790,9 @@ __all__ = [
     "WAITING",
     "append",
     "appending",
+    "ends_partly",
     "fold",
+    "kept",
     "queue_dir",
     "queue_file",
     "read",

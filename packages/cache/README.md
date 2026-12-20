@@ -8,7 +8,8 @@ Codex threads from their rollout files, OpenCode sessions from OpenCode's databa
 opened read-only, and Pi sessions from their session files through sessions' Pi reader.
 Codex and OpenCode lifetimes come from a lifetime table shipped with the
 module, keyed on harness, provider and model, which you can extend in cache's config. A
-watcher keeps a clock record for every live Claude Code session, a status line segment
+watcher keeps a clock record for every live Claude Code session and every OpenCode
+session Moxi turns' OpenCode host runs, a status line segment
 shows a session's cache age from that record, and a timer runs the commands that modules
 or your config subscribe, at set times before or after a session's cache expires. cache
 says what a session's cache is and leaves what to do about it to the caller. Other Moxi
@@ -54,7 +55,11 @@ until it restarts; until then the page and doctor judge it by the clock records 
 row `daemon watch health`. It fails when the watcher has stopped or can't list Claude
 Code's sessions, and when two or more live sessions whose process started 30 minutes ago
 or more all have no clock, so the timer asks nothing about any of them; one such session
-alone warns. It warns too when the watcher has been active over 10 minutes and has
+alone warns. A session whose missing clock is its model's or its host's doing takes no
+part: a `no-cache` one (a model with no lifetime row, or a free one) and an OpenCode one
+that reads `unknown` (its host reported no database or model); `moxi cache read` shows
+each one's code. Stopping the watcher, or uninstalling cache, also stops keep-warm and
+recycle on expiry for OpenCode launches, and the fix the row gives says so. It warns too when the watcher has been active over 10 minutes and has
 written no reading. It reads only the reading, the clock records and the unit's state.
 
 The timer starts each ask detached, through the core, so it outlives the watcher: a stop
@@ -174,7 +179,13 @@ live sessions with Claude Code's `claude agents --json`, so it needs `claude` on
 at Claude Code's install place under your home, `~/.local/bin/claude` (`claude.exe` on
 Windows). With turns installed, each tick that reads that list also calls
 `turns.sessions()`, which probes every live turns endpoint and sweeps dead ones in turns'
-runtime folder, and adds each Claude session it lists that `claude agents` did not. Its
+runtime folder, and adds each Claude session it lists that `claude agents` did not.
+turns' list also gives the OpenCode sessions its OpenCode host runs, each with the
+database and default agent's model the host read from OpenCode; the watcher keeps their
+records from turns' list alone, whether or not `claude agents` can be read, and reads
+each one's clock when the database or its `-wal` file changes, when its last read was
+`unknown`, or at least every third tick. `api.TIMED_HARNESSES` names the harnesses
+the watcher times, `claude` and `opencode`. Its
 unit is written by the core, so it needs a supervisor the core writes units for: a
 systemd user manager on Linux, launchd on macOS or Task Scheduler on Windows.
 

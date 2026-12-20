@@ -18,8 +18,8 @@ GROUPS = {
     "Guards": ["guards.removal", "guards.no_nested_agents", "guards.question_mode",
                "guards.run", "kill_guard.enabled"],
     "Sessions": ["start.order", "commands.allow"],
-    "Waits": ["guards.max_wait_ms", "report.flight_s", "stop_handler.wait_ms",
-              "listen.wait_ms", "after_tool.wait_ms"],
+    "Waits": ["guards.max_wait_ms", "report.await_wait_ms", "report.flight_s",
+              "stop_handler.wait_ms", "listen.wait_ms", "after_tool.wait_ms"],
     "Codex": ["codex.program", "codex.ready_wait_s"],
 }
 #: The keys with no sub-head, in the order More names them.

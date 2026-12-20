@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 import pytest
 from moxi import config
 
+import launcher_starts as starts
 from moxi_launcher import names, settings, startup, store
 from moxi_launcher.compose import common
 
@@ -80,6 +81,17 @@ def ticking_store_clock(monkeypatch):
 
 #: The local time every launch a test makes in its own process is named at.
 NAMED_AT = datetime(2026, 11, 8, 12, 45)
+
+
+@pytest.fixture(autouse=True)
+def keep_worker_cwd(monkeypatch):
+    """Put every test's cwd back at its teardown, whatever stood in for the exec.
+
+    A terminal start chdirs into the launch's folder and a stand-in returns
+    without changing back; saving the cwd on the test's `monkeypatch` first
+    means its undo restores it, for every stand-in, current and later.
+    """
+    starts.keep_cwd(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

@@ -48,6 +48,16 @@ text is `command`, its relative paths resolve against the hook's `cwd`, and an
 `apply_patch` input that carries a `workdir` is refused, since its paths could then mean
 other files than the ones judged here.
 
+**What OpenCode's plugin hands over** (OpenCode 1.19.5, read from its code). turns'
+plugin passes each call with OpenCode's own tool name and arguments; `view` reads it as
+the tools above: `bash` (`command`, and `workdir`, held to the directory rule as Codex's
+would be) as `Bash`; `write`, `edit` and `read` as `Write`, `Edit` and `Read`, their file
+from `filePath` (the older tools) or `path` (the newer), a call naming two different
+files refused; `apply_patch` (`patchText`, Codex's patch grammar) as `apply_patch`. A
+relative path joins `cwd`, the session's folder, as OpenCode resolves it. Every other
+OpenCode tool is refused by its own name, one spelled as a tool above (`Bash`, say: a
+plugin's or a server's) as `OpenCode's <name>`.
+
 **The patch.** Codex's patch grammar: `*** Begin Patch`, then file sections, then
 `*** End Patch`. A section is `*** Add File: <path>` followed by `+` lines, or
 `*** Update File: <path>` followed by change lines (`@@`, ` `, `+`, `-`, or empty) and an
@@ -179,6 +189,39 @@ def allowed(tool: object, tool_input: object, cwd: object, *,
     except Exception as exc:  # noqa: BLE001 - a malformed argument never allows a call
         return False, f"the call could not be checked ({type(exc).__name__})"
     return True, ""
+
+
+# --- OpenCode's calls ---------------------------------------------------------------------
+
+#: OpenCode's file tools, by OpenCode's names, as the allowlist's.
+OPENCODE_FILE_TOOLS = {"edit": "Edit", "read": "Read", "write": "Write"}
+#: The two names OpenCode's file tools give the file: the older tools' and the newer's.
+OPENCODE_PATH_FIELDS = ("filePath", "path")
+
+
+def view(harness: object, tool: object, tool_input: object) -> tuple[object, object]:
+    """`(tool, tool_input)` as `allowed` reads them: an OpenCode call by OpenCode's names
+    as the tools above; every other harness's call as given. An input this can't read
+    passes on as given, for `allowed` to refuse."""
+    if harness != "opencode" or not isinstance(tool_input, Mapping):
+        return tool, tool_input
+    if tool == "bash":
+        out = {"command": tool_input.get("command")}
+        if tool_input.get("workdir") is not None:
+            out["workdir"] = tool_input["workdir"]
+        return "Bash", out
+    if tool == "apply_patch":
+        return "apply_patch", {"command": tool_input.get("patchText")}
+    if tool in OPENCODE_FILE_TOOLS:
+        named = {tool_input[k] for k in OPENCODE_PATH_FIELDS if tool_input.get(k) is not None}
+        if len(named) > 1:
+            return tool, None
+        out = {"file_path": named.pop() if named else None}
+        out.update({k: tool_input[k] for k in ("limit", "offset") if k in tool_input})
+        return OPENCODE_FILE_TOOLS[tool], out
+    if tool in OPENCODE_FILE_TOOLS.values() or tool == "Bash":
+        return f"OpenCode's {tool}", tool_input
+    return tool, tool_input
 
 
 # --- paths ------------------------------------------------------------------------------
@@ -662,6 +705,19 @@ def _bash(command: object, cwd: object, work_roots: object, commands: object,
     _git_form(args, repo)
 
 
-__all__ = ["allowed", "lex", "patch_files", "Refused", "AND", "GIT_FORMS",
-           "HANDOFF_SUFFIX", "HANDOFF_WORD", "NAME_WORD", "READ_LIMIT_MAX",
-           "WORK_PATHS_WORD"]
+__all__ = [
+    "AND",
+    "GIT_FORMS",
+    "HANDOFF_SUFFIX",
+    "HANDOFF_WORD",
+    "NAME_WORD",
+    "OPENCODE_FILE_TOOLS",
+    "OPENCODE_PATH_FIELDS",
+    "READ_LIMIT_MAX",
+    "Refused",
+    "WORK_PATHS_WORD",
+    "allowed",
+    "lex",
+    "patch_files",
+    "view",
+]

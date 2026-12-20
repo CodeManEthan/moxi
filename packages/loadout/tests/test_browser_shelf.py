@@ -101,7 +101,7 @@ def test_item_opens_in_the_reading_pane_with_lanes_tabs_and_document(world):
     pane = panel.locator('[slot="pane"]')
     expect(pane.get_by_role("heading", name="code-reviewer")).to_be_visible()
     expect(pane).to_contain_text("When agents load it")
-    expect(pane.locator(".lane")).to_have_count(3)
+    expect(pane.locator(".lane")).to_have_count(4)
     expect(pane.get_by_role("tab", name="Codex")).to_be_visible()
     pane.get_by_role("tab", name="Codex").click()
     expect(world.page).to_have_url(re.compile(r"/m/loadout/item/user/agent/code-reviewer/as/codex$"))
@@ -250,7 +250,7 @@ def test_the_pop_out_shows_an_agents_and_the_globals_forms_side_by_side(world):
     world.page.goto("/w/loadout/item/user/agent/code-reviewer")
     panel = world.page.locator("#moxi-panel > moxi-loadout-page")
     side = panel.locator('[slot="pane"] [data-part="side-by-side"]')
-    expect(side.locator("[data-form]")).to_have_count(3)
+    expect(side.locator("[data-form]")).to_have_count(4)
     expect(side.locator('[data-form="codex"]')).to_contain_text("Codex")
     expect(panel.locator('[slot="pane"] moxi-ui-tabs')).to_have_count(0)
     boxes = [side.locator(f'[data-form="{harness}"]').bounding_box() for harness in ("claude", "codex")]
@@ -265,7 +265,7 @@ def test_the_pop_out_shows_an_agents_and_the_globals_forms_side_by_side(world):
 
     world.page.goto("/w/loadout/global")
     side = panel.locator('[slot="pane"] [data-part="side-by-side"]')
-    expect(side.locator("[data-form]")).to_have_count(3)
+    expect(side.locator("[data-form]")).to_have_count(4)
     # A skill keeps Read it as in the window.
     world.page.goto("/w/loadout/item/user/skill/tidy-notes")
     expect(panel.locator('[slot="pane"] moxi-ui-tabs')).to_be_visible()
@@ -392,11 +392,13 @@ def test_every_control_is_off_while_a_job_runs_and_after_a_reload(world):
     expect(panel.locator('[data-part="job"] [data-line="job"]').first).to_contain_text(": running")
     controls = panel.locator('[data-action="install"], [data-action="turn-off"], [data-action="turn-on"], '
                              '[data-action="remove"]')
+    expect(panel.locator('[slot="pane"] [data-action="remove"]')).to_be_visible()
     assert controls.count() >= 3
     for at in range(controls.count()):
         expect(controls.nth(at)).to_be_disabled()
     page.reload()
     panel = kit.open_page(page, "item/user/skill/tidy-notes")
+    expect(panel.locator('[slot="pane"] [data-action="remove"]')).to_be_visible()
     expect(panel.locator('[data-part="job"] [data-line="job"]').first).to_contain_text(": running")
     for at in range(controls.count()):
         expect(controls.nth(at)).to_be_disabled()

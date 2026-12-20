@@ -15,8 +15,8 @@ from conftest import write_config
 from moxi import doctor as moxi_doctor
 from moxi import modules
 from moxi import proc as moxi_proc
-from moxi_turns import (claude_leg, client, codex, codex_hooks, codex_user, doctor, hooktimes,
-                        listeners, module, opencode, opencode_plugin, pi_setup)
+from moxi_turns import (claude_leg, client, codex, codex_hooks, codex_user, doctor, held_copy,
+                        hooktimes, listeners, module, opencode, opencode_plugin, pi_setup)
 from moxi_turns.acp import profiles
 
 
@@ -68,11 +68,27 @@ def registry(monkeypatch):
     return holder
 
 
+def test_the_transcript_mark_row_reads_the_last_record(monkeypatch):
+    from moxi_turns import claude_host
+
+    monkeypatch.setattr(claude_host, "read_field_record", lambda env=None: None)
+    row = doctor._field_row()
+    assert (row.state, row.detail) == ("ok", "not seen yet")
+    monkeypatch.setattr(claude_host, "read_field_record",
+                        lambda env=None: {"version": "2.1.999", "marked": True})
+    row = doctor._field_row()
+    assert row.state == "ok" and "2.1.999" in row.detail
+    monkeypatch.setattr(claude_host, "read_field_record",
+                        lambda env=None: {"version": "2.1.999", "marked": False})
+    row = doctor._field_row()
+    assert row.state == "warn" and "2.1.999" in row.detail
+
+
 def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -127,6 +143,12 @@ def test_an_endpoint_that_dropped_a_tools_input_and_result_gets_a_warn_row(
     assert "a.rows:after 1, cloud.rows:after 2" in row.detail and "4 MiB" in row.detail
 
 
+def only_profile(monkeypatch, profile):
+    """Make `profile` the one ACP profile, without the ones turns ships."""
+    monkeypatch.setattr(profiles, "_load", lambda: None)
+    monkeypatch.setattr(profiles, "_PROFILES", {profile.name: profile})
+
+
 def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     profile = profiles.Profile(
         name="sample",
@@ -135,7 +157,7 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
         tested="1.2.3",
         version_cmd=("sample-acp", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/sample-acp")
     monkeypatch.setattr(
         moxi_proc, "run",
@@ -145,7 +167,8 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     records = [(object(), {}, {"harness": "sample", "started": 20.0,
                                "protocol_version": 1, "agent_version": "1.2.3"})]
     rows = list(doctor._acp_rows({}, records))  # noqa: SLF001 -- doctor seam test
-    assert len(rows) == 1 and rows[0].state == "ok"
+    assert [row.name for row in rows] == ["ACP sample", "ACP sample MCP"]
+    assert rows[0].state == "ok"
     assert "command /bin/sample-acp" in rows[0].detail
     assert "version 1.2.3, tested 1.2.3; ACP v1" in rows[0].detail
 
@@ -168,7 +191,7 @@ def test_the_base_acp_row_versions_the_command_in_use(
         tested="9.9",
         version_cmd=("npx", "-y", "@example/acp@1.0.0", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(doctor, "_found_command", lambda _word: found)
     seen = []
 
@@ -180,6 +203,29 @@ def test_the_base_acp_row_versions_the_command_in_use(
     settings = {"acp.commands": {"sample": list(override)}}
     rows = list(doctor._acp_rows(settings, []))  # noqa: SLF001 -- doctor seam test
     assert seen == [expected]
+    assert rows[0].state == "ok"
+
+
+def test_a_profile_can_version_the_platforms_resolved_launch_command(monkeypatch):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("/tools/sample-bin.exe", "acp"),
+        tested="9.9",
+        version_cmd=("sample", "--version"),
+        version_from_command=True,
+    )
+    only_profile(monkeypatch, profile)
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    seen = []
+
+    def run(cmd, **_kwargs):
+        seen.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout=b"sample 9.9\n", stderr=b"")
+
+    monkeypatch.setattr(moxi_proc, "run", run)
+    rows = list(doctor._acp_rows({}, []))  # noqa: SLF001 -- doctor seam test
+    assert seen == [("/tools/sample-bin.exe", "--version")]
     assert rows[0].state == "ok"
 
 
@@ -200,11 +246,13 @@ def test_an_override_replaces_a_separate_default_version_command(
         tested="9.9",
         version_cmd=("python", "--version"),
     )
-    monkeypatch.setattr(profiles, "_PROFILES", {"sample": profile})
+    only_profile(monkeypatch, profile)
     monkeypatch.setattr(
         doctor, "_found_command",
         lambda word: word if os.path.dirname(word) else f"/tools/{word}",
     )
+    monkeypatch.setattr(profiles.shutil, "which", lambda word, path=None: word
+                        if os.path.dirname(word) else f"/tools/{word}")
     seen = []
 
     def run(cmd, **_kwargs):
@@ -737,3 +785,39 @@ def test_with_pi_not_installed_its_rows_say_so_and_none_fails(no_harnesses):
                           "moxi install turns places it once Pi is installed")
     assert doctor._absent()["pi"] == pi_setup.NOT_INSTALLED
     assert not any(r.state == "fail" for name, r in rows.items() if name.startswith("Pi"))
+
+
+def test_opencodes_pre_point_is_the_placed_plugin_and_its_after_the_classs_read(
+        monkeypatch):
+    from moxi_turns import doctor, opencode_plugin
+
+    # No plugin in place: neither point.
+    assert doctor._tool_points()["opencode"] == {"pre": False, "after": False}
+    # A placed copy of any age judges calls guards-only: `pre` from `is_placed`, while
+    # `after` stays the class's read of this turns' own copy.
+    monkeypatch.setattr(opencode_plugin, "is_placed", lambda env=None: True)
+    assert doctor._tool_points()["opencode"] == {"pre": True, "after": False}
+    monkeypatch.setattr(opencode_plugin, "points",
+                        lambda env=None: {"pre": True, "after": True, "reason": ""})
+    assert doctor._tool_points()["opencode"] == {"pre": True, "after": True}
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="moxi.ipc's named pipe client comes later")
+def test_the_doctor_lists_old_held_copies_whose_parent_has_no_live_endpoint(make_endpoint):
+    make_endpoint(session_id="p-live")
+    now = time.time()
+    for invocation, parent, age_h in (("i-new", "p-gone", 0.1), ("i-live", "p-live", 2),
+                                      ("i-old", "p-gone", 3)):
+        held_copy.write(held_copy.entry(
+            invocation=invocation, child="sub", parent=parent, session="c-1", count=1,
+            text="Found: it", held_at=now - age_h * 3600))
+    rows = {row.name: row for row in doctor._held_rows()}
+    assert rows["held copies"].state == "ok"
+    assert rows["held copies"].detail.startswith("3 held under")
+    assert "1 older than an hour with no live parent" in rows["held copies"].detail
+    old = rows["held copy i-old"]
+    assert old.state == "warn"
+    assert "sub" in old.detail and "p-gone" in old.detail and "3 h" in old.detail
+    assert "held copy i-new" not in rows and "held copy i-live" not in rows
+    assert "held copies" in rows_by_name()

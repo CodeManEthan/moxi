@@ -12,6 +12,7 @@ import pytest
 from moxi_dev.testing import toml_string
 
 from moxi_sessions import catalog as catalog_module
+from moxi_sessions import find
 from moxi_sessions.catalog import (ACTIVITY_BYTES, Catalog, Details, Said, Unread,
                                    by_program, cut, reset, shared)
 from moxi_sessions.errors import Unreadable
@@ -23,6 +24,8 @@ from moxi_sessions.testing.claude import START
 from moxi_sessions.testing.codex import spawn_meta
 
 from conftest import write_config
+from test_cut_read import AT, own_roots
+from test_cut_read import cut as cut_at
 
 
 def sid(n: int) -> str:
@@ -1138,3 +1141,85 @@ def test_two_callers_asking_for_every_head_read_each_head_once(roots, monkeypatc
     assert all(cat.kept_head(e).work_dir is not None for e in cat.gather().entries)
     cat.read_heads()
     assert cat.head_reads == 21
+
+
+# --- through a cut list ---------------------------------------------------------------------
+
+@pytest.fixture
+def cut_roots(tmp_path, monkeypatch, own_config):
+    """The live roots, an archive folder and a cut list's path, as `test_cut_read` has
+    them; the catalog asked here names no root, so it reads the configured ones."""
+    return own_roots(tmp_path, monkeypatch, own_config)
+
+
+def notice(task: str) -> str:
+    return (f"<task-notification>\n<task-id>{task}</task-id>\n"
+            "<status>completed</status>\n</task-notification>")
+
+
+def test_with_a_cut_list_a_rows_head_tail_and_prompt_stop_at_the_entrys_byte(cut_roots):
+    t = ClaudeTranscript(cut_roots["claude"], session_id=sid(1))
+    t.user("one", origin="human")                         # START
+    t.assistant("two")                                    # START + 1
+    t.title("a name given after the moment")
+    t.user("three after the moment", origin="human")      # START + 2
+    t.assistant("four after it")                          # START + 3
+    t.write()
+    later = ClaudeTranscript(cut_roots["claude"], session_id=sid(2), start=AT + 10)
+    later.user("begun after the moment", origin="human")
+    later.write()
+    cut_at(cut_roots)
+
+    cat = Catalog()
+    entry = only(cat)
+    assert (entry.session, entry.size, entry.held_in) == (sid(1), t.offset(3), "cut")
+    assert entry.changed_ns <= AT * 1_000_000_000
+    found = cat.details(entry)
+    assert found.prompt == Said(START, "you", "one")
+    assert found.activity == Said(START + 1, "agent", "two")
+    assert (found.name, found.prompts) == (None, 1)
+    assert cat.facts(entry).name is None
+
+
+def test_with_a_cut_list_start_hooks_and_subagent_ends_stop_at_the_entrys_byte(cut_roots):
+    t = ClaudeTranscript(cut_roots["claude"], session_id=sid(1))
+    t.hook_added("the rules", event="SessionStart")                   # START
+    t.hook_added("more rules", event="SessionStart")                  # START + 1
+    t.hook_added("rules after the moment", event="SessionStart")      # START + 2
+    t.user("go", origin="human")                                      # START + 3
+    sub = t.subagent("a0190b00000000a1")
+    sub.clock = START
+    sub.user("look")
+    sub.assistant("seen")
+    sub.sidecar["finished"] = True
+    t.user(notice("a0190b00000000a1"), origin="task-notification")    # START + 4
+    t.write()
+    cut_at(cut_roots)
+
+    cat = Catalog()
+    entry = only(cat)
+    assert [hook["text"] for hook in cat.start_hooks(entry)] == ["the rules", "more rules"]
+    subs = find.subagents(entry.listed)
+    assert [sub.agent_id for sub in subs] == ["a0190b00000000a1"]
+    assert cat.subagent_times(subs)["a0190b00000000a1"]["ended"] is None
+
+
+def test_with_a_cut_list_an_entry_that_no_longer_checks_out_is_not_read_and_is_named(
+        cut_roots):
+    t = ClaudeTranscript(cut_roots["claude"], session_id=sid(1))
+    t.user("one", origin="human")
+    t.assistant("two")
+    path = t.write()
+    cut_at(cut_roots)
+    cat = Catalog()
+    entry = only(cat)
+    path.write_bytes(path.read_bytes().replace(b'"one"', b'"ONE"'))
+
+    assert cat.details(entry) == Details()
+    assert cat.start_hooks(entry) is None
+    gathered = Catalog().gather()
+    assert gathered.entries == ()
+    [unread] = gathered.roots
+    assert unread.parts == 1
+    assert [why for _, why in unread.lost] == [
+        "changed since the snapshot: the file's bytes before its cut differ"]
