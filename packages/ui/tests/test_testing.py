@@ -729,15 +729,17 @@ def test_each_context_is_fresh_from_one_stored_sign_in_and_a_refused_one_signs_i
 
 @pytest.mark.browser
 @IN_PAGE
+@pytest.mark.parametrize("_probe_repeat", range(30))
 def test_a_signed_in_context_lands_where_no_server_starts_and_home_then_starts_the_fixtures(
-        ui_shells, fixture_site, ui_contexts):
+        ui_shells, fixture_site, ui_contexts, _probe_repeat):
     # A fresh shell, so its one sign-in runs here too: the fixture has two Home rows, so
     # landing on Home or signing in through it would start the fixture's server.
     shell = ui_shells(site=[fixture_site])
     page = ui_contexts(shell).pages[0]
     assert page.url == shell.url + LANDING_PATH
     expect(page.locator("#moxi-panel > moxi-ui-page")).to_be_attached()
-    assert {row["module"]: row["starts"] for row in shell.servers() if row["starts"]} == {}
+    started = {row["module"]: row["starts"] for row in shell.servers() if row["starts"]}
+    assert started == {}, "\n".join(shell.stderr())
     page.goto("/m/ui/")
     assert shell.wait_server("fixture", "running")["starts"] == 1
 

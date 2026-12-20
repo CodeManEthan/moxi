@@ -320,6 +320,15 @@ class Client:
         `Response` with `aclose()`, so a drain can go on.
         """
         browser = list(headers)
+        fetch = ", ".join(
+            f"{name.decode('latin-1')}: {value.decode('latin-1')}"
+            for name, value in browser
+            if name.lower().startswith(b"sec-fetch-")
+        ) or "none"
+        reason = f"{method} {target}; Sec-Fetch-*={fetch}"
+        if streaming:
+            reason += f"; push topics={target.partition('?topics=')[2] or 'none'}"
+        _log.info("probe: request to %s page server: %s", module, reason)
         retry_unsent = True
         retry_sent = method == "GET" and isinstance(body, (bytes, bytearray))
         pooled = not act and not streaming
