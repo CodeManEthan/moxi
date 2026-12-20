@@ -392,11 +392,13 @@ def test_every_control_is_off_while_a_job_runs_and_after_a_reload(world):
     expect(panel.locator('[data-part="job"] [data-line="job"]').first).to_contain_text(": running")
     controls = panel.locator('[data-action="install"], [data-action="turn-off"], [data-action="turn-on"], '
                              '[data-action="remove"]')
+    expect(panel.locator('[slot="pane"] [data-action="remove"]')).to_be_visible()
     assert controls.count() >= 3
     for at in range(controls.count()):
         expect(controls.nth(at)).to_be_disabled()
     page.reload()
     panel = kit.open_page(page, "item/user/skill/tidy-notes")
+    expect(panel.locator('[slot="pane"] [data-action="remove"]')).to_be_visible()
     expect(panel.locator('[data-part="job"] [data-line="job"]').first).to_contain_text(": running")
     for at in range(controls.count()):
         expect(controls.nth(at)).to_be_disabled()
