@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- `moxi sessions list` and the sessions page count an Antigravity conversation's
+  subagents and no longer list each one as a session of its own. The link is the
+  conversation's own tracking files (`tracking_links`, no content read): a conversation
+  that another listed one names is its subagent, marked `subagent` in `sources` and
+  `corpus` with the new `Listed.parent_id`, and one whose parent isn't there stays a main
+  session. `subagents()` lists an Antigravity conversation's direct children, where it
+  answered `unsupported`; a child whose transcript isn't there, and an entry that names no
+  child, is in `unreadable_parts`. A conversation whose tracking folder can't be listed,
+  or whose entries can't be looked at, has no subagent count, and the list says a part
+  could not be read; the rest of the listing still answers.
+- `turn_end` also holds an Antigravity session's turn while its tracking folder can't be
+  listed.
+- The API offers interface 15, which adds no name: the number tells a caller that
+  Antigravity's reader gives a session's text. A prompt is a user `message` holding what
+  the person asked, without the blocks Antigravity adds to it; a response gives its
+  thought and its answer as the model's `message`s and its tool calls as `tool_call`s,
+  before the `request` it gave already; a tool's output is a `tool_result` with its
+  call's id. A prompt and an output came as `unmapped`, so a read whose `kinds` names
+  `unmapped` no longer gets them. A record of any other type still comes as `unmapped`,
+  with no content. Antigravity's requests, so usage's figures and context marks, and
+  `turn_end` are what they were.
+- `moxi sessions read`, the Sessions page and the connector's `read_session` show that
+  text, redacted as for every harness: `read_session` gives a tool output's size only, and
+  a thought only when `thoughts` is asked for.
+  `moxi sessions read --results` withholds every output of a response when any of its calls
+  names a secret path, and an output the response just before it made no call for, since the
+  record ties an output to its call by place alone.
 - The API offers interface 13, which adds no name: the number tells a caller that Grok
   Build's and Muse Code's readers have the four fixes below.
 - `records_since` on a Grok Build or Muse Code file that ends on a prompt whose turn

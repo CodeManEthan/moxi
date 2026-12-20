@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `moxi.proc.run` takes `leader_grace_s`: on a timeout it signals the first child alone and
+  gives it and the rest of its group up to that long to end by themselves before it signals
+  the group (Linux and macOS; on Windows it changes nothing). It is refused with
+  `terminal=True`, `leave_tree=True` or `end_leftovers=True`.
+- A checkout no longer upgrades an installed Moxi's SQLite store without an explicit
+  one-command answer. Stores carry an owner claim outside their numbered schema;
+  installed Moxi claims stores it opens for writing, and a checkout claims stores it
+  creates. A copy without its `.git` makes new stores but owns none, so each later
+  upgrade is refused. A refused upgrade changes nothing and can be allowed for one command with
+  `MOXI_CHECKOUT_STORE_UPGRADE=1`, which is removed before children start except for the
+  setup child of that same `moxi install` command.
+- New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
+  Moxi file it already loaded differs from the installed copy. The fail-open import
+  observer notices updates before later Moxi imports. Installed files are compared on one
+  background worker that neither an import nor a look waits for; a look answers `unknown`
+  until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
+  the process on its first read now makes the process `old` without a timestamp tolerance.
+
 ## 0.1.15 (2026-12-19)
 
 - On Windows, Moxi commands started together on a new machine no longer fail with

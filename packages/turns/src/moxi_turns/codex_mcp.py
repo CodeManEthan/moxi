@@ -369,7 +369,10 @@ class McpSettle:
                     log.exception("the MCP server's doctor record could not be written")
                     continue
                 with self._cond:
+                    previous = self._recorded.get(name)
                     self._recorded[name] = key
+                if previous is not None and previous != key:
+                    self._clear_record(previous)
 
     def _drop(self, name: str, thread_id: str | None = None) -> None:
         with self._cond:
@@ -379,6 +382,10 @@ class McpSettle:
             if not thread_id:
                 return
             key = f"mcp:{thread_id}:{name}"
+        self._clear_record(key)
+
+    def _clear_record(self, key: str) -> None:
+        """Clear one exact doctor record key."""
         try:
             self._clear(key)
         except Exception:  # noqa: BLE001

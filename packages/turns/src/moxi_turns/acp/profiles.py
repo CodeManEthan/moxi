@@ -67,6 +67,10 @@ class HookLaunch:
     env: Mapping[str, str]
     hooks_dir: str
     commands: tuple[tuple[str, str, int], ...]
+    #: The `moxi.ipc` hook-server name, for a process hook that identifies its host.
+    hooks_name: str | None = None
+    #: The tools the process's own pre-tool hook judges; None places no such hook.
+    pre_matcher: str | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,8 @@ class ProcessLaunch:
     runtime_dir: Path | None = None
     servers: Mapping[str, McpServer] = field(default_factory=dict)
     guards: tuple = ()
+    #: The profile command before the launch's agent arguments were appended.
+    command: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -121,6 +127,11 @@ class ProcessConfig:
     start_timeout_failure: str | None = None
     plugin_contact: tuple[Path, str] | None = None
     plugin_failure: str | None = None
+    #: A per-launch answer where guard completeness depends on the effective harness
+    #: config (Codex's terminal-shell switch). None keeps the profile's declaration.
+    pre_tool_complete: bool | None = None
+    #: A line said at launch when that answer needs explaining.
+    guard_warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +156,8 @@ class Profile:
     client_meta: Mapping[str, object] = field(default_factory=dict)
     session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
         lambda _launch: {}
+    #: Whether this agent takes systemPrompt.content as ACP content blocks rather than text.
+    system_prompt_blocks: bool = False
     #: Where the instructions file goes: `session`, `first-prompt`, or `process-config`.
     instructions: str = "session"
     start_context: str = "session"
@@ -154,7 +167,11 @@ class Profile:
     late_grace_ms: int = 2000
     sessions: Sessions = field(default_factory=Sessions)
     hooks: object | None = None
+    #: A process-wide hook path owns every session its private agent process opens.
+    hooks_all_sessions: bool = False
     own_cli: tuple[str, str] | None = None
+    #: The program to name for the person's own CLI, from where it was found on `PATH`.
+    own_cli_program: Callable[[str], str] | None = None
     bundled_command: tuple[str, ...] | None = None
     mcp: Mcp = field(default_factory=Mcp)
     #: The harness's own tool name for one tool call, or None to match `calls.acp`.
@@ -180,6 +197,16 @@ class Profile:
     reject_fallback: str = "cancelled"
     #: Whether the pre-tool hook sees every call and a deny stops it.
     pre_tool_complete: bool = False
+    #: Recheck a complete guarded launch before each prompt. A reason stops the prompt.
+    prompt_guard: Callable[[ProcessLaunch], str | None] | None = None
+    #: An idle accepted form is cancelled at the harness and sent as turns' next prompt.
+    idle_question_prompt: bool = False
+    #: The names the harness's hook gives the tools of each ACP kind, where a guard that
+    #: names only kinds is judged at the hook.
+    kind_tools: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    #: On which systems the hooks were seen to judge which calls, where that isn't every
+    #: kind of call on each of them.
+    hook_proof: str | None = None
     #: Kinds of work the harness never reports over ACP; they never keep it busy.
     agents: tuple[str, ...] = ()
     #: Private methods that open interactions, keyed by method name.
@@ -228,9 +255,9 @@ def register(profile: Profile) -> None:
 
 def _load() -> None:
     """Register the profiles turns ships, once."""
-    from . import muse, opencode
+    from . import codex, muse, opencode
 
-    for profile in (muse.PROFILE, opencode.PROFILE):
+    for profile in (codex.PROFILE, muse.PROFILE, opencode.PROFILE):
         _PROFILES.setdefault(profile.name, profile)
 
 
