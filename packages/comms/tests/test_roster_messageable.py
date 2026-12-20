@@ -18,7 +18,7 @@ import json
 from conftest import wait_until
 
 from moxi_comms import cli, roster_view
-from moxi_comms.adapters import codex, opencode, shim_roster
+from moxi_comms.adapters import codex, opencode_hosted, shim_roster
 from moxi_comms.client import DaemonClient
 from moxi_comms.paths import daemon_socket
 
@@ -141,7 +141,7 @@ def test_seats_says_an_opencode_name_takes_interrupt_mail_at_idle():
     assert roster_view.render_agents(info, now=NOW) == (
         "reviewer@proj-b          chosen     adapter codex\n"
         "coder@proj-a             chosen     adapter opencode")
-    assert roster_view.OPENCODE == opencode.ADAPTER_KIND
+    assert roster_view.OPENCODE == opencode_hosted.ADAPTER_KIND
 
 
 def test_seats_reads_waiting_and_not_pending():
@@ -158,10 +158,9 @@ def test_the_snapshot_body_is_the_default_view():
     assert envelope.split("\n\n", 2)[2] == f"{shim_roster.LABEL}\n{DEFAULT}"
 
 
-def test_codex_and_opencode_layer_one_carry_the_same_view():
-    for module in (codex, opencode):
-        text = module.layer_one_text(answer())
-        assert text.endswith(f"{shim_roster.LABEL}\n{DEFAULT}"), module.__name__
+def test_codex_layer_one_carries_the_same_view():
+    text = codex.layer_one_text(answer())
+    assert text.endswith(f"{shim_roster.LABEL}\n{DEFAULT}")
 
 
 def test_the_race_line_follows_an_empty_roster():

@@ -248,7 +248,7 @@ export class LauncherLaunches extends LitElement {
     const view = this.#view();
     if (view === null) return;
     const ended = endedFromRunning(this.#words, view.rows);
-    this.#words = stateWords(view.rows);
+    this.#words = stateWords(view.rows, this.#words);
     if (ended.length === 0) return;
     const newestIds = new Set(this.#newest.map((row) => row.request_id));
     let newestEnded = false;

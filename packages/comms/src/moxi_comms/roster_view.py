@@ -27,8 +27,9 @@ UNOWNED_ROW = "send-only, nothing holds it (kept from an older comms)"
 #: A send-only name a program registered (`moxi comms send-only add`).
 REGISTERED_ROW = "send-only, registered"
 
-#: The adapter kind of an OpenCode binding (`adapters.opencode.ADAPTER_KIND`, spelled
-#: here so this module imports no adapter).
+#: The adapter kind of an OpenCode binding
+#: (`adapters.opencode_hosted.ADAPTER_KIND`, spelled here so this module imports no
+#: adapter).
 OPENCODE = "opencode"
 
 #: What `--seats` adds to an OpenCode binding's row: its adapter posts only when the

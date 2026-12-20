@@ -8,13 +8,14 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from moxi import exit as codes
 
-from moxi_launcher import (api, cli, folder_trust, presets, queue, queue_store, rotation,
-                           store, targets, tick)
+from moxi_launcher import (api, cli, folder_trust, presets, queue, queue_store, quota,
+                           rotation, store, targets, tick)
 
 PRESETS = """\
 [defaults]
@@ -270,6 +271,20 @@ def test_an_entrys_own_preset_is_refused_on_a_job(brief, capsys):
     assert job["settings"]["preset"] == "project.plain"
 
 
+def test_the_queue_takes_a_preset_with_known_settings_content(brief, capsys, tmp_path):
+    given = tmp_path / "settings.json"
+    given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
+    write_presets(
+        f'[project.helper]\nharness = "claude"\nsettings = {json.dumps(str(given))}\n'
+        '\n[rotation.claude]\nharness = "claude"\n')
+    added(capsys, "--brief-file", str(brief), "--harness", "claude", "--preset",
+          "project.helper")
+    [job] = jobs()
+    found = presets.read()
+    [item] = rotation.entries(found)
+    assert tick.row_refused(job, item, found) is None
+
+
 def test_where_comms_is_installed_a_job_names_who_is_told(brief, capsys, monkeypatch):
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: True)
     monkeypatch.setattr(queue, "_queue_owner", lambda comms: "")
@@ -430,6 +445,53 @@ def test_hold_release_and_show(brief, capsys):
     refused(capsys, "show", "nope", code="no-job")
 
 
+def test_release_room_clears_the_hold_for_a_shared_usage_account(brief, capsys):
+    for name in ("neon-one", "neon-two"):
+        rotation.save(
+            name,
+            {"harness": "antigravity", "usage_account": "neon"},
+            check_account=lambda harness, account: [],
+        )
+    added(capsys, "--brief-file", str(brief), "--harness", "antigravity", "--id", "j")
+    room_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "j")
+        assert job is not None
+        queue_store.add_event(
+            conn,
+            job,
+            quota.EVENT,
+            quota.detail(
+                harness="antigravity",
+                usage_account="neon",
+                entry="neon-one",
+                room_at=room_at.timestamp(),
+                seen_at=store.now(),
+                slot="3",
+                request_id="r-1",
+                card_text="Individual quota reached",
+            ),
+        )
+    finally:
+        conn.close()
+
+    assert run("release", "--room", "neon-two") == codes.OK
+    assert "released room for neon-two" in capsys.readouterr().out
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "j")
+        assert job is not None
+        cleared = [event for event in queue_store.events(conn, job.seq)
+                   if event.kind == quota.CLEARED_EVENT]
+    finally:
+        conn.close()
+    assert len(cleared) == 1
+    assert cleared[0].detail["entry"] == "neon-two"
+    refused(capsys, "release", "--room", "neon-two", code="no-quota-card")
+    refused(capsys, "release", "--room", "missing", code="no-entry")
+
+
 def test_removing_a_waiting_job_keeps_its_end_and_chain_notices(brief, capsys):
     job = added(capsys, "--brief-file", str(brief), "--id", "j", "--notify", "lead")
     assert run("remove", "j") == codes.OK
@@ -500,6 +562,26 @@ def test_a_model_or_a_preset_takes_one_harness(brief, capsys):
     job = added(capsys, "--brief-file", str(brief), "--harness", "claude", "--preset",
                 "project.plain")
     assert job["settings"]["preset"] == "project.plain"
+
+
+def test_a_job_and_an_again_copy_refuse_a_presets_prompt_words(brief, capsys):
+    unsafe = PRESETS + '\n[project.unsafe]\nharness = "claude"\n' \
+        'extra_flags = ["build it"]\n'
+    write_presets(unsafe)
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude",
+                  "--preset", "project.unsafe", code="passed-prompt")
+    assert "preset project.unsafe" in err
+
+    write_presets()
+    added(capsys, "--brief-file", str(brief), "--harness", "claude", "--preset",
+          "project.plain", "--id", "old")
+    assert run("remove", "old") == codes.OK
+    capsys.readouterr()
+    write_presets(PRESETS.replace('[project.plain]\nharness = "claude"',
+                                  '[project.plain]\nharness = "claude"\n'
+                                  'extra_flags = ["build it"]'))
+    err = refused(capsys, "add", "--again", "old", code="passed-prompt")
+    assert "preset project.plain" in err
 
 
 def test_a_row_must_hold_on_every_harness_of_the_list(brief, capsys):

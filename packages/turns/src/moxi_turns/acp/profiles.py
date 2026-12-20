@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+import shutil
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from moxi_turns.additions import McpServer
 
 
 Command = Callable[[Mapping[str, object], Mapping[str, str]], tuple[str, ...]]
@@ -24,6 +31,98 @@ class Sessions:
     clear: bool = True
 
 
+McpReference = Callable[[str, "McpServer"], Mapping[str, object] | None]
+
+
+@dataclass(frozen=True)
+class Mcp:
+    """How Moxi's MCP servers reach this harness's sessions (`moxi_turns.acp.mcp`).
+
+    `reference` is the harness's own form for a server: the entry it takes in
+    `mcpServers` naming the token's variable, never its value, an empty mapping where the
+    profile carries the server outside `mcpServers` (a process config), or None where it
+    has no form for that server. `bridge` says the harness passes its environment to a
+    stdio MCP server, so `moxi-turns-mcp-bridge` can read the token's variable there.
+    `stdin` says a probe showed the harness keeps the params of the calls that carry
+    `mcpServers` in memory or in files only the person can read, so the token's value may
+    go on the agent's stdin as the last step before the server is skipped; off until a
+    harness's probe passes. `shell_filter` says the harness keeps a token variable out of
+    the shells the model runs."""
+
+    reference: McpReference | None = None
+    bridge: bool = True
+    stdin: bool = False
+    shell_filter: bool = False
+
+
+class HookUnplaced(Exception):
+    """Why a launch's hooks can't be placed, in words for the person."""
+
+
+@dataclass(frozen=True)
+class HookLaunch:
+    """What a hook path reads of one launch: the agent's environment, the hook folder the host
+    may write in, and each hook as (event, command, timeout in seconds)."""
+
+    env: Mapping[str, str]
+    hooks_dir: str
+    commands: tuple[tuple[str, str, int], ...]
+
+
+@dataclass(frozen=True)
+class HookPath:
+    """How turns' command hooks reach a harness for one launch. `place` returns the flags
+    that name them, or raises `HookUnplaced`; `systems` holds the `sys.platform` values
+    they were proved on, `shell` the shell that runs them (`hookcmd.form_command`), and
+    `snapshot`, where present, reads the placed file so the host can tell if it changed."""
+
+    systems: tuple[str, ...]
+    place: Callable[[HookLaunch], tuple[str, ...]]
+    shell: str = "posix"
+    pre: bool = True
+    after: bool = False
+    snapshot: Callable[[HookLaunch], bytes] | None = None
+
+
+@dataclass(frozen=True)
+class ProcessLaunch:
+    """What a profile's `process_config` reads of one launch, before the agent starts:
+    the agent's `argv`, its `cwd` and `env`, the host's instructions file, Moxi's MCP
+    servers by name and the guard table's entries."""
+
+    argv: tuple[str, ...]
+    cwd: str
+    env: Mapping[str, str]
+    instructions: Path | None = None
+    runtime_dir: Path | None = None
+    servers: Mapping[str, McpServer] = field(default_factory=dict)
+    guards: tuple = ()
+
+
+@dataclass(frozen=True)
+class ProcessConfig:
+    """A process-wide config for one launch: the variables to take out of the agent's
+    environment (`unset`), then those to set (`env`). `forced` holds the permissions set
+    to ask only so the guards see the call, by the harness's agent; `unforced` each tool a
+    guard covers that has no such ask, with why. `start_deadline` is the monotonic time the
+    whole start must be done by, where it needs longer than the usual 30 seconds a step;
+    `start_waiting` is the line said once a step has taken five seconds and
+    `start_timeout_failure` the reason given past the deadline. `plugin_contact` is a path
+    and a random value the agent's plugin must write before the host opens a session, and
+    with one the plugin judges every call; `plugin_failure` is the refusal when it does
+    not."""
+
+    env: Mapping[str, str] = field(default_factory=dict)
+    unset: tuple[str, ...] = ()
+    forced: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    unforced: Mapping[str, str] = field(default_factory=dict)
+    start_deadline: float | None = None
+    start_waiting: str | None = None
+    start_timeout_failure: str | None = None
+    plugin_contact: tuple[Path, str] | None = None
+    plugin_failure: str | None = None
+
+
 @dataclass(frozen=True)
 class Profile:
     """One harness's ACP command and protocol differences."""
@@ -33,10 +132,20 @@ class Profile:
     command: Command
     tested: str
     version_cmd: tuple[str, ...]
+    #: Read `version_cmd`'s flags from the resolved launch command, for a profile whose
+    #: platform command may name another executable (Muse's Windows batch launcher).
+    version_from_command: bool = False
     server_name: str | None = None
+    #: The process-wide config the harness reads, made before the agent starts.
+    process_config: Callable[[ProcessLaunch], ProcessConfig] | None = None
+    #: Whether a permission request is one `process_config` forced, from its answer, the
+    #: tool's name and the request's kind. The host allows such a request once the
+    #: call-step guards pass.
+    policy_allows: Callable[[ProcessConfig, str, object], bool] | None = None
     client_meta: Mapping[str, object] = field(default_factory=dict)
     session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
         lambda _launch: {}
+    #: Where the instructions file goes: `session`, `first-prompt`, or `process-config`.
     instructions: str = "session"
     start_context: str = "session"
     prompt_context: PromptContext = lambda _sign_in: "inline"
@@ -47,6 +156,53 @@ class Profile:
     hooks: object | None = None
     own_cli: tuple[str, str] | None = None
     bundled_command: tuple[str, ...] | None = None
+    mcp: Mcp = field(default_factory=Mcp)
+    #: The harness's own tool name for one tool call, or None to match `calls.acp`.
+    tool_name: Callable[[Mapping[str, object]], str | None] | None = None
+    #: Whether the harness names a call's tool only as the title of the call's first
+    #: `tool_call` update, and not in its permission request.
+    names_call_by_title: bool = False
+    #: A call's input as the guards read it, from its tool name and what the harness gave
+    #: in its permission request or in turns' own hook. A plugin's call is read as it is.
+    tool_input: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None
+    #: The ACP kind of a call by the harness's tool name, for the guards matched by kind.
+    tool_kind: Callable[[str], str] | None = None
+    #: What the doctor says about the calls the guards don't see.
+    guard_note: str | None = None
+    #: A pre-launch guard refusal the doctor can read in its own environment.
+    guard_check: Callable[[ProcessLaunch], str | None] | None = None
+    #: The covered tools no permission request can be judged for, with why, and whether
+    #: turns' plugin judges them in such a launch.
+    guard_gaps: Callable[[ProcessLaunch], tuple[Mapping[str, str], bool]] | None = None
+    #: The tool name a question is judged as at the ask step.
+    question_tool: str | None = None
+    #: What a deny answers when no `reject_once` option is offered.
+    reject_fallback: str = "cancelled"
+    #: Whether the pre-tool hook sees every call and a deny stops it.
+    pre_tool_complete: bool = False
+    #: Kinds of work the harness never reports over ACP; they never keep it busy.
+    agents: tuple[str, ...] = ()
+    #: Private methods that open interactions, keyed by method name.
+    extensions: Mapping[str, object] = field(default_factory=dict)
+    #: The launcher's `session_mode` values, loosest first, each with the harness's own.
+    modes: Mapping[str, str] = field(default_factory=dict)
+    #: Whether an error means the harness took no prompt because it is still busy.
+    is_busy: Callable[[Exception], bool] | None = None
+    #: Whether an update says nothing about the agent's work (a hook's own run).
+    is_noise: Callable[[Mapping[str, object]], bool] | None = None
+    #: Why the harness refused to open a session, in plain words, or None.
+    refused: Callable[[Exception], str | None] | None = None
+    #: What each exit code of the agent means.
+    exit_codes: Mapping[int, str] = field(default_factory=dict)
+    #: What may keep MCP servers from starting, given the flags passed to the agent.
+    mcp_note: Callable[[tuple[str, ...]], str | None] | None = None
+    #: The harness's own doctor rows: (name, state, detail).
+    doctor_rows: Callable[[Mapping[str, str]], Iterable[tuple[str, str, str]]] | None = None
+
+    @property
+    def reads_name(self) -> bool:
+        """Whether guards can match the harness's own tool names."""
+        return self.tool_name is not None or self.names_call_by_title
 
     def argv(self, settings: Mapping[str, object], env: Mapping[str, str]) -> tuple[str, ...]:
         """The profile command, with an exact settings override when present."""
@@ -55,7 +211,8 @@ class Profile:
             override = commands.get(self.name)
             if isinstance(override, (list, tuple)) and override \
                     and all(isinstance(word, str) and word for word in override):
-                return tuple(override)
+                resolved = shutil.which(override[0], path=env.get("PATH"))
+                return (resolved or override[0], *override[1:])
         return self.command(settings, env)
 
 
@@ -69,8 +226,17 @@ def register(profile: Profile) -> None:
     _PROFILES[profile.name] = profile
 
 
+def _load() -> None:
+    """Register the profiles turns ships, once."""
+    from . import muse, opencode
+
+    for profile in (muse.PROFILE, opencode.PROFILE):
+        _PROFILES.setdefault(profile.name, profile)
+
+
 def get(name: str) -> Profile:
     """The profile named ``name``."""
+    _load()
     try:
         return _PROFILES[name]
     except KeyError:
@@ -78,7 +244,33 @@ def get(name: str) -> Profile:
 
 
 def names() -> tuple[str, ...]:
+    _load()
     return tuple(sorted(_PROFILES))
+
+
+def acp_profile(name: str) -> Profile | None:
+    """The profile registered for harness ``name``, or None: the lookup turns' API gives
+    another module, which reads a missing profile as a target it can't launch."""
+    _load()
+    return _PROFILES.get(name)
+
+
+def acp_command(profile: Profile, env: Mapping[str, str]) -> tuple[str, ...]:
+    """The command turns' ACP host starts for ``profile``, read as the host reads it: with
+    turns' ``acp.commands`` override, from the settings ``env`` names. Raises ValueError,
+    naming why, for a harness turns' settings ask ACP v2 of and for an empty command, as
+    the host refuses them at start."""
+    from .. import config
+
+    settings = config.load(env)
+    v2 = settings["acp.v2_harnesses"] if "acp.v2_harnesses" in settings else []
+    if isinstance(v2, (list, tuple)) and profile.name in v2:
+        raise ValueError(f"the turns settings ask ACP v2 of {profile.name}, but turns has "
+                         "only a v1 layer")
+    argv = tuple(profile.argv(settings, env))
+    if not argv:
+        raise ValueError(f"the {profile.name} ACP command is empty")
+    return argv
 
 
 def test_profile(command: tuple[str, ...]) -> Profile:
@@ -95,4 +287,20 @@ def test_profile(command: tuple[str, ...]) -> Profile:
     )
 
 
-__all__ = ["Profile", "Sessions", "get", "names", "register", "test_profile"]
+__all__ = [
+    "HookLaunch",
+    "HookPath",
+    "HookUnplaced",
+    "Mcp",
+    "McpReference",
+    "ProcessConfig",
+    "ProcessLaunch",
+    "Profile",
+    "Sessions",
+    "acp_command",
+    "acp_profile",
+    "get",
+    "names",
+    "register",
+    "test_profile",
+]

@@ -16,6 +16,8 @@ calls it needs when first called, so importing this module costs nothing anywher
   `hold_known_folders()` asks for them all at once and keeps the answers.
 - `pipe_name(handle)` is the name of the pipe a handle is an end of.
 - `console(handle)` says whether a handle is a console's.
+- `lock_shared(handle, offset)` tries once to lock one byte of a file shared, and
+  `unlock_byte(handle, offset)` lets that byte go.
 - `pipe_client_pid(handle)` is the pid of the process at the client end of a named pipe,
   and `pipe_server_pid(handle)` the pid of the process at its server end.
 - `Job` is a Job Object: the processes put in it can be ended together, and, made with
@@ -34,7 +36,7 @@ calls it needs when first called, so importing this module costs nothing anywher
 - `process_handle(pid)`, `wait_process(handle, timeout_ms)`, `terminate_process(handle)`
   and `close_handle(handle)` open, wait on, end and close one process's handle.
 - `PseudoConsole` is a pseudo-console (ConPTY) of a given size with one process started
-  on it inside a `Job`, and `pseudo_console_here()` says whether this Windows has one
+  on it inside a `Job`, whose output it reads and to whose input it writes keys, and `pseudo_console_here()` says whether this Windows has one
   (Windows 10 1809 and later). Its calls are bound apart from the rest, so a Windows
   without them loses nothing else.
 
@@ -51,6 +53,7 @@ from pathlib import Path
 # Win32 constants.
 _ERROR_FILE_EXISTS = 80
 _ERROR_INVALID_PARAMETER = 87
+_ERROR_LOCK_VIOLATION = 33
 _ERROR_ALREADY_EXISTS = 183
 _GENERIC_WRITE = 0x40000000
 _CREATE_NEW = 1
@@ -177,6 +180,11 @@ def _bind():
             ctypes.Structure):
         _fields_ = [("CompletionKey", void_pointer), ("CompletionPort", w.HANDLE)]
 
+    class OVERLAPPED(ctypes.Structure):
+        # Offset and OffsetHigh share a union with a pointer, which is no wider than both.
+        _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
+                    ("Offset", w.DWORD), ("OffsetHigh", w.DWORD), ("hEvent", w.HANDLE)]
+
     class THREADENTRY32(ctypes.Structure):  # noqa: N801 -- Win32 structure name
         _fields_ = [("dwSize", w.DWORD), ("cntUsage", w.DWORD),
                     ("th32ThreadID", w.DWORD), ("th32OwnerProcessID", w.DWORD),
@@ -195,6 +203,7 @@ def _bind():
     api.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
     api.JOBOBJECT_ASSOCIATE_COMPLETION_PORT = JOBOBJECT_ASSOCIATE_COMPLETION_PORT
     api.THREADENTRY32 = THREADENTRY32
+    api.OVERLAPPED = OVERLAPPED
     api.GetCurrentProcess = bind(kernel32, "GetCurrentProcess", w.HANDLE)
     api.CloseHandle = bind(kernel32, "CloseHandle", w.BOOL, w.HANDLE)
     api.LocalFree = bind(kernel32, "LocalFree", void_pointer, void_pointer)
@@ -271,6 +280,10 @@ def _bind():
     api.GetFileType = bind(kernel32, "GetFileType", w.DWORD, w.HANDLE)
     api.GetConsoleMode = bind(kernel32, "GetConsoleMode", w.BOOL, w.HANDLE,
                               ctypes.POINTER(w.DWORD))
+    api.LockFileEx = bind(kernel32, "LockFileEx", w.BOOL, w.HANDLE, w.DWORD, w.DWORD,
+                          w.DWORD, w.DWORD, ctypes.POINTER(OVERLAPPED))
+    api.UnlockFileEx = bind(kernel32, "UnlockFileEx", w.BOOL, w.HANDLE, w.DWORD, w.DWORD,
+                            w.DWORD, ctypes.POINTER(OVERLAPPED))
     api.GetFileInformationByHandleEx = bind(kernel32, "GetFileInformationByHandleEx",
                                             w.BOOL, w.HANDLE, ctypes.c_int, void_pointer, w.DWORD)
     _api = api
@@ -466,6 +479,41 @@ def console(handle: int) -> bool:
     api = _bind()
     mode = api.w.DWORD()
     return bool(api.GetConsoleMode(handle, api.ctypes.byref(mode)))
+
+
+# -- byte locks ---------------------------------------------------------------------------
+
+_LOCKFILE_FAIL_IMMEDIATELY = 0x1
+
+
+def _at(api, offset: int):
+    """An OVERLAPPED that names the byte at `offset`."""
+    at = api.OVERLAPPED()
+    at.Offset = offset & 0xFFFFFFFF
+    at.OffsetHigh = offset >> 32
+    return at
+
+
+def lock_shared(handle: int, offset: int) -> bool:
+    """Try once to lock the one byte at `offset` of the file `handle` is open on, shared:
+    True when held, False when another handle holds it exclusively (any process's, this
+    one's included). Any other failure raises `OSError`."""
+    api = _bind()
+    at = _at(api, offset)
+    if api.LockFileEx(handle, _LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, api.ctypes.byref(at)):
+        return True
+    code = api.ctypes.get_last_error()
+    if code == _ERROR_LOCK_VIOLATION:
+        return False
+    raise _error("LockFileEx", code)
+
+
+def unlock_byte(handle: int, offset: int) -> None:
+    """Let go of this handle's lock on the one byte at `offset`. Raises `OSError` when it
+    holds none."""
+    api = _bind()
+    if not api.UnlockFileEx(handle, 0, 1, 0, api.ctypes.byref(_at(api, offset))):
+        raise _error("UnlockFileEx")
 
 
 # -- private directories ------------------------------------------------------------------
@@ -1240,6 +1288,8 @@ def _bind_console():
                               ctypes.POINTER(PROCESS_INFORMATION))
     api.ReadFile = bind("ReadFile", w.BOOL, w.HANDLE, ctypes.c_void_p, w.DWORD,
                         ctypes.POINTER(w.DWORD), ctypes.c_void_p)
+    api.WriteFile = bind("WriteFile", w.BOOL, w.HANDLE, ctypes.c_void_p, w.DWORD,
+                         ctypes.POINTER(w.DWORD), ctypes.c_void_p)
     api.GetExitCodeProcess = bind("GetExitCodeProcess", w.BOOL, w.HANDLE,
                                   ctypes.POINTER(w.DWORD))
     api.CancelSynchronousIo = bind("CancelSynchronousIo", w.BOOL, w.HANDLE)
@@ -1259,11 +1309,15 @@ class PseudoConsole:
     while it runs (or before it started), and `wait(timeout_ms)` says whether it ended in
     that time (true when none was started); `terminate()` ends it with exit code 1.
     `close_console()` closes the console (`ClosePseudoConsole`), which ends what is still
-    attached to it; `cancel_read(thread_id)` stops a `read` another thread is blocked in;
-    `close()` closes the console and lets go of every handle.
+    attached to it; `cancel_io(thread_id)` stops a `read` or `write` another thread is
+    blocked in; `close()` closes the console and lets go of every handle.
 
-    Nothing is ever written to the console's input. Its write end is held open, unused,
-    until `close`, so the console never sees its input end.
+    `write(data)` writes bytes to the console's input, which the console reads as keys
+    (`\r` Enter, `\x1b` Esc, `\x03` Ctrl+C), and returns how many it took. It waits
+    while the input pipe is full, so a caller that must not wait writes from a thread of
+    its own; a console that no longer reads its input raises `OSError`. Nothing else is
+    ever written there: the input's write end is held open until `close`, so the console
+    never sees its input end.
     """
 
     def __init__(self, columns: int, rows: int):
@@ -1278,6 +1332,7 @@ class PseudoConsole:
         if not api.CreatePipe(ctypes.byref(in_read), ctypes.byref(in_write), None, 0):
             raise _error("CreatePipe")
         self._handles.append(in_write.value)
+        self._in_write = in_write.value
         try:
             if not api.CreatePipe(ctypes.byref(out_read), ctypes.byref(out_write), None, 0):
                 raise _error("CreatePipe")
@@ -1364,6 +1419,15 @@ class PseudoConsole:
             return b""
         raise _error("ReadFile", code)
 
+    def write(self, data: bytes) -> int:
+        api = _bind_console()
+        ctypes = api.ctypes
+        buffer = ctypes.create_string_buffer(data, len(data))
+        took = api.w.DWORD()
+        if not api.WriteFile(self._in_write, buffer, len(data), ctypes.byref(took), None):
+            raise _error("WriteFile", ctypes.get_last_error())
+        return took.value
+
     def exit_code(self) -> int | None:
         api = _bind_console()
         if not self._process:
@@ -1388,7 +1452,7 @@ class PseudoConsole:
         if console:
             _bind_console().ClosePseudoConsole(console)
 
-    def cancel_read(self, thread_id: int) -> None:
+    def cancel_io(self, thread_id: int) -> None:
         api = _bind_console()
         thread = api.OpenThread(_THREAD_TERMINATE, False, thread_id)  # noqa: FBT003 -- Win32 API arguments are positional
         if thread:

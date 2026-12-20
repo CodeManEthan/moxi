@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 
+import pytest
 from moxi import catalogue, modules
 from moxi.modules import Entry, Found
 
@@ -58,6 +59,7 @@ def test_read_takes_each_announcement_and_the_catalogue_and_never_loads(monkeypa
                                        broken=("delta",), missing=("epsilon", "zeta"))
 
 
+@pytest.mark.skipif(not modules.available("launcher"), reason="launcher is not installed")
 def test_the_real_list_names_each_present_module_by_its_summary_and_skills():
     tools = belt.read()
     names = [t.name for t in tools.present]

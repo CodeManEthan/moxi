@@ -420,15 +420,14 @@ def test_the_pair_and_the_reach_stamp_pick_the_form(env, form):
 
 def test_the_three_harnesses_read_one_text_in_each_form():
     from moxi_comms.adapters import codex as codex_adapter
-    from moxi_comms.adapters import opencode as opencode_adapter
 
     env = {"MOXI_COMMS_COMMAND": "/opt/moxi comms", "MOXI_COMMS_DIRECTORS": "lead"}
     for form_env in ({}, pair(), {**pair(), "MOXI_COMMS_SHELL_REACH": "off"}):
         form = context.layer_one_form(form_env)
         claude, _ = shim_roster.render_snapshot(None, env={**env, **form_env})
-        for module in (codex_adapter, opencode_adapter):
-            assert module.layer_one_text(None, "/opt/moxi comms", directors=("lead",),
-                                         form=form) == claude
+        assert codex_adapter.layer_one_text(None, "/opt/moxi comms",
+                                            directors=("lead",),
+                                            form=form) == claude
         assert claude.startswith(context.layer_one_block(("lead",), form))
         assert context.DIRECTOR_LINE in claude.split("\n\n")[0]
 

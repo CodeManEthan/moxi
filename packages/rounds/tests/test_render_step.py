@@ -7,14 +7,15 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
 import sys
 from pathlib import Path
 
 import pytest
 
 from moxi_rounds import (checking, commissioning, dropping, finishing, log, next_step,
-                         opening, paths, render_step, report_block, showing, steps,
-                         verdicts)
+                         opening, paths, places, render_step, report_block, showing,
+                         steps, verdicts)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.errors import Refused
@@ -219,11 +220,34 @@ def test_a_command_that_writes_a_set_records_it_and_copies_its_index(opened, wor
     assert row(opened).state == steps.READY
 
 
-def test_the_placeholders_are_filled_for_the_build(opened, work):
+def test_a_render_run_recreates_its_missing_scratch_dir(opened, work):
+    state = folded(opened)
+    build = _build(opened)
+    commissioned = checking.commission_of(state, build)
+    scratch = Path(places.expand_home(commissioned["scratch"]))
+    shutil.rmtree(scratch)
+    said = []
+
+    rendered = shoot(say=said.append)
+
+    marker = places.read_marker(scratch / places.SCRATCH_MARKER)
+    assert marker is not None
+    assert marker.names(round=ROUND, stage="B1", repo="proj-a", branch="work")
+    assert rendered.has_set and rendered.output.parent == scratch
+    assert said == [
+        f"the scratch folder {scratch} of B1 was missing; made it again, empty. "
+        "rounds removes it when the build ends; never remove it yourself"]
+
+
+def test_the_placeholders_are_filled_for_the_build(opened, work, fenced, monkeypatch):
+    home_shots_dir = fenced.profile_dir("shots")
+    monkeypatch.setattr(render_step, "store_dir", lambda env=None: home_shots_dir)
     rendered = shoot()
 
     words = rendered.argv[2:]
-    assert words[:4] == (str(rendered.shots_dir), ROUND, "B1", work.rev())
+    assert words[0].startswith("~")
+    assert words[:4] == (places.contract_home(str(rendered.shots_dir)), ROUND, "B1",
+                         work.rev())
     state = folded(opened)
     assert words[4] == state.history[[e["type"] for e in state.history].index(
         "build.commissioned")]["base"]

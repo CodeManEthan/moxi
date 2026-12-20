@@ -410,7 +410,8 @@ def test_the_notice_timer_runs_the_self_start_in_its_pass(monkeypatch):
     monkeypatch.setattr(starting, "start_ready", lambda **kwargs: seen.append(kwargs))
     monkeypatch.setattr(notice_timer, "_lander_retries", lambda **_kwargs: None)
     monkeypatch.setattr(notice_timer, "_retry_stalls", lambda *_args, **_kwargs: [])
-    settings = {"defaults.stall_notice_minutes": 60, "projects": {}, "models": {}}
+    settings = {"defaults.stall_notice_minutes": 60, "notices.tell_stalls": True,
+                "projects": {}, "models": {}}
 
     notice_timer.scan(settings=settings, comms=None)
 

@@ -393,8 +393,8 @@ def test_drift_counts_the_items_not_ok_and_notes_a_difference_without_counting_i
     terminal_record()
     for name in ("claude", "codex"):
         harness.home(name).mkdir(parents=True, exist_ok=True)
-    # review is missing for claude and for codex: one item, however many harnesses.
-    assert read("/api/status")["counts"] == {"missing": 2}
+    # review is missing for Claude, Codex and Pi: one item, however many harnesses.
+    assert read("/api/status")["counts"] == {"missing": 3}
     assert read("/api/drift")["count"] == 1
     assert install.install().code == 0
     assert read("/api/drift") == {"problem": None, "count": 0, "note": None}
@@ -436,7 +436,7 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     body = read("/api/view")
     assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
                                       "opencode": "OpenCode", "grok": "Grok Build",
-                                      "copilot": "Copilot CLI"}
+                                      "copilot": "Copilot CLI", "pi": "Pi"}
     assert len(built) == 1
     assert body["problem"] is None
     status = read("/api/status")
@@ -469,7 +469,7 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     assert body["global"]["chosen"] and body["global"]["files"]
     assert body["item_notes"] == []
     assert body["note"] == read("/api/drift")["note"] is None
-    assert body["harnesses"] == list(place.harnesses()[0])
+    assert body["harnesses"] == [*place.harnesses()[0], "pi"]
     assert "claude" in body["harnesses"]
     assert body["home"] == str(paths.home())
     assert body["folder"] == str(lo)
@@ -990,7 +990,7 @@ def test_view_names_the_harnesses_on_this_machine_by_their_homes(lo, monkeypatch
     assert harness.present(table) == [h for h in table if h == "claude"]
     codex.mkdir()
     body = read("/api/view")
-    assert body["harnesses"] == table
+    assert body["harnesses"] == [*table, "pi"]
     assert body["present"] == [h for h in table if h in ("claude", "codex")]
     assert harness.present(["kestrel", "codex"]) == ["kestrel", "codex"]
 
@@ -1016,8 +1016,8 @@ def test_view_and_drift_leave_out_a_harness_not_present_with_nothing_there(lo, m
 
     paths.claude_home().mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex"))
-    # review is missing for claude and for codex; codex isn't on this machine.
-    assert read("/api/status")["counts"] == {"missing": 2}
+    # Review is missing for Claude, Codex and Pi; Codex isn't present on this machine.
+    assert read("/api/status")["counts"] == {"missing": 3}
     body = read("/api/view")
     assert "codex" in body["harnesses"] and "codex" not in body["present"]
     assert body["shown"] == [h for h in body["harnesses"] if h in body["present"]]
@@ -1256,7 +1256,7 @@ def test_a_job_read_through_to_its_end_does_what_the_verb_does(
     body = read("/api/job", f"job={job}")
     assert (body["state"], body["exit"], body["argv"]) == ("done", 0, ["add", "skill", "lint"])
     assert "listed skill lint in user for every harness" in body["outcome"]["lines"]
-    assert body["outcome"]["counts"] == {"ok": 2}     # lint for claude and codex
+    assert body["outcome"]["counts"] == {"ok": 3}  # lint for Claude, Codex and Pi
     if kit.DIR_FORM == "link":
         assert link_target(kit.claude() / "lint") == str(lo / "skills" / "lint")
     else:

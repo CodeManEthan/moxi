@@ -17,8 +17,8 @@ live. Numbers named here are in `src/moxi_comms/constants.py`.
   lives in memory; restarting the daemon rebuilds it from the adapters that reconnect,
   and what each name is owed stays in the store.
 - **Delivery adapters** connect to the daemon, bind a name, and put mail in front of a
-  model at a turn boundary: `claude-shim` (a Claude Code session), `codex` (a Codex
-  app-server) and `opencode` (an OpenCode server). The kind `connector` is comms'
+  model at a turn boundary: `claude-shim` (a Claude Code session), `codex` (turns'
+  Codex host) and `opencode` (turns' OpenCode host). The kind `connector` is comms'
   provider in the connector, which serves the Claude apps, and `speech` is a person
   speaking through voice, which binds the operator's name as it. Both are person kinds,
   so their mail is never held and their cache is never read.
@@ -458,13 +458,17 @@ or a release point that reads nothing. `moxi comms explain` names a queued messa
 
 ## Reply enforcement
 
-A Claude session that ends a turn owing a reply is held open once at its Stop: the
-session's adapter is the session's holder with Moxi turns, which asks it at each Stop.
+A Claude, Codex or OpenCode session that ends a turn owing a reply is held open once at
+its stop: the session's adapter is the session's holder with Moxi turns, which asks it
+at each stop.
 A message owes a reply when it is a verified `[reply-once]` ask from anyone, or is from
-the operator on any posture but `[no reply]` and `[reply-optional]`; and it is under a day old. Nothing else owes. The session pays it by messaging the
-author afterwards; a debt to the operator is paid only by a message to `operator`. With a debt and nothing else running, the Stop is held once,
-naming what is owed; a debt still unpaid at the next Stop is dropped and shown in
-`moxi comms agents --seats` as `unanswered`. `moxi comms help owed` is the agent-facing version.
+the operator on any posture but `[no reply]` and `[reply-optional]`; and it is under a
+day old. Nothing else owes. The session pays it by messaging the author afterwards. A
+debt to the operator is keyed to the configured name its message carries and is paid by
+a message to that name or to `operator`. With a debt and nothing else running, the Stop
+is held once, naming what is owed; a debt still unpaid at the next Stop is dropped and
+shown in `moxi comms agents --seats` as `unanswered`. `moxi comms help owed` is the
+agent-facing version.
 
 ## The daemon socket
 
@@ -650,17 +654,21 @@ it started, the daemon exits nonzero for its supervisor to start it again.
 A Codex or OpenCode adapter's reports carry `session_id` (the thread or session id),
 `cache_source` (the Codex sessions root its host reports, or the path `opencode db path`
 gives) and `turned`; `bind` also carries `new_session`. A Codex or OpenCode launch starts
-its own thread or session, as a Claude launch does: neither adapter reads its record, so
+its own thread or session, as a Claude launch does: neither adapter uses its record to
+choose the session, so
 every launch's `bind` reports `new_session: true` and its `turned` is false until its own
 first turn ends; a `bind` later in the same launch reports the held id with
 `new_session: false`, and no reconnect or restart inside the launch makes it fresh again.
-A Codex launch told to resume a thread reports that id from its first `bind`, with
+A Codex launch told to resume a thread, or an OpenCode launch told to resume a session,
+reports that id from its first `bind`, with
 `new_session: false`, and leaves `turned` out until the host's ready for the first load
 says whether the thread has had a turn: a thread can be resumed before its first turn,
 and then reads as one with no turn until a turn of this launch ends.
 The OpenCode adapter adds `agent_model`, `{"agent": <name>, "model": "<provider>/<model>"
-or null}`, the default agent it named from `opencode debug config` and that agent's model,
-or `null` when it could not name one (which withdraws an earlier report). A `ready` with
+or null}`, the default agent and its model as turns' host reports them in its `session`
+answer, or `null` when the host could not name one or the session has not been found yet,
+so a first `bind` before the session is found reports `agent_model: null` (which withdraws
+an earlier report). A `ready` with
 no `source` only carries a new report; it releases nothing.
 
 Errors use comms' codes, outside JSON-RPC's reserved range: refusals 1101-1149
@@ -819,7 +827,7 @@ binding's `handed`.
 | `STATE/comms/codex/`, `STATE/comms/opencode/` | the Codex and OpenCode adapters | thread and session ids per identity |
 | `RUNTIME/comms/daemon.sock` | the daemon | the daemon socket |
 | `RUNTIME/comms/claim-<key>.sock` | each adapter | its session's claim socket (Moxi's short socket path when this one is too long) |
-| `RUNTIME/comms/comms-sessions/` | the wrappers | each session's directory: the listener's roster memory, and Codex's comms instructions |
+| `RUNTIME/comms/comms-sessions/` | the wrappers | each session's directory: the listener's roster memory; Codex's and OpenCode's comms instructions; OpenCode's roster options |
 | `CONFIG/comms/config.toml` | you | comms' settings, `block` among them |
 
 comms 0.2's `STATE/comms/record.db`, `STATE/comms/cursors/`, `DATA/comms/directory.db`

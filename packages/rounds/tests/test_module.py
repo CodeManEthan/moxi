@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.resources
 import tomllib
 from pathlib import Path
 
@@ -106,7 +107,7 @@ def test_every_timer_switch_passes_the_core_switch_check():
 
 
 def test_the_package_declares_psutil_itself():
-    project = tomllib.loads((Path(module.__file__).parents[2] / "pyproject.toml")
+    project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml")
                             .read_text(encoding="utf-8"))["project"]
     assert any(one.startswith("psutil>=") for one in project["dependencies"])
 
@@ -144,3 +145,17 @@ def test_the_page_is_announced_in_the_daily_group_between_comms_and_cache():
     page = module.COMPONENTS["page"]
     assert (page["script"], page["place"], page["group"], page["order"]) == (
         "page.js", "page", "daily", 45)
+
+
+def test_the_questions_row_is_a_home_row_between_the_launchers_and_comms():
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    questions = module.COMPONENTS["questions"]
+    assert (questions["script"], questions["place"], questions["home"], questions["home_as"],
+            questions["order"]) == ("questions.js", "block", True, "row", 150)
+    web = importlib.resources.files("moxi_rounds") / "web"
+    assets = sorted(one.name for one in web.iterdir() if one.name.endswith(".js"))
+    placed, refused = snapshot.check_components("rounds", module.COMPONENTS, has_page=True,
+                                                assets=assets)
+    assert refused == []
+    [row] = [one for one in placed if one["name"] == "questions"]
+    assert (row["element"], row["home_as"], row["order"]) == ("moxi-rounds-questions", "row", 150)

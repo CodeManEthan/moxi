@@ -13,6 +13,7 @@ import tomllib
 
 import pytest
 from moxi import config as core_config
+from moxi import modules
 from moxi.paths import Layout
 from moxi_ui import settings
 from moxi_ui.loopback.routes import project
@@ -304,6 +305,7 @@ def test_a_value_changed_behind_the_page_is_moved_and_kept(shell):
     assert _file() == {"limit": 20, "tags": ["kept"], "workers": 4}
 
 
+@pytest.mark.skipif(not modules.available("connector"), reason="connector is not installed")
 def test_a_terminal_key_is_refused_on_save_set_and_unset_before_any_write(shell):
     from test_settings import _history
 
