@@ -4146,6 +4146,21 @@ def test_a_replacement_fix_jobs_first_run_inherits_the_old_jobs_hand_off(
     assert bool(launch.detail.get("handoff_missing")) == (not handoff_exists)
 
 
+@pytest.mark.parametrize(("ended", "inherits"), [
+    ((), True),
+    (("rate-limited", "rate-limited"), True),
+    (("done", "rate-limited"), False),
+    (("rate-limited", "done"), False),
+])
+def test_one_earlier_run_that_carried_the_work_on_ends_the_inherited_hand_off(
+        ended, inherits):
+    runs = [{"n": n, "end": {"outcome": outcome}} for n, outcome in enumerate(ended, 1)]
+    run_n = len(runs) + 1
+    job = SimpleNamespace(settings={queue.HANDOFF_OF: {"handoff": "old.md"}},
+                          runs=[*runs, {"n": run_n}])
+    assert tick._inherited_handoff(job, run_n) == ("old.md" if inherits else None)
+
+
 def test_a_replacement_fix_job_keeps_the_old_hand_off_until_a_run_is_not_rate_limited(
         usage, tmp_path):
     write_rotation(("c1", HARNESS_B, 1))
