@@ -69,9 +69,12 @@
   more: a glob that can match a transcript root or something under one, a variable set in the
   same command, and a path or word after a literal `cd`. `cat ~/.cl*/projects/*/x.jsonl`,
   `d=~/.claude; ls $d/projects` and `cd ~/.claude && ls projects` got past it before. What it
-  refused before it still refuses. It reads commands with turns' `shell_paths` and needs a
-  turns that offers interface 9; with an older one, shell commands run unjudged.
-  `named_under` gives the answers it gave.
+  refused before it still refuses. The reader's work is charged by the characters a path
+  takes, a working directory a `cd` joins has a length limit, and the realpath of a settled
+  path counts in that charge, so a long command is still judged from the paths as written.
+  It reads commands with turns' `shell_paths` and needs a turns that offers interface 9; with
+  an older one, shell commands run unjudged and `moxi doctor sessions` warns that they aren't
+  judged until turns is updated. `named_under` gives the answers it gave.
 - In the Sessions page's live chat, text you type while a message is still being sent stays
   in the box. It was cleared when the first message's answer came.
 

@@ -130,6 +130,8 @@ LOGGER = "moxi.sessions"
 #: name, and its shipped default (settings.toml holds the same list).
 ESCAPES_KEY = "guard.transcript_read_escapes"
 ESCAPES = frozenset({"sessions"})
+#: How many scripts deep a script handed to a shell inside another is read.
+DEPTH = 3
 #: The dialect each shell tool's command is read in, per harness.
 SHELLS = {"claude": {"Bash": "sh"}, "codex": {"Bash": "sh"},
           "pi": {"bash": "sh", "powershell": "powershell"}}
@@ -176,6 +178,7 @@ _MACOS = sys.platform == "darwin"
 _SEP = "\\" if _WINDOWS else "/"
 _SEPS = "/\\" if _WINDOWS else "/"
 _HOME_PREFIXES = ("${HOME}", "$HOME", "~")
+_TAIL_STARTS = ("/", *_HOME_PREFIXES)
 _said: set[str] = set()
 _lock = _thread.allocate_lock()
 _config_cache: list = [None, None]
@@ -848,6 +851,31 @@ def _path(value: object, base: str | None, home: str | None) -> str | None:
             return None
         value = base + _SEP + value
     return _normpath(value)
+
+
+def _pathlike(word: str) -> bool:
+    return (word.startswith(("/", "~", "$HOME", "${HOME}")) or _divided(word)
+            or word in (".", ".."))
+
+
+def _divided(text: str) -> bool:
+    return any(sep in text for sep in _SEPS)
+
+
+def _values(word: str) -> Iterator[str]:
+    """The word, and the value of a `--name=value` or `NAME=value` word; for each that
+    holds a substitution (a NUL), also the text after each one, up to the next, when that
+    starts like an absolute path (`$(x)/<path>`, `$(x)$HOME/<path>`,
+    `$(x)/<path>$(y)`, and on Windows `$(x)C:/<path>`)."""
+    found = [word]
+    name, eq, value = word.partition("=")
+    if eq and value and not _divided(name):
+        found.append(value)
+    for each in found:
+        yield each
+        for piece in each.split("\0")[1:]:
+            if piece.startswith(_TAIL_STARTS) or _isabs(piece):
+                yield piece
 
 
 # --- the escape -------------------------------------------------------------------------

@@ -597,12 +597,16 @@ that can match a protected folder meets it whether or not a file is there.
 elsewhere, opens nothing under the folders in `untouched`, and lists at most 64 folders in
 about a tenth of a second.
 
-Resolving has limits: 64 KiB of text, 10,000 steps and 16 values for one variable. Past one
-the paths as written are still all there, and `truncated` is true. Nothing is run, so these
-get past it: a variable set outside the text, a command's output, `${x%y}`, arrays, brace
-expansion, `eval`, a script file, and a link made in the same command. In `sh` a wildcard
-matches no leading dot, so `~/*/x` doesn't reach `~/.config/x`; in PowerShell and cmd it
-does.
+Resolving has limits: 64 KiB of text, 10,000 characters of path work and 16 values for one
+variable. A path is charged its length, a folder a `cd` joins stays within 4,096 characters,
+and a settled path is charged that length again for the realpath a guard takes of it. Past
+a limit the paths as written are still all there, and `truncated` is true. Nothing is run,
+so these get past it: a variable set outside the text, a command's output, `${x%y}`, arrays,
+brace expansion, `eval`, a script file, and a link made in the same command. In PowerShell a
+variable in single quotes is put in too, since the reader doesn't tell those quotes apart
+there. In `sh` a wildcard in double quotes or after a backslash is read as a glob, so
+`git add "*"` is refused where the shell expands nothing. In `sh` a wildcard matches no
+leading dot, so `~/*/x` doesn't reach `~/.config/x`; in PowerShell and cmd it does.
 
 The shell reader reads nesting only as deep as its Python process can nest readers. Text
 past that depth reads as no commands with an `unclosed` mark. A guard that allows a call

@@ -37,11 +37,12 @@ otherwise reports the bytes in the current and older generations of `shell-tails
 The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
 
 * `off`: neither `guard.transcript_read` nor turns' `guards.run` turns it on.
-* `ok`: it is on and turns is installed to enforce it; the detail names what turned it on
-  and the roots it keeps agents out of.
-* `warn`: it is on and turns is absent, so nothing enforces it; or turns' guard loader
-  reports a problem with it; or the switch or the roots can't be read. The guard lets
-  every call through on a fault, so a fault shows here, not as a refusal.
+* `ok`: it is on, turns is installed to enforce it and turns offers the shell interface;
+  the detail names what turned it on and the roots it keeps agents out of.
+* `warn`: it is on and turns is absent, so nothing enforces it; turns is installed but
+  offers no shell interface, so shell commands aren't judged until turns is updated; or
+  turns' guard loader reports a problem with it; or the switch or the roots can't be read.
+  The guard lets every call through on a fault, so a fault shows here, not as a refusal.
 
 The `cut list` row is the cut list sessions' config names (`cut_list`,
 `moxi_sessions.cutlist`):
@@ -248,11 +249,12 @@ GUARD_FIX = "moxi install sessions --with turns"
 
 def guard_row(env=None) -> Row:
     """The transcript-read guard: `off`, `ok` when on and turns enforces it, `warn` when
-    on and nothing does, while the configured cut list can't be loaded, or on a fault."""
+    on and nothing does, when turns offers no shell interface, while the configured cut
+    list can't be loaded, or on a fault."""
     import moxi.modules
 
-    from .readguard import (GUARD_ID, SWITCH, _cut_fault, archive_roots, guard_cowork_roots,
-                            transcript_roots)
+    from .readguard import (GUARD_ID, SHELL_INTERFACE, SWITCH, _cut_fault, archive_roots,
+                            guard_cowork_roots, transcript_roots)
     from .settings import current
 
     try:
@@ -279,6 +281,11 @@ def guard_row(env=None) -> Row:
         return Row(MODULE, "guard", "warn",
                    f"the transcript-read guard is on ({on}) but turns' guard loader "
                    f"reports: {problem}")
+    if SHELL_INTERFACE not in moxi.modules.load("turns").interfaces:
+        return Row(MODULE, "guard", "warn",
+                   f"the transcript-read guard is on ({on}) but turns offers no shell "
+                   "interface, so shell commands aren't judged until turns is updated",
+                   "moxi install turns")
     try:
         roots = sorted({r for _, r in transcript_roots(env)})
         roots += [croot for _, croot in guard_cowork_roots(env) if croot not in roots]

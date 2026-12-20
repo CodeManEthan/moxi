@@ -142,6 +142,17 @@ def test_a_text_past_the_resolving_limit_is_still_judged_as_written(home):
     assert judged(home, f"cat ~/.cl*/projects/x{padding}") is None
 
 
+def test_a_long_command_is_still_refused_from_the_path_as_written(home):
+    tail = "cat ~/.claude/projects/-p/a.jsonl"
+    commands = (
+        "d=" + "a/" * 1000 + "; " + "$d " * 2000 + tail,
+        "cd a; " * 2730 + tail,
+        "cd " + "b/" * 1500 + "; " + "x " * 4000 + tail,
+    )
+    for command in commands:
+        assert judged(home, command) is not None, command[:24]
+
+
 def test_a_turns_without_the_path_reader_lets_the_call_run_and_says_so(home, monkeypatch,
                                                                        caplog):
     real = modules.load

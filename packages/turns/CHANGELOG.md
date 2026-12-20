@@ -51,7 +51,10 @@
   its own assignments, literal `cd` and globs settle them, in sh, PowerShell and cmd.
   `ShellPath.near` says where one meets a folder, by text alone, and `glob_links` finds,
   within fixed limits, the globs a symbolic link carries elsewhere. A guard that protects a
-  folder reads commands with these in place of a reader of its own.
+  folder reads commands with these in place of a reader of its own. `shell_paths` charges
+  each step by the length of the path it handles, keeps a working directory a `cd` joins
+  within a fixed length, and counts the realpath a guard takes of a settled path. Past that
+  bound it stops resolving, and the paths as written are still all there.
 - A time limit on an OpenCode command ends everything the command started, on Windows too.
 
 ## 0.2.12 (2026-12-19)

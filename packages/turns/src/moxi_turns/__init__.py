@@ -186,9 +186,11 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # or a pipe (SCRIPT_SOURCES), and the command's words it was
                               # made from
     turns.shell_paths(text, *, dialect="sh", cwd=None, home=None, windows=None)
-                              # ShellPaths(written, resolved, unresolved, truncated): the
-                              # paths a shell call's text names, as written, and as the
-                              # text's own assignments, literal cd and globs settle them
+                              # ShellPaths(written, resolved, unresolved, truncated,
+                              # charged): the paths a shell call's text names, as written,
+                              # and as the text's own assignments, literal cd and globs
+                              # settle them. `charged` is the characters that resolving
+                              # handled
     p.near(root, *, fold=False)   # for a ShellPath: the path at or under root, or the
                               # folder above it, that it can name, by text alone; or None
     turns.glob_links(paths, *, untouched=())   # ShellPaths: where the patterns of paths

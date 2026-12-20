@@ -310,6 +310,30 @@ def test_a_chain_that_sets_nothing_takes_no_steps_for_the_values_it_could_copy()
     assert not got.truncated and got.resolved[-1].path == "/v/7/x"
 
 
+def _bounded(text, *, repeats):
+    """The reading stopped by the characters it handled, with `/kept/a` still written."""
+    got = read(text + "cat /kept/a")
+    assert got.truncated, got.charged
+    assert 0 < got.charged <= paths.RESOLVE_STEPS
+    assert len(got.resolved) < repeats
+    assert any(path.path == "/kept/a" for path in got.written)
+    return got
+
+
+def test_a_long_value_used_often_stops_by_the_characters_it_handles():
+    value = "a/" * 1000
+    got = _bounded(f"d={value}; " + "$d " * 2000, repeats=2000)
+    assert got.charged < len(value) * 2000
+
+
+def test_a_relative_cd_repeated_stops_by_the_characters_it_handles():
+    _bounded("cd a; " * 2730, repeats=2730)
+
+
+def test_one_long_cd_then_many_relative_words_stops_by_the_characters():
+    _bounded("cd " + "b/" * 1500 + "; " + "x " * 4000, repeats=4000)
+
+
 @pytest.mark.parametrize("text", [
     "$(" * 3000, "(" * 20000, "cat /" + "[" * 4000, "cat " + "/*" * 2000,
     "cat " + "${" * 2000, "a=$b" * 4000, "cd a && " * 4000, "X=(", "for", "for d in",

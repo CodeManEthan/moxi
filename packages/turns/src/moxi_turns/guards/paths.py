@@ -16,7 +16,11 @@ down to `SCRIPT_DEPTH` scripts deep:
   globs kept whole as a `pattern`. Each names what settled it in `via`. A word that is no
   path by its look is here too, marked `bare`, joined to the folder the command runs in.
 - `unresolved`: the words whose start the text doesn't settle, so no path is known.
-- `truncated`: whether a limit below stopped `resolved` short.
+- `truncated`: whether a limit stopped `resolved` short. The limits are `RESOLVE_CHARS` of
+  text, `RESOLVE_STEPS` characters of path work, `MAX_VALUES` values for one variable,
+  `VALUE_CHARS` in one word and `CWD_CHARS` in a working directory a `cd` joins. A step is
+  charged the length of the path it walks, and a settled path is charged that length again
+  for the realpath a guard takes of it. `written` is always whole.
 
 A value or folder set where it may not take effect (after `||`, in a loop or a branch, in
 a pipe) is kept beside the ones before it, and a subshell's are dropped at its end.
@@ -32,8 +36,10 @@ symbolic link carries elsewhere. It opens and stats nothing at or under a folder
 set (the environment's, or one an earlier call set), a substitution's output, `${x%y}` and
 its like, arrays, brace expansion, `bash -c`'s positional arguments, `shopt -s dotglob`, a
 PowerShell `foreach`, and a link the same text makes. In PowerShell a variable in single
-quotes is put in too, since `read_shell` doesn't tell those quotes apart there. In `sh` a wildcard matches no
-leading dot, as bash and zsh start out; in PowerShell and cmd it does.
+quotes is put in too, since `read_shell` doesn't tell those quotes apart there. In `sh` a
+wildcard in double quotes or after a backslash is read as a glob, so `git add "*"` and a
+star written `\\*` are refused where the shell expands nothing. In `sh` a wildcard matches
+no leading dot, as bash and zsh start out; in PowerShell and cmd it does.
 
 Standard library only, like the rest of `moxi_turns.guards`.
 """
@@ -68,12 +74,16 @@ from .shell import (
 SCRIPT_DEPTH = 3
 #: The longest text whose paths are resolved; a longer one's are read as written only.
 RESOLVE_CHARS = 64 * 1024
-#: How many steps (a word's reading, a copied variable) one text's resolving may take.
+#: How many characters one text's resolving may handle. A step is charged the length of
+#: the path it walks, a copied value its length, and a settled path its length again for
+#: the realpath a guard takes of it.
 RESOLVE_STEPS = 10_000
-#: How many values one variable, or working folders one command, may have at once.
+#: How many values one variable, or working directories one command, may have at once.
 MAX_VALUES = 16
 #: The longest word, with its variables put in, that is resolved.
 VALUE_CHARS = 4096
+#: The longest working directory a `cd` may leave. A longer join is not taken.
+CWD_CHARS = 4096
 #: What `glob_links` may read in one call: folders listed, entries looked at, and seconds.
 WALK_DIRS = 64
 WALK_ENTRIES = 4096
@@ -170,12 +180,14 @@ class ShellPath:
 @dataclass(frozen=True)
 class ShellPaths:
     """What `shell_paths` read: the paths as `written`, the `resolved` ones, the words it
-    knows no path for, and whether a limit stopped it short. Each is in text order."""
+    knows no path for, whether a limit stopped it short, and how many characters the
+    resolving handled (`charged`). Each list is in text order."""
 
     written: tuple[ShellPath, ...]
     resolved: tuple[ShellPath, ...]
     unresolved: tuple[ShellWord, ...]
     truncated: bool
+    charged: int = 0
 
 
 def shell_paths(text: object, *, dialect: str = "sh", cwd: str | None = None,
@@ -196,7 +208,8 @@ def shell_paths(text: object, *, dialect: str = "sh", cwd: str | None = None,
         reading.truncated = True
     reading.read(text, dialect, SCRIPT_DEPTH, state)
     return ShellPaths(tuple(reading.written), tuple(reading.resolved),
-                      tuple(reading.unresolved), truncated=reading.truncated)
+                      tuple(reading.unresolved), truncated=reading.truncated,
+                      charged=reading.charged)
 
 
 class _State:
@@ -226,17 +239,32 @@ class _Reading:
         self.resolved: list[ShellPath] = []
         self.unresolved: list[ShellWord] = []
         self.truncated = False
-        self.steps = RESOLVE_STEPS
+        self.left = RESOLVE_STEPS
+        self.charged = 0
 
     def norm(self, path: str) -> str:
         return _norm(path, windows=self.windows)
 
-    def spend(self, steps: int) -> bool:
-        """Whether `steps` more may be taken; once not, nothing more is resolved."""
-        self.steps -= steps
-        if self.steps < 0:
+    def spend(self, amount: int) -> bool:
+        """Whether `amount` more characters may be handled. Nothing past the bound is
+        walked: a path that would pass it is left unresolved and `truncated` is set."""
+        if self.left < 0:
+            return False
+        take = amount if amount > 0 else 1
+        if take > self.left:
             self.truncated = True
-        return self.steps >= 0
+            self.left = -1
+            return False
+        self.left -= take
+        self.charged += take
+        return True
+
+    def walked(self, path: str) -> str | None:
+        """`path` normalized, charged its length, or None when that would pass the bound.
+        The path is not walked once the bound is passed."""
+        if not self.spend(len(path)):
+            return None
+        return self.norm(path)
 
     # --- the commands -------------------------------------------------------------------
 
@@ -268,7 +296,11 @@ class _Reading:
             flow.after(command)
 
     def child(self, state):
-        if state is None or not self.spend(1 + len(state.values)):
+        if state is None:
+            return None
+        amount = 1 + sum(len(value) for values in state.values.values() for value in values)
+        amount += sum(len(cwd) for cwd in state.cwds if cwd)
+        if not self.spend(amount):
             return None
         return state.copy()
 
@@ -300,7 +332,7 @@ class _Reading:
                 if path is not None:
                     self.written.append(found(
                         path, complete=not any(ch in value for ch in "\0*?[")))
-            if state is not None and self.spend(1):
+            if state is not None and self.spend(len(text)):
                 self.resolve(found, word, text, dialect, state, bare=bare)
 
     # --- a path as written --------------------------------------------------------------
@@ -369,13 +401,15 @@ class _Reading:
                         if self.unresolved[-1:] != [word]:
                             self.unresolved.append(word)
                         continue
-                    if not self.spend(1):
-                        return
                     path, pattern = self.split(pattern)
                     via = tuple(name for name, used in (
                         ("assignment", assigned), ("cd", relative and state.moved),
                         ("glob", pattern is not None)) if used)
                     if via or not looks:
+                        # A guard realpaths a settled path. A bare word counts only after a cd.
+                        counts = bool(via) and not (not looks and "cd" not in via)
+                        if counts and not self.spend(len(path)):
+                            return
                         self.resolved.append(found(
                             path, pattern=pattern, via=via, bare=not looks,
                             complete=whole and pattern is None))
@@ -404,7 +438,7 @@ class _Reading:
             if len(out) > MAX_VALUES:
                 self.truncated = True
                 del out[MAX_VALUES:]
-            if len(out[0][0]) > VALUE_CHARS or not self.spend(1):
+            if len(out[0][0]) > VALUE_CHARS or not self.spend(len(out[0][0])):
                 self.truncated = True
                 return []
         return [(done + text[end:], used) for done, used in out]
@@ -430,15 +464,19 @@ class _Reading:
             if not value:
                 return [(None, False, False)]
         if _isabs(value, windows=self.windows):
-            return [(self.norm(value), cut is None, False)]
+            return [(self.walked(value), cut is None, False)]
         out = []
         for cwd in state.cwds:
+            if cwd is not None and len(cwd) + len(value) + 1 > CWD_CHARS:
+                self.truncated = True
+                out.append((None, cut is None, True))
+                continue
             joined = None
             if cwd is not None:
                 joined = (ntpath if self.windows else posixpath).join(cwd, value)
                 if not _isabs(joined, windows=self.windows):
                     joined = None
-            out.append((None if joined is None else self.norm(joined), cut is None, True))
+            out.append((None if joined is None else self.walked(joined), cut is None, True))
         return out
 
     def split(self, pattern) -> tuple[str, str | None]:
@@ -490,7 +528,7 @@ class _Flow:
     def after(self, command):
         """Take in what `command` sets, then what ended it."""
         ended, dialect = command.ended_by, self.dialect
-        if self.state is not None and self.reading.steps >= 0:
+        if self.state is not None and self.reading.left >= 0:
             self.run(command)
         if self.chain is not None and ended != "&&":
             self.merge(self.chain)
@@ -588,9 +626,13 @@ class _Flow:
             return
         if self.dialect == "cmd":
             text = " ".join(each.text for each in words[k:])
-        cwds = [pattern if whole else None
-                for value in self.evaluate(word, text)
-                for pattern, whole, _relative in self.reading.locate(value, self.state)]
+        cwds = []
+        for value in self.evaluate(word, text):
+            for pattern, whole, _relative in self.reading.locate(value, self.state):
+                if pattern is not None and len(pattern) > CWD_CHARS:
+                    self.reading.truncated = True
+                    pattern, whole = None, False
+                cwds.append(pattern if whole else None)
         self.go(tuple(cwds), sure=sure)
 
     # --- what takes effect --------------------------------------------------------------
@@ -815,6 +857,7 @@ def _within(path: str, top: str, *, windows: bool, fold: bool = False) -> bool:
 
 __all__ = [
     # keep-sorted start
+    "CWD_CHARS",
     "MAX_VALUES",
     "PATH_VIAS",
     "RESOLVE_CHARS",

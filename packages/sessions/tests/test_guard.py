@@ -764,6 +764,25 @@ def test_the_doctor_row_is_ok_when_turns_list_alone_turns_it_on(home, own_config
     assert "turns' guards.run" in row.detail
 
 
+def test_the_doctor_row_warns_when_turns_offers_no_shell_interface(home, own_config,
+                                                                  monkeypatch):
+    write_config(own_config, "[guard]\ntranscript_read = true\n")
+    real = modules.load
+
+    def older(name, *, interface=None):
+        found = real(name, interface=interface)
+        if name == "turns" and interface is None:
+            found = found._replace(interfaces=frozenset(
+                n for n in found.interfaces if n != readguard.SHELL_INTERFACE))
+        return found
+
+    monkeypatch.setattr(modules, "load", older)
+    row = doctor.guard_row()
+    assert row.state == "warn", row.detail
+    assert "shell commands aren't judged until turns is updated" in row.detail
+    assert row.fix == "moxi install turns"
+
+
 def test_the_doctor_row_warns_when_on_and_turns_is_absent(home, own_config, monkeypatch):
     write_config(own_config, "[guard]\ntranscript_read = true\n")
     real = modules.available
