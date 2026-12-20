@@ -721,20 +721,6 @@ def test_the_row_fails_on_a_hook_whose_ping_isnt_there(stub_codex):
     assert "isn't there" in row.detail and PING[0] in row.detail
 
 
-def test_without_unix_sockets_the_row_says_it_cannot_ask_codex(monkeypatch, stub_codex,
-                                                               here_ping):
-    monkeypatch.setattr(codex_user, "unix_sockets", lambda: False)
-    codex_user.place(ping=here_ping)
-    row = doctor_row()
-    assert row.state == "warn", row
-    assert codex_user.NO_UNIX_SOCKETS in row.detail and "trusted" in row.detail
-    data = hooks_json()
-    data["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
-    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
-    row = doctor_row()
-    assert row.state == "fail" and "modified" in row.detail, row
-
-
 def test_with_no_home_the_row_fails_saying_so(monkeypatch, some_codex):
     _no_home(monkeypatch)
     row = codex_user.row(cwd=Path.cwd())

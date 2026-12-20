@@ -9,11 +9,43 @@ import threading
 import pytest
 from websockets.sync.server import unix_serve
 
-from moxi_turns import codex_protocol as proto
+from moxi_turns import codex_protocol as proto, codex_ws
 from moxi_turns.codex_ws import AppServerClient
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
+
+
+def test_windows_adapter_polls_nonblocking_socket_operations():
+    class Link:
+        def __init__(self):
+            self.timeout = None
+            self.receives = 0
+            self.sent = bytearray()
+
+        def settimeout(self, timeout):
+            self.timeout = timeout
+
+        def recv(self, size):
+            self.receives += 1
+            if self.receives == 1:
+                raise OSError(10035, "would block")
+            return b"answer"
+
+        def send(self, data):
+            part = bytes(data[:2])
+            self.sent.extend(part)
+            return len(part)
+
+    link = Link()
+    sock = codex_ws._WindowsSocket(link)
+    waits = []
+    sock._wait = waits.append
+    sock.sendall(b"hello")
+    assert sock.recv(1024) == b"answer"
+    assert link.timeout == 0.0
+    assert link.sent == b"hello"
+    assert len(waits) == 1
 
 
 def test_initialize_requests_and_notifications_share_one_connection(tmp_path):

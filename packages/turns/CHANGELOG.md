@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- turns can open Codex's Unix-socket app-server on Windows through Winsock. The link's
+  handle is private to the process, its connect is bounded, and a failed connect closes
+  it. The doctor can ask Codex about its hook there, and the short Codex rate-limit pull
+  works there. The Codex host itself remains unavailable on Windows while its hook server
+  still needs Python's Unix-socket server.
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
   of turns' own for the launch, beside yours, and judge every tool call; a launch whose
   calls a guard covers is refused where they can't be placed, and a turn ends when none

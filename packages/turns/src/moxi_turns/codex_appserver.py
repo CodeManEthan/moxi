@@ -20,10 +20,11 @@ unchanged. A VALUE that holds an apostrophe is written as a TOML multi-line lite
 string ('''...'''), which needs no double quote; only a value that holds a double quote,
 or the sequence ''', is still refused on the ``cmd.exe`` route.
 
-The child is a foreign binary, so it holds no lifeline of its own: it runs under
-``moxi.proc.spawn(lifeline="watch")``, whose watchdog ends it and its descendants when
-the host goes, by any death. It stays in the host's process group and session. Its
-stdin is ``/dev/null``: the terminal, when the host has one, belongs to the window.
+The child is a foreign binary, so it holds no lifeline of its own. On POSIX it runs
+under ``moxi.proc.spawn(lifeline="watch")``. On Windows ``moxi.proc.tie`` starts it
+inside a kill-on-close job. Either route ends it and its descendants when the host
+goes, by any death. Its stdin is ``/dev/null``: the terminal, when the host has one,
+belongs to the window.
 
 ``program`` finds the Codex program turns runs, by turns' ``codex.program`` setting, read
 at each use: the host's app-server and its window, the rate-limit pull and the doctor's
@@ -45,7 +46,6 @@ import platform
 import re
 import shutil
 import signal
-import socket as socketlib
 import subprocess
 import tempfile
 import time
@@ -55,9 +55,11 @@ from pathlib import Path
 from typing import Any
 
 from moxi import proc as moxi_proc
+from moxi import files as moxi_files
 
 from .codex_protocol import AppServerOffline
 from .procs import TERM_GRACE, with_stdin
+from . import unix_link
 
 log = logging.getLogger("moxi.turns.codex.appserver")
 
@@ -71,6 +73,8 @@ LIMITS_UPDATED = "account/rateLimits/updated"
 LIMITS_READ_S = 2.5
 #: `codex_rate_limits`'s default bound, in seconds.
 PULL_S = 3.0
+_WINDOWS = os.name == "nt"
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 
 class ProgramMissing(RuntimeError):
@@ -371,16 +375,14 @@ def listen_argv(socket_path, binary: str = BINARY, flags=(), *,
 
 
 def socket_answers(socket_path, timeout: float = 1.0) -> bool:
-    sock = socketlib.socket(socketlib.AF_UNIX, socketlib.SOCK_STREAM)
-    sock.settimeout(timeout)
     try:
-        sock.connect(str(socket_path))
-        return True
-    except OSError:
-        return False
-    finally:
-        with contextlib.suppress(OSError):
-            sock.close()
+        sock = unix_link.connect(socket_path, timeout_s=timeout)
+    except OSError as exc:
+        if unix_link.no_server(exc):
+            return False
+        raise
+    sock.close()
+    return True
 
 
 class AppServer:
@@ -398,8 +400,11 @@ class AppServer:
         self._log = None
 
     def start(self) -> "AppServer":
-        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.socket_path.parent, 0o700)
+        if _WINDOWS:
+            moxi_files.private_dir(self.socket_path.parent)
+        else:
+            self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(self.socket_path.parent, 0o700)
         if self._log is not None:
             with contextlib.suppress(OSError):
                 self._log.close()
@@ -412,14 +417,32 @@ class AppServer:
                 )
             with contextlib.suppress(OSError):
                 self.socket_path.unlink()
-        argv = with_stdin(os.devnull, self.argv, self.env)
         stderr = subprocess.DEVNULL
         if self.log_path:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self._log = self.log_path.open("ab")
             stderr = self._log
-        self.process = moxi_proc.spawn(argv, lifeline="watch", cwd=self.cwd,
-                                       env=self.env, stdout=stderr, stderr=stderr)
+        if _WINDOWS:
+            command = windows_command_line(self.argv) or self.argv
+            self.process = moxi_proc.tie(
+                command,
+                stdin=subprocess.DEVNULL,
+                cwd=self.cwd,
+                env=self.env,
+                stdout=stderr,
+                stderr=stderr,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+        else:
+            argv = with_stdin(os.devnull, self.argv, self.env)
+            self.process = moxi_proc.spawn(
+                argv,
+                lifeline="watch",
+                cwd=self.cwd,
+                env=self.env,
+                stdout=stderr,
+                stderr=stderr,
+            )
         self.starts += 1
         log.info("spawned app-server pid=%s socket=%s", self.process.pid,
                  self.socket_path)

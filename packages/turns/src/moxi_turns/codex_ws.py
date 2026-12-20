@@ -2,19 +2,104 @@
 
 from __future__ import annotations
 
+import errno
 import itertools
 import json
 import logging
+import os
 import threading
 import time
 
 from websockets.sync.client import unix_connect
 
 from . import codex_protocol as proto
+from . import unix_link
 
 log = logging.getLogger("moxi.turns.codex.ws")
 
 CLIENT_NAME = "moxi-turns"
+_WINDOWS = os.name == "nt"
+
+
+class _WindowsSocket:
+    """Blocking socket operations built over nonblocking Windows AF_UNIX calls.
+
+    A blocking Winsock AF_UNIX receive prevents a send on another thread. websockets
+    has one receive thread, so its socket operations poll without parking in Winsock.
+    """
+
+    def __init__(self, sock) -> None:
+        self._sock = sock
+        self._timeout_s: float | None = None
+        self._activity = threading.Event()
+        self._request_sent = threading.Event()
+        self._sock.settimeout(0.0)
+
+    def settimeout(self, timeout_s: float | None) -> None:
+        if timeout_s is not None and timeout_s < 0:
+            raise ValueError("Timeout value out of range")
+        self._timeout_s = timeout_s
+
+    def gettimeout(self) -> float | None:
+        return self._timeout_s
+
+    def _wait(self, started: float) -> None:
+        timeout_s = self._timeout_s
+        if timeout_s is None:
+            wait_s = 0.01
+        else:
+            remaining_s = timeout_s - (time.monotonic() - started)
+            if remaining_s <= 0:
+                raise TimeoutError("timed out")
+            wait_s = min(remaining_s, 0.01)
+        self._activity.wait(wait_s)
+        self._activity.clear()
+
+    @staticmethod
+    def _would_block(exc: OSError) -> bool:
+        return (
+            exc.errno in {errno.EAGAIN, errno.EWOULDBLOCK, 10035}
+            or getattr(exc, "winerror", None) == 10035
+        )
+
+    def recv(self, *args, **kwargs):
+        self._request_sent.wait()
+        started = time.monotonic()
+        while True:
+            try:
+                return self._sock.recv(*args, **kwargs)
+            except OSError as exc:
+                if not self._would_block(exc):
+                    raise
+            self._wait(started)
+
+    def sendall(self, data, *args, **kwargs):
+        started = time.monotonic()
+        try:
+            view = memoryview(data)
+            while view:
+                try:
+                    sent = self._sock.send(view, *args, **kwargs)
+                except OSError as exc:
+                    if not self._would_block(exc):
+                        raise
+                else:
+                    if sent == 0:
+                        raise OSError("socket connection broken")
+                    view = view[sent:]
+                    self._activity.set()
+                    continue
+                self._wait(started)
+        finally:
+            self._request_sent.set()
+
+    def close(self) -> None:
+        self._request_sent.set()
+        self._activity.set()
+        self._sock.close()
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
 
 
 def _own_version() -> str:
@@ -54,12 +139,23 @@ class AppServerClient:
         self._closed = True
 
     def connect(self, open_timeout: float = 15.0) -> "AppServerClient":
+        sock = None
         try:
+            sock = unix_link.connect(self.socket_path, timeout_s=open_timeout)
+            # A preconnected socket bypasses websockets' opening timeout setup. Keep
+            # the HTTP upgrade's send and receive bounded too, then remove the
+            # timeout while preserving the blocking operations the loop expects.
+            connection_sock = _WindowsSocket(sock) if _WINDOWS else sock
+            connection_sock.settimeout(open_timeout)
             self._conn = unix_connect(
-                self.socket_path, uri="ws://localhost/", open_timeout=open_timeout,
+                sock=connection_sock, uri="ws://localhost/", proxy=None,
+                open_timeout=open_timeout,
                 compression=None, max_size=None, legacy=True,
             )
+            connection_sock.settimeout(None)
         except Exception as exc:  # websockets exposes several connection failures
+            if sock is not None:
+                sock.close()
             raise AppServerOffline(
                 f"Codex app-server unreachable at {self.socket_path}: {exc}"
             ) from exc
