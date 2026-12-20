@@ -68,6 +68,7 @@ class UnitChange:
     entry: Mapping = field(default=_EMPTY, repr=False, compare=False)
     enabled_before: bool | None = field(default=None, repr=False)
     digest: str | None = field(default=None, repr=False)
+    program: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def unit(self) -> str:
@@ -93,6 +94,29 @@ class Applied:
     change: UnitChange
     ok: bool
     lines: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Written:
+    """The last unit text Moxi wrote for ``module/name``.
+
+    ``digest`` identifies the declaration that produced ``text``. ``program`` is the
+    program and arguments that declaration starts, without Moxi's run gate. ``at`` is
+    the stored UTC write time. ``person`` is true only when a person answered yes to the
+    install question for this exact digest.
+
+    ``files`` holds each written file and its complete text for the core's restore path.
+    Callers normally use the other fields.
+    """
+
+    module: str
+    name: str
+    text: str
+    digest: str
+    program: tuple[str, ...]
+    at: str
+    person: bool = False
+    files: tuple[tuple[Path, str], ...] = field(default=(), repr=False, compare=False)
 
 
 @dataclass(frozen=True)

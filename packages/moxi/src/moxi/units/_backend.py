@@ -392,11 +392,13 @@ class ApplyIO:
     """
 
     def __init__(self, fence: Fence, *, say: Callable[[str], object] = print,
-                 replace: bool = False, on_displaced: Callable[[Path], Path] | None = None):
+                 replace: bool = False, on_displaced: Callable[[Path], Path] | None = None,
+                 on_written: Callable[[UnitChange], None] | None = None):
         self.fence = fence
         self._say = say
         self.replace = replace
         self._on_displaced = on_displaced
+        self._on_written = on_written
         self.lines: dict[int, list[str]] = {}
         self.failed: set[int] = set()
         self.written: list[Path] = []
@@ -417,6 +419,8 @@ class ApplyIO:
         for path, text in zip(change.paths, change.texts):
             files.atomic_write(path, text.encode(self.encoding_of(change)), mode=0o644)
             self.written.append(path)
+        if self._on_written is not None:
+            self._on_written(change)
 
     def delete(self, change: UnitChange) -> None:
         for path in change.paths:

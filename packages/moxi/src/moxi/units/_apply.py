@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from dataclasses import replace as _replaced
 from pathlib import Path
 
-from . import _backend, _state
+from . import _backend, _state, _written
 from ._backend import ApplyIO
 from ._fence import Fence
 from ._types import Applied, UnitChange
@@ -145,6 +145,7 @@ def remove(module: str, *, runner=None, say: Callable[[str], object] = print
         impl = _backend.implementation()
         if impl is None:
             _state.forget(module)
+            _written.forget(module)
             return []
         changes = [UnitChange(module, ref.name, ref.kind, "remove", None, ref.paths, None,
                               "uninstalled", enabled_before=ref.enabled)
@@ -159,6 +160,7 @@ def remove(module: str, *, runner=None, say: Callable[[str], object] = print
                                 "unwrapped")
             out.append(Applied(change, acted.ok, acted.lines))
         _state.forget(module)
+        _written.forget(module)
         return out
 
 
@@ -171,7 +173,8 @@ def fence(impl, runner=None) -> Fence:
 def _io(impl, runner, say, *, replace: bool) -> ApplyIO:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
     io = ApplyIO(fence(impl, runner), say=say, replace=replace,
-                 on_displaced=lambda path: _displaced(stamp, path))
+                 on_displaced=lambda path: _displaced(stamp, path),
+                 on_written=_written.record)
     io.encoding = impl.encoding
     return io
 

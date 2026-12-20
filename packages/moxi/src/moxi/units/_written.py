@@ -1,0 +1,109 @@
+"""The last text Moxi wrote for each module daemon and timer."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from ._types import UnitChange, Written
+
+FILE = "unit-writes.json"
+
+
+def path() -> Path:
+    from .. import paths
+
+    return paths.core().state_dir() / FILE
+
+
+def read(module: str, name: str) -> Written | None:
+    """The last complete write record for ``module/name``, or None."""
+    entry = _read().get(f"{module}/{name}")
+    if not isinstance(entry, dict):
+        return None
+    text = entry.get("text")
+    digest = entry.get("digest")
+    program = entry.get("program")
+    at = entry.get("at")
+    files = entry.get("files")
+    if (not isinstance(text, str) or not isinstance(digest, str)
+            or not isinstance(program, list) or not all(isinstance(v, str) for v in program)
+            or not isinstance(at, str) or not isinstance(files, list)):
+        return None
+    saved: list[tuple[Path, str]] = []
+    for item in files:
+        if (not isinstance(item, dict) or not isinstance(item.get("path"), str)
+                or not isinstance(item.get("text"), str)):
+            return None
+        saved.append((Path(item["path"]), item["text"]))
+    return Written(module, name, text, digest, tuple(program), at,
+                   person=entry.get("person") is True, files=tuple(saved))
+
+
+def record(change: UnitChange) -> None:
+    """Record a daemon or timer after all of its files were written."""
+    if change.kind not in ("daemon", "timer"):
+        return
+    from ._declare import digest
+
+    stamp = digest(change.entry)
+    at = time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    def write(data: dict) -> None:
+        key = f"{change.module}/{change.name}"
+        old = data.get(key)
+        person = (isinstance(old, dict) and old.get("digest") == stamp
+                  and old.get("person") is True)
+        entry = {
+            "at": at,
+            "digest": stamp,
+            "files": [{"path": str(file), "text": text}
+                      for file, text in zip(change.paths, change.texts)],
+            "program": list(change.program),
+            "text": change.text or "",
+        }
+        if person:
+            entry["person"] = True
+        data[key] = entry
+
+    _change(write)
+
+
+def forget(module: str) -> None:
+    """Drop every write record for ``module``."""
+    prefix = f"{module}/"
+    if not path().exists():
+        return
+
+    def drop(data: dict) -> None:
+        for key in [key for key in data if key.startswith(prefix)]:
+            del data[key]
+
+    _change(drop)
+
+
+def _read() -> dict[str, dict]:
+    try:
+        data = json.loads(path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _change(fn: Callable[[dict], None]) -> None:
+    from .. import files
+
+    def edit(old: bytes | None) -> bytes:
+        try:
+            data = json.loads(old) if old else {}
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        fn(data)
+        return (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+    files.update(path(), edit)

@@ -98,8 +98,7 @@ from ._status import last_runs, status
 from ._task import Registered, register_task, remove_task
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, DeclarationError, Declarations, Definition, Stopped,
-    UnitChange,
-    PathSource, SearchPath, TakenPath, UnitState, Wrapped)
+    UnitChange, PathSource, SearchPath, TakenPath, UnitState, Wrapped, Written)
 from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
                        start_in_session)
 from ._wrap import unwrap, wrap, wraps
@@ -157,6 +156,13 @@ def definition(ref: str, *, runner=None) -> Definition:
         return impl.definition(ref, _apply.fence(impl, runner))
     except FenceError as exc:
         return Definition(ref, impl.name, problem=f"{ref}: {exc}; not read")
+
+
+def written(module: str, name: str) -> Written | None:
+    """The last complete daemon or timer write for ``module/name``, or None."""
+    from . import _written
+
+    return _written.read(module, name)
 
 
 def path_source() -> PathSource | None:
@@ -374,7 +380,7 @@ def apply_switch(module: str, key: str, *, runner=None,
 __all__ = [
     "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "Definition", "PathSource", "Registered",
     "SearchPath", "SessionJob", "SessionStartFailed", "SessionUnavailable", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
-    "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
+    "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped", "Written",
     "apply", "apply_switch", "backend", "core_lock", "declarations", "definition", "digest",
     "disable",
     "enable", "has_session", "unit_env", "home_tag", "ids",
@@ -383,4 +389,4 @@ __all__ = [
     "register_task", "remove", "remove_task", "restart", "search_path",
     "resume", "start", "start_in_session", "starts", "status", "stop", "switch_problem", "switched_daemons",
     "switched_timers", "timer_turned_on", "unwrap", "unwritten_timers", "wrap", "wraps",
-    "write_fix"]
+    "write_fix", "written"]
