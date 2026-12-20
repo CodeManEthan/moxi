@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi.proc.run` takes `leader_grace_s`: on a timeout it signals the first child alone and
+  gives it and the rest of its group up to that long to end by themselves before it signals
+  the group (Linux and macOS; on Windows it changes nothing). It is refused with
+  `terminal=True`, `leave_tree=True` or `end_leftovers=True`.
 - New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
   Moxi file it already loaded differs from the installed copy. The fail-open import
   observer notices updates before later Moxi imports. Installed files are compared on one
