@@ -268,7 +268,9 @@ def test_an_older_turns_or_one_with_no_refusal_keeps_the_extra_question(
         monkeypatch.setattr(moxi_turns, "codex_host_refusal", lambda env=None: None,
                             raising=False)
     else:
+        monkeypatch.delitem(moxi_turns._WHERE, "codex_host_refusal", raising=False)  # noqa: SLF001 -- turns loads its names from this table
         monkeypatch.delattr(moxi_turns, "codex_host_refusal", raising=False)
+        assert not hasattr(moxi_turns, "codex_host_refusal")
     monkeypatch.setattr(moxi_turns, "codex_host_available", lambda: False)
     launch = plan(args("--name", NAME, "--no-window"), cwd=str(tmp_path))
     refused = codex_wrapper._cannot_start("host", launch)
@@ -342,6 +344,7 @@ def run_wrapper(fake_host, *argv, env=None):
             f"moxi.paths.script = lambda name: __import__('pathlib').Path("
             f"{str(fake_host.script)!r})\n"
             "moxi_turns.codex_host_available = lambda: True\n"
+            "moxi_turns.codex_host_refusal = lambda env=None: None\n"
             "from moxi_comms.adapters import codex_wrapper\n"
             f"raise SystemExit(codex_wrapper.main({list(argv)!r}))\n")
     wrapper_env = dict(os.environ if env is None else env)

@@ -327,6 +327,8 @@ def test_the_codex_row_beside_an_older_turns_keeps_its_current_lines(
         tmp_path, monkeypatch):
     import moxi_turns
 
+    monkeypatch.delitem(moxi_turns._WHERE, "codex_host_refusal", raising=False)  # noqa: SLF001 -- turns loads its names from this table
     monkeypatch.delattr(moxi_turns, "codex_host_refusal", raising=False)
+    assert not hasattr(moxi_turns, "codex_host_refusal")
     _, out = doctor(env={"PATH": str(tmp_path)})
     assert "moxi comms codex is refused here" not in out
