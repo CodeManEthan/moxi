@@ -2,6 +2,234 @@
 
 ## Unreleased
 
+- `moxi usage points` gives every account and harness the same fixed four-class work
+  unit: 1,000 fresh-input, 10,000 cache-read, 800 cache-write and 200 output tokens per
+  whole bundle. It passively calibrates account-window capacity from attributed token
+  flow and provider percentage movement, keeps absent classes and provenance labels
+  explicit, shows bounded capacity, burn, provider pace, reset and labelled fill time,
+  and profiles recent queued jobs with `points jobs`. JSON keeps the jobs' source rows
+  and exact model audit fields. Python interface 14 exposes the converter, planner
+  results, class calibration rates and immutable bundle fingerprint. Account plan
+  allowances may name a matching period and reset anchor, and `points.burn_hours` sets
+  the recent burn window.
+
+- Usage reads Grok's weekly limit off the `/usage` screen of Grok's dashboard. Once an
+  hour (`limits.grok_pull_after_s`, 3600, at least 900) it starts `grok dashboard` in
+  the background, off-screen, on a private terminal with Grok's self-update off. It types
+  `/usage`, reads the weekly percent and reset, and quits Grok. It sends no prompt and
+  starts no session. It starts no Grok process while Grok isn't signed in (no sign-in
+  file and no API key), and it skips the read while `grok leader list` shows a Grok
+  background service. The reading is stored with source `grok-screen` beside the log
+  reader's. It is on by default; turn it off with "Read Grok's limits" on the Settings
+  page or `limits.pull_grok = false`. A reader row may now give its own words for any
+  outcome, and a row with `terminal` set reads a screen in place of a command.
+- An Antigravity conversation another one names is indexed as its subagent under its
+  parent: its `parent_session` comes from the listing where its header names none, so
+  the parent's session row shows its cost. A row already indexed under the old kind
+  takes the listing's kind, agent id and parent on the next pass without being read
+  again and without a rebuild, and no request total changes for it.
+- `moxi usage limits` and the Usage page read Muse's plan limits from `muse usage
+  --json` (Muse 1.5.0 or later): its weekly window, and its shorter window as one row
+  with the length Muse gives, or labelled `window` when it gives none. The read turns
+  Muse's self-update off for that call and drops `META_API_KEY`. New settings
+  `limits.muse_pull_after_s` (600) and `limits.pull_muse` (true); a reply with no usage
+  data reads `no-data`.
+- `moxi usage limits` and the Usage page read Antigravity's plan limits from `agy usage
+  --json` (agy 1.5.22 or later): the Gemini group's 5-hour and weekly windows as its
+  main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,
+  "Claude and GPT"). The read sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for that call. New
+  settings `limits.antigravity_pull_after_s` (600) and `limits.pull_antigravity` (true).
+- A crossing handler's line (the launcher's "This launch lets you recycle yourself") is no
+  longer lost when the handler answers after its 200 ms or raises: a late line goes out
+  with the next tool call or prompt, and a handler that raised is asked again, three times
+  in all, before one log line says the line is lost. Waiting lines also go out at a prompt.
+
+## 0.2.2 (2026-12-18)
+
+- A harness that chooses its shorter window's length gets one shorter row in
+  `moxi usage limits` and on the Usage page: the length of its newest reading,
+  or `window` when that reading gives none. Readings of another length stay in
+  the store until the history cap prunes them. Such a window is never a room
+  key; the rows read the harnesses in `windows.CHOSEN_LENGTH`, which no harness
+  joins yet.
+
+- Usage gains the shared runner for a harness's own usage command: a version
+  check before every run, the command run in an empty folder beside the
+  readings store with a 10-second deadline, readers claimed in the store so
+  two callers never run one twice in its period, due readers run side by side,
+  and fixed outcome words when a read cannot be had. `moxi usage limits` makes
+  its name column as wide as the longest name it prints. No harness reader is
+  added yet, so no new command runs.
+
+- A limit rule may set `plan` to the harness whose plan readings it reads. Without it,
+  the rule reads the entry harness as before. A cross-plan OpenCode rule can therefore
+  read Codex's plan, but it matches the lane's spending only when OpenCode uses the same
+  ChatGPT account. Another account, an API key or another provider spends a different
+  limit, and Moxi cannot inspect OpenCode's sign-in.
+- The stop guard and the worker ceiling cover OpenCode's calls, through turns' plugin: the
+  stop each call of the main session, the ceiling each call of a child session. Past a
+  latch, the allowlist reads OpenCode's own tools (`allowlist.view`): `bash` with its
+  `command` and `workdir`, `write`, `edit` and `read` with `filePath` or `path`, and
+  `apply_patch` with `patchText`; comms' MCP tools pass by OpenCode's names
+  (`comms_send` and the rest of `stop.OPENCODE_COMMS_TOOLS`). The stop latches an
+  OpenCode run at a compaction past its stop mark from sessions' `compaction` marker, and
+  takes each tool call, finished request and marker of OpenCode's record once
+  (`stop.Rereads`), since sessions hands a changed message on whole again. `hand_in`
+  reads OpenCode runs (`SEEN_HARNESSES`), each call in the folder its assistant message
+  names.
+
+- The index pass's sweep of Muse, Grok and Antigravity source sessions reads only the
+  claims of the sessions it copies, not every claim in the index, so it takes well under
+  a second where it took minutes on a large index. A reap's pass sweeps only the
+  sessions of the lane it read; a whole pass (the connector's child, a report or the CLI)
+  still sweeps every lane. A session already copied is left alone until its claimed
+  requests change: one is indexed late, rewritten or claimed by another file, or the
+  session's end moves. The readings store gains `usage_jobs.source_mark` for this, so an
+  older usage refuses the store once a newer one has opened it, and every source session
+  is copied once more on the first pass after the upgrade.
+- Usage takes accounts from the core accounts list. Once that list has a row for a
+  harness, an optional `[[usage_account]]` row adds only its `id` and `plan`; usage
+  ignores the account fields the core owns and the doctor names them as removable.
+  Launcher account selection follows the core default and its home-variable rule, and
+  usage asks sessions for each account's transcript root instead of keeping a suffix
+  table of its own. A legacy `opencode` or `muse` row with a folder home now uses that
+  folder itself as its source root, rather than `<home>/opencode/opencode.db` or
+  `<home>/muse/sessions`; `antigravity` already used the folder itself.
+- The index pass's child writes a flushed step line to its standard error as it reaches
+  each step (started, imports done, the pass begun, the pass ended), each with its seconds
+  since the child's `main` started and its wall-clock time, and `refresh_usage`'s warning
+  for a child it ends past its deadline ends with the last of those lines and the child's
+  age at its first step, or says the child wrote none, which means it never reached
+  `main`. Its one outcome line on standard output is unchanged.
+
+- Past a stop or worker-ceiling latch, git may now stage named paths without a leading
+  `--` and make a new commit with the non-rewriting `-a`/`--all`, `-i`/`--include`,
+  `-o`/`--only` and `-m`/`--message` forms. Amend and the other commit options stay
+  refused. Hand-off paths may spell a root through an equivalent filesystem alias;
+  Windows comparisons also accept extended-length prefixes. Refusals name the accepted
+  git forms, or the rejected hand-off path and roots.
+- usage reads Pi's sessions. Pi joins usage's harness list, so the index gains a `pi`
+  lane (rank 6), the CLI's `--harness`, the page, the connector and the restart point
+  take `pi`, and a `[[usage_account]]` row for Pi takes Pi's agent folder as its `home`
+  (`PI_CODING_AGENT_DIR`), its sessions under `sessions`. Archive lanes now rank from 7,
+  and every pass gives each archive lane's rows the rank its config place gives, an
+  unplugged or held archive's too, so no claim moves when the ranks do. A Pi fork's file
+  names its parent, so its requests are listed under the parent's session. usage's
+  ceiling and stop guards don't run on Pi.
+- A session's context and resume read find the session's files by the index on the
+  session id on every SQLite version: both reads now name that index. The resume's
+  cache-write read chose the index on the harness and source root on every SQLite tried
+  (3.45 to 3.54), and the context read did on an older one (3.45 among them). That index
+  walks every file of the harness, once for each session a sessions page shows. What the
+  reads return is unchanged.
+- A Pi fork's copied requests count as carried, as a Claude fork's `forkedFrom` ones do.
+  The index's request rows take sessions' per-record carried fact for a Pi request, so a
+  read from the cursor that starts past the fork's copy still marks each copied request,
+  and the warn-at marks, the stop's fold and the restart point leave a Pi fork's copied
+  requests out and count its own, its cache-warming entries among them. A Pi request keeps
+  its provider and model id apart, as OpenCode's does, and is priced by its bare id, else
+  by `<provider>/<id>`. No usage list names Pi yet, so no pass or page reads a Pi session.
+- Tests: the bench's downgrade takes the index back to a real version-1 store, every
+  later table, column, index and view gone, and checks it against version 1's schema,
+  so the timed upgrade row runs the real migration and gives a reading again.
+- A pass no longer deletes the rows another root read. With `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME` or `XDG_DATA_HOME` set for one run, a pass listed that root and deleted
+  the usual root's rows as gone. A live lane's pass now changes only the rows under the
+  root it lists (for OpenCode, the sessions of the database it lists), leaves the rest as
+  they are and counts them as `other_root`, which `moxi usage index` prints on the lane's
+  line. Archive lanes are as before.
+- An index an earlier build had numbered differently now migrates. A store from version 4
+  on without the carried columns gets them, and step 6 adds the source-root columns,
+  indexes and view only where they are missing, so a pass no longer stops on a duplicate
+  column.
+- `refresh_usage` names an index an older usage wrote: its `pass` is `old-version`, where
+  it said `not-run`, so the call log says why no pass ran.
+
+- On Windows the index could hold no live file: a file's `st_dev` and `st_ino` there (the
+  volume serial and 64-bit file id) can pass SQLite's signed range, and the pass stopped
+  with "Python int too large to convert to SQLite INTEGER". Such a number is kept as the
+  signed number of the same 64 bits, so reuse compares it as before.
+- On Windows the worker ceiling's path rule let no hand-off through: a path under a
+  hand-off or work root was tested with `/` only. It reads paths by this system's rules
+  (on Windows `\` divides and case doesn't count). A directory, a `git add --` path or
+  a listed command's `<handoff>` path in a Bash command may be written in Git Bash's
+  drive form (`/c/Users/...`), which is read as the drive path it names; it was resolved
+  as a folder `c` on the current drive and refused, so an agent on Git Bash was refused
+  its own hand-off commit.
+- The stop has a commit switch: a marked launch stamped `MOXI_USAGE_STOP_AT_COMMIT=1`
+  latches at its first commit after its warn mark. The guard reads the worktree's `HEAD`
+  before each call and compares it with the read before the first call of the request
+  that crossed the mark. A `[[ceiling.scopes]]` row's `stop_at_commit` (default false)
+  does the same for a scoped agent. Module interface 13 adds `STOP_AT_COMMIT_ENV`.
+- Usage accounts now provide launcher-safe home selection, and interface 12 brackets
+  queued runs with durable, account-scoped passive observations. The doctor prints the
+  canonical usage store and checks the launcher's last observation.
+- The stop runs on Codex too: past its stop mark a Codex session keeps git's wrap-up
+  forms, its notes through `apply_patch`, comms' tools and the stop's commands, and is
+  refused the rest.
+- A stopped session may also write its `.md` notes in the round folder its launch stamps
+  as `MOXI_USAGE_STOP_ROOT`, when that is an existing folder, and run the commands
+  `stop.allow_commands` lists (none by default). A listed command's new word
+  `<work-paths>` stands for one or more paths under the folder the command runs in.
+- Module interface 11 adds `STOP_ROOT_ENV`, `hand_in`, the hand-in steps a run's record
+  shows with each step's own limit, and `stop_state`, whether a run has passed its stop
+  mark.
+- A `[[notice]]` row takes `tell_queue_owner` (default false), which adds comms' queue
+  owner (`[policy] queue_owner`) to its recipients and counts as the one recipient a row
+  needs. It goes through comms' interface 5, so the `comms` extra now asks for
+  moxi-comms 0.3.2 or newer; against an older comms such a row's firing is recorded and
+  sent to no one.
+- Live warn and stop marks are capped at 90% of each session's reported context window,
+  or its model-table window when none is reported. A hard mark uses that bound even
+  before the calls give a restart point. The stop guard reads each Claude record forward
+  before every call and latches on a hard-mark request or a compaction past the warn
+  mark, without waiting for the after-tool listener.
+- The worker ceiling accepts empty-by-default `[[ceiling.scopes]]` rows. A row matches
+  from a line's start in an agent's first prompt and gives that agent live `<k>x` warn
+  and stop marks, its hand-in commands, and an optional existing absolute hand-off root
+  captured as `root`. Unmatched agents keep the fixed token-growth rule.
+- The token index keeps skill loads. The pass asks sessions for its `skill_load` records
+  beside the requests and keeps them in a new `loads` table that follows its files: held,
+  replaced and deleted with them, and each load's id counted once by the same claim as a
+  request, with a copy the harness marks never the one counted and a copy still waiting
+  for its outcome listed after the row that has it. The index moves to version 5; the
+  first pass after it, and after sessions raises the version of `skill_load`, reads every
+  transcript again.
+- `moxi usage skills` and the `skills` report (interface 10, with `skills_answer`) count
+  each skill's loads in the last 30 days, once per skill per turn per agent, with the
+  sessions that loaded it, and say whether every transcript in the window was read, and
+  what was not, by code (`index`, `root`, `held`, `unread`, `old`, `compressed`, `kept`,
+  `archived`, and `unsure` for the records it could not tell). The page server answers
+  the same at `GET /api/skill-loads?tz=`, with `running`. A Codex agent that opens a
+  listed `SKILL.md` to review it counts as a load, as Codex records it like a use; the same
+  review in another harness does not. usage now needs moxi-sessions 0.2.11, the first
+  that serves `skill_load`.
+- A pass writes when it started into the index before it reads, so a reader can tell a
+  pass that runs now, or one that stopped short, from the last whole one.
+
+- Every time usage shows follows the core's time zone and clock settings: the limits
+  reset and fill words, the marks and doctor moments, the requests clock, the day
+  reports are cut in, and every time on the page, through the shared formatter. Days
+  typed back (`--since`, `--until`) accept the forms the formatter prints, such as
+  `Nov 5` or `today`, besides a compact day (`20261105`) and a time
+  (`2026-11-05T10:00`); under `--utc`, `today`, `yesterday` and `tomorrow` are UTC's days.
+  A report's footer and the page's answers name the zone days are cut in, and the Windows
+  tab names its weekdays short (`Sat to Fri`). This needs moxi-ui 0.2.9 or newer for the
+  page.
+- `refresh_usage`'s text shows its times and today's date in the core's clock and forms
+  (`9:35 PM`, `Fri May 15 11:00`, `Today, May 12`). Its structured value gains a field
+  ending in `_shown` beside each time and day the text shows (`resets_at_shown`,
+  `full_at_shown`, `read_at_shown`, `day_shown`), written when the answer is built; the
+  UTC fields are as before.
+- The page needs moxi-ui 0.2.9, the first whose meter draws several ticks and the first
+  with the kit's tabs, switch, popover and spark it is built from, so the `ui` extra asks
+  for moxi-ui 0.2.9 or later. An older meter drew no mark ticks on Sessions.
+- The dearest-sessions line and the page name session harnesses from the core harness
+  table. The plan-limit lines keep their plan names.
+
+- Module interface 7 publishes `STATE_HOME_ENV` (`MOXI_USAGE_STATE_HOME`), the locator
+  that moves the index, readings, marks, worker-ceiling markers, stop latches and restart
+  point together while leaving usage's data and config roots shared.
 - Limit notices run every five minutes when `notices.enabled` is true. Each `[[notice]]`
   row announces a current window mark once per period or a used window's reset, through
   comms' teller under the reserved name `usage`; recipients may be named directly, be
@@ -58,6 +286,14 @@
   still open what they named: `models` opens Prices at the Models table, `kinds` opens
   Overview with Token kinds open, and `limit/...` opens Overview with that window's
   working.
+- A model with no price can be priced from the page: `Add a price for it` on Prices, or
+  `Price it` under Overview's `Needs a look`, opens a form of its five prices that saves one
+  exact `[[model]]` row of your own to usage's config, through the page server's new act
+  `POST /api/model-price`. `Fill with <model>'s prices` fills the form from the priced model
+  with the most tokens in the last 30 days, or another priced model of the range, and
+  saves nothing. A refused save shows the reason, and an edit made to the config between
+  the read and the write is refused with `the config changed; try again` rather than lost.
+  Once saved, the page reads its figures again and the model shows priced.
 - Prices covers a range of its own, picked from the menu Sessions and Projects have, the
   last 30 days until you pick another: the unpriced line, the rates, the Models table and
   `Check against a bill` all follow it, so cost by model over 90 days, all time or two days
@@ -87,6 +323,17 @@
   context to the cache again, at the 1-hour write price when more than half of the main
   file's cache writes were at the hour, else the 5-minute one, null with its reason when
   the model has no such price.
+- The page draws each session's own 1×, 1.5× and 2× restart marks: a tick at each on
+  Sessions' context bar with `past 2×` (the highest mark passed) beside it, a line at each
+  on a session's context curve with `passed 2×` where the context went over the highest,
+  and under the chart where its context ended against its restart point; Compare draws
+  both sides' marks and says which is past its 2× mark. Overview's `Needs a look` puts
+  first the sessions running now past their 2× mark, with `cold` and the resume cost
+  where cache says one went cold, and `Compare them` for two. A session whose restart
+  point gives no marks has none drawn.
+- `/api/sessions` rows sent and `/api/session` carry `marks`, the session's own restart
+  point's marks worked out from its main agent's requests in the index as
+  `/api/restart-point` works them out, with `marks_reason` when there are none.
 - `/api/sessions` finds sessions by `q` (a typed name, folder or project key, 2 to 200
   characters) and sorts by `context`, both over every session of the range. `since` and
   `until` take a time with its offset as well as a date. The sessions module is asked for
@@ -130,6 +377,10 @@
   percent wins only among readings observed within 15 minutes of the newest
   (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the
   row stuck on its old number.
+- The doctor's `turns` row, `off` while turns is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "turns"` on it. Its words
+  are unchanged. usage needs moxi 0.1.10 or later.
+
 - The restart point is worked out live, in each session, from its own calls: the main
   session and each of its agents take S, P, g, w and r from their own requests as they
   come, g blending a shipped starting growth of 1,500 tokens (counted as 10 calls) with

@@ -11,8 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import write_config
+from moxi_dev.testing import assert_no_raw_times, time_settings
 from moxi_comms import expiry_notices, teller
-from moxi_comms.store.books import Books
+from moxi_comms.store.books import Books, ExpiryNotice
 from moxi_comms.store.schema import EXPIRY_NOTICE_STATES
 
 RECIPIENT = "reviewer@proj-a"
@@ -43,6 +44,17 @@ def test_an_empty_owner_leaves_the_obligation_pending(books, monkeypatch):
     monkeypatch.setattr(teller, "tell", lambda *args, **kwargs: pytest.fail("sent"))
     assert expiry_notices.dispatch(books) == 0
     assert books.expiry_notices()[0].state == "pending"
+
+
+def test_the_owner_notice_uses_the_shown_zone_and_clock():
+    time_settings("Asia/Kolkata", "12-hour")
+    notice = ExpiryNotice(
+        "101", RECIPIENT, "planner@proj-a", "2027-01-14T08:00:00Z",
+        "2027-01-15T08:00:00Z", "pending", None, None, None, None, None, None)
+    text = expiry_notices.text(notice)
+    assert "sent 2027-01-14 1:30 PM" in text
+    assert f"{RECIPIENT} at 2027-01-15 1:30 PM" in text
+    assert_no_raw_times(text, "12-hour")
 
 
 @pytest.mark.parametrize("delivery, state", [
@@ -154,6 +166,8 @@ def test_a_raise_cannot_erase_the_pending_obligation(books, monkeypatch):
 
 
 def test_the_cli_lists_and_explicitly_resolves_without_deleting(rig):
+    time_settings("Asia/Kolkata", "12-hour")
+    rig.clock.t = 1_794_146_589.0  # 2026-11-08T14:03:09Z
     books = rig.daemon.books
     books.drop_gone("reviewer@proj-a", ["101"], "expired")
     books.drop_gone("planner@proj-a", ["102"], "expired")
@@ -164,6 +178,10 @@ def test_the_cli_lists_and_explicitly_resolves_without_deleting(rig):
     rows = json.loads(out)["notices"]
     assert code == 0 and [(r["message_id"], r["state"]) for r in rows] == [
         ("102", "pending"), ("101", "refused")]
+
+    code, out = rig.cli(["notices"])
+    assert code == 0 and "2026-11-08 7:33 PM  pending" in out
+    assert_no_raw_times(out, "12-hour")
 
     code, out = rig.cli(["notices", "--resolve", "101", "reviewer@proj-a",
                          "--as", "operator"])

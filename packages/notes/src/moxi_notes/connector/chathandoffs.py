@@ -1,9 +1,10 @@
 """The `chat-handoffs` folder and what makes a file in it a handoff: the pieces `handoff`
 files with and the `last-handoff` section reads with.
 
-The folder is `chat-handoffs` under notes' base folder
-(`moxi_notes.settings.CHAT_HANDOFFS`), beside `topics` and `inbox`; the resolver reserves
-it, so no session's computed notes folder lands there. A handoff's name is
+The active folders are `chat-handoffs/by-identifier/id-<identifier>` under notes' base
+folder (`moxi_notes.settings.CHAT_HANDOFFS`); old files directly in `chat-handoffs` are
+legacy. The resolver reserves the whole tree, so no session's computed notes folder lands
+there. A handoff's name is
 `<YYYY-MM-DD>-<HHMM>Z-<slug>.md`, the time in UTC, or `<YYYY-MM-DD>-<HHMM>Z.md` with no
 slug, with `-2`, `-3` and on for a name already taken (`NAME`).
 
@@ -107,14 +108,16 @@ class Handoff:
     changed_ns: int = 0
 
 
-def check(rel: str, text: str) -> Handoff | None:
-    """`text`, the file at `rel`, as a handoff, or None when it doesn't check out."""
+def check(rel: str, text: str, *, identifier: str | None = None) -> Handoff | None:
+    """`text`, the file at `rel`, as a handoff, or None when it doesn't check out.
+    When `identifier` is given, its header must name that exact identifier."""
     header = _fm.parse(text)
     if not header.present or not header.ok:
         return None
     filed = filed_at(header.get("filed_at"))
     stated = header.get("digest")
-    if filed is None or not isinstance(stated, str):
+    if (filed is None or not isinstance(stated, str)
+            or (identifier is not None and header.get("identifier") != identifier)):
         return None
     body = "".join(text.splitlines(keepends=True)[header.end:])
     if digest(body) != stated:
@@ -125,26 +128,60 @@ def check(rel: str, text: str) -> Handoff | None:
 @dataclass(frozen=True)
 class Place:
     """The chat-handoffs folder: `root_dir`, the resolved notes root; `rel`, the folder
-    relative to it with `/` between parts; `path`, where it resolves."""
+    relative to it with `/` between parts; `path`, where it resolves, spelled from
+    `root_dir`."""
 
     root_dir: str
     rel: str
     path: str
+    identifier: str | None = None
 
 
-def place(root_dir: str) -> Place:
-    """The chat-handoffs folder under the resolved notes root `root_dir`, whether or not it
-    exists. `Refused` (`write-failed`'s cases: `outside-root` or `blocked`) when it
-    resolves outside the root or a part of it is one the read tools keep out of the chat.
-    Raises `RedactionOff`."""
-    handoffs_dir = os.path.realpath(_settings.read().chat_handoffs)
-    if not handoffs_dir.startswith(root_dir.rstrip(os.sep) + os.sep):
-        raise Refused("outside-root")
-    parts = tuple(p for p in os.path.relpath(handoffs_dir, root_dir).split(os.sep)
-                  if p and p != ".")
+class Misplaced(Refused):
+    """`place`'s refusal (`outside-root` or `blocked`), with the two spellings its check
+    compared (`compared`): the folder as read, and the root or the spelling below it.
+    The handoff's call log carries them; the chat never sees them."""
+
+    def __init__(self, code: str, compared: tuple[str, str]):
+        super().__init__(code)
+        self.compared = compared
+
+
+def _below(rules, path: str) -> tuple[str, ...]:
+    """`path`'s spelling below the root `rules` names, every link followed, decided by
+    identity as the read tools decide it (`filekit` rule 3): the root is the folder, or a
+    folder above it, with the root's device and inode; `Misplaced` (`outside-root`) when
+    none is. A `\\\\?\\` prefix, case or a short name in how `os.path.realpath` spells a
+    folder that exists, one not yet made, or one another call is making never moves it
+    outside."""
+    resolved = os.path.realpath(path)
+    found = next((below for r, below in rules.holders(resolved) if r is rules.root), None)
+    if found is None:
+        raise Misplaced("outside-root", (resolved, rules.root.path))
+    return found
+
+
+def place(root_dir: str, identifier: str | None = None, *, api=None) -> Place:
+    """The legacy folder, or `identifier`'s active folder, under `root_dir`, whether or not it
+    exists. `Refused` (`write-failed`'s cases: `outside-root` or `blocked`, as `Misplaced`)
+    when it resolves outside the root or a part of it is one the read tools keep out of the
+    chat. Raises `RedactionOff`."""
+    rules = pathrules.rules(root_dir)
+    parts = _below(rules, _settings.read().chat_handoffs)
     if pathrules.blocked(parts):
-        raise Refused("blocked")
-    return Place(root_dir, "/".join(parts), handoffs_dir)
+        raise Misplaced("blocked", ("/".join(parts), rules.root.path))
+    rel = "/".join(parts)
+    handoffs_dir = os.path.join(root_dir, *parts)
+    if identifier is None:
+        return Place(root_dir, rel, handoffs_dir)
+    if api is None or api.check_identifier(identifier) is None:
+        raise ValueError("identifier is invalid")
+    component = api.identifier_component(identifier)
+    if component is None:
+        raise ValueError("identifier is invalid")
+    keyed = _below(rules, os.path.join(handoffs_dir, "by-identifier", component))
+    keyed_rel = "/".join(part for part in (rel, "by-identifier", component) if part)
+    return Place(root_dir, keyed_rel, os.path.join(root_dir, *keyed), identifier)
 
 
 def candidates(chat_handoffs_path: str, *, since: datetime, until: datetime) -> list[str]:
@@ -175,7 +212,7 @@ def open_checked(where: Place, name: str) -> Handoff | None:
                                      cap_bytes=HANDOFF_CAP_BYTES)
     except Refused:
         return None
-    got = check(judged.rel, pathrules.decode(data))
+    got = check(judged.rel, pathrules.decode(data), identifier=where.identifier)
     return None if got is None else replace(got, changed_ns=judged.st.st_mtime_ns)
 
 
@@ -232,6 +269,6 @@ def title(body: str) -> str:
 
 
 __all__ = ["DIGEST_CHARS", "FILED_AT_FORMAT", "HANDOFF_CAP_BYTES", "HANDOFF_PATH_CHARS",
-           "Handoff", "NAME", "PATH_LINE", "Place", "candidates", "check", "digest",
-           "filed_at", "heading_items", "heading_lists", "name_time", "newest",
+           "Handoff", "Misplaced", "NAME", "PATH_LINE", "Place", "candidates", "check",
+           "digest", "filed_at", "heading_items", "heading_lists", "name_time", "newest",
            "open_checked", "path_line", "place", "recent", "title"]

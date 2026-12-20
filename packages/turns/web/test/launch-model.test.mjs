@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { launchesOf, parseRunning, whereText } from "../src/launch-model.ts";
 import { rowLines } from "../src/rows-model.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  seconds: (at) => new Date(at * 1000).toISOString().slice(11, 19),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-18";
+/** Noon on `TODAY`, UTC: the moment the times are worded against. */
+const NOW = Date.parse(`${TODAY}T12:00:00Z`) / 1000;
 const at = (hhmm) => Date.parse(`${TODAY}T${hhmm}:00Z`) / 1000;
 const session = (key, id, extra) => ({ key, harness: "claude", pid: 4321, session_id: id,
   cwd: `/home/u/${key}`, started: at("08:20"), capabilities: ["agents"], endpoint_version: "0.2.4",
@@ -29,11 +29,11 @@ test("a launch names the row its session id pairs it with, one to one", () => {
   assert.deepEqual(joined(running([entry("id-a", "planner"), entry("id-x", "elsewhere")]), rows),
                    { a: { name: "planner", where: "slot 3 · atlas-api" } });
   // The name goes on the row's line one, the where dim beside it.
-  const lines = rowLines(rows[0], "idle", TODAY, { name: "planner", where: "slot 3 · atlas-api" }, UTC);
+  const lines = rowLines(rows[0], "idle", NOW, UTC, { name: "planner", where: "slot 3 · atlas-api" });
   assert.equal(lines.name, "planner");
   assert.equal(lines.where, "slot 3 · atlas-api");
   // Without a launch: the folder and the start, no where.
-  const plain = rowLines(rows[1], "idle", TODAY, null, UTC);
+  const plain = rowLines(rows[1], "idle", NOW, UTC);
   assert.equal(plain.name, "b · started today 08:20");
   assert.equal(plain.where, null);
 });

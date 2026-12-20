@@ -6,6 +6,7 @@ import os
 
 import pytest
 
+from moxi import names
 from moxi_projects import rules
 from moxi_projects.errors import Refused
 
@@ -32,6 +33,21 @@ def test_a_windows_device_name_is_refused_with_or_without_an_extension(key):
         rules.check_key(key)
 
 
+def test_the_key_messages_are_built_on_the_cores_rule():
+    with pytest.raises(Refused) as caught:
+        rules.check_key("Con.txt")
+    assert str(caught.value).startswith("'Con.txt' is not a valid project key: Windows keeps "
+                                        "'Con' as a device name, with or without an extension")
+    assert caught.value.fix == "pick another key"
+    for key in ("con.", "con.a b", "proj."):
+        with pytest.raises(Refused) as caught:
+            rules.check_key(key)
+        assert str(caught.value).startswith(f"{key!r} is not a valid project key")
+        assert "device" not in str(caught.value)
+        assert caught.value.fix.startswith("a key holds only letters")
+    assert rules.DEVICE_NAMES is names.DEVICE_NAMES
+
+
 def test_a_key_that_is_not_a_string_is_refused():
     with pytest.raises(Refused):
         rules.check_key(None)
@@ -42,6 +58,7 @@ def test_absolutize_expands_home_and_joins_the_working_dir(tmp_path):
     assert rules.absolutize("a/./b", cwd=str(tmp_path)) == str(tmp_path / "a" / "b")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_root_is_normalized_and_its_symlinks_kept(tmp_path):
     real = tmp_path / "real"
     real.mkdir()

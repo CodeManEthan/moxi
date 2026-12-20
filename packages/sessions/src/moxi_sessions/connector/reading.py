@@ -8,15 +8,21 @@ for in the session's subagent listing (`find.subagents`) and, where a harness's 
 holds direct children only (Codex, OpenCode), down each child's listing in turn. The
 turns come from `view.turns_last`, or `view.turns_around` when `around` names a time.
 
-Each record becomes at most one row:
+Each record becomes at most one row, but for a Pi message that carries text Pi put
+before what the person typed:
 
 * A message whose text shows: one whose writer is the person at the prompt, the model
   writing its own turn, or another agent's session (`peer`, `coordinator`, named on the
   row), and one whose writer sessions doesn't know when its text doesn't open with `<` and
   a letter. Its text goes through the chat redaction whole and is then cut at
   `MESSAGE_MAX_CHARS`, the cut said. A text that opens with an output wrapper never shows:
-  it is one line of kind `command output`. A bash-mode command line that names a secret
-  path shows as `Bash(<path>)` only.
+  it is one line of kind `command output`, and so is a Pi bash execution (a command run
+  with Pi's `!` and its output), the command line too. A bash-mode command line that
+  names a secret path shows as `Bash(<path>)` only.
+* A Pi message of the person's that opens with a file's body (`pi @file`, `PI_FILE`) or a
+  skill's body (`/skill:`, `PI_SKILL`): one line of that kind and its size for each file
+  and for the skill, never a word of the body, then what the person typed after it, as
+  their text shows.
 * The model's thoughts, only when `thoughts` is asked, as the model's text is.
 * Any other message: one line of its kind (`HIDDEN_KINDS`, or `command output`) and its
   size in characters, never a word of its text.
@@ -45,16 +51,19 @@ on one line before the path cut (`Clean.line`). A line joined from pieces of the
 line only puts its time and a fixed label (`You`, `Call`, a kind) before its text. The
 secret-path test reads the raw input.
 
-The answer holds at most `ANSWER_MAX_CHARS` characters of text: the oldest turns go
-first, then the turns after the one that holds `around`, so that turn (or the last turn)
-always stays; inside that one turn, the rows farthest from the one nearest `around` (or
-from its last row) go first. `earlier` and `later` say turns or rows were left out on
-either side.
+The whole answer, its text part and its structured value as JSON together, holds at most
+`ANSWER_MAX_CHARS` characters: the oldest turns go first, whichever side of `around`
+they lie, and the turn that holds `around` (or the last turn) always stays; once it is
+the only turn left, its rows farthest from the one nearest `around` (or from its last
+row) go first. `earlier` and `later` say turns or rows were left out on either side, and
+each row names its turn, so a turn left out after `around`'s shows as a gap.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -67,8 +76,8 @@ from ..errors import Unreadable
 from ..find import UNREADABLE, subagents
 from ..locate import locate
 from ..pathcut import cut_local
-from ..shape import CLAUDE, HARNESSES, Record, one_line
-from ..view import HARNESS_LABELS, fits
+from ..shape import CLAUDE, HARNESSES, PI, Record, one_line
+from ..view import fits, harness_label
 from ..writer import (CHANNEL, COORDINATOR, HARNESS, HOOK, MODEL, PEER, PERSON, SUMMARY,
                       TASK, UNKNOWN_WRITER, opening, opens_with_output, opens_with_tag,
                       writer)
@@ -97,8 +106,21 @@ COMMAND_OUTPUT = "command output"
 _KEPT_KINDS = frozenset({CHANNEL, HOOK, TASK, SUMMARY})
 #: The tag Claude Code puts around a command typed in bash mode.
 BASH_INPUT = "<bash-input>"
+#: The content kind of a command run with Pi's `!`, with its output.
+PI_BASH = "bashExecution"
+#: The kinds of a body Pi puts before what the person typed: a file named with `pi @file`
+#: and a skill called with `/skill:`.
+PI_FILE = "file"
+PI_SKILL = "skill"
+#: How Pi opens and closes each: a file's `<file name="...">`, one after another and
+#: each closed by a line break, and a skill's `<skill name="..." location="...">`, closed
+#: on a line of its own and followed by the call's arguments after an empty line.
+_PI_FILE_OPEN, _PI_FILE_CLOSE = '<file name="', "</file>\n"
+_PI_SKILL_OPEN, _PI_SKILL_CLOSE = '<skill name="', "\n</skill>"
+_PI_FILES = re.compile(r'(?<=</file>\n)(?=<file name=")')
 #: The harnesses whose subagent listing of a session holds every agent, nested ones too.
-_WHOLE_LISTINGS = frozenset({CLAUDE})
+WHOLE_LISTINGS = {CLAUDE: True, "codex": False, "opencode": False, "muse": False,
+                  "grok": False, "antigravity": False, "pi": False}
 #: The most subagent listings one search for an `agent` reads.
 LISTINGS_MAX = 200
 #: The refusals the provider's `Limit` answers with.
@@ -106,7 +128,9 @@ _LIMIT_REFUSALS = frozenset({"busy", "timeout"})
 
 READ_DESCRIPTION = (
     "Read part of one agent session's transcript on this machine (Claude Code, Codex, "
-    "OpenCode): the last turns, or the turns around a time. What the person typed, the "
+    "OpenCode, Muse Code, Grok Build, Antigravity, Pi): the last turns, or the turns "
+    "around a time. What the person "
+    "typed, the "
     "model's own turns and mail from other agents' sessions show as redacted text; every "
     "other message, tool output included, shows only as its kind and size, and a tool "
     "call as its one-line summary. Rows' writer values are person (typed at the prompt), "
@@ -135,7 +159,8 @@ READ_INPUT = {
         "agent": {**_ID, "description": "A subagent's id, as search_memory gives it: "
                                         "read that subagent's own transcript."},
         "around": {"type": "string", "minLength": 1, "maxLength": 64,
-                   "description": "An ISO 8601 time or epoch seconds: read the turns "
+                   "description": "A time as this tool shows one (2026-11-06 2:03 PM), "
+                                  "an ISO 8601 time or epoch seconds: read the turns "
                                   "around it. Left out, the last turns."},
         "turns": {"type": "integer", "minimum": 1, "maximum": TURNS_MAX,
                   "default": TURNS_DEFAULT, "description": "How many turns."},
@@ -153,6 +178,7 @@ READ_OUTPUT = {
     "properties": {
         "session": {"type": "string"},
         "harness": {"type": "string"},
+        "harness_label": {"type": "string"},
         "agent": _NULLABLE_STR,
         "kind": {"type": "string", "enum": ["main", "program"]},
         "title": _NULLABLE_STR,
@@ -183,37 +209,44 @@ READ_OUTPUT = {
             "required": ["turn", "at", "at_shown", "kind"],
         }},
     },
-    "required": ["session", "harness", "agent", "kind", "title", "folder", "heading",
-                 "source", "around", "around_shown", "turns", "unscanned", "earlier",
-                 "later", "cut", "rows"],
+    "required": ["session", "harness", "agent", "kind", "title", "folder", "earlier",
+                 "later", "harness_label", "heading", "source", "around",
+                 "around_shown", "turns", "unscanned", "cut", "rows"],
 }
 
 
+def _json_chars(value: Any) -> int:
+    """How many characters `value` takes as the JSON the host sends: compact, and with
+    each character as itself."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+
 def _render_row(row: Mapping[str, Any]) -> str:
-    stamp = f"[{row['at_shown'] or '(no time)'}]"
+    """One row's line, led by its time as `shown_time` words it (`at_shown`)."""
+    lead = f"[{row['at_shown'] or '(no time)'}]"
     kind = row["kind"]
     if kind == "message":
         shown = row["text"]
         said = (f" [cut at {MESSAGE_MAX_CHARS:,} of {row['chars']:,} characters]"
                 if row["cut"] else "")
-        return f"{stamp} {SHOWN[row['writer']]}: {shown}{said}"
+        return f"{lead} {SHOWN[row['writer']]}: {shown}{said}"
     if kind == "thoughts":
         shown = row["text"]
         said = (f" [cut at {MESSAGE_MAX_CHARS:,} of {row['chars']:,} characters]"
                 if row["cut"] else "")
-        return f"{stamp} Model's thoughts: {shown}{said}"
+        return f"{lead} Model's thoughts: {shown}{said}"
     if kind == "tool call":
-        return f"{stamp} Call: {row['call']}"
+        return f"{lead} Call: {row['call']}"
     if kind == "tool result":
-        return (f"{stamp} Result: {row['chars']:,} characters"
+        return (f"{lead} Result: {row['chars']:,} characters"
                 + (", failed" if row["failed"] else ""))
-    return f"{stamp} ({kind}, {row['chars']:,} characters)"
+    return f"{lead} ({kind}, {row['chars']:,} characters)"
 
 
 def render_read_session(value: Mapping[str, Any]) -> str:
     """`read_session` text rendered only from its structured value."""
-    label = HARNESS_LABELS.get(value["harness"], value["harness"])
-    lines = [f"From a {label} session's transcript on this machine. {value['source']}"]
+    lines = [f"From a {value['harness_label']} session's transcript on this machine. "
+             f"{value['source']}"]
     if value["heading"] is not None:
         lines.append(value["heading"])
     if value["folder"]:
@@ -239,13 +272,21 @@ def render_read_session(value: Mapping[str, Any]) -> str:
 
 @dataclass
 class _Row:
-    """One row's structured value."""
+    """One row: its structured value and its turn's number."""
 
     data: dict[str, Any]
+    turn: int = 0
+
+    def shown(self) -> dict[str, Any]:
+        """The row's structured value as the answer gives it."""
+        return {"turn": self.turn,
+                **{k: v for k, v in self.data.items() if k != "_nearest"}}
 
     @property
     def cost(self) -> int:
-        return len(_render_row(self.data)) + 1
+        """The characters the row adds to the answer: its line and line break in the
+        text, and its value and comma in the structured value."""
+        return len(_render_row(self.data)) + 1 + _json_chars(self.shown()) + 1
 
 
 def _cut(text: str) -> tuple[str, bool]:
@@ -285,6 +326,8 @@ def _message(record: Record, redact: Clean, *, thoughts: bool) -> _Row | None:
         if not thoughts or who != MODEL:
             return None
         return _shown(record, text, "thoughts", who, redact)
+    if record.harness == PI and PI_BASH in (record.content_kinds or ()):
+        return _hidden(record, COMMAND_OUTPUT, len(text))
     if who in SHOWN and (who != UNKNOWN_WRITER or not opens_with_tag(text)):
         if opens_with_output(text):
             return _hidden(record, COMMAND_OUTPUT, len(text))
@@ -298,8 +341,57 @@ def _message(record: Record, redact: Clean, *, thoughts: bool) -> _Row | None:
     return _hidden(record, HIDDEN_KINDS.get(who, HIDDEN_KINDS[HARNESS]), len(text))
 
 
-def row_of(record: Record, redact: Clean, *, thoughts: bool = False) -> _Row | None:
-    """The row `record` shows as, or None for a record that shows as none."""
+def _pi_bodies(text: str) -> tuple[list[tuple[str, int]], str] | None:
+    """The bodies Pi put before what the person typed, each as its kind and size, and the
+    typed text after them; None when `text` opens with neither. A body is taken to its
+    last close, so a close inside a file or a skill hides more, never less, and a skill
+    whose close isn't followed as Pi follows it is all body."""
+    if text.startswith(_PI_SKILL_OPEN):
+        end = text.rfind(_PI_SKILL_CLOSE)
+        if end != -1:
+            end += len(_PI_SKILL_CLOSE)
+            rest = text[end:]
+            if not rest or rest.startswith("\n\n"):
+                return [(PI_SKILL, end)], rest[2:]
+        return [(PI_SKILL, len(text))], ""
+    if text.startswith(_PI_FILE_OPEN):
+        end = text.rfind(_PI_FILE_CLOSE)
+        if end == -1:
+            return [(PI_FILE, len(text))], ""
+        end += len(_PI_FILE_CLOSE)
+        return [(PI_FILE, len(body)) for body in _PI_FILES.split(text[:end])], text[end:]
+    return None
+
+
+def _pi_typed(record: Record, redact: Clean) -> list[_Row] | None:
+    """A Pi message of the person's that carries a file's or a skill's body: one hidden
+    line per body, then the typed text after them; None for any other record."""
+    if record.harness != PI or record.kind != "message" or record.reasoning:
+        return None
+    text = record.text if isinstance(record.text, str) else ""
+    found = _pi_bodies(text)
+    if found is None or writer(record) != PERSON:
+        return None
+    bodies, typed = found
+    rows = [_hidden(record, kind, size) for kind, size in bodies]
+    if typed.strip():
+        row = _shown(record, typed, "message", PERSON, redact)
+        if row is not None:
+            rows.append(row)
+    return rows
+
+
+def rows_of(record: Record, redact: Clean, *, thoughts: bool = False) -> list[_Row]:
+    """The rows `record` shows as: one at most, but for a Pi message of the person's that
+    carries a file's or a skill's body (`_pi_typed`)."""
+    rows = _pi_typed(record, redact)
+    if rows is not None:
+        return rows
+    row = _row_of(record, redact, thoughts=thoughts)
+    return [] if row is None else [row]
+
+
+def _row_of(record: Record, redact: Clean, *, thoughts: bool) -> _Row | None:
     kind = record.kind
     if kind == "message":
         return _message(record, redact, thoughts=thoughts)
@@ -340,40 +432,47 @@ def _anchor(groups: list[list[Record]], at: float | None) -> int:
 
 @dataclass
 class _Capped:
-    turns: list[list[_Row]]
+    #: The turns kept, oldest first, each as its index in the turns given and its rows.
+    turns: list[tuple[int, list[_Row]]]
     earlier: bool = False
     later: bool = False
     cut: bool = False
-    first: int = 0
+
+
+def _turn_cost(rows: list[_Row]) -> int:
+    """The characters a turn adds: its rows, and the blank line before them."""
+    return sum(row.cost for row in rows) + 1 if rows else 0
 
 
 def cap(turns: list[list[_Row]], anchor: int, budget: int) -> _Capped:
-    """`turns` cut to `budget` characters: the oldest turns first, then the turns after
-    `anchor`; then inside the anchor turn, its rows farthest from its last row (or, with
-    a time asked, its row nearest it). `first` is the index of the first turn kept."""
-    out = _Capped([list(rows) for rows in turns])
-    total = sum(row.cost for rows in out.turns for row in rows)
-    while total > budget and anchor > 0:
-        total -= sum(row.cost for row in out.turns.pop(0))
-        anchor -= 1
-        out.first += 1
-        out.earlier = out.cut = True
-    while total > budget and len(out.turns) > anchor + 1:
-        total -= sum(row.cost for row in out.turns.pop())
-        out.later = out.cut = True
+    """`turns` cut to `budget` characters (each row's `cost`, and a blank line for each
+    turn that has rows): the oldest turns first, whichever side of `anchor`, which always
+    stays; then, once it is the only turn left, its rows farthest from its last row (or,
+    with a time asked, from its row nearest it)."""
+    out = _Capped([(n, list(rows)) for n, rows in enumerate(turns)])
+    total = sum(_turn_cost(rows) for _, rows in out.turns)
+    while total > budget and len(out.turns) > 1:
+        at = 1 if out.turns[0][0] == anchor else 0
+        n, rows = out.turns.pop(at)
+        total -= _turn_cost(rows)
+        out.cut = True
+        if n < anchor:
+            out.earlier = True
+        else:
+            out.later = True
     if total > budget and out.turns:
-        rows = out.turns[anchor]
+        n, rows = out.turns[0]
         keep = _nearest(rows)
-        order = sorted(range(len(rows)), key=lambda n: (-abs(n - keep), n))
+        order = sorted(range(len(rows)), key=lambda i: (-abs(i - keep), i))
         gone: set[int] = set()
-        for n in order:
-            if total <= budget or n == keep:
+        for i in order:
+            if total <= budget or i == keep:
                 break
-            total -= rows[n].cost
-            gone.add(n)
-            out.earlier = out.earlier or n < keep
-            out.later = out.later or n > keep
-        out.turns[anchor] = [row for n, row in enumerate(rows) if n not in gone]
+            total -= rows[i].cost
+            gone.add(i)
+            out.earlier = out.earlier or i < keep
+            out.later = out.later or i > keep
+        out.turns[0] = (n, [row for i, row in enumerate(rows) if i not in gone])
         out.cut = True
     return out
 
@@ -480,7 +579,8 @@ class Reader:
             try:
                 at = times.read_local(str(args["around"]))
             except ValueError:
-                return refused("bad-around", "around is an ISO 8601 time "
+                return refused("bad-around", "around is a time as this tool shows one "
+                                             "(2026-11-06 2:03 PM), an ISO 8601 time "
                                              "(2026-11-06T14:03:22Z) or epoch seconds.")
         turns = int(args.get("turns", TURNS_DEFAULT))
         thoughts = args.get("thoughts") is True
@@ -538,7 +638,7 @@ class Reader:
             for entry in listing:
                 if entry.agent_id == agent:
                     return _Agent(entry=entry)
-                if harness not in _WHOLE_LISTINGS and entry.agent_id not in seen:
+                if not WHOLE_LISTINGS[harness] and entry.agent_id not in seen:
                     seen.add(entry.agent_id)
                     queue.append(entry)
         return _Agent(failed=failed)
@@ -572,8 +672,8 @@ class Reader:
         for n, group in enumerate(groups):
             rows, times = [], []
             for record in group:
-                row = row_of(record, redact, thoughts=thoughts)
-                if row is not None:
+                for row in rows_of(record, redact, thoughts=thoughts):
+                    row.turn = n + 1
                     rows.append(row)
                     times.append(record.time)
             turns.append(rows)
@@ -593,7 +693,7 @@ class Reader:
         kind = "program" if by_program(getattr(header, "entrypoint", None)) is True \
             else "main"
 
-        label = HARNESS_LABELS.get(harness, harness)
+        label = harness_label(harness)
         # Redacted as the joined line, raw title and all: an id beside the title can make
         # a key name before it that neither piece shows alone.
         heading = redact(f"session {session} ({harness}, {kind})"
@@ -601,33 +701,31 @@ class Reader:
                          + (f": {raw_title}" if raw_title else ""))
         if heading == UNSCANNED:
             heading = None
-        head = [f"From a {label} session's transcript on this machine. {READ_SOURCE}"]
-        if heading is not None:
-            head.append(heading)
-        if work_dir:
-            head.append(f"folder: {work_dir}")
-        budget = ANSWER_MAX_CHARS - sum(len(line) + 1 for line in head) - 200
-        capped = cap(turns, anchor, budget)
+
+        def value_of(kept: list[tuple[int, list[_Row]]], *, earlier: bool, later: bool,
+                     cut: bool) -> dict[str, Any]:
+            return {
+                "session": session, "harness": harness, "harness_label": label,
+                "agent": agent, "kind": kind,
+                "title": title, "folder": work_dir, "heading": heading,
+                "source": READ_SOURCE, "around": iso_time(at),
+                "around_shown": shown_time(at), "turns": len(groups),
+                "unscanned": redact.unscanned, "earlier": earlier, "later": later,
+                "cut": cut, "rows": [row.shown() for _, rows in kept for row in rows],
+            }
+
+        # What the answer takes besides its rows, at its longest: the text with both
+        # sides left out, the cut said and the "No messages" lines, and the structured
+        # value with no rows and its flags as `false`.
+        fixed = (len(render_read_session(value_of([], earlier=True, later=True, cut=True)))
+                 + _json_chars(value_of([], earlier=False, later=False, cut=False)))
+        capped = cap(turns, anchor, ANSWER_MAX_CHARS - fixed)
         earlier = read.earlier or capped.earlier
         later = read.later or capped.later
-        out_rows: list[dict[str, Any]] = []
-        for n, rows in enumerate(capped.turns, capped.first + 1):
-            if not rows:
-                continue
-            for row in rows:
-                row.data.pop("_nearest", None)
-                out_rows.append({"turn": n, **row.data})
+        value = value_of(capped.turns, earlier=earlier, later=later, cut=capped.cut)
 
-        log.update(turns=len(capped.turns), rows=len(out_rows), cut=capped.cut,
+        log.update(turns=len(capped.turns), rows=len(value["rows"]), cut=capped.cut,
                    redactions=redact.redactions, unscanned=redact.unscanned)
-        value = {
-            "session": session, "harness": harness, "agent": agent, "kind": kind,
-            "title": title, "folder": work_dir, "heading": heading,
-            "source": READ_SOURCE, "around": iso_time(at),
-            "around_shown": shown_time(at), "turns": len(groups),
-            "unscanned": redact.unscanned, "earlier": earlier, "later": later,
-            "cut": capped.cut, "rows": out_rows,
-        }
         return self.result(text=render_read_session(value), structured=value)
 
 
@@ -640,4 +738,4 @@ def logged(result: Any, log: Mapping[str, Any]) -> dict[str, Any]:
 __all__ = ["ANSWER_MAX_CHARS", "COMMAND_OUTPUT", "HIDDEN_KINDS", "LISTINGS_MAX",
            "MESSAGE_MAX_CHARS", "READ_DESCRIPTION", "READ_INPUT", "READ_OUTPUT", "Reader",
            "SHOWN", "TURNS_DEFAULT", "TURNS_MAX", "cap", "logged",
-           "render_read_session", "row_of"]
+           "render_read_session", "rows_of"]

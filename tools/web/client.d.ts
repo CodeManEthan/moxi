@@ -29,9 +29,14 @@ export interface ComponentInfo {
     place: "page" | "block" | "inline";
     /** Whether the shell's own views may place it. */
     home: boolean;
-    /** Where Home places a `home` block: its one main spot or a row under it. Null for a
+    /** Where Home places a `home` block: its one main spot, a row under it, or a hidden
+     * place for a component that reports facts about things another row draws. Null for a
      * block of the modules view and for a component that is no home block. */
-    home_as: "main" | "row" | null;
+    home_as: "main" | "row" | "facts" | null;
+    /** On a `facts` component, what its facts are about; on a `row` component, the kind of
+     * thing it draws and takes facts about: a session (by launch id) or a harness (by
+     * name). Null on any other component, and on a row that takes no facts. */
+    about: "session" | "harness" | null;
     /** A page's group in the band of pages; null on a component that is no page. */
     group: "daily" | "setup" | null;
     /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a
@@ -81,6 +86,61 @@ export type SheetLine = string | {
 };
 /** The theme modes: `system` follows the browser's colour scheme. */
 export type ThemeMode = "system" | "light" | "dark";
+/** A moment as stores hold it: epoch seconds, or ISO 8601 text with a zone
+ * (`2026-11-08T14:03:09Z`). Anything else a form is given comes back as given. */
+export type TimeAt = number | string;
+/** A zone (an IANA name) and a clock (`12-hour` or `24-hour`) to show times in. One that
+ * is missing, or that the browser can't use, is the browser's own. */
+export interface TimeSettings {
+    zone?: string | null;
+    clock?: string | null;
+}
+/** Two moments a `duration` runs between, each as `TimeAt` takes it. */
+export interface TimeSpan {
+    start?: TimeAt;
+    end?: TimeAt;
+}
+/**
+ * The forms every time a page shows goes through, the same as the core's `moxi.times`:
+ * built from one set of fields in the zone, with English month and weekday names and ISO
+ * dates in both clocks. "Today", "the next six days" and "this year" are judged in the
+ * zone, with `now` (default the time now) as today.
+ *
+ * - `clock`: `19:12` or `7:12 PM`.
+ * - `near`: `19:12` today (`today 19:12` with `sayToday`); `Fri Nov 13 09:00` in the next
+ *   six days; `Nov 4 19:12` another day this year; `2025-11-04 19:12` another year. With
+ *   `words`, `yesterday 21:34`, `tomorrow 00:10`, and `Wed 23:58` for another day within
+ *   six days either side.
+ * - `moment`: `2026-11-08 19:12`.
+ * - `day`: `2026-11-08`.
+ * - `date`: a moment or a `YYYY-MM-DD` day as `Nov 5` this year, `2025-11-05` another; with
+ *   `words`, `today`, `yesterday`, `tomorrow` or `Wed` within six days either side.
+ * - `timeOfDay`: a schedule's `17:30` in the clock, `5:30 PM`; other text as given.
+ * - `parseTimeOfDay`: `5:30 PM` or `17:30` as `17:30`; throws `RangeError` otherwise.
+ *
+ * A caller that starts a sentence or a heading with a day word capitalises it itself.
+ */
+export interface Times {
+    clock(at: TimeAt, options?: {
+        showSeconds?: boolean;
+    }): string;
+    near(at: TimeAt, options?: {
+        now?: TimeAt;
+        showSeconds?: boolean;
+        sayToday?: boolean;
+        words?: boolean;
+    }): string;
+    moment(at: TimeAt, options?: {
+        showSeconds?: boolean;
+    }): string;
+    day(at: TimeAt): string;
+    date(at: TimeAt, options?: {
+        now?: TimeAt;
+        words?: boolean;
+    }): string;
+    timeOfDay(text: string): string;
+    parseTimeOfDay(text: string): string;
+}
 /** One entry of a switch table, as `moxi config show --json` lists it. */
 export interface FieldEntry {
     /** The entry's own name. */
@@ -344,12 +404,13 @@ export interface TabEvent {
     key: string | null;
 }
 /**
- * `<moxi-ui-meter>`, a small bar with its used part, a tick and a label beside it, defined
- * by this script. It draws what its attributes carry:
+ * `<moxi-ui-meter>`, a small bar with its used part, one or more ticks and a label beside
+ * it, defined by this script. It draws what its attributes carry:
  *
  * - `value` of `max` (100 when unset) is the used part, held to the bar; unset, the bar is
- *   empty. `tick` is a mark across the bar on the same scale, such as how much of a
- *   window's time has passed, in `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
+ *   empty. `tick` is one or more numbers, separated by commas or spaces, each a mark
+ *   across the bar on the same scale, such as how much of a window's time has passed, in
+ *   `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
  * - `tone`: `warn`, `error` or `faint` draws the used part in `--moxi-warn`,
  *   `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`.
  * - its own children are the label, drawn after the bar, dim and small, cut with an
@@ -357,6 +418,27 @@ export interface TabEvent {
  * - the bar is `--moxi-meter-width` (72px) by `--moxi-meter-height` (6px).
  */
 export interface MeterElement extends HTMLElement {
+}
+/**
+ * `<moxi-ui-harness>`, the mark of a harness: a rounded square with two letters in the
+ * harness's colour on a light tint of it, defined by this script. It draws what its
+ * attributes carry:
+ *
+ * - `name` is the harness's name. The five Moxi ships draw their own letters in a kind
+ *   colour: claude `Cl` (`--moxi-kind-4`), codex `Cx` (`--moxi-kind-1`), grok `Gk`
+ *   (`--moxi-kind-2`), muse `Mu` (`--moxi-kind-3`), antigravity `Ag` (`--moxi-kind-5`).
+ *   Each reads `--moxi-harness-<name>` first, so a theme sets a harness's colour in one
+ *   line. Any other name draws letters from the name alone (its first letter upper case and
+ *   its second lower case; if those are a shipped harness's, the first and last; if those
+ *   are too, the first and `x`) in `--moxi-text-dim`; `command` draws `>_` in the same, and
+ *   `any` a `*` in an outline. Names separated by commas draw a mark each, side by side.
+ * - the tint is 10% of the colour over `--moxi-bg-raised`.
+ * - `label` is the display name the page passes; ui holds none. `model` is the model.
+ *   The mark is an image to assistive tech named `<label> · <model>` (`label` unset, the
+ *   name; `model` unset, the name alone), and the same words are its tooltip.
+ * - `size`: `small` (16px), `large` (28px) or `xlarge` (36px); unset, 20px, a row's.
+ */
+export interface HarnessElement extends HTMLElement {
 }
 /**
  * `<moxi-ui-spark>`, a sparkline, defined by this script: `values`, numbers separated by
@@ -432,6 +514,7 @@ declare global {
         "moxi-ui-tabs": TabsElement;
         "moxi-ui-tab": TabElement;
         "moxi-ui-meter": MeterElement;
+        "moxi-ui-harness": HarnessElement;
         "moxi-ui-spark": SparkElement;
         "moxi-ui-popover": PopoverElement;
         "moxi-ui-switch": SwitchElement;
@@ -579,11 +662,12 @@ export declare function inWindow(): boolean;
  * `k` walk the list, Enter reads (unless the focus is on a button or link, which Enter
  * presses), `o` pops out, `/` goes to find and Escape closes. They are quiet while a field
  * is typed in, where Escape leaves the field, while the kit's dialog is open, where
- * Escape closes the dialog alone, while the shell's band of pages is open, where Escape
- * closes the band alone, and while a `<moxi-ui-popover>` shows, where Escape is the
- * popover's alone; a key with Ctrl, Meta or Alt stays the browser's. On
- * the phone, through the gateway, and in the window form no key is taken and the line is
- * empty. Call `stop()` in `disconnectedCallback`.
+ * Escape closes the dialog alone, while the shell's band of pages is open at a phone's
+ * width, where Escape closes the band alone, and while a `<moxi-ui-popover>` shows, where
+ * Escape is the popover's alone; a key with Ctrl, Meta or Alt stays the browser's. Wider
+ * than a phone the shown band takes none of them. On the phone, through the gateway, and
+ * in the window form no key is taken and the line is empty. Call `stop()` in
+ * `disconnectedCallback`.
  */
 export declare function listKeys(on: ListKeyHandlers): ListKeys;
 /**
@@ -627,6 +711,19 @@ export declare function setAddress(module: string, route?: string): void;
  * and `theme.palette`. A name theme.css has no block for shows the default theme. For the
  * settings view, after it writes either setting. */
 export declare function setTheme(mode: ThemeMode, name?: string): void;
+/** The forms in the zone and clock the shell's document was served with (its root's
+ * `data-time-zone` and `data-clock`, read at each call), so a page shows every time by the
+ * core's time settings. With neither on the root, the browser's own zone and clock. */
+export declare const times: Times;
+/** The forms in a zone and clock given, for a model's test: `timesFor({zone:
+ * "Asia/Kolkata", clock: "12-hour"})`. A zone the browser's `Intl` doesn't know is the
+ * browser's own zone. */
+export declare function timesFor(settings?: TimeSettings): Times;
+/** A length of time, the same in every zone and clock: `lengthS` seconds, or with
+ * `lengthS` null the time from `span.start` to `span.end`, cut down to the unit shown:
+ * `0m` for zero or less, `<1m`, `14m`, `3h 05m` (or `3h`), `13h`, `2d 4h` (or `2d`),
+ * `12d`. A length or a moment that is no time comes back as given. */
+export declare function duration(lengthS: number | null, span?: TimeSpan): string;
 /**
  * How long a page has waited since it was connected, for a line it shows only after a
  * while (`Reading…` once its first read has been out 400 ms). `start(onDue)`, from

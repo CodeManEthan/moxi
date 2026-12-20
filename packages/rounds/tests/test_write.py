@@ -6,12 +6,13 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
+import threading
 
 import pytest
 
 from moxi import exit as exits
 from moxi import files
-from moxi_rounds import log, state, write
+from moxi_rounds import log, rendering, state, write
 from moxi_rounds.errors import NoLog, Refused, RoundsError, Unmet, Unreadable
 
 OPENED = {"description": "a placeholder round", "flow": "fix",
@@ -501,3 +502,125 @@ def test_no_callback_runs_when_the_verb_is_refused_or_its_act_fails(where):
                      act=lambda view: 1 / 0)
 
     assert seen == []
+
+
+def test_a_second_write_appends_while_the_first_render_is_held_and_renders_latest(
+        where, monkeypatch):
+    rendering_first = threading.Event()
+    release_first = threading.Event()
+    second_appended = threading.Event()
+    real_note = rendering.note
+    results = []
+    failed = []
+
+    def held_note(*args, **options):
+        if not rendering_first.is_set():
+            rendering_first.set()
+            assert release_first.wait(10)
+        return real_note(*args, **options)
+
+    def signal(written):
+        if written.events and written.events[0]["actor"] == "critic":
+            second_appended.set()
+
+    def run(by):
+        try:
+            results.append(write.record(where, by=by, event=done))
+        except BaseException as exc:  # surfaced in the test thread
+            failed.append(exc)
+
+    monkeypatch.setattr(rendering, "note", held_note)
+    monkeypatch.setattr(write, "ON_APPEND", (*write.ON_APPEND, signal))
+    first = threading.Thread(target=run, args=("coder",))
+    second = threading.Thread(target=run, args=("critic",))
+    first.start()
+    assert rendering_first.wait(10)
+    second.start()
+    assert second_appended.wait(10)
+    release_first.set()
+    first.join(10)
+    second.join(10)
+
+    assert not first.is_alive() and not second.is_alive()
+    assert failed == [] and len(results) == 2
+    assert all(written.failed == () for written in results)
+    events = log.read(where.round_log)
+    assert [event["actor"] for event in events[-2:]] == ["coder", "critic"]
+    assert (where.rounds_dir / "a-round" / rendering.NOTE_FILE).read_text(
+        encoding="utf-8") == real_note(
+            "proj-a", "a-round", events, **rendering._project_lead("proj-a"))
+
+
+def test_a_round_removed_after_its_append_gets_no_note(where, monkeypatch):
+    def remove_log(written):
+        written.where.round_log.unlink()
+
+    monkeypatch.setattr(write, "ON_APPEND", (*write.ON_APPEND, remove_log))
+
+    written = write.record(where, by="planner", event=done)
+
+    assert written.events[0]["n"] == 2
+    assert not where.round_log.exists()
+    assert not (where.rounds_dir / "a-round" / rendering.NOTE_FILE).exists()
+
+
+def test_a_default_render_failure_is_reported_after_the_append(where, monkeypatch):
+    def fail(*args, **options):
+        raise OSError("the note can't be written")
+
+    monkeypatch.setattr(rendering, "note", fail)
+
+    with write.watching() as watched:
+        written = write.record(where, by="planner", event=done)
+
+    assert types(where.round_log) == ["round.opened", "finish.done"]
+    assert watched == [written]
+    assert [(callback, str(exc)) for callback, exc in written.failed] == [
+        (write._render, "the note can't be written")]
+
+
+def test_a_busy_render_lock_reports_the_stale_files_and_keeps_the_append(
+        where, holder, monkeypatch):
+    proc = holder(write.round_render_lock("proj-a", "a-round"))
+    monkeypatch.setattr(write, "WAIT_S", 0.0)
+
+    written = write.record(where, by="planner", event=done)
+
+    assert types(where.round_log) == ["round.opened", "finish.done"]
+    assert len(written.failed) == 1 and written.failed[0][0] is write._render
+    error = written.failed[0][1]
+    assert error.holder == proc.own_pid and error.waited_s == 0
+    assert "generated files were not rebuilt this time" in error.reason
+    assert error.fix == "the next write rebuilds them"
+
+
+def test_an_ordinary_callback_failure_still_renders_the_append(where, monkeypatch):
+    def fail(written):
+        raise OSError("the index is unavailable")
+
+    monkeypatch.setattr(write, "ON_APPEND", (*write.ON_APPEND, fail))
+
+    written = write.record(where, by="planner", event=done)
+
+    assert [(callback, str(exc)) for callback, exc in written.failed] == [
+        (fail, "the index is unavailable")]
+    events = log.read(where.round_log)
+    assert (where.rounds_dir / "a-round" / rendering.NOTE_FILE).read_text(
+        encoding="utf-8") == rendering.note(
+            "proj-a", "a-round", events, **rendering._project_lead("proj-a"))
+
+
+def test_an_interrupt_from_an_in_lock_callback_skips_the_render(where, monkeypatch):
+    rendered = []
+
+    def stop(written):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(write, "ON_APPEND", (*write.ON_APPEND, stop))
+    monkeypatch.setattr(rendering, "note", lambda *args, **options: rendered.append(args))
+
+    with pytest.raises(KeyboardInterrupt):
+        write.record(where, by="planner", event=done)
+
+    assert types(where.round_log) == ["round.opened", "finish.done"]
+    assert rendered == []

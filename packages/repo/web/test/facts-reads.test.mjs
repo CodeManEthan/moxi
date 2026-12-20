@@ -20,7 +20,7 @@ function reader(answers, open = "atlas-api") {
     timers.push(timer);
     return () => { timer.stopped = true; };
   };
-  const facts = new FactsReads(read, (detail) => reports.push(detail), { repeat, wait: async () => {}, clock: UTC });
+  const facts = new FactsReads(read, (detail) => reports.push(detail), { repeat, wait: async () => {}, times: UTC });
   facts.setGiven(GIVEN, open);
   return { facts, reports, timers, reads: () => reads, tick: () => timers.filter((t) => !t.stopped).forEach((t) => t.call()) };
 }

@@ -3,6 +3,8 @@ import test from "node:test";
 
 import { compareAddress, scaleRows, sharedScale } from "../src/compare-model.ts";
 import { sessionChart } from "../src/opened-session.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 
 const sums = (extra = {}) => ({ requests: 1, input: 0, fresh_input: 0, cache_read: 0, cache_write: 0,
   cache_write_1h: 0, output: 0, tokens: 0, unpriced_tokens: 0, unknown_rows: 0, cost: 0,
@@ -21,7 +23,7 @@ test("both sides share the longer span in whole hours, the larger bar and the la
   const a = reqs([request(1, 0, 0.1, 100_000), request(2, 4.4 * 3600, 0.14, 404_000)]);
   const b = reqs([request(1, 0, 0.05, 50_000), request(2, 7.7 * 3600, 0.02, 344_000)]);
   assert.deepEqual(sharedScale(a, b, "cost"), { seconds: 8 * 3600, top: 0.14, context: 404_000 });
-  const chart = sessionChart(b, "cost", 470, () => 30, null, undefined, undefined, sharedScale(a, b, "cost"));
+  const chart = sessionChart(b, "cost", 470, () => 30, null, UTC, undefined, sharedScale(a, b, "cost"));
   assert.equal(chart.top, "$0.14");
   assert.equal(chart.window, null);
   assert.deepEqual(chart.ceiling.words, "404k");

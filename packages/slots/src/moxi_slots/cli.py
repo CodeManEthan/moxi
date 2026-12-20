@@ -1,9 +1,9 @@
 """`moxi slots`: the slots command.
 
-Exit codes are `moxi.exit`'s: 0 done; 1 error (tmux failed, the registry unreadable);
-2 usage; 3 refused (occupied, held, in use, missing, name taken, a system slots does not
-run on); 75 the lock not had in 10 s or the server not yet answering. On native Windows
-every verb says where slots runs and exits 3.
+Exit codes are `moxi.exit`'s: 0 done; 1 error (the multiplexer failed, the registry
+unreadable); 2 usage; 3 refused (occupied, held, in use, missing, name taken, batch-argv,
+a system slots does not run on); 75 the lock not had in 10 s or the server not yet
+answering.
 
 Each verb is added to `VERBS` as `name -> (add, run)`: `add(subparsers)` declares its
 parser, `run(args) -> int` runs it. A refusal prints its reason word and the command
@@ -16,10 +16,10 @@ import argparse
 import json
 import os
 import sys
-import time
 from collections.abc import Callable, Sequence
 
 from moxi import exit as codes
+from moxi import times
 
 from . import support
 from .errors import Refused, RegistryError, TmuxError, TryAgain, UsageError
@@ -31,8 +31,8 @@ VERBS: dict[str, tuple[Callable[[argparse._SubParsersAction], None],
 
 def parser(prog: str) -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(
-        prog=prog, description="Numbered tmux sessions to launch into, on one supervised "
-                               "tmux server.")
+        prog=prog, description="Numbered persistent terminal workspaces for launching "
+                               "sessions.")
     verbs = top.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
     for add, _ in VERBS.values():
@@ -77,9 +77,7 @@ def _json(value) -> None:
 
 
 def _when(epoch: float | None) -> str:
-    if epoch is None:
-        return "-"
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch))
+    return "-" if epoch is None else times.moment(epoch)
 
 
 def _until_text(hold) -> str:
@@ -163,12 +161,12 @@ def _add_show(verbs) -> None:
 
 
 def _run_show(args) -> int:
-    from . import panes, registry
+    from . import backend, registry
     from .slots import resolve
 
     reg = registry.read()
     number = resolve(_number(args.slot), reg)
-    listing = panes.listing(reg)
+    listing = backend.current().snapshot(reg)
     found = listing.find(number)
     if found is None:
         raise Refused("no-slot", f"there is no slot {args.slot}; `moxi slots list` shows "
@@ -282,6 +280,8 @@ def _add_attach(verbs) -> None:
 
 
 def _run_attach(args) -> int:
+    import subprocess
+
     from .slots import attach_argv, attach_env, quoted
 
     argv = attach_argv(_number(args.slot))
@@ -289,6 +289,8 @@ def _run_attach(args) -> int:
         print(quoted(argv))
         return codes.OK
     sys.stdout.flush()
+    if sys.platform == "win32":
+        return subprocess.run(argv, env=attach_env(argv), check=False).returncode
     os.execve(argv[0], argv, attach_env(argv))
     return codes.ERROR  # not reached
 

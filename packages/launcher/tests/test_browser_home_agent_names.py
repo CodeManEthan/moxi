@@ -101,6 +101,12 @@ def pick_kestrel(piece) -> None:
     expect(piece.locator('[data-menu="projects"]')).to_have_count(0)
 
 
+def click_preview(piece) -> None:
+    """`Preview` in the open run menu, once it can be pressed. Until the picked preset's form
+    and last launch are read it is a dim row that ignores a click, so wait for the button."""
+    piece.locator('[data-menu="run"] button[data-act="preview"]').click()
+
+
 def _agent_names_payload(next_name: str, then_name: str) -> dict:
     return {
         "state": "up", "detail": None, "comms": True, "checked": True,
@@ -234,7 +240,7 @@ def test_shared_preview_draws_resolved_comms_identity(shell, module_fake, ui_con
     piece = kit.open_home(page)
     pick_kestrel(piece)
     piece.locator(".more").click()
-    piece.locator('[data-menu="run"] [data-act="preview"]').click()
+    click_preview(piece)
     shown = piece.locator('.shown [data-part="preview"]')
     expect(shown).to_be_visible()
     expect(shown.locator('[data-field="identity"]')).to_have_text("Comms identity: kestrel-helper")
@@ -247,7 +253,7 @@ def test_small_install_without_comms_shows_no_agent_name(small_shell, ui_context
     pick_kestrel(piece)
     expect(piece.locator(".split .go")).to_have_text("Copy command")
     piece.locator(".more").click()
-    piece.locator('[data-menu="run"] [data-act="preview"]').click()
+    click_preview(piece)
     shown = piece.locator('.shown [data-part="preview"]')
     expect(shown).to_be_visible()
     expect(shown.locator('[data-field="identity"]')).to_have_count(0)

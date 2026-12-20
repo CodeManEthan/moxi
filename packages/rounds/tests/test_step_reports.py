@@ -56,7 +56,7 @@ def report(round_dir, head, *listed, step=REVIEW, name="review.md", verdict="pub
     """Write a report read at `head` listing the findings `listed`, each `(id,
     severity, state)`: a report of the step `step`, or of the build with `step` None.
     Returns its path."""
-    kind = 'kind = "build"' if step is None else f'kind = "step"\nstep = "{step}"'
+    kind = 'kind = "build"\nswitches = "none"' if step is None else f'kind = "step"\nstep = "{step}"'
     keys = [kind, f'verdict = "{verdict}"', 'pass = "full"', f'by = "{by}"',
             'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     more = "".join(f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\n'
@@ -234,7 +234,7 @@ def test_a_merge_of_the_target_that_changes_only_an_ignored_path_counts_for_the_
     from moxi_rounds.gitreads import Git
 
     round_dir, tree = built
-    write_config(FLOW + '\n[projects.proj-a]\ndrift_ignore = ["docs/ledger.tsv"]\n')
+    write_config(FLOW + '\n[projects.proj-a]\nbookkeeping = { paths = ["docs/ledger.tsv"] }\n')
     tree.commit("docs/ledger.tsv", "a build row")
     verify(round_dir, tree.rev())
     git_repo.commit("docs/ledger.tsv", "a row on main")

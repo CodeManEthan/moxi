@@ -30,6 +30,7 @@ import os
 import shutil
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import parse_qs, urlsplit
@@ -282,10 +283,45 @@ ORDER = 100
 LINK_ROUTE = "project/{key}"
 
 
-def noon() -> float:
-    """Today's local noon, in epoch seconds: a `now` for the full report whose projects'
-    times, at most `AGO_S` before it, all fall on its own local day."""
-    return datetime.now().replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
+def noon(zone: str | None = None) -> float:
+    """Today's noon in `zone` (the process's own when None), in epoch seconds: a `now` for
+    the full report whose projects' times, at most `AGO_S` before it, all fall on its own
+    day there."""
+    there = datetime.now(None if zone is None else ZoneInfo(zone))
+    return there.replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
+
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def clock_word(hhmm: str, clock: str) -> str:
+    """A 24-hour `HH:MM` as a module words it under `clock`: as given under `24-hour`,
+    `6:31 PM` under `12-hour`. The full report's own clock words go through it, as a
+    module's would go through the formatter."""
+    hour, minute = (int(part) for part in hhmm.split(":"))
+    if clock == "12-hour":
+        return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
+    return f"{hour:02d}:{minute:02d}"
+
+
+def shown_clock(at: float, zone: str, clock: str) -> str:
+    """The time of day of `at` as the page shows it with the root at `zone` and `clock`,
+    to the minute."""
+    moment = datetime.fromtimestamp(at, ZoneInfo(zone))
+    return clock_word(f"{moment.hour}:{moment.minute}", clock)
+
+
+def shown_weekday(at: float, zone: str) -> str:
+    """The weekday of `at` in `zone`, as the page words a day within six days of today."""
+    return _WEEKDAYS[datetime.fromtimestamp(at, ZoneInfo(zone)).weekday()]
+
+
+def shown_date(at: float, now: float, zone: str) -> str:
+    """The date of `at` as the page shows a day more than six days from `now`'s in `zone`:
+    `Oct 6` in `now`'s year, else `2025-10-06`."""
+    day, today = (datetime.fromtimestamp(t, ZoneInfo(zone)).date() for t in (at, now))
+    return f"{_MONTHS[day.month - 1]} {day.day}" if day.year == today.year else day.isoformat()
 
 
 def _running(*sessions: str) -> dict[str, Any]:
@@ -302,13 +338,15 @@ def _link(key: str) -> dict[str, str]:
     return {"text": "Fixture", "module": "fixture", "route": LINK_ROUTE.format(key=key)}
 
 
-def full_report(shell: Any, now: float | None = None) -> dict[str, Any]:
+def full_report(shell: Any, now: float | None = None, clock: str = "24-hour") -> dict[str, Any]:
     """A report with a fact of every kind the contract carries, for the seven projects:
     `at`, heavy ranked parts, warnings, counted parts with claims, plain parts, ranked and
     plain sections with links and a count after lines, agents that run and that don't,
     Remove's lines, a loose folder, `activity` `all` and `gathers`. quill-mobile has
-    nothing."""
+    nothing. Its parts word a time of day in `clock`, as a module's would by the shell's
+    time settings; the session names carry no time a clock would refuse."""
     now = time.time() if now is None else now
+    hhmm = {text: clock_word(text, clock) for text in ("18:31", "17:55", "18:00")}
     at = {key: int(now - ago) for key, ago in AGO_S.items()}
     week = {"text": "", "claims": ["claude/t1", "claude/t2", "claude/e6"],
             "count": {"one": "session this week", "many": "sessions this week",
@@ -317,11 +355,11 @@ def full_report(shell: Any, now: float | None = None) -> dict[str, Any]:
     projects = {
         "atlas-api": {
             "at": at["atlas-api"],
-            "parts": [{"text": "queue-worker failed at 18:31", "heavy": True, "rank": 30},
+            "parts": [{"text": f"queue-worker failed at {hhmm['18:31']}", "heavy": True, "rank": 30},
                       _running("claude/s2", "claude/s8"), {"text": "$8.49 today"}],
             "sections": [
                 {"label": "Services", "rank": 30, "link": _link("atlas-api"),
-                 "lines": [{"parts": [{"text": "queue-worker failed at 18:31", "heavy": True},
+                 "lines": [{"parts": [{"text": f"queue-worker failed at {hhmm['18:31']}", "heavy": True},
                                       {"text": "api-server running"}]}]},
                 {"label": "Sessions", "link": _link("atlas-api"),
                  "lines": [{"parts": [{"text": "planner-Nov-08-2026 12:45"},
@@ -342,17 +380,17 @@ def full_report(shell: Any, now: float | None = None) -> dict[str, Any]:
             "at": at["kestrel-web"],
             "parts": [_running("claude/s1", "claude/s9"), {"text": "$3.29 today"}],
             "sections": [{"label": "Sessions", "link": _link("kestrel-web"),
-                          "lines": [{"parts": [{"text": "kestrel-web-sonnet-Nov-08 08:20"},
+                          "lines": [{"parts": [{"text": "kestrel-web-sonnet-Nov-08 11:20"},
                                                {"text": "slot 1"}], "claims": ["claude/s1"]}]}],
             "agents": {"builder-2": {"runs": False, "state": "not running now"}},
             "stays": stays,
         },
         "lumen-docs": {"at": at["lumen-docs"],
-                       "parts": [{"text": "a git hook broke at 17:55", "heavy": True, "rank": 30},
+                       "parts": [{"text": f"a git hook broke at {hhmm['17:55']}", "heavy": True, "rank": 30},
                                  {"text": "docs-preview is stopped", "warn": True},
                                  _active("opencode/s5"), {"text": "$0.36 today"}]},
         "orbit-cli": {"at": at["orbit-cli"],
-                      "parts": [{"text": "dep-audit's last run failed at 18:00", "warn": True},
+                      "parts": [{"text": f"dep-audit's last run failed at {hhmm['18:00']}", "warn": True},
                                 _active("claude/s6"), {"text": "$1.55 today"}]},
         "reviewer-home": {"at": at["reviewer-home"],
                           "parts": [_running("claude/s7"), {"text": "$2.55 today"}]},

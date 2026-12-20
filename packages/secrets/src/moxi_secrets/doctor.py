@@ -8,7 +8,8 @@
   empty entry, `fail` when the list will not load.
 * `private-names-location`: the config directory, which holds the list and may hold a
   private allowlist, is outside every git work tree.
-* `personal-data`: python-stdnum imports.
+* `personal-data`: python-stdnum imports; `off` without the extra, needing
+  `secrets[personal-data]`.
 
 No row carries an entry of the private names list, and no row prints a path, since a
 config path can hold a login that is itself on the list. An entry is named by its key
@@ -199,7 +200,7 @@ def _stdnum_version() -> str | None:
 
 
 def personal_data_row() -> Row:
-    """python-stdnum imports; off without the extra."""
+    """python-stdnum imports; off without the extra, needing `secrets[personal-data]`."""
     try:
         from stdnum import iban, luhn  # noqa: F401
         from stdnum.us import ssn  # noqa: F401
@@ -208,7 +209,7 @@ def personal_data_row() -> Row:
         if installed is None:
             return Row(MODULE, "personal-data", "off",
                        "python-stdnum is not installed, so the personal-data set is off",
-                       _INSTALL_PERSONAL)
+                       _INSTALL_PERSONAL, needs="secrets[personal-data]")
         return Row(MODULE, "personal-data", "fail",
                    f"python-stdnum {installed} is installed but will not import "
                    f"({type(exc).__name__})", _INSTALL_PERSONAL)

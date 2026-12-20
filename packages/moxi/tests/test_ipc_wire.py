@@ -12,6 +12,7 @@ import textwrap
 import pytest
 
 import moxi.ipc as ipc
+from conftest import link_dir
 from moxi import paths
 from moxi.ipc import _wire as wire
 
@@ -520,12 +521,11 @@ def test_windows_runtime_hashes_follow_places_not_spellings(monkeypatch, tmp_pat
         "comms", "daemon", dotted)
     assert ipc.address("comms", "daemon", direct) != ipc.address(
         "comms", "daemon", elsewhere)
-    if sys.platform != "win32":
-        alias = tmp_path / "alias"
-        alias.symlink_to(runtime_root, target_is_directory=True)
-        linked = {"MOXI_COMMS_RUNTIME_DIR": str(alias)}
-        assert ipc.address("comms", "daemon", direct) == ipc.address(
-            "comms", "daemon", linked)
+    alias = tmp_path / "alias"
+    link_dir(alias, runtime_root)
+    linked = {"MOXI_COMMS_RUNTIME_DIR": str(alias)}
+    assert ipc.address("comms", "daemon", direct) == ipc.address(
+        "comms", "daemon", linked)
 
 
 @WINDOWS
@@ -540,12 +540,22 @@ def test_the_windows_address_hashes_this_users_sid():
 
 
 @WINDOWS
-def test_the_windows_address_case_folds_the_runtime_dir(tmp_path):
-    root = str(tmp_path / "MiXeD")
+def test_the_windows_address_folds_case_and_short_names(tmp_path):
+    import ctypes
+
+    path = tmp_path / "A Long Runtime Folder"
+    path.mkdir()
+    root = str(path)
     lower = {"MOXI_COMMS_RUNTIME_DIR": root.lower()}
     upper = {"MOXI_COMMS_RUNTIME_DIR": root.upper()}
     assert ipc.address("comms", "daemon", lower) == ipc.address(
         "comms", "daemon", upper)
+    buffer = ctypes.create_unicode_buffer(1024)
+    if ctypes.windll.kernel32.GetShortPathNameW(root, buffer, 1024) and (
+            buffer.value != root):
+        short = {"MOXI_COMMS_RUNTIME_DIR": buffer.value}
+        assert ipc.address("comms", "daemon", short) == ipc.address(
+            "comms", "daemon", upper)
 
 
 # -- import cost ----------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-"""The catalog: every main session of the three harnesses, newest change first, and the
+"""The catalog: every main session of the supported harnesses, newest change first, and the
 details a list shows of one.
 
 **The entries.** `Catalog.gather()` lists each harness's root without opening a session
@@ -12,6 +12,10 @@ details a list shows of one.
   not read before. A rollout whose line 1 could not be read is listed: a fact that was not
   read hides no session. Compressed rollouts are not read, and are counted in
   `Gathered.unreadable`.
+* Antigravity: each conversation that no other listed conversation's tracking files name,
+  with the number of listed conversations its own name. No transcript is opened for it. A
+  child whose parent is not listed is a main session.
+* Muse Code, Grok Build and Pi: each session, with no subagents.
 
 Entries are ordered by their last change, newest first, then by harness and session id
 (`Entry.order`). One gather runs at a time, callers that arrive meanwhile take its result,
@@ -30,10 +34,18 @@ be listed, is an `Unread` with the reason; the other roots still answer.
 loses its sessions, so the counts are no longer of every session. The gather says so: that
 harness has an `Unread` with no reason and `parts`, how many such folders and files there
 were. For Codex a rollout whose head could not be opened is one of them: it is listed, but
-whether a thread spawned it is not known. A Claude Code session whose subagents folder
-could not be listed has `subagents` None, not 0. Of the folders and files, `lost` names
-those that may hold a main session, with why each could not be listed: all but the ones
-under a Claude Code session's subagents folder, which holds no main session.
+whether a thread spawned it is not known. A Claude Code or Antigravity session whose
+subagents folder could not be listed has `subagents` None, not 0. Of the folders and
+files, `lost` names those that may hold a main session, with why each could not be
+listed: all but the ones under a Claude Code or Antigravity session's subagents folder,
+which holds no main session.
+
+**Through a cut list.** While sessions' config names a cut list (`cut_list`), the roots
+a gather lists are its folders, so the entries are its entries alone, each with its byte
+as `size` and a change time no later than the list's moment; an entry that no longer
+checks out is one of the parts a root could not list, with why. Every read here (the
+head, the last turn, the prompt, the start hooks, the subagents' ends and times) stops at
+the entry's byte (`_bounded`), and one whose entry no longer checks out reads nothing.
 
 **The details.** `Catalog.details(entry)` reads what a row shows of one session, a
 `Details`. A fact that was not read is None; nothing is filled in for it.
@@ -96,10 +108,11 @@ adding lines at its end, which is neither.
   the same device and inode, no smaller, and those bytes still have the kept digest;
   anything else, such as a file written again in place or replaced, is read from the
   start. As for the prompt, a change that touches only bytes before those is not seen.
-  Once the first turn is reached the hooks are settled, and a file that only grew is not
-  read again past that check. The subagents' ends a spawning transcript
-  tells (`read_ends`) are kept and read on the same way, for at most `OPENED_MAX`
-  transcripts.
+  Once Claude Code's first prompt, Codex's first model response or the end of a
+  Codex first turn with no response is reached, the hooks are settled, and a file
+  that only grew is not read again past that check. The
+  subagents' ends a spawning transcript tells (`read_ends`) are kept and read on the
+  same way, for at most `OPENED_MAX` transcripts.
 * Each file's head facts, by path, device and inode. A head is read again when the file
   has grown and the earlier read left a fact open: one that ended at the file's end,
   where later lines can still add a folder, a start, an entrypoint or a name, or a Codex
@@ -150,15 +163,17 @@ from typing import Any
 
 from moxi.config import ConfigError
 
-from . import claude, codex
+from . import claude, codex, cowork
 from .errors import Unreadable
 from .find import Listed, Listing, sources
 from .read import last_turn_title, typed_title, window
-from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, UNKNOWN, Marker, Message, Request
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI,
+                    UNKNOWN, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
-from .source import (claude_header, claude_named_head, codex_head, codex_header,
-                     root_origin)
+from .source import (ARCHIVE, LIVE, Source, claude_header, claude_named_head, codex_head,
+                     codex_header, configured_cut, file_header, plain_unpack, root_origin,
+                     roots as harness_roots, unpack)
 
 #: How long a gather's result is reused, in seconds.
 REUSE_S = 2.0
@@ -197,9 +212,18 @@ OPENED_MAX = 64
 #: The keys of a start hook (`Catalog.start_hooks`), as a window's hook row has them.
 START_HOOK_KEYS = ("time", "event", "label", "outcome", "text", "text_bytes", "truncated")
 
-#: What a line must hold to write a turn's `promptId` or a hook record, so the read of
-#: the start hooks decodes no other line.
-_START_BYTES = (b'"promptId"', *claude.MARKER_BYTES["hook"])
+#: What a line must hold to write a hook record or begin Codex's first response, so the
+#: read of the start hooks decodes no other line. A Codex response can begin with
+#: reasoning, an assistant message, a tool call or its request record.
+_CODEX_RESPONSE_BYTES = (
+    b'"token_usage_record"', b'"reasoning"', b'"assistant"',
+    *(f'"{kind}"'.encode() for kind in sorted(codex.CALL_ITEMS)),
+)
+_START_BYTES = {
+    CLAUDE: (b'"promptId"', *claude.MARKER_BYTES["hook"]),
+    CODEX: (b'"task_started"', *codex.MARKER_BYTES["hook"],
+            *_CODEX_RESPONSE_BYTES),
+}
 
 
 # --- what a catalog hands out ---------------------------------------------------------------
@@ -212,9 +236,11 @@ class Entry:
     * `path`: the transcript, the rollout, or OpenCode's database.
     * `changed_ns`: its last change in epoch nanoseconds: the file's mtime, or an OpenCode
       row's `time_updated`; None where the row has none. `changed` is the same in seconds.
-    * `size`: the file's size when it was listed; None for an OpenCode session.
-    * `subagents`: how many subagent files, child rows or spawned threads it has; None
-      for a Claude Code session whose subagents folder could not be listed.
+    * `size`: the file's size when it was listed, a cut-list entry's byte; None for an
+      OpenCode session.
+    * `subagents`: how many subagent files, child rows, spawned threads or child
+      conversations it has; None for a Claude Code or Antigravity session whose
+      subagents folder could not be listed.
     * `listed`: the listing entry itself, which `window` and the other reads take.
     """
 
@@ -225,6 +251,7 @@ class Entry:
     size: int | None
     subagents: int | None
     listed: Listed = field(compare=False, repr=False)
+    held_in: str = LIVE
 
     @property
     def changed(self) -> float | None:
@@ -248,7 +275,7 @@ class Unread:
       harness's counts leave their sessions out; None when the root was not listed.
     * `lost`: `(path, reason)` under the root for each of those folders and files that
       may hold a main session, so a main session may be in no entry: every one but those
-      under a Claude Code session's `subagents` folder. A Codex rollout whose head could
+      under a Claude Code or Antigravity session's `subagents` folder. A Codex rollout whose head could
       not be opened is not one: it is an entry.
     """
 
@@ -298,6 +325,7 @@ class Head:
     dev: int | None = None
     ino: int | None = None
     size: int | None = None
+    sidecar_stat: tuple[int, int, int, int] | None = None
     settled: bool = True
 
 
@@ -381,6 +409,26 @@ def cut(text: str, limit: int = ACTIVITY_BYTES) -> str:
     return data[:limit].decode("utf-8", "ignore")
 
 
+def _bounded(item: Any) -> tuple[Source, int | None]:
+    """The source a read of a listing entry, a `Source` or a subagent opens, and the byte
+    it stops at. While sessions' config names a cut list that is the entry's byte, and the
+    source is the file the entry checks out at (`source.unpack`); otherwise None, the
+    file's size when it is opened. Raises Unreadable when the item is not in the list,
+    its entry no longer checks out, or the list can't be read."""
+    try:
+        cut_list = configured_cut()
+    except ConfigError as exc:
+        raise Unreadable(str(exc)) from None
+    if cut_list is None:
+        return plain_unpack(item)[0], None
+    return unpack(item)
+
+
+def _end(st: os.stat_result, bound: int | None) -> int:
+    """The byte a read of an open file stops at: its size, or `bound` when smaller."""
+    return st.st_size if bound is None else min(st.st_size, bound)
+
+
 def row_head(listed: Listed) -> Head:
     """An OpenCode session's head facts, from the row its listing read."""
     header = listed.header
@@ -416,27 +464,40 @@ def read_name(listed: Listed) -> tuple[bool, str | None]:
 def read_head(listed: Listed, imports: Any = None) -> Head | None:
     """The head facts of a Claude transcript or a Codex rollout, from one open of the
     file; None when it cannot be opened or read. `imports` is the Codex imports file as a
-    listing read it; without it a rollout's read looks for the file itself."""
-    source = listed.source
+    listing read it; without it a rollout's read looks for the file itself. A cut-list
+    entry is read up to its byte (`_bounded`), and None when it doesn't check out."""
     try:
+        source, bound = _bounded(listed)
         with open(source.path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            end = st.st_size
+            end = _end(st, bound)
             if source.harness == CLAUDE:
-                header = claude_header(source, fh, end)
-                name, settled = claude_named_head(fh, end)
+                if cowork.is_audit_source(source):
+                    header = cowork.audit_header(source, fh, end)
+                    name = None
+                    settled = header.cwd is not UNKNOWN or end >= cowork.AUDIT_HEAD_BYTES
+                else:
+                    header = claude_header(source, fh, end)
+                    name, settled = claude_named_head(fh, end)
                 spawn = None
-            else:
+            elif source.harness == CODEX:
                 head = codex_head(fh, end)
                 header = codex_header(source, head, imports)
                 name = None
                 spawn = header.spawn
                 settled = head.meta is not None
-    except OSError:
+            elif source.harness in (MUSE, GROK, ANTIGRAVITY, PI):
+                header = file_header(source, fh, end)
+                name, spawn, settled = None, None, True
+            else:
+                raise ValueError(f"{source.harness!r} is not a harness sessions reads")
+    except (OSError, Unreadable):
         return None
     return Head(work_dir=_str(header.cwd), started=_time(header.started),
-                by_program=by_program(header.entrypoint), name=name, spawn=spawn,
-                dev=st.st_dev, ino=st.st_ino, size=end, settled=settled)
+                by_program=(header.by_program if header.by_program is not UNKNOWN
+                            else by_program(header.entrypoint)),
+                name=name, spawn=spawn, dev=st.st_dev, ino=st.st_ino, size=end,
+                sidecar_stat=listed.sidecar_stat, settled=settled)
 
 
 @dataclass(frozen=True)
@@ -584,12 +645,19 @@ def _typed(raw: bytes, listed: Listed) -> tuple[Said | None, int]:
     """The message of one line that its record marks as typed by a person, else None,
     and how many of the line's messages a person wrote (`writer` gives `person`, which
     it gives only for a message the record marks as typed)."""
-    if not claude.may_be_typed(raw):
-        return None, 0
     source = listed.source
-    _request, records, _turn = claude.line_records(
-        raw, position={"line": None, "offset": None}, session_id=source.session_id,
-        agent_id=source.agent_id)
+    if cowork.is_audit_source(source):
+        if b'"user"' not in raw and b"\\u" not in raw and b"\x00" not in raw:
+            return None, 0
+        _pending, records, _turn = cowork.audit_line_records(
+            raw, position={"line": None, "offset": None}, session_id=source.session_id,
+            agent_id=source.agent_id)
+    else:
+        if not claude.may_be_typed(raw):
+            return None, 0
+        _request, records, _turn = claude.line_records(
+            raw, position={"line": None, "offset": None}, session_id=source.session_id,
+            agent_id=source.agent_id)
     said, count = None, 0
     for record in records:
         if _spoken(record) and record.role == "user" and record.injected is False:
@@ -615,14 +683,15 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
     every other case the file is read from its start.
 
     The file's identity, its length and its bytes all come from the one handle opened
-    here, and the read stops at the length that handle gave, not at the listing's.
-    Raises Unreadable when the file cannot be opened or read, or ends before that
-    length; nothing is returned of a read that failed part-way."""
-    source = listed.source
+    here, and the read stops at the length that handle gave, not at the listing's; a
+    cut-list entry's read stops at its byte (`_bounded`). Raises Unreadable when the file
+    cannot be opened or read, or ends before that length, and when a cut-list entry no
+    longer checks out; nothing is returned of a read that failed part-way."""
+    source, bound = _bounded(listed)
     try:
         with open(source.path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            end = st.st_size
+            end = _end(st, bound)
             if kept is not None and kept.stamp == (st.st_dev, st.st_ino, end,
                                                    st.st_mtime_ns):
                 return PromptRead(kept, whole=False, taken=0)
@@ -661,17 +730,20 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
 
 @dataclass(frozen=True)
 class Start:
-    """What one read of a Claude Code transcript found of the hooks before its first
-    turn.
+    """What one read of a session record found of the hooks before its first turn.
 
     * `dev`, `ino`, `size`, `mtime_ns`: the file, from the handle the read opened.
     * `offset`: the byte just after the last line read.
     * `digest`: the SHA-256 of the bytes before `offset` (`_before`): `WINDOW` of them,
       or every byte before it when `offset` is smaller.
-    * `settled`: the read reached the first line that writes a `promptId`, which opens
-      the first turn; no later line can add a start hook.
+    * `settled`: the read reached the line that settles the start hooks (a Claude Code
+      `promptId`, a Codex first model response, or the next Codex turn's start); no
+      later line can add a start hook.
     * `hooks`: each hook record before that line as a row (`START_HOOK_KEYS`, plus
       `unknown`), its text cut at `TEXT_MAX` bytes.
+    * `state`: the Codex mapper state after the last line read; None for Claude Code.
+    * `first_turn`: the turn the first Codex `task_started` read opened; `UNKNOWN` before
+      one is read, and for Claude Code.
     """
 
     dev: int
@@ -682,6 +754,8 @@ class Start:
     digest: bytes
     settled: bool
     hooks: tuple[dict[str, Any], ...]
+    state: dict[str, Any] | None = None
+    first_turn: Any = UNKNOWN
 
     @property
     def stamp(self) -> tuple[int, int, int, int]:
@@ -695,22 +769,49 @@ def _start_row(record: Any) -> dict[str, Any]:
     return out
 
 
+def _codex_response_started(records: list[Any]) -> bool:
+    """Whether records include the first thing the model produced or its request."""
+    return any(isinstance(record, Request)
+               or record.kind == "tool_call"
+               or (isinstance(record, Message) and record.role == "assistant")
+               for record in records)
+
+
+def _codex_turn_started(records: list[Any]) -> bool:
+    """Whether records hold a turn's start, which only `task_started` gives: a
+    `turn_context` also names a turn, but a thread may write one before its first turn."""
+    return any(isinstance(record, Marker) and record.marker == "turn_start"
+               for record in records)
+
+
 def read_start(listed: Listed, kept: Start | None = None) -> Start:
-    """The hook records of a Claude Code transcript before the first line that writes a
-    `promptId`, among its complete lines.
+    """The hook records before a Claude Code transcript's first `promptId` or in a
+    Codex rollout's first turn before its first model response, among its complete
+    lines. A Codex rollout's first turn is the one its first `task_started` opens, and
+    a turn that ends with no response gives no later turn's hooks.
 
     With the `Start` of an earlier read of the same path, a file whose device, inode,
     size and mtime are the kept ones is not read. One that is the same device and inode,
     no smaller, and whose bytes before the kept offset still have the kept digest is the
     kept file grown: it is not read further when the kept read was settled, and is read
     on from the kept offset when it was not. Anything else is read from the start: a file
-    written again in place or replaced, so that those bytes differ. Raises Unreadable when
-    the file cannot be opened or read."""
-    source = listed.source
+    written again in place or replaced, so that those bytes differ. A cut-list entry is
+    read up to its byte (`_bounded`). Raises Unreadable when the file cannot be opened or
+    read, or a cut-list entry no longer checks out."""
+    source, bound = _bounded(listed)
+    if cowork.is_audit_source(source):
+        try:
+            with open(source.path, "rb") as fh:
+                st = os.fstat(fh.fileno())
+        except OSError as exc:
+            raise Unreadable(
+                f"{source.path} cannot be read ({exc.strerror or exc})") from exc
+        return Start(st.st_dev, st.st_ino, _end(st, bound), st.st_mtime_ns, 0,
+                     _digest(b""), settled=True, hooks=())
     try:
         with open(source.path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            end = st.st_size
+            end = _end(st, bound)
             stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
             if kept is not None and kept.stamp == stamp:
                 return kept
@@ -719,10 +820,15 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                     and kept.size <= end):
                 held = _still(fh, kept.offset, kept.digest)
             if held is not None and kept.settled:
-                return Start(*stamp, kept.offset, kept.digest, kept.settled, kept.hooks)
+                return Start(*stamp, kept.offset, kept.digest, kept.settled, kept.hooks,
+                             kept.state, kept.first_turn)
             offset, hooks, before = ((kept.offset, list(kept.hooks), held)
                                      if held is not None else (0, [], b""))
+            codex_state = (codex.State.from_json(kept.state)
+                           if held is not None and kept.state is not None
+                           else codex.State(session_id=source.session_id))
             settled = False
+            first_turn = kept.first_turn if held is not None else UNKNOWN
             fh.seek(offset)
             while offset < end:
                 line = fh.readline(end - offset)
@@ -731,19 +837,32 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                 position = offset
                 offset += len(line)
                 before = _behind(before, line)
-                if not any(mark in line for mark in _START_BYTES):
+                if not any(mark in line for mark in _START_BYTES[source.harness]):
                     continue
-                _request, records, turn = claude.line_records(
-                    line, position={"line": None, "offset": position},
-                    session_id=source.session_id, agent_id=source.agent_id)
-                if turn is not None:
-                    settled = True
+                if source.harness == CLAUDE:
+                    _request, records, turn = claude.line_records(
+                        line, position={"line": None, "offset": position},
+                        session_id=source.session_id, agent_id=source.agent_id)
+                    settled = turn is not None
+                else:
+                    records, codex_state = codex.line_records(
+                        line, position={"line": None, "offset": position},
+                        state=codex_state, agent_id=source.agent_id)
+                    turned = False
+                    if _codex_turn_started(records) and codex_state.turn is not UNKNOWN:
+                        if first_turn is UNKNOWN:
+                            first_turn = codex_state.turn
+                        else:
+                            turned = codex_state.turn != first_turn
+                    settled = _codex_response_started(records) or turned
+                if settled:
                     break
                 hooks.extend(_start_row(r) for r in records if r.kind == "hook")
     except OSError as exc:
         raise Unreadable(
             f"{source.path} cannot be read ({exc.strerror or exc})") from exc
-    return Start(*stamp, offset, _digest(before), settled, tuple(hooks))
+    state = codex_state.to_json() if source.harness == CODEX else None
+    return Start(*stamp, offset, _digest(before), settled, tuple(hooks), state, first_turn)
 
 
 # --- a subagent's times ----------------------------------------------------------------------
@@ -775,6 +894,15 @@ _EDGE = re.compile(r"</?task-notification>")
 _SPACE = re.compile(r"\s*")
 _END_BYTES = {CLAUDE: (NOTIFICATION.encode(), b'"toolUseResult"'),
               CODEX: (codex.SPAWN_ITEM_BYTES,)}
+#: The same for a Cowork `audit.jsonl`, which names a tool result's `tool_use_result`.
+_AUDIT_END_BYTES = (NOTIFICATION.encode(), b'"tool_use_result"')
+
+#: The catalog entry gatherer and subagent-end reader each harness uses. Catalog methods
+#: own the Codex call because it also returns the count of unopened compressed rollouts.
+GATHERERS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: "opencode", MUSE: "muse",
+             GROK: "grok", ANTIGRAVITY: "antigravity", PI: "pi"}
+SUBAGENT_ENDS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: None, MUSE: None,
+                 GROK: None, ANTIGRAVITY: None, PI: None}
 
 #: What one line tells of one subagent: `(how, at, status, interim, position)`.
 Told = tuple[str, float | None, str | None, bool, int]
@@ -949,19 +1077,23 @@ def _codex_ends(entry: dict, found: dict, thread_id: str | None, position: int) 
 
 
 def read_ends(source: Any, kept: Ends | None = None) -> Ends:
-    """The lines of a Claude Code transcript or a Codex rollout that spawns subagents
-    that tell of their ends, among its complete lines; only lines holding `_END_BYTES`
-    are decoded. With the `Ends` of an earlier read of the same path, a file whose
+    """The lines of a Claude Code transcript, a Cowork `audit.jsonl` or a Codex rollout
+    that spawns subagents that tell of their ends, among its complete lines; only lines
+    holding `_END_BYTES` (`_AUDIT_END_BYTES` for an audit log) are decoded, and an audit
+    line's `tool_use_result` is read as a transcript line's `toolUseResult`. With the `Ends` of an earlier read of the same path, a file whose
     device, inode, size and mtime are the kept ones is not read, and one that is the
     same device and inode, no smaller, and whose bytes before the kept offset still have
     the kept digest is read on from the kept offset, as `read_start` reads on; anything
-    else is read from the start. Raises Unreadable when the file cannot be opened or
-    read."""
-    marks = _END_BYTES[source.harness]
+    else is read from the start. A cut-list entry is read up to its byte (`_bounded`).
+    Raises Unreadable when the file cannot be opened or read, or a cut-list entry no
+    longer checks out."""
+    source, bound = _bounded(source)
+    audit = cowork.is_audit_source(source)
+    marks = _AUDIT_END_BYTES if audit else _END_BYTES[source.harness]
     try:
         with open(source.path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            end = st.st_size
+            end = _end(st, bound)
             stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
             if kept is not None and kept.stamp == stamp:
                 return kept
@@ -985,6 +1117,8 @@ def read_ends(source: Any, kept: Ends | None = None) -> Ends:
                 entry = claude.parse_line(line)
                 if entry is None:
                     continue
+                if audit and "tool_use_result" in entry:
+                    entry["toolUseResult"] = entry["tool_use_result"]
                 if source.harness == CLAUDE:
                     _claude_ends(entry, found, queued, position)
                 else:
@@ -1068,14 +1202,14 @@ def _absent(path: Path) -> bool:
     return False
 
 
-def _entry(listed: Listed, subagents: int | None, changed_ns: int | None = None
-           ) -> Entry:
+def _entry(listed: Listed, subagents: int | None, changed_ns: int | None = None, *,
+           held_in: str = LIVE) -> Entry:
     """A listing entry as a main session; a file's change time is its mtime."""
     source = listed.source
     return Entry(harness=source.harness, session=source.session_id or "",
                  path=source.path,
                  changed_ns=listed.mtime_ns if changed_ns is None else changed_ns,
-                 size=listed.size, subagents=subagents, listed=listed)
+                 size=listed.size, subagents=subagents, listed=listed, held_in=held_in)
 
 
 def _unlisted(listing: Listing) -> int:
@@ -1096,24 +1230,47 @@ def _lost(listing: Listing) -> tuple[tuple[str, str], ...]:
     """The folders and files under a listed root that could not be listed and may hold a
     main session (`Unread.lost`)."""
     return tuple((path, reason) for path, reason in _outermost(listing).items()
-                 if not (listing.harness == CLAUDE and _in_subagents(path)))
+                 if not (listing.harness == CLAUDE and _in_subagents(path))
+                 and not (listing.harness == ANTIGRAVITY
+                          and _antigravity_session(path) is not None))
+
+
+def _subagent_session(path: str) -> str | None:
+    """The session id whose subagents folder `path` lies under (plain projects root or
+    Cowork `.claude/projects`), else None."""
+    parts = path.split("/")
+    if len(parts) >= 3 and parts[2] == "subagents":
+        return parts[1]
+    for idx in range(len(parts) - 4):
+        if parts[idx] == ".claude" and parts[idx + 1] == "projects" and parts[idx + 4] == "subagents":
+            return parts[idx + 3]
+    return None
 
 
 def _in_subagents(path: str) -> bool:
     """Whether a path under Claude Code's root is a session's subagents folder or in it:
-    `<project>/<session>/subagents/...`."""
+    `<project>/<session>/subagents/...` or Cowork's `.../.claude/projects/...`."""
+    return _subagent_session(path) is not None
+
+
+def _antigravity_session(path: str) -> str | None:
+    """The conversation whose subagents folder `path` is under Antigravity's root
+    (`brain/<id>/.system_generated/subagents`), else None."""
     parts = path.split("/")
-    return len(parts) >= 3 and parts[2] == "subagents"
+    if (len(parts) == 4 and parts[0] == "brain"
+            and parts[2:] == [".system_generated", "subagents"]):
+        return parts[1]
+    return None
 
 
 def _claude_entries(listing: Listing) -> list[Entry]:
     agents = Counter(e.source.session_id for e in listing if e.kind == "subagent")
     # A part under `<project>/<session>/subagents` that could not be listed leaves that
     # session's count unknown.
-    unknown = {path.split("/")[1] for path, _ in listing.unreadable
-               if _in_subagents(path)}
+    unknown = {sid for path, _ in listing.unreadable
+               if (sid := _subagent_session(path)) is not None}
     return [_entry(e, None if e.source.session_id in unknown
-                   else agents[e.source.session_id])
+                   else agents[e.source.session_id], held_in=listing.held_in)
             for e in listing if e.kind == "main"]
 
 
@@ -1130,8 +1287,21 @@ def _opencode_entries(listing: Listing) -> list[Entry]:
             continue
         updated = _time(row.time_updated)        # epoch seconds, written in milliseconds
         out.append(_entry(listed, children[row.id],
-                          None if updated is None else round(updated * 1000) * 1_000_000))
+                          None if updated is None else round(updated * 1000) * 1_000_000,
+                          held_in=listing.held_in))
     return out
+
+
+def _antigravity_entries(listing: Listing) -> list[Entry]:
+    children = Counter(e.parent_id for e in listing if e.kind == "subagent")
+    unknown = {_antigravity_session(path) for path, _ in listing.unreadable}
+    return [_entry(e, None if e.source.session_id in unknown
+                   else children[e.source.session_id], held_in=listing.held_in)
+            for e in listing if e.kind == "main"]
+
+
+def _grok_entries(listing: Listing) -> list[Entry]:
+    return [_entry(listed, 0) for listed in listing if listed.kind == "main"]
 
 
 class _Flight:
@@ -1146,7 +1316,7 @@ class _Flight:
 
 
 class Catalog:
-    """The sessions of the three roots and what was read of them (see the module).
+    """The sessions of the harness roots and what was read of them (see the module).
 
     `roots` names a root per harness (a projects root, a sessions root, a database); a
     harness it leaves out takes its configured or default root. A root named here that
@@ -1227,7 +1397,7 @@ class Catalog:
     # -- the entries ----------------------------------------------------------------------
 
     def gather(self) -> Gathered:
-        """Every main session of the three roots, in the list's order. One gather runs at
+        """Every main session of the harness roots, in the list's order. One gather runs at
         a time and its result is reused for the catalog's reuse time."""
         def kept() -> Gathered | None:
             last = self._gathered
@@ -1246,54 +1416,75 @@ class Catalog:
         unsure: list[str | None] = []    # roots not listed whole: their heads stay
         for harness in HARNESSES:
             if harness in self._roots:
-                root, named = Path(self._roots[harness]), True
+                given = self._roots[harness]
+                raw_paths = ([Path(given)] if isinstance(given, (str, os.PathLike))
+                             else [Path(item) for item in given])
+                targets = [(p, True, LIVE) for p in raw_paths]
             else:
                 try:
                     origin = root_origin(harness)
+                    all_roots = harness_roots(harness)
                 except ConfigError as exc:
                     unread.append(Unread(harness, None, str(exc)))
                     unsure.append(None)
                     continue
-                root, named = origin.path, origin.configured
-            if not named and _absent(root):
-                continue                 # the harness is not on this machine
-            listing = sources(harness, root=root, heads=False)
-            if not listing.ok:
-                unread.append(Unread(harness, listing.root,
-                                     listing.reason or "could not be listed"))
-                unsure.append(listing.root)
-                continue
-            listed.append(harness)
-            parts = _unlisted(listing)
-            if harness == CLAUDE:
-                entries += _claude_entries(listing)
-            elif harness == OPENCODE:
-                entries += _opencode_entries(listing)
-            else:
-                unreadable = sum(1 for e in listing if e.compressed)
-                found, unopened = self._codex_entries(listing)
-                entries += found
-                parts += unopened
-            if parts:
-                unread.append(Unread(harness, listing.root, None, parts, _lost(listing)))
-                unsure.append(listing.root)
-            if harness != OPENCODE:
-                live.update(e.source.path for e in listing
-                            if e.kind != "subagent" and not e.compressed)
+                targets = [
+                    (hr.path,
+                     origin.configured if position == 0 and hr.held_in == LIVE else True,
+                     hr.held_in)
+                    for position, hr in enumerate(all_roots) if hr.held_in != ARCHIVE]
+            harness_seen: set[str] = set()
+            for root_path, named, _kind in targets:
+                if not named and _absent(root_path):
+                    continue             # this root is not on this machine
+                listing = sources(harness, root=root_path, heads=False)
+                if not listing.ok:
+                    unread.append(Unread(harness, listing.root,
+                                         listing.reason or "could not be listed"))
+                    unsure.append(listing.root)
+                    continue
+                if harness not in listed:
+                    listed.append(harness)
+                parts = _unlisted(listing)
+                if harness == CLAUDE:
+                    root_entries = _claude_entries(listing)
+                elif harness == OPENCODE:
+                    root_entries = _opencode_entries(listing)
+                elif harness == CODEX:
+                    compressed = sum(1 for e in listing if e.compressed)
+                    unreadable = compressed if unreadable is None else unreadable + compressed
+                    root_entries, unopened = self._codex_entries(listing)
+                    parts += unopened
+                elif harness == ANTIGRAVITY:
+                    root_entries = _antigravity_entries(listing)
+                elif harness in (MUSE, GROK, PI):
+                    root_entries = _grok_entries(listing)
+                else:
+                    raise ValueError(f"{harness!r} is not a harness sessions reads")
+                # Within one root, newest file wins; across roots, earlier root shadows later.
+                root_entries.sort(key=lambda e: e.order)
+                root_kept: list[Entry] = []
+                root_sessions: set[str] = set()
+                for entry in root_entries:
+                    if entry.session in harness_seen or entry.session in root_sessions:
+                        continue
+                    root_sessions.add(entry.session)
+                    root_kept.append(entry)
+                harness_seen |= root_sessions
+                entries.extend(root_kept)
+                if parts:
+                    unread.append(Unread(harness, listing.root, None, parts, _lost(listing)))
+                    unsure.append(listing.root)
+                if harness != OPENCODE:
+                    live.update(e.source.path for e in listing
+                                if e.kind != "subagent" and not e.compressed)
         entries.sort(key=lambda e: e.order)
-        seen: set[tuple[str, str]] = set()
-        kept = []
-        for entry in entries:
-            # A session two files hold is the one that changed last.
-            if (entry.harness, entry.session) not in seen:
-                seen.add((entry.harness, entry.session))
-                kept.append(entry)
-        result = Gathered(tuple(kept), tuple(unread), tuple(listed), unreadable,
+        result = Gathered(tuple(entries), tuple(unread), tuple(listed), unreadable,
                           self._clock())
         with self._lock:
             self._gathered = result
             if None not in unsure:
-                under = tuple(f"{root}/" for root in unsure)
+                under = tuple(os.path.join(root, "") for root in unsure)
                 for path in [p for p in self._heads
                              if p not in live and not p.startswith(under)]:
                     del self._heads[path]
@@ -1312,7 +1503,8 @@ class Catalog:
                 mains.append(listed)
             elif isinstance(spawn.parent_thread_id, str):
                 spawned[spawn.parent_thread_id] += 1
-        return ([_entry(e, spawned[e.source.session_id]) for e in mains],
+        return ([_entry(e, spawned[e.source.session_id], held_in=listing.held_in)
+                 for e in mains],
                 sum(1 for head in heads if head is None))
 
     # -- the heads ------------------------------------------------------------------------
@@ -1322,6 +1514,8 @@ class Catalog:
         under the lock."""
         head = self._heads.get(listed.source.path)
         if head is None or (head.dev, head.ino) != (listed.dev, listed.ino):
+            return None, False
+        if head.sidecar_stat != listed.sidecar_stat:
             return None, False
         size, was = listed.size or 0, head.size or 0
         if size < was:
@@ -1409,7 +1603,7 @@ class Catalog:
                         self._names.popitem(last=False)
             return (name,)
 
-        return self._single(f"name {stamp[0]} {stamp[1]} {path}", read, kept)[0]
+        return self._single(f"name {stamp[0]} {stamp[1]} {path}", read, kept)[0]  # noqa: MX7 -- a key of a file's size and change time
 
     def facts(self, entry: Entry) -> Facts:
         """What names `entry`: its head's folder and start and its name, each read now
@@ -1485,11 +1679,11 @@ class Catalog:
         return found
 
     def start_hooks(self, entry: Entry) -> list[dict[str, Any]] | None:
-        """The hook records of a Claude Code session before its first turn
-        (`read_start`), oldest first; kept for at most `OPENED_MAX` sessions, least
-        recently used dropped. None for Codex and OpenCode, since hook records are read
-        from Claude Code only, and when the read failed, which keeps nothing new."""
-        if entry.harness != CLAUDE:
+        """The opening hook records of a Claude Code or Codex session (`read_start`),
+        oldest first; kept for at most `OPENED_MAX` sessions, least recently used
+        dropped. None for OpenCode, whose record marks none, and when the read failed,
+        which keeps nothing new."""
+        if entry.harness not in (CLAUDE, CODEX):
             return None
         path = entry.path
         with self._lock:
@@ -1556,8 +1750,9 @@ class Catalog:
         was; `ended` from the transcript that spawned it (`read_ends`), kept per
         transcript for at most `OPENED_MAX` of them and read on as it grows.
 
-        * Claude Code: a subagent's starting call (its sidecar's `toolUseId`) and its
-          agent id are looked for in the main transcript, or in the file of the subagent
+        * Claude Code: a subagent's starting call (its sidecar's `toolUseId`; for a
+          Cowork audit log's subagent, the call its lines name) and its agent id are
+          looked for in the main transcript or audit log, or in the file of the subagent
           that spawned it, and the lines naming either are taken in the file's order
           (`_claude_ends`). The newest task notification, in whatever line carries it,
           gives `{at, status}` (its `status`), or None when it says the agent stopped
@@ -1568,13 +1763,19 @@ class Catalog:
           gives the end, with `toolUseResult.status`; a background launch's
           acknowledgement is never an end. Where all this leaves the subagent running
           and the newest line is not a resume, its sidecar's `finished: true` ends it,
-          at its `last_at`, with no status.
+          at its `last_at`, with no status. While sessions' config names a cut list the
+          sidecar is not read for this: it is no part of the list, and its `finished`
+          may have been written after the list's moment.
         * Codex: the newest spawn item naming the child thread in the parent rollout,
           when its kind is `completed` or `interrupted`, which is the `status`.
         * OpenCode records no end: None.
         """
         source = listing.source
         by_id = {sub.agent_id: sub for sub in listing.entries}
+        try:
+            sidecars = configured_cut() is None
+        except ConfigError:
+            sidecars = False
         ends: dict[str, Ends | None] = {}
         out: dict[str, dict[str, Any]] = {}
         for sub in listing.entries:
@@ -1596,7 +1797,7 @@ class Catalog:
                 held = (_newest(*(read.found.get(key) for key in keys))
                         if read is not None else None)
                 ended = _ended(held)
-            if (ended is None and source.harness == CLAUDE
+            if (ended is None and source.harness == CLAUDE and sidecars
                     and (held is None or held[0] != "resume") and _finished(sub.source.path)):
                 ended = {"at": last_at, "status": None}
             out[sub.agent_id] = {"started": started, "last_at": last_at, "ended": ended}

@@ -19,7 +19,9 @@ left alone, so either side may add one.
 * `on`: where the questions go (`--on`), or None;
 * `folder`: the sender's own working folder, an absolute path, or None: the process's
   on the command line and `api.send`, the folder the sender's session registered from on
-  comms' tools.
+  comms' tools;
+* `see`: present only on a send with `--see`: references for every new question it
+  asks, each a pointer, in order.
 
 It answers:
 
@@ -30,6 +32,9 @@ It answers:
 * `block`: text comms adds after the sender's own, "" for none.
 * `notes`: lines the send's output carries.
 * `plan`: anything; handed back to `record` as it is.
+* `see`: true once it has read the request's `see`. A send with `--see` whose answer,
+  with `uses_rounds`, doesn't say so is refused with nothing posted, so a provider that
+  doesn't know the key never drops the references unseen.
 
 **`record(plan, message_id)`**, after the post, on a send whose `prepare` asked
 something (`ask` or `asks`) and found a target. It answers `lines` (what the send's
@@ -100,17 +105,15 @@ _found: list = []           # [provider or None], once read
 
 
 def _entries():
-    """The group's entry points. Never raises."""
-    try:
-        from importlib.metadata import entry_points
+    """The group's entries, each a `moxi.modules.Extension`. Never raises."""
+    from moxi import modules
 
-        return list(entry_points(group=GROUP))
-    except Exception as exc:  # noqa: BLE001 - a broken environment costs the provider
-        log.warning("reading the %s group failed: %s", GROUP, exc)
-        return []
+    return modules.extensions(GROUP)
 
 
 def _load():
+    from moxi import modules
+
     entries = _entries()
     if not entries:
         return None
@@ -122,8 +125,9 @@ def _load():
     try:
         target = entry.load()
     except Exception as exc:  # noqa: BLE001
+        cause = exc.__cause__ if isinstance(exc, modules.ExtensionError) else exc
         log.warning("%s's provider %s doesn't load: %s: %s", GROUP, entry.name,
-                    type(exc).__name__, exc)
+                    type(cause).__name__, cause)
         return None
     missing = [f for f in ("prepare", "record", "replied")
                if not callable(getattr(target, f, None))]
@@ -185,6 +189,11 @@ def outcome(answer) -> tuple[list, str | None, list]:
     failed = answer.get("failed")
     return (_texts(answer.get("lines")), None if failed is None else str(failed),
             _texts(answer.get("commands")))
+
+
+def reads_see(answer) -> bool:
+    """Whether a `prepare` answer says it read the request's `see`."""
+    return isinstance(answer, dict) and answer.get("see") is True
 
 
 def prepared(answer) -> tuple[str | None, bool, str, list, object]:

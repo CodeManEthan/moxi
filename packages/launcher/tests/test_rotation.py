@@ -1,17 +1,17 @@
 """Rotation entries (`rotation`) and the room question (`room`): the entry's keys and
-checks, person-only read from the catalog, writing one entry through `presets set|remove
-rotation` with every other byte kept, `presets list|check|show` showing entries, and
-usage asked with the rule unchanged, missing, raising or overrunning."""
+checks, writing one entry through `presets set|remove rotation` with every other byte
+kept, `presets list|check|show` showing entries, and usage asked with the rule unchanged,
+missing, raising or overrunning."""
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import time
 
 import pytest
+from moxi import config
 
-from moxi_launcher import catalog, cli, presets, room, rotation
+from moxi_launcher import cli, presets, room, rotation
 
 FILE = """\
 # Mine.
@@ -45,7 +45,7 @@ class Usage:
         self.problems, self.names, self.raises, self.sleep_s = problems, windows, raises, sleep_s
         self.asked = []
 
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
         self.asked.append((harness, rule))
         if self.sleep_s:
             time.sleep(self.sleep_s)
@@ -106,7 +106,11 @@ def test_an_entrys_wall_clock_defaults_to_four_hours_and_takes_its_range():
                                 presets.read()) == []
 
 
-def test_a_wall_clock_at_or_under_the_presets_run_limit_is_warned_not_refused():
+def test_a_wall_clock_at_or_under_the_presets_run_limit_is_warned_not_refused(monkeypatch):
+    # The pair alone: a Codex run limit turns would judge (run-limit-unreachable aside).
+    from moxi_launcher import run_limit
+
+    monkeypatch.setattr(run_limit, "unreachable", lambda harness, settings: None)
     write(FILE + "run_limit_s = 600\n")
     found = presets.read()
     for bound, codes in ((600, [("wall-clock-under-run-limit", "warning")]), (601, [])):
@@ -129,31 +133,20 @@ def test_a_preset_of_another_harness_or_off_posture_without_leave_is_refused():
         "codex", {"preset": "project.codex-queue", "off_posture": True}), found) == []
 
 
-def test_a_person_only_harness_is_refused_by_its_catalog_never_its_name(monkeypatch):
-    write(FILE)
+def test_an_entry_takes_a_preset_with_known_settings_content(tmp_path):
+    given = tmp_path / "settings.json"
+    given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
+    write(f'[project.helper]\nharness = "claude"\nsettings = {json.dumps(str(given))}\n'
+          f'\n[project.unknown]\nharness = "claude"\ncwd = {json.dumps(str(tmp_path))}\n'
+          'settings = "missing.json"\n'
+          '\n[rotation.claude]\npreset = "project.helper"\n')
     found = presets.read()
-    assert rotation.check_entry(rotation.entry("codex", {}), found) == []
-    monkeypatch.setattr(catalog, "launched_by",
-                        lambda harness: "person" if harness == "codex" else "anyone",
-                        raising=False)
-    [problem] = rotation.check_entry(rotation.entry("codex", {}), found)
-    assert (problem.code, problem.level) == ("person-only", "error")
-    assert rotation.check_entry(rotation.entry("claude", {}), found) == []
-
-
-def test_a_catalog_field_says_who_may_start_a_harness(monkeypatch):
-    # The shipped catalogs leave every harness to anyone.
-    assert not hasattr(catalog, "launched_by")
-    assert {h: rotation.launched_by(h) for h in catalog.HARNESSES} == {
-        h: "anyone" for h in catalog.HARNESSES}
-    write(FILE)
-    found = presets.read()
-    real = catalog.load
-    monkeypatch.setattr(catalog, "load", lambda harness: dataclasses.replace(
-        real(harness), launched_by="person") if harness == "codex" else real(harness))
-    assert rotation.person_only("codex") and not rotation.person_only("claude")
-    [problem] = rotation.check_entry(rotation.entry("codex", {}), found)
-    assert (problem.code, problem.level) == ("person-only", "error")
+    [item] = rotation.entries(found)
+    assert rotation.check_entry(item, found) == []
+    assert rotation.off_posture_rows(found.projects["helper"], found.defaults,
+                                     "claude") == []
+    assert rotation.off_posture_rows(found.projects["unknown"], found.defaults,
+                                     "claude") == []  # judged at the launch
 
 
 def test_usage_checks_the_rule_and_its_absence_is_a_warning():
@@ -170,26 +163,93 @@ def test_usage_checks_the_rule_and_its_absence_is_a_warning():
     assert wrap_only.has_rule
 
 
+def test_a_cross_harness_plan_is_accepted_with_an_account_warning():
+    write(FILE)
+    found = presets.read()
+    item = rotation.entry("opencode", {
+        "limit": {"plan": "codex", "marks": [{"window": "5h", "percent": 90}]},
+    })
+    [problem] = rotation.check_entry(item, found, check_rule=lambda harness, rule: [])
+    assert (problem.key, problem.code, problem.level) == (
+        "limit.plan", "plan-account-unchecked", "warning")
+    assert "same account's plan" in problem.problem
+    assert "Moxi cannot inspect OpenCode's sign-in" in problem.problem
+    assert "another account, an API key or another provider" in problem.hint
+
+
+def test_usage_checks_an_entrys_account_even_without_a_limit_rule():
+    write(FILE)
+    found = presets.read()
+    item = rotation.entry("claude", {"usage_account": "max"})
+    assert item.as_json()["usage_account"] == "max"
+    [problem] = rotation.check_entry(
+        item, found, check_account=lambda harness, account: [
+            f"{account} belongs to codex, not {harness}"])
+    assert (problem.code, problem.key) == ("usage-account", "usage_account")
+    [missing] = rotation.check_entry(
+        item, found, check_account=lambda harness, account: (_ for _ in ()).throw(
+            LookupError("usage missing")))
+    assert (missing.code, missing.level) == ("usage-missing", "error")
+
+
+def test_core_rows_refuse_unknown_and_conflicting_rotation_accounts(tmp_path):
+    main = tmp_path / "accounts" / "main"
+    backup = tmp_path / "accounts" / "backup"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    write('[seat.main]\nharness = "claude"\naccount = "main"\n')
+    found = presets.read()
+    unknown = rotation.check_entry(
+        rotation.entry("claude", {"usage_account": "missing"}), found)
+    assert [(problem.key, problem.code) for problem in unknown] == [
+        ("usage_account", "usage-account")]
+    conflict = rotation.check_entry(rotation.entry(
+        "claude", {"usage_account": "backup", "preset": "seat.main"}), found)
+    assert ("usage_account", "account-conflict") in [
+        (problem.key, problem.code) for problem in conflict]
+    same = rotation.check_entry(rotation.entry(
+        "claude", {"usage_account": "main", "preset": "seat.main"}), found)
+    assert not [problem for problem in same if problem.code in
+                ("usage-account", "account-conflict")]
+
+
+def test_an_unlisted_account_applies_when_unknown_over_no_readings():
+    waiting = room.no_readings("claude", {"marks": [{"window": "5h", "percent": 90}]},
+                               account="unlisted")
+    going = room.no_readings(
+        "claude", {"marks": [{"window": "5h", "percent": 90}],
+                   "when_unknown": "go"}, account="unlisted")
+    assert (waiting.has_room, waiting.wrap, waiting.reason) == (
+        False, False, "unavailable")
+    assert (going.has_room, going.wrap, going.reason) == (True, False, "unavailable")
+
+
 def test_presets_set_and_remove_rotation_keep_every_other_byte(capsys):
     write(FILE)
     assert cli.main(["presets", "set", "rotation", "codex", "preset=project.codex-queue",
                      "off_posture=true", "max_running=2", "accepts=check,trial",
+                     "limit.plan=codex",
                      "limit.marks=[{ window = \"5h\", percent = 90 }]",
                      "limit.when_unknown=go"]) == 0
     assert "rotation.codex: made" in capsys.readouterr().out
     text = presets.path().read_text()
     assert text.startswith(FILE)
-    assert 'limit = {marks = [{window = "5h", percent = 90}], when_unknown = "go"}' in text \
-        or "limit = { marks" in text, text
+    assert ('limit = {plan = "codex", marks = [{window = "5h", percent = 90}], '
+            'when_unknown = "go"}') in text or "limit = { plan" in text, text
     [item] = rotation.entries(presets.read())
     assert (item.preset, item.off_posture, item.max_running, item.accepts) == (
         "project.codex-queue", True, 2, ("check", "trial"))
-    assert dict(item.limit) == {"marks": [{"window": "5h", "percent": 90}],
+    assert dict(item.limit) == {"plan": "codex",
+                                "marks": [{"window": "5h", "percent": 90}],
                                 "when_unknown": "go"}
     assert cli.main(["presets", "set", "rotation", "codex", "target=slot", "--unset",
                      "limit.when_unknown"]) == 0
     [item] = rotation.entries(presets.read())
-    assert dict(item.limit) == {"marks": [{"window": "5h", "percent": 90}]}
+    assert dict(item.limit) == {"plan": "codex",
+                                "marks": [{"window": "5h", "percent": 90}]}
     assert item.target == "slot"
     capsys.readouterr()
     assert cli.main(["presets", "list"]) == 0
@@ -259,3 +319,35 @@ def test_at_limit_asks_a_full_rule_over_usages_windows():
                                       "when_unknown": "wait"})]
     assert not room.at_limit("codex", api=Usage(answer={"reason": "under"}))
     assert not room.at_limit("codex", api=None)
+
+
+def test_wrap_marks_no_steer_can_reach_are_warned_of(monkeypatch):
+    rule = ("\n[rotation.{name}.limit]\nwrap_marks = [{{ window = \"5h\", percent = 92 }}]\n")
+    write("\n[rotation.codex]\n" + rule.format(name="codex")
+          + "\n[rotation.grok]\n" + rule.format(name="grok"))
+    found = presets.read()
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+
+    def codes_of(name, links):
+        item = next(e for e in rotation.entries(found) if e.name == name)
+        return [p.code for p in rotation.check_entry(item, found,
+                                                     available=lambda m: m in links)]
+
+    assert "wrap-unreachable" in codes_of("codex", {"turns"})
+    assert "wrap-unreachable" in codes_of("grok", {"turns"})
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    # Where Python has no Unix sockets (Windows) the host can't run a headless launch.
+    assert ("wrap-unreachable" in codes_of("codex", {"turns"})) is not presets.unix_sockets()
+    assert "wrap-unreachable" in codes_of("codex", set())
+
+
+def test_a_headless_codex_run_where_python_has_no_unix_sockets_is_unreachable(monkeypatch):
+    """On Windows Python has no Unix sockets, so turns' Codex host can't run a headless
+    launch and the run is codex exec, which no steer reaches."""
+    import socket
+
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    said = rotation.steer_unreachable("codex", "headless", available=lambda m: True)
+    assert said is not None and "Unix sockets" in said
+    assert rotation.steer_unreachable("codex", "slot", available=lambda m: True) is None

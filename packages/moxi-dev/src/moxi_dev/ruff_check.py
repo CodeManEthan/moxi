@@ -1,14 +1,11 @@
-"""Run Ruff's repository-wide naming and boolean checks."""
+"""Run Ruff's repository-wide naming, boolean and undefined-name checks."""
 
 from __future__ import annotations
 
 import re
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
-
-import ruff
-
+from pathlib import Path, PurePath
 
 _RULE = re.compile(r"^([A-Z][A-Z0-9]+) (.+)$")
 _LOCATION = re.compile(r"^\s*-->\s+(.+):(\d+):(\d+)$")
@@ -29,6 +26,10 @@ class Hit:
 
 def scan(root: Path | str) -> list[Hit]:
     """Run the Ruff binary installed beside moxi-dev and return each finding."""
+    # Imported here, so a release test's fence (moxi-dev installed without its
+    # requirements) imports `check`, which imports this module, without Ruff.
+    import ruff
+
     root = Path(root)
     command = [ruff.find_ruff_bin(), "check", "--no-cache", "."]
     done = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
@@ -45,7 +46,8 @@ def scan(root: Path | str) -> list[Hit]:
         location = _LOCATION.fullmatch(line)
         if pending is not None and location:
             code, message = pending
-            hits.append(Hit(location.group(1), int(location.group(2)),
+            # Ruff names a file by this system's separators; a hit names it with `/`.
+            hits.append(Hit(PurePath(location.group(1)).as_posix(), int(location.group(2)),
                             int(location.group(3)), code, message))
             pending = None
     if done.returncode == 1 and not hits:

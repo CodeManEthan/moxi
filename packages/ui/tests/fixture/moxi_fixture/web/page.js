@@ -1,12 +1,13 @@
-// The fixture's panel, <moxi-fixture-page>: its count and note from its topics, a read,
-// an act, a confirmed act, its own inline tag, and a link back to the modules view. On the
+// The fixture's panel, <moxi-fixture-page>: its count and note from its topics, one fixed
+// moment in the shell's time settings, a read, an act, a confirmed act, its own inline tag,
+// and a link back to the modules view. On the
 // gateway it hides the two desk-only acts and shows the phone's confirmed act instead.
 // At `kit` and under it, it is the kit's test page instead: a list in the kit's frame, a
 // pane that reads each item with the Markdown reader, the list keys, the pop-out, toasts
 // with and without an action, and a sheet that confirms a change the page runs.
 // Plain DOM, so it needs no build.
 import {
-  api, confirm, confirmRun, gateway, inWindow, listKeys, navigate, place, popOut, setAddress, subscribe, toast,
+  api, confirm, confirmRun, gateway, inWindow, listKeys, navigate, place, popOut, setAddress, subscribe, times, toast,
 } from "/m/ui/client.js";
 
 /** The kit page's items: each one's name and the Markdown its pane reads. */
@@ -43,6 +44,9 @@ kitSheet.replaceSync(`
                background: var(--moxi-bg); color: var(--moxi-text); cursor: pointer; }
   .margin h3 { margin: 0 0 4px; font-size: 13px; color: var(--moxi-text-dim); }
 `);
+
+// The moment the panel shows, through `times`, so a test reads which zone and clock drew it.
+const MADE = "2026-11-08T14:03:09Z";
 
 const sheet = new CSSStyleSheet();
 sheet.replaceSync(`
@@ -220,6 +224,7 @@ class FixturePage extends HTMLElement {
     line(root, "route", `Route: ${this.getAttribute("route") ?? ""}`);
     this.count = line(root, "count", "Count: …");
     this.note = line(root, "note", "Note: …");
+    line(root, "made", `Made ${times.moment(MADE)}`);
     this.summary = line(root, "summary", "");
     this.status = line(root, "status", "");
     const row = document.createElement("div");

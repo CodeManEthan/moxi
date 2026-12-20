@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -217,7 +216,7 @@ def _projects():
     from . import paths
 
     env = os.environ
-    signal = paths.running_under_pytest(env, sys.modules)
+    signal = paths.running_under_pytest(env)
     if paths.refused_root(paths.PROJECTS_LAYOUT, "data", env, signal) is not None:
         try:
             registry = f" in {paths.PROJECTS_LAYOUT.data_dir(env)}"

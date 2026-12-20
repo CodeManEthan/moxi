@@ -5,6 +5,7 @@
 // a `Feed` reads a route with one of these checks as its `parse`.
 
 import { SHAPE } from "./feed.ts";
+import { setHarnessNames } from "./harness-names.ts";
 
 /** `{at, who, text}`: the newest thing said in a session's last turn, whoever said it.
  * The list draws no line from it. */
@@ -48,6 +49,9 @@ export interface ListRow {
   /** The key of the project that holds the session's folder; null where none does, the
    * folder was not read, or projects did not answer. Absent from an older server. */
   project?: string | null;
+  /** The kind of root holding this session (`live`, `cowork`, `cloud`, `uploaded`,
+   * `archive`). Absent from an older server, where it reads as `live`. */
+  held_in?: string;
 }
 
 /** One group of a list. Every group has `key`, `count` and `before`; `recent`, a day and
@@ -177,7 +181,7 @@ function isRow(value: unknown): boolean {
   if (!isTable(value) || !isText(value.harness) || !isText(value.session)) return false;
   return orNull(value.changed, isNumber) && orNull(value.started, isNumber) && orNull(value.subagents, isNumber)
     && orNull(value.folder, isText) && orNull(value.name, isText) && orNull(value.prompt, isMessage)
-    && orNull(value.project, isText);
+    && orNull(value.project, isText) && orNull(value.held_in, isText);
 }
 
 function isGroup(value: unknown): boolean {
@@ -204,6 +208,7 @@ export function parseList(data: unknown): ListAnswer | null {
   if (!isList(data.harnesses)
       || !data.harnesses.every((row) => isTable(row) && isText(row.harness) && isNumber(row.count))) return null;
   if (!isList(data.groups) || !data.groups.every(isGroup) || !orNull(data.home, isText)) return null;
+  setHarnessNames(data.harness_names);
   return { ...(data as unknown as ListAnswer), home: (data.home ?? null) as string | null };
 }
 

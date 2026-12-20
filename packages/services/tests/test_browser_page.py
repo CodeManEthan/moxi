@@ -16,15 +16,18 @@ from __future__ import annotations
 import re
 import sys
 import time
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
 
-from browser_kit import MARKS, fake_site, get, moxi, seed, slots_said, stored, written
+from browser_kit import MARKS, fake_site, get, moxi, seed, shown_clock, slots_said, stored, written
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+_times = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed")
 copied, press, ready_copying = _copying.copied, _copying.press, _copying.ready_copying
 
 pytestmark = MARKS
@@ -75,9 +78,29 @@ SHELL = "ui/shell"
 GONER_CWD = "/srv/goner"
 
 
+@pytest.fixture(scope="module", params=["12-hour", "24-hour"])
+def shell_clock(request) -> str:
+    """The clock of the `ui_times` arrangement the module's shell serves. Each has a
+    shell of its own, since the acts' tests change their rows for good."""
+    return request.param
+
+
+@pytest.fixture
+def ui_times(request, shell_clock):
+    """The arrangement for `shell_clock`, opening contexts as the ui kit's own does."""
+    def open_context(shell, arrangement, **context_args):
+        shell = shell if shell is not None else request.getfixturevalue("ui_shell")
+        arrangement.apply(shell)
+        return request.getfixturevalue("ui_contexts")(
+            shell, **{**arrangement.context_args, **context_args})
+
+    return _times.TimeArrangement(shell_clock, open_context)
+
+
 @pytest.fixture(scope="module")
-def units_base(tmp_path_factory) -> Path:
-    """Where the fake supervisor's units and the fake slots API's answer are kept."""
+def units_base(tmp_path_factory, shell_clock) -> Path:
+    """Where the fake supervisor's units and the fake slots API's answer are kept, one
+    for each arrangement's shell."""
     return tmp_path_factory.mktemp("services-units")
 
 
@@ -147,12 +170,26 @@ def services(n: int) -> str:
     return "1 service" if n == 1 else f"{n} services"
 
 
-def clock(page, at: float) -> re.Pattern:
-    """The fact a time `at` (epoch seconds) of today reads in the browser, as a pattern
-    that also takes it a minute past midnight."""
-    time_words = page.evaluate(
-        "at => new Date(at * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})", at)
-    return re.compile(rf"(yesterday )?{re.escape(time_words)}")
+def clock(at: float, arrangement) -> re.Pattern:
+    """The words a time `at` (epoch seconds) of today reads on the page, in the root's zone
+    and clock of the `ui_times` arrangement, as a pattern that also takes it a minute past
+    midnight."""
+    shown = shown_clock(at, arrangement.zone, arrangement.clock)
+    return re.compile(rf"(yesterday )?{re.escape(shown)}")
+
+
+@pytest.fixture
+def ui_page(seeded, ui_browser, ui_shell, ui_times):
+    """The shell's document in one of the two time arrangements, since every list this
+    module draws has times in it; after the test, the services page's text holds no time
+    the formatter didn't write under the root's clock. It asks for `ui_browser` so the
+    session's browser starts before the test's home is fenced; `ui_times.context` alone
+    would start it after."""
+    page = ui_times.context(ui_shell).pages[0]
+    yield page
+    panel = page.locator("#moxi-panel > moxi-services-page")
+    if panel.count():
+        ui_times.check(panel)
 
 
 def shown_without_the_topic(page) -> None:
@@ -220,7 +257,7 @@ def test_the_page_draws_no_heading_lede_or_read_again(seeded, ui_page):
     expect(panel.locator('[data-part="list"] h2, [data-part="list"] h3')).to_have_count(0)
 
 
-def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page):
+def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page, ui_times):
     panel = panel_of(ui_page)
     listed = get(ui_shell, "api/rows")["rows"]
     first = panel.locator('section[data-part="first"]')
@@ -258,12 +295,17 @@ def test_the_rows_that_need_him_rise_first_worst_first(seeded, ui_shell, ui_page
         "lead", "It is not running.")
     # A failed last run is in the text colour, not heavy.
     audit = first.locator('.item[data-id="services/dep-audit"]')
-    expect(audit.locator('[data-line="fact"]')).to_contain_text("last run failed at ")
+    # Its run, 2026-11-08T18:00Z, is 23:30 in the root's zone.
+    ran = "11:30 PM" if ui_times.clock == "12-hour" else "23:30"
+    day = "Nov 8" if datetime.now(ZoneInfo(ui_times.zone)).year == 2026 else "2026-11-08"
+    expect(audit.locator('[data-line="fact"]')).to_have_text(f"last run failed at {day} {ran}")
     expect(audit.locator("moxi-ui-row")).not_to_have_attribute("fact-heavy", "")
     expect(audit.locator("moxi-ui-row")).to_have_attribute("lead", "false exited with code 1.")
     # A row he stopped stays in its group.
     paused = panel.locator('section[data-part="group"] .item[data-id="services/paused"]')
-    expect(paused.locator('[data-line="fact"]')).to_contain_text("stopped by hand at ")
+    expect(paused.locator('[data-line="fact"]')).to_have_text(
+        re.compile(rf"^stopped by hand at {clock(STOPPED.timestamp(), ui_times).pattern}$"))
+    ui_times.check(panel)
 
 
 def test_the_groups_go_by_project_then_no_project_then_moxi(seeded, ui_shell, ui_page):
@@ -303,14 +345,15 @@ def test_moxis_own_rows_are_one_group_by_module(seeded, ui_shell, ui_page):
         drawn = moxi.locator(f'.item[data-id="{r["id"]}"] moxi-ui-row')
         expect(drawn).to_have_attribute("name", r["name"])
         expect(drawn).to_have_attribute("where", re.compile(rf"^{re.escape(r['module'])}\b"))
-    # No row of his is in it.
-    assert not [i for i in ids(moxi.locator(".item")) if i.startswith("services/")]
+    # No row of his is in it; services' own timer is a module row, not his.
+    his = {r["id"] for r in listed if r["form"] != "module"}
+    assert his and not his & set(ids(moxi.locator(".item")))
 
 
-def test_a_running_daemon_says_since_when(seeded, ui_page):
+def test_a_running_daemon_says_since_when(seeded, ui_page, ui_times):
     panel = panel_of(ui_page)
     web = row(panel, "services/web").locator("moxi-ui-row")
-    since = clock(ui_page, WEB_SINCE)
+    since = clock(WEB_SINCE, ui_times)
     expect(web).to_have_attribute("fact", re.compile(rf"^running since {since.pattern}$"))
     expect(web).not_to_have_attribute("fact-heavy", "")
 
@@ -330,9 +373,9 @@ def label(part, name: str):
     return part.locator(f'[data-line="{name}"]')
 
 
-def test_a_timer_says_when_it_last_ran_and_opened_lists_its_runs(seeded, ui_page):
+def test_a_timer_says_when_it_last_ran_and_opened_lists_its_runs(seeded, ui_page, ui_times):
     panel = panel_of(ui_page)
-    last = clock(ui_page, BACKUP_RAN[-1])
+    last = clock(BACKUP_RAN[-1], ui_times)
     expect(row(panel, "services/backup").locator("moxi-ui-row")).to_have_attribute(
         "fact", re.compile(rf"^last ran {last.pattern}"))
     part = opened(panel, "services/backup", "backup")
@@ -341,7 +384,7 @@ def test_a_timer_says_when_it_last_ran_and_opened_lists_its_runs(seeded, ui_page
     expect(state.locator('[data-line="more"]').nth(1)).to_have_text(re.compile(r"^\d+ runs? today, none failed$"))
     runs = label(part, "Last runs").locator('[data-line="more"]')
     # Newest first, each `<time> ok · 1.9 s`.
-    expect(runs).to_have_text([re.compile(rf"^{clock(ui_page, at).pattern} ok · 1\.9 s$") for at in reversed(BACKUP_RAN)])
+    expect(runs).to_have_text([re.compile(rf"^{clock(at, ui_times).pattern} ok · 1\.9 s$") for at in reversed(BACKUP_RAN)])
     expect(label(part, "Command").locator('[data-line="mono"]')).to_have_text("/usr/bin/true")
     expect(label(part, "Command").locator('[data-line="dim"]')).to_have_text(" · on a schedule · on")
     expect_path(ui_page, "/m/services/row/backup")
@@ -765,6 +808,97 @@ def test_a_start_that_does_not_hold_keeps_the_row_open_with_its_lines(seeded, ui
     item.get_by_role("button", name="Close nostart", exact=True).click()
     item.get_by_role("button", name="Open nostart", exact=True).click()
     expect(part.locator('[data-line="ended"]')).to_have_count(0)
+
+
+def _failed_start_with_rows_held(ui_shell, ui_page):
+    """Starts `nostart`, holding the list answer that makes its row rise."""
+    listed = get(ui_shell, "api/rows")
+    before = deepcopy(listed)
+    after = deepcopy(listed)
+    before_rows = {found["id"]: found for found in before["rows"]}
+    after_rows = {found["id"]: found for found in after["rows"]}
+    state_fields = ("checked", "detail", "enabled", "last_run", "pid", "since", "state",
+                    "stopped", "streak", "verdict")
+    for field in state_fields:
+        before_rows["services/nostart"][field] = deepcopy(before_rows["services/paused"][field])
+        after_rows["services/nostart"][field] = deepcopy(after_rows["services/sync-down"][field])
+
+    held: list = []
+    first = [True]
+    holding = [True]
+
+    def rows(route) -> None:
+        if first[0]:
+            first[0] = False
+            route.fulfill(json=before)
+        elif holding[0]:
+            held.append(route)
+        else:
+            route.fulfill(json=after)
+
+    shown_without_the_topic(ui_page)
+    ui_page.route("**/m/services/api/rows", rows)
+    panel = panel_of(ui_page)
+    item = row(panel, "services/nostart")
+    with ui_page.expect_request("**/m/services/api/rows"):
+        item.get_by_role("button", name="Start nostart", exact=True).click()
+        expect(item.locator('[data-line="ended"] [data-line="heavy"]')).to_have_text("Start did not hold.")
+    assert held, "the list answer was not held"
+    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+
+    def release() -> None:
+        holding[0] = False
+        for route in held:
+            route.fulfill(json=after)
+
+    return panel, item, release
+
+
+@pytest.mark.parametrize("pressed", ["Close", "Start again"])
+def test_a_press_that_straddles_the_list_answer_still_counts(seeded, ui_shell, ui_page, pressed):
+    panel, item, release = _failed_start_with_rows_held(ui_shell, ui_page)
+    button = item.get_by_role("button", name=f"{pressed} nostart", exact=True)
+    button.focus()
+    expect(button).to_be_focused()
+    button.evaluate("element => { window.__servicesPressed = element; }")
+    box = button.bounding_box()
+    assert box is not None
+    ui_page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    ui_page.mouse.down()
+
+    release()
+    expect(item).to_have_attribute("data-verdict", "fail")
+    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    assert button.evaluate("element => element === window.__servicesPressed")
+    expect(button).to_be_focused()
+
+    if pressed == "Close":
+        ui_page.mouse.up()
+        expect(item.get_by_role("button", name="Open nostart", exact=True)).to_be_visible()
+        expect(panel.locator('section[data-part="first"] .item[data-id="services/nostart"]')).to_have_count(1)
+    else:
+        with ui_page.expect_request(lambda request: request.method == "POST"
+                                    and request.url.endswith("/m/services/api/act")) as sent:
+            ui_page.mouse.up()
+        assert sent.value.post_data_json["act"] == "start"
+        expect(item).to_have_attribute("data-open", "true")
+        expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+
+
+def test_an_open_row_rises_only_after_it_closes(seeded, ui_shell, ui_page):
+    panel, item, release = _failed_start_with_rows_held(ui_shell, ui_page)
+    release()
+    expect(item).to_have_attribute("data-verdict", "fail")
+    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    # A route that names the row that is open already leaves it in its place.
+    panel.evaluate("""async (page) => {
+        page.route = "row/services/nostart";
+        await page.updateComplete;
+    }""")
+    expect_path(ui_page, "/m/services/row/nostart")
+    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    item.get_by_role("button", name="Close nostart", exact=True).click()
+    expect(panel.locator('section[data-part="first"] .item[data-id="services/nostart"]')).to_have_count(1)
 
 
 def test_a_stop_from_the_foot_reads_stopped_by_hand(seeded, ui_shell, ui_page):

@@ -99,7 +99,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import moxi.paths
-from moxi import modules
+from moxi import modules, times
 
 from . import acts, jobs, rows, state, store, verdict
 from .cli import split_command
@@ -219,7 +219,7 @@ def _unexpected(err: Exception) -> str:
 def _iso(seconds: float | None) -> str | None:
     if seconds is None:
         return None
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))  # noqa: MX7 -- a UTC stamp the page formats
 
 
 def _switch(row) -> str | None:
@@ -227,15 +227,6 @@ def _switch(row) -> str | None:
         return row.switch
     if state.is_wrapped(row):
         return state.key(row.name)
-    return None
-
-
-def _schedule(row: UserRow) -> str | None:
-    if row.every:
-        return f"every {row.every}"
-    if row.at:
-        days = f" on {','.join(row.days)}" if row.days else ""
-        return f"at {','.join(row.at)}{days}"
     return None
 
 
@@ -307,7 +298,7 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
         "argv": _list(user.argv) if user else None,
         "cwd": user.cwd if user else None,
         "unit": user.unit if user else None,
-        "schedule": _schedule(user) if user else None,
+        "schedule": rows.schedule_text(user) if user else None,
         "health": _list(user.health) if user else None,
         "stopped": view.stopped,
         "removing": bool(user and user.removing),
@@ -404,9 +395,10 @@ def _checked_at(view: verdict.View, at: str | None = None) -> str | None:
 # -- the reads -------------------------------------------------------------------------
 
 def every_row() -> tuple[list, list[tuple[str, str]]]:
-    """The user's rows, then every installed module's daemons and timers; and the
-    modules whose run-time declarations failed."""
-    user = store.read_rows()
+    """The user's rows (but one hidden by a services unit's name), then every installed
+    module's daemons and timers; and the modules whose run-time declarations failed."""
+    own = rows.own_units()
+    user = [r for r in store.read_rows() if r.name not in own]
     found, problems = rows.module_rows()
     return [*user, *found], problems
 
@@ -456,13 +448,14 @@ def gather(*, check_health: bool = False) -> dict[str, Any]:
                   for v in seen]
     except ServicesError as exc:
         return {"state": "error", "detail": _text(exc), "at": None, "rows": [],
-                "problems": []}
+                "problems": [], "in_machine_zone": times.in_machine_zone()}
     except Exception as unexpected_exc:  # noqa: BLE001 - the page says so, never a 500
         _log_once(unexpected_exc, "listing the rows failed")
         return {"state": "error", "detail": _unexpected(unexpected_exc), "at": None,
-                "rows": [], "problems": []}
+                "rows": [], "problems": [], "in_machine_zone": times.in_machine_zone()}
     value = {"state": "up", "detail": None, "at": read_at, "rows": listed,
-             "problems": [{"module": m, "reason": r} for m, r in problems]}
+             "problems": [{"module": m, "reason": r} for m, r in problems],
+             "in_machine_zone": times.in_machine_zone()}
     with _gathered_lock:
         _gathered[where] = value
     return value
@@ -473,16 +466,17 @@ def listing(call: Any) -> dict[str, Any]:
     return gather()
 
 
-def _local_day(utc: Any) -> tuple[int, int, int] | None:
+def _shown_day(utc: Any) -> str | None:
     seconds = verdict.utc_seconds(utc) if isinstance(utc, str) else None
-    return None if seconds is None else time.localtime(seconds)[:3]
+    return None if seconds is None else times.day(seconds)
 
 
 def count_today(lines: list[dict], *, limit: int = TODAY_LINES) -> dict[str, Any]:
-    """`lines`' runs on this machine's local day, of the newest `limit` read: how many,
-    how many failed, and `more` when every line read is today's, so there may be more."""
-    today = time.localtime()[:3]
-    ran = [line for line in lines if _local_day(line.get("at")) == today]
+    """`lines`' runs on today's date in the shown zone, of the newest `limit` read: how
+    many, how many failed, and `more` when every line read is today's, so there may be
+    more."""
+    today = times.day(time.time())
+    ran = [line for line in lines if _shown_day(line.get("at")) == today]
     return {"runs": len(ran), "failed": sum(verdict.run_of(line).failed for line in ran),
             "more": len(lines) >= limit and len(ran) == len(lines)}
 
@@ -526,7 +520,9 @@ def unit(call: Any) -> dict[str, Any]:
     try:
         # On systemd the suffix decides; a kind that disagrees gets the page's sentence
         # below, never the command line's words about `--timer`.
-        kind = rows.check_ref(ref, backend, is_timer=asked == "timer" and backend != "systemd")
+        kind = rows.check_ref(ref, backend,
+                              is_timer=asked == "timer" and backend != "systemd",
+                              triggered=asked == "triggered")
     except ServicesError as exc:
         answer["refused"] = _text(exc)
         return answer
@@ -544,7 +540,7 @@ def unit(call: Any) -> dict[str, Any]:
     return answer
 
 
-_KIND_WORDS = {"daemon": "service", "timer": "timer"}
+_KIND_WORDS = {"daemon": "service", "timer": "timer", "triggered": "triggered service"}
 
 
 # -- what a stop of slots' server ends -------------------------------------------------
@@ -820,18 +816,34 @@ def add(call: Any) -> Any:
     `command` adds a written row, `unit` adopts one; the fields are checked here, and
     the name, the project and the unit by the act."""
     body = call.body
-    name, timer = body["name"], body["kind"] == "timer"
+    name, kind = body["name"], body["kind"]
+    timer, triggered = kind == "timer", kind == "triggered"
     command, unit = body.get("command"), body.get("unit")
-    if (command is None) == (unit is None):
+    if triggered:
+        if command is not None or unit is None:
+            raise lb.Refused("a triggered row adopts a unit; give the unit, not a command")
+        if body.get("enable") is not None:
+            raise lb.Refused("a triggered row stays on and takes no on or off")
+        if any(body.get(key) is not None for key in ("every", "at", "days")):
+            raise lb.Refused("a triggered row stays on and takes no schedule")
+        if body.get("health") is not None:
+            raise lb.Refused("a triggered row takes no health check: a health check runs only on a running daemon")
+        if body.get("launches_session"):
+            raise lb.Refused("a triggered row takes no spends-usage mark: only a timer's run asks before it spends usage")
+    elif (command is None) == (unit is None):
         raise lb.Refused("give a command line to run, or the unit to adopt, not both")
     health = None if body.get("health") is None else _split(body["health"],
                                                             "health command")
     common = dict(health=health, project=body.get("project"),
                   launches_session=bool(body.get("launches_session", False)),
                   doc=body.get("doc", ""))
-    fields = dict(name=name, kind="timer" if timer else "daemon", platform=sys.platform,
-                  every=body.get("every"), at=body.get("at"), days=body.get("days"),
-                  cwd=body.get("cwd"), **common)
+    fields = dict(name=name, kind=kind if triggered else "timer" if timer else "daemon",
+                  platform=sys.platform, every=body.get("every"), at=body.get("at"),
+                  days=body.get("days"), cwd=body.get("cwd"), **common)
+    try:
+        fields["at"] = rows.schedule_at(fields["at"])
+    except ServicesError as exc:
+        raise _answer(exc) from None
     if command is not None:
         argv = _split(command, "command line")
         if not _absolute(argv[0]):
@@ -847,8 +859,12 @@ def add(call: Any) -> Any:
         fields.update(form="adopted", unit=unit)
 
         def work() -> acts.Outcome:
+            if triggered:
+                return acts.add_adopted(name, unit, enable=None, triggered=True, by=BY,
+                                        **common)
             return acts.add_adopted(name, unit, enable=body.get("enable"), is_timer=timer,
-                                    by=BY, **common)
+                                    every=fields["every"], at=fields["at"],
+                                    days=fields["days"], by=BY, **common)
     try:
         rows.check_fields(fields)
     except ServicesError as exc:

@@ -1,23 +1,30 @@
 """services' page on the small install in a browser: a shell over ui and services alone,
 its supervisor holding ui's shell and no service of his (`browser_kit.fake_site`). The page reads its empty state
 from the real rows (`Nothing is down`, `Yours` saying what a service is, with `Add a
-service`, and ui's shell alone under `Moxi`), and fits 1280 and 400 px wide, with a row
-opened and with the panel open.
+service`, and under `Moxi` ui's shell, then services' own alerts timer, off by default),
+and fits 1280 and 400 px wide, with a row
+opened and with the panel open; the opened row says when the shell's health was checked,
+in the shell's time zone and clock (`ui_times`).
 """
 
 from __future__ import annotations
 
+import re
+import time
+from datetime import datetime
 
 import pytest
 from playwright.sync_api import expect
 
-from browser_kit import MARKS, fake_site, get
+from browser_kit import MARKS, fake_site, get, shown_clock
 
 pytestmark = MARKS
 
 #: The modules the small install holds; the core is under every install.
 SMALL = ("services", "ui")
 SHELL = "ui/shell"
+#: services' own alert timer, a module row whose switch is off by default.
+ALERTS = "services/alerts"
 #: The fake supervisor's units: ui's shell running, and nothing of his; services' page
 #: server finds the small install's modules alone, as the shell's snapshot does.
 UNITS = {"written": {}, "modules": {SHELL: {"kind": "daemon", "enabled": True, "active": True}},
@@ -48,13 +55,25 @@ def panel_of(page):
     return panel
 
 
+def checked_row(shell) -> dict:
+    """The shell's row once a health pass has given it a checked time; a read before the
+    first pass ends has none."""
+    deadline = time.monotonic() + 30
+    while True:
+        row = next(r for r in get(shell, "api/rows")["rows"] if r["id"] == SHELL)
+        if (row.get("checked") or {}).get("at"):
+            return row
+        assert time.monotonic() < deadline, row
+        time.sleep(0.05)  # polling the page server, not waiting in a page
+
+
 def ids(items) -> list[str]:
     return [item.get_attribute("data-id") for item in items.all()]
 
 
-def test_the_small_install_says_what_a_service_is_and_lists_ui_shell_alone_under_moxi(small, small_page):
+def test_the_small_install_says_what_a_service_is_and_lists_moxis_own_rows_under_moxi(small, small_page):
     listed = get(small, "api/rows")
-    assert [r["id"] for r in listed["rows"]] == [SHELL], listed
+    assert [r["id"] for r in listed["rows"]] == [ALERTS, SHELL], listed
     panel = panel_of(small_page)
     first = panel.locator('section[data-part="first"]')
     expect(first.locator('[data-line="sentence"]')).to_have_text(
@@ -73,23 +92,34 @@ def test_the_small_install_says_what_a_service_is_and_lists_ui_shell_alone_under
     expect(yours.locator(".item")).to_have_count(0)
     expect(moxi).to_have_attribute("data-group", "moxi")
     expect(moxi.locator('[data-line="group"]')).to_have_text("Moxi")
-    expect(moxi.locator(".item")).to_have_count(1)
-    assert ids(moxi.locator(".item")) == [SHELL]
+    expect(moxi.locator(".item")).to_have_count(2)
+    # The row switched off comes last.
+    assert ids(moxi.locator(".item")) == [SHELL, ALERTS]
     expect(moxi.locator(f'.item[data-id="{SHELL}"] moxi-ui-row')).to_have_attribute(
         "where", "ui")
     expect(panel.locator('[data-line="module-problem"]')).to_have_count(0)
 
 
 @pytest.mark.parametrize("width", [1280, 400])
-def test_the_small_install_fits_the_width(small, small_page, ui_width_check, width):
-    small_page.set_viewport_size({"width": width, "height": 800})
-    panel = panel_of(small_page)
-    ui_width_check(small_page, width=width)
-    name = get(small, "api/rows")["rows"][0]["name"]
+def test_the_small_install_fits_the_width(small, ui_browser, ui_times, ui_width_check, width):
+    # ui_browser starts the session's browser before the test's home is fenced.
+    page = ui_times.context(small).pages[0]
+    page.set_viewport_size({"width": width, "height": 800})
+    panel = panel_of(page)
+    ui_width_check(page, width=width)
+    row = checked_row(small)
     item = panel.locator(f'.item[data-id="{SHELL}"]')
-    item.get_by_role("button", name=f"Open {name}", exact=True).click()
-    expect(item.locator('[data-part="opened"]')).to_be_visible()
-    ui_width_check(small_page, width=width)
+    item.get_by_role("button", name=f"Open {row['name']}", exact=True).click()
+    opened = item.locator('[data-part="opened"]')
+    expect(opened).to_be_visible()
+    # The page shows the newest health pass's time; one may begin while the row opens.
+    shown = "|".join(re.escape(shown_clock(datetime.fromisoformat(read["checked"]["at"]).timestamp(),
+                                           ui_times.zone, ui_times.clock))
+                     for read in (row, checked_row(small)))
+    expect(opened).to_contain_text(re.compile(
+        rf"healthy: the shell answers, checked (yesterday )?({shown})"))
+    ui_times.check(opened)
+    ui_width_check(page, width=width)
     panel.get_by_role("button", name="Add a service", exact=True).click()
     expect(panel.locator('moxi-services-panel [data-part="panel"]')).to_be_visible()
-    ui_width_check(small_page, width=width)
+    ui_width_check(page, width=width)

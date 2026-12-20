@@ -17,15 +17,15 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, navigate, subscribe } from "/m/ui/client.js";
+import { api, duration, navigate, subscribe, times } from "/m/ui/client.js";
 
 import { Feed, parseBoard, readRecord } from "./feed.ts";
 import type { Board, RecordRead, Round } from "./feed.ts";
-import { attributes, labelsRow, LINE_STYLES, phraseView, roundLines } from "./lines.ts";
+import { attributes, BoardFit, labelsRow, LINE_STYLES, phraseView, roundLines } from "./lines.ts";
 import type { LineHost } from "./lines.ts";
 import {
-  addressRoute, CANT_READ, LOCAL, markKey, parseMarkKey, PHONE_PX, READING, recordQuery, sheetMarks,
-  stepHead, stepSections,
+  addressRoute, CANT_READ, markKey, parseMarkKey, PHONE_PX, READING, recordQuery, sheetMarks,
+  stepCell, stepHead, stepSections,
 } from "./model.ts";
 import type { Context, Section } from "./model.ts";
 import {
@@ -89,6 +89,7 @@ export class RoundsRound extends LitElement {
   #shown = new Set<string>();
   #phone = false;
   #media: MediaQueryList | null = null;
+  #fit = new BoardFit();
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -117,6 +118,11 @@ export class RoundsRound extends LitElement {
     this.#stop = null;
     this.#media?.removeEventListener("change", this.#onMedia);
     document.removeEventListener("visibilitychange", this.#onVisible);
+    this.#fit.stop();
+  }
+
+  protected updated(): void {
+    this.#fit.watch((this.renderRoot as ShadowRoot).querySelector<HTMLElement>(".board"));
   }
 
   #onMedia = (): void => {
@@ -173,7 +179,7 @@ export class RoundsRound extends LitElement {
     const columns = value.columns;
     const opened = () => this.#opened;
     return {
-      unfolded: this.#unfolded, many: false, now: this.#feed?.now() ?? null,
+      unfolded: this.#unfolded, many: false, now: this.#feed?.now() ?? null, duration,
       flip: (key) => {
         if (this.#unfolded.has(key)) this.#unfolded.delete(key);
         else this.#unfolded.add(key);
@@ -192,7 +198,11 @@ export class RoundsRound extends LitElement {
         this.#openStep(now && now.column === step.column && now.stage === step.stage ? null : step);
       },
       isCardOpen: () => false,
-      onName: () => this.#toPage(),
+      onCard: () => this.#toPage(),
+      onSession: () => this.#toPage(),
+      roundSession: () => null,
+      motion: () => null,
+      hasSessions: false,
     };
   }
 
@@ -201,7 +211,7 @@ export class RoundsRound extends LitElement {
   }
 
   #ctx(value: Board): Context {
-    return { today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: LOCAL };
+    return { today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: times, times, duration };
   }
 
   render(): TemplateResult | typeof nothing {
@@ -220,7 +230,7 @@ export class RoundsRound extends LitElement {
     if (round === null) {
       const unreadable = value.unreadable.some((one) => one.name === this.#name);
       return html`<section class="round" data-round=${this.#name}>
-        <p class="dim" data-line="not-open">${unreadable ? CANT_READ_ROUND : notOpenWords(value, this.#name)}</p>
+        <p class="dim" data-line="not-open">${unreadable ? CANT_READ_ROUND : notOpenWords(value, this.#name, times)}</p>
         <div>${link}</div></section>`;
     }
     const questions = questionLines(value, round.name);
@@ -241,7 +251,7 @@ export class RoundsRound extends LitElement {
   #vertical(round: Round, value: Board): TemplateResult {
     return html`<div>${phraseView(round.phrase)}</div>
       <moxi-ui-rail vertical class="vertical" @moxi-rail-mark=${(event: Event) => this.#host(value).onMark(event, round)}>
-        ${sheetMarks(round, value.columns).map((mark) => html`<moxi-ui-mark ${attributes(mark.attributes)}></moxi-ui-mark>`)}
+        ${sheetMarks(round, value.columns, { now: this.#feed?.now() ?? null, duration }).map((mark) => html`<moxi-ui-mark ${attributes(mark.attributes)}></moxi-ui-mark>`)}
       </moxi-ui-rail>`;
   }
 
@@ -251,9 +261,10 @@ export class RoundsRound extends LitElement {
     const read = this.#record?.read ?? null;
     if (read === null) return html`<div class="opened"><p class="dim">${READING}</p></div>`;
     if (read.kind === "failed") return html`<div class="opened"><p class="dim">${read.failure.why}</p></div>`;
-    if (read.kind === "gone") return html`<div class="opened"><p class="dim">${notOpenWords(value, this.#name)}</p></div>`;
+    if (read.kind === "gone") return html`<div class="opened"><p class="dim">${notOpenWords(value, this.#name, times)}</p></div>`;
     const head = stepHead(read.record, null);
-    const { rest, next } = nextApart(stepSections(read.record, this.#ctx(value)));
+    const cell = stepCell(value, { round: this.#name, column: opened.column, stage: opened.stage });
+    const { rest, next } = nextApart(stepSections(read.record, this.#ctx(value), cell));
     return html`<div class="opened" data-part="opened" data-step=${markKey(opened.column, opened.stage)}>
       <div><div class="title">${head.title}</div><div class="dim">${head.sub}</div></div>
       ${rest.map((one) => this.#section(one))}
@@ -284,5 +295,3 @@ declare global {
     [TAG]: RoundsRound;
   }
 }
-
-

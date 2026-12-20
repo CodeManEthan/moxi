@@ -30,6 +30,7 @@ from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from moxi import times
 from moxi.doctor import Row
 from moxi.paths import Layout
 
@@ -87,7 +88,7 @@ def _at(text: Any) -> float | None:
 def _counts(data: Mapping[str, Any]) -> str:
     parts = [f"{data.get('starts', 0)} starts", f"{data.get('crashes', 0)} crashes"]
     if data.get("last_exit") is not None:
-        parts.append(f"last exit {data['last_exit']} at {data.get('last_exit_at')}")
+        parts.append(f"last exit {data['last_exit']} at {times.moment(data.get('last_exit_at'))}")
     return ", ".join(parts)
 
 
@@ -109,7 +110,7 @@ def page_row(data: Mapping[str, Any], *, now: float | None = None,
     warns = []
     crashed = _at(data.get("last_crash_at"))
     if crashed is not None and now - crashed <= CRASH_WINDOW:
-        warns.append(f"crashed at {data['last_crash_at']}"
+        warns.append(f"crashed at {times.moment(data['last_crash_at'])}"
                      + (f" ({reason})" if reason and not in_row else ""))
     sample = data.get("sample") if isinstance(data.get("sample"), Mapping) else None
     warns += health.over_budget(sample, data.get("budget"))

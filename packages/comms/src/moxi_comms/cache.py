@@ -524,13 +524,11 @@ def spoken_span(seconds: float) -> str:
 
 
 def last_turn_clock(age_seconds: float, now: float | None = None) -> str:
-    """The wall-clock time of the last turn, local time: `19:22`, or with the date when
-    it was not today."""
+    """The wall-clock time of the last turn, in the shown zone and clock."""
+    from moxi import times
+
     now = time.time() if now is None else now
-    then = time.localtime(now - age_seconds)
-    if time.strftime("%Y-%m-%d", then) == time.strftime("%Y-%m-%d", time.localtime(now)):
-        return time.strftime("%H:%M", then)
-    return time.strftime("%b %d %H:%M", then)
+    return times.near(now - age_seconds, now=now)
 
 
 def _key_parts(key: str | None) -> tuple:

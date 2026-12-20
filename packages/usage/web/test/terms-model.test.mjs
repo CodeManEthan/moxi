@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { termsSectionPath } from "../src/filter-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 import {
   kindsSection, NONE, OPEN, pricedWords, priceRows, pricesFor, pricesSection, priceWords, savingWords,
   updatedWords, writeWords,
 } from "../src/terms-model.ts";
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 
 const sums = (extra = {}) => ({ requests: 10, input: 0, fresh_input: 0, cache_read: 0, cache_write: 0,
   cache_write_1h: 0, output: 0, tokens: 0, unpriced_tokens: 0, unknown_rows: 0, cost: 0,
@@ -76,8 +78,8 @@ test("a class with tokens no price covers reads at least, and one with none pric
 test("no answer and an answer with no row give no section", () => {
   assert.equal(kindsSection(null), null);
   assert.equal(kindsSection(answer([], {})), null);
-  assert.equal(pricesSection(null, null, "2026-11-08"), null);
-  assert.equal(pricesSection(answer([], {}), null, "2026-11-08"), null);
+  assert.equal(pricesSection(null, null, "2026-11-08", UTC), null);
+  assert.equal(pricesSection(answer([], {}), null, "2026-11-08", UTC), null);
 });
 
 test("the saving sentence says what it stands for and ends as an estimate", () => {
@@ -141,9 +143,9 @@ test("closed prices counts the models priced", () => {
 });
 
 test("the table's date is the link, with its year when another, and Open with none", () => {
-  assert.equal(updatedWords("2026-11-02", "2026-11-08"), "updated Nov 2");
-  assert.equal(updatedWords("2025-12-30", "2026-11-08"), "updated Dec 30, 2025");
-  assert.equal(updatedWords(null, "2026-11-08"), OPEN);
+  assert.equal(updatedWords("2026-11-02", "2026-11-08", UTC), "updated Nov 2");
+  assert.equal(updatedWords("2025-12-30", "2026-11-08", UTC), "updated 2025-12-30");
+  assert.equal(updatedWords(null, "2026-11-08", UTC), OPEN);
 });
 
 test("prices reads the answer's models under their providers, or the table alone", () => {
@@ -159,10 +161,10 @@ test("opened prices has the table once read, the unpriced models and the drawn p
                         { unpriced_models: ["m-x"] });
   const prices = { effective_date: "2026-11-02", rows: 3000, layers: [], overrides: [], problems: [], matched: 0,
                    models: [rate("m-a", { input: 3 })] };
-  const before = pricesSection(report, null, "2026-11-08");
+  const before = pricesSection(report, null, "2026-11-08", UTC);
   assert.equal(before.rows, null);
   assert.equal(before.count, OPEN);
-  const model = pricesSection(report, prices, "2026-11-08");
+  const model = pricesSection(report, prices, "2026-11-08", UTC);
   assert.equal(model.closed, "1 of 2 models priced");
   assert.equal(model.note, "a local price table, not billing data");
   assert.equal(model.count, "updated Nov 2");

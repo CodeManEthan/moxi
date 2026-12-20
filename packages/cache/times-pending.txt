@@ -1,0 +1,6 @@
+packages/cache/src/moxi_cache/cli.py: parts = [f"at {sub['at']:+g}s from expiry"]
+packages/cache/src/moxi_cache/cli.py: parts.append(f"until {sub['until']:+g}s")
+packages/cache/src/moxi_cache/codex.py: return f"{key} (measured on this box, lowered from {span(row.seconds)}{when})"
+packages/cache/web/src/model.ts: return { what: found.at === null ? "Not reading" : `Not reading since ${when(found.at)}`,
+packages/cache/web/src/model.ts: return { what: `Stopped at ${when(found.last as number)}`, line: STOPPED_LINE, copy: WATCH_COMMAND };
+packages/cache/web/src/page.ts: ${row.open ? this.opened(row) : nothing}

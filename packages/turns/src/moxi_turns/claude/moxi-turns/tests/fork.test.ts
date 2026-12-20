@@ -10,7 +10,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { world } from './world'
 import type { World } from './world'
-import { WARM_UP, heldFork, noteForkEnd, ownCall, roundWaitMs, runFork, runRound } from '../hooks/register'
+import { WARM_UP, cancelFork, catchRefusesFork, checkedForkNotice, checkedForkTurn, forkToolGuard, heldFork, holdCheckedForkNotice, noteForkEnd, ownCall, recentFromMessages, roundWaitMs, runFork, runRound } from '../hooks/register'
 import type { Fork, ForkEngine } from '../hooks/register'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -27,6 +27,9 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
     spawns: [] as Json[],
     sends: [] as { to: unknown; text: string }[],
     reports: [] as Json[],
+    acceptReports: Promise.resolve() as Promise<void>,
+    acknowledge: true,
+    decision: 'accepted' as 'accepted' | 'nothing-found' | 'retry' | 'failed' | 'retired',
     spawnAnswer: options.spawn ?? { model: 'm', agentId: 'f1' } as Json | 'throw',
     sendAnswer: options.send ?? { isDelivered: true } as Json | 'throw',
     /** Lets every pending step run. */
@@ -45,8 +48,10 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
     },
     /** A turn.complete in the agent's loop. */
     async end(agentId: string, answer: string, reason = 'answer') {
-      noteForkEnd(s.forks, agentId, { reason, isAborted: reason === 'aborted', answer })
+      const gate = noteForkEnd(s.forks, agentId, { reason, isAborted: reason === 'aborted', answer })
+      if (gate !== undefined) void checkedForkTurn(gate, async () => undefined)
       await this.settle()
+      return gate
     },
     kinds(): string[] {
       return s.reports.map(r => String(r.kind))
@@ -68,14 +73,21 @@ function stand(options: { spawn?: Json | 'throw'; send?: Json | 'throw' } = {}) 
       timers.push(t)
       return { cancel: () => { t.off = true } }
     },
-    report(kind, fields) {
+    async report(kind, fields) {
       s.reports.push({ kind, ...fields })
+      await s.acceptReports
+      return kind === 'fork.done' && s.acknowledge
+        ? { fork: { delivery: fields.delivery, decision: s.decision } }
+        : {}
     },
   }
   return Object.assign(s, {
     /** The endpoint's `fork` line; `roundMs` its bound, when the line carries one. */
     fork(delivery = 'd1', text = 'recall what we said', roundMs?: number): Promise<void> {
       return runFork(engine, s.forks, delivery, text, roundMs)
+    },
+    forkOpts(delivery: string, text: string, opts: { name?: string; fresh?: boolean; dropNotice?: boolean; tools?: string[]; model?: string }): Promise<void> {
+      return runFork(engine, s.forks, delivery, text, undefined, opts)
     },
     /** The endpoint's `fork.continue` line. */
     round(delivery: string, agentId: string, text: string, roundMs?: number): Promise<void> {
@@ -89,7 +101,7 @@ describe('the fork', () => {
     const s = stand()
     const done = s.fork()
     await s.settle()
-    expect(s.spawns).toEqual([{ subagentType: 'fork', prompt: WARM_UP, description: 'subconscious' }])
+    expect(s.spawns).toEqual([{ subagentType: 'fork', prompt: WARM_UP, description: 'fork' }])
     expect(s.reports).toEqual([{ kind: 'fork.started', delivery: 'd1', agent_id: 'f1' }])
     expect(s.sends).toEqual([])
     expect(heldFork(s.forks, 'f1')).toBe(true)
@@ -390,8 +402,8 @@ describe('the fork line through the runner', () => {
     await start($)
     await w.hello()
     w.spawnAnswer = { deny: 'too many agents' }
-    await w.line({ op: 'fork', delivery: 'd1', text: 'recall' })
-    expect(w.spawns).toEqual([{ tool: 'Agent', subagent_type: 'fork', prompt: WARM_UP, description: 'subconscious', run_in_background: true }])
+    await w.line({ op: 'fork', delivery: 'd1', text: 'recall', name: 'recall' })
+    expect(w.spawns).toEqual([{ tool: 'Agent', subagent_type: 'fork', prompt: WARM_UP, description: 'recall', run_in_background: true }])
     expect(forkReports(w)).toEqual([{ kind: 'fork.lost', delivery: 'd1', reason: 'denied: too many agents' }])
   })
 
@@ -447,6 +459,28 @@ describe('the fork line through the runner', () => {
     expect(w.got.filter(g => g.path === '/ask/after-tool').map(g => (g.body.call as Json).agentId)).toEqual(['a9'])
   })
 
+  test('a fork agent\'s calls pass through the tool.call hook by its own list', async ($: E, on) => {
+    const w = world(on)
+    await start($)
+    await w.hello({ guards: [] })
+    await w.line({ op: 'fork.continue', delivery: 'd11', agent_id: 'hookfork1', text: 'go on', tool_list: ['read', 'search'] })
+    w.answers['/ask/guard'] = async (body: Record<string, unknown>) => {
+      const call = body.call as Record<string, unknown>
+      return call.tool === 'Write'
+        ? { ok: true, deny: 'Write is not in this fork\'s tool list', lines: [], broken: [] }
+        : { ok: true, lines: [], broken: [] }
+    }
+    const read = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x', agentId: 'hookfork1' })
+    expect(read.deny).toBeUndefined()
+    const write = await $.tool.call({ tool: 'Write', tool_use_id: 'u2', file_path: '/x', agentId: 'hookfork1' })
+    expect(write).toEqual({ deny: 'Write is not in this fork\'s tool list' })
+    const mainWrite = await $.tool.call({ tool: 'Write', tool_use_id: 'u3', file_path: '/x' })
+    expect(mainWrite.deny).toBeUndefined()
+    expect(w.got.filter(g => g.path === '/ask/guard').map(g => (g.body as Json).guards)).toEqual([['turns.tool-list'], ['turns.tool-list']])
+    expect(w.toolCalls.map(c => c.tool)).toEqual(['Read', 'Write'])
+    await $.turn.complete({ answer: 'found: x', durationMs: 1, isAborted: false, turnId: 'f-t', reason: 'answer', agentId: 'hookfork1' })
+  })
+
   test('the engine\'s notice of a finished round passes through as the engine sent it', async ($: E, on) => {
     const w = world(on)
     await start($)
@@ -482,5 +516,211 @@ describe('the runner\'s own calls (fail closed)', () => {
     expect(heldFork(forks, 'f2')).toBe(false)
     expect(heldFork(forks, undefined)).toBe(false)
     expect(heldFork(forks, '')).toBe(false)
+  })
+})
+
+
+describe('a child fork', () => {
+  test('named by its fork request', async () => {
+    const s = stand()
+    const done = s.forkOpts('d1', 'recall', { name: 'reviewer' })
+    await s.settle()
+    expect(s.spawns).toEqual([{ subagentType: 'fork', prompt: WARM_UP, description: 'reviewer' }])
+    await s.end('f1', 'READY')
+    await s.end('f1', 'two points')
+    await done
+    expect(s.reports.at(-1)).toMatchObject({ kind: 'fork.done', answer: 'two points' })
+  })
+
+  test('a request that names nothing labels the agent with its subagent type', async () => {
+    const s = stand()
+    const forked = s.forkOpts('d1', 'recall', { name: '' })
+    await s.settle()
+    expect(s.spawns).toEqual([{ subagentType: 'fork', prompt: WARM_UP, description: 'fork' }])
+    await s.end('f1', 'READY')
+    await s.end('f1', 'two points')
+    await forked
+    const t = stand()
+    const fresh = t.forkOpts('d2', 'fresh task', { fresh: true })
+    await t.settle()
+    expect(t.spawns).toEqual([{ subagentType: 'general-purpose', prompt: 'fresh task', description: 'general-purpose' }])
+    await t.end('f1', 'fresh answer')
+    await fresh
+  })
+
+  test('a fresh subagent spawns a general subagent with its task and no warm-up', async () => {
+    const s = stand()
+    const done = s.forkOpts('d2', 'fresh task', { name: 'freshy', fresh: true })
+    await s.settle()
+    expect(s.spawns).toEqual([{ subagentType: 'general-purpose', prompt: 'fresh task', description: 'freshy' }])
+    expect(s.sends).toEqual([])
+    await s.end('f1', 'fresh answer')
+    await done
+    expect(s.reports.at(-1)).toMatchObject({ kind: 'fork.done', answer: 'fresh answer' })
+  })
+
+  test('a fresh subagent spawns on its fork request model', async () => {
+    const s = stand()
+    const done = s.forkOpts('d3', 'fresh task', { name: 'freshy', fresh: true, model: 'haiku' })
+    await s.settle()
+    expect(s.spawns).toEqual([{ subagentType: 'general-purpose', prompt: 'fresh task', description: 'freshy', model: 'haiku' }])
+    await s.end('f1', 'fresh answer')
+    await done
+  })
+
+  test('a fork with a tool list keys its guard to its agent id', async () => {
+    const s = stand({ spawn: { model: 'm', agentId: 'toolfork1' } })
+    const done = s.forkOpts('d9', 'recall', { name: 'sub', tools: ['read', 'search'] })
+    await s.settle()
+    expect(forkToolGuard('toolfork1')?.id).toBe('turns.tool-list')
+    expect(forkToolGuard('toolfork1')?.onError).toBe('deny')
+    expect(forkToolGuard('someone-else')).toBeNull()
+    await s.end('toolfork1', 'READY')
+    await s.end('toolfork1', 'found: x')
+    await done
+  })
+
+  test('a lapsed fork keeps its tool-list guard until its own turn ends', async () => {
+    const s = stand({ spawn: { model: 'm', agentId: 'lapsefork1' } })
+    const done = s.forkOpts('d10', 'recall', { name: 'sub', tools: ['read', 'search'] })
+    await s.settle()
+    await s.end('lapsefork1', 'READY')
+    // No answer within the default bound: the round lapses, the agent still runs.
+    await s.advance(120_000)
+    await done
+    expect(forkToolGuard('lapsefork1')?.id).toBe('turns.tool-list')
+    expect(catchRefusesFork([], { tool: 'Write', agentId: 'lapsefork1' })).toBe(true)
+    expect(catchRefusesFork([], { tool: 'Write', agentId: 'someone-else' })).toBe(false)
+    expect(catchRefusesFork([], { tool: 'Write' })).toBe(false)
+    await s.end('lapsefork1', 'a late answer')
+    expect(forkToolGuard('lapsefork1')).toBeNull()
+  })
+
+  test('the recent turns are read from the session messages, oldest first', async () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'q1' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'a1' }] },
+      { role: 'user', content: [{ type: 'text', text: 'q2' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'a2' }] },
+    ]
+    expect(recentFromMessages(messages, 1)).toEqual([['q2', 'a2']])
+    expect(recentFromMessages(messages, 5)).toEqual([['q1', 'a1'], ['q2', 'a2']])
+  })
+
+  test('a tool round stays inside its prompt and final answer', async () => {
+    const messages = [
+      { role: 'user', content: [{ type: 'text', text: 'question' }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'result' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'final answer' }] },
+    ]
+    expect(recentFromMessages(messages, 1)).toEqual([['question', 'final answer']])
+  })
+})
+
+describe('a checked child fork notice', () => {
+  test('its round is marked to drop the engine notice', async () => {
+    const s = stand()
+    const done = s.forkOpts('d3', 'recall', { name: 'sub', dropNotice: true })
+    await s.settle()
+    expect(s.forks.get('f1')?.dropNotice).toBe(true)
+    await s.end('f1', 'READY')
+    await s.end('f1', 'answer')
+    await done
+  })
+
+  test('the engine notice matches even when the engine marks it meta', () => {
+    const text = '<task-notification><task-id>f1</task-id><result>answer</result></task-notification>'
+    expect(checkedForkNotice(text, 'task-notification', new Set(['f1']))).toBe(true)
+    expect(checkedForkNotice('<task-notification><task-id>f10</task-id><result>f1</result></task-notification>', 'task-notification', new Set(['f1']))).toBe(false)
+  })
+
+  test('the runner waits for the endpoint to accept the answer', async () => {
+    let accept = () => {}
+    const accepted = new Promise<void>(resolve => { accept = resolve })
+    const s = stand()
+    s.acceptReports = accepted
+    const done = s.forkOpts('d4', 'fresh task', { fresh: true, dropNotice: true })
+    await s.settle()
+    await s.end('f1', 'answer')
+    let returned = false
+    void done.then(() => { returned = true })
+    await s.settle()
+    expect(returned).toBe(false)
+    expect(s.kinds().at(-1)).toBe('fork.done')
+    accept()
+    await done
+    expect(returned).toBe(true)
+    expect(s.kinds().slice(-2)).toEqual(['fork.done', 'fork.released'])
+  })
+
+  test('a retry is released only after the rejected completion hook returns', async () => {
+    let accept = () => {}
+    const accepted = new Promise<void>(resolve => { accept = resolve })
+    const s = stand()
+    s.acceptReports = accepted
+    s.decision = 'retry'
+    const done = s.forkOpts('d5', 'fresh task', { fresh: true, dropNotice: true })
+    await s.settle()
+    await s.end('f1', 'bad answer')
+    expect(s.kinds().at(-1)).toBe('fork.done')
+    accept()
+    await done
+    expect(s.kinds().slice(-2)).toEqual(['fork.done', 'fork.released'])
+  })
+
+  test('a missing endpoint acknowledgement releases failure, never acceptance', async () => {
+    const s = stand()
+    s.acknowledge = false
+    const done = s.forkOpts('d7', 'fresh task', { fresh: true, dropNotice: true })
+    await s.settle()
+    const gate = await s.end('f1', 'answer')
+    await done
+    expect(await gate?.decision).toBe('failed')
+    expect(s.kinds().slice(-3)).toEqual(['fork.done', 'fork.released', 'fork.lost'])
+  })
+
+  test('a native notice waits for the decision, then it and a late notice are dropped', async () => {
+    let accept = () => {}
+    const accepted = new Promise<void>(resolve => { accept = resolve })
+    const s = stand({ spawn: { model: 'm', agentId: 'notice-1' } })
+    s.acceptReports = accepted
+    const done = s.forkOpts('d6', 'fresh task', { fresh: true, dropNotice: true })
+    await s.settle()
+    const gate = await s.end('notice-1', 'answer')
+    expect(gate).toBeDefined()
+    const text = '<task-notification><task-id>notice-1</task-id><result>answer</result></task-notification>'
+    expect(checkedForkNotice(text, 'task-notification')).toBe(true)
+    let noticeReturned = false
+    const notice = holdCheckedForkNotice(text, 'task-notification')
+    void notice.then(() => { noticeReturned = true })
+    await s.settle()
+    expect(noticeReturned).toBe(false)
+    accept()
+    expect(await notice).toBe(true)
+    await done
+    expect(await holdCheckedForkNotice(text, 'task-notification')).toBe(true)
+  })
+
+  test('an ended invocation stops its running fork and releases its waiter', async () => {
+    const calls: string[] = []
+    let woke = false
+    const $ = {
+      clock: { after: () => ({ cancel() {} }) },
+      tool: { call: async (e: Json) => { calls.push(String(e.task_id)); return { isError: false } } },
+    } as E
+    const fork: Fork = {
+      delivery: 'd1', ends: [], wake: () => { woke = true },
+      dropNotice: true, checking: true,
+    }
+    const forks = new Map<string, Fork>([['f1', fork]])
+    const gate = noteForkEnd(forks, 'f1', {
+      reason: 'answer', isAborted: false, answer: 'answer',
+    })
+    await cancelFork($, forks, 'f1')
+    expect(calls).toEqual(['f1'])
+    expect(woke).toBe(true)
+    expect(forks.get('f1')?.cancelled).toBe('the invocation ended')
+    expect(await gate?.decision).toBe('failed')
   })
 })

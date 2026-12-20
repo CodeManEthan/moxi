@@ -4,19 +4,16 @@ asking the rig's daemon, and no browser."""
 
 from __future__ import annotations
 
-import os
-import sys
 import time
 
 from moxi_dev.testing import PROC_WAIT_S
 import pytest
 
 import roster_kit
+from pty_kit import alive
 from roster_kit import wait_for
 from test_reply_enforcement import PLANNER, REVIEWER, P, R
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 #: The idle time every page server of the test's shell gets, in seconds.
 IDLE_S = 0.5
@@ -34,14 +31,6 @@ def ui_shell_options():
 def at_shell(ui_shell, monkeypatch):
     """The rig's daemon is the one the shell's comms page server asks."""
     roster_kit.point_at(ui_shell, monkeypatch)
-
-
-def alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 def live(data: dict) -> list[str]:

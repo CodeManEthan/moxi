@@ -10,7 +10,7 @@ import pytest
 from conftest import assistant_line, claude_config, write_cache_config, write_transcript
 
 from moxi import cli as umbrella
-from moxi import units
+from moxi import times, units
 from moxi_cache import cli, drift
 
 SID = "aaaaaaaa-1111-4111-8111-111111111111"
@@ -274,9 +274,7 @@ def _reading(tick_at: float, listed_at: float | None, stale_after: float = 30) -
 
 
 def _clock(t: float) -> str:
-    import time
-
-    return time.strftime("%H:%M:%S", time.localtime(t))
+    return times.near(t, now=NOW, show_seconds=True)
 
 
 def _records_dir() -> str:
@@ -358,12 +356,9 @@ def test_stopped_at_the_newest_record_when_that_is_newer_than_its_tick():
 
 
 def test_stopped_on_another_day_names_the_date():
-    import time
-
     then = NOW - 3 * 86400
     _reading(then, then)
-    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(then))
-    assert cli._watcher_line(NOW).startswith(f"the watcher stopped at {stamp}; ")
+    assert cli._watcher_line(NOW).startswith(f"the watcher stopped at {_clock(then)}; ")
 
 
 def test_no_reading_and_no_record_says_no_watcher_is_running():

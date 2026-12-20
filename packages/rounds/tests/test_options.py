@@ -224,8 +224,8 @@ def test_a_ruled_or_withdrawn_question_takes_no_options(rounds, capsys, item, wa
 
     assert fill("--option", C) == 3
     err = capsys.readouterr().err
-    assert f"Q1 is {was}; options are added and retired only while a question is " \
-           "open or parked" in err
+    assert f"Q1 is {was}; options are added and retired, and references added, only " \
+           "while a question is open or parked" in err
     assert "run: moxi rounds show proj-a/a-round" in err
     assert fill("--retire", "a") == 3
     assert logs(rounds) == before

@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { placeTime, parseTargets } from "../src/prompt-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
+
 import {
   againRun, cardAct, leftOutWords, parseRecent, parseRecents, placeWords, postureWords, presetWords, ranWhere, recentBody,
   recentQuery, runsWith, sameDefault,
@@ -55,10 +58,8 @@ test("a recent is drawn by its head as the route gives it and a time of day toda
   const [recent] = parseRecents({ state: "up", recents: [
     { request_id: "r1", at: "2026-11-10T08:20:00Z", head: "  Run the visual regression  ", target: "headless", slot: null }] });
   assert.equal(recent.head, "Run the visual regression");
-  const hour = () => "08:20";
-  const day = () => "Nov 3";
-  assert.equal(placeTime(recent.at, new Date("2026-11-10T12:00:00Z"), hour, day), "08:20");
-  assert.equal(placeTime(recent.at, new Date("2026-11-14T12:00:00Z"), hour, day), "Nov 3");
+  assert.equal(placeTime(recent.at, TIMES, Date.parse("2026-11-10T12:00:00Z") / 1000), "08:20");
+  assert.equal(placeTime(recent.at, TIMES, Date.parse("2026-11-14T12:00:00Z") / 1000), "Nov 10");
 });
 
 test("where a recent ran is said by its target and its slot", () => {

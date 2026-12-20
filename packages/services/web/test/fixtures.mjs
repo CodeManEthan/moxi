@@ -24,6 +24,16 @@ export function timer(fields = {}) {
   });
 }
 
+/** An adopted triggered row: a service another unit's run starts, idle between runs. */
+export function triggered(fields = {}) {
+  return row({
+    id: "services/note", name: "note", form: "adopted", kind: "triggered", doc: "notes a failed run",
+    verdict: { state: "ok", reason: "idle until another unit's run starts it", fix: null, unknown: false, cause: "idle" },
+    state: "inactive", enabled: null, pid: null, since: null, argv: null, unit: "note@tick.service",
+    ...fields,
+  });
+}
+
 /** A module daemon row. */
 export function moduleRow(fields = {}) {
   return row({
@@ -33,5 +43,6 @@ export function moduleRow(fields = {}) {
 }
 
 export function rows(list, fields = {}) {
-  return { state: "up", detail: null, at: "2026-11-03T10:05:00Z", rows: list, problems: [], ...fields };
+  return { state: "up", detail: null, at: "2026-11-03T10:05:00Z", rows: list, problems: [], in_machine_zone: true,
+           ...fields };
 }

@@ -14,9 +14,13 @@ from moxi_dev.testing import PROC_WAIT_S
 from moxi_ui import page
 from moxi_ui.checks import CHECKS_FILE, STALE_AFTER, Checks, read_kept
 
-ROW = {"module": "ui", "name": "shell", "state": "ok", "detail": "running", "fix": None}
+ROW = {"module": "ui", "name": "shell", "state": "ok", "detail": "running", "fix": None,
+       "needs": None}
 FAIL = {"module": "cache", "name": "watcher", "state": "fail", "detail": "not running",
-        "fix": "moxi cache watch"}
+        "fix": "moxi cache watch", "needs": None}
+OFFER = {"module": "ui", "name": "gateway", "state": "off",
+         "detail": "gateway.enabled is off and there is no ui/gateway tunnel entry",
+         "fix": None, "needs": "ui[gateway]"}
 
 
 class _Doctor:
@@ -145,8 +149,40 @@ def test_the_value_has_the_routes_declared_shape(tmp_path):
     assert set(value["rows"][0]) == set(page.CHECKS_SHAPE["rows"].items.items)
     marks = {key: out.mark for key, out in page.CHECKS_SHAPE["rows"].items.items.items()}
     assert marks == {"module": None, "name": "scrub", "state": None, "detail": "redact",
-                     "fix": "redact"}
+                     "fix": "redact", "needs": None}
+    assert page.CHECKS_SHAPE["rows"].items.items["needs"].nullable
     assert page.CHECKS_SHAPE["error"].mark == "redact"
+
+
+@pytest.mark.parametrize("needs, kept", [
+    ("projects", "projects"), ("ui[gateway]", "ui[gateway]"),
+    ("secrets[personal-data]", "secrets[personal-data]"),
+    ("/home/someone/projects", None), ("ui[/tmp/x]", None), ("Projects", None), (3, None),
+    (None, None),
+])
+def test_a_rows_needs_is_kept_only_in_the_cores_form(tmp_path, needs, kept):
+    path = tmp_path / CHECKS_FILE
+
+    async def scene():
+        doctor = _Doctor({"rows": [{**OFFER, "needs": needs}], "error": None})
+        doctor.go.set()
+        checks = Checks(path, run=doctor)
+        checks.ask()
+        await _ended(checks)
+        return checks.value()
+
+    [row] = asyncio.run(scene())["rows"]
+    assert row == {**OFFER, "needs": kept}
+    assert read_kept(path)["rows"] == [row]
+
+
+def test_a_kept_run_from_before_needs_reads_with_none(tmp_path):
+    path = tmp_path / CHECKS_FILE
+    before = {key: value for key, value in FAIL.items() if key != "needs"}
+    path.write_text(json.dumps({"at": "2026-01-01T00:00:00Z", "rows": [before],
+                                "error": None}))
+    assert read_kept(path)["rows"] == [{**before, "needs": None}]
+    assert Checks(path, run=_Doctor()).value()["rows"] == [FAIL]
 
 
 @pytest.mark.parametrize("answer, error", [
@@ -239,11 +275,13 @@ def test_the_gateway_reaches_the_read_and_the_topic_and_gets_no_free_text():
     built = table({"ui": export(page.PAGE)})
     assert built.find("GET", "/m/ui/api/checks") is not None
     assert built.find("POST", "/m/ui/api/checks/run") is None, "the phone starts no run"
-    value = {"at": "2026-01-01T00:00:00Z", "running": False, "rows": [FAIL],
+    value = {"at": "2026-01-01T00:00:00Z", "running": False, "rows": [FAIL, OFFER],
              "error": "moxi doctor ran past 60 s"}
     want = {"at": "2026-01-01T00:00:00Z", "running": False, "error": None,
             "rows": [{"module": "cache", "name": "watcher", "state": "fail",
-                      "detail": None, "fix": None}]}
+                      "detail": None, "fix": None, "needs": None},
+                     {"module": "ui", "name": "gateway", "state": "off",
+                      "detail": None, "fix": None, "needs": "ui[gateway]"}]}
     assert redact(value, shape_data(page.CHECKS_SHAPE), b"k" * 32) == want
     assert "checks" in OWN_TOPICS
     assert own_shapes()["checks"]["items"] == shape_data(page.CHECKS_SHAPE)
@@ -305,6 +343,7 @@ def test_a_shell_runs_the_doctor_once_keeps_it_and_tells_the_topic(ui_shells):
     row = next(r for r in ended["rows"] if r["module"] == "ui" and r["name"] == "shell")
     assert row["detail"].startswith("running"), row
     assert {r["module"] for r in ended["rows"]} > {"ui"}, "the run is of every module"
+    assert all("needs" in r for r in ended["rows"])
     assert session.get("/m/ui/api/checks") == (200, ended), "a new run answers alone"
     on_disk = json.loads((shell.state_dir("ui") / CHECKS_FILE).read_text())
     assert on_disk == {key: ended[key] for key in ("at", "rows", "error")}

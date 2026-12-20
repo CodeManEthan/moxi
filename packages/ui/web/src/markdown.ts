@@ -44,11 +44,11 @@ p, ul, ol, blockquote, pre, table { margin: 0 0 0.8em; }
 ul, ol { padding-left: 1.4em; }
 li > p { margin: 0; }
 li > ul, li > ol { margin: 0.2em 0; }
-code { font-family: var(--moxi-font-mono); font-size: 0.92em; padding: 0 3px; border-radius: 3px;
-       background: var(--moxi-bg-sunken); }
+code { font-family: var(--moxi-font-mono); font-size: 0.92em; padding: 0 3px; border: 1px solid var(--moxi-border);
+       border-radius: 3px; background: var(--moxi-bg-sunken); }
 pre { padding: 10px 12px; overflow: auto; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
       background: var(--moxi-bg-sunken); line-height: 1.45; }
-pre code { padding: 0; background: none; font-size: 12.5px; white-space: pre; }
+pre code { padding: 0; border: 0; background: none; font-size: 12.5px; white-space: pre; }
 blockquote { padding: 0 0 0 12px; border-left: 3px solid var(--moxi-border-strong); color: var(--moxi-text-dim); }
 hr { margin: 1.2em 0; border: 0; border-top: 1px solid var(--moxi-border); }
 table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; font-size: 13px; }

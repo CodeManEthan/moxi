@@ -9,21 +9,59 @@ current `<host>:<port>` and keeps any other mount there; `off` takes out the por
 key and the current host's `Web` and `AllowFunnel` keys for it, and leaves keys under any
 other host. `fail` in the state makes a command fail: `{"apply": {"stderr": "..."}}`, with
 `"after": true` to make the change first and fail after it. `hang` lists commands that
-never answer. Every call is appended to `calls`.
+never answer. Every call is appended to `calls`. Calls at once take turns: each holds a
+lock file beside the state while it reads and writes it.
 """
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
+
+from moxi_dev.testing import console_script
 
 SCRIPT = r'''
 import json, os, sys, time
 from pathlib import Path
 
+# What the fake prints ends lines in `\n` on every system, as tailscale's own output does.
+sys.stdout.reconfigure(newline="\n")
+sys.stderr.reconfigure(newline="\n")
+
 STATE = Path(__file__).with_name("tailscale-state.json")
+
+def lock():
+    """Hold the state's lock until this call ends or `unlock`. A call reads, changes and
+    writes the state whole, so two calls at once would lose one's change, and on Windows
+    the state can't be replaced while another call has it open."""
+    fd = os.open(STATE.with_name("tailscale-state.lock"), os.O_RDWR | os.O_CREAT)
+    if sys.platform != "win32":
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+    import msvcrt
+
+    while True:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return fd
+        except OSError:
+            time.sleep(0.01)
+
+def unlock(fd):
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    os.close(fd)
+
+held = lock()
 state = json.loads(STATE.read_text())
 args = sys.argv[1:]
 state["calls"].append(args)
@@ -49,6 +87,7 @@ def kind():
 what = kind()
 save()
 if what in state.get("hang", []):
+    unlock(held)
     time.sleep(3600)
 fail = state.get("fail", {}).get(what)
 if fail and not fail.get("after"):
@@ -103,6 +142,9 @@ def status(host: str = HOST, **over) -> dict:
 
 
 def this_user() -> str:
+    """The account's name, which the fake gives as its operator user."""
+    if sys.platform == "win32":
+        return getpass.getuser()
     import pwd
 
     return pwd.getpwuid(os.geteuid()).pw_name
@@ -115,9 +157,8 @@ class FakeTailscale:
         self.bin = bin_dir
         self.path = bin_dir / "tailscale-state.json"
         bin_dir.mkdir(parents=True, exist_ok=True)
-        script = bin_dir / "tailscale"
-        script.write_text(f"#!{sys.executable} -IS\n" + SCRIPT)
-        script.chmod(0o755)
+        #: The stand-in's path: `tailscale` on POSIX, `tailscale.exe` on Windows.
+        self.script = console_script(bin_dir, "tailscale", SCRIPT)
         self.save({"status": status(), "prefs": {"OperatorUser": this_user(),
                                                  "ShieldsUp": False, "Hostname": "box"},
                    "serve": {"TCP": {}, "Web": {}, "AllowFunnel": {}}, "fail": {},
@@ -141,6 +182,41 @@ class FakeTailscale:
     @property
     def calls(self) -> list[list[str]]:
         return self.load()["calls"]
+
+    @contextmanager
+    def holding(self):
+        """Hold the state lock the stand-in takes, until the block ends.
+
+        While this holds, a stand-in a caller starts waits in its own lock
+        and never reads or records its call, however long its start takes.
+        The lock is released when the block ends, even when it raises.
+        """
+        lock_path = self.path.with_name("tailscale-state.lock")
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT)
+        try:
+            if sys.platform != "win32":
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                import msvcrt
+
+                while True:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.01)
+            yield
+        finally:
+            if sys.platform == "win32":
+                import msvcrt
+
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            os.close(fd)
 
     def changes(self) -> list[list[str]]:
         """The calls that change config."""

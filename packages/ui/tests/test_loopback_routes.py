@@ -2,7 +2,6 @@
 export, the query and body allowlist, and projection."""
 
 import json
-import sys
 import textwrap
 
 import pytest
@@ -435,7 +434,7 @@ def test_build_table_refuses_a_bad_asset_table(make_package, files, dirs):
         export(page)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need a privilege on Windows")
+@pytest.mark.usefixtures("needs_symlinks")
 def test_build_table_refuses_an_asset_entry_that_is_not_a_file(make_package, tmp_path):
     package = make_package("pagepkg_dangling", ["app.js"])
     (tmp_path / package / "web" / "gone.js").symlink_to(tmp_path / "nowhere.js")
@@ -680,6 +679,15 @@ def test_a_list_of_two_rows_projects_as_format_one():
     assert project({"rows": rows}, SHAPE) == {"rows": [{"n": 1, "name": "a"}, {"n": 2, "name": "b"}]}
     topic = Out("list", items=Out("table", items={"n": Out("int")}))
     assert project([{"n": 1}, {"n": 2, "m": 3}], topic) == [{"n": 1}, {"n": 2}]
+
+
+def test_a_table_can_declare_one_shape_for_data_keys():
+    shape = Out("table", items=Out("string"))
+    assert project({"claude": "Claude Code", "copilot": "Copilot CLI"}, shape,
+                   strict=True) == {"claude": "Claude Code", "copilot": "Copilot CLI"}
+    with pytest.raises(ProjectionError) as err:
+        project({"claude": 1}, shape, strict=True)
+    assert err.value.path == "claude"
 
 
 def test_a_declared_nullable_key_keeps_its_null():

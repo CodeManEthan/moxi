@@ -2,7 +2,7 @@
 tab, the gap before the closable ones, the `moxi-tab-select` and `moxi-tab-close` events
 for a click and for the keys, the one tab stop, the arrow keys with Home and End, where the
 focus goes once a tab is closed, the end and action slots, scrolling when the tabs don't
-fit, and the accent on the selected tab only.
+fit and the fade on an edge with tabs past it, and the accent on the selected tab only.
 
 The strips are put in the shell's panel by the test: the element is the client's, so no
 module's page is needed to draw one."""
@@ -13,6 +13,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
+from moxi_ui.testing.browser import tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -164,17 +165,17 @@ def test_the_strip_is_one_tab_stop_at_the_selected_tab(ui_page):
     tabs[2][0]["selected"] = ""
     _place(ui_page, tabs, slots=[("action", "button", "+ Open…")])
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert _focused(ui_page) == "t-2"
     # The next stop is past the tabs, the strip's own slotted button.
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     expect(ui_page.get_by_role("button", name="+ Open…")).to_be_focused()
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     assert _focused(ui_page) == "t-2"
     # With none selected, the first tab is the stop.
     ui_page.locator("#t-2").evaluate("(node) => node.removeAttribute('selected')")
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert _focused(ui_page) == "t-0"
 
 
@@ -188,7 +189,7 @@ def test_hiding_or_showing_a_tab_moves_the_tab_stop_the_arrows_and_the_gap(ui_pa
     hide("t-0", hidden=True)
     expect(ui_page.get_by_role("tab")).to_have_count(5)
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert _focused(ui_page) == "t-1"
     ui_page.keyboard.press("ArrowLeft")
     assert _focused(ui_page) == "t-5"
@@ -202,7 +203,7 @@ def test_hiding_or_showing_a_tab_moves_the_tab_stop_the_arrows_and_the_gap(ui_pa
     hide("t-0", hidden=False)
     hide("t-2", hidden=False)
     ui_page.get_by_role("button", name="Before").focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert _focused(ui_page) == "t-0"
     ui_page.keyboard.press("ArrowRight")
     ui_page.keyboard.press("ArrowRight")
@@ -322,6 +323,24 @@ def test_tabs_that_dont_fit_scroll_and_the_action_and_end_slots_stay_in_view(ui_
     ui_page.mouse.wheel(0, 200)
     ui_page.wait_for_function("(at) => document.getElementById('s').shadowRoot"
                               ".querySelector('.list').scrollLeft > at", arg=at)
+
+
+def test_the_end_edge_doesnt_fade_on_whole_pixel_readings_with_the_last_tab_in_view(ui_page):
+    many = [({"key": f"k{i}", "selected": ""} if i == 0 else {"key": f"k{i}"}, f"View {i}") for i in range(14)]
+    _place(ui_page, many, width=420)
+    ui_page.get_by_role("tab", name="View 0").focus()
+    ui_page.keyboard.press("End")
+    assert _shows(ui_page, "t-13")
+    # With the last tab scrolled flush to the end, the list reads as WebKit gives it, in
+    # whole pixels: 791 + 230 falls 1 short of 1022 by rounding alone, and nothing is past
+    # the end edge.
+    _scroller(ui_page).evaluate("""(list) => {
+      for (const [name, value] of [["scrollLeft", 791], ["clientWidth", 230], ["scrollWidth", 1022]]) {
+        Object.defineProperty(list, name, { configurable: true, get: () => value, set: () => {} });
+      }
+      list.dispatchEvent(new Event("scroll"));
+    }""")
+    expect(_scroller(ui_page)).to_have_class(re.compile(r"^(?=.*\bmore-before\b)(?!.*\bmore-after\b)"))
 
 
 def test_a_closable_tab_is_cut_at_its_widest_and_shrinks_to_its_narrowest(ui_page):

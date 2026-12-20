@@ -1,11 +1,14 @@
 """Reading one source's records: `records`, `records_back`, `last_request`,
 `records_since` and `window`.
 
-Every read takes a `Source` (or a listing entry, which also bounds the read at the size the
-listing saw) and returns its records with the session's `Header` from the same snapshot: a
-file read takes the size from the open handle once and reads no byte past it, and an
-OpenCode read runs in one read transaction. A read that cannot open or read its source
-raises `Unreadable`; it never stands for an empty read.
+Every read takes a `Source` (or a listing entry, a hit or a `locate` result, which also
+bounds the read at the size it carries) and returns its records with the session's `Header`
+from the same snapshot: a file read takes the size from the open handle once and reads no
+byte past it, and an OpenCode read runs in one read transaction. A read that cannot open or
+read its source raises `Unreadable`; it never stands for an empty read. While sessions'
+config names a cut list, every read stops at its entry's byte, from the file the entry
+checks out at, and one the list doesn't hold or whose entry no longer checks out raises
+`Unreadable` with why (`source.unpack`).
 
 * `records` streams every record forward, one line or one message at a time.
 * `records_back` maps the newest lines first, for a question about the end of a session.
@@ -33,7 +36,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import json
 import os
 from collections import deque
@@ -42,19 +44,22 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import claude, codex
+from moxi import files
+
+from . import antigravity, claude, codex, cowork, grok, muse, pi
 from .errors import Unreadable
 from .reader import LIMIT, START, read_back
-from .shape import CLAUDE, CODEX, OPENCODE, UNKNOWN, Marker, Record, Request, known
-from .source import Header, Source, file_header, opencode_header, unpack
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE, PI, UNKNOWN,
+                    Marker, Record, Request, known)
+from .source import Header, Source, file_header, opencode_header, sessions_root_of, unpack
 
 #: The cursor format this reader writes. A cursor with a newer version is refused, and
 #: one with an older version restarts the read.
 CURSOR_VERSION = 1
 
 #: How many bytes from a file's start the cursor's fingerprint covers (fewer while the
-#: file is shorter).
-FINGERPRINT_BYTES = 4096
+#: file is shorter): the core reader's head.
+FINGERPRINT_BYTES = files.HEAD_BYTES
 
 #: The backward read's block and byte limit, and `window`'s limit.
 BLOCK = 65536
@@ -255,16 +260,18 @@ class LastRequest:
 class Batch:
     """One `records_since` call.
 
-    * `records`: the records new since the cursor, in order. Only requests ever come
-      again: a request a later line adds to, or (OpenCode) every record of a message read
-      again; the caller replaces them by `request_id` (OpenCode: by `request_id`,
-      `call_id` or `at`).
+    * `records`: the records new since the cursor, in order. Only requests and skill
+      loads ever come again: a request a later line adds to, a load a later line gives
+      its outcome or folder, or (OpenCode) every record of a message read again; the
+      caller replaces them by `request_id` (a load: by its `id`; OpenCode: by
+      `request_id`, `call_id` or `at`).
     * `cursor`: the opaque cursor to hand back next time.
     * `reset`: true when the caller must drop what it holds for the source: the cursor
       could not be trusted, or the file was rewritten, and the read started over.
-    * `complete`: false when `max_bytes` stopped the batch with complete lines left. An
-      unterminated last line is left for a later call and does not make a batch
-      incomplete.
+    * `complete`: whether the call read every complete line the source holds: false when
+      `max_bytes` stopped it with complete lines left. An unterminated last line is left
+      for a later call and does not make a batch incomplete, and neither does a Grok or
+      Muse prompt held at the file's end because no line has named its turn yet.
     * `closed`: the keys of requests an earlier batch handed on with `final` false that
       this batch saw end. A key this batch yields is never also in `closed`.
     * `gone`: OpenCode only, at least how many message rows read earlier are gone; None
@@ -336,14 +343,46 @@ class Window:
 
 # --- the forward read ----------------------------------------------------------------------
 
+#: The file mapper each harness uses; OpenCode maps database rows in its snapshot.
+MAPPERS = {CLAUDE: claude.Mapper, CODEX: codex.Mapper, OPENCODE: None, MUSE: muse.Mapper,
+           GROK: grok.Mapper, ANTIGRAVITY: antigravity.Mapper, PI: pi.Mapper}
+#: The feed kind each harness uses; OpenCode feeds database rows rather than file lines.
+FEEDS = {CLAUDE: "file", CODEX: "file", OPENCODE: "database", MUSE: "file",
+         GROK: "file", ANTIGRAVITY: "file", PI: "file"}
+
 def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, prompt_id: str | None = None, open_key: str | None = None,
-            state: codex.State | None = None):
-    if source.harness == CLAUDE:
+            state: codex.State | None = None, loads: claude.SkillLoads | None = None,
+            linked: bool = False, provider: Any = None):
+    """The mapper for one read of `source`. `linked` marks a whole forward read: only it
+    hands Antigravity's mapper the transcript's path, so only it reads the subagent
+    tracking files beside it."""
+    mapper = MAPPERS[source.harness]
+    if mapper is claude.Mapper:
+        if cowork.is_audit_source(source):
+            return cowork.AuditMapper(session_id=source.session_id, agent_id=source.agent_id,
+                                      keep_raw=keep_raw, prompt_id=prompt_id, open_key=open_key,
+                                      kinds=wanted)
         return claude.Mapper(session_id=source.session_id, agent_id=source.agent_id,
                              keep_raw=keep_raw, prompt_id=prompt_id, open_key=open_key,
-                             kinds=wanted)
-    return codex.Mapper(session_id=source.session_id, agent_id=source.agent_id,
-                        keep_raw=keep_raw, state=state)
+                             kinds=wanted, loads=loads)
+    if mapper is codex.Mapper:
+        return codex.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                            keep_raw=keep_raw, state=state, kinds=wanted,
+                            sessions_root=sessions_root_of(source.path))
+    if mapper is antigravity.Mapper:
+        return antigravity.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                                  keep_raw=keep_raw, path=source.path if linked else None)
+    if mapper is muse.Mapper:
+        return muse.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                           keep_raw=keep_raw, provider=provider)
+    if mapper is grok.Mapper:
+        return grok.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                           keep_raw=keep_raw)
+    if mapper is pi.Mapper:
+        # The path lets a read that starts past line 1 read the head a fork is read by.
+        return pi.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                         keep_raw=keep_raw, path=source.path)
+    raise ValueError("OpenCode records come from database rows")
 
 
 def _skipper(source: Source, mapper: Any,
@@ -354,7 +393,10 @@ def _skipper(source: Source, mapper: Any,
         return None
     if source.harness == CLAUDE:
         return mapper.skip
-    return lambda raw: not codex.needs_decode(raw, wanted, legacy=mapper.state.legacy)
+    if source.harness in (MUSE, GROK, ANTIGRAVITY, PI):
+        return None
+    return lambda raw: (not mapper.busy
+                        and not codex.needs_decode(raw, wanted, legacy=mapper.state.legacy))
 
 
 def _feed(source: Source, mapper: Any, data: bytes, wanted: frozenset[str] | None, *,
@@ -366,15 +408,17 @@ def _feed(source: Source, mapper: Any, data: bytes, wanted: frozenset[str] | Non
         if source.harness == CLAUDE:
             if mapper.skip(data):
                 return []
-        elif not codex.needs_decode(data, wanted, legacy=mapper.state.legacy):
+        elif source.harness == CODEX and not mapper.busy and not codex.needs_decode(
+                data, wanted, legacy=mapper.state.legacy):
             return []
     return mapper.feed(data, line=line, offset=offset, unterminated=unterminated)
 
 
 def _file_records(source: Source, handle: BinaryIO, end: int,
-                  wanted: frozenset[str] | None, *, keep_raw: bool) -> Iterator[Record]:
+                  wanted: frozenset[str] | None, *, keep_raw: bool,
+                  linked: bool = False) -> Iterator[Record]:
     try:
-        mapper = _mapper(source, keep_raw=keep_raw, wanted=wanted)
+        mapper = _mapper(source, keep_raw=keep_raw, wanted=wanted, linked=linked)
         handle.seek(0)
         offset = 0
         number = 0
@@ -434,7 +478,9 @@ def records(source: Any, *, kinds: Iterable[str] | None = None,
         return Read(OPENCODE, _Once(value=opencode_header(src, row)), stream(), snap.close)
     handle, st, end = _open(src, bound)
     return Read(src.harness, _Once(_lazy_header(src, st.st_dev, st.st_ino, end)),
-                _file_records(src, handle, end, wanted, keep_raw=keep_raw), handle.close)
+                _file_records(src, handle, end, wanted, keep_raw=keep_raw,
+                              linked=wanted is None or "unmapped" in wanted),
+                handle.close)
 
 
 # --- the backward read ---------------------------------------------------------------------
@@ -632,6 +678,65 @@ class _ClaudeBack:
             yield from self.run(segment, len(segment) if newest is None else newest)
 
 
+class _AuditBack:
+    """Cowork `audit.jsonl` lines, newest first, to records, newest first."""
+
+    def __init__(self, source: Source, wanted: frozenset[str] | None, *, keep_raw: bool,
+                 numbers: _LineNumbers):
+        self.source = source
+        self.wanted = wanted
+        self.keep_raw = keep_raw
+        self.numbers = numbers
+        self.seen: set[str] = set()
+        self.ended_newer = False
+
+    def _map(self, raw: bytes, at_line: int | None, offset: int, prompt: str | None,
+             *, unterminated: bool):
+        return cowork.audit_line_records(raw, position={"line": at_line, "offset": offset},
+                                         session_id=self.source.session_id,
+                                         agent_id=self.source.agent_id, prompt_id=prompt,
+                                         keep_raw=self.keep_raw, unterminated=unterminated)
+
+    def run(self, segment: list[tuple[bytes, bool, int]]) -> list[Record]:
+        lines = []
+        prompt = None
+        for raw, unterminated, offset in reversed(segment):
+            before = prompt
+            pending, recs, prompt = self._map(raw, None, offset, prompt,
+                                              unterminated=unterminated)
+            if pending is not None and _unnumbered(pending[4]):
+                pending, recs, prompt = self._map(raw, self.numbers.number(offset), offset,
+                                                  before, unterminated=unterminated)
+            lines.append((pending, recs))
+        out: list[Record] = []
+        for pending, recs in reversed(lines):
+            if pending is not None:
+                req_id = pending[4]
+                if req_id not in self.seen:
+                    self.seen.add(req_id)
+                    out.append(cowork.audit_build_request(pending, final=self.ended_newer))
+                self.ended_newer = True
+            out.extend(reversed(recs))
+        return out
+
+    def first(self, raw: bytes, *, unterminated: bool) -> tuple[Record, ...]:
+        pending, recs, _ = self._map(raw, 1, 0, None, unterminated=unterminated)
+        out = list(recs)
+        if pending is not None:
+            out.insert(0, cowork.audit_build_request(pending, final=True))
+        return tuple(out)
+
+    def records(self, lines: Iterator) -> Iterator[Record]:
+        segment: list = []
+        for item in lines:
+            segment.append(item)
+            if cowork.is_audit_turn_start(item[0], agent_id=self.source.agent_id) is not None:
+                yield from self.run(segment)
+                segment = []
+        if segment:
+            yield from self.run(segment)
+
+
 class _CodexBack:
     """Codex lines, newest first, to records, newest first, each run mapped forward from
     the state after line 1.
@@ -712,9 +817,121 @@ def _filtered(records: Iterable[Record], wanted: frozenset[str] | None) -> Itera
                 yield record
 
 
+def _loads_forward(src: Source, end: int, *, keep_raw: bool) -> list[Record]:
+    """A file's skill loads up to `end`, read forward, newest first by position. A load
+    needs every line before it (the ids read so far, a held call, a fork's opening line,
+    Codex's skill list), so a backward read takes them from a forward one."""
+    try:
+        handle = open(src.path, "rb")
+    except OSError as exc:
+        raise _cannot(src, exc) from exc
+    loads = list(_file_records(src, handle, end, frozenset({"skill_load"}),
+                               keep_raw=keep_raw))
+    loads.sort(key=lambda r: r.at.get("offset", 0), reverse=True)
+    return loads
+
+
+def _merged(loads: list[Record], others: Iterator[Record]) -> Iterator[Record]:
+    """Loads (newest first) placed among a backward read's records by their offset, each
+    load ahead of the records of its own line."""
+    at = 0
+    for record in others:
+        offset = record.at.get("offset")
+        while at < len(loads) and offset is not None \
+                and loads[at].at.get("offset", 0) >= offset:
+            yield loads[at]
+            at += 1
+        yield record
+    yield from loads[at:]
+
+
+def _muse_provider_before(src: Source, *, window_start: int, block: int,
+                          fallback: Any) -> Any:
+    """The Muse provider in force at `window_start`: the newest provider line before
+    it, or `fallback` (the header's provider) when there is none.
+
+    The scan reads backward in `block`-byte blocks and stops at the first
+    `run.model.configured` or `runtime.session.metadata` line whose record names a
+    provider, so in a session whose runs configure their model it stops just before
+    the window; only a session with no such line before the window is scanned back
+    to its start, where the fallback applies anyway.
+    """
+    if window_start <= 0:
+        return fallback
+    try:
+        scan = read_back(src.path, block=block, limit=window_start,
+                         end=window_start, offsets=True)
+    except OSError as exc:
+        raise _cannot(src, exc) from exc
+    try:
+        for raw, _unterminated, _offset in scan:
+            if b"run.model.configured" not in raw \
+                    and b"runtime.session.metadata" not in raw:
+                continue
+            try:
+                entry = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(entry, dict) \
+                    or entry.get("payload_type") not in (
+                        "run.model.configured", "runtime.session.metadata"):
+                continue
+            payload = entry.get("payload")
+            record = payload.get("record") if isinstance(payload, dict) else None
+            provider = record.get("provider_id") if isinstance(record, dict) else None
+            if isinstance(provider, str):
+                return provider
+    finally:
+        scan.close()
+    return fallback
+
+
 def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
                block: int, limit: int, read_head: bool, keep_raw: bool) -> Back:
+    if src.harness in (MUSE, GROK, ANTIGRAVITY, PI):
+        try:
+            reader = read_back(src.path, block=block, limit=limit, end=end, offsets=True)
+        except OSError as read_exc:
+            raise _cannot(src, read_exc) from read_exc
+        header = _Once(_lazy_header(src, reader.stat.st_dev, reader.stat.st_ino, reader.size))
+        numbers = _LineNumbers(src, reader.size)
+        back = Back(src.harness, header, iter(()), () if read_head else None,
+                    closer=reader.close)
+
+        def simple_stream() -> Iterator[Record]:
+            try:
+                lines = list(reader)
+                provider = None
+                if src.harness == MUSE and reader.ended != START:
+                    # The limit stopped before line 1, so the mapper never meets
+                    # the lines that name the provider; seed it with the provider
+                    # in force at the window's first line.
+                    fallback = header.get().extra.get("provider_id")
+                    provider = _muse_provider_before(
+                        src, window_start=min(
+                            (offset for _raw, _unterminated, offset in lines),
+                            default=0),
+                        block=block, fallback=fallback) if lines else fallback
+                mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted,
+                                 provider=provider)
+                mapped: list[Record] = []
+                for raw, unterminated, offset in reversed(lines):
+                    mapped.extend(mapper.feed(raw, line=numbers.number(offset),
+                                              offset=offset, unterminated=unterminated))
+                mapped.extend(mapper.finish())
+                yield from _filtered(reversed(mapped), wanted)
+                back.ended = reader.ended
+            except OSError as exc:
+                raise _cannot(src, exc) from exc
+            finally:
+                reader.close()
+
+        back._records = simple_stream()
+        return back
     _refuse_compressed(src)
+    if wanted is not None and "skill_load" in wanted:
+        return _file_back_loads(src, end=end, wanted=wanted, block=block, limit=limit,
+                                read_head=read_head, keep_raw=keep_raw)
     codex_file = src.harness == CODEX
     try:
         reader = read_back(src.path, block=block, limit=limit, read_head=read_head or codex_file,
@@ -740,10 +957,19 @@ def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
             first = tuple(_filtered(line_one, wanted)) if reader.first is not None else None
         else:
             tail = tuple(_filtered(reversed(line_one), wanted))
-    else:
-        mapper = _ClaudeBack(src, wanted, keep_raw=keep_raw, numbers=numbers)
+    elif cowork.is_audit_source(src):
+        audit_mapper = _AuditBack(src, wanted, keep_raw=keep_raw, numbers=numbers)
+        mapper = audit_mapper
         if read_head and reader.first is not None:
-            first = tuple(_filtered(mapper.first(reader.first, unterminated=first_open), wanted)) \
+            first = tuple(_filtered(audit_mapper.first(
+                reader.first, unterminated=first_open), wanted)) \
+                if reader.first.strip() else ()
+    else:
+        claude_mapper = _ClaudeBack(src, wanted, keep_raw=keep_raw, numbers=numbers)
+        mapper = claude_mapper
+        if read_head and reader.first is not None:
+            first = tuple(_filtered(claude_mapper.first(
+                reader.first, unterminated=first_open), wanted)) \
                 if reader.first.strip() else ()
 
     back = Back(src.harness, header, iter(()), first, closer=reader.close)
@@ -763,6 +989,37 @@ def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
     return back
 
 
+def _file_back_loads(src: Source, *, end: int | None, wanted: frozenset[str], block: int,
+                     limit: int, read_head: bool, keep_raw: bool) -> Back:
+    """`_file_back` for a read that asks for skill loads: the other kinds backward as
+    always, the loads from a forward read of the whole file, merged by position."""
+    others = wanted - {"skill_load"}
+    back = _file_back(src, end=end, wanted=others or frozenset({"request"}), block=block,
+                      limit=limit, read_head=read_head, keep_raw=keep_raw)
+    size = end
+    if size is None:
+        try:
+            size = os.stat(src.path).st_size
+        except OSError as exc:
+            back.close()
+            raise _cannot(src, exc) from exc
+    try:
+        loads = _loads_forward(src, size, keep_raw=keep_raw)
+    except BaseException:
+        back.close()
+        raise
+    inner = back._records
+    if not others:
+        if back.first is not None:
+            back.first = ()
+        back.close()
+        back._records = iter(loads)
+        back.ended = START
+        return back
+    back._records = _merged(loads, inner)
+    return back
+
+
 def records_back(source: Any, *, kinds: Iterable[str] | None = None, block: int = BLOCK,
                  limit: int = BACK_LIMIT, read_head: bool = False, keep_raw: bool = False) -> Back:
     """The source's records, newest first, read backward from its end in `block`-byte
@@ -770,11 +1027,20 @@ def records_back(source: Any, *, kinds: Iterable[str] | None = None, block: int 
     line.
 
     A Claude request's `final` is true when a newer line belongs to another request or ends
-    the turn. With `read_head`, line 1 is read first and its records are `Back.first`. An
+    the turn. A Muse request carries the provider a whole read gives it even when `limit`
+    stops the read before line 1: the seed is the newest provider line before the window
+    (the head's metadata line, or a later model-configured line), with the header's
+    provider when there is none.
+    With `read_head`, line 1 is read first and its records are `Back.first`. An
     unterminated last line that does not decode is a `malformed` record with
     `unterminated` true. An OpenCode session is read whole, in one read transaction, and
     its records come in the exact reverse of a forward read's order. Raises Unreadable
     when the source cannot be opened or read.
+
+    Skill loads come only when `kinds` names `skill_load`. A load needs every line
+    before it, so a file's loads are read forward over the whole file, past `limit`, and
+    placed newest first among the other records by their offset; each comes once, as a
+    whole forward read gives it, `at` with its line number.
     """
     src, bound = unpack(source)
     wanted = _wanted(kinds)
@@ -792,9 +1058,11 @@ def _opencode_back(src: Source, wanted: frozenset[str] | None, *, read_head: boo
         row = snap.session(session_id)
         snap.require("message", "part")
         agent_id = snap._agent_id(session_id)
+        skill_loads = wanted is not None and "skill_load" in wanted
         messages = [list(_filtered(oc.message_records(message, snap._parts(message[0]),
                                                       agent_id=agent_id,
-                                                      keep_raw=keep_raw), wanted))
+                                                      keep_raw=keep_raw,
+                                                      skill_loads=skill_loads), wanted))
                     for message in snap._messages(session_id)]
     first = None
     if read_head:
@@ -900,6 +1168,14 @@ def _file_cursor(obj: dict, harness: str) -> dict | None:
         if not (_optional_str(obj.get("prompt_id", 0)) and _optional_str(
                 obj.get("open_key", 0))):
             return None
+        out = dict(obj)
+        out["loads"] = claude.SkillLoads.from_json(obj.get("loads"))
+        return out
+    if harness == MUSE:
+        if not _optional_str(obj.get("provider", 0)):
+            return None
+        return dict(obj)
+    if harness in (GROK, ANTIGRAVITY, PI):
         return dict(obj)
     try:
         state = codex.State.from_json(obj.get("state"))
@@ -922,14 +1198,35 @@ def records_since(source: Any, cursor: str | None = None, *,
 
     A file: a batch never hands back a line an earlier batch read, and an append never
     reads as a rewrite. A file smaller than the size the cursor saw, another file at the
-    path (its `dev` and `ino`), or other bytes at its start (a hash over up to its first
-    4 KiB) is a rewrite: the read starts over with `reset` true. An unterminated last line
-    is left for a later call. `max_bytes` bounds one call, but a call always reads at
-    least one complete line. With nothing new, the call is one stat and one 4 KiB read.
+    path (its `dev` and `ino`; an `ino` that reads 0 on either side is unknown and leaves
+    it to the other checks), or other bytes at its start (a hash over up to its first
+    4 KiB) is a rewrite: the read starts over with `reset` true. The file is read through
+    the core's `files.open_onward`. An unterminated last line is left for a later call.
+    `max_bytes` bounds one call, but a call always reads at least one complete line. With
+    nothing new, the call is one stat and one 4 KiB read.
+
+    A Grok or Muse prompt comes with the turn a later line names. A file that ends before
+    that line gives a `complete` batch without the prompt and the lines after it, and a
+    cursor that points at the prompt, so they come from the call that meets the turn.
+    `max_bytes` doesn't end a call while a prompt is held: the call reads on until the
+    prompt is released or the file ends. So every call either is `complete` or hands back
+    a cursor further on, and a caller that reads until `complete` ends.
 
     A Claude request no later line has ended comes with `final` false; if a later batch
     reads more lines of it, that batch hands it on again, and if a later batch sees it
     end, `closed` names it. A Codex request is one line and always `final`.
+
+    Skill loads come only when `kinds` names `skill_load`. A load whose outcome or folder
+    a later line gives comes with `final` false, and again, whole, from the batch that
+    reads that line. The cursor carries what a load needs from the lines before it, so
+    a read resumed from a cursor gives the loads a whole read gives. A Claude or Codex
+    cursor written by a read that did not ask for loads holds none of that, so a read
+    asking for them from it starts over, with `reset` true. A Cowork `audit.jsonl` log
+    gives no loads, so its cursor is kept.
+
+    A Muse cursor carries the session's provider, so a resumed batch's requests carry
+    the provider a whole read gives; a Muse cursor that holds none starts over, with
+    `reset` true.
 
     OpenCode: the source is the database, and the session when `session_id` is set (None
     reads the whole database). A batch returns, whole, every message new or changed since
@@ -946,81 +1243,109 @@ def records_since(source: Any, cursor: str | None = None, *,
     fields = _file_cursor(obj, src.harness) if obj is not None else None
     if obj is not None and fields is None:
         reset = True
-    handle, st, end = _open(src, bound)
-    with handle:
-        try:
-            return _file_since(src, handle, st, end, fields, reset=reset, cursor=cursor, wanted=wanted,
-                               max_bytes=max_bytes, keep_raw=keep_raw)
-        except OSError as exc:
-            if isinstance(exc, Unreadable):
-                raise
-            raise _cannot(src, exc) from exc
+    if (fields is not None and src.harness == CLAUDE and wanted is not None
+            and "skill_load" in wanted and fields["loads"] is None
+            and not cowork.is_audit_source(src)):
+        # The cursor was read without loads, so it holds none of the state a load needs
+        # from the lines before it: the read starts over. An audit log gives no loads, so
+        # its cursor never holds any and is kept.
+        fields, reset = None, True
+    if (fields is not None and src.harness == CODEX and wanted is not None
+            and "skill_load" in wanted and not fields["state"].loads_tracked):
+        # A cursor read without loads holds none of the load state (skill list, fork
+        # flags, open calls). Start at the beginning when a caller first adds the kind.
+        fields, reset = None, True
+    _refuse_compressed(src)
+    mark = None if fields is None else files.Mark(
+        fields["dev"], fields["ino"], fields["size"], fields["offset"], fields["fp_len"],
+        fields["fp"], 0, "")
+    try:
+        with files.open_onward(src.path, mark, bound=bound) as onward:
+            return _file_since(src, onward, fields, reset=reset, cursor=cursor,
+                               wanted=wanted, max_bytes=max_bytes, keep_raw=keep_raw)
+    except OSError as exc:
+        if isinstance(exc, Unreadable):
+            raise
+        raise _cannot(src, exc) from exc
 
 
-def _file_since(src: Source, handle: BinaryIO, st: os.stat_result, end: int,
-                fields: dict | None, *, reset: bool, cursor: str | None,
-                wanted: frozenset[str] | None, max_bytes: int | None,
+def _file_since(src: Source, onward: files.Onward, fields: dict | None, *, reset: bool,
+                cursor: str | None, wanted: frozenset[str] | None, max_bytes: int | None,
                 keep_raw: bool) -> Batch:
-    head = handle.read(min(FINGERPRINT_BYTES, end))
-    if fields is not None:
-        same = ((st.st_dev, st.st_ino) == (fields["dev"], fields["ino"])
-                and end >= fields["size"]
-                and hashlib.sha256(head[:fields["fp_len"]]).hexdigest() == fields["fp"])
-        if not same:
-            fields, reset = None, True
+    """The batch read onward from the cursor's `fields`, through the core's forward
+    reader. The reader checks the file is the one the cursor was read from (its `dev` and
+    `ino`, where neither reads 0; its size; the hash of its head) and otherwise reads it
+    from the start, with `reset` true."""
+    st, end = onward.stat, onward.end
+    if fields is not None and not onward.same:
+        fields, reset = None, True
     if fields is not None and end == fields["size"] and fields["complete"]:
         return Batch(records=(), cursor=cursor, reset=False, complete=True, closed=(),
                      gone=None, header=None)
 
     if fields is None:
-        offset, number = 0, 0
+        number = 0
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
     elif src.harness == CLAUDE:
-        offset, number = fields["offset"], fields["line"]
+        number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, prompt_id=fields.get("prompt_id"),
-                         open_key=fields.get("open_key"))
-    else:
-        offset, number = fields["offset"], fields["line"]
+                         open_key=fields.get("open_key"), loads=fields["loads"])
+    elif src.harness == CODEX:
+        number = fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, state=fields["state"])
+    elif src.harness == MUSE:
+        number = fields["line"]
+        mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted,
+                         provider=fields.get("provider"))
+    else:
+        number = fields["line"]
+        mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
 
     out: list[Record] = []
-    taken = 0
-    complete = True
-    handle.seek(offset)
     # The loop is the whole cost of a long read, so the per-line steps are bound once.
-    readline, feed = handle.readline, mapper.feed
+    # The reader yields complete lines only, leaving one still being written for later.
+    feed = mapper.feed
     skip = _skipper(src, mapper, wanted)
-    while offset < end:
-        data = readline(end - offset)
-        if not data or not data.endswith(b"\n"):
-            break                                  # a line still being written
-        if max_bytes is not None and taken and taken + len(data) > max_bytes:
-            complete = False
+    holds = src.harness in (GROK, MUSE)
+    lines = onward.lines(max_bytes=max_bytes)
+    while True:
+        for start, data in lines:
+            number += 1
+            if skip is not None and skip(data):
+                continue
+            got = feed(data, line=number, offset=start)
+            if got:
+                out.extend(got if wanted is None else [r for r in got if r.kind in wanted])
+        if onward.complete or not (holds and mapper.held):
             break
-        number += 1
-        start, offset = offset, offset + len(data)
-        taken += len(data)
-        if skip is not None and skip(data):
-            continue
-        got = feed(data, line=number, offset=start)
-        if got:
-            out.extend(got if wanted is None else [r for r in got if r.kind in wanted])
-    out.extend(_filtered(mapper.finish(), wanted))
+        # The bound was met with a prompt held: go on a line at a time until it is released.
+        lines = onward.lines(max_bytes=1)
+    offset, complete = onward.position, onward.complete
+    if holds and mapper.held:
+        offset = mapper.held_offset
+        number = mapper.held_line - 1
+    else:
+        out.extend(_filtered(mapper.finish(), wanted))
 
     yielded = {r.request_id for r in out if r.kind == "request"}
     closed = tuple(key for key in mapper.closed if key not in yielded)
+    mark = onward.mark(position=offset)
     new: dict[str, Any] = {
-        "v": CURSOR_VERSION, "harness": src.harness, "dev": st.st_dev, "ino": st.st_ino,
-        "size": end, "offset": offset, "line": number, "complete": complete,
-        "fp_len": len(head), "fp": hashlib.sha256(head).hexdigest(),
+        "v": CURSOR_VERSION, "harness": src.harness, "dev": mark.dev, "ino": mark.ino,
+        "size": mark.end, "offset": mark.position, "line": number, "complete": complete,
+        "fp_len": mark.head_bytes, "fp": mark.head,
     }
     prompt_ids: tuple[str, ...] = ()
     if src.harness == CLAUDE:
         new["prompt_id"] = mapper.prompt_id
         new["open_key"] = mapper.open_key
+        if mapper.loads is not None:
+            new["loads"] = mapper.loads.to_json()
         prompt_ids = tuple(mapper.started)
-    else:
+    elif src.harness == CODEX:
         new["state"] = mapper.state.to_json()
+    elif src.harness == MUSE:
+        new["provider"] = mapper.provider if isinstance(mapper.provider, str) else None
     return Batch(records=tuple(out), cursor=_encode(new), reset=reset, complete=complete,
                  closed=closed, gone=None,
                  header=_Once(_lazy_header(src, st.st_dev, st.st_ino, end)),
@@ -1162,6 +1487,13 @@ def last_turn_title(source: Any, *, limit: int = WINDOW_LIMIT) -> str | None:
     src, bound = unpack(source)
     if src.harness != CLAUDE:
         return typed_title(window(source, turns=1, limit=limit).records)
+    if cowork.is_audit_source(src):
+        try:
+            with open(src.path, "rb"):
+                pass
+        except OSError as exc:
+            raise _cannot(src, exc) from exc
+        return None
     try:
         reader = read_back(src.path, block=BLOCK, limit=limit, end=bound, offsets=True)
     except OSError as exc:

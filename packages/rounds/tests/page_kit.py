@@ -1,5 +1,6 @@
 """The rounds the page's tests read, seeded through rounds' own write path, and what the
-browser tests share: seeding under a test shell's home, and a short wait.
+browser tests share: seeding under a test shell's home, a short wait, and the time check
+a page's text passes once the whole record pointers it draws are taken out.
 
 In the project `kestrel`:
 
@@ -35,7 +36,9 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from moxi_rounds import asking, freezing, log, opening, paths, ruling, verdicts
+from moxi_dev.testing import assert_no_raw_times
+
+from moxi_rounds import asking, freezing, log, opening, paths, pointers, ruling, verdicts
 
 BUSY = "kestrel/billing-export"
 FRESH = "kestrel/ledger"
@@ -104,7 +107,7 @@ def git(root: Path, *args: str) -> str:
            "GIT_AUTHOR_NAME": "coder", "GIT_AUTHOR_EMAIL": "coder@example.test",
            "GIT_COMMITTER_NAME": "coder", "GIT_COMMITTER_EMAIL": "coder@example.test"}
     done = subprocess.run(["git", "-C", str(root), *args], env=env, capture_output=True,
-                          text=True, check=False)
+                          text=True, encoding="utf-8", check=False)
     assert done.returncode == 0, f"git {' '.join(args)}: {done.stderr}"
     return done.stdout.strip()
 
@@ -253,3 +256,31 @@ def wait_for(check: Callable[[], Any], timeout: float, *, what: str,
         if time.monotonic() >= deadline:
             raise AssertionError(f"{what} did not happen in {timeout:g}s")
         time.sleep(interval)
+
+
+#: A record pointer that carries a UTC time, as a page draws one whole: a page act's,
+#: `page:<page>/<act>@<time>`, or a moment in a session, `<hex>@<time>` (`pointers.py`).
+#: It is a token of its own, with no letter, digit or pointer character against it.
+_TIMED_POINTER = re.compile(
+    r"(?<![\w:/@-])(?:page:[a-z][a-z0-9-]*/[A-Za-z0-9_-]{8,64}|[0-9A-Fa-f]{8,})"
+    r"@[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z(?![\w@-])")
+
+
+def without_pointers(text: str) -> str:
+    """`text` with each whole record pointer that carries a time taken out: one that
+    `pointers.shape` takes as a page act's or a session moment's. Nothing else changes."""
+    def taken(found: re.Match) -> str:
+        whole = found.group(0)
+        return "" if pointers.shape(whole) in (pointers.PAGE, pointers.SESSION) else whole
+
+    return _TIMED_POINTER.sub(taken, text)
+
+
+def check_times(arrangement: Any, target: Any) -> None:
+    """The time check (`assert_no_raw_times`, which refuses what ui's `ui_times.check`
+    refuses) on the text of `target`, a page or a locator, under `arrangement`, a
+    `ui_times` arrangement, once the whole record pointers it draws are taken out
+    (`without_pointers`): a pointer keeps its UTC stamp whole, and any other raw time
+    still fails. moxi-ui is reached only through its fixtures, so its check isn't
+    imported."""
+    assert_no_raw_times(without_pointers(arrangement.text(target)), arrangement.clock)

@@ -26,6 +26,20 @@ def test_claude_write_and_edit_give_one_write_entry():
     assert touched_files(_call("claude", "Edit", edit)) == (TouchedFile("/w/x.py", "write", "b"),)
 
 
+def test_claude_multiedit_and_notebookedit_give_one_write_entry():
+    multi = {"file_path": "/w/x.py", "edits": [{"old_string": "a", "new_string": "b"},
+                                               {"old_string": "c", "new_string": "d"}]}
+    assert touched_files(_call("claude", "MultiEdit", multi)) \
+        == (TouchedFile("/w/x.py", "write", "b\nd"),)
+    notebook = {"notebook_path": "/w/n.ipynb", "cell_id": "c1", "new_source": "print(1)"}
+    assert touched_files(_call("claude", "NotebookEdit", notebook)) \
+        == (TouchedFile("/w/n.ipynb", "write", "print(1)"),)
+    # An edit that doesn't read, or none at all, gives nothing.
+    for edits in ([], [{"old_string": "a"}], ["b"], {"new_string": "b"}):
+        assert touched_files(_call("claude", "MultiEdit",
+                                   {"file_path": "/w/x.py", "edits": edits})) == ()
+
+
 def test_opencode_write_and_edit_read_their_own_fields():
     assert touched_files(_call("opencode", "write", {"filePath": "p", "content": "c"})) \
         == (TouchedFile("p", "write", "c"),)

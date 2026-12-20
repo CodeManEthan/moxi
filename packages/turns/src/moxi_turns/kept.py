@@ -1,5 +1,5 @@
-"""Kept ends: the end of a delivery asked with `keep`, held in turns' state folder until
-its asker acks it.
+"""Kept ends: the end of a delivery asked with `keep`, or of a caller's invocation, held in
+turns' state folder until its asker acks it.
 
 The endpoint writes a kept delivery's end here when the delivery settles, whatever
 settles it (the harness, a refusal, the endpoint's bound or its own end), one file per
@@ -8,6 +8,11 @@ the delivery's `started` and `ended` values as they go on the wire, its id, `ref
 and asker (`by`), the session's ids when it settled, the endpoint's name and when it
 settled. It stays until an `ack` of its `ref` removes it: turns removes none by age, and
 its doctor lists each one older than a day.
+
+A child reporting to its caller keeps its invocation's end here the same way, as a
+record of kind `report` (`report_entry`) whose `ref` is the invocation's id and whose
+`ended` holds the end, its reason and, for `passed`, the report's text. The caller reads
+it with `report_end` and acks it by the invocation's id.
 
 Who may read a file: a lookup names the session it asks about, by its ids (the current
 one and the earlier ones of the same launch) or by the endpoint's name, and reads only the
@@ -75,6 +80,32 @@ def entry(*, endpoint: str, session_ids: Iterable[str], delivery: str, ref: str,
             "settled_at": time.time(), "started": started, "ended": ended}
 
 
+#: The kind of a caller's kept invocation end.
+REPORT_KIND = "report"
+
+
+def report_entry(*, endpoint: str, session_ids: Iterable[str], invocation: str, end: str,
+                 reason: str | None, text: str | None, child: str) -> dict[str, Any]:
+    """A caller's kept invocation end: `ref` is the invocation's id."""
+    return entry(endpoint=endpoint, session_ids=session_ids, delivery=invocation,
+                 ref=invocation, kind=REPORT_KIND, by=child, started=None,
+                 ended={"end": end, "reason": reason, "text": text})
+
+
+def report_end(invocation: str, *, session_ids: Iterable[str] = (),
+               env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
+    """The kept end of a caller's invocation of that session, `{end, reason, text,
+    child, settled_at}`, or None while none is kept."""
+    record = find(invocation, session_ids=session_ids, env=env)
+    if record is None or record.get("kind") != REPORT_KIND:
+        return None
+    ended = record.get("ended")
+    if not isinstance(ended, dict) or not isinstance(ended.get("end"), str):
+        return None
+    return {"end": ended["end"], "reason": ended.get("reason"), "text": ended.get("text"),
+            "child": record.get("by"), "settled_at": record.get("settled_at")}
+
+
 def records(env: Mapping[str, str] | None = None) -> list[tuple[Path, dict[str, Any]]]:
     """Every kept end that reads, oldest first. A file that does not read as one is
     logged and left alone."""
@@ -131,4 +162,5 @@ def remove(ref: str, *, session_ids: Iterable[str] = (), endpoint: str | None = 
     return removed
 
 
-__all__ = ["KEPT_DIR", "OLD_S", "RefKept", "kept_dir", "write", "entry", "records", "find", "remove"]
+__all__ = ["KEPT_DIR", "OLD_S", "REPORT_KIND", "RefKept", "kept_dir", "write", "entry",
+           "report_entry", "report_end", "records", "find", "remove"]

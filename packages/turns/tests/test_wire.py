@@ -327,6 +327,36 @@ def test_a_starting_dir_has_no_hello_and_is_listed_as_such(turns_env):
     assert protocol.read_hello(starting) is None
 
 
+#: A process whose endpoint has made its directory, with a file of its own in it, and
+#: never opens: it prints the directory and waits for its stdin to close.
+_PREPARED = ("import sys\nsys.path.insert(0, sys.argv[1])\n"
+             "from fake_harness import FakeHarness\n"
+             "from moxi_turns import listeners\n"
+             "from moxi_turns.endpoint import Endpoint\n"
+             "ep = Endpoint(FakeHarness(), registry=listeners.Registry()).prepare()\n"
+             "(ep.dir / 'claude-settings.json').write_text('{}')\n"
+             "print(ep.dir, flush=True)\nsys.stdin.read()\n")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no sweep on Windows")
+def test_a_dir_left_with_no_hello_goes_once_its_endpoint_is_gone(turns_env):
+    child = subprocess.Popen([sys.executable, "-c", _PREPARED, str(Path(__file__).parent)],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        left = Path(child.stdout.readline().strip())
+        assert left.is_dir()
+        assert turns.sessions() == []
+        assert (left / "claude-settings.json").exists()        # starting: left alone
+    finally:
+        child.kill()
+        child.wait(PROC_WAIT_S)
+        child.stdin.close()
+        child.stdout.close()
+    assert turns.sessions() == []
+    assert not left.exists()
+    assert list((runtime() / "v2").iterdir()) == []
+
+
 # -- version 1 directories --------------------------------------------------------------
 
 class V1Endpoint:

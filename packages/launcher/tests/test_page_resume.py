@@ -1,4 +1,4 @@
-"""A resume from the launcher's page: `/api/resume`'s refusals answered before anything
+"""A resume through the launcher's page server: `/api/resume`'s refusals answered before anything
 runs, a terminal launch answered with the command to copy, a slot launch resumed by the
 detached launch job (a fake spawn) under a new request id, and the job's `resume` act,
 with a stand-in launch and through `api.launch` into fake slots."""
@@ -21,16 +21,14 @@ from test_page_launch import Spawned, requested, row
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, catalog, first, job, pagehandlers, presets, slots, store,
-                           targets)
+from moxi_launcher import (api, catalog, first, job, pagehandlers, presets, resume, slots,
+                           store, targets)
 
 TESTS = Path(__file__).resolve().parent
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 OTHER = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 #: A start time no running process has, so a row's process reads ended.
 ENDED = 1.0
-POSIX = pytest.mark.skipif(sys.platform == "win32",
-                           reason="the fake harness is a script run by its #! line")
 SLOTS_API = slots.api
 
 
@@ -204,6 +202,10 @@ def test_an_unexpected_failure_names_only_its_class(monkeypatch):
 
 # --- a terminal launch: the command to copy ------------------------------------------------------
 
+#: A brief file named from the root, absolute on this system (on Windows, this drive).
+W_BRIEF = os.path.abspath("/w/brief.md")
+
+
 def test_a_terminal_launch_is_answered_with_the_command_to_copy():
     seed(target_name="terminal")
     said = resumed({"session": SID})
@@ -214,10 +216,13 @@ def test_a_terminal_launch_is_answered_with_the_command_to_copy():
 def test_a_terminal_launchs_command_carries_the_brief_or_brief_file():
     seed(target_name="terminal", posture="go")
     said = resumed({"session": SID, "brief": "Carry on, then report."})
+    # Quoted as this system's shell reads it back (cmd.exe's double quotes on Windows).
+    quoted = ('"Carry on, then report."' if sys.platform == "win32"
+              else "'Carry on, then report.'")
     assert said == {"refused": None, "command": f"moxi launcher resume {SID} --brief "
-                                                "'Carry on, then report.'"}
-    said = resumed({"session": SID, "brief_file": "/w/brief.md"})
-    assert said["command"] == f"moxi launcher resume {SID} --brief-file /w/brief.md"
+                                                f"{quoted}"}
+    said = resumed({"session": SID, "brief_file": W_BRIEF})
+    assert said["command"] == f"moxi launcher resume {SID} --brief-file {W_BRIEF}"
     assert no_request_files()
 
 
@@ -228,7 +233,7 @@ def test_a_terminal_launchs_command_carries_the_brief_or_brief_file():
     ("go", {"plain": False}, "posture-brief"),
     ("with:lead", {"brief": "Go.", "plain": True}, "posture-brief"),
     ("with:lead", {"brief": "Go."}, "posture-brief"),
-    ("go", {"brief": "Go.", "brief_file": "/w/brief.md"}, "bad-value"),
+    ("go", {"brief": "Go.", "brief_file": W_BRIEF}, "bad-value"),
     ("go", {"brief_file": "brief.md"}, "bad-value"),
 ])
 def test_a_brief_that_doesnt_fit_the_resume_is_refused_in_the_route(target_name, posture,
@@ -274,8 +279,8 @@ def test_a_terminal_launchs_command_with_a_brief_has_no_plain():
     seed(target_name="terminal", posture="go")
     said = resumed({"session": SID, "brief": "Go.", "plain": True})
     assert said["command"] == f"moxi launcher resume {SID} --brief Go."
-    said = resumed({"session": SID, "brief_file": "/w/brief.md", "plain": True})
-    assert said["command"] == f"moxi launcher resume {SID} --brief-file /w/brief.md"
+    said = resumed({"session": SID, "brief_file": W_BRIEF, "plain": True})
+    assert said["command"] == f"moxi launcher resume {SID} --brief-file {W_BRIEF}"
 
 
 def test_a_slot_named_for_a_terminal_launch_is_refused():
@@ -342,6 +347,54 @@ def test_the_pages_past_sessions_name_each_launchs_project_and_actor():
                                            ("r1", None, "ann", "/work")]
 
 
+def test_the_pages_past_sessions_can_read_one_launch_by_request():
+    seed("r1", session_id=SID, at="2026-01-01T00:00:00.000000Z")
+    seed("r2", session_id=OTHER, at="2026-01-02T00:00:00.000000Z")
+
+    _, paged, _ = get("/api/sessions", "limit=1")
+    _, requested, _ = get("/api/sessions", "request=r2")
+    _, by_session, _ = get("/api/sessions", f"session={OTHER}")
+
+    assert requested["sessions"] == paged["sessions"] == by_session["sessions"]
+    entry = requested["sessions"][0]
+    assert (entry["session_id"], entry["live"], entry["resumable"]) == (OTHER, False, True)
+    # One-entry reads go through resume.entry; resume does not overload "session" for a request id.
+    assert not hasattr(resume, "session")
+
+
+def test_the_pages_past_sessions_unknown_request_is_empty():
+    seed()
+
+    status, said, _ = get("/api/sessions", "request=missing")
+    assert status == 200 and said["sessions"] == []
+    status, blank, _ = get("/api/sessions", "request=%20")
+    assert status == 200 and blank["sessions"] == []
+
+
+@pytest.mark.parametrize("query, prefix", [
+    ("request=r1&limit=1", "request is asked alone"),
+    ("request=r1&before=2026-01-02T00:00:00.000000Z", "request is asked alone"),
+    (f"request=r1&session={SID}", "session is asked alone"),
+])
+def test_the_pages_past_sessions_request_must_be_alone(query, prefix):
+    seed()
+
+    status, said, _ = get("/api/sessions", query)
+
+    assert status == 422 and said["refused"].startswith(prefix)
+
+
+def test_the_pages_past_sessions_request_keeps_ended_and_live_resumable_values():
+    seed("ended", session_id=SID, target_name="terminal")
+    seed("live", session_id=OTHER, target_name="terminal", live=True)
+
+    _, ended, _ = get("/api/sessions", "request=ended")
+    _, live, _ = get("/api/sessions", "request=live")
+
+    assert (ended["sessions"][0]["live"], ended["sessions"][0]["resumable"]) == (False, True)
+    assert (live["sessions"][0]["live"], live["sessions"][0]["resumable"]) == (True, False)
+
+
 # --- a slot launch: the job ------------------------------------------------------------------------
 
 def test_a_slot_launch_is_resumed_by_the_launch_job_202(monkeypatch):
@@ -352,7 +405,8 @@ def test_a_slot_launch_is_resumed_by_the_launch_job_202(monkeypatch):
     status, said = post("/api/resume", {"session": SID, "slot": " 5 "})
     assert (status, said) == (202, {"status": "/api/launches?request=r9"})
     path = targets.request_file("r9")
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert json.loads(path.read_text()) == {"act": "resume", "request_id": "r9",
                                             "session": SID, "slot": "5"}
     [call] = spawned.calls
@@ -442,11 +496,11 @@ def test_the_job_resumes_the_session_under_the_request_id():
 
 def test_the_job_hands_the_requests_brief_to_the_resume():
     seed(posture="go")
-    resume_file(brief_file="/w/brief.md")
+    resume_file(brief_file=W_BRIEF)
     launch = Launch()
     assert job.run_request("r9", launch=launch) == "started"
     assert (launch.requests[0].brief, launch.requests[0].brief_file) == (None,
-                                                                         "/w/brief.md")
+                                                                         W_BRIEF)
     resume_file("r10", brief="Carry on.")
     assert job.run_request("r10", launch=launch) == "started"
     assert (launch.requests[1].brief, launch.requests[1].brief_file) == ("Carry on.", None)
@@ -562,7 +616,7 @@ def harness(tmp_path, monkeypatch) -> Harness:
     return Harness.on_path(tmp_path, monkeypatch)
 
 
-@POSIX
+@pytest.mark.slot_target
 def test_a_slot_resume_from_the_page_goes_back_to_its_slot(tmp_path, harness, rig,
                                                            monkeypatch):
     work = tmp_path / "work"
@@ -592,7 +646,7 @@ def test_a_slot_resume_from_the_page_goes_back_to_its_slot(tmp_path, harness, ri
     assert with_store(lambda c: len(store.log(c))) == 2
 
 
-@POSIX
+@pytest.mark.slot_target
 def test_a_plain_resume_of_a_go_launch_from_the_page_starts_with_no_first_turn(
         tmp_path, harness, rig, monkeypatch):
     """Home's continue with an empty box on a `go` session: refused without `plain`, and

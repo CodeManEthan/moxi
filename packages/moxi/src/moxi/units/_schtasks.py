@@ -8,6 +8,10 @@ puts its tasks in a folder of its tag, `\\Moxi\\<tag>\\<module>-<name>`
 The mark is the `\\Moxi\\` folder together with the XML's `<Source>moxi unit:
 <module>/<name></Source>` line.
 
+`task_xml` writes the XML of every task the core registers: these declared units', and
+the one-command timers `moxi.units.register_task` registers (`moxi.units._task`), which
+take their triggers from the same `_triggers`.
+
 The action is the gate under a window-less interpreter, so no console window opens at
 logon: `pythonw.exe -m moxi run --record <module>/<name> --log <log> ... -- <command>`.
 A task has no environment of its own, so a tagged home's gate is given `--home <path>`, the
@@ -24,6 +28,10 @@ translated, so its text is never read), plus the gate's runtime file
 `RUNTIME/moxi/units/<module>-<name>.json` (`{"pid", "started"}`), which names the running
 daemon. A task's `enabled`, and a foreign task's state and last result, come from the
 fence's one PowerShell read (`Get-ScheduledTask` with `Get-ScheduledTaskInfo`, as JSON).
+
+A marked daemon may name a `stop_command`. Before Task Scheduler's hard `/end`, the
+backend runs that command and gives it a bounded wait; `/end` remains the backstop. This
+is how a daemon that has a private control channel can finish its own drain on Windows.
 
 A foreign task is read and acted on as a timer unless its caller says it is a daemon
 (`foreign(ref, fence, kind="daemon")`). Read as a daemon it is `active` only while its
@@ -44,18 +52,20 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Callable, Sequence
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace as _replaced
 from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 from ..paths import HOME_ENV
-from ._backend import ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef
-from ._fence import Fence, Ran, task_refs_env
+from ._backend import ApplyIO, ReadError, Rendered, RenderError, Schedule, Spec, UnitRef
+from ._fence import Fence, Ran, default_runner, task_refs_env
 from ._home import home_tag
 from ._types import (
-    TASK_STATUS_CODES, Acted, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
+    TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, SearchPath,
+    UnitChange, UnitState, Wrapped)
 
 #: The task folder that is moxi's namespace on this backend.
 TASK_DIR = "\\Moxi\\"
@@ -72,11 +82,47 @@ ANCHOR = "2000-01-01"
 #: reads the task meanwhile, in seconds.
 SETTLE_SECONDS = 5.0
 SETTLE_EVERY = 0.25
+#: How long a daemon's optional stop command gets before Task Scheduler's `/end` follows.
+STOP_COMMAND_WAIT_S = 30.0
 
 _MARK = re.compile(r"<Source>\s*moxi unit: ([^<\s]+)\s*</Source>")
 _SETTINGS = re.compile(r"<Settings>(.*?)</Settings>", re.S)
 _DAY_NAMES = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday",
               "fri": "Friday", "sat": "Saturday", "sun": "Sunday"}
+
+
+def _definition_xml(text: str) -> str:
+    """Task XML without the settings that turning the task or a trigger on and off
+    changes. If Task Scheduler prints malformed XML, keep the normalized text so the
+    definition still records what it printed."""
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    try:
+        root = ET.fromstring(text, parser=parser)
+    except ET.ParseError:
+        return text
+    for parent in root.iter():
+        parent_name = _xml_name(parent.tag)
+        if parent_name != "Settings" and not parent_name.endswith("Trigger"):
+            continue
+        previous = None
+        for child in list(parent):
+            if _xml_name(child.tag) == "Enabled":
+                if previous is None:
+                    parent.text = child.tail
+                else:
+                    previous.tail = child.tail
+                parent.remove(child)
+            else:
+                previous = child
+    namespace = root.tag[1:].partition("}")[0] if root.tag.startswith("{") else None
+    if namespace == NS:
+        ET.register_namespace("", NS)
+    return ET.tostring(root, encoding="unicode")
+
+
+def _xml_name(tag) -> str:
+    """An ElementTree tag's local name, or empty for a comment or instruction."""
+    return tag.rpartition("}")[2] if isinstance(tag, str) else ""
 
 
 class SchtasksBackend:
@@ -214,9 +260,10 @@ class SchtasksBackend:
         if spec.stop == "process":  # its detached children may leave the gate's job
             gate += ["--stop", "process"]
         gate += ["--", *spec.command]
-        user = escape(self.user())
-        triggers = ([f"    <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId>"
-                     "</LogonTrigger>"] if daemon else _triggers(spec))
+        user = self.user()
+        triggers = ([f"    <LogonTrigger><Enabled>true</Enabled><UserId>{escape(user)}"
+                     "</UserId></LogonTrigger>"] if daemon
+                    else _triggers(spec.schedule, spec.unit))
         settings = [
             "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
             "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
@@ -228,32 +275,10 @@ class SchtasksBackend:
                             "</RestartOnFailure>")
         settings += ["    <StartWhenAvailable>false</StartWhenAvailable>",
                      f"    <Enabled>{'true' if spec.enabled else 'false'}</Enabled>"]
-        exec_ = [f"      <Command>{escape(str(pythonw))}</Command>",
-                 f"      <Arguments>{escape(subprocess.list2cmdline(gate))}</Arguments>"]
-        if spec.cwd:
-            exec_.append(f"      <WorkingDirectory>{escape(spec.cwd)}</WorkingDirectory>")
-        lines = [
-            '<?xml version="1.0" encoding="UTF-16"?>',
-            f'<Task version="1.2" xmlns="{NS}">',
-            "  <RegistrationInfo>",
-            f"    <Source>moxi unit: {escape(spec.unit)}</Source>",
-            f"    <Description>{escape(f'Moxi {spec.module}: {spec.doc}')}</Description>",
-            "  </RegistrationInfo>",
-            "  <Triggers>", *triggers, "  </Triggers>",
-            "  <Principals>",
-            '    <Principal id="Author">',
-            f"      <UserId>{user}</UserId>",
-            "      <LogonType>InteractiveToken</LogonType>",
-            "      <RunLevel>LeastPrivilege</RunLevel>",
-            "    </Principal>",
-            "  </Principals>",
-            "  <Settings>", *settings, "  </Settings>",
-            '  <Actions Context="Author">',
-            "    <Exec>", *exec_, "    </Exec>",
-            "  </Actions>",
-            "</Task>",
-        ]
-        text = "\n".join(lines) + "\n"
+        text = task_xml(source=f"moxi unit: {spec.unit}",
+                        description=f"Moxi {spec.module}: {spec.doc}", user=user,
+                        triggers=triggers, settings=settings, command=[str(pythonw), *gate],
+                        cwd=spec.cwd)
         return (Rendered(spec.kind, ((self.xml_path(spec.module, spec.name), text),)),)
 
     def mark(self, text: str) -> str | None:
@@ -310,7 +335,7 @@ class SchtasksBackend:
                 task = self.task(change.module, change.name)
                 if task not in running:
                     continue
-                ran = self._end(task, fence)
+                ran = self._stop_change(change, io, check_idle=True)
                 if not ran.ok:
                     io.fail(change, ran)
                     continue
@@ -329,7 +354,7 @@ class SchtasksBackend:
         one read. When the read fails (no PowerShell, an error, or the task not found by
         it) the task is deleted without a wait, with a line saying why."""
         task = self.task(change.module, change.name)
-        io.fence.run("/end", task)  # a task that is not running is no failure here
+        self._stop_change(change, io)  # a task that is not running is no failure here
         settled, info, why = self._settle(
             task, io.fence, lambda read: read.get("state") != "Running")
         if info is None:
@@ -341,8 +366,9 @@ class SchtasksBackend:
                            "anyway, so its processes may still hold their files")
         ran = io.fence.run("/delete", task)
         if not ran.ok and self._listed(task, io.fence) is not False:
+            from . import write_fix
             io.fail(change, ran, "the task is left in place; fix the cause and run "
-                                 f"`moxi install {change.module}` again")
+                                 f"`{write_fix(change.module)}`")
             return
         io.delete(change)
 
@@ -355,7 +381,7 @@ class SchtasksBackend:
         keep = (daemon and changed and change.enabled and change.enabled_before is not False
                 and change.entry.get("upgrade", "restart") == "keep")
         if changed and not keep and not disabling:
-            fence.run("/end", task)  # ended so the new task starts clean; idle is fine
+            self._stop_change(change, io)  # ended so the new task starts clean; idle is fine
         log = self.log_path(change.module, change.name).parent
         try:
             from .. import files
@@ -373,7 +399,7 @@ class SchtasksBackend:
             return
         if not change.enabled:
             if disabling and daemon:
-                ran = self._end(task, fence)
+                ran = self._stop_change(change, io, check_idle=True)
                 if not ran.ok:
                     io.fail(change, ran)
             return
@@ -424,12 +450,21 @@ class SchtasksBackend:
                          lines=(f"no such act {act!r}",))
         if daemon and not unit.marked:
             return self._act_foreign_daemon(act, unit, steps, fence)
+        lines: list[str] = []
+        entry = self._daemon_entry(unit.module, unit.name) if daemon else None
         for verb, *rest in steps:
-            ran = self._end(task, fence) if verb == "/end" else fence.run(verb, task, *rest)
+            if verb == "/end" and daemon:
+                ran, line = self._stop_marked(unit.module, unit.name, task, fence,
+                                              entry=entry)
+                if line:
+                    lines.append(line)
+            else:
+                ran = self._end(task, fence) if verb == "/end" else fence.run(
+                    verb, task, *rest)
             if not ran.ok:
                 return Acted(unit.module, unit.name, act, ok=False,
-                             lines=(ran.failure(),))
-        return Acted(unit.module, unit.name, act, ok=True)
+                             lines=(*lines, ran.failure()))
+        return Acted(unit.module, unit.name, act, ok=True, lines=tuple(lines))
 
     def _act_foreign_daemon(self, act: str, unit: UnitRef, steps, fence: Fence) -> Acted:
         """`act`'s steps on a foreign task read as a daemon, around reads of the task.
@@ -543,7 +578,11 @@ class SchtasksBackend:
         return frozenset(out)
 
     def stop_id(self, unit: str, fence: Fence) -> Ran:
-        return self._end(unit, fence)
+        marked = self._task_unit(unit)
+        if marked is None:
+            return self._end(unit, fence)
+        module, name = marked
+        return self._stop_marked(module, name, unit, fence)[0]
 
     def start_id(self, unit: str, fence: Fence) -> Ran:
         return fence.run("/run", unit)
@@ -636,6 +675,22 @@ class SchtasksBackend:
             return None
         return str(self.log_path(unit.module, unit.name))
 
+    def definition(self, ref: str, fence: Fence) -> Definition:
+        """`ref`'s task XML as Task Scheduler holds it (`/query /tn <task> /xml`), which
+        holds the task's definition and none of its run history: one field, `xml`, its
+        text without the XML declaration (whose encoding names the pipe's, not the
+        task's), its line ends as `\\n`, its on/off settings left out and its outer
+        blank space stripped."""
+        task = _path(ref)
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return Definition(ref, self.name, problem=ran.failure())
+        text = re.sub(r"\r+\n?", "\n", ran.stdout).strip()
+        text = re.sub(r"\A<\?xml[^>]*\?>\s*", "", text)
+        if not text:
+            return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
+        return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
+
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 
     def wrap(self, ref: str, *, module: str, key: str, name: str, fence: Fence) -> Acted:
@@ -654,6 +709,89 @@ class SchtasksBackend:
         return []
 
     # -- helpers ---------------------------------------------------------------------------
+
+    def _stop_change(self, change: UnitChange, io: ApplyIO, *,
+                     check_idle: bool = False) -> Ran:
+        """Run a daemon change's graceful command, then Task Scheduler's end.
+
+        With `check_idle`, a failed `/end` reads the task and treats an idle task as done.
+        Callers that already settle the task or replace it keep the original single call.
+        """
+        task = self.task(change.module, change.name)
+        line = self._graceful_stop(change.module, change.name, task, io.fence,
+                                   entry=change.entry)
+        if line:
+            io.say(change, line)
+        return self._end(task, io.fence) if check_idle else io.fence.run("/end", task)
+
+    def _stop_marked(self, module: str | None, name: str, task: str, fence: Fence, *,
+                     entry: Mapping | None = None) -> tuple[Ran, str | None]:
+        """Ask a live marked daemon to stop through its optional command, then `/end`.
+
+        The command is tried only while the gate's runtime file names a live process, so
+        stopping an idle task costs no command and says no spurious failure. A failed or
+        late command changes no stop capability: `/end` follows and its result decides
+        the act, with one line naming the missed graceful stop.
+        """
+        line = self._graceful_stop(module, name, task, fence, entry=entry)
+        return self._end(task, fence), line
+
+    def _graceful_stop(self, module: str | None, name: str, task: str, fence: Fence, *,
+                       entry: Mapping | None = None) -> str | None:
+        """Run a live marked daemon's optional stop command, returning its failure line."""
+        if entry is None and module is not None:
+            entry = self._daemon_entry(module, name)
+        command = entry.get("stop_command") if entry is not None else None
+        if not isinstance(command, str) or module is None \
+                or self._runtime(module, name) is None:
+            return None
+        return self._run_stop_command(command, task, fence)
+
+    @staticmethod
+    def _run_stop_command(command: str, task: str, fence: Fence) -> str | None:
+        runner = fence.runner or default_runner()
+        from .. import paths
+
+        try:
+            script = paths.script(command)
+        except FileNotFoundError:
+            why = f"no {command} in this environment"
+        else:
+            try:
+                done = runner([str(script)], env=None, timeout=STOP_COMMAND_WAIT_S)
+            except subprocess.TimeoutExpired:
+                why = f"timed out after {STOP_COMMAND_WAIT_S:g} s"
+            except OSError as exc:
+                why = f"did not run: {exc}"
+            else:
+                if done.returncode == 0:
+                    return None
+                stderr = _output_text(getattr(done, "stderr", ""))
+                stdout = _output_text(getattr(done, "stdout", ""))
+                said = (stderr.strip() or stdout.strip()).splitlines()
+                why = said[-1] if said else f"exit {done.returncode}"
+        return (f"{task}: its stop command {command} failed ({why}); Task Scheduler's "
+                "hard stop followed")
+
+    @staticmethod
+    def _daemon_entry(module: str | None, name: str) -> Mapping | None:
+        if module is None:
+            return None
+        from ._declare import declarations
+
+        try:
+            return declarations(module).daemons.get(name)
+        except (DeclarationError, ValueError):
+            return None
+
+    def _task_unit(self, task: str) -> tuple[str, str] | None:
+        """The marked module and name encoded in one task path, or None."""
+        path = _path(task)
+        task_dir = self.home_dir()
+        if not path.casefold().startswith(task_dir.casefold()):
+            return None
+        module, dash, name = path[len(task_dir):].partition("-")
+        return (module, name) if dash and module and name else None
 
     def _end(self, task: str, fence: Fence) -> Ran:
         """`schtasks /end`, where a task that was not running is no failure: when `/end`
@@ -733,12 +871,51 @@ class SchtasksBackend:
 BACKEND = SchtasksBackend()
 
 
-def _triggers(spec: Spec) -> list[str]:
+def task_xml(*, source: str, description: str | None, user: str, triggers: Sequence[str],
+             settings: Sequence[str], command: Sequence[str], cwd: str | None) -> str:
+    """A task's XML, as every task the core registers is written: the declared units'
+    (`SchtasksBackend.render`) and one command's timer (`moxi.units.register_task`).
+
+    `source` is the `RegistrationInfo/Source` line (the task's mark), `description` its
+    `Description` or None for none, `user` the account it runs as (`DOMAIN\\user`) with
+    `InteractiveToken` and `LeastPrivilege`, `triggers` and `settings` the inner lines of
+    `Triggers` and `Settings`, and `command` the argv the action runs: its first item the
+    `Command`, the rest its `Arguments`. Text is escaped here; the lines in `triggers`
+    and `settings` are written as given."""
+    exec_ = [f"      <Command>{escape(command[0])}</Command>",
+             f"      <Arguments>{escape(subprocess.list2cmdline(command[1:]))}</Arguments>"]
+    if cwd:
+        exec_.append(f"      <WorkingDirectory>{escape(cwd)}</WorkingDirectory>")
+    info = [f"    <Source>{escape(source)}</Source>"]
+    if description is not None:
+        info.append(f"    <Description>{escape(description)}</Description>")
+    lines = [
+        '<?xml version="1.0" encoding="UTF-16"?>',
+        f'<Task version="1.2" xmlns="{NS}">',
+        "  <RegistrationInfo>", *info, "  </RegistrationInfo>",
+        "  <Triggers>", *triggers, "  </Triggers>",
+        "  <Principals>",
+        '    <Principal id="Author">',
+        f"      <UserId>{escape(user)}</UserId>",
+        "      <LogonType>InteractiveToken</LogonType>",
+        "      <RunLevel>LeastPrivilege</RunLevel>",
+        "    </Principal>",
+        "  </Principals>",
+        "  <Settings>", *settings, "  </Settings>",
+        '  <Actions Context="Author">',
+        "    <Exec>", *exec_, "    </Exec>",
+        "  </Actions>",
+        "</Task>",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _triggers(schedule: Schedule | None, unit: str) -> list[str]:
     """A timer's triggers: one repeating `TimeTrigger` for `every`, else one
-    `CalendarTrigger` per time of `at`, daily or on its weekdays."""
-    schedule = spec.schedule
+    `CalendarTrigger` per time of `at`, daily or on its weekdays. `unit` names the timer
+    in the refusal of a missing schedule."""
     if schedule is None:
-        raise RenderError("declaration", f"{spec.unit} is a timer with no schedule")
+        raise RenderError("declaration", f"{unit} is a timer with no schedule")
     if schedule.every:
         hours, minutes = divmod(schedule.every, 60)
         interval = f"PT{hours}H" if hours and not minutes else f"PT{schedule.every}M"
@@ -851,6 +1028,15 @@ def _listed_tasks(text: str) -> set[str]:
     first column only."""
     rows = csv.reader(line for line in text.splitlines() if line.strip())
     return {row[0].casefold() for row in rows if row and row[0].startswith("\\")}
+
+
+def _output_text(value) -> str:
+    """Captured command output as text for one stop-command failure line."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
 
 
 def _newest_run(module: str, name: str) -> dict | None:

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   ACT_ID, BODY_MAX_BYTES, bodyOf, chipOf, correctionFound, correctableRuling, DRAFT_TEXT_MAX, DRAFTS_MAX, draftOf, EACH,
   eachLeadWords, FIELD_MAX, isAnswerable, kindWords, leadsKnown, messageWords, mintId, overCap, postsOf, recipientWords,
@@ -8,10 +10,7 @@ import {
   RULE_LINE_ALONE, sameRuling, sendable, sendNowWords, sendWords, Tray, trayKey,
 } from "../src/tray.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-21";
 const AT = "2026-11-21T11:40:00Z";
 
@@ -118,6 +117,17 @@ test("Sent lists each message a send made, and comms' refusal of one", () => {
   assert.equal(messageWords({ to: "atlas", at: AT, id: null, delivery: null, refused: "offline: no daemon" },
                             { today: TODAY, clock: UTC }),
                "Message to atlas at 11:40 not sent: offline: no daemon");
+});
+
+test("a sent message follows the shared zone and each clock", () => {
+  for (const [clock, expected] of [["12-hour", "Message to atlas at 5:10 PM, comms m1"],
+                                   ["24-hour", "Message to atlas at 17:10, comms m1"]]) {
+    const text = messageWords(
+      { to: "atlas", at: AT, id: "m1", delivery: "live", refused: null },
+      { today: TODAY, clock: timesFor({ zone: "Asia/Kolkata", clock }) });
+    assert.equal(text, expected);
+    noRawTimes(text, clock);
+  }
 });
 
 test("a draft over the answers route's caps stays in the tray, and a Send goes in posts within them", () => {
@@ -327,6 +337,18 @@ test("a page-recorded act's receipt reads its record, its telling and what round
                                               at: AT, left: 1 } };
   assert.deepEqual(receiptLines(park, { today: TODAY, clock: UTC }).slice(2).map((one) => one.text),
                    ["Q1 parked", "1 question left"]);
+});
+
+test("a page receipt keeps its record pointer whole", () => {
+  const pick = { ...draft("pick", { chose: "b" }), receipt: {
+    act: "x", holder: "kestrel/billing-export", item: "Q1", kind: "pick", state: "recorded",
+    record: "page:rounds/x@2026-11-21T11:40:00Z", at: AT } };
+  for (const clock of ["12-hour", "24-hour"]) {
+    const shown = receiptLines(pick, {
+      today: TODAY, clock: timesFor({ zone: "Asia/Kolkata", clock }),
+    });
+    assert.equal(shown[2].text, "page:rounds/x@2026-11-21T11:40:00Z");
+  }
 });
 
 test("a refused or kept draft's receipt says why, and the fix the lead can run", () => {

@@ -1,26 +1,42 @@
 """`moxi services`: every daemon and timer on the machine, from the command line.
 
-    moxi services list [--project KEY] [--kind daemon|timer] [--health] [--json]
+    moxi services list [--project KEY] [--kind daemon|timer|triggered] [--health] [--json]
     moxi services show ID [--json]
-    moxi services add NAME [--timer (--every N | --at HH:MM[,HH:MM...] [--days mon,...])]
+    moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                            [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
                            [--launches-session] [--doc TEXT] [--enable] -- ARGV...
-    moxi services add NAME --unit REF (--enable | --disable) [--timer]
+    moxi services add NAME --unit REF (--enable | --disable)
+                           [--timer [--every N | --at TIME[,TIME...] [--days mon,...]]]
                            [--health "CMD ARGS"] [--project KEY] [--launches-session]
                            [--doc TEXT]
+    moxi services add NAME --unit REF.service --triggered [--project KEY] [--doc TEXT]
     moxi services remove ID
     moxi services start|stop|restart ID...
     moxi services enable|disable ID...
     moxi services watch [ID...] [--every-s SECONDS] [--json]
+    moxi services alerts [--dry-run] [--json]
 
 `ID` is `<module>/<name>` for a module's daemon or timer, and `services/<name>` or a
 bare `<name>` for one the user added or adopted. The read verbs (`list`, `show`,
 `watch`) take `--json`.
 
+`alerts` runs one pass of the alert timer by hand (`moxi_services.alerts`), under the
+timer's lock: it tells the queue owner of the doctor rows and timer runs newly failing,
+still failing a day on, or cleared, and prints the rows failing, what it told and each
+alert key of the last day with its reader. `--dry-run` prints what would be told and
+changes, sends and rings nothing; `--json` prints the result as JSON. Another pass
+running prints "another pass is running" and exits 0.
+
 A verb given several ids acts on each, prints its lines, and exits with the worst
 code: 0 done; 1 an act or a write failed, or the state read after it does not match;
 2 asked wrongly; 3 refused; 75 the store or the core lock stayed busy (try again). A
 failure prints its lines and the command that fixes it to stderr.
+
+`--triggered` adopts a systemd `.service` that another unit's run starts. It takes no
+`--enable`, `--disable`, `--timer`, schedule, `--health` or `--launches-session`, and the
+row is stored on. `enable` and
+`disable` of that row are refused: turn off the unit whose run starts it. Off systemd it
+is refused.
 
 Turning a timer on (`enable` of a timer, `add --timer --enable`) is for the person at the
 keyboard: run inside an agent's session (`moxi.terminal.agent()` names its harness), it is
@@ -28,7 +44,13 @@ refused with exit 3 and nothing written. Turning one off, and every act on a dae
 
 `--health "CMD ARGS"` is split as this system splits a command line (POSIX shell words,
 or the Windows rules `CommandLineToArgvW` follows), stored as a list and printed back.
-`--at` and `--days` take comma-separated lists.
+`--at` and `--days` take comma-separated lists. `--at`'s times of day are in either clock
+(`5:30 PM`, `17:30`) and in the machine's zone, which a schedule runs in.
+
+A time shown to a person (a daemon's start, a timer's last run, a stop by hand, `watch`'s
+lines) is in the core's time zone and clock settings (`moxi.times`); `--json` keeps UTC
+ISO 8601. A schedule's times are shown in the clock setting, with `machine time` after
+them when the zone setting is another zone than the machine's.
 """
 
 from __future__ import annotations
@@ -42,8 +64,9 @@ import time
 from collections.abc import Sequence
 
 import moxi.exit as codes
+from moxi import times
 
-from . import acts, rows, state, store
+from . import acts, alerts, rows, state, store
 from .errors import Refused, ServicesError, Usage
 from .rows import ModuleRow, UserRow
 from .verdict import View, last_run, views
@@ -169,7 +192,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         return _PARSERS[prog]
     parser = argparse.ArgumentParser(
         prog=prog, description="Every daemon and timer on the machine: list, show, add, "
-                               "remove, start, stop, restart, enable, disable and watch.")
+                               "remove, start, stop, restart, enable, disable and watch, "
+                               "and the alert pass.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
 
@@ -182,7 +206,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 
     p = verb("list", "list every row with its verdict", reads=True)
     p.add_argument("--project", metavar="KEY", help="only rows of this project")
-    p.add_argument("--kind", choices=("daemon", "timer"), help="only daemons or timers")
+    p.add_argument("--kind", choices=rows.KINDS,
+                   help="only daemons, timers or triggered rows")
     p.add_argument("--health", action="store_true",
                    help="also run each running daemon's health check")
 
@@ -200,9 +225,18 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                     help="turn it on (a new command starts off without it)")
     on.add_argument("--disable", action="store_true", help="turn it off")
     p.add_argument("--timer", action="store_true", help="a timer, not a daemon")
+    p.add_argument("--triggered", action="store_true",
+                   help="adopt a systemd service that runs when another unit's run ends; "
+                        "stored on, with no --enable, --disable, --timer, schedule, "
+                        "--health or --launches-session")
     schedule = p.add_mutually_exclusive_group()
-    schedule.add_argument("--every", metavar="N", help="run every N minutes (5m) or hours (2h)")
-    schedule.add_argument("--at", metavar="HH:MM[,HH:MM...]", help="run at these times")
+    schedule.add_argument("--every", metavar="N",
+                          help="run every N minutes (5m) or hours (2h); with --unit, the "
+                               "schedule the unit already runs on, recorded for the "
+                               "silence count and not written into the unit")
+    schedule.add_argument("--at", metavar="TIME[,TIME...]",
+                          help="run at these times of day, in the machine's zone (5:30 PM "
+                               "or 17:30); with --unit, recorded as --every is")
     p.add_argument("--days", metavar="mon,...", help="only on these days (with --at)")
     p.add_argument("--cwd", metavar="DIR", help="the directory the command runs in")
     p.add_argument("--health", metavar='"CMD ARGS"',
@@ -231,6 +265,11 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--every-s", type=float, default=WATCH_EVERY, metavar="SECONDS",
                    help=f"seconds between reads (default {WATCH_EVERY:g})")
 
+    p = verb("alerts", "run one alert pass: tell the queue owner of failing doctor rows "
+                       "and timer runs", reads=True)
+    p.add_argument("--dry-run", action="store_true",
+                   help="print what would be told; change, send and ring nothing")
+
     _PARSERS[prog] = parser
     return parser
 
@@ -246,6 +285,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi services") -> i
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else codes.USAGE
     args.command = command
+    args.prog = prog
     try:
         return _VERBS[args.verb](args, sys.stdout)
     except ServicesError as exc:
@@ -314,14 +354,31 @@ def _remove(args, out) -> int:
     return outcome.code
 
 
+def _refuse_triggered(args) -> None:
+    """`--triggered` adopts a unit and takes no switch, timer, schedule, health check or
+    `--launches-session`."""
+    if args.unit is None:
+        raise Usage("--triggered adopts a unit; give --unit REF.service", None)
+    if args.timer:
+        raise Usage("--triggered takes no --timer", None)
+    if args.enable or args.disable:
+        raise Usage("--triggered takes neither --enable nor --disable", None)
+    if args.every or args.at or args.days:
+        raise Usage("--triggered takes no schedule", None)
+    if args.health is not None:
+        raise Usage("--triggered takes no --health: a health check runs only on a running daemon", None)
+    if args.launches_session:
+        raise Usage("--triggered takes no --launches-session: only a timer's run asks before it spends usage", None)
+
+
 def _add(args, out) -> int:
+    if args.triggered:
+        _refuse_triggered(args)
     if args.enable and _adds_a_timer(args):
         _refuse_in_agent()
     health = split_command(args.health) if args.health is not None else None
     if args.unit is not None:
-        given = [flag for flag, value in (("--every", args.every), ("--at", args.at),
-                                          ("--days", args.days), ("--cwd", args.cwd))
-                 if value is not None]
+        given = ["--cwd"] if args.cwd is not None else []
         if args.command is not None:
             given.append("-- ARGV")
         if given:
@@ -329,9 +386,16 @@ def _add(args, out) -> int:
                         "command services writes, not an adopted unit, which keeps its own",
                         None)
         enable = True if args.enable else False if args.disable else None
-        outcome = acts.add_adopted(args.name, args.unit, enable=enable, is_timer=args.timer,
-                                   health=health, project=args.project,
-                                   launches_session=args.launches_session, doc=args.doc)
+        if args.triggered:
+            outcome = acts.add_adopted(args.name, args.unit, enable=None, triggered=True,
+                                       project=args.project, doc=args.doc)
+        else:
+            outcome = acts.add_adopted(args.name, args.unit, enable=enable,
+                                       is_timer=args.timer, every=args.every,
+                                       at=_commas(args.at), days=_commas(args.days),
+                                       health=health, project=args.project,
+                                       launches_session=args.launches_session,
+                                       doc=args.doc)
     else:
         if not args.command:
             raise Usage("give the command to run after --, or --unit REF to adopt a unit",
@@ -359,11 +423,13 @@ def _add(args, out) -> int:
 
 def _all_rows(project: str | None = None, kind: str | None = None, *,
               noted: dict[str, str] | None = None) -> list:
-    """Every row: the user's rows, then every installed module's daemons and timers.
+    """Every row: the user's rows (but one hidden by a services unit's name), then every
+    installed module's daemons and timers.
     A module whose run-time declarations failed is said on stderr. With `noted` (the
     problems said before, by module, kept up to date here), a problem is said only when
     it is new or has changed."""
-    user = store.read_rows()
+    own = rows.own_units()
+    user = [r for r in store.read_rows() if r.name not in own]
     found: list = list(user)
     if project is None:
         modules, problems = rows.module_rows()
@@ -387,7 +453,7 @@ def _all_rows(project: str | None = None, kind: str | None = None, *,
 def _iso(seconds: float | None) -> str | None:
     if seconds is None:
         return None
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))  # noqa: MX7 -- --json's UTC stamp
 
 
 def _switch(row) -> str | None:
@@ -412,13 +478,13 @@ def _when_text(view: View) -> str:
     st = view.st
     if st is None:
         return ""
-    if view.row.kind == "daemon":
-        return f"since {time.strftime('%Y-%m-%d %H:%M', time.localtime(st.since))}" \
-            if st.state == "active" and st.since else ""
+    if view.row.kind in ("daemon", "triggered"):
+        return f"since {times.moment(st.since)}" if st.state == "active" and st.since \
+            else ""
     last = last_run(st)
     if last is None:
         return "no run yet"
-    return f"last run {last.text}" + (f" at {last.at}" if last.at else "")
+    return f"last run {last.text}" + (f" at {times.moment(last.at)}" if last.at else "")
 
 
 def _view_json(view: View) -> dict:
@@ -554,15 +620,23 @@ def _show(args, out) -> int:
     put("kind", f"{row.form} {row.kind}")
     if st is not None:
         enabled = {True: "yes", False: "no", None: "unknown"}[st.enabled]
-        what = "schedule armed" if row.kind == "timer" else "starts at login"
+        if row.kind == "timer":
+            what = "schedule armed"
+        elif row.kind == "triggered":
+            # A static instance says neither enabled nor disabled. The row's own on/off
+            # is the next line.
+            what = None
+        else:
+            what = "starts at login"
         put("state", f"{st.state}" + (f" ({st.detail})" if st.detail else ""))
-        put(what, enabled)
+        if what is not None:
+            put(what, enabled)
     put("on/off", _flag_text(view))
     if isinstance(row, UserRow):
         put("command", shlex.join(row.argv) if row.argv else None)
         put("unit", row.unit)
         put("cwd", row.cwd)
-        put("schedule", _schedule(row))
+        put("schedule", rows.schedule_text(row))
         put("health", shlex.join(row.health) if row.health else None)
         put("project", row.project)
         put("doc", row.doc)
@@ -572,8 +646,8 @@ def _show(args, out) -> int:
                 and st.backend == "schtasks"):
             put("note", AS_TIMER_SHOW)
         if row.stopped:
-            put("stopped", f"by hand at {row.stopped}")
-        put("added", f"{row.created} on {row.platform}")
+            put("stopped", f"by hand at {times.moment(row.stopped)}")
+        put("added", f"{times.moment(row.created)} on {row.platform}")
     else:
         put("switch", row.switch)
         put("doc", row.doc)
@@ -589,25 +663,17 @@ def _show(args, out) -> int:
         if runs:
             lines.append("  runs")
             for run in runs:
-                lines.append(f"    {run.get('at', '?')}  {run.get('result', '?')}  "
+                ran = times.moment(run["at"]) if run.get("at") else "?"
+                lines.append(f"    {ran}  {run.get('result', '?')}  "
                              f"exit {run.get('exit')}  {run.get('seconds', '?')} s")
         else:
             last = last_run(st)
             put("last run", "none recorded" if last is None else
-                f"{last.text}" + (f" at {last.at}" if last.at else ""))
+                f"{last.text}" + (f" at {times.moment(last.at)}" if last.at else ""))
     if st is not None:
         put("log", st.log)
     print("\n".join(lines), file=out)
     return codes.OK
-
-
-def _schedule(row: UserRow) -> str | None:
-    if row.every:
-        return f"every {row.every}"
-    if row.at:
-        days = f" on {','.join(row.days)}" if row.days else ""
-        return f"at {','.join(row.at)}{days}"
-    return None
 
 
 # --- watch ------------------------------------------------------------------------------
@@ -659,7 +725,8 @@ def _watch(args, out) -> int:
                         del seen[ident]
                         _watch_line(out, as_json=args.json, ident=ident, view=None)
             except ServicesError as exc:
-                print(f"{time.strftime('%H:%M:%S')} {exc.reason}", file=sys.stderr)
+                print(f"{times.clock(time.time(), show_seconds=True)} {exc.reason}",
+                      file=sys.stderr)
             out.flush()
             _sleep(args.every_s)
     except KeyboardInterrupt:
@@ -675,7 +742,7 @@ def _watch_line(out, *, as_json: bool, ident: str, view: View | None) -> None:
             found.update(_view_json(view))
         print(json.dumps(found), file=out)
         return
-    stamp = time.strftime("%H:%M:%S")
+    stamp = times.clock(time.time(), show_seconds=True)
     if view is None:
         print(f"{stamp}  {ident}  gone", file=out)
         return
@@ -685,9 +752,14 @@ def _watch_line(out, *, as_json: bool, ident: str, view: View | None) -> None:
     print(f"{stamp}  {ident}  {verdict.state}  {verdict.reason}{fix}", file=out)
 
 
+def _alerts(args, out) -> int:
+    return alerts.run_and_print(dry_run=args.dry_run, json_out=args.json,
+                                prog=f"{args.prog} alerts", out=out)
+
+
 _VERBS = {"list": _list, "show": _show, "add": _add, "remove": _remove, "start": _act,
           "stop": _act, "restart": _act, "enable": _act, "disable": _act,
-          "watch": _watch}
+          "watch": _watch, "alerts": _alerts}
 
 
 __all__ = ["WATCH_EVERY", "WATCH_HEALTH", "main", "worst", "split_command"]

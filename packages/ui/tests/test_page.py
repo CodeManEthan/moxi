@@ -102,7 +102,8 @@ def test_the_doctor_route_runs_moxi_doctor_from_the_runtime_dir_without_the_log_
 
     answer = asyncio.run(ask(module="ui"))
     assert answer == {"rows": [{"module": "ui", "name": "shell", "state": "ok",
-                                "detail": "running", "fix": None}], "error": None}
+                                "detail": "running", "fix": None, "needs": None}],
+                      "error": None}
     argv, cwd, env, timeout = runs.pop()
     assert argv == [str(python()), "-P", "-m", "moxi", "doctor", "ui", "--json"]
     assert argv == page.doctor_argv("ui") and page.doctor_argv() == argv[:5] + ["--json"]
@@ -110,6 +111,41 @@ def test_the_doctor_route_runs_moxi_doctor_from_the_runtime_dir_without_the_log_
     assert LOG_FILE_ENV not in env and env == starters.child_env()
     assert asyncio.run(ask(module="Not A Name")) == {"rows": [], "error": "not a module name"}
     assert runs == []
+
+
+NEEDS_ROWS = b"""[
+  {"module": "ui", "name": "gateway", "state": "off", "detail": "off", "needs": "ui[gateway]"},
+  {"module": "repo", "name": "projects", "state": "off", "detail": "off", "fix": "x",
+   "needs": "projects"},
+  {"module": "x", "name": "a", "state": "off", "detail": "off", "needs": "/home/someone/x"},
+  {"module": "x", "name": "b", "state": "off", "detail": "off", "needs": ["projects"]},
+  {"module": "x", "name": "c", "state": "ok", "detail": "fine"}
+]"""
+
+
+def test_the_doctor_route_keeps_a_rows_needs_only_in_the_cores_form(tmp_path, monkeypatch):
+    from moxi.paths import Layout
+
+    from moxi_ui.loopback.routes import Out, project
+    from moxi_ui.starter import Starters
+
+    layout = Layout("ui")
+    starters = Starters(runtime_dir=layout.runtime_dir(create=True),
+                        state_dir=layout.state_dir(), log=tmp_path / "shell.log")
+    shell = type("Shell", (), {"layout": layout, "starters": starters})()
+
+    async def run_doctor(argv, *, cwd, env, timeout):
+        return 0, NEEDS_ROWS
+
+    monkeypatch.setattr(page, "run_doctor", run_doctor)
+    answer = asyncio.run(page.doctor_answer(shell))
+    assert [(r["name"], r["needs"]) for r in answer["rows"]] == [
+        ("gateway", "ui[gateway]"), ("projects", "projects"), ("a", None), ("b", None),
+        ("c", None)]
+    # The route's declared shape holds `needs`: strict projection keeps every row whole.
+    shape = Out("table", items=page.DOCTOR_SHAPE)
+    assert project(answer, shape, strict=True) == answer
+    assert page.DOCTOR_SHAPE["rows"].items.items["needs"].nullable
 
 
 def test_the_page_rows_come_from_a_real_shells_servers_data(ui_shell):

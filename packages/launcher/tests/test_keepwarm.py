@@ -13,7 +13,7 @@ import pytest
 from moxi import exit as codes
 from moxi import modules, paths, proc
 
-from moxi_launcher import (api, cachetimers, job, keepwarm, recycle, relaunch, store, target,
+from moxi_launcher import (api, cachetimers, catalog, job, keepwarm, recycle, relaunch, store, target,
                            waits)
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
@@ -178,11 +178,10 @@ def keep_warm_sub():
     return sub
 
 
-def test_the_subscription_asks_in_the_window_before_expiry_for_every_launched_session():
+def test_the_subscription_asks_in_the_window_before_expiry_about_every_session():
     assert cachetimers.KEEP_WARM == "launcher.keep-warm"
     assert keep_warm_sub() == {
         "name": "launcher.keep-warm", "at": -900, "until": -360, "every": 120,
-        "requires_env": {"MOXI_LAUNCHER_REQUEST": "*"},
         "run": ["moxi-launcher-job", "keep-warm", "{session}"]}
 
 
@@ -196,16 +195,14 @@ def test_the_subscription_s_window_is_keep_warm_s_own():
 
 
 @pytest.mark.skipif(not modules.available("cache"), reason="cache is not installed")
-def test_cache_s_timer_asks_by_the_request_stamp_alone():
-    """cache's `asking` runs its timer's own check and `env_met` over the installed
-    subscriptions, this one among them."""
+def test_cache_s_timer_asks_about_every_session_with_no_stamp():
+    """cache's `asking` runs its timer's own check over the installed subscriptions: the
+    launcher's three ask whatever a process's environment holds, on every system."""
     found = modules.load("cache", interface=1)
     assert found.ok
-    if found.api.asking({}) is None:
-        pytest.skip("a process's environment can't be read on this system")
-    assert cachetimers.KEEP_WARM in found.api.asking({"MOXI_LAUNCHER_REQUEST": "r-1"})
-    for env in ({"MOXI_LAUNCHER_KEEP_WARM": "on"}, {"MOXI_LAUNCHER_REQUEST": ""}, {}):
-        assert cachetimers.KEEP_WARM not in found.api.asking(env)
+    names = {t["name"] for t in cachetimers.TIMERS}
+    for env in ({"MOXI_LAUNCHER_REQUEST": "r-1"}, {"MOXI_LAUNCHER_REQUEST": ""}, {}):
+        assert names <= set(found.api.asking(env))
 
 
 def test_the_job_takes_the_keep_warm_kind_and_runs_the_ask(monkeypatch, capsys):
@@ -403,10 +400,11 @@ def test_a_cache_read_with_no_lifetime_ends_quietly(conn):
     assert (got.verdict.outcome, got.verdict.word) == (None, "unknown")
 
 
-def test_no_cache_installed_ends_quietly(conn):
+def test_no_cache_api_at_a_launch_that_keeps_warm_is_a_fault(conn):
     verdict = keepwarm.ask(SID, conn=conn, turns=FakeTurns(FakeSession()),
                            slots_api=FakeSlots(), cache=None, settings=SETTINGS)
-    assert (verdict.outcome, verdict.word) == (None, "no-cache")
+    assert (verdict.outcome, verdict.word) == (None, "cache-unloadable")
+    assert job.ask_class(verdict) == job.FAULT
 
 
 def test_the_cache_read_names_the_harness_and_newest_id(conn):
@@ -942,7 +940,8 @@ def test_the_api_opens_and_releases_a_hold_by_request_id(conn):
     assert api.release_hold("r1", "port-cache", conn=conn) == []
 
 
-def test_the_api_refuses_a_launch_unknown_or_not_keeping_warm(conn):
+def test_the_api_refuses_a_launch_unknown_or_not_keeping_warm(conn, monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
     with pytest.raises(target.NotLaunched):
         api.open_hold("nope", "x", conn=conn)
     launched(conn, request_id="r2", session_id=NEW, values={"keep_warm": "off"})
@@ -954,6 +953,28 @@ def test_the_api_refuses_a_launch_unknown_or_not_keeping_warm(conn):
     with pytest.raises(relaunch.Refused) as refused:
         api.open_hold("r3", "x", conn=conn)
     assert refused.value.hint == "keep-warm keeps only claude sessions warm"
+
+
+def test_a_hold_on_an_opencode_launch_follows_whether_cache_times_opencode(
+        conn, monkeypatch):
+    launched(conn, request_id="o1", session_id=NEW, harness="opencode",
+             values={"keep_warm": "off"})
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
+    with pytest.raises(relaunch.Refused) as refused:
+        api.open_hold("o1", "x", conn=conn)
+    assert refused.value.hint == "launch it with keep_warm on to use holds"
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
+    with pytest.raises(relaunch.Refused) as refused:
+        api.open_hold("o1", "x", conn=conn)
+    assert refused.value.hint == "keep-warm keeps only claude sessions warm"
+
+
+def test_an_opencode_session_is_timed_where_cache_times_opencode(monkeypatch):
+    record = {"session": NEW, "seen_at": 100.0, "stale_after": 60.0}
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
+    assert keepwarm.timed("opencode", NEW, [record], 120.0) == record
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
+    assert keepwarm.timed("opencode", NEW, [record], 120.0) is None
 
 
 def test_a_released_hold_blocks_no_clear_and_no_keep_warm(conn):

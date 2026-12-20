@@ -281,7 +281,8 @@ def _marked_unit(marked: Sequence[UnitRef], module: str, name: str) -> UnitRef |
     for ref in marked:
         if ref.name == name and ref.kind in ("daemon", "timer"):
             return ref
-    return (f"{module}/{name} has no unit written by moxi; `moxi install {module}` writes "
+    from . import write_fix
+    return (f"{module}/{name} has no unit written by moxi; `{write_fix(module)}` writes "
             "the units the module declares")
 
 

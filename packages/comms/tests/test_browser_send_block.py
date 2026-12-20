@@ -10,7 +10,6 @@ rig, with the rig's roots in the shell's environment.
 from __future__ import annotations
 
 import re
-import sys
 from typing import Any
 
 import pytest
@@ -26,8 +25,6 @@ from test_reply_enforcement import PLANNER, P, last
 from moxi_comms import machine_line
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="comms runs on Linux only"),
               pytest.mark.parametrize("backend", ["local"], indirect=True)]
 
 #: A page the shell places with nothing of comms' on it, so every comms request is the box's.
@@ -45,12 +42,15 @@ _PLACE = """async (attrs) => {
 
 
 def placed(shell, ui_contexts, attrs: dict[str, str], turns: TurnsStub | None = None) -> tuple[Any, Any]:
-    """A signed-in page on the shell with the block placed; the page and the block."""
+    """A signed-in page on the shell with the block placed; the page and the block. It is
+    placed once the shell has drawn its panel, which would put the host out of it."""
+    settled = pytest.importorskip("moxi_ui.testing.browser").settled
+
     page = ui_contexts(shell).pages[0]
     if turns is not None:
         turns.attach(page)
     page.goto(HOST_PAGE)
-    page.wait_for_function("() => document.getElementById('moxi-panel') !== null")
+    settled(page)
     assert page.evaluate(_PLACE, attrs) == "moxi-comms-send"
     return page, page.locator("#placed > moxi-comms-send")
 

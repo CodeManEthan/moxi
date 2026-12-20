@@ -13,7 +13,9 @@
 4. plan through the core placer and apply the steps in scope: each `add`, `update` and
    `keep`; each `remove` whose record names a section in scope (a `remove` with no record
    only in an unscoped run in which every section resolved); a refusal `--replace` names,
-   or a link of loadout's own under the folder the last install read, but never an
+   a link of loadout's own under the folder the last install read, or a placement of
+   loadout's edited where it stands that holds what its source holds now (`stale`, see
+   `moxi_loadout.planner`), each moved aside under `displaced/` first, but never an
    occupant git tracks, which `--replace` refuses, since untracking it is a commit in
    that repo; a module skill
    nobody has placed, as its module, then taken over seeded, and so is one whose
@@ -62,9 +64,11 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from moxi import times
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import adoption, displaced, entries, homes, ignores, ledger, planner, repo_link
+from moxi_loadout import (adoption, codex_skills, displaced, entries, homes, ignores, ledger,
+                          planner, repo_link)
 from moxi_loadout import strays as strays_mod
 from moxi_loadout.manifest import USER, ManifestError, parse_id
 from moxi_loadout.planner import FINE, Row, Scope
@@ -89,10 +93,15 @@ class Outcome:
     under the core's `displaced/` folder (`moxi_loadout.displaced`; none for `status`).
     `status` also gives the generated agent and global files nothing uses (`orphans`, see
     `orphans`), and the git hook's record of a failed reinstall while it stands
-    (`reinstall_failed`, `{at, text}`; None for `install`), whose line its text puts
-    first, and the entries of the harness folders it places into that no placement holds
-    (`strays`, `moxi_loadout.strays`; none for `install`), which its text lists after the
-    rows under `not loadout's`, as information: they change no exit code."""
+    (`reinstall_failed`, `{at, text}`), whose line its text puts first, and the entries of
+    the harness folders it places into that no placement holds (`strays`,
+    `moxi_loadout.strays`), which its text lists after the rows under `not loadout's`, as
+    information: they change no exit code. `status` of the whole manifest or of the user
+    section also gives the skills Codex brings itself (`codex_skills`,
+    `moxi_loadout.codex_skills`), in `--json` only: they are Codex's, not a want or a
+    stray, and change no exit code. `install --dry-run` is `status` over its scope and
+    gives all of these as `status` does; an install that writes gives none of them
+    (`reinstall_failed` None)."""
 
     rows: list[Row] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
@@ -105,6 +114,7 @@ class Outcome:
     kept: list[dict] = field(default_factory=list)
     reinstall_failed: dict | None = None
     strays: list = field(default_factory=list)
+    codex_skills: list = field(default_factory=list)
 
     def as_json(self) -> dict:
         counts: dict[str, int] = {}
@@ -113,11 +123,13 @@ class Outcome:
         return {"rows": [r.as_json() for r in self.rows], "lines": self.lines,
                 "notes": self.notes, "counts": counts, "exit": self.code, "kept": self.kept,
                 "reinstall_failed": self.reinstall_failed,
-                "strays": [s.as_json() for s in self.strays]}
+                "strays": [s.as_json() for s in self.strays],
+                "codex_skills": [s.as_json() for s in self.codex_skills]}
 
     def text(self) -> list[str]:
         out = [] if self.reinstall_failed is None else [
-            f"The last automatic reinstall failed ({self.reinstall_failed['at']}): "
+            f"The last automatic reinstall failed "
+            f"({times.moment(self.reinstall_failed['at'])}): "
             f"run {REINSTALL_FIX}"]
         out += self.lines
         out += [r.line() for r in self.rows if r.state != "ok"]
@@ -188,7 +200,8 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                       code, orphans(plan, plan.ledger), run.global_lines,
                       reinstall_failed=reinstall_failed(),
                       strays=[s for s in strays_mod.find(plan, git)
-                              if _stray_shown(scope, s)])
+                              if _stray_shown(scope, s)],
+                      codex_skills=codex_skills.find() if _user_shown(scope) else [])
     return Status(plan, run, outcome, [src for _, src in sourced])
 
 
@@ -199,6 +212,15 @@ def _stray_shown(scope: Scope, stray) -> bool:
         return False
     named = scope.sections()
     return named is None or stray.section in named
+
+
+def _user_shown(scope: Scope) -> bool:
+    """Whether status in `scope` covers the user section, whose home Codex's own skills
+    are in: a whole status and one naming the user section do, one item's doesn't."""
+    if scope.item is not None:
+        return False
+    named = scope.sections()
+    return named is None or USER in named
 
 
 def reinstall_failed() -> dict | None:
@@ -402,9 +424,7 @@ def install(scope: Scope = Scope(), *, replace: Iterable[str] = (), dry_run: boo
         out.code = planner.exit_code(r.code for r in out.rows
                                      if r.state not in ("missing", "stale"))
         return out
-    from moxi import files, paths
-
-    from moxi_loadout import stores
+    from moxi import files
 
     lines: list[str] = []
 
@@ -414,10 +434,9 @@ def install(scope: Scope = Scope(), *, replace: Iterable[str] = (), dry_run: boo
             say(line)
 
     try:
-        with files.lock(stores.install_lock(), timeout_s=INSTALL_WAIT):
-            with _core_lock(files, paths, tell):
-                out = _install(scope, list(replace), loadout_dir, resolver, lines,
-                               accept_diff=accept_diff, ask=ask)
+        with locks(tell):
+            out = _install(scope, list(replace), loadout_dir, resolver, lines,
+                           accept_diff=accept_diff, ask=ask)
     except files.LockTimeout as exc:
         lines.append(f"{exc}; another install is running, so try again later")
         return Outcome(lines=lines, code=TEMPFAIL)
@@ -438,6 +457,24 @@ def _clear_reinstall_record(out: Outcome) -> None:
     except Exception as exc:  # noqa: BLE001 - the install itself went through
         out.notes.append(f"the git hook's record of a failed reinstall couldn't be "
                          f"cleared: {exc}; moxi doctor --clear clears it")
+
+
+def locks(say: Callable[[str], object]):
+    """Install's locks, held for the span: `install.lock` (`INSTALL_WAIT`), then the core
+    lock (`CORE_WAIT`), whose waiting line goes through `say`. Raises
+    `moxi.files.LockTimeout` when either wait runs out. Every verb that writes what
+    install writes takes these."""
+    from contextlib import ExitStack
+
+    from moxi import files, paths
+
+    from moxi_loadout import stores
+
+    stack = ExitStack()
+    with stack:
+        stack.enter_context(files.lock(stores.install_lock(), timeout_s=INSTALL_WAIT))
+        stack.enter_context(_core_lock(files, paths, say))
+        return stack.pop_all()
 
 
 def _core_lock(files, paths, say: Callable[[str], object]):
@@ -537,7 +574,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         elif step.action in ("add", "update", "keep") and state != "modified":
             plain.append(step)
         elif not want.module and in_the_way and (
-                _claimed(claims, want) or _moved(step, mine, old_source)):
+                _claimed(claims, want) or _moved(step, mine, old_source)
+                or want.same_as_source):
             forced.append(step)
         else:
             rows.append(planner.row(want))
@@ -731,6 +769,7 @@ def _tracked_refusal(target, *, git: ignores.Git | None = None) -> str:
 def _moved(step, mine: set[str], old_source) -> bool:
     """Whether a refused occupant is a link loadout made from the folder an earlier
     install read, before the folder moved."""
+    from moxi.paths import link_target
     from moxi.place import target_key
 
     if not old_source or str(step.target) not in mine or step.occupant is None:
@@ -738,7 +777,7 @@ def _moved(step, mine: set[str], old_source) -> bool:
     path = os.fspath(step.occupant)
     if not os.path.islink(path):
         return False
-    pointed = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+    pointed = os.path.normpath(os.path.join(os.path.dirname(path), link_target(path)))
     old = os.path.normpath(os.path.abspath(old_source))
     return target_key(pointed).startswith(old.rstrip(os.sep) + os.sep)
 

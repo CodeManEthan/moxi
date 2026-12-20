@@ -5,6 +5,7 @@ the test kit."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 from dataclasses import replace
@@ -12,7 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from moxi_sessions import claude, codex
+from moxi import files
+from moxi_sessions import claude, cli, codex, locate
 from moxi_sessions.errors import Unreadable
 from moxi_sessions.opencode import MissingSession
 from moxi_sessions import read as read_module
@@ -24,6 +26,8 @@ from moxi_sessions.source import Source
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
 from moxi_sessions.testing.claude import usage
 from moxi_sessions.testing.codex import CONTEXT_WINDOW, token_usage
+
+from test_cut_read import AT, SESSION_A, SESSION_B, claude_session, cut, own_roots
 
 
 # --- helpers -------------------------------------------------------------------------------
@@ -926,6 +930,132 @@ def test_a_cursor_from_a_newer_sessions_raises_whatever_else_it_holds(projects, 
             records_since(Source("opencode", str(path), None), cursor_of(newer))
 
 
+# A file cursor as sessions has always written one: its object, compact and with sorted
+# keys, in unpadded URL-safe base64.
+
+def cursor_as_written(obj: dict) -> str:
+    text = json.dumps(obj, separators=(",", ":"), sort_keys=True)
+    return base64.urlsafe_b64encode(text.encode("utf-8")).rstrip(b"=").decode("ascii")
+
+
+def file_cursor(path: Path, *, size: int, offset: int, line: int, **more) -> dict:
+    """The file fields of a cursor read to `offset` of a file `size` bytes long, built
+    from the file's own stat and bytes."""
+    st = path.stat()
+    head = path.read_bytes()[:min(4096, size)]
+    return {"v": 1, "harness": "claude", "dev": st.st_dev, "ino": st.st_ino,
+            "size": size, "offset": offset, "line": line, "complete": True,
+            "fp_len": len(head), "fp": hashlib.sha256(head).hexdigest(), **more}
+
+
+def asked_and_answered(t: ClaudeTranscript, count: int) -> None:
+    """`count` questions, each with its own prompt, and their answers."""
+    for n in range(count):
+        t.user(f"question {n} " + "x" * 200, prompt_id=f"prompt-{n:02d}")
+        t.assistant(f"answer {n}")
+
+
+def test_a_stored_cursor_resumes_and_the_new_cursor_is_written_as_before(projects):
+    t = ClaudeTranscript(projects)
+    asked_and_answered(t, 10)
+    t.user("question 10 " + "x" * 200, prompt_id="prompt-10")
+    cut = t.offset(22)
+    t.assistant("answer 10")
+    for n in range(11, 20):
+        t.user(f"question {n} " + "x" * 200, prompt_id=f"prompt-{n:02d}")
+        t.assistant(f"answer {n}")
+    t.user("the last question", prompt_id="prompt-last")
+    t.write()
+    src = claude_source(t)
+    size = t.path.stat().st_size
+    assert cut > 4096 and size > cut
+    stored = cursor_as_written(file_cursor(t.path, size=cut, offset=cut, line=21,
+                                           prompt_id="prompt-10", open_key="req_0029"))
+    batch = records_since(src, stored)
+    assert not batch.reset and batch.complete
+    lines = {x.at["line"] for x in batch.records}
+    assert min(lines) == 22 and max(lines) == len(t.lines)
+    whole = records_since(src)
+    assert plains(batch.records) == plains(x for x in whole.records if x.at["line"] >= 22)
+    want = cursor_as_written(file_cursor(t.path, size=size, offset=size,
+                                         line=len(t.lines), prompt_id="prompt-last",
+                                         open_key="req_0059"))
+    assert batch.cursor == want
+    assert whole.cursor == want
+
+
+def test_a_file_whose_identity_reads_zero_is_checked_by_its_size_and_head(projects,
+                                                                          monkeypatch):
+    t = ClaudeTranscript(projects)
+    asked_and_answered(t, 12)
+    t.write()
+    src = claude_source(t)
+    read_to = len(t.lines)
+    first = records_since(src)
+    t.user("one more", prompt_id="prompt-more")
+    t.flush()
+
+    def later_only(batch) -> bool:
+        return (not batch.reset and batch.records != ()
+                and min(x.at["line"] for x in batch.records) == read_to + 1)
+
+    unknown = open_cursor(first.cursor)
+    unknown["ino"] = 0
+    assert later_only(records_since(src, cursor_of(unknown)))
+
+    real_fstat = os.fstat
+
+    def without_ino(fd):
+        fields = list(real_fstat(fd))
+        fields[1] = 0
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(files.os, "fstat", without_ino)
+    assert later_only(records_since(src, first.cursor))
+    assert later_only(records_since(src, cursor_of(unknown)))
+    data = t.path.read_bytes()
+    t.path.write_bytes(data.replace(b"question 0 ", b"QUESTION 0 ", 1))
+    for cursor in (first.cursor, cursor_of(unknown)):
+        batch = records_since(src, cursor)
+        assert batch.reset and min(x.at["line"] for x in batch.records) == 1
+
+
+#: The `json.loads` calls of a request read of `every_long_claude_line`, as sessions made
+#: them before its file reads moved onto the core's forward reader.
+LOADS_OF_A_REQUEST_READ = 16
+
+
+def test_a_filtered_read_skips_as_before_and_a_listing_bound_holds(projects,
+                                                                  monkeypatch):
+    t = every_long_claude_line(ClaudeTranscript(projects))
+    t.write()
+    src = claude_source(t)
+    real_loads = json.loads
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real_loads(*args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", counted)
+    records_since(src, kinds={"request"})
+    monkeypatch.setattr(json, "loads", real_loads)
+    assert len(calls) == LOADS_OF_A_REQUEST_READ < len(t.lines)
+
+    class Entry:
+        def __init__(self, source, size):
+            self.source, self.size = source, size
+
+    bound = t.offset(3) + 5
+    batch = records_since(Entry(src, bound))
+    assert {x.at["line"] for x in batch.records} <= {1, 2}
+    assert all(x.at["offset"] < t.offset(3) for x in batch.records)
+    stored = open_cursor(batch.cursor)
+    assert (stored["size"], stored["offset"], stored["line"]) == (bound, t.offset(3), 2)
+    rest = records_since(src, batch.cursor)
+    assert not rest.reset and min(x.at["line"] for x in rest.records) == 3
+
+
 # Every builder line, read in two batches split at each line, with and without the
 # prefilter: the same records, `final` and `closed`.
 
@@ -1393,3 +1523,70 @@ def test_a_last_turn_its_lines_cannot_settle_is_answered_by_its_window(projects,
                   a_broken_line_names_the_last_turn):
         read(shape)
     assert windows == [{"turns": 1, "limit": read_module.WINDOW_LIMIT}] * 3
+
+
+# --- through a cut list ---------------------------------------------------------------------
+
+@pytest.fixture
+def cut_roots(tmp_path, monkeypatch, own_config):
+    return own_roots(tmp_path, monkeypatch, own_config)
+
+
+def said(recs) -> list[str]:
+    return [r.text for r in recs if r.kind == "message"]
+
+
+def test_a_located_entry_keeps_its_bound_in_every_read(cut_roots):
+    t = claude_session(cut_roots["claude"])       # one, two | three, four after the moment
+    t.write()
+    cut(cut_roots)
+    located = locate.locate(None, SESSION_A)
+    assert located.size == t.offset(3)
+
+    with records(located) as forward:
+        assert said(forward) == ["one", "two"]
+    with records_back(located) as back:
+        assert said(back) == ["two", "one"]
+    assert said(window(located, turns=5).records) == ["one", "two"]
+    assert last_request(located).request.time < AT
+    batch = records_since(located)
+    assert said(batch.records) == ["one", "two"]
+    assert said(records_since(located, batch.cursor).records) == []
+    assert last_turn_title(located) is None
+
+
+def read_cli(capsys, *argv) -> tuple[int, str, str]:
+    code = cli.main(["read", *argv], prog="moxi sessions")
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_sessions_read_by_id_prints_only_up_to_the_entrys_byte(cut_roots, capsys):
+    path = claude_session(cut_roots["claude"]).write()
+    cut(cut_roots)
+
+    code, out, _err = read_cli(capsys, SESSION_A, "--all")
+    assert code == 0
+    assert "one" in out and "two" in out and "after the moment" not in out
+    code, out, _err = read_cli(capsys, SESSION_A, "--json")
+    shown = json.loads(out)
+    assert code == 0 and shown["header"]["held_in"] == "cut"
+    assert shown["path"] == str(path)
+    assert [row.get("text") for row in shown["records"] if row["kind"] == "message"] == [
+        "one", "two"]
+
+
+def test_sessions_read_by_id_refuses_an_entry_that_changed_and_a_session_not_in_the_list(
+        cut_roots, capsys):
+    path = claude_session(cut_roots["claude"]).write()
+    claude_session(cut_roots["claude"], SESSION_B, start=AT + 10).write()
+    cut(cut_roots)
+
+    code, out, err = read_cli(capsys, SESSION_B)
+    assert (code, out) == (1, "")
+    assert f"is not in the cut list {cut_roots['list']}" in err
+    path.write_bytes(path.read_bytes().replace(b'"one"', b'"ONE"'))
+    code, out, err = read_cli(capsys, SESSION_A)
+    assert (code, out) == (1, "")
+    assert f"session {SESSION_A} is in the cut list {cut_roots['list']}" in err
+    assert "changed since the snapshot: the file's bytes before its cut differ" in err

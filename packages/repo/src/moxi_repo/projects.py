@@ -50,6 +50,17 @@ def api():
     return found.api
 
 
+def absent() -> bool:
+    """True when projects is not installed: its package can't be imported, or no
+    `moxi-projects` distribution announces it. A projects that is there but broken is not
+    absent."""
+    from moxi import modules
+
+    if not modules.available(MODULE):
+        return True
+    return modules.load(MODULE).state == modules.ABSENT
+
+
 def why_off() -> str | None:
     """Why project keys are off (projects absent, broken or not offering interface 1),
     or None when they work."""
@@ -186,6 +197,6 @@ def _unavailable(found, exc: Exception, arg: str) -> Unavailable:
 resolve_project = resolve
 ProjectUnavailable = Unavailable
 
-__all__ = ["INSTALL", "ProjectUnavailable", "Unavailable", "api", "installed", "key_for",
-           "looks_like_key", "project_roots", "resolve", "resolve_project", "why_off",
+__all__ = ["INSTALL", "ProjectUnavailable", "Unavailable", "absent", "api", "installed",
+           "key_for", "looks_like_key", "project_roots", "resolve", "resolve_project", "why_off",
            "with_projects"]

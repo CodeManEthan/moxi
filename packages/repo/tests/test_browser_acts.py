@@ -3,7 +3,8 @@ starts repo's real page server: add a piece, add one after the repo changed unde
 confirm, turn one on, refresh, a refresh with nothing to do, add a repo, the copy's
 refusal of a repo outside its home, and `Turn off`, which runs nothing. Each test has a
 shell of its own, since acts change its repos, and every repo it acts on is made inside
-the shell's anchor folder.
+the shell's anchor folder. Each runs in both of `ui_times`' arrangements, and the page's
+last drawing is checked for a time the formatter didn't write.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from playwright.sync_api import expect
 pytestmark = kit.MARKS
 
 ADD = ("repo", "git-hooks", "add")
+# The page's read of the repos, as a route pattern.
+REPOS = "**/m/repo/api/repos"
 
 
 @pytest.fixture(scope="module")
@@ -26,15 +29,17 @@ def ui_shell_options(tmp_path_factory, hook_env) -> dict:
 
 
 @pytest.fixture
-def world(ui_shells, ui_shell_options, ui_contexts, ui_browser):
+def world(ui_shells, ui_shell_options, ui_contexts, ui_times, ui_browser):
     """A shell of the test's own with a typed terminal, atlas-api holding commit-rules, and
-    a page signed in on it."""
+    a page signed in on it in one of the two time arrangements; the page's text is checked
+    for raw times once the test is done."""
     shell = kit.own_shell(ui_shells, ui_shell_options)
     kit.typed(shell)
     atlas = kit.make_repo(shell, "code/atlas-api")
     kit.moxi(shell, *ADD, str(atlas), "repo/commit-rules")
-    page = ui_contexts(shell, **kit.clipboard_args(ui_browser)).pages[0]
+    page = ui_times.context(shell, **kit.clipboard_args(ui_browser)).pages[0]
     yield SimpleNamespace(shell=shell, page=page, atlas=atlas)
+    ui_times.check(page)
     shell.stop()
 
 
@@ -74,7 +79,18 @@ def test_an_add_whose_repo_changed_under_its_confirm_shows_the_new_plan_first(wo
     expect(confirm.locator("[data-line=writes]").first).to_contain_text("zz-early, new · first, new")
     kit.moxi(world.shell, *ADD, str(world.atlas), "demo/first")
     before = kit.git(world.shell, world.atlas, "config", "--list", "--local").stdout
-    confirm.locator("[data-action=go]").click()
+    # The answer waits for the repos read after it: the new `first` line moves the confirm
+    # before the new button shows, never under a press of it. The read is held here to
+    # see the button still off and no answer drawn while it is out.
+    held = []
+    world.page.route(REPOS, lambda route: held.append(route))
+    with world.page.expect_request(REPOS):
+        confirm.locator("[data-action=go]").click()
+    expect(confirm.locator("[data-action=go]")).to_be_disabled()
+    expect(confirm.locator("[data-line=answer]")).to_have_count(0)
+    assert len(held) == 1
+    held[0].continue_()
+    world.page.unroute(REPOS)
     expect(confirm.locator("[data-line=answer]")).to_have_text("This changed since you looked:")
     expect(confirm.locator("[data-line=writes]").first).to_contain_text("zz-early, new")
     expect(confirm.locator("[data-line=writes]").first).not_to_contain_text("first, new")

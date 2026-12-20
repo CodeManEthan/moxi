@@ -91,6 +91,18 @@ def test_a_seat_never_launched_reads_new():
     assert "seat infra-lead is in presets.toml" in done.lines[1]
 
 
+def test_the_queue_records_only_the_lane_facts_and_job_ownership():
+    done = declare.declare_queued(
+        "worker-b", owner="queue-lead", by="builder",
+        seats=lambda: {"worker-b": object()})
+    assert (done.name, done.owner, done.kind, done.actor) == (
+        "worker-b", "queue-lead", "one-off", "builder")
+    assert done.seat and done.new
+    assert (done.comms, done.actor_request_id, done.approved, done.request_id) == (
+        None, None, None, None)
+    assert rows() == [done]
+
+
 def test_a_name_a_launch_used_is_not_new():
     launched("r1", identity_name="ops-helper")
     launched("r2", seat="docs-lead")
@@ -212,7 +224,8 @@ def test_nothing_prints_under_empty_rules():
 
 def test_the_rules_come_from_the_setting(monkeypatch):
     monkeypatch.setattr(settings, "current", lambda: {"declare.rules": ["one rule"],
-                                                      "declare.new_name": "note"})
+                                                      "declare.new_name": "note",
+                                                      "declare.names": []})
     done = declare.declare("ops-helper", owner="none", kind="lead", comms=False,
                            seats=lambda: {})
     assert done.rules == ("one rule",)
@@ -283,7 +296,8 @@ def test_a_malformed_pointer_is_a_bad_argument_under_either_value(new_name, poin
 
 def test_the_new_name_rule_comes_from_the_setting(monkeypatch):
     monkeypatch.setattr(settings, "current", lambda: {"declare.rules": [],
-                                                      "declare.new_name": "approval"})
+                                                      "declare.new_name": "approval",
+                                                      "declare.names": []})
     with pytest.raises(declare.NeedsApproval):
         declare.declare("ops-helper", owner="none", kind="lead", comms=False,
                         seats=lambda: {})
@@ -349,8 +363,7 @@ def test_log_lists_declarations_newest_first(no_comms, capsys):
     second = declared("two-helper")
     code, out, _ = run(["log", "--table", "declarations"], capsys)
     lines = out.splitlines()
-    assert [line.split()[1] for line in lines] == [second.row.declaration_id,
-                                                  first.row.declaration_id]
+    assert second.row.declaration_id in lines[0] and first.row.declaration_id in lines[1]
     assert lines[0].endswith("unused") and "two-helper (one-off, new)" in lines[0]
     code, out, _ = run(["log", "--table", "declarations", "--json"], capsys)
     assert [json.loads(line)["name"] for line in out.splitlines()] == ["two-helper",
@@ -380,4 +393,3 @@ def test_the_prune_drops_unused_declarations_past_keep_days_and_keeps_used_ones(
         assert store.get(conn, "r-c").declaration == "cccccccccccc"
     finally:
         conn.close()
-

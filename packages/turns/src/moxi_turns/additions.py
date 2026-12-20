@@ -10,8 +10,8 @@ A launch about to start asks turns, once, what to add to the harness it starts:
     adds.notes                   # one line per contribution skipped, and why, to log
 
 It runs before the session exists, so it is a library call, not a method on the socket.
-Each launch path has exactly one caller. For Claude that is the launcher's composer, or
-comms' Claude wrapper when the launch goes through it. For Codex and OpenCode it is turns'
+Each launch path has exactly one caller. For Claude and Pi that is the launcher's
+composer, or comms' Claude wrapper when a Claude launch goes through it. For Codex and OpenCode it is turns'
 own host: `turns.codex.launch` and `turns.opencode.launch` call it once themselves, unless
 their caller passed `additions=`, which then replaces that call.
 
@@ -20,13 +20,22 @@ What turns itself adds, per harness:
 - Claude: `--plugin-dir` for the runner and for the gate, and `MOXI_TURNS_ENDPOINT`, the
   absolute endpoint command the runner spawns, so a launch loads both plugins and gets
   an endpoint with no user-scope install. The folders are the copy turns' setup placed
-  in its data dir when that copy is current and this version of turns placed it, else
-  the package's own. The command is the one turns' config and this Python environment
-  give, read from this process's own environment as turns' setup reads it, not from
-  `env`. `MOXI_TURNS_GUARDS_SEEN` names the record of the last guard table
+  in its data dir when this environment owns that copy and it is current, else the
+  package's own. The command is the one turns' config and this Python environment give,
+  read from this process's own environment as turns' setup reads it, not from `env`.
+  `MOXI_TURNS_GUARDS_SEEN` names the record of the last guard table
   (`moxi_turns.guards.seen`), under turns' state directory as this process's environment
-  gives it. A launch writes nothing: launches in parallel share no write, and a read-only
-  install with no setup run launches.
+  gives it. An owner's launch tries the core lock once when the copy is behind, places
+  it again and writes its endpoint file atomically. If the lock is held, or another
+  environment owns the copy, it warns once and uses the package's folders without
+  changing the copy. A read-only install with no setup run still launches from there.
+- Pi: `-e` and the package's own extension file (`pi_endpoint.extension_path`), so the
+  launch loads turns' extension whether or not setup placed a copy in Pi's extensions
+  folder (a second copy in one process does nothing), and with `--no-extensions` too.
+  `MOXI_TURNS_ENDPOINT` names the same endpoint command as Claude's launch, read the same
+  way, and `MOXI_TURNS_GUARDS_SEEN` the same record; the extension reads both before the
+  settings file beside a placed copy, which the package's own file has none of. A launch
+  writes nothing here either.
 - every harness: `MOXI_TURNS_COMMANDS`, the session commands the launch grants, when
   `commands` is not empty. With a `session_id` it is bound to that id,
   `<session id>:<commands>`, and an endpoint honours it only while its session's id is
@@ -64,6 +73,9 @@ contribution: a module that wants session events registers a listener.
     which allows that pattern.
   - Codex: turns knows no per-launch rule form for Codex, so a contribution with Codex
     rules is skipped for a Codex launch, with a note.
+  - Pi: Pi has no permission system; it runs every tool it has and asks nothing. The
+    rules are allows, so turns gives Pi none and loses nothing: a Pi launch leaves out
+    only the contribution's Pi rules, with a note, and the rest of it goes in.
   A rule that is not a non-empty string, or a harness turns does not know, refuses the
   contribution.
   OpenCode names an MCP server's tool `<server>_<tool>`, hyphens kept, and Claude
@@ -95,11 +107,19 @@ contribution: a module that wants session events registers a listener.
   - OpenCode: `options["mcp"][name] = {"type": "remote", "url": ..., "enabled": True,
     "headers": {"Authorization": "Bearer {env:VAR}"}}`, which OpenCode substitutes in the
     config it reads at start (`OPENCODE_CONFIG_CONTENT`).
-  On Claude and OpenCode turns knows no setting that keeps one variable out of the
+  - Pi: one variable, `MOXI_TURNS_PI_MCP` (`PI_MCP_ENV`), set only when a server goes in:
+    compact JSON with sorted keys, `{"<name>": {"url": "<url>", "token_env": "<VAR>"}}`,
+    `token_env` null for a server with no token. It names the token's variable, never its
+    value. Nothing is written to Pi's `mcp.json`.
+  On Claude, OpenCode and Pi turns knows no setting that keeps one variable out of the
   model's shell, so their shells inherit it.
-  **turns never reads a token's value and never writes one into argv, a file or another
-  variable.** It checks only that `token_env` is a key of the launch's `env` and renders
-  a reference to it. A server whose variable is absent is left out, never rendered with
+  **A token's value never reaches argv, another session, or a file another local user
+  can read.** The renderers here never read it: they check only that `token_env` is a key
+  of the launch's `env` and render a reference to it. On an ACP launch
+  (`moxi_turns.acp.mcp`) the value is read in two places only: by the stdio bridge,
+  `moxi-turns-mcp-bridge`, from the environment it inherits, to send it to the server;
+  and, on a profile whose probe passed (`Mcp.stdin`), from the launch's `env` at each
+  session call, to write it on the agent's stdin. A server whose variable is absent is left out, never rendered with
   an empty token: Claude would send the reference itself and get a 401. So is a server
   with a bad name or URL, and one whose name an earlier module's server already has. A
   server named for a module in the group belongs to that module: another module's server
@@ -121,7 +141,11 @@ log = logging.getLogger("moxi.turns.additions")
 #: The entry-point group.
 GROUP = "moxi.turns.additions"
 #: The harnesses a launch can start.
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = ("claude", "codex", "opencode", "pi")
+#: The variable a Pi launch names its contributions' MCP servers in.
+PI_MCP_ENV = "MOXI_TURNS_PI_MCP"
+#: Why a Pi launch leaves out a contribution's Pi tool rules.
+PI_NO_RULES = "Pi has no permission system, so turns gives Pi no tool rule"
 #: The fields a contribution may carry.
 FIELDS = ("mcp_servers", "tool_permissions")
 #: What an MCP server's name may be.
@@ -214,13 +238,16 @@ class _Rendered:
     launch places once every contribution is in (`_place`): Claude's in one word, the
     others' in `options`. `left_out` says why each server that could not go in did not.
     `tokened` names the servers that send a token when they go in, whether or not this
-    launch's environment holds the variable (the doctor's Codex check)."""
+    launch's environment holds the variable (the doctor's Codex check). `note` says what
+    of the contribution a harness takes no form of and is left out while the rest goes in
+    (a Pi launch's tool rules)."""
 
     argv: tuple[str, ...] = ()
     permission: Mapping[str, object] | None = None
     servers: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
     left_out: tuple[str, ...] = ()
     tokened: tuple[str, ...] = ()
+    note: str | None = None
     skipped: str | None = None
     serious: bool = False
 
@@ -280,21 +307,23 @@ def launch_additions(harness: str, *, cwd, env: Mapping[str, str],
     session commands this launch grants, bound to `session_id` when there is one. `env`
     goes to the contributors only; turns' own additions read no variable from it.
 
-    For Claude, `env` of the result always holds `MOXI_TURNS_ENDPOINT`, the endpoint
-    command the runner spawns, and `MOXI_TURNS_GUARDS_SEEN`, the path of the record of
-    the last guard table. Nothing is written for either. The contributions' MCP servers
-    go last: one `--mcp-config=` word on Claude, `options` on Codex and OpenCode. Of
-    `env`, the renderer asks only whether it holds each server's token variable.
+    For Claude and Pi, `env` of the result always holds `MOXI_TURNS_ENDPOINT`, the
+    endpoint command the runner or extension spawns, and `MOXI_TURNS_GUARDS_SEEN`, the
+    path of the record of the last guard table; Pi's argv starts `-e <extension file>`.
+    Nothing is written for any of them. The contributions' MCP servers go last: one
+    `--mcp-config=` word on Claude, `options` on Codex and OpenCode, `MOXI_TURNS_PI_MCP`
+    in `env` on Pi. Of `env`, the renderer asks only whether it holds each server's token
+    variable.
 
     Raises `ValueError` for a harness or a command turns does not know, or a session id
     a grant cannot be bound to (empty, or holding `:`, `,` or white space), and
-    `moxi_turns.TurnsError` when Claude's plugin folder is missing, turns' config cannot
-    be read, or there is no endpoint command. A contribution that fails is skipped with a
+    `moxi_turns.TurnsError` when Claude's plugin folder or Pi's extension file is
+    missing, turns' config cannot be read, or there is no endpoint command. A contribution that fails is skipped with a
     note; it never fails the launch.
 
     `refuse`, when given, is the caller's own check of one module's contribution:
     `refuse(fragment) -> str | None`, `fragment` a `LaunchAdditions` holding only that
-    module's argv and options as this harness takes them. A reason, or a raise, skips that
+    module's argv, variables and options as this harness takes them. A reason, or a raise, skips that
     module alone, with a note naming it, so a caller that can't take one module's keys
     still gets the others'.
     """
@@ -323,6 +352,13 @@ def launch_additions(harness: str, *, cwd, env: Mapping[str, str],
         argv += ["--plugin-dir", str(runner), "--plugin-dir", str(gate)]
         out_env[ENDPOINT_ENV] = launch_endpoint()
         out_env[guards_seen.GUARDS_SEEN_ENV] = str(guards_seen.record_path())
+    if harness == "pi":
+        from .claude_setup import ENDPOINT_ENV
+        from .guards import seen as guards_seen
+
+        argv += ["-e", str(_pi_extension())]
+        out_env[ENDPOINT_ENV] = _pi_endpoint()
+        out_env[guards_seen.GUARDS_SEEN_ENV] = str(guards_seen.record_path())
     if granted:
         from .config import COMMANDS_ENV, grant
 
@@ -345,6 +381,8 @@ def launch_additions(harness: str, *, cwd, env: Mapping[str, str],
         if rendered.skipped:
             notes.append(f"additions of {contributor.module} skipped: {rendered.skipped}")
             continue
+        if rendered.note:
+            notes.append(f"additions of {contributor.module}: {rendered.note}")
         notes += [f"additions of {contributor.module}: {why}"
                   for why in _left_out(rendered, harness, owner, contributor.module,
                                        reserved)]
@@ -357,17 +395,132 @@ def launch_additions(harness: str, *, cwd, env: Mapping[str, str],
                 servers[name] = entry
     if permission:
         options["permission"] = permission
-    server_argv, server_options = _place(harness, servers)
+    server_argv, server_env, server_options = _place(harness, servers)
     argv += server_argv
+    out_env.update(server_env)
     options = merge_options(options, server_options)
     return LaunchAdditions(harness, tuple(argv), out_env, options, tuple(notes))
 
 
+def _pi_extension():
+    """The extension file a Pi launch loads with `-e`. Raises `moxi_turns.TurnsError`
+    when the package holds none."""
+    from .client import TurnsError
+    from .pi_endpoint import extension_path
+
+    path = extension_path()
+    if not path.is_file():
+        raise TurnsError(f"the Pi extension cannot be loaded: {path} does not exist")
+    return path
+
+
+def _pi_endpoint() -> str:
+    """The endpoint command a Pi launch names, read as `claude_setup.launch_endpoint`
+    reads Claude's. Raises `moxi_turns.TurnsError` when there is none."""
+    from .claude_setup import SetupError, endpoint_command
+    from .client import TurnsError
+
+    try:
+        return str(endpoint_command())
+    except SetupError as exc:
+        raise TurnsError(f"the Pi extension has no endpoint command: {exc}") from None
+
+
+def mcp_server_names(harness: str, *, cwd, env: Mapping[str, str]) -> dict[str, str]:
+    """Each MCP server name a launch of `harness` with this `cwd` and `env` registers
+    through turns' additions, mapped to the module that adds it, and each module of the
+    additions group (a broken entry's included) under its own name, mapped to itself,
+    whatever `env` holds: a launch keeps a server of that name to that module, so the name
+    is its own even where it renders no server here (a plain shell's env) or registers
+    none at all. It asks each contributor as the doctor does (no session id), so it has no
+    side effects, and it never raises for a contributor's fault: a skipped contribution's
+    servers and a server left out are not named, and a name two modules give goes to the
+    one a launch gives it to. A module's server under another name that renders only
+    under a launch's env is not named from an env without it. Raises `ValueError` for a
+    harness turns does not know."""
+    if harness not in HARNESSES:
+        raise ValueError(f"harness {harness!r} is not one of {', '.join(HARNESSES)}")
+    request = AdditionsRequest(harness, os.fspath(cwd),
+                               MappingProxyType({str(k): str(v) for k, v in env.items()}))
+    group = load()
+    reserved = group.modules()
+    owner: dict[str, str] = {}
+    for contributor in group.contributors:
+        rendered = _ask(contributor, request)
+        if rendered.skipped:
+            continue
+        for name in rendered.servers:
+            if _taken(name, contributor.module, owner, reserved) is None:
+                owner[name] = contributor.module
+    # No other module can hold a module's own name (`_taken`), so this keeps every answer.
+    for module in sorted(reserved):
+        owner.setdefault(module, module)
+    return owner
+
+
+def acp_servers(harness: str, *, cwd, env: Mapping[str, str],
+                session_id: str | None = None) -> tuple[dict[str, McpServer], tuple[str, ...]]:
+    """The MCP servers the contributions give an ACP launch of `harness`, by name, and the
+    notes for what is left out, for `moxi_turns.acp.mcp` to carry by the harness's path.
+    The same shape, permission, server and name checks as `launch_additions`: a
+    contribution `render` would skip whole is skipped whole here, with a note naming its
+    module, and the others still go in. Tool permissions may name `harness` and any
+    registered ACP harness besides the ones `launch_additions` takes. Of `env`, asks only
+    whether it holds each server's token variable. ACP has no field for a tool rule, so a
+    contribution's rules for `harness` are left out with a note. Never raises for a
+    contributor's fault."""
+    from .acp import profiles
+
+    request = AdditionsRequest(harness, os.fspath(cwd),
+                               MappingProxyType({str(k): str(v) for k, v in env.items()}),
+                               session_id)
+    harnesses = (*HARNESSES, harness, *profiles.names())
+    group = load()
+    notes = [f"additions of {b.module} are off: {b.reason}" for b in group.broken]
+    reserved = group.modules()
+    owner: dict[str, str] = {}
+    servers: dict[str, McpServer] = {}
+    for contributor in group.contributors:
+        try:
+            answer = contributor.function(request)
+        except Exception as exc:  # noqa: BLE001 - a contributor's failure is its own
+            notes.append(f"additions of {contributor.module} skipped: it raised "
+                         f"{_describe(exc)}")
+            continue
+        if answer is None:
+            continue
+        shaped = _shape(answer, harnesses)
+        if isinstance(shaped, str):
+            notes.append(f"additions of {contributor.module} skipped: {shaped}")
+            continue
+        specs, permissions = shaped
+        rules = permissions.get(harness)
+        if rules:
+            notes.append(f"additions of {contributor.module}: ACP has no per-session tool "
+                         f"rule, so its {len(rules)} {harness} tool rule(s) are left out")
+        for name in sorted(specs):
+            spec = specs[name]
+            why = _server_problem(name, spec, "acp")
+            if why is None and spec.token_env is not None and spec.token_env not in env:
+                why = f"{spec.token_env} is not in the launch's environment"
+            if why is None:
+                taken = _taken(name, contributor.module, owner, reserved)
+                if taken is not None:
+                    notes.append(f"additions of {contributor.module}: {taken}")
+                    continue
+                owner[name] = contributor.module
+                servers[name] = spec
+            else:
+                notes.append(f"additions of {contributor.module}: MCP server {name!r} "
+                             f"left out: {why}")
+    return servers, tuple(notes)
+
+
 def _checked(rendered: _Rendered, harness: str, refuse) -> _Rendered:
     """`rendered`, or a skip when the caller's `refuse` turns its fragment down."""
-    server_argv, server_options = _place(harness, rendered.servers)
+    server_argv, server_env, server_options = _place(harness, rendered.servers)
     options = {"permission": dict(rendered.permission)} if rendered.permission else {}
-    fragment = LaunchAdditions(harness, (*rendered.argv, *server_argv),
+    fragment = LaunchAdditions(harness, (*rendered.argv, *server_argv), server_env,
                                options=merge_options(options, server_options))
     try:
         why = refuse(fragment)
@@ -391,33 +544,20 @@ def render(answer: object, harness: str, env: Mapping[str, str] | None = None
     """One contribution, rendered for `harness`, or the reason it is skipped whole. `env`
     is the launch's environment; of it, only which names it holds is asked (an MCP
     server's token variable), never a value. Without it no token variable is there."""
-    if isinstance(answer, Contribution):
-        servers, permissions = answer.mcp_servers, answer.tool_permissions
-    elif isinstance(answer, Mapping):
-        unknown = sorted(str(k) for k in answer if k not in FIELDS)
-        if unknown:
-            return _Rendered(skipped=f"it names {', '.join(unknown)}, which this turns "
-                                     f"does not take ({', '.join(FIELDS)})", serious=True)
-        servers = answer.get("mcp_servers") or {}
-        permissions = answer.get("tool_permissions") or {}
-    else:
-        return _Rendered(skipped=f"it returned a {type(answer).__name__}, not a "
-                                 "Contribution", serious=True)
-    if not isinstance(servers, Mapping) or not isinstance(permissions, Mapping):
-        return _Rendered(skipped="mcp_servers and tool_permissions are each a mapping",
-                         serious=True)
-    problem = _check_permissions(permissions)
-    if problem:
-        return _Rendered(skipped=problem, serious=True)
-    specs = _server_specs(servers)
-    if isinstance(specs, str):
-        return _Rendered(skipped=specs, serious=True)
+    shaped = _shape(answer)
+    if isinstance(shaped, str):
+        return _Rendered(skipped=shaped, serious=True)
+    specs, permissions = shaped
     rendered, left_out = _render_servers(specs, harness, env if env is not None else {})
     tokened = tuple(name for name in sorted(specs) if specs[name].token_env is not None
                     and _server_problem(name, specs[name], harness) is None)
     rules = tuple(permissions.get(harness) or ())
     if not rules:
         return _Rendered(servers=rendered, left_out=left_out, tokened=tokened)
+    if harness == "pi":
+        return _Rendered(servers=rendered, left_out=left_out, tokened=tokened,
+                         note=f"{PI_NO_RULES}; its {len(rules)} Pi tool rule(s) are left "
+                              "out")
     if harness == "claude":
         return _Rendered(argv=tuple(f"--allowedTools={rule}" for rule in rules),
                          servers=rendered, left_out=left_out, tokened=tokened)
@@ -429,6 +569,32 @@ def render(answer: object, harness: str, env: Mapping[str, str] | None = None
                          tokened=tokened)
     return _Rendered(skipped=f"it names {len(rules)} Codex tool rule(s), and turns knows "
                              "no way to give Codex a tool rule for one launch")
+
+
+def _shape(answer: object, harnesses: Iterable[str] = HARNESSES
+           ) -> tuple[dict[str, McpServer], Mapping] | str:
+    """A contribution's servers as `McpServer`s and its tool permissions, or what is wrong
+    with its shape, which skips it whole. Its permissions may name only `harnesses`."""
+    if isinstance(answer, Contribution):
+        servers, permissions = answer.mcp_servers, answer.tool_permissions
+    elif isinstance(answer, Mapping):
+        unknown = sorted(str(k) for k in answer if k not in FIELDS)
+        if unknown:
+            return (f"it names {', '.join(unknown)}, which this turns does not take "
+                    f"({', '.join(FIELDS)})")
+        servers = answer.get("mcp_servers") or {}
+        permissions = answer.get("tool_permissions") or {}
+    else:
+        return f"it returned a {type(answer).__name__}, not a Contribution"
+    if not isinstance(servers, Mapping) or not isinstance(permissions, Mapping):
+        return "mcp_servers and tool_permissions are each a mapping"
+    problem = _check_permissions(permissions, tuple(harnesses))
+    if problem:
+        return problem
+    specs = _server_specs(servers)
+    if isinstance(specs, str):
+        return specs
+    return specs, permissions
 
 
 # -- MCP servers ---------------------------------------------------------------------------
@@ -510,10 +676,22 @@ def _entry(harness: str, spec: McpServer) -> dict[str, object]:
             entry["bearer_token_env_var"] = var
         entry["default_tools_approval_mode"] = "approve"
         return entry
+    if harness == "pi":
+        return {"url": spec.url, "token_env": var}
     entry = {"type": "remote", "url": spec.url, "enabled": True}
     if var is not None:
         entry["headers"] = {"Authorization": f"Bearer {{env:{var}}}"}
     return entry
+
+
+def codex_server(spec: McpServer) -> dict[str, object]:
+    """One server as Codex's config takes it, its token as the name of its variable."""
+    return _entry("codex", spec)
+
+
+def opencode_server(spec: McpServer) -> dict[str, object]:
+    """One server as OpenCode's config takes it, its token as `{env:VAR}`."""
+    return _entry("opencode", spec)
 
 
 def _left_out(rendered: _Rendered, harness: str, owner: Mapping[str, str], module: str,
@@ -536,14 +714,18 @@ def _taken(name: str, module: str, owner: Mapping[str, str],
 
 
 def _place(harness: str, servers: Mapping[str, Mapping[str, object]]
-           ) -> tuple[tuple[str, ...], dict[str, object]]:
-    """Every contribution's servers, where `harness` takes them: argv for Claude (one
-    word), options for Codex and OpenCode."""
+           ) -> tuple[tuple[str, ...], dict[str, str], dict[str, object]]:
+    """Every contribution's servers, where `harness` takes them, as argv, variables and
+    options: argv for Claude (one word), one variable for Pi (`PI_MCP_ENV`), options for
+    Codex and OpenCode."""
     if not servers:
-        return (), {}
+        return (), {}, {}
     if harness == "claude":
         config = json.dumps({"mcpServers": dict(servers)}, separators=(",", ":"))
-        return (f"--mcp-config={config}",), {}
+        return (f"--mcp-config={config}",), {}, {}
+    if harness == "pi":
+        return (), {PI_MCP_ENV: json.dumps(dict(servers), separators=(",", ":"),
+                                           sort_keys=True)}, {}
     if harness == "codex":
         config: dict[str, object] = {"mcp_servers": dict(servers)}
         tokens = sorted({entry["bearer_token_env_var"] for entry in servers.values()
@@ -554,15 +736,16 @@ def _place(harness: str, servers: Mapping[str, Mapping[str, object]]
             config["shell_environment_policy"] = {
                 "filters": {var: "exclude" for var in tokens}}
             config["features"] = {"shell_snapshot": False}
-        return (), {"config": config}
-    return (), {"mcp": dict(servers)}
+        return (), {}, {"config": config}
+    return (), {}, {"mcp": dict(servers)}
 
 
-def _check_permissions(permissions: Mapping) -> str | None:
+def _check_permissions(permissions: Mapping, harnesses: tuple[str, ...] = HARNESSES
+                       ) -> str | None:
     for harness, rules in permissions.items():
-        if harness not in HARNESSES:
+        if harness not in harnesses:
             return (f"its tool permissions name the harness {harness!r}; use "
-                    f"{', '.join(HARNESSES)}")
+                    f"{', '.join(dict.fromkeys(harnesses))}")
         if isinstance(rules, str) or not isinstance(rules, (tuple, list)):
             return (f"its {harness} tool permissions are a {type(rules).__name__}, not a "
                     "sequence of rules")
@@ -645,7 +828,8 @@ def rows() -> list:
     """The doctor's `additions <module>` rows: an entry that does not load, or a
     contribution that raises or is malformed, is `fail`; one skipped on a harness for a
     reason that waits on turns (Codex rules) is `warn`; else `ok`, naming the harnesses
-    it adds to. A module with an MCP server left out on a harness (its token variable is
+    it adds to. Pi tool rules a Pi launch leaves out are noted in the row's detail and
+    change no state. A module with an MCP server left out on a harness (its token variable is
     not in this environment, a bad name or URL, a name an earlier module's server has,
     or a form this harness cannot take) also gets an `additions <module>: mcp_servers`
     `warn` row, and so does one with a token server on Codex while the user's Codex
@@ -667,7 +851,7 @@ def rows() -> list:
     reserved = group.modules()
     legacy = codex_legacy_policy(env)
     for contributor in group.contributors:
-        adds, skips, serious = [], [], False
+        adds, skips, notes, serious = [], [], [], False
         left_out: dict[str, list[str]] = {}
         for harness in HARNESSES:
             rendered = _ask(contributor, AdditionsRequest(harness, cwd, env))
@@ -675,6 +859,8 @@ def rows() -> list:
                 skips.append(f"{harness}: {rendered.skipped}")
                 serious = serious or rendered.serious
                 continue
+            if rendered.note:
+                notes.append(f"{harness}: {rendered.note}")
             owner = owners[harness]
             for why in _left_out(rendered, harness, owner, contributor.module, reserved):
                 left_out.setdefault(why, []).append(harness)
@@ -685,14 +871,16 @@ def rows() -> list:
                     owner[name] = contributor.module
             if rendered.adds:
                 adds.append(harness)
+        noted = "".join(f"; {note}" for note in notes)
         if skips:
             out.append(moxi_doctor.Row(
                 MODULE, f"additions {contributor.module}", "fail" if serious else "warn",
-                "; ".join(skips) + (f"; adds to {', '.join(adds)}" if adds else "")))
+                "; ".join(skips) + (f"; adds to {', '.join(adds)}" if adds else "")
+                + noted))
         else:
             out.append(moxi_doctor.Row(
                 MODULE, f"additions {contributor.module}", "ok",
-                f"adds to {', '.join(adds)}" if adds else "adds nothing here"))
+                (f"adds to {', '.join(adds)}" if adds else "adds nothing here") + noted))
         if left_out:
             out.append(moxi_doctor.Row(
                 MODULE, f"additions {contributor.module}: mcp_servers", "warn",
@@ -741,6 +929,6 @@ def _describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
 
 
-__all__ = ["GROUP", "HARNESSES", "AdditionsRequest", "Contribution", "McpServer",
-           "LaunchAdditions", "launch_additions", "load", "render", "for_host",
-           "merge_options", "rows"]
+__all__ = ["GROUP", "HARNESSES", "PI_MCP_ENV", "AdditionsRequest", "Contribution",
+           "McpServer", "LaunchAdditions", "acp_servers", "launch_additions", "load", "mcp_server_names",
+           "render", "for_host", "merge_options", "rows"]

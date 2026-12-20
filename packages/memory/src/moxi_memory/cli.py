@@ -2,12 +2,18 @@
 
     moxi memory search "WORDS" [--project P] [--since TIME] [--harness H] [--results]
                                [--subagents] [--scratch] [--forks] [--limit N] [--json]
+    moxi memory weigh [TEXT] [--project P] [--session ID] [--scratch] [--forks]
+                             [--subagents] [--json]
     moxi memory ingest [--all]
     moxi memory reindex [--relabel]
     moxi memory status [--json]
-    moxi memory subconscious list [--session ID] [--json]
-    moxi memory subconscious recall TOPIC [--json]
-    moxi memory subconscious discard RECALL_ID
+    moxi memory export [--root DIR] [--to DIR] [--no-push]
+    moxi memory import DIR
+    moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]...
+                                 [--exclude-notes GLOB]... [--exclude-session ID]...
+                                 [--keep-session ID]... [--cut-session ID]...
+                                 [--keep-notes PATH]... [--notes-dir DIR]...
+                                 [--sweep-transcripts]
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -18,6 +24,11 @@ answer incomplete: the first full read still filling, a rebuild running, or arch
 folders no walk has listed whole yet. A folder a walk read before that doesn't answer now
 isn't named on every search; `status` and the doctor name it. A missing or unreadable
 index exits 1 with what to run; so does a state store that can't be read, naming the store.
+
+`weigh` prints the short note for TEXT or UTF-8 standard input, counting how many past
+sessions mention its parts. It uses search's project, scratch, fork and subagent scope;
+`--session` leaves the prompting session out. A missing or unreadable index or state
+store exits as search does, and an unreadable replacement glue file exits 1 naming it.
 
 `ingest` and `reindex` only start the detached ingest child and exit 0 at once, with the
 `moxi memory status` line to watch it by; no rebuild ever runs inside this command.
@@ -34,13 +45,26 @@ is a version rebuild (`moxi_memory.ingest`), and `reindex` says first what it ke
 what still leaves. `--relabel` derives each session's project label again where its
 folder still exists.
 
-`subconscious` holds the subconscious's verbs (`moxi_memory.recall_cli`).
+`export` writes one project's past sessions, redacted again, to the project's export
+folder (`moxi_memory.export`), then commits and pushes it through repo's committer
+when repo is installed (`--no-push` writes the files only): every line it prints, then
+exit 0, or 1 when it was refused or its commit or push failed.
+
+`import` builds the index from an export folder instead of from transcripts and turns
+ingest off (`moxi_memory.importer`): its line, then exit 0, or 1 when it was refused.
+While the index came from an export, `ingest` and `reindex` say so and exit 1.
+
+`snapshot add` cuts a memory snapshot named NAME as everything stood just before TIME
+(`moxi_memory.snapshot`): it prints a line for each part it froze, then the snapshot's
+folder, and exits 0; a cut it refuses prints why, with each record still to settle and
+the fix, and exits 3, having left nothing behind. With `--prompt-file` it reviews the
+records most likely to carry the prompt or its plan (`moxi_memory.snapshot_review`).
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
 what the last rebuild dropped and kept, and each folder as the last run found it. It
-exits 1 when there is no index, or one that can't
-be read.
+names a Grok or Muse with no root here and nothing in the index with `--json` alone. It
+exits 1 when there is no index, or one that can't be read.
 """
 
 from __future__ import annotations
@@ -51,7 +75,6 @@ import re
 import sys
 import time
 from collections.abc import Sequence
-from datetime import datetime
 
 from moxi import exit as codes
 from moxi import times
@@ -69,29 +92,32 @@ READ_DEFAULT_HARNESS = "claude"
 
 _RELATIVE = re.compile(r"(\d+(?:\.\d+)?)\s*([smhdw])")
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+#: What `--since` reads beside a time, for its refusal.
+OTHER_FORMS = "an age (7d, 12h), a day (2026-11-06, Nov 5, today) or epoch seconds"
 
 
 def parse_since(text: str, *, now: float | None = None) -> float:
-    """`--since`'s TIME as seconds since the epoch: an age (`30m`, `12h`, `7d`, `2w`),
-    ISO 8601 (no zone is local time), or seconds since the epoch. A bare whole number of
-    four digits or fewer is refused: it reads like a year, which as epoch seconds would
-    be a moment in 1970 and keep every row."""
+    """`--since`'s TIME as seconds since the epoch: an age (`30m`, `12h`, `7d`, `2w`), or
+    else a time or a day as `moxi.times` reads one back (`read_local`, then `read_day`):
+    what Moxi prints in either clock (`2026-11-06 7:12 PM`, `Nov 4 19:12`, `today 4:27
+    PM`), a day (`2026-11-06`, `Nov 5`, `today`) from its start, ISO 8601 (no zone is
+    the time setting's zone) or seconds since the epoch. A bare whole number of four
+    digits or fewer is refused: it reads like a year, which as epoch seconds would be a
+    moment in 1970 and keep every row."""
     value = text.strip()
-    now = time.time() if now is None else now
     if m := _RELATIVE.fullmatch(value):
-        return now - float(m.group(1)) * _UNITS[m.group(2)]
+        return (time.time() if now is None else now) - float(m.group(1)) * _UNITS[m.group(2)]
     if value.isdigit() and len(value) <= 4:
         raise ValueError(f"{text!r} is not a time: for a year give ISO 8601 "
                          f"({value}-01-01); epoch seconds are ten digits today")
     try:
-        if value.replace(".", "", 1).isdigit():
-            return float(value)
-        moment = datetime.fromisoformat(value)
-        return (moment.timestamp() if moment.tzinfo is not None
-                else times.read_local(value, now=now))
+        return times.read_local(value, now=now)
+    except (ValueError, OverflowError, OSError) as exc:
+        refused = exc
+    try:
+        return times.read_local(f"{times.read_day(value, now=now)} 00:00", now=now)
     except (ValueError, OverflowError, OSError):
-        raise ValueError(f"{text!r} is not a time: give an age (7d, 12h), ISO 8601 "
-                         "(2026-11-06 or 2026-11-06T14:03:22Z) or epoch seconds") from None
+        raise ValueError(f"{refused}; or {OTHER_FORMS}") from None
 
 
 def read_line(hit) -> str:
@@ -132,7 +158,7 @@ def incomplete(result) -> list[str]:
     if result.rebuilding is not None:
         since = (show(result.rebuilding) if result.rebuilding
                  else "a moment ago")
-        lines.append(f"rebuild running since {since}; sessions since then are not in "
+        lines.append(f"rebuild running since {since}; sessions since then are not in "  # noqa: MX7 -- since is clock.show
                      "these results")
     if result.unread:
         n = len(result.unread)
@@ -150,7 +176,7 @@ def _missing_message(exc, rebuilding: float | None) -> str:
             else f"the index can't be read ({exc})")
     if rebuilding is not None:
         since = show(rebuilding) if rebuilding else "a moment ago"
-        return (f"{what}; a rebuild is running since {since}. "
+        return (f"{what}; a rebuild is running since {since}. "  # noqa: MX7 -- since is clock.show
                 f"See `{WATCH}` for how far it is.")
     return (f"{what}. See `{WATCH}`. `moxi memory reindex` starts a detached rebuild; "
             "this search can't wait for it.")
@@ -181,7 +207,8 @@ def _search(args, out, prog: str) -> int:
     if args.json:
         print(json.dumps({
             "tokens": list(result.tokens), "rows": result.rows,
-            "hits": [{"harness": h.harness, "session_id": h.session_id,
+            "hits": [{"harness": h.harness, "held_in": h.held_in,
+                      "session_id": h.session_id,
                       "agent_id": h.agent_id, "time": h.time,
                       "at": None if h.time is None else searching.stamp(h.time),
                       "project": h.project, "kind": h.kind, "writer": h.writer,
@@ -204,12 +231,74 @@ def _search(args, out, prog: str) -> int:
         if n > 1 and not hit.every_word and result.hits[n - 2].every_word:
             print(f"fewer than {args.limit} hits had every word; the rest have any word",
                   file=out)
-        print(f"{n}. {hit.harness}  {hit.session_id}  {show(hit.time)}  "
+        harness_label = (f"{hit.harness} {hit.held_in}"
+                         if hit.held_in in ("cowork", "uploaded")
+                         else hit.harness)
+        print(f"{n}. {harness_label}  {hit.session_id}  {show(hit.time)}  "
               f"{hit.project or '-'}  {_kind(hit)}", file=out)
         print(f"   {hit.snippet}", file=out)
     if first is not None:
         print(f"\n{first}", file=out)
     for line in notes:
+        print(line, file=out)
+    return codes.OK
+
+
+def _weigh(args, out, prog: str) -> int:
+    from . import weigh as weighing
+    from .listener import REMINDER
+
+    if args.text is None or args.text == "-":
+        text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    else:
+        text = args.text
+    if text == "":
+        print(f"{prog} weigh: give the prompt text as an argument or on standard input",
+              file=sys.stderr)
+        return codes.USAGE
+    try:
+        result = weighing.weigh(text, project=args.project, session_id=args.session,
+                                scratch=args.scratch, forks=args.forks,
+                                subagents=args.subagents)
+    except (searching.IndexMissing, searching.IndexUnreadable) as exc:
+        message = _missing_message(exc, searching.rebuilding())
+        state = "missing" if isinstance(exc, searching.IndexMissing) else "unreadable"
+        if args.json:
+            print(json.dumps({"error": state, "message": message}), file=out)
+        print(f"{prog} weigh: {message}", file=sys.stderr)
+        return codes.ERROR
+    except OSError as exc:
+        message = str(exc)
+        if args.json:
+            print(json.dumps({"error": "unreadable", "message": message}), file=out)
+        print(f"{prog} weigh: {message}", file=sys.stderr)
+        return codes.ERROR
+    shown_note = weighing.note(result) or REMINDER
+    if args.json:
+        print(json.dumps({
+            "note": shown_note,
+            "parts": [{"text": part.text, "sessions": part.sessions,
+                       "last_at": (None if part.last_at is None
+                                   else searching.stamp(part.last_at))}
+                      for part in result.parts],
+            "new": [{"text": unit.text, "sessions": unit.sessions}
+                    for unit in result.new],
+            "common": result.common,
+            "common_at_least": result.common_at_least,
+            "uncounted": result.uncounted,
+            "partial": result.partial,
+            "closest": [{"session_id": item.session_id, "harness": item.harness,
+                         "around": (None if item.around is None
+                                    else searching.stamp(item.around)),
+                         "read_command": item.read_command}
+                        for item in result.closest],
+            "weighed_tokens": result.weighed_tokens,
+            "elapsed_ms": result.elapsed_ms,
+            "notes": list(result.notes),
+        }), file=out)
+        return codes.OK
+    print(shown_note, file=out)
+    for line in result.notes:
         print(line, file=out)
     return codes.OK
 
@@ -225,7 +314,7 @@ def _asked(what: str, go, out) -> None:
     print(f"asked for {what} in the background (process {pid})", file=out)
     if running is not None:
         at = f"at {show(running)}" if running else "a moment ago"
-        print(f"it is queued behind the rebuild that started {at}, and runs when that "
+        print(f"it is queued behind the rebuild that started {at}, and runs when that "  # noqa: MX7 -- at is clock.show
               "rebuild ends", file=out)
     else:
         print("it runs now, or, if an ingest holds memory's writer lock, as soon as that "
@@ -233,9 +322,24 @@ def _asked(what: str, go, out) -> None:
     print(f"watch it with: {WATCH}", file=out)
 
 
+def _imported_line(out) -> bool:
+    """Print why ingest is off and return True when the index came from an export."""
+    from . import importer, settings
+
+    source = importer.imported_from(settings.read())
+    if source is None:
+        return False
+    print(f"the index came from the export in {source}, so memory reads no transcripts "
+          f"here; unset config {importer.FROM_KEY} (moxi config unset memory "
+          f"{importer.FROM_KEY}) to index them again", file=out)
+    return True
+
+
 def _ingest(args, out, prog: str) -> int:
     from . import start
 
+    if _imported_line(out):
+        return codes.ERROR
     if args.all:
         _asked("a read of every source from its start", start.start_all, out)
     else:
@@ -246,6 +350,8 @@ def _ingest(args, out, prog: str) -> int:
 def _reindex(args, out, prog: str) -> int:
     from . import start
 
+    if _imported_line(out):
+        return codes.ERROR
     behind = _redact_behind()
     if behind is not None:
         stored, now = behind
@@ -307,6 +413,30 @@ def _counts(by: dict) -> str:
     return ", ".join(f"{k} {v}" for k, v in sorted(by.items())) or "none"
 
 
+def _prompt_note_line(summary: dict[str, object]) -> str:
+    """The prompt-note scope and its seven-day health as one status line."""
+    scope = summary.get("scope")
+    if scope == "all":
+        setting = "on for every session"
+    elif scope == "identities":
+        setting = f"on for {summary.get('identities', 0)} identities"
+    elif scope == "off":
+        setting = "off"
+    else:
+        setting = "unknown (memory's config can't be read)"
+    notes = int(summary.get("notes", 0))
+    partial = int(summary.get("partial", 0))
+    reminders = summary.get("reminders", {})
+    reminder_count = sum(reminders.values()) if isinstance(reminders, dict) else 0
+    reasons = (f" ({_counts(reminders)})" if isinstance(reminders, dict) and reminders
+               else "")
+    median = summary.get("median_elapsed_ms")
+    median_text = "none" if median is None else f"{median:g} ms"
+    reminder_word = "reminder" if reminder_count == 1 else "reminders"
+    return (f"prompt note: {setting}; last 7 days: {notes} notes ({partial} partial), "
+            f"{reminder_count} {reminder_word}{reasons}, median {median_text}")
+
+
 def _status(args, out, prog: str) -> int:
     from . import status as stat
 
@@ -314,12 +444,17 @@ def _status(args, out, prog: str) -> int:
     if args.json:
         print(json.dumps(s.to_json()), file=out)
         return codes.OK if s.index == stat.OK else codes.ERROR
+    # A harness with no store here and nothing indexed is named by `--json` alone.
+    absent = stat.left_out({*(s.backlog or ()), *s.last_walk, *s.roots})
     if s.index == stat.MISSING:
         print(f"index: none ({s.reason})", file=out)
     elif s.index == stat.UNREADABLE:
         print(f"index: can't be read ({s.reason})", file=out)
     else:
         print(f"index: generation {s.generation}, tokenizer {s.tokenizer}", file=out)
+        if s.imported_from:
+            print(f"imported: built from the export in {s.imported_from}; memory reads "
+                  "no transcripts here while config import.from is set", file=out)
         tiers = s.rows
         print(f"rows: tier 1 {_counts(tiers.get('1', {}))}; tier 2 (tool results) "
               f"{_counts(tiers.get('2', {}))}; subagents {_counts(tiers.get('subagents', {}))}",
@@ -328,13 +463,15 @@ def _status(args, out, prog: str) -> int:
               "(compressed Codex rollouts, which sessions can't read)", file=out)
         if s.keeps_delivered is False:
             print(f"delivered messages: {stat.DELIVERED_BEHIND}", file=out)
-        walks = ", ".join(f"{h} {show(t)}" for h, t in sorted(s.last_walk.items()))
+        walks = ", ".join(f"{h} {show(t)}" for h, t in sorted(s.last_walk.items())
+                          if h not in absent)
         print(f"last ingest: {show(s.last_ingest)}; last walk: "
               f"{walks or 'none yet'}", file=out)
         if s.backlog is None:
             print("backlog: unknown (memory's config can't be read)", file=out)
         else:
-            known = {h: n for h, n in s.backlog.items() if n is not None}
+            known = {h: n for h, n in s.backlog.items()
+                     if n is not None and h not in absent}
             unknown = sorted(h for h, n in s.backlog.items() if n is None)
             line = (f"backlog: {sum(known.values())} sources changed since the last walk"
                     f" ({_counts(known)})")
@@ -353,12 +490,13 @@ def _status(args, out, prog: str) -> int:
     else:
         since = show(s.rebuilding) if s.rebuilding else "a moment ago"
         pid = f" (process {s.rebuild_pid})" if s.rebuild_pid else ""
-        print(f"rebuild: running since {since}{pid}", file=out)
+        print(f"rebuild: running since {since}{pid}", file=out)  # noqa: MX7 -- since is clock.show
     if s.waiting is None:
         print("request waiting: none", file=out)
     else:
         print(f"request waiting: {s.waiting['kind']}, asked {show(s.waiting['asked_at'])}",
               file=out)
+    print(_prompt_note_line(s.prompt_note), file=out)
     if s.index == stat.OK:
         if s.rebuilt is None:
             print("last rebuild: none yet", file=out)
@@ -369,7 +507,7 @@ def _status(args, out, prog: str) -> int:
         from . import roots
 
         records = {h: [roots.Root.from_json(r) for r in recs]
-                   for h, recs in s.roots.items()}
+                   for h, recs in s.roots.items() if h not in absent}
         lines = roots.lines(records)
         count = sum(len(recs) for recs in records.values())
         if not lines:
@@ -395,14 +533,64 @@ def _status(args, out, prog: str) -> int:
     return codes.OK if s.index == stat.OK else codes.ERROR
 
 
-def _subconscious(args, out, prog: str) -> int:
-    from . import recall_cli
+def _export(args, out, prog: str) -> int:
+    from . import export
 
-    return recall_cli.run(args, out, prog)
+    done = export.export(args.root, to=args.to, push=not args.no_push)
+    for line in done.lines:
+        print(line, file=out)
+    return done.code
 
 
-_VERBS = {"search": _search, "ingest": _ingest, "reindex": _reindex, "status": _status,
-          "subconscious": _subconscious}
+def _import(args, out, prog: str) -> int:
+    from . import importer
+
+    done = importer.import_export(args.export_dir)
+    for line in done.lines:
+        print(line, file=out)
+    return done.code
+
+
+def _snapshot(args, out, prog: str) -> int:
+    from . import snapshot
+
+    try:
+        at = times.read_local(args.at)
+    except (ValueError, OverflowError, OSError) as exc:
+        print(f"{prog} snapshot add: --at {exc}", file=sys.stderr)
+        return codes.USAGE
+    ask = snapshot.Ask(name=args.name, at=at, exclude_notes=tuple(args.exclude_notes),
+                       exclude_sessions=tuple(args.exclude_session),
+                       notes_dirs=tuple(args.notes_dir), prompt_file=args.prompt_file,
+                       markers=tuple(args.markers), keep_sessions=tuple(args.keep_session),
+                       cut_sessions=tuple(args.cut_session),
+                       keep_notes=tuple(args.keep_notes),
+                       sweep_transcripts=args.sweep_transcripts)
+    try:
+        added = snapshot.add(ask, say=lambda line: print(line, file=out))
+    except snapshot.Refused as exc:
+        print(f"{prog} snapshot add: {exc.what}", file=sys.stderr)
+        for line in exc.lines:
+            print(f"  {line}", file=sys.stderr)
+        if exc.fix:
+            print(f"  fix: {exc.fix}", file=sys.stderr)
+        return codes.REFUSED
+    for line in added.lines:
+        print(line, file=out)
+    print(f"snapshot {added.name} cut at {show(added.at)}: {added.path}", file=out)
+    return codes.OK
+
+
+_VERBS = {
+    "export": _export,
+    "import": _import,
+    "ingest": _ingest,
+    "reindex": _reindex,
+    "search": _search,
+    "snapshot": _snapshot,
+    "status": _status,
+    "weigh": _weigh,
+}
 
 
 def _parser(prog: str) -> argparse.ArgumentParser:
@@ -421,8 +609,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("words", metavar="WORDS", help="what to search for")
     p.add_argument("--project", metavar="P", help="only sessions of project label P")
     p.add_argument("--since", metavar="TIME",
-                   help="only rows at or after TIME: an age (7d, 12h), ISO 8601, or "
-                        "epoch seconds")
+                   help="only rows at or after TIME: an age (7d, 12h), a time as Moxi "
+                        "shows one (2026-11-06 7:12 PM, Nov 4 19:12, today 4:27 PM), a "
+                        "day (2026-11-06, Nov 5, today), ISO 8601 (no zone is the time "
+                        "setting's zone) or epoch seconds")
     p.add_argument("--harness", choices=HARNESSES, help="only this harness's sessions")
     p.add_argument("--results", action="store_true",
                    help="search the ends of tool results too")
@@ -432,9 +622,26 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--scratch", action="store_true",
                    help="search sessions launched as scratch too")
     p.add_argument("--forks", action="store_true",
-                   help="search sessions launched as forks of another session too")
+                   help="search sessions launched as forks or as child presets too")
     p.add_argument("--limit", type=_positive, default=10, metavar="N",
                    help="how many hits (default 10)")
+    p.add_argument("--json", action="store_true", help="print one JSON object")
+
+    p = verbs.add_parser(
+        "weigh", help="weigh a prompt against past sessions",
+        description="Print the short memory note for TEXT, or for standard input when "
+                    "TEXT is left out or is -. The counts say how many past sessions "
+                    "mention parts of the prompt; they are not decisions.")
+    p.add_argument("text", nargs="?", metavar="TEXT", help="the prompt text")
+    p.add_argument("--project", metavar="P", help="only sessions of project label P")
+    p.add_argument("--session", metavar="ID", help="leave this session out")
+    p.add_argument("--scratch", action="store_true",
+                   help="count sessions launched as scratch too")
+    p.add_argument("--forks", action="store_true",
+                   help="count sessions launched as forks or as child presets too")
+    p.add_argument("--subagents", action="store_true",
+                   help="count subagent sessions too (indexed only when config "
+                        "index.include_subagents is on)")
     p.add_argument("--json", action="store_true", help="print one JSON object")
 
     p = verbs.add_parser("ingest", help="ask for new transcript lines to be read, and "
@@ -459,9 +666,74 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "table's counts.")
     p.add_argument("--json", action="store_true", help="print one JSON object")
 
-    from . import recall_cli
+    p = verbs.add_parser("export", help="write one project's past sessions to its export "
+                                        "folder",
+                         description="Write the past sessions whose working folder was "
+                                     "inside the project's root, each text redacted again "
+                                     "with config export.sets, to the project's export "
+                                     "folder: a git clone of a private repo kept for it.")
+    p.add_argument("--root", metavar="DIR",
+                   help="the project's root folder (default: the top of the git work tree "
+                        "this runs in)")
+    p.add_argument("--to", metavar="DIR",
+                   help="the export folder (default: the root's in config export.dirs)")
+    p.add_argument("--no-push", action="store_true",
+                   help="write the files only; commit and push nothing")
 
-    recall_cli.add_parser(verbs)
+    p = verbs.add_parser("import", help="build the index from a project's export",
+                         description="Build the index from an export folder (one "
+                                     "moxi memory export wrote) instead of from "
+                                     "transcripts, switch to it, and turn ingest off "
+                                     "while config import.from names the folder.")
+    p.add_argument("export_dir", metavar="DIR", help="the export folder")
+
+    p = verbs.add_parser("snapshot", help="cut a memory snapshot",
+                         description="Memory snapshots: frozen copies of the index, the "
+                                     "session table, the transcripts and the notes as they "
+                                     "stood just before a moment.")
+    snapshot_verbs = p.add_subparsers(dest="snapshot_verb", metavar="VERB")
+    snapshot_verbs.required = True
+    p = snapshot_verbs.add_parser(
+        "add", help="cut a memory snapshot",
+        description="Cut a memory snapshot named NAME of everything dated before TIME: a "
+                    "trimmed copy of the index and the session table, a list of the "
+                    "transcript files up to TIME, and the notes as they stood then. It "
+                    "runs no ingest and writes nothing outside memory's snapshots folder.")
+    p.add_argument("name", metavar="NAME",
+                   help="the snapshot's name: lower-case letters, digits and -")
+    p.add_argument("--at", required=True, metavar="TIME",
+                   help="the moment: everything dated before it is kept, everything at or "
+                        "after it left out. Set it at or before the first record that "
+                        "planned the test, not at the prompt's own time. A time as Moxi "
+                        "shows one, ISO 8601 or epoch seconds")
+    p.add_argument("--prompt-file", metavar="FILE",
+                   help="the test prompt's text: lists the records before TIME most "
+                        "likely to carry it or its plan, each to settle before the cut "
+                        "runs, and marks its opening. Only its SHA-256 is kept")
+    p.add_argument("--markers", action="append", default=[], metavar="FILE",
+                   help="a file of marker lines, beside config snapshot.marker_files: a "
+                        "session holding one is cut just before it, a notes file holding "
+                        "one left out (repeatable)")
+    p.add_argument("--sweep-transcripts", action="store_true",
+                   help="also read every transcript file up to TIME for the markers, not "
+                        "only the index; takes minutes on a large machine")
+    p.add_argument("--exclude-notes", action="append", default=[], metavar="GLOB",
+                   help="leave out notes files this glob under a notes folder matches, "
+                        "beside config snapshot.exclude_notes (repeatable)")
+    p.add_argument("--exclude-session", action="append", default=[], metavar="ID",
+                   help="leave this session out whole (repeatable)")
+    p.add_argument("--keep-session", action="append", default=[], metavar="ID",
+                   help="settle this session as unrelated: kept up to TIME, a marker in it "
+                        "not applied (repeatable)")
+    p.add_argument("--cut-session", action="append", default=[], metavar="ID",
+                   help="cut this session just before a marker in a message the person "
+                        "typed (repeatable)")
+    p.add_argument("--keep-notes", action="append", default=[], metavar="PATH",
+                   help="settle this notes file as unrelated: its path, or its path under "
+                        "its notes folder (repeatable)")
+    p.add_argument("--notes-dir", action="append", default=[], metavar="DIR",
+                   help="also freeze this notes folder outside the notes root, beside "
+                        "config snapshot.notes_dirs (repeatable)")
     return parser
 
 

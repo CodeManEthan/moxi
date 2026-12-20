@@ -7,6 +7,7 @@ retired compact at the limit: no line, no run, and its job a stub."""
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules, paths, proc
 
-from moxi_launcher import cachetimers, catalog, job, recycle, store
+from moxi_launcher import cachetimers, catalog, job, outside, recycle, store, stuck
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -136,6 +137,29 @@ class FakeCache:
         return SimpleNamespace(kind=self.kind, age_s=self.age, ttl_s=3600)
 
 
+class RequestsCache(FakeCache):
+    """Cache's installed API, with the request-history read stuck detection needs."""
+
+    def __init__(self, kind="cold", age=4000.0):
+        super().__init__(kind, age)
+        self.request_reads = []
+
+    def last_requests(self, harness, session_id, **options):
+        self.request_reads.append((harness, session_id, options))
+        return SimpleNamespace(kind="read", newest_at=None)
+
+
+def install_cache(monkeypatch, cache):
+    """Make ``cache`` the installed cache module without changing other modules."""
+    available, load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name == "cache" or available(name))
+    monkeypatch.setattr(
+        modules, "load",
+        lambda name, *, interface=None: SimpleNamespace(ok=True, api=cache)
+        if name == "cache" else load(name, interface=interface))
+
+
 #: An age inside the compact window of a one-hour cache.
 IN = 3300.0
 
@@ -242,20 +266,21 @@ def expiry_sub():
     return sub
 
 
-def test_the_subscription_asks_from_expiry_every_two_minutes_for_a_session_set_to_clear():
+def test_the_subscription_asks_from_expiry_every_two_minutes_about_every_session():
     sub = expiry_sub()
     assert sub == {"name": "launcher.recycle-on-expiry", "at": 0, "every": 120,
-                   "requires_env": {"MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "clear"},
                    "run": ["moxi-launcher-job", "expiry", "{session}"]}
-    assert set(sub) <= {"name", "at", "until", "every", "requires_env", "run"}
+    assert set(sub) <= {"name", "at", "until", "every", "run"}
 
 
-def test_the_compact_subscription_asks_in_its_window_every_minute_for_a_compact_session():
+def test_no_subscription_requires_anything_of_a_session_s_env():
+    assert all("requires_env" not in sub for sub in cachetimers.TIMERS)
+
+
+def test_the_compact_subscription_asks_in_its_window_every_minute_about_every_session():
     [sub] = [t for t in cachetimers.TIMERS if t["name"] == cachetimers.COMPACT_BEFORE_EXPIRY]
     assert sub == {"name": "launcher.compact-before-expiry", "at": -360, "until": -60,
-                   "every": 60,
-                   "requires_env": {"MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "compact"},
-                   "run": ["moxi-launcher-job", "expiry", "{session}"]}
+                   "every": 60, "run": ["moxi-launcher-job", "expiry", "{session}"]}
     assert [t["name"] for t in cachetimers.TIMERS] == [
         "launcher.recycle-on-expiry", "launcher.compact-before-expiry", "launcher.keep-warm"]
 
@@ -406,10 +431,11 @@ def test_a_cache_not_cold_ends_quietly(conn, kind):
     assert got.runs == [] and got.session.commands == []
 
 
-def test_no_cache_installed_ends_quietly(conn):
+def test_no_cache_api_at_a_launch_that_wants_the_act_is_a_fault(conn):
     got = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(FakeSession()),
                              slots_api=FakeSlots(), cache=None, settings=SETTINGS)
-    assert (got.outcome, got.word) == (None, "no-cache")
+    assert (got.outcome, got.word) == (None, "cache-unloadable")
+    assert job.ask_class(got) == job.FAULT
 
 
 def test_a_launch_that_does_not_recycle_on_expiry_ends_quietly(conn):
@@ -566,6 +592,95 @@ def test_turns_failures_end_failed_with_their_word(conn, result, word):
 def test_an_answer_that_did_not_come_is_unconfirmed(conn, reason):
     got = ask(conn, session=FakeSession([Result("failed", reason)]))
     assert (got.runs[0].outcome, got.runs[0].word) == ("unconfirmed", reason)
+
+
+def test_an_unconfirmed_clear_checks_stuck_only_after_its_run_ended(conn, monkeypatch):
+    seen = []
+
+    def after(opened, row, session_id, run_id, **options):
+        seen.append((store.get_run(opened, run_id), options["cache"]))
+        return stuck.Reading("read")
+
+    install_cache(monkeypatch, RequestsCache())
+    monkeypatch.setattr(recycle.stuck, "after", after)
+    session = FakeSession([Result("failed", "timeout")])
+    verdict = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), settings=SETTINGS)
+    assert verdict.outcome == "unconfirmed"
+    assert len(seen) == 1 and not seen[0][0].open
+    assert seen[0][1] is stuck.LOOK
+
+
+def test_the_default_cache_seam_stops_a_counted_expiry_ask(conn, monkeypatch):
+    for _ in range(2):
+        got = ask(conn, session=FakeSession([Result("failed", "timeout")]))
+        assert got.verdict.outcome == "unconfirmed"
+
+    cache = RequestsCache()
+    install_cache(monkeypatch, cache)
+    session = FakeSession()
+    verdict = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), settings=SETTINGS)
+
+    assert (verdict.outcome, verdict.word) == (None, "stuck")
+    assert session.commands == []
+    assert cache.request_reads == [("claude", SID, {})]
+
+
+def test_a_stuck_expiry_ask_sends_no_more_clear_even_at_off(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    got = ask(conn, session=FakeSession())
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert got.session.commands == [] and got.runs == []
+
+
+def test_a_stuck_expiry_ask_at_restart_evaluates_the_outside_run(conn, monkeypatch):
+    reading = stuck.Reading(
+        "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                        stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout")))
+    monkeypatch.setattr(recycle.stuck, "read", lambda *args, **kwargs: reading)
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda opened, row, session_id, **options:
+                        seen.append((row.request_id, session_id, options["reading"])) or None)
+    session = FakeSession()
+    verdict = recycle.ask_expiry(
+        SID, conn=conn, turns=FakeTurns(session), slots_api=FakeSlots(), cache=FakeCache(),
+        settings={**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    assert (verdict.outcome, verdict.word) == (None, "stuck")
+    assert seen == [("r1", SID, reading)] and session.commands == []
+
+
+def test_a_stuck_compact_ask_at_restart_starts_no_outside_run(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    seen = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda *args, **kwargs: seen.append((args, kwargs)) or None)
+    monkeypatch.setattr(
+        f"{__name__}.SETTINGS",
+        {**SETTINGS, "relaunch.stuck": "restart", "relaunch.fallback": ""})
+    got = ask_compact(conn)
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert seen == [] and got.session.commands == [] and got.runs == []
+
+
+def test_a_stuck_compact_ask_sends_no_compaction(conn, monkeypatch):
+    monkeypatch.setattr(
+        recycle.stuck, "read",
+        lambda *args, **kwargs: stuck.Reading(
+            "read", inputs=(stuck.Input("clear", "a", "2026-12-12T12:00:00Z", "timeout"),
+                            stuck.Input("clear", "b", "2026-12-12T12:05:00Z", "timeout"))))
+    got = ask_compact(conn)
+    assert (got.verdict.outcome, got.verdict.word) == (None, "stuck")
+    assert got.session.commands == [] and got.runs == []
 
 
 def test_a_run_ended_under_the_ask_does_not_act(conn):
@@ -749,11 +864,11 @@ def test_a_cache_not_warm_never_compacts(conn, kind):
     assert got.runs == [] and turns.finds == 0
 
 
-def test_no_cache_installed_never_compacts(conn):
+def test_no_cache_api_never_compacts_and_is_a_fault(conn):
     compacting(conn)
     verdict = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(FakeSession()),
                                  slots_api=FakeSlots(), cache=None, settings=SETTINGS)
-    assert (verdict.outcome, verdict.word) == (None, "no-cache")
+    assert (verdict.outcome, verdict.word) == (None, "cache-unloadable")
 
 
 @pytest.mark.parametrize("ttl", [300.0, 360.0])
@@ -1271,32 +1386,184 @@ def test_a_compact_row_reached_through_usage_s_group_gets_no_line_and_no_run(
     assert store.runs(usage_group.conn, request_id="r1") == [] and spawn.calls == []
 
 
-def test_the_crossing_handler_gives_up_on_a_locked_store_within_its_bound(conn, tmp_path,
-                                                                         monkeypatch):
-    limit(conn, "compact")
+@pytest.fixture
+def stamped(conn, tmp_path, monkeypatch):
+    """Launch r1 as a running seat has it: set to relaunch, stamped in this endpoint's
+    environment, its own process this one's parent, its log where `on_crossing` looks."""
+    limit(conn, "relaunch")
+    ident = proc.identity(os.getppid())
+    conn.execute("UPDATE launches SET pid = ?, pid_started = ? WHERE request_id = 'r1'",
+                 (ident.pid, ident.started))
     monkeypatch.setattr(store, "path", lambda env=None: tmp_path / "launcher.db")
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "r1")
+    return conn
+
+
+def told_events(conn):
+    return [e for e in store.events(conn, "r1") if e.kind == "recycle-told"]
+
+
+def test_a_stamped_crossing_on_a_locked_store_raises_within_its_bound_and_is_told_next(
+        stamped, tmp_path, monkeypatch):
     lock_conn = store.connect(tmp_path / "launcher.db")
     lock_conn.execute("BEGIN IMMEDIATE")
+    real, bounds = store.connect, []
+
+    def connect(*args, **kwargs):
+        bounds.append(kwargs.get("timeout"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "connect", connect)
     try:
-        began = time.monotonic()
-        assert recycle.on_crossing(crossing()) is None
-        assert time.monotonic() - began < 0.5
+        # The lock is never let go, so only the store's own bound ends the wait. Opening
+        # the store takes a slow runner as long as it takes.
+        with pytest.raises(store.Busy):
+            recycle.on_crossing(crossing())
+        assert bounds == [recycle.CROSSING_BUSY_S]
     finally:
         lock_conn.execute("ROLLBACK")
         lock_conn.close()
+    assert told_events(stamped) == []
+    assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
+    assert len(told_events(stamped)) == 1
 
 
-def test_a_relaunch_crossing_keeps_its_line_when_the_store_is_locked(conn, tmp_path,
-                                                                    monkeypatch):
-    limit(conn, "relaunch")
-    monkeypatch.setattr(store, "path", lambda env=None: tmp_path / "launcher.db")
-    lock_conn = store.connect(tmp_path / "launcher.db")
-    lock_conn.execute("BEGIN IMMEDIATE")
+@pytest.mark.parametrize("held_at", [1, 2, 3, 4])
+def test_a_lock_taken_at_any_write_of_the_handler_costs_no_line(stamped, tmp_path,
+                                                                monkeypatch, held_at):
+    # Another process takes the write lock just before the handler's nth write, and lets
+    # it go after the ask. Whatever the first ask recorded, the line comes once.
+    lock_conn = store.connect(tmp_path / "launcher.db", timeout=0.0)
+    real, count = store._writing, []
+
+    def writing(conn):
+        count.append(1)
+        if len(count) == held_at:
+            try:
+                lock_conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:
+                pass                             # the handler holds the lock already
+        return real(conn)
+
+    monkeypatch.setattr(store, "_writing", writing)
+    try:
+        answers = []
+        for _ in range(2):
+            try:
+                answers.append(recycle.on_crossing(crossing()))
+            except store.Busy:
+                answers.append("busy")
+            if lock_conn.in_transaction:
+                lock_conn.execute("ROLLBACK")
+    finally:
+        lock_conn.close()
+    assert len(count) >= held_at
+    assert answers.count(recycle.RELAUNCH_LINE) == 1
+    assert answers in (["busy", recycle.RELAUNCH_LINE], [recycle.RELAUNCH_LINE, None])
+    assert len(told_events(stamped)) == 1
+
+
+@pytest.mark.parametrize("where", ["claim", "learn_session", "add_event"])
+def test_a_fault_before_or_at_the_told_record_leaves_the_next_ask_its_line(
+        stamped, monkeypatch, where):
+    real = getattr(store, where)
+
+    def broken(*args, **kw):
+        if where == "add_event":
+            real(*args, **kw)                    # written, then the write fails
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, where, broken)
+        with pytest.raises(sqlite3.OperationalError):
+            recycle.on_crossing(crossing())
+    assert told_events(stamped) == []
+    assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
+    assert len(told_events(stamped)) == 1
+
+
+def test_a_fault_after_the_told_record_still_gives_the_line(stamped, monkeypatch, caplog):
+    real = store.connect
+
+    class Closing:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+        def close(self):
+            self._conn.close()
+            raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store, "connect", lambda *a, **kw: Closing(real(*a, **kw)))
+    assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
+    assert len(told_events(stamped)) == 1
+    assert "disk I/O error" in caplog.text
+
+
+def test_a_crossing_already_told_says_so_in_the_log(stamped, caplog):
+    assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
+    with caplog.at_level("INFO", logger="moxi.launcher.recycle"):
+        assert recycle.on_crossing(crossing()) is None
+    assert "r1 was already told" in caplog.text
+
+
+@pytest.fixture
+def newer(stamped, tmp_path, monkeypatch):
+    """The launch log moved on by a newer launcher: two schema versions past this one."""
+    monkeypatch.setattr(recycle, "_newer_said", False, raising=False)
+    known = len(store.STEPS)
+    stamped.execute("ALTER TABLE launches ADD COLUMN from_a_newer_launcher TEXT")
+    stamped.execute(f"PRAGMA user_version = {known + 2}")
+    return SimpleNamespace(conn=stamped, known=known, db=tmp_path / "launcher.db")
+
+
+def dump(conn):
+    return [list(conn.execute(f"SELECT * FROM {name}")) for (name,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").fetchall()]
+
+
+def test_a_stamped_crossing_on_a_log_newer_than_the_code_is_told_and_writes_nothing(
+        newer, caplog):
+    before = dump(newer.conn)
+    for at in ("2026-10-31T10:00:00Z", "2026-10-31T11:00:00Z"):
+        assert recycle.on_crossing(crossing(at=at, session_id=NEW)) == recycle.RELAUNCH_LINE
+    assert dump(newer.conn) == before
+    assert newer.conn.execute("PRAGMA user_version").fetchone() == (newer.known + 2,)
+    [said] = [r.getMessage() for r in caplog.records if "schema version" in r.getMessage()]
+    assert str(newer.known + 2) in said and str(newer.known) in said   # both, once
+
+
+def test_a_newer_log_is_read_while_another_process_writes_it(newer):
+    writer_conn = sqlite3.connect(newer.db, isolation_level=None)
+    writer_conn.execute("BEGIN IMMEDIATE")
     try:
         assert recycle.on_crossing(crossing()) == recycle.RELAUNCH_LINE
     finally:
-        lock_conn.execute("ROLLBACK")
-        lock_conn.close()
+        writer_conn.execute("ROLLBACK")
+        writer_conn.close()
+
+
+def test_a_nested_session_on_a_newer_log_gets_no_line(newer):
+    ident = proc.identity(os.getpid())           # this endpoint is no child of it
+    newer.conn.execute("UPDATE launches SET pid = ?, pid_started = ?",
+                       (ident.pid, ident.started))
+    assert recycle.on_crossing(crossing()) is None
+
+
+def test_an_unstamped_or_unknown_crossing_on_a_newer_log_gets_no_line(newer, monkeypatch):
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "r9")
+    assert recycle.on_crossing(crossing()) is None
+    monkeypatch.delenv("MOXI_LAUNCHER_REQUEST")
+    assert recycle.on_crossing(crossing()) is None
+
+
+def test_a_newer_log_without_a_column_the_handler_reads_is_logged_and_gives_no_line(
+        newer, caplog):
+    newer.conn.execute("ALTER TABLE launches RENAME COLUMN pid_started TO began")
+    assert recycle.on_crossing(crossing()) is None
+    assert "no such column: pid_started" in caplog.text
 
 
 def test_the_crossing_handler_without_a_launch_log_is_none(monkeypatch, tmp_path):
@@ -1392,8 +1659,11 @@ def test_an_expiry_ask_exits_zero_unless_it_ended_blocked_or_failed(monkeypatch,
                                                                    verdict, code):
     asked = []
     monkeypatch.setattr(recycle, "ask_expiry", lambda sid: asked.append(sid) or verdict)
+    monkeypatch.setattr(job, "quiet_lines_on", lambda: False)
     assert job.main(["expiry", SID]) == code
-    assert asked == [SID] and capsys.readouterr().out.startswith(f"session {SID}: ")
+    out = capsys.readouterr().out
+    assert asked == [SID]
+    assert out.startswith(f"session {SID}: ") if verdict.outcome else out == ""
 
 
 def test_a_launch_chain_follows_relaunches_and_resumes_back(conn):
@@ -1420,3 +1690,307 @@ def test_cache_s_own_timers_listing_takes_the_subscription():
     ours = [s for s in view["subscriptions"] if s["name"] == "launcher.recycle-on-expiry"]
     assert len(ours) == 1 and ours[0]["argv0"] == str(paths.script("moxi-launcher-job"))
     assert not [r for r in view["refused"] if (r.get("name") or "").startswith("launcher.")]
+
+
+# -- the job's ends: classes, what each writes, the exit ----------------------------------
+
+
+QUIET_ENDS = sorted(job.QUIET_WORDS)
+
+
+@pytest.mark.parametrize("word", QUIET_ENDS)
+def test_each_quiet_word_writes_nothing_and_exits_0_unless_the_switch_is_on(word):
+    verdict = recycle.Verdict(None, word, "nothing to do")
+    assert job.ask_class(verdict) == job.QUIET and job.ask_exit(verdict) == 0
+    assert not job.ask_writes(verdict, quiet_lines=lambda: False)
+    assert job.ask_writes(verdict, quiet_lines=lambda: True)
+
+
+@pytest.mark.parametrize("outcome,code", [("nudged", 0), ("cleared", 0), ("compacted", 0),
+                                          ("failed", 1), ("unconfirmed", 1), ("error", 1)])
+def test_each_act_writes_its_line_and_never_reads_the_switch(outcome, code):
+    verdict = recycle.Verdict(outcome, None, "acted")
+    assert job.ask_class(verdict) == job.ACT and job.ask_exit(verdict) == code
+    assert job.ask_writes(verdict, quiet_lines=lambda: pytest.fail("the switch was read"))
+
+
+@pytest.mark.parametrize("word", ["made-up", "unreadable", "cache-unloadable",
+                                  "turns-failed", "unknown", "unclaimed", None])
+def test_a_word_off_the_quiet_list_is_a_fault_that_writes_and_exits_1(word):
+    verdict = recycle.Verdict(None, word, "a read failed")
+    assert job.ask_class(verdict) == job.FAULT and job.ask_exit(verdict) == 1
+    assert job.ask_writes(verdict, quiet_lines=lambda: pytest.fail("the switch was read"))
+
+
+def test_a_block_writes_when_it_starts_and_a_folded_one_only_with_the_switch():
+    started = recycle.Verdict("blocked", "draft", "a draft")
+    folded = recycle.Verdict("blocked", "draft", "a draft", folded=True)
+    assert job.ask_class(started) == job.ask_class(folded) == job.BLOCK
+    assert job.ask_exit(started) == job.ask_exit(folded) == 1
+    assert job.ask_writes(started, quiet_lines=lambda: pytest.fail("the switch was read"))
+    assert not job.ask_writes(folded, quiet_lines=lambda: False)
+    assert job.ask_writes(folded, quiet_lines=lambda: True)
+
+
+def main_with(monkeypatch, verdict, *, quiet_lines=False, kind="expiry"):
+    from moxi_launcher import keepwarm
+
+    monkeypatch.setattr(recycle if kind == "expiry" else keepwarm,
+                        "ask_expiry" if kind == "expiry" else "ask", lambda sid: verdict)
+    monkeypatch.setattr(job, "quiet_lines_on", lambda: quiet_lines)
+    return job.main([kind, SID])
+
+
+@pytest.mark.parametrize("kind", ["expiry", "keep-warm"])
+def test_the_job_prints_by_the_class_and_exits_by_it(monkeypatch, capsys, kind):
+    quiet = recycle.Verdict(None, "not-launched", f"no launch holds session {SID}")
+    assert main_with(monkeypatch, quiet, kind=kind) == 0
+    assert capsys.readouterr().out == ""
+    assert main_with(monkeypatch, quiet, quiet_lines=True, kind=kind) == 0
+    assert capsys.readouterr().out == f"session {SID}: nothing done (not-launched): " \
+                                      f"no launch holds session {SID}\n"
+    fault = recycle.Verdict(None, "unreadable", "the launch log could not be opened: x")
+    assert main_with(monkeypatch, fault, kind=kind) == 1
+    assert "unreadable" in capsys.readouterr().out
+
+
+def test_an_ask_logs_warnings_and_errors_only(monkeypatch, capsys):
+    levels = []
+    monkeypatch.setattr(job.logging, "basicConfig", lambda **kw: levels.append(kw["level"]))
+    main_with(monkeypatch, recycle.Verdict(None, "idle"))
+    assert levels == [job.logging.WARNING]
+
+
+def test_the_quiet_switch_is_the_launcher_s_setting_off_by_default(tmp_path):
+    from moxi.paths import Layout
+
+    assert job.quiet_lines_on() is False
+    config = Layout("launcher").config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[asks]\nquiet_lines = true\n", encoding="utf-8")
+    assert job.quiet_lines_on() is True
+
+
+def ask_log(**kw):
+    """The expiry ask over the launch log at its own place, opened by the ask."""
+    return recycle.ask_expiry(SID, turns=FakeTurns(FakeSession()), slots_api=FakeSlots(),
+                              cache=FakeCache(), settings=SETTINGS, **kw)
+
+
+def test_no_launch_log_and_one_holding_none_yet_are_quietly_not_launched():
+    assert store.path().exists() is False
+    assert (ask_log().outcome, ask_log().word) == (None, "not-launched")
+    store.path().parent.mkdir(parents=True, exist_ok=True)
+    store.path().write_bytes(b"")
+    got = ask_log()
+    assert (got.outcome, got.word) == (None, "not-launched")
+    assert job.ask_class(got) == job.QUIET
+
+
+def test_a_corrupt_launch_log_is_the_fault_unreadable():
+    store.path().parent.mkdir(parents=True, exist_ok=True)
+    store.path().write_bytes(b"this is not a database, not even close" * 200)
+    got = ask_log()
+    assert (got.outcome, got.word) == (None, "unreadable")
+    assert got.detail.startswith("the launch log could not be opened: ")
+    assert job.ask_class(got) == job.FAULT
+
+
+def test_a_launch_log_a_newer_launcher_wrote_is_the_fault_unreadable():
+    conn = store.connect()
+    conn.execute("PRAGMA user_version = 99999")
+    conn.close()
+    got = ask_log()
+    assert (got.outcome, got.word) == (None, "unreadable")
+
+
+def test_a_locked_launch_log_is_the_fault_unreadable(monkeypatch):
+    import sqlite3
+
+    def locked(**kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "connect", locked)
+    got = ask_log()
+    assert (got.outcome, got.word) == (None, "unreadable")
+    assert "database is locked" in got.detail
+
+
+def test_cache_installed_and_not_loading_is_cache_unloadable(conn, monkeypatch):
+    monkeypatch.setattr(recycle.modules, "available", lambda name: True)
+    monkeypatch.setattr(recycle.modules, "load", lambda name, interface=None:
+                        SimpleNamespace(ok=False, api=None, reason="it raised on import"))
+    got = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(FakeSession()),
+                             slots_api=FakeSlots(), cache=recycle.LOOK, settings=SETTINGS)
+    assert (got.outcome, got.word) == (None, "cache-unloadable")
+    assert "it raised on import" in got.detail
+
+
+def test_cache_s_own_no_cache_stays_quiet(conn):
+    got = ask(conn, cache=FakeCache("no-cache"))
+    assert (got.verdict.outcome, got.verdict.word) == (None, "no-cache")
+    assert job.ask_class(got.verdict) == job.QUIET
+
+
+class RaisingTurns:
+    def find(self, **kw):
+        raise RuntimeError("turns' endpoint is down")
+
+
+def test_turns_that_cannot_answer_for_an_unheld_id_is_turns_failed(conn):
+    got = recycle.ask_expiry(NEW, conn=conn, turns=RaisingTurns(), slots_api=FakeSlots(),
+                             cache=FakeCache(), settings=SETTINGS)
+    assert (got.outcome, got.word) == (None, "turns-failed")
+    assert job.ask_class(got) == job.FAULT
+
+
+def test_an_installed_turns_whose_api_does_not_load_is_turns_failed(conn, monkeypatch):
+    from moxi_launcher import first
+
+    monkeypatch.delenv(first.TURNS_ENV, raising=False)
+    monkeypatch.setattr(first.modules, "available", lambda name: name == "turns")
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: None)
+    got = recycle.ask_expiry(NEW, conn=conn, slots_api=FakeSlots(), cache=FakeCache(),
+                             settings=SETTINGS)
+    assert (got.outcome, got.word) == (None, "turns-failed")
+
+
+def test_turns_not_installed_leaves_an_unheld_id_quietly_not_launched(conn, monkeypatch):
+    from moxi_launcher import first
+
+    monkeypatch.delenv(first.TURNS_ENV, raising=False)
+    monkeypatch.setattr(first.modules, "available", lambda name: False)
+    got = recycle.ask_expiry(NEW, conn=conn, slots_api=FakeSlots(), cache=FakeCache(),
+                             settings=SETTINGS)
+    assert (got.outcome, got.word) == (None, "not-launched")
+
+
+def test_the_state_and_page_read_an_unheld_id_as_before_when_turns_fails(conn):
+    from moxi_launcher import target
+
+    assert target.resolve(conn, NEW, turns=RaisingTurns()) is None
+
+
+def test_a_lasting_block_writes_once_and_a_new_word_writes_again(conn):
+    draft = lambda: FakeSession(facts_seq=[facts(draft=True)])  # noqa: E731
+    first = ask(conn, session=draft()).verdict
+    assert first.outcome == "blocked" and not first.folded
+    assert job.ask_writes(first, quiet_lines=lambda: False)
+    again = ask(conn, session=draft()).verdict
+    assert again.folded and again.run_id == first.run_id
+    assert not job.ask_writes(again, quiet_lines=lambda: False)
+    quiet = ask(conn, cache=FakeCache("warm")).verdict
+    assert job.ask_class(quiet) == job.QUIET
+    still = ask(conn, session=draft())
+    assert still.verdict.folded and still.verdict.run_id == first.run_id
+    assert [r.repeats for r in still.runs] == [2]
+    held = ask(conn, session=FakeSession(facts_seq=[facts(stale=True)])).verdict
+    assert held.outcome == "blocked" and held.word != "draft" and not held.folded
+    assert job.ask_writes(held, quiet_lines=lambda: False)
+
+
+def test_the_cross_asks_end_quietly(conn):
+    clear_in_compact_window = ask(conn, cache=FakeCache("warm", age=IN)).verdict
+    assert clear_in_compact_window.word == "warm"
+    compact_after_expiry = ask_compact(conn, cache=WarmCache(kind="cold")).verdict
+    assert compact_after_expiry.word == "cold"
+    five_minutes = ask_compact(conn, cache=WarmCache(250.0, ttl=300.0)).verdict
+    assert five_minutes.word == "no-window"
+    for verdict in (clear_in_compact_window, compact_after_expiry, five_minutes):
+        assert job.ask_class(verdict) == job.QUIET and job.ask_exit(verdict) == 0
+
+
+def test_the_job_s_quiet_end_through_its_console_script_writes_nothing():
+    found = paths.script("moxi-launcher-job")
+    done = proc.run([str(found), "expiry", SID], timeout_s=60)
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"")
+
+
+def test_the_job_s_fault_through_its_console_script_writes_and_exits_1():
+    store.path().parent.mkdir(parents=True, exist_ok=True)
+    store.path().write_bytes(b"this is not a database, not even close" * 200)
+    found = paths.script("moxi-launcher-job")
+    done = proc.run([str(found), "keep-warm", SID], timeout_s=60)
+    assert done.returncode == 1
+    assert done.stdout.decode().startswith(f"session {SID}: nothing done (unreadable): ")
+
+
+# -- OpenCode ---------------------------------------------------------------------------
+
+#: What turns' OpenCode host reports of its session's cache.
+REPORT = {"cache_source": "/data/opencode.db",
+          "agent_model": {"agent": "build", "model": "openai/gpt-5.6"}}
+
+
+class CodedCache(FakeCache):
+    """A cold read with cache's `code`."""
+
+    def __init__(self, code):
+        super().__init__()
+        self.code = code
+
+    def read(self, harness, session_id, **options):
+        clock = super().read(harness, session_id, **options)
+        clock.code = self.code
+        return clock
+
+
+def opencode_launch(conn, monkeypatch, expiry):
+    monkeypatch.setattr(recycle, "host_report", lambda session_id, **kw: dict(REPORT))
+    launched(conn, request_id="o1", harness="opencode", target="headless",
+             session_id=NEW, values={"recycle_on_expiry": expiry})
+    store.learn_session(conn, "o1", NEW, "sender")
+    session = FakeSession([ran()])
+    session.session_id = NEW
+    return session
+
+
+def test_an_opencode_session_reads_its_cache_with_the_host_s_report(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "clear")
+    cache = CodedCache("expired")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=cache, settings=SETTINGS)
+    assert verdict.outcome == "cleared"
+    assert cache.reads == [("opencode", NEW, REPORT)]
+
+
+def test_an_opencode_clear_never_acts_on_a_cold_read_of_code_changed(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "clear")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=CodedCache(recycle.CHANGED),
+                                 settings=SETTINGS)
+    assert (verdict.outcome, verdict.word) == (None, recycle.CHANGED)
+    assert session.commands == [] and store.runs(conn, request_id="o1") == []
+
+
+def test_a_codex_clear_still_acts_on_a_cold_read_of_code_changed(conn):
+    launched(conn, request_id="c1", harness="codex", target="terminal", session_id=NEW,
+             values={"recycle_on_expiry": "clear"})
+    store.learn_session(conn, "c1", NEW, "sender")
+    session = FakeSession([ran()])
+    session.session_id = NEW
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=CodedCache(recycle.CHANGED),
+                                 settings=SETTINGS)
+    assert verdict.outcome == "cleared"
+
+
+def test_an_opencode_session_compacts_in_its_window(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "compact")
+    session.results = [ran()]
+    cache = WarmCache(IN, ttl=3600.0, response=0.0)
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=cache, settings=SETTINGS,
+                                 comms=None)
+    assert verdict.outcome == "compacted", verdict
+    assert session.commands[0][0] == "compact"
+    assert all(read[:3] == ("opencode", NEW, {**REPORT, "now": read[2]["now"]})
+               for read in cache.reads)
+
+
+def test_an_opencode_compact_on_a_five_minute_cache_has_no_window(conn, monkeypatch):
+    session = opencode_launch(conn, monkeypatch, "compact")
+    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                                 slots_api=FakeSlots(), cache=WarmCache(100.0, ttl=300.0),
+                                 settings=SETTINGS, comms=None)
+    assert (verdict.outcome, verdict.word) == (None, "no-window")

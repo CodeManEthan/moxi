@@ -22,7 +22,7 @@
 import type { CacheFact, Roster, RosterRow } from "./feed.ts";
 import { parseCacheFact } from "./feed.ts";
 import type { Launched } from "./launched-model.ts";
-import { LOCAL, namesWords } from "./mail-model.ts";
+import { namesWords } from "./mail-model.ts";
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const isTable = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -280,7 +280,7 @@ export interface Options {
   /** The server's time now, epoch seconds. */
   now: number;
   /** A time as the page words it. */
-  when?: (at: number) => string;
+  when: (at: number) => string;
   /** The cache module is installed: without it, held mail reads `not read yet`. */
   hasCache: boolean;
   /** Home's box opens from the page: launcher is installed and the page is not on the phone.
@@ -632,7 +632,7 @@ function sentBy(row: RosterRow): string | null {
  * `options.keep` is a row whatever it meets.
  */
 export function agentsOf(roster: PageRoster, mail: MailState | null, options: Options): Agents {
-  const words: Words = { now: options.now, when: options.when ?? LOCAL.time, hasCache: options.hasCache,
+  const words: Words = { now: options.now, when: options.when, hasCache: options.hasCache,
                          opensBox: options.opensBox === true };
   const kept = mail !== null && mail.state === "up" ? mail : null;
   const keep = options.keep ?? null;

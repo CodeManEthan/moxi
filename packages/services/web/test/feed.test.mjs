@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   Feed, parseEnds, parseOne, parseProjects, parseRow, parseRows, parseStatus, RETRIES, statusPathOf,
 } from "../src/feed.ts";
-import { moduleRow, row, rows, timer } from "./fixtures.mjs";
+import { moduleRow, row, rows, timer, triggered } from "./fixtures.mjs";
 
 const settled = () => new Promise((done) => setImmediate(done));
 
@@ -22,13 +22,20 @@ test("every row form and kind parses, and the value is a copy", () => {
   const failing = timer({ id: "services/report", name: "report",
                           streak: { count: 3, since: "2026-11-03T08:00:00Z", same_exit: true },
                           timing: { every: null, at: ["09:00"], days: ["mon", "fri"] } });
-  const data = rows([row(), timer(), failing, moduleRow({ ends_slots: true, has_settings: true })]);
+  const data = rows([row(), timer(), failing, moduleRow({ ends_slots: true, has_settings: true }), triggered()]);
   const value = parseRows(data);
   assert.deepEqual(value, data);
   value.rows[0].argv.push("x");
   value.rows[2].timing.days.push("sun");
   assert.equal(data.rows[0].argv.length, 3);
   assert.deepEqual(data.rows[2].timing.days, ["mon", "fri"]);
+});
+
+test("the value says whether times are shown in the machine's zone, and an answer that doesn't is", () => {
+  assert.equal(parseRows(rows([row()], { in_machine_zone: false })).in_machine_zone, false);
+  const { in_machine_zone: _, ...older } = rows([row()]);
+  assert.equal(parseRows(older).in_machine_zone, true);
+  assert.equal(parseRows(rows([row()], { in_machine_zone: "no" })), null);
 });
 
 test("on the phone every redacted text is null, and the rows still parse", () => {

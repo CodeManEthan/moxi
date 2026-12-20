@@ -16,7 +16,8 @@ each. The rows here, in order:
   ignored and that no saved spec's paths cover;
 - the ledger: a `warn` row for each open key the sweep would clear, and each open piece
   key whose piece has no `recorded` flag;
-- projects: whether project keys work, and `moxi install projects` when they don't.
+- projects: whether project keys work, and `moxi install projects` when they don't; the
+  `off` row needs projects while projects is not installed.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import sys
 import time
 from pathlib import Path
 
+from moxi import times
 from moxi.doctor import Row
 
 from moxi_repo import _records, api, committer, gitconf, pieces
@@ -88,14 +90,16 @@ def rows() -> list[Row]:
 
 def _projects_row() -> Row:
     """Whether a project key works in place of PATH: `off`, naming the install, when
-    projects is absent, broken or doesn't offer the interface repo reads."""
+    projects is absent, broken or doesn't offer the interface repo reads. Only the absent
+    case carries `needs`: a broken projects is installed."""
     from moxi_repo import projects
 
     why = projects.why_off()
     if why is None:
         return Row(MODULE, "projects", "ok", "project keys work in place of PATH (projects "
                    f"offers interface {projects.INTERFACE})")
-    return Row(MODULE, "projects", "off", f"project keys are off: {why}", projects.INSTALL)
+    return Row(MODULE, "projects", "off", f"project keys are off: {why}", projects.INSTALL,
+               needs="projects" if projects.absent() else None)
 
 
 # -- git ----------------------------------------------------------------------------------
@@ -248,8 +252,9 @@ def _changed(top: Path) -> list[str]:
     return [os.fsdecode(item[3:]) for item in done.stdout.split(b"\0") if len(item) > 3]
 
 
-def _stamp(t) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)) if t else "never"
+def _shown(t) -> str:
+    """`t` as a doctor row says it, in the shown zone and clock; `never` with no time."""
+    return times.moment(t) if t else "never"
 
 
 def _named(paths: list[str]) -> str:
@@ -266,15 +271,15 @@ def _cadence_rows(repo, label: str, name: str, spec: dict, item: dict, changed: 
                and any(_covers(sp, p) for sp in spec["paths"])]
     since = committer.last_commit_time(repo.root, tuple(spec["author"]))
     last = item.get("last") or {}
-    passed = (f"; last pass {last.get('status')} at {_stamp(last.get('time'))}"
+    passed = (f"; last pass {last.get('status')} at {_shown(last.get('time'))}"
               if last else "; no pass has run")
     if waiting and (since is None or now - since > interval + STALLED_AFTER):
         return [Row(MODULE, label, "warn",
                     f"{len(waiting)} changed {'path' if len(waiting) == 1 else 'paths'} "
                     f"waiting ({_named(waiting)}); the last commit by {spec['author'][0]} "
-                    f"was at {_stamp(since)}, interval {committer._plain(interval)} s"
+                    f"was at {_shown(since)}, interval {committer._plain(interval)} s"
                     + passed, f"moxi repo commit {quote_arg(root)} --spec {name}")]
-    return [Row(MODULE, label, "ok", f"last commit at {_stamp(since)}, interval "
+    return [Row(MODULE, label, "ok", f"last commit at {_shown(since)}, interval "
                 f"{committer._plain(interval)} s" + passed)]
 
 
@@ -284,7 +289,8 @@ def _push_rows(repo, label: str, name: str, spec: dict, item: dict,
     if not remote:
         return []
     out = []
-    for gap in committer.unpushed(repo.root, remote, item["push"], head=head):
+    for gap in committer.unpushed(repo.root, remote, set(item["push"]) | _draining(item),
+                                  head=head):
         branch, ahead = gap["branch"], gap["ahead"]
         if ahead is None:
             what = f"{branch} has never been pushed to {remote}"
@@ -298,12 +304,19 @@ def _push_rows(repo, label: str, name: str, spec: dict, item: dict,
     return out
 
 
+def _draining(item: dict) -> set[str]:
+    """The branches a spec's listing holds a piece size for: its passes push them until
+    they are level, whichever branch is checked out."""
+    return {b for b, entry in (item.get("push_step") or {}).items()
+            if isinstance(entry, dict) and entry.get("step")}
+
+
 def _left_rows(label: str, item: dict, now: float) -> list[Row]:
     old = sorted((path, entry) for path, entry in item["left"].items()
                  if now - float((entry or {}).get("since") or now) > LEFT_OUT_AFTER)
     if not old:
         return []
-    named = "; ".join(f"{path} ({entry.get('why')}, since {_stamp(entry.get('since'))})"
+    named = "; ".join(f"{path} ({entry.get('why')}, since {_shown(entry.get('since'))})"
                       for path, entry in old[:NAMED])
     more = f"; and {len(old) - NAMED} more" if len(old) > NAMED else ""
     return [Row(MODULE, f"{label} left out", "warn",
@@ -317,8 +330,8 @@ def _stray_push_rows(repo, label: str, item: dict, head: str | None,
                      ledger: dict) -> list[Row]:
     """Push records no pass clears by itself. A spec that isn't saved is retried only by its
     caller, so when the caller stops running it, its push record stays. A saved spec's
-    branch that is not checked out and has no failed push in the state file is in no
-    pass's push set."""
+    branch that is not checked out and has neither a failed push nor a piece size in the
+    state file is in no pass's push set."""
     out = []
     root = str(repo.root)
     for key in item["records"]:
@@ -331,7 +344,7 @@ def _stray_push_rows(repo, label: str, item: dict, head: str | None,
                            f"the spec isn't saved, so only its caller's passes retry the "
                            f"push of {branch}; if nothing runs it any more, forget it",
                            f"moxi repo specs remove {quote_arg(root)} {item['name']}"))
-        elif branch != head and branch not in item["push"]:
+        elif branch != head and branch not in item["push"] and branch not in _draining(item):
             if git(repo.root, "rev-parse", "-q", "--verify",
                    f"refs/heads/{branch}").returncode != 0:
                 continue  # the sweep clears it; the ledger rows say so

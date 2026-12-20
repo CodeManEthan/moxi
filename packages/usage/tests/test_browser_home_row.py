@@ -22,6 +22,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
                                  reason="usage's page is checked in a browser on Linux; the "
                                         "Windows and macOS runs are owed")]
 
+ZONE = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").ZONE
+
 USAGE, COMMS, HEALTH = "usage.row", "comms.mail", "ui.health"
 SENTENCE = "Nothing needs you."
 TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
@@ -36,9 +38,11 @@ import sys, time
 from pathlib import Path
 from moxi_sessions import api as sessions
 T = sessions.testing
+zone = sys.argv[2] if len(sys.argv) > 2 else None
 t = T.ClaudeTranscript(Path(sessions.root("claude")), session_id=sys.argv[1],
                        project="-work-proj-a", cwd="/work/proj-a",
-                       start=T.today_at(60, oldest_s=60, now=time.time()))
+                       start=T.today_at(60, oldest_s=60, now=time.time(),
+                                        **({"zone": zone} if zone is not None else {})))
 for m in range(3):
     t.user("Fix the failing test.")
     t.assistant("Done.", usage=T.usage(input_tokens=200, output=1000),
@@ -95,11 +99,14 @@ def run(shell, *argv: str) -> None:
         raise AssertionError(f"{argv} failed ({done.returncode}):\n{done.stdout}{done.stderr}")
 
 
-def seed(shell, plan: str, *, cost: bool) -> None:
+def seed(shell, plan: str, *, cost: bool, zone: str | None = None) -> None:
     """Store `plan`'s readings under the shell's home and, with `cost`, today's session and
     its index."""
     if cost:
-        run(shell, sys.executable, "-c", SEED, SESSION)
+        seed_args = [sys.executable, "-c", SEED, SESSION]
+        if zone is not None:
+            seed_args.append(zone)
+        run(shell, *seed_args)
         run(shell, sys.executable, "-m", "moxi", "usage", "index")
     run(shell, sys.executable, "-c", plan)
 
@@ -109,7 +116,7 @@ def filling(ui_shells):
     """A shell whose 5-hour window fills before it resets, with today's cost. The
     launcher is left out, so Home's spot holds the sentence and shows when it goes."""
     shell = ui_shells(leave_out=["launcher"])
-    seed(shell, FILLING, cost=True)
+    seed(shell, FILLING, cost=True, zone=ZONE)
     return shell
 
 
@@ -121,9 +128,10 @@ def steady(ui_shells):
     return shell
 
 
-def home_of(ui_contexts, shell):
-    """A signed-in page on `shell`'s Home that keeps what each row reports."""
-    context = ui_contexts(shell)
+def home_of(ui_contexts, shell, times=None):
+    """A signed-in page on `shell`'s Home that keeps what each row reports; with `times`,
+    one of ui's time arrangements (`ui_times`), in it."""
+    context = ui_contexts(shell) if times is None else times.context(shell)
     context.add_init_script(NEEDS)
     page = context.pages[0]
     page.goto("/m/ui/")
@@ -155,8 +163,9 @@ def _expect_shown(page, keys: list[str]) -> None:
 
 # --- at the desk ---------------------------------------------------------------------------
 
-def test_a_limit_filling_before_its_reset_leads_the_row_and_needs_the_user(filling, ui_contexts):
-    page = home_of(ui_contexts, filling)
+def test_a_limit_filling_before_its_reset_leads_the_row_and_needs_the_user(filling, ui_contexts,
+                                                                          ui_times):
+    page = home_of(ui_contexts, filling, ui_times)
     line = _line(page, USAGE)
     expect(line.locator(".label")).to_have_text("Usage")
     expect(line.locator(".fact")).to_have_text(
@@ -168,10 +177,12 @@ def test_a_limit_filling_before_its_reset_leads_the_row_and_needs_the_user(filli
     expect(_home(page).get_by_text(SENTENCE)).to_have_count(0)
     _expect_shown(page, [USAGE, HEALTH])
     assert page.evaluate("window.homeNeeds")["moxi-usage-row"] == 40
+    ui_times.check(line)
 
 
-def test_a_limit_that_is_not_filling_says_its_percents_and_needs_nothing(steady, ui_contexts):
-    page = home_of(ui_contexts, steady)
+def test_a_limit_that_is_not_filling_says_its_percents_and_needs_nothing(steady, ui_contexts,
+                                                                        ui_times):
+    page = home_of(ui_contexts, steady, ui_times)
     line = _line(page, USAGE)
     expect(line.locator(".fact")).to_have_text(re.compile(rf"^Claude 5-hour 30%, resets {WHEN} · weekly 60%$"))
     expect(line.locator(".fact .heavy")).to_have_count(0)
@@ -179,6 +190,7 @@ def test_a_limit_that_is_not_filling_says_its_percents_and_needs_nothing(steady,
     expect(_home(page).get_by_text(SENTENCE)).to_be_visible()
     _expect_shown(page, [USAGE, HEALTH])
     assert page.evaluate("window.homeNeeds")["moxi-usage-row"] == 0
+    ui_times.check(line)
 
 
 def test_a_click_on_the_usage_row_opens_usages_page(filling, ui_contexts):
@@ -202,7 +214,6 @@ def test_without_usage_and_comms_home_draws_neither_row_and_names_neither(ui_she
     expect(page.locator("moxi-usage-row, moxi-comms-mail")).to_have_count(0)
     text = _home(page).inner_text()
     assert "Usage" not in text and "Comms" not in text, text
-    page.locator("#moxi-pages-button").click()
     expect(page.locator("#moxi-pages a[data-module=ui]").first).to_be_visible()
     expect(page.locator("#moxi-pages a[data-module=usage], #moxi-pages a[data-module=comms]")).to_have_count(0)
     status, data = shell.session().get("/m/ui/api/modules")
@@ -257,12 +268,14 @@ def test_the_gateway_reaches_the_summary_and_no_other_usage_route(gw):
     assert phone.post("/m/usage/api/pass", {})[0] == 404
 
 
-def test_the_phone_shows_the_usage_row(gw, ui_browser):
+def test_the_phone_shows_the_usage_row(gw, ui_browser, ui_times):
     kit = phone_kit()
     shell, bridge = gw
+    ui_times.apply(shell)
     browser = bridge.launch(ui_browser.browser_type)
     try:
-        context = browser.new_context(**kit.PhoneBridge.context_args(ui_browser.browser_type.name))
+        context = browser.new_context(**kit.PhoneBridge.context_args(ui_browser.browser_type.name,
+                                                                     **ui_times.context_args))
         context.set_default_timeout(pytest.importorskip("moxi_ui.testing").WAIT_MS)
         page = kit.pair_page(context, shell)
         line = _line(page, USAGE)
@@ -273,5 +286,6 @@ def test_the_phone_shows_the_usage_row(gw, ui_browser):
         # Home draws it as the desk does, a link to usage's page.
         expect(line).to_have_attribute("href", "/m/usage/")
         _expect_shown(page, [USAGE, HEALTH])
+        ui_times.check(line)
     finally:
         browser.close()

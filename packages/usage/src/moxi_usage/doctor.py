@@ -3,6 +3,12 @@
 The core's own checks cover each declared store's existence, mode and size. These look
 at what usage's answers rest on:
 
+* `store`: the canonical usage state directory, and whether the launcher's last queue
+  tick observed the same one. A disagreement warns; without launcher the row still
+  names the directory.
+* `accounts`: `ok` naming each configured account usage counts, and each usage row's
+  `harness`, `home`, `default` or `name` that is ignored because the core list has a row
+  of its harness, as removable; `warn` when the config can't be read.
 * `models.snapshot`: `warn` when the model table in effect (the snapshot `moxi usage
   prices update` wrote, else the shipped table) is older than `prices.max_age_days`, or
   when a snapshot is on disk but cannot be read, so the shipped table rules.
@@ -15,12 +21,16 @@ at what usage's answers rest on:
   `warn` when the last pass could not read it, so a rollout imported from elsewhere may
   be counted twice, or when rollouts carrying only the desktop app's `originator` mark
   were counted, naming how many.
+* `points`: bundle v1's fingerprint, how many configured accounts have complete plans,
+  and how much account-attributed token and window evidence is available for passive
+  calibration. Missing evidence is collecting, not a fault.
 * `marks`: deletes the warn-at mark's fired-mark files and the stop's latches older than
   `marks.max_age_days` and the worker ceiling's agent markers older than `ceiling.max_age_days`, and says how
   many it deleted and kept; `warn` when one could not be deleted, or when the worker
   ceiling runs (by `ceiling.enabled`, or by turns' `guards.run` as turns' guard loader reports
   it) while `ceiling.warn_tokens` or `ceiling.hard_tokens` is 0, so it allows every call.
-* `turns`: `off` when turns is not installed, saying what needs it; else `ok`, naming
+* `turns`: `off`, needing turns, when turns is not installed, saying what needs it; else
+  `ok`, naming
   the events usage registers with turns and what each is for, and its two guards, the
   worker ceiling's and the stop's.
 * `notices`: off; or warns when delivery is unavailable or unsafe, a send was refused,
@@ -70,17 +80,66 @@ def rows(*, now: float | None = None,
     """Every check's row, in the order the module docstring gives. `now` is epoch
     seconds (the clock when None); `env` the environment the roots are read from."""
     when = time.time() if now is None else now
+    yield store_row(env=env)
+    yield accounts_row(env=env)
     found = open_index(env)
     try:
         yield from model_rows(found, now=when, env=env)
         yield index_row(found, now=when)
         yield imports_row(found)
+        yield points_row(found, env=env)
     finally:
         found.close()
     yield marks_row(now=when, env=env)
     yield turns_row()
     yield notices_row(env=env)
     yield windows_row(now=when, env=env)
+
+
+def store_row(*, env: Mapping[str, str] | None = None) -> Row:
+    """The canonical usage store and whether launcher observed the same one."""
+    from moxi import modules
+
+    from .client import state_home
+
+    current = state_home(env=env)
+    found = modules.load("launcher", interface=5)
+    if found.state != modules.PRESENT or found.api is None:
+        return Row(MODULE, "store", "ok", current)
+    observed = found.api.usage_state_home(env=env)
+    if observed is not None and str(observed) != current:
+        return Row(MODULE, "store", "warn",
+                   f"usage resolves {current}, but launcher observed {observed}",
+                   "remove MOXI_USAGE_STATE_HOME from launcher service and relaunch env")
+    detail = (f"{current}; launcher has not recorded a queue tick yet"
+              if observed is None else f"{current}; launcher agrees")
+    return Row(MODULE, "store", "ok", detail)
+
+
+def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
+    """The accounts usage counts, and the usage row keys the core accounts list makes
+    ignored."""
+    from . import accounts, settings
+
+    try:
+        current = settings.current(env)
+        found = accounts.all_accounts(current, env=env)
+        unused = accounts.ignored(current, env=env)
+    except ConfigError as exc:
+        return Row(MODULE, "accounts", "warn",
+                   f"the accounts can't be read: {exc}", _CONFIG)
+    listed = ", ".join(f"{account.id} ({account.harness})" for account in found
+                       if account.configured)
+    detail = (f"configured: {listed}" if listed
+              else "no configured accounts: each harness reads its own folder")
+    if not unused:
+        return Row(MODULE, "accounts", "ok", detail)
+    rows = "; ".join(f"row {number} ({ident}): {', '.join(keys)}"
+                     for number, ident, keys in unused)
+    return Row(MODULE, "accounts", "ok",
+               f"{detail}. Ignored, as the core accounts list gives them, and "
+               f"removable: {rows}",
+               f"remove those keys from [[usage_account]] in {_CONFIG}")
 
 
 # --- the model table --------------------------------------------------------------------
@@ -272,7 +331,7 @@ def index_row(found: IndexOpen, *, now: float) -> Row:
         when = "no pass has finished"
     else:
         age = max(now - last, 0)
-        when = f"last pass {_utc(last)} ({_ago(age)})"
+        when = f"last pass {_moment(last)} ({_ago(age)})"
         if age > INDEX_STALE_DAYS * _DAY:
             problems.append(f"the last pass is {_ago(age)}, past {INDEX_STALE_DAYS} days")
     counts = (f"{_n(total['requests'], 'request')} in {_n(total['files'], 'file')} over "
@@ -317,6 +376,59 @@ def imports_row(found: IndexOpen) -> Row:
     return Row(MODULE, "codex.imports", "ok",
                f"{imported} rollout{'s' if imported != 1 else ''} left out as imported, "
                "by their turn ids or the imports file")
+
+
+def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row:
+    """Bundle provenance and the passive calibration evidence available now."""
+    import sqlite3
+
+    import moxi.store
+
+    from . import accounts, points, readings, settings
+
+    try:
+        configured = accounts.all_accounts(settings.current(env), env=env)
+    except ConfigError as exc:
+        return Row(MODULE, "points", "warn",
+                   f"usage's accounts cannot be read: {exc}", _CONFIG)
+    complete = sum(account.plan is not None and account.plan.complete
+                   for account in configured)
+    requests = 0
+    if found.conn is not None:
+        try:
+            requests = found.conn.execute(
+                "SELECT count(*) FROM claimed WHERE usage_account_id IS NOT NULL"
+            ).fetchone()[0]
+        except sqlite3.Error as exc:
+            return Row(MODULE, "points", "warn",
+                       f"the account-attributed token evidence cannot be read: {exc}",
+                       _INDEX)
+    windows = 0
+    path = readings.path(env)
+    if path.exists():
+        try:
+            conn = moxi.store.connect(path, create=False)
+            try:
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                if version > len(readings.STEPS):
+                    return Row(
+                        MODULE, "points", "warn",
+                        f"the readings store is at schema version {version}, newer than "
+                        f"this usage's {len(readings.STEPS)}", "upgrade moxi-usage")
+                windows = conn.execute(
+                    "SELECT count(*) FROM readings WHERE usage_account_id IS NOT NULL "
+                    "AND used_percent IS NOT NULL").fetchone()[0]
+            finally:
+                conn.close()
+        except (moxi.store.StoreError, sqlite3.Error, OSError) as exc:
+            return Row(MODULE, "points", "warn",
+                       f"the passive calibration evidence cannot be read: {exc}")
+    return Row(
+        MODULE, "points", "ok",
+        f"bundle v{points.BUNDLE_VERSION} {points.BUNDLE_FINGERPRINT[:12]}; "
+        f"{complete} of {len(configured)} accounts have complete plans; "
+        f"{requests} attributed requests and {windows} attributed window readings "
+        f"available (each rate collects until {points.MIN_INTERVALS} qualifying intervals)")
 
 
 # --- marks ------------------------------------------------------------------------------
@@ -405,6 +517,7 @@ def ceiling_on_in_turns(env: Mapping[str, str] | None = None) -> str | None:
 #: What each event usage registers with turns is for.
 TURNS_EVENTS = {
     "after-tool": "the warn-at mark, with its floor",
+    "prompt": "the lines still waiting for the session",
     "gone": "forgetting a session's fired marks",
     "usage": "Claude limits",
     "codex_limits": "Codex limits from the app-server",
@@ -412,14 +525,15 @@ TURNS_EVENTS = {
 
 
 def turns_row() -> Row:
-    """`off` when turns is not installed; else `ok`, naming what usage registers."""
+    """`off`, needing turns, when turns is not installed; else `ok`, naming what usage
+    registers."""
     import moxi.modules
 
     if not moxi.modules.available("turns"):
         from .module import OPTIONAL
 
         return Row(MODULE, "turns", "off",
-                   f"turns is not installed: {OPTIONAL['turns']} need turns")
+                   f"turns is not installed: {OPTIONAL['turns']} need turns", needs="turns")
     from .ceiling import GUARD_ID
     from .listeners import LISTENERS
     from .stop import GUARD_ID as STOP_ID
@@ -681,8 +795,10 @@ def _ago(seconds: float) -> str:
     return f"{_days(int(seconds // _DAY))} ago"
 
 
-def _utc(epoch: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(epoch))
+def _moment(epoch: float) -> str:
+    from moxi import times
+
+    return times.moment(epoch)
 
 
 __all__ = ["rows", "model_rows", "snapshot_row", "unpriced_row", "index_row",

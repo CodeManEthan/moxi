@@ -1,10 +1,10 @@
 """A wrapper whose adapter never gives its word: the bind the daemon never answers.
 
-`silent_launch(harness, ...)` runs the Claude or Codex wrapper's fork in a child
-process (the wrapper forks, so never in the test's own), with an adapter that holds its
-end of the pipe open and says nothing for longer than the wrapper waits. It returns the
-wrapper's exit code, the execs it asked for (none, or the one call that would have
-started the harness) and what it printed on stderr.
+`silent_launch(harness, ...)` runs the Claude, Codex or OpenCode wrapper's fork in a
+child process (the wrapper forks, so never in the test's own), with an adapter that
+holds its end of the pipe open and says nothing for longer than the wrapper waits. It
+returns the wrapper's exit code, the execs it asked for (none, or the one call that
+would have started the harness) and what it printed on stderr.
 """
 
 from __future__ import annotations
@@ -16,11 +16,11 @@ import sys
 from types import SimpleNamespace
 
 #: The wrappers comms ships, by the harness each starts.
-HARNESSES = ("claude", "codex")
+HARNESSES = ("claude", "codex", "opencode")
 
 _CHILD = r"""
 import json, sys, time
-from moxi_comms.adapters import codex_wrapper, session, word
+from moxi_comms.adapters import codex_wrapper, opencode_wrapper, session, word
 
 harness, ready_wait, notice_after, cwd = sys.argv[1:5]
 ready_wait = float(ready_wait)
@@ -41,6 +41,14 @@ if harness == "claude":
     s = session.Session("5e55a1d0-0000-4000-8000-0000000000b1", name="silent")
     code = session.launch(s, "/bin/true", ["claude"], {}, ready_wait=ready_wait,
                           exec_=exec_)
+elif harness == "opencode":
+    opencode_wrapper._adapter_process = silent
+    launch = opencode_wrapper.plan(
+        opencode_wrapper.build_parser().parse_args(
+            ["--name", "silent", "--no-window"]),
+        cwd=cwd, endpoint=lambda: (None, "comms' daemon isn't running"))
+    code = opencode_wrapper.start(launch, "/bin/true", ready_wait=ready_wait,
+                                  exec_=exec_, roster={})
 else:
     codex_wrapper._adapter_process = silent
     launch = codex_wrapper.plan(

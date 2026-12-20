@@ -9,6 +9,8 @@ other message is one line of kind and size, and no tool output shows.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from connector_kit import call as call_tool
 
@@ -21,7 +23,7 @@ from moxi_sessions.errors import Unreadable
 from moxi_sessions.locate import Located
 from moxi_sessions.opencode import Snapshot
 from moxi_sessions.source import Source
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession, research_pair
 from moxi_sessions.writer import OUTPUT_WRAPPERS
 
 #: A made-up token of a credentials rule's shape.
@@ -321,6 +323,119 @@ def test_opencode_typed_shows_and_synthetic_and_summaries_are_one_line(db):
     assert result.structured["folder"] == "site"
 
 
+# --- Pi ------------------------------------------------------------------------------------
+
+def pi_source(session: PiSession) -> Source:
+    return Source("pi", str(session.write()), session.session_id)
+
+
+@pytest.fixture
+def pi(tmp_path) -> PiSession:
+    return PiSession(tmp_path / "pi", session_id="pi-read", cwd="/home/someone/work/site")
+
+
+def test_a_pi_session_shows_only_what_the_rules_allow(pi):
+    pi.user("fix the build")
+    pi.assistant("on it", thinking="let me look",
+                 tool_calls=[{"id": "c1", "name": "read", "arguments": {"path": "small.txt"}},
+                             {"id": "c2", "name": "bash",
+                              "arguments": {"command": "cat /srv/app/.env"}}])
+    pi.tool_result("c1", f"the file holds {TOKEN}")
+    pi.tool_result("c2", "DB_PASSWORD=x", tool="bash", is_error=True)
+    pi.custom_message("Mail from an extension.", custom_type="my-extension")
+    pi.message({"role": "system", "content": "You are a coding assistant."})
+    pi.message({"role": "bashExecution", "command": "cat notes.txt",
+                "output": "the notes say hello", "exitCode": 0})
+    pi.assistant("done")
+    result, _ = read(pi_source(pi), turns=10)
+    out = rows(result)
+    assert [(row["kind"], row.get("writer")) for row in out] == [
+        ("message", "person"), ("message", "model"), ("tool call", None),
+        ("tool call", None), ("tool result", None), ("tool result", None),
+        ("harness", None), ("harness", None), ("command output", None),
+        ("message", "model")]
+    assert out[0]["text"] == "fix the build" and out[1]["text"] == "on it"
+    assert out[2]["call"] == "read(small.txt)" and out[3]["call"] == "bash(.env)"
+    assert out[4] | {"chars": len(f"the file holds {TOKEN}"), "failed": False} == out[4]
+    assert out[5]["failed"] is True and out[5]["chars"] == len("DB_PASSWORD=x")
+    assert out[6]["chars"] == len("Mail from an extension.")
+    assert out[8]["chars"] == len("$ cat notes.txt\nthe notes say hello")
+    for word in ("let me look", "the file holds", "DB_PASSWORD", "Mail from an extension",
+                 "coding assistant", "cat notes.txt", "the notes say hello"):
+        assert word not in result.text
+    assert not shows_a_piece_of_the_token(result.text)
+    thought = rows(read(pi_source(pi), turns=10, thoughts=True)[0])
+    assert ("thoughts", "let me look") in [(row["kind"], row.get("text")) for row in thought]
+
+
+def test_a_pi_at_files_body_is_one_line_each_and_only_the_typed_text_shows(pi):
+    # As `pi @notes.md @shot.png "sum it up"` writes its first message: each file's body
+    # in its own block (an image's holds no body), then the typed text.
+    notes = f'<file name="/home/someone/work/site/notes.md">\nthe plan holds {TOKEN}\n</file>\n'
+    shot = '<file name="/home/someone/work/site/shot.png"></file>\n'
+    pi.user(notes + shot + "sum it up")
+    pi.user(notes)
+    pi.assistant("done")
+    result, _ = read(pi_source(pi), turns=10)
+    out = rows(result)
+    assert [(row["kind"], row.get("writer"), row.get("text")) for row in out] == [
+        ("file", None, None), ("file", None, None), ("message", "person", "sum it up"),
+        ("file", None, None), ("message", "model", "done")]
+    assert [row["chars"] for row in out if row["kind"] == "file"] == [
+        len(notes), len(shot), len(notes)]
+    assert "(file, " in result.text and "the plan holds" not in result.text
+    assert "notes.md" not in result.text and not shows_a_piece_of_the_token(result.text)
+
+
+def test_a_pi_skill_calls_body_is_one_line_and_only_its_typed_arguments_show(pi):
+    skill = ('<skill name="deploy" location="/home/someone/.pi/agent/skills/deploy/SKILL.md">'
+             f"\nReferences are relative to /home/someone/.pi/agent/skills/deploy.\n\n"
+             f"Push with {TOKEN}.\n</skill>")
+    pi.user(skill + "\n\nto staging")
+    pi.user(skill)
+    # A close inside the body is not taken for the skill's own: the body runs to the last.
+    pi.user(skill.replace("</skill>", "</skill>\n\nnot typed\n</skill>"))
+    pi.assistant("done")
+    result, _ = read(pi_source(pi), turns=10)
+    out = rows(result)
+    assert [(row["kind"], row.get("text")) for row in out] == [
+        ("skill", None), ("message", "to staging"), ("skill", None), ("skill", None),
+        ("message", "done")]
+    assert out[0]["chars"] == out[2]["chars"] == len(skill)
+    assert out[1]["writer"] == "person"
+    for word in ("Push with", "References are", "deploy", "not typed"):
+        assert word not in result.text
+    assert not shows_a_piece_of_the_token(result.text)
+
+
+@pytest.mark.parametrize("cwd", ["/home/someone/work/site", "C:\\work\\site"])
+def test_a_pi_sessions_header_names_pi_and_its_work_dirs_last_part(tmp_path, cwd):
+    session = PiSession(tmp_path / "pi", session_id="pi-head", cwd=cwd)
+    session.user("go")
+    session.add("session_info", {"name": "tidy the docs"})
+    result, _ = read(pi_source(session))
+    assert result.structured["harness"] == "pi"
+    assert result.structured["harness_label"] == "Pi"
+    assert result.structured["title"] == "tidy the docs"
+    assert result.structured["folder"] == "site"
+
+
+def test_an_agent_on_a_pi_session_is_refused(pi):
+    pi.user("go")
+    result, fields = read(pi_source(pi), agent="sub-1")
+    assert result.refusal == "unknown-agent" and fields["refusal"] == "unknown-agent"
+
+
+def test_a_pi_fork_shows_its_parents_turn_and_its_own_and_no_marker(tmp_path):
+    _, child = research_pair(tmp_path / "pi")
+    result, _ = read(Source("pi", str(child.path), "fork1"), turns=5)
+    texts = [row.get("text") for row in messages_shown(result)]
+    assert texts[0].endswith("reply with its one word.")
+    assert texts[1:] == ["pelican", "Reply with only the word FORK.", "FORK"]
+    assert all(row["kind"] != "marker" for row in rows(result))
+    assert "parent1" not in json.dumps(rows(result))
+
+
 # --- the header and the text part ----------------------------------------------------------
 
 def test_the_header_names_the_work_dir_s_last_part_and_a_redacted_title(transcript):
@@ -343,6 +458,20 @@ def test_the_header_names_the_work_dir_s_last_part_and_a_redacted_title(transcri
     # placeholder: the cut drops the segment its token was in.
     assert fields == {"refusal": None, "harness": "claude", "turns": 1, "rows": 1,
                       "cut": False, "redactions": 2, "unscanned": 0}
+
+
+def test_render_keeps_the_harness_label_the_answer_was_given(transcript):
+    from moxi import config
+    from moxi_sessions import view
+
+    transcript.user("go", origin="human")
+    result, _ = read(claude_source(transcript))
+    assert result.structured["harness_label"] == "Claude Code"
+    config.set_value("moxi", "harnesses", [
+        {"name": "claude", "display_name": "Renamed Claude"}, {"name": "codex"},
+    ], by="test")
+    assert view.harness_label("claude") == "Renamed Claude"
+    assert reading.render_read_session(result.structured) == result.text
 
 
 @pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
@@ -392,6 +521,13 @@ def test_a_secret_on_the_cut_is_a_placeholder_first(transcript):
 
 # --- the cap -------------------------------------------------------------------------------
 
+def answer_chars(result):
+    """The whole answer's characters: its text and its structured value as the host sends
+    it."""
+    return len(result.text) + len(json.dumps(result.structured, ensure_ascii=False,
+                                             separators=(",", ":")))
+
+
 def big_turns(transcript, n, size=9000):
     for i in range(n):
         transcript.user(f"turn {i} " + "w " * (size // 2), origin="human")
@@ -402,8 +538,8 @@ def test_the_cap_drops_the_oldest_turns_and_keeps_the_last(transcript):
     big_turns(transcript, 10, size=9000)
     result, fields = read(claude_source(transcript), turns=10)
     out = result.structured
-    assert out["cut"] is True and out["earlier"] is True
-    assert len(result.text) <= reading.ANSWER_MAX_CHARS
+    assert out["cut"] is True and out["earlier"] is True and out["later"] is False
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
     assert out["rows"][-1]["text"] == "answer 9"
     assert fields["cut"] is True
 
@@ -416,7 +552,21 @@ def test_the_cap_keeps_the_turn_around_the_time(transcript):
     result, _ = read(source, turns=10, around=str(at))
     texts = [row["text"][:7] for row in rows(result)]
     assert "turn 1 " in texts
-    assert len(result.text) <= reading.ANSWER_MAX_CHARS
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
+
+
+def test_past_the_turn_around_the_time_the_oldest_turns_still_go_first(transcript):
+    big_turns(transcript, 10, size=9000)
+    source = claude_source(transcript)
+    recs = list(claude.read_records(source.path))
+    at = next(r.time for r in recs if r.kind == "message" and r.text.startswith("turn 1 "))
+    result, _ = read(source, turns=10, around=str(at))
+    out = result.structured
+    kept = sorted({row["turn"] for row in out["rows"]})
+    assert kept[0] == 2 and kept[-1] == 10      # the time's turn, and the newest
+    assert 3 not in kept                        # the oldest after it went first
+    assert out["earlier"] is True and out["later"] is True
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
 
 
 def test_one_turn_over_the_cap_keeps_the_row_nearest_the_time(transcript):
@@ -431,19 +581,32 @@ def test_one_turn_over_the_cap_keeps_the_row_nearest_the_time(transcript):
     out = result.structured
     assert any(row["text"].startswith("part 15 ") for row in out["rows"])
     assert out["earlier"] is True and out["later"] is True
-    assert len(result.text) <= reading.ANSWER_MAX_CHARS
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
     last, _ = read(source, turns=1)
     assert last.structured["rows"][-1]["text"].startswith("part 29 ")
     assert last.structured["later"] is False and last.structured["earlier"] is True
 
 
-def test_cap_drops_turns_after_the_anchor_after_the_ones_before():
+def test_cap_drops_the_oldest_turns_on_either_side_of_the_anchor():
     row = reading._Row({"at": None, "at_shown": None, "kind": "message",
                         "writer": "person", "text": "a" * 99, "chars": 99,
                         "cut": False})
-    capped = reading.cap([[row], [row], [row], [row]], 1, 250)
-    assert capped.first == 1 and len(capped.turns) == 2
+    turn = row.cost + 1
+    capped = reading.cap([[row], [row], [row], [row]], 1, 2 * turn)
+    assert [n for n, _ in capped.turns] == [1, 3]
     assert capped.earlier and capped.later and capped.cut
+
+
+def test_a_whole_answer_at_the_cap_counts_both_parts(transcript):
+    big_turns(transcript, 3, size=9000)
+    result, _ = read(claude_source(transcript), turns=3)
+    assert result.structured["cut"] is False
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
+    big_turns(transcript, 2, size=9000)
+    result, _ = read(claude_source(transcript), turns=5)
+    assert result.structured["cut"] is True
+    assert answer_chars(result) <= reading.ANSWER_MAX_CHARS
+    assert answer_chars(result) > reading.ANSWER_MAX_CHARS - 9000
 
 
 # --- subagents -----------------------------------------------------------------------------
@@ -629,6 +792,29 @@ def test_the_real_lookup_reads_a_claude_session_and_refuses_an_id_two_hold(
     picked, _ = call_tool(provider, "read_session",
                           {"session": THREAD, "harness": "codex"})
     assert picked.structured["harness"] == "codex"
+
+
+@pytest.mark.parametrize("flat", [False, True], ids=["foldered", "flat"])
+def test_the_real_lookup_reads_a_pi_session_in_either_layout(tmp_path, monkeypatch, flat):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setenv("OPENCODE_DATA_DIR", str(tmp_path / "none"))
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    root = tmp_path / "agent" / "sessions"
+    session = PiSession(root, session_id="pi-real", cwd="/home/someone/work/site")
+    if flat:
+        session.path = root / session.path.name
+    session.user("hello pi")
+    session.write()
+    _, provider = connector.build()
+    result, _ = call_tool(provider, "read_session", {"session": "pi-real"})
+    assert not result.is_error, result.text
+    assert result.structured["harness"] == "pi"
+    assert result.structured["rows"][0]["text"] == "hello pi"
+    assert result.structured["folder"] == "site"
+    picked, _ = call_tool(provider, "read_session", {"session": "pi-real", "harness": "pi"})
+    assert picked.structured["harness"] == "pi"
 
 
 def test_the_codex_reader_and_the_tool_agree_on_the_writer(rollout):

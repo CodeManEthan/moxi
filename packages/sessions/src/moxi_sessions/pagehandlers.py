@@ -2,8 +2,8 @@
 
 Each is a plain function, which loopback's base runs off the event loop on its threads,
 so every file and database read here runs off the loop. All are reads: they call
-`find`, `window`, `subagents` and the list's functions (`moxi_sessions.lists`) and write
-nothing.
+`find`, `window`, `subagents` and the list's functions (`moxi_sessions.lists`); only
+`shells` writes, keeping an ended Claude Code shell's tail on its first read.
 
 **The list.** `listing`, `more`, `session`, `work_dirs` and `projects` read through the
 process's one catalog (`moxi_sessions.catalog.shared()`), which keeps what it read for
@@ -32,8 +32,8 @@ the `error` sentence.
 **The home folder.** The list's answer and an opened session's carry `home`, the home
 folder of the account this server runs as (`Path.home()`), so the page can word a folder
 under it with `~`. It is null when the account has no home folder to name. An opened
-session's answer also carries `today`, the server's local date, as the list's does, so
-the header over a transcript can say a time's day from that one answer.
+session's answer also carries `today`, the date in the time settings' zone, as the list's
+does, so the header over a transcript can say a time's day from that one answer.
 
 **Finding the session.** `find(harness, session)` asks the harness's root as this server's
 environment and sessions' config give it; the page server runs in the browser shell's
@@ -72,13 +72,14 @@ from typing import Any
 from moxi import modules
 from moxi.config import ConfigError
 
-from . import catalog, find as finding, lists, settings
+from . import catalog, find as finding, lists, settings, shells as shell_records
 from .catalog import ACTIVITY_BYTES, cut
 from .errors import Unreadable
 from .find import LISTED, Found
 from .page import TEXT_MAX, TURNS_DEFAULT, lb  # noqa: F401  (TEXT_MAX: the rows' cut)
 from .read import window as read_window
-from .shape import CLAUDE, OPENCODE, SHAPE
+from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, SHAPE
+from .shells import SHELLS_MAX
 from .source import Source
 from .view import (INT as _INT, STRING as _STRING, cut_message, header_row,
                    put as _put, view_row)
@@ -151,6 +152,11 @@ def _before(harness: str, before: str | None) -> Any:
 
 # -- the reads ------------------------------------------------------------------------------
 
+def phone(call: Any) -> dict[str, Any]:
+    """`GET /api/phone`: nothing private; its gateway flag mounts the page for a phone."""
+    return {"shape": SHAPE}
+
+
 def window(call: Any) -> dict[str, Any]:
     """`GET /api/window?harness=&session=[&agent=][&turns=][&before=]`: the session's last
     `turns` turns (5 unless asked), or the turns before `before`."""
@@ -175,8 +181,11 @@ def window(call: Any) -> dict[str, Any]:
     rows = [_window_row(record) for record in read.records]
     times = [row["time"] for row in rows if isinstance(row.get("time"), (int, float))]
     path = target.source.path if agent is not None else source.path
+    from moxi.harnesses import display_name
+
     return {
         "shape": SHAPE,
+        "harness_names": {name: display_name(name) for name in HARNESSES},
         "harness": harness,
         "session": session,
         "agent": agent,
@@ -241,6 +250,31 @@ def subagents(call: Any) -> dict[str, Any]:
         "unreadable_parts": [{"where": str(where), "reason": str(why)}
                              for where, why in listing.unreadable_parts],
     }
+
+
+def shells(call: Any) -> dict[str, Any]:
+    """`GET /api/shells?harness=&session=[&since=][&until=]`: the background shells in
+    one session and its subagents or spawned threads, newest noted first."""
+    query = call.query
+    source = _source(query["harness"], query["session"])
+    since = _seconds(query, "since")
+    until = _seconds(query, "until")
+    if until is None:
+        until = time.time()
+    if since is not None and since > until:
+        raise lb.Refused("since is after until")
+    floor = 0.0 if since is None else since
+    read = shell_records.shared().read_session(source)
+
+    def in_span(entry: dict[str, Any]) -> bool:
+        return any(isinstance(at, (int, float)) and floor <= at <= until
+                   for at in (entry["noted_at"], entry["ended_at"]))
+
+    entries = [entry for entry in read.entries if in_span(entry)]
+    entries.sort(key=lambda entry: (entry["noted_at"] is not None,
+                                    entry["noted_at"] or 0), reverse=True)
+    complete = read.complete and len(entries) <= SHELLS_MAX
+    return {"entries": entries[:SHELLS_MAX], "complete": complete}
 
 
 # -- the list -------------------------------------------------------------------------------
@@ -342,9 +376,13 @@ def listing(call: Any) -> dict[str, Any]:
         answer = lists.list_sessions(recent_s=recent_s, **filters)
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
+    from moxi.harnesses import display_name
+
     groups = [_group(group) for group in answer["groups"]]
     _place(_rows_of(groups))
-    return {"shape": SHAPE, **answer, "home": _home(), "groups": groups}
+    return {"shape": SHAPE,
+            "harness_names": {name: display_name(name) for name in HARNESSES},
+            **answer, "home": _home(), "groups": groups}
 
 
 def more(call: Any) -> dict[str, Any]:
@@ -383,7 +421,7 @@ def session(call: Any) -> dict[str, Any]:
         raise lb.Refused(f"the list holds no {harness} session {name}: a subagent, or a "
                          "thread another thread started, is not in the list")
     out = {"shape": SHAPE, **_row(opened), "reply": cut_message(opened["reply"]),
-           "today": lists.local_day(now), "home": _home()}
+           "today": lists.shown_day(now), "home": _home()}
     _place([out])
     if opened["subagents"] is not None:
         out["subagents"] = [
@@ -428,7 +466,7 @@ def projects(call: Any) -> dict[str, Any]:
     and loses no count, so the route still answers `up`; so does a harness that is not
     on the machine, which has no sessions."""
     recent_s, now = _recent_s(), time.time()
-    out: dict[str, Any] = {"shape": SHAPE, "now": now, "today": lists.local_day(now),
+    out: dict[str, Any] = {"shape": SHAPE, "now": now, "today": lists.shown_day(now),
                            "home": _home(), "recently_s": recent_s, "state": UP,
                            "detail": None, "projects": [], "folders": [], "more": 0}
     found = modules.load("projects", interface=PROJECTS_INTERFACE)
@@ -487,5 +525,5 @@ def _log_unread_once(unread: list[dict[str, Any]]) -> None:
 
 
 __all__ = ["PROJECTS_INTERFACE", "PROJECTS_OFF", "PROJECTS_UNREADABLE",
-           "SESSIONS_UNREADABLE", "work_dirs", "listing", "more", "projects", "session",
+           "SESSIONS_UNREADABLE", "phone", "work_dirs", "listing", "more", "projects", "session",
            "subagents", "view_row", "window"]

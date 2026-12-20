@@ -237,12 +237,20 @@ def test_a_caller_in_no_session_is_refused(rig):
 
 
 def test_the_text_form_names_each_why_and_each_harness():
+    from moxi import config
+
+    config.add_item("moxi", "harnesses", {"name": "copilot",
+                                            "display_name": "Copilot CLI"}, by="test")
     now = 1_790_000_000.0
     report = {"name": "coder@proj-a", "state": "bound", "kind": "opencode",
               "queued": {"count": 0, "oldest": None}, "owed": None, "last_refusal": None,
               "adapter_gone": False, "daemon_running": True, "adapter_note": None,
               "queued_note": None}
-    assert mail_status.render(report, now=now)[2] == "owed replies: not tracked for OpenCode"
+    for kind, name in (("claude-shim", "Claude Code"), ("codex", "Codex"),
+                       ("opencode", "OpenCode"), ("grok", "Grok Build"),
+                       ("copilot", "Copilot CLI"), ("unlisted", "unlisted")):
+        report["kind"] = kind
+        assert mail_status.render(report, now=now)[2] == f"owed replies: not tracked for {name}"
     report["owed"] = [{"message_id": "7", "author": "lead@proj-a", "delivered_at": now - 120,
                        "why": "director"},
                       {"message_id": "8", "author": "peer@proj-a", "delivered_at": now - 60,
@@ -254,4 +262,4 @@ def test_the_text_form_names_each_why_and_each_harness():
         "a director's ask",
         f"  msg 8 from peer@proj-a, delivered {mail_status.when(now - 60, now)}: "
         "a peer's ask"]
-    assert mail_status.when(now - 3 * 3600, now).endswith("UTC, 3h 0m ago")
+    assert mail_status.when(now - 3 * 3600, now).endswith(", 3h 0m ago")

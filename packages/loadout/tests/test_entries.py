@@ -6,12 +6,12 @@ from __future__ import annotations
 import json
 import os
 import stat
-import sys
 import textwrap
 from pathlib import Path
 
 import loadout_kit as kit
 import pytest
+from moxi_dev.testing import console_script, toml_string
 
 from moxi import paths as core_paths
 from moxi_loadout import entries, harness, install, ledger, stores
@@ -91,9 +91,7 @@ def lo(loadout_dir, tmp_path, monkeypatch):
     bin_dir = tmp_path / "fake-mcp-bin"
     bin_dir.mkdir()
     for name, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)):
-        path = bin_dir / name
-        path.write_text(f"#!{sys.executable}\n" + body, encoding="utf-8")
-        path.chmod(0o755)
+        console_script(bin_dir, name, body)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     return loadout_dir
 
@@ -297,6 +295,20 @@ def test_codex_rules_file_edited_by_hand_is_modified(lo):
     assert states(out)[("permissions", "*", "codex")] == "modified"
 
 
+def test_codex_rules_file_saved_with_crlf_line_endings_is_not_edited(lo):
+    """Windows editors and git's autocrlf save LF as CRLF; the text is the same."""
+    write(lo, '[user]\npermissions = ["git-reads"]\n' + PERMS)
+    install.install()
+    path = harness.rules_file()
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert states(out)[("permissions", "*", "codex")] == "ok"
+    write(lo, '[user]\npermissions = []\n' + PERMS)
+    assert install.install().code == 0
+    assert not path.exists()
+
+
 @pytest.mark.parametrize("given", ["permissions:git-reads@codex", "permissions:git-reads@*"])
 def test_replace_by_any_permissions_id_takes_the_edited_rules_file_back(lo, given):
     write(lo, '[user]\npermissions = ["git-reads"]\n' + PERMS)
@@ -404,7 +416,9 @@ def test_another_value_under_the_key_is_blocked_then_taken_over(lo):
     assert out.code == 0
     assert read(path)["mcp"]["docs"]["url"] == "https://example.invalid/m"
     backups = list((stores.backups_dir() / "opencode").iterdir())
-    assert backups and stat.S_IMODE(backups[0].stat().st_mode) == 0o600
+    assert backups
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
     assert b"mine" in backups[0].read_bytes()
 
 
@@ -424,7 +438,7 @@ def test_scoped_runs_apply_only_their_entries(lo, tmp_path):
     root = tmp_path / "app"
     root.mkdir()
     write(lo, f'[user]\nhooks = ["guard-rm"]\npermissions = ["git-reads"]\n'
-              f'[project."{root}"]\n' + HOOK + PERMS)
+              f'[project.{toml_string(root)}]\n' + HOOK + PERMS)
     assert install.install(Scope(projects=(str(root),))).code == 0
     assert not settings().exists()
     assert install.install(Scope(item=("hook", "guard-rm"))).code == 0
@@ -443,12 +457,11 @@ def test_no_lock_file_lands_in_a_harness_home(lo):
 
 def test_a_tilde_in_claude_config_dir_puts_settings_and_mcp_file_under_the_home(
         lo, monkeypatch, tmp_path):
-    monkeypatch.setattr(core_paths, "_WINDOWS", False)
     home = Path(os.environ["HOME"])
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.chdir(work)   # where a `~` taken literally would land
-    given = {"HOME": "/given/home", "CLAUDE_CONFIG_DIR": "~/cc"}
+    given = {"HOME": "/given/home", "USERPROFILE": "/given/home", "CLAUDE_CONFIG_DIR": "~/cc"}
     assert harness.claude_home(given) / "settings.json" == Path("/given/home/cc/settings.json")
     assert harness.claude_json(given) == Path("/given/home/cc/.claude.json")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~/cc")

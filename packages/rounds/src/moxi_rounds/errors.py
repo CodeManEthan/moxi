@@ -23,7 +23,7 @@ Each is a `RoundsError`, carrying `reason`, `fix` and `exit_code`:
 - `BadBlock` (exit 3): a file's data block can't be used. `file` is the file and
   `problems` every thing wrong with it, each a `Problem` with its line and its fix.
 
-And one that is not a `RoundsError`:
+And one that is not a `RoundsError`, re-exported from the core:
 
 - `UnfencedTest` (exit 1): a test is running and rounds was about to use a directory of
   its own, or a project's folders from the projects registry, that no Moxi variable
@@ -35,10 +35,11 @@ And one that is not a `RoundsError`:
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from moxi import exit as exits
+from moxi.paths import UnfencedTest
 
 
 class RoundsError(Exception):
@@ -95,10 +96,15 @@ class TooNew(Unreadable):
 @dataclass(frozen=True)
 class Unmet:
     """One condition of a verb that does not hold: `reason` says which, and `fix` is the
-    command that makes it hold."""
+    command that makes it hold. A wait of a stage's `commission` says where it comes from
+    in `kind` (one of `steps.WAIT_KINDS`) and names what it waits on in `subject` (a
+    stage, a question, a need or a ruling id), so no reader parses `reason`; elsewhere
+    both are None. Neither takes part in comparing two conditions."""
 
     reason: str
     fix: str
+    kind: str | None = field(default=None, compare=False)
+    subject: str | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if not self.reason or not self.fix:
@@ -263,14 +269,6 @@ class BadBlock(RoundsError):
             where = "the file" if one.line is None else f"line {one.line}"
             lines += [f"  - {where}: {one.what}", f"    fix: {one.fix}"]
         super().__init__("\n".join(lines))
-
-
-class UnfencedTest(Exception):
-    """A test is running and rounds refused a directory or a place no Moxi variable
-    places, before anything used it. The text names the place, the path, what shows a
-    test is running and the fix."""
-
-    exit_code = exits.ERROR
 
 
 __all__ = ["UnfencedTest", "RoundsError", "NoLog", "Unreadable", "TooNew", "Unmet",

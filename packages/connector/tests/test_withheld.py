@@ -39,7 +39,7 @@ def test_the_table_leaves_out_each_withheld_name_whichever_provider_declares_it(
         return registry
 
     registry = asyncio.run(main())
-    assert list(registry.tools()) == ["echo"]
+    assert list(registry.tools()) == ["facilitate", "echo"]
     assert not [r for r in registry.status_rows() if r.level != "ok" and r.name != "startup"]
 
 
@@ -48,7 +48,7 @@ def test_a_withheld_tool_is_absent_from_the_list_and_answers_as_unknown(fake):
         f = await _front(_registry(fake, withheld=["read_note"]))
         tools = (await request(f, "POST", "/mcp", rpc("tools/list"),
                                headers=bearer())).json()["result"]["tools"]
-        assert [t["name"] for t in tools] == ["echo", "agents"]
+        assert [t["name"] for t in tools] == ["facilitate", "echo", "agents"]
         withheld = (await request(f, "POST", "/mcp", call("read_note", {"say": "x"}),
                                   headers=bearer())).json()["result"]
         missing = (await request(f, "POST", "/mcp", call("read_nothing", {"say": "x"}),
@@ -72,7 +72,7 @@ def test_with_nothing_withheld_every_tool_is_served(fake):
         await registry.start({})
         return registry
 
-    assert list(asyncio.run(main()).tools()) == ["echo", "read_note", "agents"]
+    assert list(asyncio.run(main()).tools()) == ["facilitate", "echo", "read_note", "agents"]
 
 
 # -- status and the doctor -------------------------------------------------------------------
@@ -84,7 +84,8 @@ def test_the_control_status_names_the_withheld_tools(fake):
     with Running(host, ORIGIN):
         got = checks.ask("status")
     assert got["withheld"] == ["agents", "read_note"]
-    assert got["tools"] == [{"name": "echo", "provider": "demo"}]
+    assert got["tools"] == [{"name": "facilitate", "provider": "connector"},
+                            {"name": "echo", "provider": "demo"}]
 
 
 def test_the_providers_row_counts_served_tools_and_names_each_withheld_one():

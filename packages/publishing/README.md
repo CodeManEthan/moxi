@@ -206,7 +206,8 @@ tag's `--cleanup=verbatim` keep them. The hook can't tell which, so the push pie
 
 ## The content piece
 
-On every commit, the piece reads what the commit adds as git stores it: every added line,
+On every commit, the piece reads what the commit adds as git stores it, through repo's
+shared reader of added material (`read_added`, repo's interface 3): every added line,
 whatever `.gitattributes`, diff drivers, text conversion or colour config say, a moved
 file whole (renames are off), and each new path's name. Each goes through secrets'
 `credentials` and `private-names` sets and the provenance rules for files. A refusal names
@@ -289,7 +290,8 @@ the one tag, is not counted.
 Everything the push makes public for the first time is judged as a commit would have
 been. Already public means reachable from the remote's tracking refs or a ref's remote
 tip; a remote with no tracking refs here is asked for its refs, and only an empty one is
-scanned whole. For each commit sent:
+scanned whole. For each commit sent, read through repo's shared reader as the content
+piece's are:
 
 - its added lines and new path names, as the content piece reads them (a merge by its own
   lines), with the allowlists that commit holds;
@@ -305,7 +307,8 @@ Each tag pushed has every tag object of its chain read the same way: tagger and 
 through the message piece's sets and rules. A tag message gets neither the
 `repo/commit-rules` rules nor the leftover-key check, so a `Round:` trailer or a refused
 tag pattern in an annotated tag you write by hand goes public; `moxi publishing tag`
-writes a release tag's message from the CHANGELOG itself.
+writes a release tag's message from the CHANGELOG itself and its `--excuse` reasons,
+which the push piece reads like any tag message.
 
 The push piece asks for no word: the word is [push approval](#push-approval)'s. A repo
 whose push piece still holds the retired `word-required = true` has every push refused,
@@ -427,6 +430,7 @@ full-jobs = [                      # the jobs on the other systems that must pas
     "other (macos-latest)",
     "secrets-windows",
 ]
+excusable-systems = ["macos", "windows"]   # where a tag may excuse a failed job
 ```
 
 A package on `not-ready` is still built and tested; it moves to `ready` by its own commit
@@ -438,6 +442,11 @@ and `moxi-dev check` refuses it. Without `ready`, only `not-ready` counts.
 released, and the gate names the missing key. `full-jobs` names each job by its exact
 name, a matrix leg as GitHub shows it (`other (windows-latest)`), so a leg missing from
 the run refuses rather than passing on its siblings.
+`excusable-systems` names the systems, from `linux`, `macos` and `windows`, on which a
+tag may excuse a `full-jobs` job that did not pass. It defaults to none: left out or
+empty, every `full-jobs` job must pass. Which systems to list is your project's choice;
+a value that is not a list of those names refuses check 3. `check-job` is never
+excusable, whatever the setting says.
 
 ### The tag gate
 
@@ -452,7 +461,8 @@ version V:
    notes carry only the first);
 3. **main and green**: C is on the first-parent line of main, and GitHub has a run of
    `check-workflow` from a push to main at C in which `check-job` and every `full-jobs`
-   job concluded `success` (see [The jobs on other systems](#the-jobs-on-other-systems));
+   job concluded `success`, or was excused (see
+   [The jobs on other systems](#the-jobs-on-other-systems));
 4. **ready**: D is not on `not-ready` at C, and is on `ready` where the table keeps it;
 5. **siblings**: each requirement D places on another member admits at least one
    published version of it (an extra's are reported, not checked);
@@ -481,33 +491,112 @@ counts as passed, and one that passed and then failed on a re-run counts as fail
 the check passes, each `full-jobs` job's conclusion goes in the gate's notes, which
 `moxi publishing tag` and `ci gate` print; when it refuses, the notes name each one too.
 
-Only the names in `full-jobs` are read. Moxi's own list names its eight Windows and macOS
-legs, so of the Linux jobs the gate reads `check-job` alone: not the `web` matrix's
-`web (ubuntu-latest)` leg, and not the `browser` matrix (`browser (<module>, <browser>)`).
-Moxi's PyPI publishers are set up only once every job of main's run is green, those two
-included, which covers them.
+A `full-jobs` job that did not pass may be excused, on a system `excusable-systems`
+names. The tag's message ends with one line per excused job, `Excused: JOB (REASON)`,
+JOB being the job's exact name and REASON public text such as a test name or an issue
+link. Check 3 takes the excuse only when the job's system is one `excusable-systems`
+names, and reads that system from the job's runner labels in GitHub's jobs list, never
+from its name: a label starting `ubuntu-`, `windows-` or `macos-`, or a self-hosted
+runner's `Linux`, `Windows` or `macOS` label, matched without regard to case. Labels that
+name no system, or more than one, refuse the excuse; two labels naming one system
+(`ubuntu-latest`, `ubuntu-24.04`) are one. A job missing from the run is never excused,
+since nothing tells its system: a rerun that runs it is the way through. Nor is
+`check-job`, or a job still running. An `Excused` line that names no `full-jobs` job
+excuses nothing, and the notes say so. Each job excused shows its reason in the gate's
+notes, in the release workflow's gate summary, and in the GitHub Release's notes.
+
+Only the names in `full-jobs` are read. Moxi's own list names every job of a whole run of
+`ci.yml` except its `pick` job and `check-job`, on Linux, Windows and macOS alike: the
+Linux legs `web (ubuntu-latest)` and each `browser (<module>, <browser>)`, and on Windows
+and macOS the `web`, `other (<system>, <group>)`, `rounds-windows` and `rounds-macos`
+(`first`, `rest`), `every-os` and `browser-other` legs, and `secrets-windows`, a job with
+no matrix. The jobs a whole run schedules come from `tools/ci/pick.py`'s table, and
+moxi-dev's tests hold the list equal to it, so a job added to the table is a job the gate
+reads.
 
 ### Setting the next version
 
 A build writes its CHANGELOG lines under `## Unreleased` and leaves `version` alone; the
 release sets the version. `moxi publishing bump PACKAGE... [--part patch|minor|major]`
 (default `patch`), run on a build branch, makes one commit's worth of edits and leaves them
-unstaged: each package's `[project] version` goes to the next one; its CHANGELOG's
-`## Unreleased` heading becomes `## <version> (<today>)` under a new empty `## Unreleased`;
-each README link into the repository moves from the old release tag to the new one; then
-`uv lock` runs. It refuses, changing nothing, a CHANGELOG with no `## Unreleased` heading
-or with more than one (a merge can leave two, when both sides opened the section; join
-them), and a requirement another package places on a bumped one (a ceiling such as
-`<0.2`) that admits the old version but not the new; change that requirement in the same
-commit.
+unstaged: each package's `[project] version` goes to the release's, and its floors on the
+other packages of the workspace rise (below); its CHANGELOG's `## Unreleased` heading
+becomes `## <version> (<today>)` under a new empty `## Unreleased`; each README link into
+the repository moves from the old release tag to the new one; then `uv lock` runs.
+
+The version comes from the CHANGELOG. When `project.version` is the version of the newest
+dated heading (`## V (YYYY-MM-DD)`), the release raises it by `--part`. When it is above
+that heading, or nothing is dated yet, it is *undated*, and the release takes it as it
+stands, or the newest dated version raised by `--part` when that is higher. A version a
+heading dates is never dated again. When the dated version has no release tag here, the
+run still releases the next one and says the dated one stays untagged; if that version's
+release commit is still waiting for its tag, discard the edits and tag it first.
+
+A release takes along what it depends on. A package the run's packages require in
+`dependencies`, directly or through others, has *unreleased changes* unless all three
+hold: the repo has its release tag at its `project.version`; its `## Unreleased` section
+has no line; and no file in its folder differs between that tag's commit and the work
+tree, untracked files included. Its folder is its path in the workspace (the whole repo
+less the workspace's `uv.lock` for a root package), less its top-level `tests` folder and
+any other package's folder inside it. A run that leaves out such a package is refused, with the command that names
+it too (`moxi publishing bump top mid core`). A version a CHANGELOG dates with no release
+tag here counts as unreleased: if it was released, fetch its tag (`git fetch --tags`); if
+its release commit waits for its tag, tag it first. An extra never adds a package to the
+run, and never refuses one.
+
+Each released package's floors on other packages are set to the versions the run leaves in
+the tree, the versions its tests ran against:
+
+- in `dependencies`, the floor (`>=`) is the other package's new version when it is in the
+  run, else its `project.version`, which is then released and unchanged;
+- in an extra, the floor rises the same way only when the other package is in the run or
+  released at its `project.version`; otherwise it stays and `bump` prints a line saying
+  so. The release test (`ci siblings`) still installs such an extra at the lowest version
+  its floor admits, so code that needs the newer package fails before upload; add that
+  package to the run to raise the floor;
+- a ceiling (`<0.2`) is kept, after the floor, and a requirement with no version gains a
+  floor; a requirement on the package itself (`proj-a[extra]`) or on a package outside
+  the workspace is left as written.
+
+It refuses, changing nothing:
+
+- a run that leaves out a package with unreleased changes that its packages require, or
+  that needs one the tag gate's check 4 would refuse;
+- a floor to set on a requirement written with a clause other than `>=` and `<` (such as
+  `>`, `==` or `~=`), or as a URL: write it with `>=` and `<`, or set the floor by hand;
+- a `project.version` below the newest dated heading;
+- a package the tag gate's check 4 would refuse (on `not-ready`, or, where the table keeps
+  `ready`, on neither list or both), with check 4's text, since its tag could never be
+  made;
+- a CHANGELOG with no `## Unreleased` heading or with more than one (a merge can leave
+  two, when both sides opened the section; join them), or whose section is empty: write
+  what the release changes;
+- a requirement a package places on a bumped one (a ceiling such as `<0.2`) that the new
+  version breaks; change that requirement in the same commit;
+- a cycle in the `dependencies` of the packages named, which no tag order can release.
+
+Last it prints the order to tag the packages in once the commit is on main, read over
+`dependencies` only: each package after the packages of the run it requires, with a line
+to wait until those are on the package index, since the gate's check 5 refuses a tag until
+each sibling it requires is published. Extras don't order the run.
 
 ### Making a release tag
 
-`moxi publishing tag PACKAGE [--rev REV] [--remote NAME]` runs the gate at REV (default:
-the tip of main as `refs/remotes/origin/<main>` has it, so fetch first) and, when every
-check passes, makes the annotated tag, whose message is the package's CHANGELOG section.
-It pushes nothing: `git push origin <tag>` does, and the push piece runs the gate again.
-It prints each check, and exits 3 when the gate refuses.
+`moxi publishing tag PACKAGE [--rev REV] [--remote NAME] [--excuse JOB=REASON]...` runs
+the gate at REV (default: the tip of main as `refs/remotes/origin/<main>` has it, so fetch
+first) and, when every check passes, makes the annotated tag, whose message is the
+package's CHANGELOG section. It pushes nothing: `git push origin <tag>` does, and the
+push piece runs the gate again. It prints each check, and exits 3 when the gate refuses.
+
+Each `--excuse` excuses one `full-jobs` job that did not pass
+([The jobs on other systems](#the-jobs-on-other-systems)): JOB is its exact name, and
+REASON one line of public text, such as the failing test or an issue link, since the tag
+message goes public. The tag's message gets one `Excused: JOB (REASON)` line per excuse,
+in the order given, after the CHANGELOG section. The gate runs with those excuses, and
+`tag` makes no tag when it would not take each one: a job the setting or its runner
+labels leave unexcusable, one missing from the run or still running, `check-job`, a name
+`full-jobs` doesn't hold, a job named twice, an empty reason, and a job that passed,
+which needs no excuse.
 
 ### The first release of a workspace
 
@@ -540,11 +629,12 @@ the run of `check-job` that the push of `main` starts.
   the tagged tree; one build of the sdist and wheel, tested from a fresh install; the
   published-siblings test of that build; the gate again, judging the files the index may
   already hold against that build; the upload to the index, in the `pypi` environment;
-  and the GitHub Release, with the CHANGELOG section as its notes. The file's opening
+  and the GitHub Release, with the CHANGELOG section and the excused jobs as its notes.
+  The file's opening
   comment says which re-run is for which failure.
 
-Each job holds `contents: read` only, but for `actions: read` where the gate runs,
-`id-token: write` for the upload and `contents: write` for the GitHub Release. The
+Each job holds `contents: read` only, but for `actions: read` where the gate runs and
+where the build writes the notes, `id-token: write` for the upload and `contents: write` for the GitHub Release. The
 upload uses no stored token: it needs a trusted publisher on the index for each package
 (this repo, `release.yml`, environment `pypi`), and a `pypi` environment on GitHub whose
 required reviewer approves each upload. The upload job runs none of the repo's code,
@@ -562,24 +652,54 @@ The steps the workflow runs:
 - `moxi publishing ci gate TAG [--github OWNER/REPO] [--artifact DIR]`: the gate, with
   main read from `origin/<the default branch>`. Without `--artifact` a version the index
   already holds files of passes check 6, since the verify job runs the gate again with
-  the build's files.
-- `moxi publishing ci notes TAG`: the tag's CHANGELOG section.
+  the build's files. When it passes with excused jobs and `GITHUB_STEP_SUMMARY` names a
+  file, as in GitHub Actions, it adds each excused job and its reason to that step
+  summary.
+- `moxi publishing ci notes TAG [--github OWNER/REPO]`: the tag's CHANGELOG section,
+  then, under `### Excused jobs`, each job the tag's message excuses that the gate takes,
+  with its reason: one whose latest attempt in main's run did not pass; then, under
+  `### Siblings tested from the tagged tree`, each sibling `ci siblings` builds from the
+  tagged tree, by name and version. An excuse of a job that went green on a rerun after
+  tagging is left out. GitHub is read only when the message excuses a job.
 - `moxi publishing ci siblings TAG --artifact DIR [--resolution highest|lowest-direct]`:
   the package's whole test suite from a fresh venv that holds only its wheel, its
-  published siblings, the extras whose sibling requirements a published version admits,
-  and the tools of its own `dev` dependency group at the versions `uv.lock` pins; never
-  another workspace member, save one: when the `dev` group names `moxi-dev`, whose pytest
-  plugin the package's conftest loads, it is installed from the checkout with
-  `--no-deps`, beside pytest, pytest-xdist and pytest-timeout at `uv.lock`'s versions,
-  after the siblings are resolved, so it never moves them. It runs once with the newest
-  published siblings each requirement admits and once with the lowest set that
-  resolves, or only at `--resolution`, and reports a sibling the resolver had to raise
-  above its floor, with what raised it. An extra left out is reported, not failed; a required sibling with no
-  published version it admits refuses, naming it. Before any test runs, the run fails if
-  the package imports from anywhere but the venv's site-packages. The suite runs with
-  `MOXI_TEST_TIMED=hold`, over any value the job had, so its timed tests are held as the
-  land check (`moxi-dev check`) holds them and run only in `moxi-dev timed`; a timing
-  bound never runs on the release's runner.
+  published siblings, its extras, and the tools of its own `dev` dependency group at the
+  versions `uv.lock` pins. It runs once with the newest published siblings each
+  requirement admits and once with the lowest set that resolves, or only at
+  `--resolution`, and reports a sibling the resolver had to raise above its floor, with
+  what raised it. A required sibling with no published version it admits refuses, naming
+  it: release that one first. Before any test runs, the run fails if the package imports
+  from anywhere but the venv's site-packages. The suite runs with `MOXI_TEST_TIMED=hold`,
+  over any value the job had, so its timed tests are held as the land check
+  (`moxi-dev check`) holds them and run only in `moxi-dev timed`; a timing bound never
+  runs on the release's runner.
+
+  An extra is installed when each sibling it names is served, and otherwise left out and
+  reported, never failed, its tests skipping:
+
+  - by the index, when a published version admits the requirement; such a sibling comes
+    from the index at both resolutions, even where the tree holds a newer version;
+  - by the package's own wheel, when the requirement names the package itself and
+    admits the version being released; the extras it names are added to the wheel's
+    install line, and each sibling they require is served the same way;
+  - from the tagged tree, when the sibling is on `ready` there (check 4's reading), at a
+    `project.version` the index lacks and the requirement admits: a sibling releasing
+    alongside, so the extra's tests run against the code that ships with it. The sibling
+    is built from the checkout as the release builds a package (`uv build --package`),
+    into a temporary folder of its own, never `DIR`, which the publish job uploads; the
+    venv names it by its wheel at both resolutions. Each sibling its own `dependencies`
+    (and the extras named on it) require on other members is served the same way, or
+    the extra is left out, naming it. The run prints each sibling built, and in GitHub
+    Actions adds them to the step summary under the heading `ci notes` uses.
+
+  A sibling that is not ready is never built, so a module not yet confirmed never holds
+  the others; a ready one whose code at the tag is broken fails the extra's tests, so
+  the release waits on its fix.
+
+  No other workspace member is installed, save one: when the `dev` group names
+  `moxi-dev`, whose pytest plugin the package's conftest loads, it is installed from the
+  checkout with `--no-deps`, beside pytest, pytest-xdist and pytest-timeout at
+  `uv.lock`'s versions, after the siblings are resolved, so it never moves them.
 
 ## GitHub's side
 

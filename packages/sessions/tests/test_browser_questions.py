@@ -24,7 +24,9 @@ The records look like a few weeks of use: three folders; named and unnamed sessi
 sessions with a typed message and without; sessions a program started; subagents; a day
 with more sessions than a day shows at first; sessions older than the days the list
 opens with; and Codex and OpenCode sessions with the facts those harnesses record. Every
-session is timed from the moment the test runs, a past day's at that day's local noon.
+session is timed from the moment the test runs, a past day's at that day's noon in the zone
+the shells' time setting names. The walks run in both of ui's time arrangements
+(`ui_times`) and check the times the page draws.
 
 What each harness's own pieces look like one by one is in the other browser files; these
 are the walks through them.
@@ -36,6 +38,7 @@ import re
 import sys
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
@@ -43,8 +46,8 @@ from moxi import modules
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, today_at
-from test_browser_list import (changed_at, count_line, date_words, day_key, day_label, env_of, filter_button, group,
-                               keys, noon, open_list, row, sid, tid)
+from test_browser_list import (ZONE, changed_at, clock_pattern, count_line, date_words, day_key, day_label, day_words,
+                               env_of, filter_button, group, in_zone, keys, noon, open_list, row, sid, tid)
 from test_browser_opened import open_row, opened
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -160,7 +163,12 @@ def others() -> list[str]:
 
 def day_word(at: float) -> str:
     """`today` or `yesterday`, as the page says the day of a moment of the last hour."""
-    return "today" if datetime.fromtimestamp(at).date() == datetime.now().date() else "yesterday"
+    return "today" if shown_day(at) == shown_day(time.time()) else "yesterday"
+
+
+def shown_day(at: float) -> str:
+    """The day of a moment in the zone the shells' time setting names."""
+    return datetime.fromtimestamp(at, ZoneInfo(ZONE)).date().isoformat()
 
 
 def claude(root: Path, home: str, n: int, at: float, *, work_dir: str = "code/proj-a", name: str | None = None,
@@ -228,7 +236,7 @@ def seed(env: dict[str, str], now: float) -> str:
                                  ("general-purpose", "List the callers", "Found three callers.")))
     claude(root, home, PARSER, now - 1500, work_dir="code/proj-b", typed=PARSER_PROMPT, reply=PARSER_REPLY)
     claude(root, home, SCRATCH, now - 2700, work_dir="scratch", reply=SCRATCH_REPLY)
-    claude(root, home, NIGHTLY, today_at(120, oldest_s=120, now=now), program=True, took=60)
+    claude(root, home, NIGHTLY, today_at(120, oldest_s=120, now=now, zone=ZONE), program=True, took=60)
 
     claude(root, home, CHANGELOG, noon(1).timestamp() + 1800, typed="Draft the changelog entry.")
     claude(root, home, QUIET, noon(1).timestamp(), work_dir="code/proj-b")
@@ -276,6 +284,8 @@ def installs(ui_shells, tmp_path_factory, moment) -> dict:
     made = {}
     for name, leave_out in (("small", others()), ("full", ["projects"])):
         shell = ui_shells(leave_out=leave_out, **env_of(tmp_path_factory.mktemp(name)))
+        # The days are cut in the zone the shell's time setting names, the one `noon` is in.
+        in_zone(shell)
         shell.opencode = seed(shell.env, moment)
         made[name] = shell
     assert made["small"].opencode == made["full"].opencode
@@ -299,6 +309,9 @@ def on_both(installs, ui_contexts):
                 exc.add_note(f"on the {name} install")
                 raise
         full = seen["full"]
+        for step in full:
+            step[:] = [line for line in step
+                       if line not in ("<moxi-sessions-waiting>", "<moxi-sessions-chat>")]
         scanned = {found.name for found in modules.scan()}
         if "turns" in scanned:
             full = [without_turns_link(step) if "<moxi-sessions-list>" in step else step for step in full]
@@ -360,7 +373,12 @@ def test_the_small_install_holds_ui_and_sessions_and_the_full_one_all_but_projec
     assert len(held["full"]) > len(held["small"])
 
 
-def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_live_state(on_both, moment):
+def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_live_state(on_both, installs, moment,
+                                                                                         ui_times):
+    for shell in installs.values():
+        ui_times.apply(shell)
+    clock = clock_pattern(ui_times)
+
     def walk(page, shell) -> list:
         view = open_list(page)
         expect(count_line(view)).to_have_text(f"{ALL} sessions")
@@ -373,12 +391,12 @@ def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_l
         named = row(view, "claude", sid(TOOLTIPS))
         expect(named.locator(".name")).to_have_text("fix-tooltips")
         expect(named.locator(".where")).to_have_text("proj-a")
-        expect(named.locator(".l2")).to_have_text(
-            re.compile(r"^\s*2 subagents\s*·\s*(?:yesterday )?\d.*You:\s*" + re.escape(TOOLTIPS_PROMPT) + r"\s*$"))
+        expect(named.locator(".l2")).to_have_text(re.compile(
+            rf"^\s*2 subagents\s*·\s*(?:yesterday )?{clock}\s*You:\s*" + re.escape(TOOLTIPS_PROMPT) + r"\s*$"))
         # An unnamed one is told by its folder and when it started.
         unnamed = row(view, "claude", sid(PARSER))
         expect(unnamed.locator(".name")).to_have_text(
-            re.compile(rf"^proj-b · started {day_word(moment - 2100)} \d"))
+            re.compile(rf"^proj-b · started {day_word(moment - 2100)} {clock}$"))
         expect(unnamed.locator(".l2")).to_have_text(re.compile(r"You:\s*" + re.escape(PARSER_PROMPT)))
         # One nobody typed in is its name alone: no reply stands in for a typed message.
         quiet = row(view, "claude", sid(SCRATCH))
@@ -389,7 +407,7 @@ def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_l
         # What a program started in the last hour is not this group's: it is counted
         # under its own day.
         expect(row(view, "claude", sid(NIGHTLY))).to_have_count(0)
-        today = group(view, datetime.fromtimestamp(moment).strftime("%Y-%m-%d"))
+        today = group(view, shown_day(moment))
         expect(today.locator('[data-line="program"] span')).to_have_text("1 started by a program")
 
         # Nothing says what runs now: no group but the last hour's, the days and
@@ -398,21 +416,27 @@ def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_l
         assert all(re.fullmatch(r"recent|earlier|\d{4}-\d\d-\d\d", key) for key in named_groups), named_groups
         expect(view.locator("moxi-ui-row[fact]")).to_have_count(0)
         expect(recent.locator("moxi-ui-row [slot='acts']")).to_have_text(["Open", "Open"])
+        ui_times.check(view)
         return [shown(page)]
 
-    on_both(walk)
+    on_both(walk, **ui_times.context_args)
 
 
-def test_an_opened_row_says_which_session_it_was_and_where_it_stopped_without_the_open_turn(on_both, installs):
+def test_an_opened_row_says_which_session_it_was_and_where_it_stopped_without_the_open_turn(on_both, installs,
+                                                                                           ui_times):
+    for shell in installs.values():
+        ui_times.apply(shell)
+    clock = clock_pattern(ui_times)
+
     def walk(page, shell) -> list:
         view = open_list(page)
         # Two rows of the last hour, opened side by side to tell them apart.
         _, first = open_row(view, "claude", sid(TOOLTIPS))
         assert lines(first) == ["you", "reply", "subagents", "session", "resume"]
         expect(first.locator('[data-line="you"]')).to_have_text(
-            re.compile(r"^\s*You\s*(?:yesterday )?\d.*" + re.escape(TOOLTIPS_PROMPT) + r"\s*$"))
+            re.compile(rf"^\s*You\s*(?:yesterday )?{clock}\s*" + re.escape(TOOLTIPS_PROMPT) + r"\s*$"))
         expect(first.locator('[data-line="reply"]')).to_have_text(
-            re.compile(r"^\s*Reply\s*(?:yesterday )?\d.*" + re.escape(TOOLTIPS_REPLY) + r"\s*$"))
+            re.compile(rf"^\s*Reply\s*(?:yesterday )?{clock}\s*" + re.escape(TOOLTIPS_REPLY) + r"\s*$"))
         subs = first.locator('[data-line="subagent"]')
         expect(subs).to_have_text([re.compile(r"List the callers.*general-purpose.*Found three callers\."),
                                    re.compile(r"Read the tooltip code.*Explore.*The hide timer is never cleared\.")])
@@ -424,6 +448,7 @@ def test_an_opened_row_says_which_session_it_was_and_where_it_stopped_without_th
         assert lines(second) == ["reply", "session", "resume"]
         expect(second.locator('[data-line="reply"]')).to_contain_text(SCRATCH_REPLY)
         expect(view.locator("moxi-ui-row[open]")).to_have_count(2)
+        ui_times.check(view)
         step_one = shown(page)
 
         # A Codex thread and an OpenCode session say where they stopped with what their
@@ -442,12 +467,21 @@ def test_an_opened_row_says_which_session_it_was_and_where_it_stopped_without_th
         for det in (first, second, thread, other):
             expect(det.locator(".foot > *")).to_have_text(["Open", "Copy id"])
             expect(det.get_by_role("button")).to_have_text(["Copy", "Copy id"])
+        ui_times.check(view)
         return [step_one, shown(page)]
 
-    on_both(walk)
+    on_both(walk, **ui_times.context_args)
 
 
-def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(on_both):
+def eleven_fifty(times) -> str:
+    """11:50 in the arrangement's clock: when a session set at noon was started."""
+    return "11:50 AM" if times.clock == "12-hour" else "11:50"
+
+
+def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(on_both, installs, ui_times):
+    for shell in installs.values():
+        ui_times.apply(shell)
+
     def walk(page, shell) -> list:
         steps = []
         view = open_list(page)
@@ -489,6 +523,7 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         expect(labels(view)).to_have_text(["Active recently", *map(label, DAYS + OLDER_DAYS)])
         expect(row(view, "codex", tid(CODEX_OLD)).locator(".name")).to_have_text(
             re.compile(rf"^scratch · started {re.escape(date_words(12))} "))
+        ui_times.check(view)
         expect(group(view, day_key(12)).locator('[data-line="program"] span')).to_have_text("1 started by a program")
         steps.append(shown(page))
 
@@ -526,18 +561,22 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         found = view.locator("moxi-ui-row")
         expect(found).to_have_attribute("data-key", f"claude/{sid(RELEASE)}")
         expect(found.locator(".name")).to_have_text("release-notes")
-        expect(found).to_have_attribute("time", re.compile(re.escape(date_words(6))))
+        expect(found).to_have_attribute("time", f"{day_words(6)} {eleven_fifty(ui_times)}")
         steps.append(shown(page))
         field.fill(sid(OLD_PROGRAM))
         expect(found).to_have_attribute("data-key", f"claude/{sid(OLD_PROGRAM)}")
         expect(found).to_have_attribute("name", re.compile(rf"^proj-b · started {re.escape(date_words(12))} "))
+        ui_times.check(view)
         steps.append(shown(page))
         return steps
 
-    on_both(walk)
+    on_both(walk, **ui_times.context_args)
 
 
-def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_in_it(on_both):
+def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_in_it(on_both, installs, ui_times):
+    for shell in installs.values():
+        ui_times.apply(shell)
+
     def walk(page, shell) -> list:
         steps = []
         view = open_list(page)
@@ -551,7 +590,8 @@ def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_
         expect(count_line(view)).to_have_text(f"1 of {ALL} sessions")
         expect(found).to_have_attribute("data-key", f"claude/{sid(RELEASE)}")
         expect(found.locator(".name")).to_have_text("release-notes")
-        expect(found).to_have_attribute("time", re.compile(re.escape(date_words(6))))
+        expect(found).to_have_attribute("time", f"{day_words(6)} {eleven_fifty(ui_times)}")
+        ui_times.check(view)
         steps.append(shown(page))
         field.fill("fix-tool")
         expect(found).to_have_attribute("data-key", f"claude/{sid(TOOLTIPS)}")
@@ -568,12 +608,15 @@ def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_
         steps.append(shown(page))
         return steps
 
-    on_both(walk)
+    on_both(walk, **ui_times.context_args)
 
 
 def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_with_no_resume_act(
-        on_both, ui_browser, moment):
+        on_both, installs, ui_browser, moment, ui_times):
+    settled = pytest.importorskip("moxi_ui.testing.browser").settled
     clipboard = ui_browser.browser_type.name == "chromium"
+    for shell in installs.values():
+        ui_times.apply(shell)
 
     def walk(page, shell) -> list:
         steps = []
@@ -594,6 +637,7 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
                 expect(copy).to_have_text("Copied")
                 assert page.evaluate("navigator.clipboard.readText()") == command
                 expect(copy).to_have_text("Copy")
+        ui_times.check(view)
         steps.append(shown(page))
 
         # Or it is read in full first: the transcript, under the name the list gave it.
@@ -605,7 +649,7 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         expect(head.locator('[data-line="name"]')).to_have_text("fix-tooltips")
         expect(head.locator('[data-line="where"]')).to_have_text("proj-a")
         expect(head.locator('[data-line="session"]')).to_have_text(
-            re.compile(rf"^claude · [^·]+ · started {day_word(moment - 2400)} \d[^·]* · 1 prompt$"))
+            re.compile(rf"^claude · [^·]+ · started {day_word(moment - 2400)} {clock_pattern(ui_times)} · 1 prompt$"))
         window = panel.locator('[data-part="window"]')
         expect(window).to_contain_text(TOOLTIPS_PROMPT)
         expect(window).to_contain_text(TOOLTIPS_REPLY)
@@ -625,6 +669,9 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         start = window.locator('[data-line="start"]')
         launcher = page.evaluate("async () => (await import('/m/ui/client.js')).installed('launcher')")
         expect(start).to_have_text(re.compile(r"^Started .* in proj-a, by hand$") if launcher else START_LINE)
+        settled(page)
+        expect(head.locator('[data-line="usage"]')).to_have_count(0)
+        ui_times.check(panel)
         steps.append([line for line in shown(page) if line != START_LINE and not line.endswith(", by hand")])
 
         # And back, to the list from its top.
@@ -633,10 +680,12 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         view = page.locator(f"{PANEL} moxi-sessions-list")
         expect(count_line(view)).to_have_text(f"{ALL} sessions")
         expect(view.locator("moxi-ui-row[open]")).to_have_count(0)
+        ui_times.check(view)
         steps.append(shown(page))
         return steps
 
-    seen = on_both(walk, **({"permissions": ["clipboard-read", "clipboard-write"]} if clipboard else {}))
+    seen = on_both(walk, **ui_times.context_args,
+                   **({"permissions": ["clipboard-read", "clipboard-write"]} if clipboard else {}))
     for step in seen:
         assert not any(re.search(r"\bResume\b", line) and line != "Resume" for line in step)
         assert step.count("Resume") == sum(1 for line in step if line.startswith(("claude --resume ", "codex resume ",

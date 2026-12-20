@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from moxi_dev.testing import time_settings
+
 from moxi_launcher import quiet
 
 NOW = 1_800_000_000.0
@@ -43,6 +45,7 @@ class Facts:
     draft: bool = False
     at: float = NOW
     stale: bool = False
+    ended_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -231,11 +234,12 @@ def test_a_judged_entry_is_named_with_its_last_write_and_its_stale_time():
     wrote = NOW - 1500
     agents = Agents((Agent("a", "subagent", "waiting", final=False,
                            description="probe sleeper", last_write_at=wrote),))
+    time_settings("UTC", "24-hour")
     detail = judge(agents=agents, stale_after_s=3600.0).first.detail
-    stale_at = quiet._utc(wrote + 3600.0)
+    stale_at = quiet._shown(wrote + 3600.0)
     assert detail.startswith('1 still working: "probe sleeper" (subagent, waiting, last '
                              f'wrote 25 min ago, reads stale at {stale_at})')
-    assert stale_at == "2027-01-15 08:35:00Z"
+    assert stale_at == "2027-01-15 08:35:00"
 
 
 def test_a_stale_time_not_known_is_left_out():
@@ -253,7 +257,7 @@ def test_the_stale_time_is_turns_own(monkeypatch):
     assert turns.STALE_AFTER_S == claude_stale.STALE_AFTER_S
     monkeypatch.setattr(quiet, "turns_stale_after_s", lambda: 60.0)
     agents = Agents((Agent("a", "subagent", "waiting", final=False, last_write_at=NOW),))
-    assert f"reads stale at {quiet._utc(NOW + 60)}" in judge(agents=agents).first.detail
+    assert f"reads stale at {quiet._shown(NOW + 60)}" in judge(agents=agents).first.detail
 
 
 @pytest.mark.parametrize("keep_warm, words", [
@@ -301,8 +305,15 @@ def test_an_entry_turns_judged_stale_holds_nothing_and_is_named_as_passed():
     reading = judge(agents=Agents((stale, idle)))
     assert reading.quiet and reading.passed_stale == [stale]
     assert quiet.passed_detail(stale) == {"id": "a", "description": "probe",
-                                          "last_write_at": quiet._utc(NOW - 7200),
+                                          "last_write_at": "2027-01-15 06:00:00Z",
                                           "why": "judged stale by turns"}
+
+
+def test_passed_detail_keeps_the_utc_stamp_under_the_settings():
+    time_settings("Asia/Kolkata", "12-hour")
+    stale = Agent("a", "subagent", "idle", final=False, description="probe",
+                  last_write_at=NOW - 7200)
+    assert quiet.passed_detail(stale)["last_write_at"] == "2027-01-15 06:00:00Z"
 
 
 def test_an_agents_value_from_an_older_turns_reads_judged():
@@ -377,7 +388,7 @@ def test_a_pane_that_is_gone_holds_nothing():
 def test_an_open_turn_no_delivery_opened_holds_as_a_person():
     reading = judge(Facts(turn_open=True, turn=person(NOW - 30)))
     assert reading.words == ("turn", "person")
-    assert reading.hold("person").detail == "a turn no delivery opened, 30 s ago"
+    assert reading.hold("person").detail == "a turn no delivery opened started 30 s ago"
     assert reading.person_turn_at == NOW - 30
 
 
@@ -389,7 +400,7 @@ def test_a_delivered_or_command_turn_is_no_person():
 
 def test_a_person_turn_the_watch_saw_holds_after_it_ended():
     assert judge(person_turn_at=NOW - 50).hold("person").detail == (
-        "a turn no delivery opened, 50 s ago")
+        "a turn no delivery opened ended 50 s ago")
     assert judge(person_turn_at=NOW - 130).quiet
 
 
@@ -470,14 +481,15 @@ class Clock:
         return self.now
 
 
-def test_the_turn_open_when_the_watch_began_counts_from_its_start():
+def test_a_person_turn_still_open_counts_from_its_start():
     session = FakeSession(Facts(turn_open=True, turn=person(NOW - 20)))
     with quiet.Watch(session, clock=Clock()) as watch:
         assert watch.person_turn_at == NOW - 20
-        assert watch.read().hold("person").detail == "a turn no delivery opened, 20 s ago"
+        assert watch.read().hold("person").detail == (
+            "a turn no delivery opened started 20 s ago")
 
 
-def test_a_delivery_less_turn_started_is_a_person_turn_from_when_it_came():
+def test_a_delivery_less_turn_started_is_a_person_turn_that_counts_from_its_end():
     clock = Clock()
     session = FakeSession()
     with quiet.Watch(session, clock=clock) as watch:
@@ -493,14 +505,61 @@ def test_a_delivery_less_turn_started_is_a_person_turn_from_when_it_came():
         fake.events.put(TurnStarted("t2", "s", 5))
         seen = watch.wait(seen, 2)
         assert watch.person_turn_at == NOW + 10 and watch.turn_number == 5
+        clock.now = NOW + 300
         fake.events.put(TurnEnded("t2", "s", 5))
         watch.wait(seen, 2)
-        clock.now = NOW + 40
+        clock.now = NOW + 330
         reading = watch.read()
         assert reading.words == ("person",)
-        assert reading.first.detail == "a turn no delivery opened, 30 s ago"
-        clock.now = NOW + 200
+        assert reading.first.detail == "a turn no delivery opened ended 30 s ago"
+        clock.now = NOW + 421
         assert watch.reread_person(reading).quiet
+
+
+def test_a_person_turn_open_as_the_watch_began_counts_from_its_end():
+    clock = Clock()
+    session = FakeSession(Facts(turn_open=True, turn=person(NOW - 720)))
+    with quiet.Watch(session, clock=clock) as watch:
+        session._facts = Facts()
+        session.watches[0].events.put(TurnEnded("t", "s", 3))
+        watch.wait(0, 2)
+        clock.now = NOW + 30
+        assert watch.read().words == ("person",)
+        clock.now = NOW + 121
+        assert watch.read().quiet
+
+
+def test_facts_that_show_a_person_turn_ended_before_its_event_count_from_its_end():
+    session = FakeSession(Facts(turn_open=True, turn=person(NOW - 720)))
+    with quiet.Watch(session, clock=Clock()) as watch:
+        session._facts = Facts(ended_at=NOW - 1)
+        reading = watch.read()
+        assert reading.words == ("person",) and reading.person_turn_at == NOW - 1
+        # A later turn that a delivery opened has an end of its own.
+        session._facts = Facts(turn_number=4, ended_at=NOW - 1)
+        assert watch.read().quiet
+
+
+def test_a_named_turn_that_ended_before_the_watch_counts_from_its_end():
+    session = FakeSession(Facts(ended_at=NOW - 20))
+    with quiet.Watch(session, clock=Clock(), person_turn_number=3) as watch:
+        assert watch.person_turn_at == watch.person_seen() == NOW - 20
+        assert watch.read().hold("person").detail == (
+            "a turn no delivery opened ended 20 s ago")
+    with quiet.Watch(session, clock=Clock()) as watch:
+        assert watch.read().quiet
+    with quiet.Watch(session, clock=Clock(), person_turn_number=2) as watch:
+        assert watch.read().quiet
+
+
+def test_a_person_turn_a_watch_never_saw_end_is_handed_on_as_ending_now():
+    clock = Clock()
+    session = FakeSession(Facts(turn_open=True, turn=person(NOW - 720)))
+    with quiet.Watch(session, clock=clock) as watch:
+        clock.now = NOW + 5
+        assert watch.person_seen() == NOW + 5
+    with quiet.Watch(FakeSession(), clock=clock, person_turn_at=NOW + 5) as watch:
+        assert watch.read().words == ("person",)
 
 
 def test_a_turn_held_for_its_tie_is_learned_from_its_turn_started():
@@ -560,7 +619,8 @@ def test_the_fields_the_read_uses_are_turns_and_slots_own():
     names = {cls: {f.name for f in cls.__dataclass_fields__.values()}
              for cls in (results.Facts, results.OpenTurn, results.Agent, results.Agents,
                          results.TurnStarted, results.TurnEnded, results.Gone)}
-    assert {"turn_number", "turn_open", "turn", "draft", "stale"} <= names[results.Facts]
+    assert {"turn_number", "turn_open", "turn", "draft", "stale",
+            "ended_at"} <= names[results.Facts]
     assert {"opening", "command", "started_at"} <= names[results.OpenTurn]
     assert {"kind", "state", "final", "description", "last_write_at"} <= names[results.Agent]
     assert {"entries", "complete", "judged"} <= names[results.Agents]

@@ -10,6 +10,9 @@ takes no pointer and writes no round's log.
 **Candidates.** Each `build.commissioned` event in a round's log, in the rounds folder of
 any project, names two folders. One is a candidate when its build has ended (finished, or
 dropped by its own drop or its round's) and something is at the path the record names.
+Each round's own step of an ended round is a candidate too, at the place `places` builds
+for it, with a marked temporary folder beside that place older than an hour; its quiet
+time is read from its `.rounds-step` marker, and its trash entry gets a fresh name.
 Where several ended builds name one place, the newest names it: a place is not reused
 while an earlier build's marked folder is there. A folder no record names is never a
 candidate. The rules are read for each, in this order, and the first that fails keeps
@@ -24,11 +27,12 @@ the folder and is named in the account:
   reach one rounds folder count the same way, since neither's logs are read.
 - D, no process uses it: no process of the user's has its working folder, an open file,
   a mapped file, an argument word or an environment value at or under the place, read
-  through psutil. A field that can't be read counts as nothing; E and B stand behind it.
+  through psutil as the core reads it (`moxi.owned.Processes`). A field that can't be
+  read counts as nothing; E and B stand behind it.
 - E, it is quiet: its marker was written more than `sweep.grace_hours` ago, by the time it
   carries, and no entry under it changed since, by the latest of an entry's modified and
   change times (on Windows its modified and creation times; a program can set the
-  modified time back, not the other).
+  modified time back, not the other), as `moxi.owned.changed_since` reads them.
 
 **The arm.** Every sweep is a dry run until `sweep.armed` is true, whatever it is asked:
 it reads, removes nothing and writes nothing, and gives the account. An armed run with
@@ -44,7 +48,8 @@ with `remove` writes its start time to `sweep.started`.
 **The trash.** Before a scratch folder's rename the sweep logs the trash entry's name, and
 after its delete a second line. A later run deletes only an entry its log names with no
 second line, which is what a run stopped between the two leaves; anything else in the
-trash is reported and left. `finish` and `drop` write the same two lines for the scratch
+trash is reported and left. The trash's log and its retry are the core's
+(`moxi.owned.TrashLog`). `finish` and `drop` write the same two lines for the scratch
 folder of the build they end (`trash_log`), naming A and B as proven, so an entry one of
 them left when stopped is the sweep's to delete too.
 
@@ -65,8 +70,6 @@ repo, branch, build id) and the rules that were proven. A dry run writes nothing
 from __future__ import annotations
 
 import os
-import stat
-import sys
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -74,9 +77,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from moxi import exit as exits
-from moxi import files
+from moxi import files, owned, times
 
-from . import builds, checking, folders, log, paths, places, removal
+from . import builds, checking, flows, folders, log, paths, places, removal, steps
 from . import settings as own
 from . import state as states
 from .errors import NoLog, RoundsError, SharedFolder, Unmet, Unreadable
@@ -103,15 +106,15 @@ REMOVED = "removed"
 KEPT = "kept"
 LEFT = "left"
 #: What became of a trash entry.
-WOULD_DELETE = "would delete"
-DELETED = "deleted"
+WOULD_DELETE = owned.WOULD_DELETE
+DELETED = owned.DELETED
 
 #: The rules a removal proved, as its log line names them.
 PROVEN = ("A", "B", "C", "D", "E")
 #: The rules `finish` and `drop` prove for the folders of the build they end.
 FINISH_PROVEN = ("A", "B")
 #: The acts of the sweep's log.
-RENAMED = "renamed"
+RENAMED = owned.RENAMED
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
@@ -129,9 +132,11 @@ class Running(RoundsError):
 
 @dataclass(frozen=True)
 class Candidate:
-    """One folder an ended build's record names: the round `name`, its
-    `build.commissioned` event, the folder's `kind` (`removal.WORKTREE` or
-    `removal.SCRATCH`), and whether the build finished with no merge (`no_merge`)."""
+    """One folder an ended build's record names, or an ended round's own step's
+    scratch folder: the round `name`, its `build.commissioned` event (for a step, a
+    mapping with its `step`, and its `place` for a temporary folder), the folder's
+    `kind` (`removal.WORKTREE`, `removal.SCRATCH` or `removal.STEP`), and whether the
+    build finished with no merge (`no_merge`)."""
 
     name: str
     commissioned: Mapping
@@ -140,11 +145,26 @@ class Candidate:
 
     @property
     def place(self) -> Path:
-        """The path the record names, a `~`-led one under the home folder."""
+        """The path the record names, a `~`-led one under the home folder; for a step
+        the place `places` builds, or the temporary folder beside it."""
+        if self.kind == removal.STEP:
+            recorded = self.commissioned.get("place")
+            if isinstance(recorded, str) and recorded:
+                return Path(places.expand_home(recorded))
+            project, _, slug = self.name.partition("/")
+            return places.step_scratch_place(project, slug,
+                                             str(self.commissioned.get("step") or ""))
         return Path(places.expand_home(self.commissioned[self.kind]))
 
+    @property
+    def is_temp(self) -> bool:
+        """Whether this is a step's temporary folder, left beside its place."""
+        return self.kind == removal.STEP and bool(self.commissioned.get("place"))
+
     def names(self) -> dict:
-        """The build the folder is of, as the account and the log name it."""
+        """The build or step the folder is of, as the account and the log name it."""
+        if self.kind == removal.STEP:
+            return {"round": self.name, "step": str(self.commissioned.get("step"))}
         return _names(self.name, self.commissioned)
 
 
@@ -168,6 +188,16 @@ class Leftover:
     def line(self) -> str:
         """The account's line for it."""
         names = self.candidate.names()
+        if self.candidate.kind == removal.STEP:
+            called = ("temporary scratch folder" if self.candidate.is_temp
+                      else "step scratch folder")
+            of = f"the {called} of {names['round']} {names['step']}"
+            if self.fate == KEPT and self.kept is not None:
+                return f"{self.fate} {self.place}: {of}; {self.kept.line()}"
+            if self.fate == LEFT:
+                return (f"{self.fate} {self.place}: {of}; the run passed "
+                        f"{TIME_LIMIT_S:g} seconds, so the next run takes it")
+            return f"{self.fate} {self.place}: {of}"
         place_name = "worktree" if self.candidate.kind == removal.WORKTREE else "scratch folder"
         of = (f"the {place_name} of {names['round']} {names['stage']} "
               f"({names['repo']} {names['branch']})")
@@ -186,22 +216,8 @@ class Leftover:
                 "work": [] if self.kept is None else list(self.kept.work)}
 
 
-@dataclass(frozen=True)
-class TrashEntry:
-    """One entry of the trash: its `name`, its `path`, its `fate` (`WOULD_DELETE`,
-    `DELETED` or `LEFT`) and `why`."""
-
-    name: str
-    path: Path
-    fate: str
-    why: str = ""
-
-    def line(self) -> str:
-        return f"trash {self.fate} {self.path}{': ' + self.why if self.why else ''}"
-
-    def as_json(self) -> dict:
-        return {"name": self.name, "path": str(self.path), "fate": self.fate,
-                "why": self.why}
+#: One entry of the trash, as the core's retry gives it.
+TrashEntry = owned.TrashEntry
 
 
 @dataclass(frozen=True)
@@ -255,6 +271,11 @@ def log_file(env=None) -> Path:
     return paths.state_dir(env) / LOG_FILE
 
 
+def _trash_log(env=None) -> owned.TrashLog:
+    """The trash and the sweep's log, which names the entries moved into it."""
+    return owned.TrashLog(removal.trash_dir(env), log_file(env), LOG_MAX_BYTES)
+
+
 def account(*, settings=None) -> Swept:
     """The dry run: what a removing run would take and what it would keep, and why.
     Takes no lock and writes nothing; the doctor's row reads it."""
@@ -297,7 +318,7 @@ def _sweep(settings, *, removing: bool) -> Swept:
     began = _monotonic()
     records = _records(settings)
     trash, timed_out = _trash(removing=removing, began=began)
-    processes = _Processes()
+    processes = owned.Processes()
     leftovers = []
     for candidate in _by_place(records.candidates):
         found = _judge(candidate, records, settings, processes)
@@ -322,7 +343,8 @@ def _remove(candidate: Candidate, found: removal.Proven, settings) -> Leftover:
     B, so the read of the work comes last before the removal call."""
     records = _records(settings)
     kept = (_open_here(candidate, records) or _unread(found, records)
-            or _in_use(candidate, found, _Processes()) or _busy(found, settings))
+            or _in_use(candidate, found, owned.Processes())
+            or _busy(found, settings, temp=candidate.is_temp))
     if kept is None:
         again = _owned_and_clean(candidate, settings)
         if again is None:
@@ -352,9 +374,7 @@ def _remove(candidate: Candidate, found: removal.Proven, settings) -> Leftover:
 
 def _log(act: str, place: Path, names: Mapping, *, proven: Iterable[str] = PROVEN,
          env=None, **more) -> None:
-    files.append_record(log_file(env), {"at": log.stamp(), "act": act, "place": str(place),
-                                        **names, **more, "proven": list(proven)},
-                        max_bytes=LOG_MAX_BYTES, durable=True)
+    _trash_log(env).write(act, place, {**names, **more, "proven": list(proven)})
 
 
 def trash_log(name: str, commissioned: Mapping, *, env=None) -> dict:
@@ -364,23 +384,8 @@ def trash_log(name: str, commissioned: Mapping, *, env=None) -> dict:
     entry and a later sweep deletes one a stopped run left."""
     names = _names(name, commissioned)
     place = Path(places.expand_home(commissioned.get(removal.SCRATCH)))
-
-    def on_rename(entry: Path) -> None:
-        # Raised here, the rename is not made and the folder is kept.
-        _log(RENAMED, place, names, proven=FINISH_PROVEN, env=env,
-             kind=removal.SCRATCH, entry=entry.name)
-
-    def on_delete(entry: Path, gone: bool) -> None:  # noqa: FBT001 -- removal.take's callback protocol passes gone positionally
-        try:
-            _log(DELETED, entry, names, proven=FINISH_PROVEN, env=env,
-                 kind=removal.SCRATCH, entry=entry.name, gone=gone)
-        except OSError:
-            # The folder is already out of its place; with no second line a later
-            # sweep deletes what is left of the entry, and a line naming a gone entry
-            # is never read.
-            pass
-
-    return {"on_rename": on_rename, "on_delete": on_delete}
+    return _trash_log(env).callbacks(place, {**names, "kind": removal.SCRATCH,
+                                             "proven": list(FINISH_PROVEN)})
 
 
 # -- the records ---------------------------------------------------------------------------
@@ -415,6 +420,24 @@ def _records(settings) -> _Records:
                 unreadable.append(f"the log of {name} can't be read: {exc}")
                 continue
             state = states.fold(events)
+            if state.ended is not None:
+                for step, _entry in steps.order(state.steps):
+                    if flows.STEPS.get(step) != flows.ROUND:
+                        continue
+                    step_candidate = Candidate(name, {"step": step}, removal.STEP)
+                    if os.path.lexists(step_candidate.place):
+                        candidates.append(step_candidate)
+                    parent = step_candidate.place.parent
+                    try:
+                        siblings = sorted(os.listdir(parent))
+                    except OSError:
+                        siblings = []
+                    for sibling in siblings:
+                        if sibling.startswith(f"{step_candidate.place.name}.tmp-"):
+                            candidates.append(Candidate(
+                                name, {"step": step,
+                                       "place": str(parent / sibling)},
+                                removal.STEP))
             for build in builds.builds(state):
                 event = checking.commission_of(state, build)
                 for kind in (removal.WORKTREE, removal.SCRATCH):
@@ -455,7 +478,7 @@ def _by_place(candidates: Iterable[Candidate]) -> list[Candidate]:
 # -- the rules -----------------------------------------------------------------------------
 
 def _judge(candidate: Candidate, records: _Records, settings,
-           processes: _Processes) -> removal.Proven | removal.Kept | None:
+           processes: owned.Processes) -> removal.Proven | removal.Kept | None:
     """A, B, C, D and E for one candidate, in that order: `Proven` when all hold, else
     `Kept` with the first that fails, or None when nothing is at its place."""
     kept = _open_here(candidate, records)
@@ -465,7 +488,7 @@ def _judge(candidate: Candidate, records: _Records, settings,
     if not isinstance(found, removal.Proven):
         return found
     return (_unread(found, records) or _in_use(candidate, found, processes)
-            or _busy(found, settings) or found)
+            or _busy(found, settings, temp=candidate.is_temp) or found)
 
 
 def _open_here(candidate: Candidate, records: _Records) -> removal.Kept | None:
@@ -520,7 +543,7 @@ def _unread(found: removal.Proven, records: _Records) -> removal.Kept | None:
 
 
 def _in_use(candidate: Candidate, found: removal.Proven,
-            processes: _Processes) -> removal.Kept | None:
+            processes: owned.Processes) -> removal.Kept | None:
     """D: no process of the user's uses the place."""
     users = processes.using((found.place, candidate.place))
     if not users:
@@ -528,13 +551,16 @@ def _in_use(candidate: Candidate, found: removal.Proven,
     return removal.Kept(found.place, "D", "a running process uses it", tuple(users))
 
 
-def _busy(found: removal.Proven, settings) -> removal.Kept | None:
+def _busy(found: removal.Proven, settings, *, temp: bool = False) -> removal.Kept | None:
     """E: the marker was written, and nothing under the place changed, longer than the
-    grace ago."""
-    hours = int(settings["sweep.grace_hours"])
+    grace ago. A step's temporary folder is quiet past one hour."""
+    hours = 1 if temp else int(settings["sweep.grace_hours"])
     since = _now() - hours * 3600
-    within = f"within the grace of {hours} hour{'' if hours == 1 else 's'}"
+    within = (f"within an hour" if temp
+              else f"within the grace of {hours} hour{'' if hours == 1 else 's'}")
     marker = (places.worktree_marker(found.place) if found.kind == removal.WORKTREE
+              else places.read_step_marker(found.place / places.STEP_MARKER)
+              if found.kind == removal.STEP
               else places.read_marker(found.place / places.SCRATCH_MARKER))
     if marker is None:
         return removal.Kept(found.place, "E", "its marker can't be read for its time")
@@ -545,42 +571,12 @@ def _busy(found: removal.Proven, settings) -> removal.Kept | None:
         return removal.Kept(found.place, "E", f"its marker's time {marker.at!r} can't be "
                             "read")
     if written > since:
-        return removal.Kept(found.place, "E", f"its marker was written at {marker.at}, "
+        return removal.Kept(found.place, "E", f"its marker was written at {times.moment(marker.at)}, "
                             f"{within}")
-    changed = _changed_since(found.place, since)
+    changed = owned.changed_since(found.place, since)
     if changed is not None:
         return removal.Kept(found.place, "E", f"{changed} changed {within}")
     return None
-
-
-def _changed_since(place: Path, since: float) -> str | None:
-    """The first entry at or under `place`, read without following a link, that changed
-    after `since`, or one that can't be read."""
-    left = [place]
-    while left:
-        at = left.pop()
-        try:
-            found = os.lstat(at)
-        except OSError:
-            return str(at)
-        if _latest(found) > since:
-            return str(at)
-        if stat.S_ISDIR(found.st_mode) and not stat.S_ISLNK(found.st_mode):
-            try:
-                with os.scandir(at) as entries:
-                    left += [Path(entry.path) for entry in entries]
-            except OSError:
-                return str(at)
-    return None
-
-
-def _latest(found: os.stat_result) -> float:
-    """The latest of the times a program can't all set back: on Windows the modified and
-    creation times, elsewhere the modified and change times."""
-    if sys.platform == "win32":
-        born = getattr(found, "st_birthtime", found.st_ctime)
-        return max(found.st_mtime, born)
-    return max(found.st_mtime, found.st_ctime)
 
 
 @dataclass(frozen=True)
@@ -612,7 +608,7 @@ def scratch_users(commissioned: Mapping) -> ScratchUsers | None:
 
     try:
         lineage = frozenset(one.pid for one in psutil.Process().parents())
-        processes = _Processes(skip=lineage, reads=_GATE_READS)
+        processes = owned.Processes(skip=lineage, reads=_GATE_READS)
         users = processes.using((place, Path(os.path.realpath(place))))
     except (psutil.Error, OSError) as exc:
         return ScratchUsers(place, unread=f"the processes could not be read: {exc}")
@@ -682,115 +678,9 @@ def _unread_line(stage: str, found: ScratchUsers) -> str:
             f"{found.unread}")
 
 
-class _Processes:
-    """The user's processes and the paths each uses, read through psutil once, at the
-    first look: every one but this process and those in `skip`, each read for the
-    fields `reads` names (every field D reads when left out)."""
-
-    def __init__(self, *, skip: frozenset[int] = frozenset(), reads=None):
-        self._table: list[tuple[int, str, tuple[str, ...]]] | None = None
-        self._skip = skip
-        self._reads = reads
-
-    def using(self, at: Iterable[Path]) -> list[str]:
-        """Each process with a path at or under one of `at`, as `pid <n> (<name>):
-        <path>`."""
-        dirs_at = {_folded(str(one)).rstrip(os.sep) for one in at}
-        found = []
-        for pid, name, used in self._read():
-            for one in used:
-                if any(_under(one, at_dir) for at_dir in dirs_at):
-                    found.append(f"pid {pid} ({name}): {one}")
-                    break
-        return found
-
-    def _read(self) -> list[tuple[int, str, tuple[str, ...]]]:
-        if self._table is None:
-            self._table = _process_table(skip=self._skip, reads=self._reads)
-        return self._table
-
-
-def _folded(path: str) -> str:
-    return os.path.normcase(path)
-
-
-def _under(path: str, parent_dir: str) -> bool:
-    path = _folded(path)
-    return path == parent_dir or path.startswith(parent_dir + os.sep)
-
-
-def _process_table(*, skip: frozenset[int] = frozenset(), reads=None
-                   ) -> list[tuple[int, str, tuple[str, ...]]]:
-    """Each process of the user's but this one and those in `skip`: its pid, its name,
-    and the paths its working folder, open files, mapped files, argument words and
-    environment values name, or those of the fields `reads` gives. A field that can't
-    be read gives nothing."""
-    import psutil
-
-    me = os.getpid()
-    reads = _READS if reads is None else reads
-    try:
-        user = psutil.Process(me).username()
-    except (psutil.Error, OSError):
-        user = None
-    table = []
-    for process in psutil.process_iter():
-        if process.pid == me or process.pid in skip:
-            continue
-        try:
-            if user is not None and process.username() != user:
-                continue
-            name = process.name()
-        except (psutil.Error, OSError):
-            continue
-        used: list[str] = []
-        for read in reads:
-            try:
-                used += read(process)
-            except (psutil.Error, OSError, AttributeError, NotImplementedError,
-                    ValueError):
-                continue
-        table.append((process.pid, name, tuple(one for one in used
-                                                if one and os.path.isabs(one))))
-    return table
-
-
-def _cwd(process) -> list[str]:
-    return [process.cwd()]
-
-
-def _open_files(process) -> list[str]:
-    return [one.path for one in process.open_files()]
-
-
-def _mapped(process) -> list[str]:
-    return [one.path for one in process.memory_maps()]
-
-
-def _words(process) -> list[str]:
-    return [part for word in process.cmdline() for part in _parts(word)]
-
-
-def _env_parts(process) -> list[str]:
-    return [part for value in process.environ().values() for part in _parts(value)]
-
-
-#: The fields D reads of a process, and those the scratch gate of `finish` and `drop`
-#: reads: all but the mapped files, whose read takes about a second.
-_READS = (_cwd, _open_files, _mapped, _words, _env_parts)
-_GATE_READS = (_cwd, _open_files, _words, _env_parts)
-
-
-def _parts(word: str) -> list[str]:
-    """A word, what follows its first `=`, and each part of a list of paths, so
-    `--out=<path>` and a `PATH` naming a folder under the place both count."""
-    found = [word]
-    if "=" in word:
-        found.append(word.partition("=")[2])
-    for one in list(found):
-        if os.pathsep in one:
-            found += one.split(os.pathsep)
-    return found
+#: The fields the scratch gate of `finish` and `drop` reads of a process: all D reads but
+#: the mapped files, whose read takes about a second.
+_GATE_READS = (owned.cwd, owned.open_files, owned.argument_words, owned.env_values)
 
 
 # -- the trash -----------------------------------------------------------------------------
@@ -799,55 +689,17 @@ def _trash(*, removing: bool, began: float) -> tuple[list[TrashEntry], bool]:
     """Each entry of the trash and what became of it: one the sweep's log names as
     renamed with no delete after is deleted by a removing run; anything else is left
     and reported."""
-    trash_dir = removal.trash_dir()
-    try:
-        names = sorted(os.listdir(trash_dir))
-    except (FileNotFoundError, NotADirectoryError):
-        return [], False
-    except OSError as exc:
-        return [TrashEntry(trash_dir.name, trash_dir, LEFT, f"it can't be read: {exc}")], False
-    lines = files.read_records(log_file())
-    renamed = {line.get("entry"): line for line in lines if line.get("act") == RENAMED}
-    deleted = {line.get("entry") for line in lines if line.get("act") == DELETED}
-    found, timed_out = [], False
-    for name in names:
-        path = trash_dir / name
-        line = renamed.get(name)
-        if line is None:
-            found.append(TrashEntry(name, path, LEFT, "no line of the sweep's log names "
-                                    "it, so it is not the sweep's to delete; look at it "
-                                    "and delete it by hand"))
-        elif name in deleted:
-            found.append(TrashEntry(name, path, LEFT, "the sweep deleted it once and this "
-                                    "stayed: an entry on another device, or one it could "
-                                    "not delete; look at it and delete it by hand"))
-        elif not _real_dir(path):
-            found.append(TrashEntry(name, path, LEFT, "it is not the folder the sweep "
-                                    "moved there"))
-        elif not removing:
-            found.append(TrashEntry(name, path, WOULD_DELETE, "a sweep moved it there and "
-                                    "stopped before its delete"))
-        elif _monotonic() - began > TIME_LIMIT_S:
-            timed_out = True
-            found.append(TrashEntry(name, path, LEFT, f"the run passed {TIME_LIMIT_S:g} "
-                                    "seconds, so the next run deletes it"))
-        else:
-            removal.delete(path)
-            gone = not os.path.lexists(path)
-            names_of = {key: line.get(key) for key in ("round", "stage", "repo", "branch",
-                                                       "build", "kind")}
-            _log(DELETED, path, names_of, entry=name, gone=gone)
-            found.append(TrashEntry(name, path, DELETED) if gone else TrashEntry(
-                name, path, LEFT, "parts of it could not be deleted"))
-    return found, timed_out
+    return _trash_log().retry(
+        removing=removing, out_of_time=lambda: _monotonic() - began > TIME_LIMIT_S,
+        limit_s=TIME_LIMIT_S, deleted_fields=_deleted_fields)
 
 
-def _real_dir(path: Path) -> bool:
-    try:
-        found = os.lstat(path)
-    except OSError:
-        return False
-    return stat.S_ISDIR(found.st_mode) and not stat.S_ISLNK(found.st_mode)
+def _deleted_fields(line: Mapping, gone: bool) -> dict:  # noqa: FBT001 -- TrashLog.retry's callback protocol passes gone positionally
+    """A retried entry's delete line: the build or step its renamed line names, and the
+    rules a sweep proves."""
+    return {**{key: line.get(key) for key in ("round", "stage", "repo", "branch", "build",
+                                              "kind", "step")},
+            "entry": line.get("entry"), "gone": gone, "proven": list(PROVEN)}
 
 
 __all__ = ["REMOVE", "DRY_RUN", "TIME_LIMIT_S", "LOCK_FILE", "STARTED_FILE", "LOG_FILE",

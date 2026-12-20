@@ -4,6 +4,7 @@
 // when the computer can't be reached.
 
 import type { ConfirmOutcome } from "./client.ts";
+import type { Times } from "./client.ts";
 import { MAY_HAVE_ACTED, NOT_SENT, SIGNED_OUT } from "./confirm-model.ts";
 import type { Ending } from "./push.ts";
 
@@ -128,8 +129,8 @@ export function reachOf(status: number, json: boolean): Reach {
 
 /** The band's text for `reach`, naming the computer by `host`; `last` is when the gateway
  * last answered this page, when it has. */
-export function bandText(reach: Reach, host: string, last: Date | null): string {
-  const when = last === null ? "" : ` Moxi last answered at ${last.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`;
+export function bandText(reach: Reach, host: string, last: Date | null, times: Times): string {
+  const when = last === null ? "" : ` Moxi last answered at ${times.near(last.getTime() / 1000)}.`;
   if (reach === "away") {
     return `Can't reach the computer (${host}). It may be asleep or off, or Tailscale may be off on this phone or on the computer.${when}`;
   }

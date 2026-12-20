@@ -84,7 +84,8 @@ def script() -> dict:
 
 def record(call: str, **detail) -> None:
     with open(_dir() / "calls.jsonl", "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"call": call, "pid": os.getpid(), **detail}) + "\n")
+        fh.write(json.dumps({"call": call, "pid": os.getpid(), "ppid": os.getppid(),
+                             **detail}) + "\n")
 
 
 #: Set by `hide`, so a launch a test runs in a process of its own (`launcher_child`) finds
@@ -157,6 +158,11 @@ def launch_additions(harness, *, cwd, env, session_id=None, commands=()):
 def codex_host_available():
     """turns' Codex host can start, unless the script's `codex_host` key is false."""
     return bool(script().get("codex_host", True))
+
+
+def pi_leg_available():
+    """turns can serve a Pi run's endpoint, unless the script's `pi_leg` key is false."""
+    return bool(script().get("pi_leg", True))
 
 
 def wait_ready(*, session_id=None, pid=None, harness_pid=None, descendant_of_pid=None,

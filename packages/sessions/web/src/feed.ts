@@ -4,6 +4,7 @@
 // drive it with a stubbed `read`.
 
 import type { ApiResult } from "/m/ui/client.js";
+import { setHarnessNames } from "./harness-names.ts";
 
 /** Where a record was read: a line and byte offset in a file (the line may be unknown),
  * or a table and row id in OpenCode's database. */
@@ -189,6 +190,7 @@ export function parseWindow(data: unknown): WindowAnswer | null {
   if (!isTextOrNull(data.before ?? null) || !isTextOrNull(data.agent ?? null)) return null;
   const rows = data.records;
   if (!rows.every((row) => isRow(row) && isText(row.kind) && isRow(row.at) && isList(row.unknown))) return null;
+  setHarnessNames(data.harness_names);
   return data as unknown as WindowAnswer;
 }
 

@@ -14,6 +14,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .scoping import OPERATOR_NAME
 from .store import open_read, open_write
 
 # meta keys
@@ -120,6 +121,12 @@ def provisioned(names, *, path: str | Path | None = None, env=None) -> set | Non
 
 def operator(conn, user_id: str):
     return conn.execute("SELECT * FROM operators WHERE user_id = ?", (user_id,)).fetchone()
+
+
+def operator_names(conn) -> frozenset[str]:
+    """The operator's addresses: `operator` and every configured operator name."""
+    return frozenset({OPERATOR_NAME,
+                      *(str(row[0]) for row in conn.execute("SELECT name FROM operators"))})
 
 
 def meta_get(conn, key: str, default=None):

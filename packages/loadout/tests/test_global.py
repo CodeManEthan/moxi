@@ -9,6 +9,8 @@ from pathlib import Path
 
 import loadout_kit as kit
 import pytest
+from moxi.paths import link_target
+from moxi_dev.testing import need_symlinks, toml_string
 
 from moxi_loadout import cli, displaced, harness, install
 from moxi_loadout.planner import Scope
@@ -69,6 +71,40 @@ def test_an_edited_codex_block_is_modified(lo):
                for r in out.rows)
     assert install.install(replace=["global:global@codex"]).code == 0
     assert "Be brief." in path.read_text()
+
+
+def test_a_block_saved_with_crlf_line_endings_is_not_edited(lo):
+    """Windows editors and git's autocrlf save LF as CRLF; the text is the same."""
+    mode(lo, "managed")
+    assert install.install().code == 0
+    path = harness.global_file("codex")
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert not any(r.state == "modified" for r in out.rows)
+    (lo / "global.md").write_bytes(b"Be briefer.\n")
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert b"Be briefer." in path.read_bytes()
+    assert cli.main(["global", "remove"]) == 0
+    assert not path.exists()
+
+
+def test_a_block_updated_in_a_crlf_file_keeps_the_files_line_endings(lo):
+    mode(lo, "managed")
+    path = harness.global_file("codex")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"mine\r\nand more\r\n")
+    assert install.install().code == 0
+    (lo / "global.md").write_bytes(b"Be briefer.\nAnd kinder.\n")
+    out = install.install()
+    assert out.code == 0, out.text()
+    held = path.read_bytes()
+    assert held.startswith(b"mine\r\nand more\r\n\r\n"), held
+    assert b"Be briefer.\r\nAnd kinder." in held
+    assert b"\n" not in held.replace(b"\r\n", b""), held
+    assert cli.main(["global", "remove"]) == 0
+    assert path.read_bytes() == b"mine\r\nand more\r\n"
 
 
 def test_if_absent_places_where_there_is_none_and_leaves_an_existing_file(lo):
@@ -201,6 +237,7 @@ def _rows(out, state):
     return {r.harness for r in out.rows if r.kind == "global" and r.state == state}
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_two_harness_files_that_are_one_file_are_left_blocked(lo):
     claude, codex = harness.global_file("claude"), harness.global_file("codex")
     claude.parent.mkdir(parents=True)
@@ -223,6 +260,7 @@ def test_global_remove_stands_on_harness_files_that_became_one_file(lo):
     mode(lo, "managed")
     assert install.install().code == 0
     claude, codex = harness.global_file("claude"), harness.global_file("codex")
+    need_symlinks()
     codex.unlink()
     codex.symlink_to(claude)
     before = claude.read_bytes()
@@ -239,6 +277,7 @@ def test_uninstall_refuses_while_a_recorded_global_file_is_another_harness_file(
     assert install.install().code == 0
     claude, codex = harness.global_file("claude"), harness.global_file("codex")
     before = claude.read_bytes()
+    need_symlinks()
     codex.unlink()
     codex.symlink_to(claude)
     with pytest.raises(modules.Refused) as exc:
@@ -247,6 +286,7 @@ def test_uninstall_refuses_while_a_recorded_global_file_is_another_harness_file(
     assert claude.read_bytes() == before
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_harness_file_that_is_another_harness_part_is_blocked(lo):
     (lo / "global.claude.md").write_text("Claude only.\n")
     codex = harness.global_file("codex")
@@ -273,6 +313,7 @@ def _stands_over_installs_remove_and_uninstall(link, to, blocked, named):
 
     from moxi_loadout import teardown
 
+    need_symlinks()
     link.unlink()
     link.symlink_to(to)
     before = _snap(link, to)
@@ -307,6 +348,7 @@ def test_codexs_file_a_link_to_claudes_part_stands_through_installs_remove_and_u
 
 
 @pytest.mark.parametrize("to", ["global.md", "global.codex.md"])
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_to_the_shared_file_or_the_own_part_is_left_with_a_line(lo, to):
     (lo / "global.codex.md").write_text("Codex only.\n")
     codex = harness.global_file("codex")
@@ -398,7 +440,8 @@ def test_the_assembled_text_drops_empty_files(lo):
     assert assemble(["", "Part.\n\n"]) == "Part."
     assert assemble(["\n", "  \n"]) == ""
     assert assemble(["Shared.\n", "Part.\n"]) == "Shared.\n\nPart."
-    assert block(["/a", "/b"], "") == ("<!-- moxi loadout: from /a and /b; edit there -->\n"
+    a, b = os.path.abspath("/a"), os.path.abspath("/b")
+    assert block(["/a", "/b"], "") == (f"<!-- moxi loadout: from {a} and {b}; edit there -->\n"
                                        "<!-- moxi loadout end -->")
     (lo / "global.md").write_text("")
     (lo / "global.codex.md").write_text("Codex only.\n")
@@ -415,7 +458,7 @@ def test_a_built_block_of_an_empty_shared_text_is_updated_once(lo):
     codex.parent.mkdir(parents=True)
     built = (f"<!-- moxi loadout: from {lo / 'global.md'}; edit there -->\n\n"
              "<!-- moxi loadout end -->")
-    codex.write_text(built + "\n")
+    codex.write_bytes((built + "\n").encode())
     from moxi_loadout import ledger
 
     data = ledger.read()
@@ -426,7 +469,7 @@ def test_a_built_block_of_an_empty_shared_text_is_updated_once(lo):
     out = install.install()
     assert out.code == 0, out.text()
     assert any("updated global global for codex" in line for line in out.lines)
-    assert codex.read_text() == built.replace("-->\n\n", "-->\n") + "\n"
+    assert codex.read_bytes() == (built.replace("-->\n\n", "-->\n") + "\n").encode()
     assert not any("codex" in line for line in install.install().lines)
 
 
@@ -544,7 +587,7 @@ def test_a_scoped_replace_of_the_generated_file_is_refused_and_keeps_the_edit(
 
     app = tmp_path / "app"
     app.mkdir()
-    edited = _edited_generated_claude(lo, f'\n[project."{app}"]\nskills = []\n')
+    edited = _edited_generated_claude(lo, f'\n[project.{toml_string(app)}]\nskills = []\n')
     scoped = [s.replace("app", str(app)) for s in scoped]
     claude = harness.global_file("claude")
     assert cli.main(["install", "--replace=global:global@claude", *scoped]) == 3
@@ -640,6 +683,7 @@ def test_an_occupied_harness_file_gets_nothing_generated(lo):
     assert os.path.realpath(claude) == str(_gen("claude"))
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_user_link_reaching_a_re_pointed_placement_is_blocked(lo):
     claude, codex = harness.global_file("claude"), harness.global_file("codex")
     codex.parent.mkdir(parents=True)
@@ -651,7 +695,7 @@ def test_a_user_link_reaching_a_re_pointed_placement_is_blocked(lo):
     out = install.install()
     assert out.code == 3, out.text()
     assert _rows(out, "blocked") == {"claude", "codex"}
-    assert os.readlink(codex) == str(claude)
+    assert link_target(codex) == str(claude)
     assert os.path.realpath(claude) == str(lo / "global.md")
     assert not _gen("claude").exists()
 
@@ -714,7 +758,7 @@ def test_an_instructions_entry_naming_the_global_text_is_noted_and_left(lo):
     home.mkdir(parents=True, exist_ok=True)
     (home / "rules.md").write_text("Theirs.\n")
     jsonc = home / "opencode.jsonc"
-    tilde = "~/" + os.path.relpath(lo / "global.codex.md", os.path.expanduser("~"))
+    tilde = "~/" + Path(os.path.relpath(lo / "global.codex.md", os.path.expanduser("~"))).as_posix()
     body = ('{\n  // the user\'s own config\n  "instructions": [\n'
             f'    "{tilde}",  /* a part, by ~ */\n    "rules.md",\n  ],\n}}\n')
     jsonc.write_text(body)
@@ -734,6 +778,7 @@ def test_an_instructions_entry_naming_the_global_text_is_noted_and_left(lo):
     assert len(_instructions_notes(install.status())) == 2
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_relative_instructions_entry_resolves_against_the_opencode_home(lo):
     home = harness.opencode_home()
     home.mkdir(parents=True, exist_ok=True)
@@ -900,6 +945,7 @@ def test_a_codex_override_file_warns_that_the_block_doesnt_reach_codex(lo):
     assert _doctor_global().state == "ok"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_harness_files_that_are_one_file_warn_in_the_doctor_row(lo):
     mode(lo, "managed")
     claude, codex = harness.global_file("claude"), harness.global_file("codex")

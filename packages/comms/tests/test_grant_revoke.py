@@ -224,7 +224,7 @@ def test_an_unclaimed_grant_just_past_its_bound_is_revoked_and_one_at_it_stands(
 def test_a_stamp_that_cannot_be_read_is_not_past():
     grant_id = grant(unclaimed_s=1)
     write("UPDATE grants SET granted_at = 'not-a-stamp' WHERE id = ?", (grant_id,))
-    assert sweep(clock=lambda: 10**12) == []
+    assert sweep(clock=lambda: 4_102_444_800) == []
     assert rows()[0]["revoked"] == 0
 
 

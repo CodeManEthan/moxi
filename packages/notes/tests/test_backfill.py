@@ -6,9 +6,11 @@ from __future__ import annotations
 import datetime
 import json
 import os
+from pathlib import Path
 import sys
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 from moxi_notes import backfill
 from moxi_notes import validate as v
@@ -165,8 +167,8 @@ def test_apply_leaves_frozen_exempt_and_unfiled_notes_alone(tree):
     assert [p.read_bytes() for p in paths] == before
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_apply_never_writes_through_a_symlink(tree, tmp_path):
+    need_symlinks()
     outside = tmp_path / "outside.md"
     outside.write_text("# outside\n")
     found = backfill.plan()
@@ -180,8 +182,8 @@ def test_apply_never_writes_through_a_symlink(tree, tmp_path):
     assert outside.read_text() == "# outside\n"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_apply_never_writes_outside_the_root_through_a_linked_dir(tree, tmp_path):
+    need_symlinks()
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     (outside / "one.md").write_text("# outside\n")
@@ -226,10 +228,11 @@ def test_a_types_setting_elsewhere_is_followed(tree):
     found = backfill.plan()
     assert [p.relative for p in found.proposals] == ["loose.md"]
     assert proposal(found, "loose.md").additions["type"] == "journal"
-    assert v.validate().types.path.endswith(os.path.join("meta", "types.toml"))
+    assert Path(v.validate().types.path).parts[-2:] == ("meta", "types.toml")
 
 
 @pytest.mark.skipif(not backfill.O_NOFOLLOW, reason="the OS has no O_NOFOLLOW")
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlink_swapped_in_after_the_lstat_is_not_opened(tree, monkeypatch):
     found = backfill.plan()
     one = root() / "alpha/plans/one.md"

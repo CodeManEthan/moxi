@@ -10,6 +10,9 @@
 - `RegistryError`: the registry file cannot be read or written. A command exits 1 on it.
 - `UsageError` (also a `ValueError`): the call's arguments are wrong (a number outside
   1-999, a name that breaks the name rule). A command exits 2 on it.
+- `PaneCapError`: a launch's pane would run under a memory cap that can't be made here, or
+  under none where one is required; nothing was started, and the message says why and
+  which setting fixes it.
 
 Reads return typed results and never raise for "empty".
 """
@@ -18,7 +21,7 @@ from __future__ import annotations
 
 #: Every reason a `Refused` may carry.
 REASONS = ("occupied", "held", "missing", "in-use", "no-slot", "no-free-slot", "live-pane",
-           "name-taken", "job-running", "unsupported", "changed")
+           "name-taken", "job-running", "unsupported", "changed", "batch-argv")
 
 
 class SlotsError(Exception):
@@ -54,5 +57,9 @@ class UsageError(SlotsError, ValueError):
     """An argument is wrong; the message says which and what is allowed."""
 
 
+class PaneCapError(SlotsError):
+    """A pane's memory cap is on and can't be made here, or is required and absent."""
+
+
 __all__ = ["REASONS", "SlotsError", "Refused", "TryAgain", "TmuxError", "RegistryError",
-           "UsageError"]
+           "PaneCapError", "UsageError"]

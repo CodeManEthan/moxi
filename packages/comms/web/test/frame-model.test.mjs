@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { timesFor } from "../../../ui/web/src/times.ts";
 import test from "node:test";
 
 import {
@@ -8,8 +9,7 @@ import {
 import { joinRunning } from "../src/launched-model.ts";
 
 // Times in UTC, so the words are the same in any zone.
-const CLOCK = { time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-                day: (at) => new Date(at * 1000).toISOString().slice(0, 10) };
+const CLOCK = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (hhmm) => Date.parse(`2026-11-12T${hhmm}:00Z`) / 1000;
 const NOW = at("19:10");
 const TODAY = "2026-11-12";
@@ -241,7 +241,7 @@ test("with launcher: a loud row is a plain warning with Message alone", () => {
     cache: { state: "warm", until: "2026-11-12T19:22:00Z", estimated: false }, waits: { kind: "agents", count: 2 },
     covered: false, activity: null,
   }];
-  const launched = joinRunning({ state: "up", detail: null, sessions }, value.rows, CLOCK.time);
+  const launched = joinRunning({ state: "up", detail: null, sessions }, value.rows, CLOCK.clock);
   const base = { rosterValue: value, roster: read(value), kept: { value, at: NOW }, hasLauncher: true, launched };
   const loud = frame(base).rows[0];
   assert.deepEqual([loud.row.case, loud.row.where, loud.row.fact.text, loud.row.line.lead],

@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from moxi import times as moxi_times
 from moxi_rounds import (api, asking, closing, dropping, freezing, holds, log, numbers,
                          opening, rendering, ruling, settling, state, verdicts, write)
 from moxi_rounds.cli import main
@@ -331,6 +332,20 @@ def test_a_round_that_builds_waits_for_its_open_build(opened):
     round_dir = opened("fix")
     built(round_dir, finished=False)
     assert {"stage B1, not finished", "build of B1, open"} <= set(waits(round_dir))
+
+
+def test_an_unfinished_stage_does_not_skip_a_later_close_line(opened, monkeypatch):
+    round_dir = opened("fix")
+    built(round_dir, finished=False)
+
+    def placeholder(_state, _closed, _ratify):
+        return iter(["a placeholder"])
+
+    monkeypatch.setattr(closing, "CONDITIONS", (*closing.CONDITIONS, placeholder))
+
+    lines = waits(round_dir)
+    assert "stage B1, not finished" in lines
+    assert lines[-1] == "a placeholder"
 
 
 def test_a_round_that_builds_with_nothing_planned_waits_for_a_finished_stage(opened):
@@ -774,7 +789,7 @@ def test_a_closed_round_is_shown_as_closed_with_when(closed, capsys):
     found = json.loads(run(capsys, "show", ROUND, "--json"))
 
     assert shown.splitlines()[0].startswith(f"round {ROUND}   closed   flow paper ")
-    assert f"ended: closed at {at}\n" in shown
+    assert f"ended: closed at {moxi_times.moment(at)}\n" in shown
     assert "close waits for" not in shown and "step:" not in shown
     assert found["status"] == "closed" and found["close"] is None
     assert found["step"] is None
@@ -791,7 +806,7 @@ def test_a_closed_round_is_listed_with_the_ended_ones(closed, capsys):
 
     assert run(capsys, "list") == "no round is open\n"
     listed = run(capsys, "list", "--closed")
-    assert listed.startswith(f"{ROUND}   closed at {at}   flow paper   ")
+    assert listed.startswith(f"{ROUND}   closed at {moxi_times.moment(at)}   flow paper   ")
     assert " by " not in listed and "record" not in listed
     assert api.rounds()["rounds"] == []
     (found,) = api.rounds(status="closed")["rounds"]

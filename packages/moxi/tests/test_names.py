@@ -45,9 +45,9 @@ def test_the_umbrellas_verbs_are_reserved():
     assert isinstance(names.VERBS, frozenset)
 
 
-def test_the_core_keeps_seven_more_names():
-    assert names.RESERVED == {"moxi", "set", "unset", "runtime", "installs", "test",
-                              "anchor"}
+def test_the_core_keeps_eight_more_names():
+    assert names.RESERVED == {"moxi", "set", "unset", "answer", "runtime", "installs",
+                              "test", "anchor"}
     assert not names.RESERVED & names.VERBS
     for name in ("doctor", "installs", "set", "moxi", "test"):
         assert names.is_reserved(name)
@@ -100,3 +100,36 @@ def test_the_skill_name_cap_is_64_characters():
                                            ("__pycache__", False), ("_private", True)])
 def test_a_skill_dir_is_any_but_dot_named_and_pycache(name, counted):
     assert names.is_skill_dir(name) is counted
+
+
+@pytest.mark.parametrize("word", ["a", "9lives", "box-a", "delta.web", "x_y-z", "A.b.C",
+                                  "con2", "nul_x", "lpt", "comx"])
+def test_a_portable_name_has_no_fault(word):
+    assert names.portable_fault(word) is None
+
+
+@pytest.mark.parametrize("word, fault", [
+    (None, "it is not a string"),
+    (3, "it is not a string"),
+    ("", "it is empty"),
+    ("has space", "it holds a character other than letters, digits, '.', '_' and '-'"),
+    ("a/b", "it holds a character other than letters, digits, '.', '_' and '-'"),
+    ("über", "it holds a character other than letters, digits, '.', '_' and '-'"),
+    ("line\n", "it holds a character other than letters, digits, '.', '_' and '-'"),
+    (".hidden", "it doesn't start with a letter or a digit"),
+    ("-dash", "it doesn't start with a letter or a digit"),
+    ("_under", "it doesn't start with a letter or a digit"),
+    ("box.", "it ends with '.', which Windows drops from a folder name"),
+    ("con.", "it ends with '.', which Windows drops from a folder name"),
+    ("con", "Windows keeps 'con' as a device name, with or without an extension"),
+    ("COM9", "Windows keeps 'COM9' as a device name, with or without an extension"),
+    ("Nul.tar.gz", "Windows keeps 'Nul' as a device name, with or without an extension"),
+])
+def test_portable_fault_names_the_part_of_the_rule_a_word_breaks(word, fault):
+    assert names.portable_fault(word) == fault
+
+
+def test_the_device_names_are_windows_own():
+    assert {"con", "prn", "aux", "nul", "com0", "com9", "lpt0", "lpt9"} <= names.DEVICE_NAMES
+    assert len(names.DEVICE_NAMES) == 24
+    assert "letters, digits, '.', '_' and '-'" in names.PORTABLE_RULE

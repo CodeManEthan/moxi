@@ -7,7 +7,14 @@ and a fixture's data seeded later, say), they disagree by a day. `Days` reads th
 once, the first time it is asked, and gives every date from that anchor, so a module's
 data and its expected words agree on which day is "two days ago" whenever each is made.
 
-When that first reading falls within `margin_s` seconds before local midnight, it waits
+"Today" is the day in the test's time setting: the zone `zone` names, else the core's
+`time.zone` when the test set one (`moxi_dev.testing.time_settings`), read with the
+anchor, so the kit, a page server and a page that show times by that setting agree on it
+at any hour, on a machine in any zone. With neither, it is the machine's local day, and
+every date and time it gives is local and without a zone, as `datetime.now()` gives one;
+in a named zone they carry it.
+
+When that first reading falls within `margin_s` seconds before midnight, it waits
 midnight out first, so a module that takes less time than that sees the same today as
 its page from start to end.
 
@@ -31,7 +38,7 @@ from __future__ import annotations
 import threading
 import time as clock_time
 from collections.abc import Callable
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, tzinfo
 
 #: Seconds before local midnight within which the anchor waits for the next day.
 MARGIN_S = 120.0
@@ -39,15 +46,29 @@ MARGIN_S = 120.0
 PAST_MIDNIGHT_S = 1.0
 
 
+def setting_zone() -> tzinfo | None:
+    """The zone the test's core `time.zone` names, or None when it names none (the
+    machine's, `machine`) and no `TZ` run zone is set."""
+    from zoneinfo import ZoneInfo
+
+    from moxi import times
+
+    shown = times.read()
+    if shown.zone_source in (times.SETTING, times.RUN):
+        return ZoneInfo(shown.zone_name)
+    return None
+
+
 def wait_out_midnight(margin_s: float = MARGIN_S, *,
                       clock: Callable[[], float] = clock_time.time,
-                      sleep: Callable[[float], None] = clock_time.sleep) -> float:
-    """Wait past the next local midnight when it is at most `margin_s` seconds away, and
-    give the clock's reading after: steps that take less than `margin_s` then fall on one
-    date."""
+                      sleep: Callable[[float], None] = clock_time.sleep,
+                      zone: tzinfo | None = None) -> float:
+    """Wait past the next midnight in `zone` (the machine's local one when None) when it
+    is at most `margin_s` seconds away, and give the clock's reading after: steps that
+    take less than `margin_s` then fall on one date."""
     at = clock()
-    today = datetime.fromtimestamp(at).date()
-    midnight = datetime.combine(today + timedelta(days=1), time()).timestamp()
+    today = datetime.fromtimestamp(at, zone).date()
+    midnight = datetime.combine(today + timedelta(days=1), time(), tzinfo=zone).timestamp()
     if midnight - at <= margin_s:
         sleep(midnight - at + PAST_MIDNIGHT_S)
         at = clock()
@@ -55,13 +76,16 @@ def wait_out_midnight(margin_s: float = MARGIN_S, *,
 
 
 class Days:
-    """Dates `days_ago` days before one anchored today (see the module doc). `clock` and
-    `sleep` stand in for `time.time` and `time.sleep`."""
+    """Dates `days_ago` days before one anchored today (see the module doc). `zone` is an
+    IANA name to anchor in; None reads the test's time setting with the anchor. `clock`
+    and `sleep` stand in for `time.time` and `time.sleep`."""
 
-    def __init__(self, *, margin_s: float = MARGIN_S,
+    def __init__(self, *, zone: str | None = None, margin_s: float = MARGIN_S,
                  clock: Callable[[], float] = clock_time.time,
                  sleep: Callable[[float], None] = clock_time.sleep):
         self.margin_s = margin_s
+        self._zone_name = zone
+        self._zone: tzinfo | None = None
         self._clock = clock
         self._sleep = sleep
         self._now: datetime | None = None
@@ -69,19 +93,36 @@ class Days:
 
     @property
     def now(self) -> datetime:
-        """The anchor, local time without a zone: the clock at the first read, after
-        waiting out a midnight less than `margin_s` seconds away."""
+        """The anchor in its zone (local and without one when the test names none): the
+        clock at the first read, after waiting out a midnight less than `margin_s`
+        seconds away."""
         with self._lock:
             if self._now is None:
                 self._now = self._take()
             return self._now
 
+    @property
+    def zone(self) -> tzinfo | None:
+        """The anchor's zone, None for the machine's local one."""
+        return self.now.tzinfo
+
     def _take(self) -> datetime:
-        return datetime.fromtimestamp(self.wait_out_midnight())
+        if self._zone_name is not None:
+            from zoneinfo import ZoneInfo
+
+            self._zone = ZoneInfo(self._zone_name)
+        else:
+            self._zone = setting_zone()
+        return datetime.fromtimestamp(self.wait_out_midnight(), self._zone)
 
     def wait_out_midnight(self) -> float:
-        """`wait_out_midnight` with this one's margin and clock; the anchor stays."""
-        return wait_out_midnight(self.margin_s, clock=self._clock, sleep=self._sleep)
+        """`wait_out_midnight` with this one's margin, clock and zone; the anchor stays."""
+        if self._now is None and self._zone is None and self._zone_name is not None:
+            from zoneinfo import ZoneInfo
+
+            self._zone = ZoneInfo(self._zone_name)
+        return wait_out_midnight(self.margin_s, clock=self._clock, sleep=self._sleep,
+                                 zone=self._zone)
 
     def today(self) -> date:
         """The anchored local date."""
@@ -92,8 +133,9 @@ class Days:
         return self.today() - timedelta(days=days_ago)
 
     def noon(self, days_ago: int) -> datetime:
-        """Local noon of `day(days_ago)`, without a zone, as `datetime.now()` gives one."""
-        return datetime.combine(self.day(days_ago), time(12))
+        """Noon of `day(days_ago)` in the anchor's zone: local and without a zone, as
+        `datetime.now()` gives one, when the test names none."""
+        return datetime.combine(self.day(days_ago), time(12), tzinfo=self.now.tzinfo)
 
     def key(self, days_ago: int) -> str:
         """`day(days_ago)` as `YYYY-MM-DD`."""

@@ -60,7 +60,7 @@
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, confirm, gateway, gatewayActs, installed, navigate, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, components, confirm, gateway, gatewayActs, installed, navigate, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { NO_SUCH_ADDRESS, NOTHING_OPEN, parseRoute, pathToWrite, resolve } from "./address.ts";
 import type { Address } from "./address.ts";
@@ -70,6 +70,7 @@ import {
   STOP_LASTS, transportSaid, usageConfirm, warned,
 } from "./acts-model.ts";
 import type { Act as RowAct, Confirm, Ends, Sends } from "./acts-model.ts";
+import type { When } from "./facts.ts";
 import { Feed, parseEnds, parseOne, parseProjects, parseRows, parseStatus, saidOf, statusPathOf } from "./feed.ts";
 import type { Projects, Row, Rows, Status } from "./feed.ts";
 import {
@@ -319,6 +320,9 @@ export class ServicesPage extends LitElement {
   // one that named nothing the page has.
   #filter: string | null = null;
   #open: string | null = null;
+  /** The open row as it was when it opened, or when the list first held it: what places it
+   * until it closes. Its newest value supplies the text and acts drawn there. */
+  #openedAs: Row | null = null;
   #panel: "add" | "adopt" | null = null;
   #pending: Address | null = null;
   #pendingKnown = true;
@@ -464,15 +468,17 @@ export class ServicesPage extends LitElement {
     this.#pendingKnown = known;
   }
 
-  /** The rows were read: an opened row that is no longer listed closes, and a route given
-   * before they were read is opened. */
+  /** The rows were read: an opened row that is no longer listed closes, one the list now
+   * holds for the first time takes its place, and a route given before they were read is
+   * opened. */
   #listed(): void {
     const value = this.#rows?.value ?? null;
     if (value !== null && value.state === "up" && this.#rows?.failure === null && this.#open !== null
         && !value.rows.some((row) => row.id === this.#open)) {
-      this.#open = null;
+      this.#setOpen(null);
       this.#write();
     }
+    this.#setOpen(this.#open);
     this.#openPending();
     this.requestUpdate();
   }
@@ -487,7 +493,7 @@ export class ServicesPage extends LitElement {
     const found = resolve(address, value.rows.map((row) => row.id), keys, !this.#phone);
     this.#unknown = this.#pendingKnown ? found.unknown : NO_SUCH_ADDRESS;
     this.#filter = found.address.project;
-    this.#open = found.address.row;
+    this.#setOpen(found.address.row);
     this.#panel = found.address.panel;
     this.#menu = false;
     if (this.#panel === null && this.#open !== null) {
@@ -509,9 +515,20 @@ export class ServicesPage extends LitElement {
     if (path !== null) history.replaceState(history.state, "", path);
   }
 
+  /** Sets the open row and remembers what places it until it closes. Opening the row that
+   * is open already leaves it in its place. */
+  #setOpen(id: string | null, row: Row | null = null): void {
+    if (id === null) {
+      this.#openedAs = null;
+    } else if (id !== this.#open || this.#openedAs === null) {
+      this.#openedAs = row ?? this.#rows?.value?.rows.find((item) => item.id === id) ?? null;
+    }
+    this.#open = id;
+  }
+
   /** `Open` or `Close`: the row opens, or closes, and the address says so. */
   #toggle(id: string): void {
-    this.#open = this.#open === id ? null : id;
+    this.#setOpen(this.#open === id ? null : id);
     this.#panel = null;
     this.#unknown = null;
     if (this.#ended?.where !== this.#open) this.#ended = null;
@@ -528,7 +545,7 @@ export class ServicesPage extends LitElement {
     this.#unknown = null;
     if (key !== null && this.#open !== null) {
       const open = this.#rows?.value?.rows.find((row) => row.id === this.#open);
-      if (open?.project !== key || open.form === "module") this.#open = null;
+      if (open?.project !== key || open.form === "module") this.#setOpen(null);
     }
     this.#write();
     this.requestUpdate();
@@ -569,7 +586,7 @@ export class ServicesPage extends LitElement {
     this.#told = null;
     this.#ended = null;
     if (this.#open !== row.id) {
-      this.#open = row.id;
+      this.#setOpen(row.id, row);
       this.#panel = null;
       this.#unknown = null;
       this.#write();
@@ -752,7 +769,7 @@ export class ServicesPage extends LitElement {
                       lines: (status?.lines ?? []).filter((line): line is string => line !== null),
                       again: said.again !== null ? { label: said.again, act: a } : null };
       if (this.#open !== job.where) {
-        this.#open = job.where;
+        this.#setOpen(job.where);
         this.#panel = null;
         this.#write();
       }
@@ -808,10 +825,16 @@ export class ServicesPage extends LitElement {
 
   // -- rendering ---------------------------------------------------------------------------
 
+  /** What the list and the opened row word their times against: now, ui's shared
+   * formatter in the shown zone and clock, and whether that is the machine's zone. */
+  #when(): When {
+    return { now: Date.now() / 1000, times, inMachineZone: this.#rows?.value?.in_machine_zone ?? true };
+  }
+
   render() {
     const rows = this.#rows;
     if (rows === null) return nothing;
-    const when = { now: Date.now() / 1000 };
+    const when = this.#when();
     const state = pageState(rows, this.#waited.waitedMs(), this.#phone, when);
     if (state.state === "gone") return html`<p class="state problem" data-line="gone">${state.line}</p>`;
     const told = this.#told;
@@ -823,7 +846,8 @@ export class ServicesPage extends LitElement {
     // list.
     const none = filter !== null && filter.rows.length === 0;
     const shape = all !== null && !none
-      ? listShape(filter?.rows ?? all, value!.at, projects, when, { quiet: state.state === "unread" }) : null;
+      ? listShape(filter?.rows ?? all, value!.at, projects, when,
+        { quiet: state.state === "unread", open: this.#openedAs }) : null;
     const ids = new Set((value?.rows ?? []).map((row) => row.id));
     const loose = told !== null && told.where !== ADD && (told.where === null || !ids.has(told.where)) ? told.said : null;
     return html`<section data-part="list" data-state=${state.state}>
@@ -917,7 +941,7 @@ export class ServicesPage extends LitElement {
         ${opens ? html`<button type="button" slot="acts-one" class="do" data-action="open" aria-expanded=${open ? "true" : "false"}
           aria-label=${`${open ? "Close" : "Open"} ${row.name}`} @click=${() => this.#toggle(row.id)}>${open ? "Close" : "Open"}</button>`
           : nothing}
-        ${open ? this.#opened(row) : nothing}
+        ${open ? this.#openedPart(row) : nothing}
       </moxi-ui-row>
       ${told !== null ? this.#saidPart(told) : nothing}
     </div>`;
@@ -925,14 +949,14 @@ export class ServicesPage extends LitElement {
 
   /** The opened row's lines, each only when its fact is there, then, once its own reads
    * have answered, its foot and its module's links. */
-  #opened(row: Row) {
+  #openedPart(row: Row) {
     const reads = this.#reads?.id === row.id ? this.#reads : null;
     const answered = reads !== null && !reads.one.loading && !(reads.ends?.loading ?? false);
     const opened: Opened = {
       phone: this.#phone, usage: installed("usage"),
       modulePage: components(row.module).some((item) => item.name === "page") ? row.module : null,
     };
-    const lines = openedLines(row, reads?.one.value ?? null, reads?.ends?.value ?? null, { now: Date.now() / 1000 }, opened);
+    const lines = openedLines(row, reads?.one.value ?? null, reads?.ends?.value ?? null, this.#when(), opened);
     const links = footLinks(row, opened);
     const ended = this.#ended?.where === row.id ? this.#ended : null;
     return html`<div class="det" data-part="opened">
@@ -1046,7 +1070,7 @@ export class ServicesPage extends LitElement {
   /** `Add a service`: the panel opens on its way for a command, and the address says so. */
   #toAdd(): void {
     this.#panel = "add";
-    this.#open = null;
+    this.#setOpen(null);
     this.#unknown = null;
     this.#menu = false;
     if (this.#told?.where === ADD) this.#told = null;
@@ -1063,7 +1087,7 @@ export class ServicesPage extends LitElement {
     const projects = this.#projects;
     return keyed(this.#panelKey, html`<moxi-services-panel way=${way} ?busy=${this.#busy} .said=${told}
       .projects=${projects === null ? null : { value: projects.value, failure: projects.failure?.why ?? null }}
-      .withProjects=${installed("projects")} ?hidden=${!acts}
+      .withProjects=${installed("projects")} .inMachineZone=${this.#rows?.value?.in_machine_zone ?? true} ?hidden=${!acts}
       @moxi-services-panel-close=${() => this.#closePanel()}
       @moxi-services-panel-way=${(event: CustomEvent<Way>) => this.#pickWay(event.detail)}
       @moxi-services-panel-send=${(event: CustomEvent<Built>) => void this.#add(event.detail)}></moxi-services-panel>`);

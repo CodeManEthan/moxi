@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   agentsLines, BOX_NOT_KNOWN, busyWords, DRAFT_NOT_SENT, EMPTY_BOX, LABELS, LIST_NOT_WHOLE, LIVE_READ_FAILED, liveOpened,
   liveRead, liveRow, NO_ANSWER_IN_TIME, NOT_KNOWN, nowLine, pairsOf, parseLive, problemsOf, promptBoxLine, TROUBLE_LEAD,
@@ -153,7 +155,9 @@ test("the words and rules are turns' own, where its source sits beside sessions'
   for (const name of Object.keys(ours)) assert.equal(ours[name], turns[name], name);
   for (const key of Object.keys(LABELS)) assert.equal(LABELS[key], turns.LABELS[key], key);
   for (const status of [0, 200, 502]) assert.equal(liveRead({ status, data: null }).failure, turns.failureWhy(status));
-  const utc = { time: clock, seconds: clock, day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10) };
+  const { timesFor } = await import(new URL("../../../ui/web/src/times.ts", import.meta.url).href);
+  const utc = timesFor({ zone: "UTC", clock: "24-hour" });
+  const noon = Date.parse("2026-11-08T12:00:00Z") / 1000;
   const raws = [
     session("a"), session("b", { facts: facts({ turn_open: false }), ended_at: at("18:52") }),
     session("c", { facts: facts({ turn_open: false, turn_number: 0 }) }), session("d", { facts: null, agents: null }),
@@ -172,7 +176,7 @@ test("the words and rules are turns' own, where its source sits beside sessions'
     assert.deepEqual(busyWords(mine), turns.newsOf(theirs).map((news) => news.text).filter((text) => text !== DRAFT_NOT_SENT),
                      mine.key);
     assert.equal(liveRow(mine).words?.startsWith("working") ?? false, turns.stateOf(theirs) === "working", mine.key);
-    assert.equal(nowLine(mine, clock), turns.nowLine(theirs, "2026-11-08", utc), mine.key);
+    assert.equal(nowLine(mine, clock), turns.nowLine(theirs, noon, utc), mine.key);
     assert.deepEqual(agentsLines(mine), turns.agentsLines(theirs), mine.key);
     assert.equal(promptBoxLine(mine), turns.promptBoxLine(theirs), mine.key);
   });
@@ -180,8 +184,7 @@ test("the words and rules are turns' own, where its source sits beside sessions'
 
 // --- the running rows -------------------------------------------------------------------------
 
-const UTC = { clock, day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10),
-              start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000 };
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-08";
 const iso = (hhmm) => `${TODAY}T${hhmm}:00Z`;
 // One running launch as launcher's `/api/running` sends it.
@@ -197,7 +200,7 @@ const listAnswer = { shape: 1, now: at("19:10"), today: TODAY, all: 1, total: 1,
 const state = refresh(null, listAnswer, queryOf(NO_FILTERS, TODAY, UTC)).state;
 const turnsUp = (sessions) => liveRead({ status: 200, data: list(sessions) });
 const rowsOf = (turnsRead, entries, options = {}) =>
-  listView(state, { launcher: true, running: up(entries), zone: UTC, readsTurns: true, turnsRead, ...options }).running.rows;
+  listView(state, { launcher: true, running: up(entries), times: UTC, readsTurns: true, turnsRead, ...options }).running.rows;
 
 test("a running row leads line two with turns' words, its trouble on the third line", () => {
   const turnsRead = turnsUp([

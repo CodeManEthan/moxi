@@ -184,7 +184,7 @@ def run(origin, *, ask: Callable[[str, object], object], fetch: Fetch = fetch,
         if got.status == 401 and "resource_metadata=" in challenge:
             steps.append(Step("unsigned", passed=True,
                               text=f"POST {mcp} without a token answered 401 pointing at "
-                                   "the metadata, as Claude needs"))
+                                   "the metadata, as the apps need"))
         else:
             steps.append(Step("unsigned", passed=False,
                               text=f"POST {mcp} without a token answered {got.status}"

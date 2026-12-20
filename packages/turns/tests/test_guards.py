@@ -149,6 +149,8 @@ def test_a_sound_guard_of_every_kind_has_no_problems():
         Guard("removal", {"claude": ("Bash",)}, match={"command": REMOVAL_MATCH},
               match_flags="i", judge="moxi_turns.guards.removal:judge",
               switch="guards.removal", doc="refuse shell removals"),
+        Guard("any-string", {"claude": ("*",)}, match={"*": "agy"},
+              judge="pkg.person:judge"),
         Guard("calendar", {"claude": ("mcp__*Google_Calendar__*",)}, deny="not here"),
         Guard("nested", {"claude": ("Agent", "Task"), "codex": ("spawn_agent",)},
               who="agents", deny="no", switch="guards.no_nested_agents"),
@@ -235,6 +237,8 @@ def test_match_compiles_ascii_and_case_blind_under_i():
     assert guards.compile_match(Guard("x", {}, deny="no")) == {}
     assert guards.compile_match(Guard("x", {}, match={"a": "A"}, deny="n"))["a"].search(
         "a") is None
+    assert guards.compile_match(Guard("x", {}, match={"*": "agy"}, deny="n"))["*"].search(
+        "agy")
 
 
 # -- module guards ---------------------------------------------------------------------
@@ -529,7 +533,7 @@ def test_an_own_judge_needs_its_own_file():
 
 @pytest.mark.parametrize("entry, why", [
     ("rel/guards.toml", "not an absolute path"),
-    ("/x/guards.yaml", "a .toml or a .py file"),
+    (os.path.abspath("/x/guards.yaml"), "a .toml or a .py file"),
 ])
 def test_a_file_entry_of_the_wrong_form_is_a_problem(entry, why):
     loaded = load([entry])
@@ -547,6 +551,7 @@ def test_a_missing_or_raising_py_file_fails_as_a_whole(tmp_path):
 
 def test_a_tilde_entry_is_a_file(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     (tmp_path / "g.toml").write_text('[[guard]]\nname = "g"\ncalls = {}\ndeny = "n"\n')
     assert [o.id for o in load(["~/g.toml"]).on] == ["file:g.g"]
     assert guards.is_file_entry("~/g.toml") and not guards.is_file_entry("turns.removal")
@@ -556,13 +561,17 @@ def test_a_tilde_entry_is_a_file(tmp_path, monkeypatch):
 
 def test_turns_settings_declare_the_keys_with_their_defaults():
     keys = config.schema().keys
-    expect = {"guards.run": ("list", [], "use"),
+    expect = {"acp.v2_harnesses": ("list", [], "start"),
+              "acp.commands": ("table", {}, "start"),
+              "acp.bundled_cli": ("list", [], "start"),
+              "guards.run": ("list", [], "use"),
               "guards.removal": ("bool", False, "use"),
+              "kill_guard.enabled": ("bool", False, "use"),
               "guards.no_nested_agents": ("bool", False, "use"),
               "guards.question_mode": ("bool", False, "use"),
               "guards.max_wait_ms": ("int", 3000, "use"),
               "after_tool.wait_ms": ("int", 300, "use"),
-              "prompt.own_origins": ("list", ["composer", "bridge"], "use")}
+              "prompt.own_origins": ("list", ["composer", "bridge", "page"], "use")}
     for name, (kind, default, read) in expect.items():
         key = keys[name]
         assert (key.type, key.default, key.read, key.env) == (kind, default, read, None)
@@ -583,9 +592,9 @@ def test_a_renamed_key_is_refused_naming_the_new_one(turns_env, text, old, new):
     assert caught.value.fix == f"renamed: set {new} instead"
 
 
-def test_questions_name_exactly_the_three_switches_each_a_switch_and_a_noun_phrase():
-    assert set(module.QUESTIONS) == {"guards.removal", "guards.no_nested_agents",
-                                     "guards.question_mode"}
+def test_questions_name_exactly_the_four_switches_each_a_switch_and_a_noun_phrase():
+    assert set(module.QUESTIONS) == {"guards.removal", "kill_guard.enabled",
+                                     "guards.no_nested_agents", "guards.question_mode"}
     schema = config.schema()
     for key, text in module.QUESTIONS.items():
         assert switch_problem(schema, key) is None
@@ -603,10 +612,10 @@ def test_the_announcement_passes_the_core_check():
     assert found.state == modules.PRESENT, found
     assert dict(found.questions) == module.QUESTIONS
     # The installer asks them in this order, suggesting yes only for the removal guard:
-    # Enter at each turns the removal guard on and leaves the other two off (the core's
+    # Enter at each turns the removal guard on and leaves the other three off (the core's
     # own tests hold the asking).
-    assert list(found.questions) == ["guards.removal", "guards.no_nested_agents",
-                                     "guards.question_mode"]
+    assert list(found.questions) == ["guards.removal", "kill_guard.enabled",
+                                     "guards.no_nested_agents", "guards.question_mode"]
     assert found.questions_yes == ("guards.removal",)
 
 

@@ -11,10 +11,17 @@
     moxi notes validate [--json] [--unfiled] [--limit N]
     moxi notes backfill [--apply] [--json] [--limit N]
     moxi notes home-paths [--apply] [--json] [--limit N]
+    moxi notes export [NAME ...] [--all] [--no-push] [--json]
+    moxi notes export list [--json]
+    moxi notes export land NAME [BRANCH] [--apply] [--json]
+    moxi notes export waiting [NAME]... [--done PATH] [--json]
 
 `dir` prints the notes directory for PATH (default: the working directory) and exits 1
 when there is none; a warning goes to stderr. `snapshot` runs one pass of notes'
-snapshot spec now and prints repo's line. `scan` prints what a snapshot would leave out
+snapshot spec now and prints repo's line; after a commit it runs the export of each row
+the commit touched (`export.after_snapshot`) and prints their lines, then lands what cloud
+sessions pushed (`export.auto_land`) and prints a line per branch, its exit code still
+the snapshot's. `scan` prints what a snapshot would leave out
 now and changes nothing; it exits 1 when that is any file, and its `--json` shape is
 `moxi_notes.scan.JSON_SHAPE`, which its help prints. `validate` walks the notes and reports each
 note's frontmatter against the types file; it writes nothing, exits 0 whatever it finds,
@@ -22,6 +29,16 @@ and 1 when the types file can't be used. `backfill` proposes the required keys a
 note lacks and can be inferred, and writes them only with `--apply`. `home-paths` writes
 each path under the home folder as `~` and each session path as its session id, only with
 `--apply`, and commits nothing; its `--json` shape is `moxi_notes.home_paths.JSON_SHAPE`.
+`export` runs an export pass for each row named, every row with `--all`, or with neither
+the row whose folder is the notes directory for the working directory, and prints each
+row's line (`moxi_notes.export`); it exits 0 when every row exported or was clean, 3
+when one was refused and 1 when one failed. `export list` prints every row.
+`export land` lands a row's cloud session branches into its notes folder
+(`moxi_notes.land`), every `notes-cloud/` branch not yet landed or only BRANCH; without
+`--apply` it prints what it would write and changes nothing in the notes folder. It exits
+0 when every file was written or listed as waiting, 3 when refused, 1 when it failed.
+`export waiting` lists each row's waiting items, what landing wrote or left for someone
+to look at; `--done PATH` clears one by hand.
 `setup` asks setup's questions
 again and writes what they change, as `moxi install notes` does. `MOXI_NOTES_DIR` in this
 command's own environment is passed as the override, as the launcher sets it for a launch. A refusal
@@ -38,10 +55,11 @@ import sys
 from collections.abc import Sequence
 
 from moxi import exit as codes
+from moxi import times
 from moxi.config import ConfigError
 
 from . import api
-from .errors import NotesError
+from .errors import NotesError, Refused
 
 _PARSERS: dict[str, argparse.ArgumentParser] = {}
 
@@ -74,11 +92,22 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                        "when it has no notes directory.")
     p.add_argument("path", nargs="?", metavar="PATH",
                    help="the folder (default: the working directory)")
+    p = actions.add_parser("migrate", help="copy legacy handoffs under one identifier",
+                           description="Plan a non-destructive copy of checked legacy "
+                                       "handoffs into one identifier's folder. Writes "
+                                       "only with --apply.")
+    p.add_argument("--identifier", required=True, metavar="IDENTIFIER")
+    p.add_argument("paths", nargs="*", metavar="PATH")
+    p.add_argument("--all", action="store_true", dest="all_legacy")
+    p.add_argument("--apply", action="store_true")
 
     verbs.add_parser("snapshot", help="commit a snapshot of the notes repo now",
                      description="Run one pass of notes' snapshot spec through repo's "
                                  "committer now and print its line. It takes no settle "
-                                 "duty: an unpushed commit waits for the next pass.")
+                                 "duty: an unpushed commit waits for the next pass. "
+                                 "After a commit, with export.after_snapshot on, it "
+                                 "exports each row the commit touched and prints their "
+                                 "lines.")
 
     p = verbs.add_parser(
         "scan", help="what a snapshot would leave out now, with rules and lines",
@@ -138,6 +167,35 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="print JSON (shape below)")
     p.add_argument("--limit", type=_limit, default=80, metavar="N",
                    help="print the changes of at most N files (default 80)")
+
+    p = verbs.add_parser(
+        "export", help="export a project's notes to its private repo, or list the rows",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Copy each named export row's notes folder, as the notes repo's last\n"
+                    "snapshot holds it, into the row's clone, judge every file again, and\n"
+                    "commit and push it. With no NAME and no --all, the row whose folder is\n"
+                    "the notes directory for the working directory. 'moxi notes export list'\n"
+                    "prints every row instead. Exits 0 when every row exported or was\n"
+                    "clean, 3 when one was refused, 1 when one failed.\n\n"
+                    "'moxi notes export land NAME [BRANCH] [--apply]' lands the branches\n"
+                    "cloud sessions pushed to row NAME's repo (notes-cloud/*, or BRANCH)\n"
+                    "into its notes folder; without --apply it only says what it would do.\n"
+                    "A file changed here since the export gets the session's copy beside\n"
+                    "it. Exits 0 when every file was written or listed as waiting, 3 when\n"
+                    "refused, 1 when it failed.\n\n"
+                    "'moxi notes export waiting [NAME]... [--done PATH]' lists what landing\n"
+                    "left for you to look at, or clears one item.",
+        epilog="Set a row with: moxi config set notes exports.NAME "
+               "'{ folder = \"work/api\", clone = \"~/exports/api-notes\" }'")
+    p.add_argument("names", nargs="*", metavar="NAME",
+                   help="the rows to export, or 'list' to print every row")
+    p.add_argument("--all", action="store_true", help="export every row")
+    p.add_argument("--no-push", action="store_true", help="commit and don't push")
+    p.add_argument("--apply", action="store_true",
+                   help="with land: write what it lands")
+    p.add_argument("--done", metavar="PATH",
+                   help="with waiting: clear the item at PATH")
+    p.add_argument("--json", action="store_true", help="print JSON")
 
     inbox = verbs.add_parser("inbox", help="inbox one-offs: list, add, rename",
                              description="Inbox one-offs: folders of notes for work that "
@@ -202,6 +260,23 @@ def _dir(args, out) -> int:
 
 
 def _handoffs(args, out) -> int:
+    if args.action == "migrate":
+        import importlib
+
+        handoff_migration = importlib.import_module("moxi_notes.connector.migration")
+        if bool(args.paths) == bool(args.all_legacy):
+            raise ValueError("give PATH... or --all, but not both")
+        found, _, where = handoff_migration.plan(
+            args.identifier, args.paths, all_legacy=args.all_legacy)
+        for item in found:
+            print(f"plan  {item.source} -> {item.destination}", file=out)
+        if args.apply:
+            for item in handoff_migration.apply(found, where):
+                print(f"{item.state}  {item.source} -> {item.destination}"
+                      + (f" ({item.error})" if item.error else ""), file=out)
+            return codes.ERROR if any(item.error for item in found) else codes.OK
+        print(f"{len(found)} handoff(s) planned; pass --apply to copy them", file=out)
+        return codes.OK
     handoffs_dir = api.handoffs_dir(_path(args.path), override=_override())
     if handoffs_dir is None:
         print("no notes directory for this folder, so no handoffs folder", file=sys.stderr)
@@ -217,7 +292,7 @@ def _inbox(args, out) -> int:
             print(json.dumps([one.as_dict() for one in found]), file=out)
         else:
             for one in found:
-                print(f"{one.slug}  {one.path}  {one.modified}", file=out)
+                print(f"{one.slug}  {one.path}  {times.moment(one.modified)}", file=out)
         return codes.OK
     if args.action == "add":
         print(api.make_inbox(args.slug), file=out)
@@ -227,10 +302,12 @@ def _inbox(args, out) -> int:
 
 
 def _snapshot(args, out) -> int:
-    from .snapshot import one_pass
+    from .snapshot import export_after, land_after, one_pass
 
-    result, _, _ = one_pass()
+    result, spec, _ = one_pass()
     print(result.line(), file=out if result.exit_code == 0 else sys.stderr)
+    export_after(result, spec, say=lambda line: print(line, file=out))
+    land_after(spec, say=lambda line: print(line, file=out))
     return result.exit_code
 
 
@@ -304,9 +381,163 @@ def _home_paths(args, out) -> int:
     return codes.ERROR if left_alone else codes.OK
 
 
+def _export(args, out) -> int:
+    from . import export, exports
+    from . import settings as _settings
+
+    verb = args.names[0] if args.names else None
+    if verb != "land" and args.apply:
+        raise ValueError("--apply goes with export land")
+    if verb != "waiting" and args.done is not None:
+        raise ValueError("--done goes with export waiting")
+    if verb == "list":
+        if args.names[1:] or args.all or args.no_push:
+            raise ValueError("export list takes only --json")
+        return _export_list(args, out)
+    if verb == "land":
+        if args.all or args.no_push or not 2 <= len(args.names) <= 3:
+            raise ValueError("export land takes NAME, an optional BRANCH, --apply and "
+                             "--json")
+        return _export_land(args, out)
+    if verb == "waiting":
+        if args.all or args.no_push:
+            raise ValueError("export waiting takes NAMEs, --done and --json")
+        return _export_waiting(args, out)
+    if args.all and args.names:
+        raise ValueError("give row names or --all, not both")
+    places = _settings.read()
+    rows = exports.rows(places=places)
+    if args.all:
+        chosen = list(rows)
+    elif args.names:
+        by_name = {row.name: row for row in rows}
+        chosen = [by_name.get(name) or name for name in dict.fromkeys(args.names)]
+    else:
+        here = export.row_for(os.getcwd(), rows, places, override=_override())
+        if here is None:
+            raise Refused("no export row's folder is the notes directory for this "
+                             "folder", "name a row: moxi notes export NAME "
+                             "(moxi notes export list shows them)")
+        chosen = [here]
+    rans = []
+    for row in chosen:
+        if isinstance(row, str):
+            ran = export.Ran(name=row, state="refused",
+                             reason=f"no export row is named {row}; moxi notes export "
+                                    "list shows them")
+            ran.line = f"export {row}: refused: {ran.reason}"
+        else:
+            ran = export.run(row, push=not args.no_push, rows=rows, places=places)
+        rans.append(ran)
+        if not args.json:
+            stream = out if ran.state in ("done", "clean") else sys.stderr
+            print(ran.line, file=stream)
+            for line in ran.lines:
+                print(f"  {line}", file=stream)
+    if args.json:
+        print(json.dumps([ran.as_dict() for ran in rans]), file=out)
+    return export.exit_code(rans)
+
+
+def _export_list(args, out) -> int:
+    from . import export, export_state, exports
+    from . import settings as _settings
+
+    places = _settings.read()
+    found = []
+    for row in exports.rows(places=places):
+        one = export.describe(row, places).as_dict()
+        one["project"] = export_state.read(row.name)["project"]
+        found.append(one)
+    if args.json:
+        print(json.dumps(found), file=out)
+        return codes.OK
+    if not found:
+        print("no export rows; set one with moxi config set notes exports.NAME "
+              "'{ clone = \"~/exports/NAME\" }'", file=out)
+    for one in found:
+        parts = [one["name"], one["folder"] or "(the project's)", one["clone"],
+                 export.remote_label(one["remote"]),
+                 f"exported {times.moment(one['made'])}" if one["made"] else "never exported",
+                 "listed" if one["listed"] else "unlisted"]
+        if one["project"]:
+            parts.append(f"serves {one['project']}")
+        print("  ".join(parts), file=out)
+        if one["problem"]:
+            print(f"  problem: {one['problem']}", file=out)
+    return codes.OK
+
+
+def _export_land(args, out) -> int:
+    from . import exports, land
+    from . import settings as _settings
+
+    places = _settings.read()
+    name = args.names[1]
+    row = exports.find(name, places=places)
+    if row is None:
+        raise Refused(f"no export row is named {name}",
+                      "moxi notes export list shows them")
+    branch = args.names[2] if len(args.names) > 2 else None
+    landing = land.land(row, branch=branch, apply=args.apply, places=places)
+    if args.json:
+        print(json.dumps([b.as_dict() for b in landing.branches]), file=out)
+    else:
+        bad = landing.state not in ("done", "clean")
+        for line in landing.lines:
+            print(line, file=sys.stderr if bad else out)
+        if landing.state == "clean":
+            print(f"land {name}: nothing to land", file=out)
+        elif landing.state == "busy":
+            print(f"land {name}: {landing.reason}; try again", file=sys.stderr)
+        if not args.apply and landing.branches:
+            print("nothing was written; run again with --apply to land it", file=out)
+    return land.exit_code([landing])
+
+
+def _export_waiting(args, out) -> int:
+    from . import exports, land
+    from . import settings as _settings
+
+    places = _settings.read()
+    rows = exports.rows(places=places)
+    known = {row.name for row in rows}
+    names = list(dict.fromkeys(args.names[1:])) or [row.name for row in rows]
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        raise Refused(f"no export row is named {unknown[0]}",
+                      "moxi notes export list shows them")
+    if args.done is not None:
+        found = land.done(names, args.done, places=places)
+        if found is None:
+            raise Refused(f"no waiting item is at {args.done}",
+                          "moxi notes export waiting lists them")
+        print(f"cleared {found[1]['kind']} {found[1]['path']} from {found[0]}", file=out)
+        return codes.OK
+    every = []
+    for name in names:
+        for item in land.waiting(name, places=places):
+            every.append({"row": name, **item, "todo": land.WHAT_TO_DO[item["kind"]]})
+    if args.json:
+        print(json.dumps([{k: v for k, v in item.items() if k != "digest"}
+                          for item in every]), file=out)
+        return codes.OK
+    if not every:
+        print("nothing waiting", file=out)
+    for item in every:
+        commit = (item.get("commit") or "")[:12]
+        print(f"{item['row']}  {item['kind']}  {item['path']}  from {item.get('branch')} "
+              f"{commit}  {times.moment(item.get('at'))}", file=out)
+        if item["kind"] == "conflict":
+            print(f"  beside {item['original']}: {item['todo']}", file=out)
+        else:
+            print(f"  {item['todo']}", file=out)
+    return codes.OK
+
+
 _VERBS = {"dir": _dir, "handoffs": _handoffs, "snapshot": _snapshot, "scan": _scan,
           "setup": _setup, "inbox": _inbox, "validate": _validate, "backfill": _backfill,
-          "home-paths": _home_paths}
+          "home-paths": _home_paths, "export": _export}
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi notes") -> int:

@@ -1,5 +1,7 @@
 /** The unresolved expiry obligations shared by `moxi comms notices` and the page. */
 
+import type { Times } from "/m/ui/client.js";
+
 export type NoticeState = "pending" | "queued" | "delivered" | "refused";
 
 export interface ExpiryNotice {
@@ -65,7 +67,7 @@ export interface NoticeRow {
 }
 
 /** One page row, with the owner outcome stated rather than encoded by color. */
-export function noticeRow(notice: ExpiryNotice): NoticeRow {
+export function noticeRow(notice: ExpiryNotice, times: Times): NoticeRow {
   const source = notice.source_author === null ? "sender unknown" : `from ${notice.source_author}`;
   const owner = notice.owner === null ? "no queue owner" : notice.owner;
   const delivery = notice.delivery === null ? "" : ` · ${notice.delivery}`;
@@ -75,6 +77,6 @@ export function noticeRow(notice: ExpiryNotice): NoticeRow {
     name: notice.expired_recipient,
     where: `message ${notice.message_id} · ${source}`,
     fact: `${notice.state} · ${owner}${delivery}`,
-    lead: `Expired ${notice.expired_at}${reason}`,
+    lead: `Expired ${times.moment(notice.expired_at)}${reason}`,
   };
 }

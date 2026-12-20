@@ -25,6 +25,8 @@ import os
 import sys
 from collections.abc import Sequence
 
+from moxi import times
+
 from moxi_repo import api, projects
 from moxi_repo.run import quote_arg
 
@@ -397,7 +399,7 @@ def _specs(args) -> int:
             if last.get("line"):
                 print(f"    {last['line']}")
             if item.get("refused_since"):
-                print(f"    refused since {item['refused_since']}, "
+                print(f"    refused since {times.moment(item['refused_since'])}, "
                       f"{item.get('refused_passes')} passes")
             for branch, info in sorted(item.get("push", {}).items()):
                 print(f"    push of {branch}: {info.get('error')}")

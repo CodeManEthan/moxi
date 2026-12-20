@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import files
+from moxi.doctor import is_needs_value
 
 __all__ = ["CHECKS_FILE", "STALE_AFTER", "Checks", "read_kept"]
 
@@ -45,7 +46,9 @@ _log = logging.getLogger("moxi.ui.checks")
 
 
 def _rows(listed: object) -> list[dict[str, Any]] | None:
-    """`listed` as kept rows, or None when it is not a list of doctor rows."""
+    """`listed` as kept rows, or None when it is not a list of doctor rows. A row's
+    `needs` is kept only in the core's form (`is_needs_value`), else None, so a row kept
+    from before it, or from a module that wrote another value, reads with None."""
     if not isinstance(listed, list):
         return None
     rows = []
@@ -53,9 +56,10 @@ def _rows(listed: object) -> list[dict[str, Any]] | None:
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str)
                                                  for key in _ROW_TEXT):
             return None
-        fix = item.get("fix")
+        fix, needs = item.get("fix"), item.get("needs")
         rows.append({**{key: item[key] for key in _ROW_TEXT},
-                     "fix": fix if isinstance(fix, str) else None})
+                     "fix": fix if isinstance(fix, str) else None,
+                     "needs": needs if is_needs_value(needs) else None})
     return rows
 
 

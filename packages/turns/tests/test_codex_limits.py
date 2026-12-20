@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 import fake_codex
 import listener_targets
 import moxi_turns
+from moxi import times
 from moxi_turns import codex_appserver, doctor
 from moxi_turns import codex_protocol as proto
 from moxi_turns.client import Session
@@ -21,6 +23,9 @@ from moxi_turns.codex import CodexHarness
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.listeners import Listener, Registry
 from test_codex_host import FakeAppServer, FakeClient
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 
 
 def _registry():
@@ -246,7 +251,7 @@ def test_the_doctor_row_names_the_last_reading_a_live_host_saw(turns_env, bare_p
     try:
         (told,) = _told(1)
         row = _limits_row()
-        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(told[3]))
+        when = times.moment(told[3], show_seconds=True)
         assert row.state == "ok"
         assert row.detail == f"last reading {when} (read), Codex host pid {harness.pid}"
         # The row asked the host's record, not its app-server.

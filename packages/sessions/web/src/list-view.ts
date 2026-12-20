@@ -69,7 +69,7 @@ import { ifDefined } from "lit/directives/if-defined.js";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, gateway, installed, navigate, place, readLater, subscribe } from "/m/ui/client.js";
+import { api, components, gateway, installed, navigate, place, readLater, subscribe, times } from "/m/ui/client.js";
 
 import { addressLine, LIST_PATH, memoryOf, readAddress, withMemory } from "./address.ts";
 import { Feed } from "./feed.ts";
@@ -77,7 +77,7 @@ import { parseFolders, parseSession } from "./list-feed.ts";
 import type { FoldersAnswer, SessionAnswer } from "./list-feed.ts";
 import {
   CLEAR, filterLine, FIND_LABEL, FIND_PLACEHOLDER, FIND_WAIT_MS, folderMenu, foldersPath, harnessMenu, listPath,
-  listView, LOCAL, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, projectMenu, projectsPath, RANGE_FROM, RANGE_TO,
+  listView, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, projectMenu, projectsPath, RANGE_FROM, RANGE_TO,
   REFRESH_MS, sessionPath, shownRow, statusLine, toggleOpen, whenMenu, whenOf,
 } from "./list.ts";
 import type {
@@ -164,7 +164,7 @@ const STYLES = css`
          padding: 5px 2px; }
   .grp .gk { color: var(--moxi-text-dim); padding-top: 7px; }
   .grp .gl { grid-column: 2; min-width: 0; }
-  moxi-ui-row[open] + moxi-ui-row { border-top: 1px solid var(--moxi-border); padding-top: 3px; }
+  moxi-ui-row[open] + moxi-ui-row { padding-top: 3px; }
   .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
   .do:hover:not(:disabled) { text-decoration: underline; }
   /* A row opened in place: label, what it says, and an act at the right end. */
@@ -328,7 +328,7 @@ export class SessionsList extends LitElement {
     this.#remembered = memory.opened;
     this.#scroll = new SavedScroll(memory.y);
     this.#landing = false;
-    this.#reader = new ListReader({ read: (path) => api("sessions", path), onChange: (change) => this.#onChange(change) });
+    this.#reader = new ListReader({ read: (path) => api("sessions", path), onChange: (change) => this.#onChange(change), times });
     document.addEventListener("visibilitychange", this.#shownAgain);
     document.addEventListener("click", this.#pressed);
     for (const type of ACTS) document.addEventListener(type, this.#onAct, { capture: true, passive: true });
@@ -612,7 +612,9 @@ export class SessionsList extends LitElement {
     if (reader === null) return;
     if (change === "list") this.#readOpened();
     else if (change === "more" && reader.state !== null) {
-      for (const row of unreadOpened(reader.state, new Set(this.#sessions.keys()))) this.#readSession(row.harness, row.session);
+      for (const row of unreadOpened(reader.state, new Set(this.#sessions.keys()))) {
+        this.#readSession(row.harness, row.session, row.held_in ?? "live");
+      }
     }
     this.#write();
     this.#land();
@@ -628,7 +630,7 @@ export class SessionsList extends LitElement {
     for (const key of state.opened) {
       const row = shownRow(state, key);
       const feed = this.#sessions.get(key) ?? null;
-      if (row !== null && feed === null) this.#readSession(row.harness, row.session);
+      if (row !== null && feed === null) this.#readSession(row.harness, row.session, row.held_in ?? "live");
       else if (feed !== null && readAgain(feed, row)) {
         this.#sessionReads.set(key, feed.refresh());
         const asked = this.#resumeAsked.get(key);
@@ -638,13 +640,13 @@ export class SessionsList extends LitElement {
   }
 
   /** Reads the session a row was opened for. */
-  #readSession(harness: string, session: string): void {
+  #readSession(harness: string, session: string, heldIn = "live"): void {
     const feed = new Feed<SessionAnswer>(() => api("sessions", sessionPath(harness, session)), parseSession,
                                          () => this.requestUpdate());
     const key = `${harness}/${session}`;
     this.#sessions.set(key, feed);
     this.#sessionReads.set(key, feed.refresh());
-    void this.#readResumable(key, session);
+    if (heldIn === "live") void this.#readResumable(key, session);
   }
 
   // -- the address and the entry's memory --------------------------------------------------
@@ -711,7 +713,7 @@ export class SessionsList extends LitElement {
     this.#sessionReads.delete(row.key);
     this.#resumable.delete(row.key);
     this.#resumeAsked.delete(row.key);
-    if (reader.state.opened.includes(row.key)) this.#readSession(row.harness, row.session);
+    if (reader.state.opened.includes(row.key)) this.#readSession(row.harness, row.session, row.heldIn ?? "live");
     this.#remember();
     this.requestUpdate();
   }
@@ -798,7 +800,7 @@ export class SessionsList extends LitElement {
     const state = this.#reader?.state ?? null;
     if (state === null) return nothing;
     const view = openedView(row, this.#sessions.get(row.key) ?? null,
-                            { today: state.today, roots: state.roots, cacheLink: this.#readsCache(),
+                            { today: state.today, times, roots: state.roots, cacheLink: this.#readsCache(),
                               resumable: this.#resumable.get(row.key) === true });
     const said = (line: SaidView | null, name: string) => (line === null ? nothing
       : html`<div class="r" data-line=${name}><span class="k">${line.label}</span><span class="f">${
@@ -914,10 +916,10 @@ export class SessionsList extends LitElement {
     const clocks = this.#readsCache() ? this.#clocks : null;
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
     this.#waitForCold(now);
-    const view = listView(state, { launcher: installed("launcher"), running: this.#running,
+    const view = listView(state, { times, launcher: installed("launcher"), running: this.#running,
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null });
-    const filters = filterLine(state, this.#filters(), { projects: this.#projects() });
+    const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
     return html`${address}
       ${filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle)}` : alone}
       ${status !== null ? this.#status(status) : nothing}
@@ -1015,7 +1017,7 @@ export class SessionsList extends LitElement {
     }
     if (key === "project") return this.#projectMenu(state.today);
     const feed = this.#folders;
-    const menu = folderMenu(feed?.value ?? null, this.#filters(), this.#narrow, state.today, LOCAL, state.home);
+    const menu = folderMenu(feed?.value ?? null, this.#filters(), this.#narrow, state.today, times, state.home);
     const status = statusLine(feed ?? NOT_READ, "the folders");
     return html`<div class="menu" role="menu" data-menu="folder">
       <input type="text" class="narrow" aria-label=${NARROW_FOLDERS} placeholder=${NARROW_FOLDERS} autocomplete="off"
@@ -1031,7 +1033,7 @@ export class SessionsList extends LitElement {
   /** The Project menu: the projects from `/api/folders`, narrowed by what is typed. */
   #projectMenu(today: string) {
     const feed = this.#folders;
-    const menu = projectMenu(feed?.value ?? null, this.#filters(), this.#narrow, today, LOCAL);
+    const menu = projectMenu(feed?.value ?? null, this.#filters(), this.#narrow, today, times);
     const status = statusLine(feed ?? NOT_READ, "the projects");
     return html`<div class="menu" role="menu" data-menu="project">
       <input type="text" class="narrow" aria-label=${NARROW_PROJECTS} placeholder=${NARROW_PROJECTS} autocomplete="off"
@@ -1104,7 +1106,7 @@ export class SessionsList extends LitElement {
         data-session=${row.session}></span>`) : nothing}
       ${row.act !== null && desk ? html`<button type="button" slot="acts" class="do" data-action="open"
         aria-expanded=${row.open ? "true" : "false"} @click=${toggle}>${row.act}</button>` : nothing}
-      ${row.open ? this.opened(row) : nothing}
+      ${row.open /* noqa: MX7 -- opened draws the opened row */ ? this.opened(row) : nothing}
     </moxi-ui-row>`;
   }
 }

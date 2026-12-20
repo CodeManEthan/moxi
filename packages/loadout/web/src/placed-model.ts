@@ -1,6 +1,7 @@
-// What the page's Placed group says, from `/api/view`: each problem in three lines (what;
-// section, harnesses and why; the fix and its act), in order, the verdict over them, and
-// the counts per harness. No DOM, so the Node tests read it.
+// What the page's What needs you section says, from `/api/view`: each problem in three
+// lines (what; section, harnesses and why; the fix and its act), in order, the line over
+// them that counts the placements needing the user, and the line under them that counts
+// the rest. No DOM, so the Node tests read it.
 //
 // A problem is one item and one state word: the item's rows that read that word, their
 // harnesses gathered. A section that can't be placed is one problem and its items' rows
@@ -11,9 +12,9 @@
 import type { View, ViewRow, ViewSection } from "./feed.ts";
 import { FINE } from "./feed.ts";
 import {
-  countsLine, harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, scopeOf,
+  harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, scopeOf,
 } from "./items-model.ts";
-import type { ItemsView } from "./items-model.ts";
+import type { HarnessCount, ItemsView } from "./items-model.ts";
 import {
   counted, forHarnesses, harnessesLine, homeForm, joinAnd, kindWord, namesLine,
   parentOf, sectionWord, stateWord, wordRank,
@@ -33,6 +34,16 @@ export interface ProblemAct {
   /** The section the Replace confirm opens under (`user` or a project section's name);
    * null for `install`. */
   section: string | null;
+}
+
+/** The label of the act that copies an edit in a harness's copy into the folder. */
+export const COPY_BACK = "Copy your edit into the folder";
+
+/** The copy-back a problem offers: the one edited copy's `<kind>:<name>@<harness>` and
+ * its section (`user` or a project section's name). */
+export interface CopyBack {
+  id: string;
+  section: string;
 }
 
 /** One problem under Placed. */
@@ -56,6 +67,9 @@ export interface Problem {
   /** A dim note after the fix, or null. */
   fixNote: string | null;
   act: ProblemAct | null;
+  /** `Copy your edit into the folder` beside Replace: on a problem whose one row is
+   * loadout's copy, or a file saved over its link, edited where it stands; else null. */
+  copyBack: CopyBack | null;
   /** The text `Copy` copies, for a refused section's path fix; else null. */
   copy: string | null;
   harnesses: string[];
@@ -187,6 +201,23 @@ function fixOf(kind: Kind, word: string, row: ViewRow, harnesses: readonly strin
   return { fix: row.reason, act: null };
 }
 
+/** Whether `row` is loadout's own placement edited where it stands, an edit `copy-back`
+ * copies into the folder: a copy, or a file saved over a link. Not a file loadout makes
+ * for a harness from an agent, whose source is another form. */
+export function copiesBack(row: ViewRow): boolean {
+  return row.state === "blocked" && row.edited && (row.form === "copy" || row.form === "link" || row.form === "junction");
+}
+
+/** The copy-back a problem's rows offer: their one edited copy, named for its harness;
+ * none with two or more, which could differ, or with no section to name. */
+export function copyBackOf(rows: readonly ViewRow[]): CopyBack | null {
+  const edited = rows.filter(copiesBack);
+  if (edited.length !== 1) return null;
+  const row = edited[0];
+  if (row.kind === null || row.name === null || row.harness === null || row.scope === null) return null;
+  return { id: `${row.kind}:${row.name}@${row.harness}`, section: row.scope };
+}
+
 /** The act for a problem's rows. Install runs under the widest `applies` among them; a
  * Replace names its one row, or `@*` when it gathers every replaceable row of the item in
  * that section. None when no run applies them. */
@@ -233,7 +264,7 @@ function sectionProblem(section: ViewSection, view: View): Problem {
   const where = ["loadout.toml", namesLine(names), harnessesLine(harnesses)].filter((part) => part !== "").join(" · ");
   return { key: JSON.stringify([section.name, null, null, "not placed"]), item: JSON.stringify(["section", section.name]),
            section: section.name, kind: null, name: null, word: "not placed", sentence, where, fix, fixNote,
-           act: null, copy, harnesses, rows, refused: section };
+           act: null, copyBack: null, copy, harnesses, rows, refused: section };
 }
 
 /** Each problem, in order: by word (`changed` first), then section (Your items first, then
@@ -267,7 +298,8 @@ export function problemsOf(view: View): Problem[] {
     const { fix, act } = fixOf(kind, word, row, harnesses);
     out.push({ key, item: kind === "ignore" ? JSON.stringify(["ignore", row.name]) : itemKey(row.scope, row.kind, row.name),
                section: row.scope, kind: row.kind, name: row.name, word, sentence, where, fix, fixNote: null,
-               act: actOf(act, rows, view.rows), copy: null, harnesses, rows, refused: null });
+               act: actOf(act, rows, view.rows), copyBack: kind === "item" ? copyBackOf(rows) : null, copy: null,
+               harnesses, rows, refused: null });
   }
   for (const section of view.sections) {
     if (section.where !== "user" && section.refused !== null) out.push(sectionProblem(section, view));
@@ -292,18 +324,34 @@ export function verdictLine(problems: readonly Problem[]): string {
   return `${counted(items, "item")} and ${counted(sections, "section")} need you`;
 }
 
-/** Placed as the page draws it. */
+/** The line over the problems: `N placements need you`, a placement being one item for one
+ * harness, listed and not turned off, that isn't placed; the verdict's words when none is
+ * short and something else needs the user (a removal, an edited ignore file). */
+export function needsLine(problems: readonly Problem[], counts: readonly HarnessCount[]): string {
+  const short = counts.reduce((sum, count) => sum + count.listed - count.placed, 0);
+  if (problems.length === 0 || short === 0) return verdictLine(problems);
+  return `${counted(short, "placement")} ${short === 1 ? "needs" : "need"} you`;
+}
+
+/** The line under the problems: `The other N are placed as you chose`; null with nothing
+ * placed. */
+export function othersLine(counts: readonly HarnessCount[]): string | null {
+  const placed = counts.reduce((sum, count) => sum + count.placed, 0);
+  if (placed === 0) return null;
+  return placed === 1 ? "The other 1 is placed as you chose" : `The other ${placed} are placed as you chose`;
+}
+
+/** What needs you as the page draws it. */
 export interface PlacedView {
   verdict: string;
   /** The verdict is heavy: something needs the user. */
   heavy: boolean;
   problems: Problem[];
-  /** The counts line: at the verdict's right with nothing needing the user, else the dim line
-   * under the problems. */
-  counts: string;
+  /** The dim line under the problems; null with nothing needing the user. */
+  others: string | null;
   /** Where `Install all` sits: at the verdict's right when two or more problems' act is
-   * Install, else dim at the counts line's right. */
-  installAll: "verdict" | "counts";
+   * Install, else dim at the others line's right. */
+  installAll: "verdict" | "others";
 }
 
 /** Install all: a whole install. */
@@ -313,6 +361,7 @@ export function placedView(view: View, items: ItemsView = itemsView(view)): Plac
   const problems = problemsOf(view);
   const fine = problems.length === 0;
   const installs = problems.filter((p) => p.act?.verb === "install").length;
-  return { verdict: verdictLine(problems), heavy: !fine, problems,
-           counts: countsLine(harnessCounts(items), fine), installAll: installs >= 2 ? "verdict" : "counts" };
+  const counts = harnessCounts(items);
+  return { verdict: needsLine(problems, counts), heavy: !fine, problems,
+           others: fine ? null : othersLine(counts), installAll: installs >= 2 ? "verdict" : "others" };
 }

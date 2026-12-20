@@ -11,7 +11,7 @@ import pytest
 from moxi_dev.testing import timed_slack
 
 from moxi_sessions.api import testing as builders
-from moxi_usage import api, limits, readings
+from moxi_usage import api, limits, readings, windows
 from moxi_usage.readings import Reading
 
 from conftest import write_config
@@ -227,9 +227,81 @@ def test_the_main_windows_are_always_rows_and_say_why_they_are_empty():
     assert [(r.harness, r.label, r.state) for r in result.rows] == [
         ("claude", "5h", "unavailable"), ("claude", "7d", "unavailable"),
         ("claude", "7d opus", "fresh"),
-        ("codex", "5h", "unavailable"), ("codex", "7d", "unavailable")]
+        ("codex", "5h", "unavailable"), ("codex", "7d", "unavailable"),
+        ("muse", "7d", "unavailable"), ("grok", "7d", "unavailable"),
+        ("antigravity", "5h", "unavailable"), ("antigravity", "7d", "unavailable")]
     assert row(result, "codex", "5h").reason == ("no Codex reading of this window in the "
                                                  "last 8 days")
+
+
+@pytest.fixture
+def chooser(monkeypatch):
+    """A made-up harness that chooses its shorter window's length: main limit
+    `allowance`, a reader that gives `7d`, and a place in `CHOSEN_LENGTH`."""
+    monkeypatch.setitem(limits.MAIN_LIMIT, "chooser", "allowance")
+    monkeypatch.setitem(windows.READERS, "chooser", ("7d",))
+    monkeypatch.setattr(limits, "CHOSEN_LENGTH", frozenset({"chooser"}))
+    return "chooser"
+
+
+def allowance(harness, used, minutes, observed, *, seen=None, limit_id="allowance"):
+    slot = "weekly" if minutes == 10080 else "window"
+    return Reading(harness, limit_id, minutes, slot, used, NOW + DAY, observed, "command",
+                   seen_at=seen)
+
+
+def chooser_rows(harness, *found):
+    return [(r.label, r.used_percent) for r in limits.harness_rows(
+        harness, list(found), now=NOW, days=8, projection_minutes=60)]
+
+
+def test_a_chosen_length_with_a_length_is_one_row_labelled_by_it(chooser):
+    assert chooser_rows(chooser, allowance(chooser, 40.0, 10080, NOW - MIN),
+                        allowance(chooser, 8.0, 180, NOW - MIN)) == [
+        ("180m", 8.0), ("7d", 40.0)]
+
+
+def test_a_chosen_length_with_no_length_is_one_row_labelled_window(chooser):
+    assert chooser_rows(chooser, allowance(chooser, 40.0, 10080, NOW - MIN),
+                        allowance(chooser, 8.0, None, NOW - MIN)) == [
+        ("7d", 40.0), ("window", 8.0)]
+
+
+@pytest.mark.parametrize("older, newer, main_rows", [
+    (180, None, [("7d", 40.0), ("window", 9.0)]),
+    (None, 180, [("180m", 9.0), ("7d", 40.0)]),
+    (180, 300, [("5h", 9.0), ("7d", 40.0)]),
+    (300, 180, [("180m", 9.0), ("7d", 40.0)])])
+def test_a_chosen_length_shows_only_the_newest_readings_length(chooser, older, newer,
+                                                                main_rows):
+    found = (allowance(chooser, 40.0, 10080, NOW - MIN),
+             allowance(chooser, 20.0, older, NOW - HOUR),
+             allowance(chooser, 9.0, newer, NOW - 2 * MIN),
+             allowance(chooser, 3.0, 10080, NOW - MIN, limit_id="extra"))
+    assert chooser_rows(chooser, *found) == [*main_rows, ("7d extra", 3.0)]
+
+
+def test_a_chosen_length_reported_again_later_is_the_newest(chooser):
+    found = (allowance(chooser, 40.0, 10080, NOW - MIN),
+             allowance(chooser, 20.0, 180, NOW - HOUR, seen=NOW - MIN),
+             allowance(chooser, 9.0, 300, NOW - 30 * MIN))
+    assert chooser_rows(chooser, *found) == [("180m", 20.0), ("7d", 40.0)]
+
+
+def test_a_harness_that_does_not_choose_its_length_keeps_every_row(chooser, monkeypatch):
+    monkeypatch.setattr(limits, "CHOSEN_LENGTH", frozenset())
+    found = (allowance(chooser, 40.0, 10080, NOW - MIN),
+             allowance(chooser, 20.0, 180, NOW - HOUR),
+             allowance(chooser, 9.0, None, NOW - 2 * MIN))
+    assert chooser_rows(chooser, *found) == [("180m", 20.0), ("7d", 40.0),
+                                             ("window", 9.0)]
+
+
+def test_a_harness_that_chooses_its_length_has_a_main_limit_and_only_fixed_room_keys():
+    assert windows.CHOSEN_LENGTH <= windows.MAIN_LIMIT.keys()
+    assert {key for keys in windows.READERS.values() for key in keys} <= {"5h", "7d"}
+    assert all("5h" not in windows.READERS.get(harness, ())
+               for harness in windows.CHOSEN_LENGTH)
 
 
 def test_a_kind_with_no_duration_is_its_own_row_and_keeps_its_dollars():

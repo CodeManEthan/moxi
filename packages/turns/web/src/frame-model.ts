@@ -3,10 +3,11 @@
 // a failed read or a failed scan puts first, the groups, and the foot: the reach line and
 // the dim lines under it. Every string goes into the page as text, never as markup.
 
+import type { Times } from "/m/ui/client.js";
+
 import type { Failure, Reach, Session, SessionList } from "./feed.ts";
 import type { GroupView } from "./rows-model.ts";
-import { groupsOf, isWaiting, LOCAL, timeWord } from "./rows-model.ts";
-import type { Clock } from "./rows-model.ts";
+import { groupsOf, isWaiting } from "./rows-model.ts";
 
 // --- addresses ------------------------------------------------------------------------------
 
@@ -54,8 +55,8 @@ export interface ReachLine {
   after: string | null;
 }
 
-const BY_HAND = "Codex and OpenCode sessions started by hand don't.";
-const LAUNCHES = "Sessions Moxi launches in a terminal or a slot show here; other Codex and OpenCode sessions don't.";
+const BY_HAND = "Codex, OpenCode and Pi sessions started by hand don't.";
+const LAUNCHES = "Sessions Moxi launches in a terminal or a slot show here; other Codex, OpenCode and Pi sessions don't.";
 export const ABSENT = "Claude Code wasn't found when turns was installed, so its sessions can't show. Once it is installed, run this again: ";
 
 /**
@@ -84,12 +85,12 @@ export function reachLine(reach: Reach | null, launcher: boolean): ReachLine {
   const launched = (text: string): string => (reach?.codex === false
     ? text.replace("sessions Moxi launches", "Claude Code and OpenCode sessions Moxi launches")
       .replace("Sessions Moxi launches", "Claude Code and OpenCode sessions Moxi launches")
-      .replace("other Codex and OpenCode sessions", "Codex sessions and other OpenCode sessions")
+      .replace("other Codex, OpenCode and Pi sessions", "Codex sessions and other OpenCode and Pi sessions")
     : text);
   switch (claude) {
     case "start":
       return plain(launched("Interactive Claude Code sessions show here from their start, and sessions Moxi "
-                            + "launches in a terminal or a slot; other Codex and OpenCode sessions don't."));
+                            + "launches in a terminal or a slot; other Codex, OpenCode and Pi sessions don't."));
     case "setup":
       return { text: launched(`${LAUNCHES} Interactive Claude Code sessions started by hand can't show yet: run `),
                command: INSTALL_COMMAND, after: null };
@@ -164,9 +165,9 @@ export function failureWords(failure: Failure): string {
   return `turns' page server answered ${failure.status}.`;
 }
 
-/** The panel for the feed's data, the address, and whether launcher is installed. */
-export function frameOf(data: FeedState, address: Address, launcher: boolean, today: string,
-                        clock: Clock = LOCAL): Frame {
+/** The panel for the feed's data, the address, and whether launcher is installed, its
+ * times worded against `now`. */
+export function frameOf(data: FeedState, address: Address, launcher: boolean, now: number, times: Times): Frame {
   const value = data.value;
   const sessions: Session[] = value?.sessions ?? [];
   const frame: Frame = { state: "loading", alert: null, groups: [], empty: null, reach: null, notes: [], open: null };
@@ -183,7 +184,7 @@ export function frameOf(data: FeedState, address: Address, launcher: boolean, to
   const open = drawn.some((session) => session.key === address.key) ? address.key : null;
   if (data.failure !== null) {
     const lastRead = data.readAt === null || value === null
-      ? null : `Last read ${timeWord(data.readAt, today, clock)}. It may have changed since.`;
+      ? null : `Last read ${times.near(data.readAt, { now, words: true })}. It may have changed since.`;
     return { ...frame, state: "failed", groups, open: null,
              alert: { lead: ROUTE_FAILED, rest: failureWords(data.failure), lastRead } };
   }

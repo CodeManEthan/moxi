@@ -8,6 +8,7 @@ import type { Measure, Split } from "./chart-model.ts";
 import { COST_DAYS, countWords, DEFAULT_RANGE, rangeBy, rangeDays, rangeLabel, rangeMenu } from "./cost-model.ts";
 import type { Range } from "./cost-model.ts";
 import { addDays, daysFrom } from "./days.ts";
+import type { Clock } from "./days.ts";
 import type { DayRow, Lane, ModelRow, ProjectRow, Report } from "./feed.ts";
 import { filesByHarness } from "./frame-model.ts";
 import { heatSince } from "./heat-model.ts";
@@ -291,10 +292,10 @@ export function customRange(since: string, until: string): Range | null {
  * with more than one to choose, or when one is set: the harnesses are those whose lanes
  * hold files, the models those of the range under the other filters.
  */
-export function filterLine(facts: FilterFacts): FilterLine {
+export function filterLine(facts: FilterFacts, clock: Clock): FilterLine {
   const { state, today } = facts;
   const range: Menu = {
-    key: "range", label: "Range", value: rangeLabel(state.range, today), set: state.range.kind !== DEFAULT_RANGE.kind,
+    key: "range", label: "Range", value: rangeLabel(state.range, today, clock), set: state.range.kind !== DEFAULT_RANGE.kind,
     items: rangeMenu(state.range, facts.figures, facts.allTime).map((entry): MenuItem => ({
       ...entry, several: false, patch: entry.key === "custom" ? null : { range: { kind: entry.key } },
     })),

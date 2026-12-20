@@ -4,8 +4,11 @@
 //   div[data-part=prices]
 //     div[data-part=range-line]   the range menu (`select[data-part=range]`)
 //     form[data-part=custom]      the two days of a range of one's own, while it is picked
-//     p[data-part=unpriced]       the models of the range with no price, and what that
-//                                 leaves out of the total; absent with none
+//     div[data-part=unpriced-line]  absent while every model of the range has a price
+//       p[data-part=unpriced]     the models of the range with no price, and what that
+//                                 leaves out of the total
+//       button[data-act=add-price]  `Add a price for it` (or for each model by name),
+//                                 which opens the price form (`price-form.ts`)
 //     section[data-part=rates]    the range's models' prices per million tokens and where
 //                                 each came from
 //     section[data-part=models]   the range's models with their figures and how each was
@@ -21,6 +24,7 @@
 import { css, html, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
+import { times } from "/m/ui/client.js";
 import type { ApiResult } from "/m/ui/client.js";
 
 import type { Table } from "./chart-model.ts";
@@ -34,6 +38,7 @@ import {
   modelCosts, modelsHeading, MODELS_NOTE, pricesChoices, pricesModelsPath, PRICES_RANGE, pricesTermsPath, RATE_HEADS, rateRows,
   RATES_HEADING, RATES_NOTE, unpricedDaysPath, unpricedLine,
 } from "./prices-model.ts";
+import { addActs } from "./price-form-model.ts";
 import { choiceRange, CUSTOM, customDays } from "./projects-model.ts";
 import type { TabRangeKey } from "./projects-model.ts";
 import { modelsSection } from "./sections-model.ts";
@@ -49,8 +54,8 @@ const held = {
 };
 
 /** What the page lends the view: the day, whether the address asked for the Models table,
- * how a table is drawn, and the acts under the Models table with what one of them has
- * open. */
+ * how a table is drawn, the acts under the Models table with what one of them has open,
+ * and the act that opens the price form. */
 export interface PricesFacts {
   today: string;
   /** The address asked for the Models table. */
@@ -58,6 +63,9 @@ export interface PricesFacts {
   table(table: Table): unknown;
   acts: unknown;
   under: unknown;
+  /** Draws the act that opens the price form for a model, with its words; null where the
+   * page offers no acts. */
+  addPrice: ((model: string, label: string) => unknown) | null;
 }
 
 /** One of the tab's reads, with the path it was asked with. */
@@ -172,10 +180,10 @@ export class PricesTab {
     const { today } = facts;
     const range = held.range;
     const models = this.models();
-    const unpriced = unpricedLine(models, this.#dayRows(), range, today);
+    const unpriced = unpricedLine(models, this.#dayRows(), range, today, times);
     const rates = this.rates();
     const terms = this.terms();
-    const rows = rates === null ? null : rateRows(rates, modelCosts(models), today);
+    const rows = rates === null ? null : rateRows(rates, modelCosts(models), today, times);
     const left = terms === null ? 0 : pricesLeft(terms);
     const section = modelsSection(models);
     // A read of a new range shows the last range's answer, dimmed, until its own comes.
@@ -190,7 +198,11 @@ export class PricesTab {
     return html`<div class=${stale ? "prc stale" : "prc"} data-part="prices">
       <div class="prtop" data-part="range-line">${this.#range()}</div>
       ${held.custom || range.kind === "custom" ? this.#custom(today) : nothing}
-      ${unpriced === null ? nothing : html`<p class="unpriced" data-part="unpriced">${unpriced}</p>`}
+      ${unpriced === null ? nothing : html`<div class="unpriced" data-part="unpriced-line">
+        <p data-part="unpriced">${unpriced}</p>
+        ${facts.addPrice === null ? nothing
+          : addActs(models?.unpriced_models ?? []).map((act) => facts.addPrice?.(act.model, act.label))}
+      </div>`}
       <section data-part="rates">
         <p class="ph"><span class="b">${RATES_HEADING}</span> <span class="dim">${RATES_NOTE}</span></p>
         ${rows === null ? reading(this.#rates?.feed.loading ?? this.#terms?.feed.loading) : html`<div class="scroll"><table class="tbl"
@@ -205,7 +217,7 @@ export class PricesTab {
           : nothing}`}
       </section>
       <section data-part="models" ${ref(toModels)}>
-        <p class="ph"><span class="b">${modelsHeading(range, today)}</span> <span class="dim">${MODELS_NOTE}</span></p>
+        <p class="ph"><span class="b">${modelsHeading(range, today, times)}</span> <span class="dim">${MODELS_NOTE}</span></p>
         ${section === null ? reading(this.#models?.feed.loading) : facts.table(section.table)}
         <p class="para" data-part="paragraph">${PRICES_PARAGRAPH}</p>
         <p class="acts">${facts.acts}</p>
@@ -264,8 +276,10 @@ export const PRICES_STYLES = css`
   .prc .prtop { display: flex; margin: 0 0 12px; }
   .prc .prtop .prange { margin-left: 0; }
   .prc.stale section, .prc.stale .unpriced { opacity: 0.6; }
-  .prc .unpriced { margin: 0 0 16px; padding: 8px 12px; border-left: 3px solid var(--moxi-warn);
-                   background: var(--moxi-warn-soft); font-size: 14px; line-height: 20px; }
+  .prc .unpriced { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 16px; padding: 8px 12px;
+                   border-left: 3px solid var(--moxi-warn); background: var(--moxi-warn-soft); font-size: 14px;
+                   line-height: 20px; }
+  .prc .unpriced p { flex: 1 1 320px; min-width: 0; }
   .prc td.wrap { white-space: normal; }
   .prc .para { padding: 10px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
   .prc .acts { padding: 8px 0 0; font-size: 14px; line-height: 20px; }

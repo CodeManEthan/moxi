@@ -317,7 +317,11 @@ def test_no_token_and_a_wrong_token_get_401_before_any_tool_runs(serving, sessio
     for token in (None, "", tokens.mint(), "not a token at all"):
         status, headers, body = post(daemon, call("whoami"), token=token)
         assert status == 401, (token, body)
-        assert headers["www-authenticate"].startswith('Bearer error="invalid_token"')
+        challenge = headers["www-authenticate"]
+        assert challenge.startswith("Bearer ") and "resource_metadata=" in challenge
+        # mcp before 2.4 names the error for a request with no token as well.
+        if token:
+            assert 'error="invalid_token"' in challenge
     assert ran == []
 
 
@@ -629,13 +633,27 @@ def test_nothing_on_the_host_loop_uses_its_default_executor(serving, sessions):
 
 # ======================================================================= the host seam
 
+#: How a Windows named pipe's address starts; such an address is a name, not a file.
+PIPE_PREFIX = "\\\\.\\pipe\\"
+
+
+def address_there(address) -> bool:
+    """Whether the daemon's address is still there: its socket file, or on Windows its
+    pipe, asked by listing the pipes. A stat opens the pipe, which fails while its one
+    instance is busy."""
+    text = str(address)
+    if text.startswith(PIPE_PREFIX):
+        return text[len(PIPE_PREFIX):] in os.listdir(PIPE_PREFIX)
+    return os.path.exists(text)
+
+
 def test_the_endpoint_stops_before_the_daemon_socket_closes(serving):
     daemon = serving()
     seen = []
     real = daemon.mcp_endpoint.stop
 
     async def stop():
-        seen.append(daemon.socket_path.exists() and daemon.host._server.is_serving())
+        seen.append(address_there(daemon.socket_path) and daemon.host._server.is_serving())
         await real()
 
     daemon.host.stop_hook = stop
@@ -823,7 +841,7 @@ LIGHT = ("moxi_comms.daemon", "moxi_comms.cli", "moxi_comms.client",
          "moxi_comms.listeners", "moxi_comms.listener", "moxi_comms.reserved",
          "moxi_comms.module", "moxi_comms.mcp", "moxi_comms.mcp.tokens",
          "moxi_comms.adapters.session", "moxi_comms.adapters.claude_shim",
-         "moxi_comms.adapters.codex", "moxi_comms.adapters.opencode",
+         "moxi_comms.adapters.codex", "moxi_comms.adapters.opencode_hosted",
          "moxi_comms.api")
 
 

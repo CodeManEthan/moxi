@@ -182,7 +182,9 @@ def test_a_store_that_cant_be_read_refuses_with_its_reason_and_fix(demo, project
 def test_an_existing_path_wins_over_a_key_and_a_path_never_asks_projects(
         demo, projects, capsys, monkeypatch):
     alpha, beta = demo.repo("alpha-notes"), demo.repo("beta-code")
+    gamma = demo.repo("gamma-notes")
     projects.add("beta-code", alpha)
+    projects.add("gamma-key", gamma)
     calls = []
     real_get = projects.api.get
 
@@ -197,8 +199,8 @@ def test_an_existing_path_wins_over_a_key_and_a_path_never_asks_projects(
     assert calls == []
     assert pieces_of(beta) == {"demo/gate", "demo/lint"} and pieces_of(alpha) == set()
     # The spy is the one repo reaches: a key does go through it.
-    assert run(capsys, "git-hooks", "add", "BETA-CODE", "demo/gate")[0] == 0
-    assert calls == ["BETA-CODE"] and pieces_of(alpha) == {"demo/gate"}
+    assert run(capsys, "git-hooks", "add", "GAMMA-KEY", "demo/gate")[0] == 0
+    assert calls == ["GAMMA-KEY"] and pieces_of(gamma) == {"demo/gate"}
 
 
 @POSIX_ONLY
@@ -358,13 +360,14 @@ def _help(capsys, *argv: str) -> str:
 def projects_rows() -> list:
     from moxi_repo import checks
 
-    return [(r.state, r.detail, r.fix) for r in checks.rows() if r.name == "projects"]
+    return [(r.state, r.detail, r.fix, r.needs) for r in checks.rows()
+            if r.name == "projects"]
 
 
 @POSIX_ONLY
 def test_the_doctor_says_project_keys_are_on(demo, projects):
-    [(state, detail, fix)] = projects_rows()
-    assert state == "ok" and fix is None
+    [(state, detail, fix, needs)] = projects_rows()
+    assert state == "ok" and fix is None and needs is None
     assert detail == "project keys work in place of PATH (projects offers interface 1)"
 
 
@@ -405,8 +408,8 @@ def test_with_projects_absent_paths_work_and_help_names_the_install(
     assert code == 0 and str(alpha) in out
     assert err == ("repo: projects isn't installed, so --projects adds nothing; run: moxi "
                    "install projects\n")
-    [(state, detail, fix)] = projects_rows()
-    assert (state, fix) == ("off", "moxi install projects")
+    [(state, detail, fix, needs)] = projects_rows()
+    assert (state, fix, needs) == ("off", "moxi install projects", "projects")
     assert detail.startswith("project keys are off: ") and "projects" in detail[21:]
 
 
@@ -450,8 +453,9 @@ def test_a_projects_that_cant_serve_interface_1_is_off(demo, site, capsys, monke
     assert code == 2 and "no git work tree at alpha" in err
     help_text = " ".join(_help(capsys, "git-hooks", "list").split())
     assert "With projects installed (moxi install projects)" in help_text
-    [(state, detail, fix)] = projects_rows()
+    [(state, detail, fix, needs)] = projects_rows()
     assert state == "off" and fix == "moxi install projects"
+    assert needs is None  # installed, only broken: nothing to offer
     assert detail.startswith("project keys are off: ") and "projects" in detail[21:]
 
 

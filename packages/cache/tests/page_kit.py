@@ -1,6 +1,6 @@
 """What cache's tests through a test shell share: the clock records and the watcher's
-reading the shell's page server reads, the chip placed on the shell's document, and a
-short wait.
+reading the shell's page server reads, the chip placed on the shell's document, a time of
+day as the page shows it, and a short wait.
 
 A test shell keeps its files under a home of its own, so its page server reads its records
 from that home's runtime directory, never from the test's (`own_roots`) or the user's.
@@ -13,12 +13,24 @@ import os
 import time
 import weakref
 from collections.abc import Callable, Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 CLOCKS = "/m/cache/api/clocks"
 #: The shell's push channel carrying cache's topic.
 PUSH = "/m/ui/api/push?topics=cache.clocks"
+
+
+def shown_clock(at: float, zone: str, clock: str, *, seconds: bool = False) -> str:
+    """The time of day of `at` as the page shows it with the shell's root at `zone` and
+    `clock` (a `ui_times` arrangement's), to the minute or the second."""
+    moment = datetime.fromtimestamp(at, ZoneInfo(zone))
+    tail = f":{moment.second:02d}" if seconds else ""
+    if clock == "12-hour":
+        return f"{moment.hour % 12 or 12}:{moment.minute:02d}{tail} {'AM' if moment.hour < 12 else 'PM'}"
+    return f"{moment.hour:02d}:{moment.minute:02d}{tail}"
 
 
 def record_dir(shell: Any) -> Path:
@@ -145,7 +157,13 @@ _PLACE = """async (sessions) => {
 
 def place_chips(page: Any, *sessions: str, placed: bool = True) -> list[bool]:
     """Place a chip for each session on the shell's document in `page`, and return whether
-    each was placed. Unless `placed` is false, fail when one wasn't."""
+    each was placed. Unless `placed` is false, fail when one wasn't. The chips go in once
+    the shell has drawn its panel, which would put their host out of it."""
+    import pytest
+
+    settled = pytest.importorskip("moxi_ui.testing.browser").settled
+
+    settled(page)
     found = page.evaluate(_PLACE, list(sessions))
     if placed:
         assert all(found), f"the shell placed no chip for some of {sessions}: {found}"

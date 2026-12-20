@@ -25,10 +25,10 @@ from types import SimpleNamespace
 import pytest
 
 import moxi.store
-from moxi import modules
+from moxi import harnesses, modules, times
 from moxi.config import ConfigError
-from moxi_dev.testing import (change_time_settings, move_wall_clock, pin_machine_time,
-                              time_settings)
+from moxi_dev.testing import (assert_no_raw_times, change_time_settings, move_wall_clock,
+                              pin_machine_time, time_settings)
 from moxi_sessions import api as sessions
 from moxi_usage import index, limits, models, readings, reports, store
 from moxi_usage import connector
@@ -49,6 +49,16 @@ def at(text: str) -> float:
 #: The worked example's moment: 16:20 at UTC+02:00.
 NOW = at("2026-05-12T14:20:00")
 PLUS_2 = dt.timezone(dt.timedelta(hours=2))
+
+
+@pytest.fixture(autouse=True)
+def twenty_four_hour(monkeypatch):
+    """The machine's clock read as 24-hour and its zone as it is, so the text's times read
+    the same on any machine; a test that sets the time settings or pins the machine again
+    wins."""
+    shown = times.read()
+    pin_machine_time(monkeypatch, shown.zone_name, "24-hour",
+                     fell_back=shown.zone_source == times.FALLBACK)
 
 
 @pytest.fixture(autouse=True)
@@ -194,27 +204,34 @@ def rows_of(found):
 
 # --- the limits part ------------------------------------------------------------------
 
-def test_the_example_readings_give_four_whole_rows_with_their_codes_and_ages(env):
+def test_the_example_readings_give_every_whole_row_with_its_code_and_age(env):
     example_readings()
-    rows = rows_of(answer.limits_part(env, NOW))
+    rows = rows_of(answer.limits_part(env, NOW, tz=PLUS_2))
     assert rows[("claude", "plan", "5h")] == {
         "harness": "claude", "limit": "plan", "window": "5h", "window_minutes": 300,
         "state": "fresh", "why": None, "used_percent": 38.0,
         "resets_at": "2026-05-12T16:05:00Z", "resets_in_s": 6300,
         "full_at": None, "full_in_s": None,
-        "read_at": "2026-05-12T14:18:30Z", "read_age_s": 90, "stale": False}
+        "read_at": "2026-05-12T14:18:30Z", "read_age_s": 90,
+        "resets_at_shown": "18:05", "full_at_shown": None, "read_at_shown": "16:18",
+        "stale": False}
     assert rows[("claude", "plan", "7d")]["resets_in_s"] == 240000
     assert rows[("codex", "codex", "5h")] == {
         "harness": "codex", "limit": "codex", "window": "5h", "window_minutes": 300,
         "state": "reset", "why": "reset", "used_percent": None,
         "resets_at": "2026-05-12T07:40:00Z", "resets_in_s": None,
         "full_at": None, "full_in_s": None,
-        "read_at": "2026-05-12T03:10:00Z", "read_age_s": 40200, "stale": True}
+        "read_at": "2026-05-12T03:10:00Z", "read_age_s": 40200,
+        "resets_at_shown": "09:40", "full_at_shown": None, "read_at_shown": "05:10",
+        "stale": True}
     week = rows[("codex", "codex", "7d")]
     assert (week["state"], week["used_percent"], week["resets_in_s"], week["stale"]) == (
         "fresh", 22.0, 333600, True)
     assert list(rows) == [("claude", "plan", "5h"), ("claude", "plan", "7d"),
-                          ("codex", "codex", "5h"), ("codex", "codex", "7d")]
+                          ("codex", "codex", "5h"), ("codex", "codex", "7d"),
+                          ("muse", "allowance", "7d"), ("grok", "credits", "7d"),
+                          ("antigravity", "gemini", "5h"), ("antigravity", "gemini", "7d")]
+    assert rows[("grok", "credits", "7d")]["state"] == "unavailable"
 
 
 def test_a_window_no_longer_reported_has_its_code_and_words(env):
@@ -277,7 +294,9 @@ def test_a_fill_before_the_reset_gives_full_at_and_its_seconds(env):
 def test_an_empty_home_gives_no_reading_rows_and_no_error(env):
     rows = rows_of(answer.limits_part(env, NOW))
     assert set(rows) == {("claude", "plan", "5h"), ("claude", "plan", "7d"),
-                         ("codex", "codex", "5h"), ("codex", "codex", "7d")}
+                         ("codex", "codex", "5h"), ("codex", "codex", "7d"),
+                         ("muse", "allowance", "7d"), ("grok", "credits", "7d"),
+                         ("antigravity", "gemini", "5h"), ("antigravity", "gemini", "7d")}
     for row in rows.values():
         assert (row["state"], row["why"]) == ("unavailable", "no-reading")
         assert (row["read_at"], row["read_age_s"], row["stale"]) == (None, None, False)
@@ -380,7 +399,7 @@ def test_todays_cost_is_the_local_days_sum_with_its_bounds(env):
     example_index()
     today = answer.today_part(env, NOW, tz=PLUS_2)
     assert today == {
-        "day": "2026-05-12", "utc_offset": "+02:00",
+        "day": "2026-05-12", "day_shown": "May 12", "utc_offset": "+02:00",
         "starts_at": "2026-05-11T22:00:00Z", "ends_at": "2026-05-12T22:00:00Z",
         "cost_usd": 23.41, "complete": True, "unpriced_tokens": 0, "requests": 1812,
         "index": {"state": "ok", "last_pass_at": "2026-05-12T14:19:58Z", "age_s": 2,
@@ -438,8 +457,9 @@ def test_an_unpriced_model_makes_today_incomplete(env):
             today["requests"]) == (2.0, False, 500, 2)
 
 
-@pytest.mark.parametrize("version, state", [(-1, "old-version"), (999, "too-new")])
-def test_an_index_another_usage_wrote_gives_its_state(env, version, state):
+@pytest.mark.parametrize("version, state, done", [(-1, "old-version", "old-version"),
+                                                  (999, "too-new", "not-run")])
+def test_an_index_another_usage_wrote_gives_its_state(env, version, state, done):
     index_rows([request("r1", NOW - 60)])
     conn = store.open_index()
     target = store.INDEX_VERSION - 1 if version < 0 else version
@@ -447,7 +467,7 @@ def test_an_index_another_usage_wrote_gives_its_state(env, version, state):
     conn.close()
     today = answer.today_part(env, NOW)
     assert today["index"]["state"] == state
-    assert (today["cost_usd"], today["index"]["pass"]) == (None, "not-run")
+    assert (today["cost_usd"], today["index"]["pass"]) == (None, done)
 
 
 def test_a_daily_read_that_raises_gives_read_failed(env, monkeypatch, caplog):
@@ -469,13 +489,16 @@ jsonschema = pytest.importorskip("jsonschema")
 EXAMPLE_TEXT = """\
 Usage on this machine, from Moxi usage's records. Times are UTC+02:00.
 Claude, read 1 min ago: 5-hour 38% used, resets 18:05, in 1 h 45 min. Weekly 64% used, \
-resets Fri 15 May 11:00, in 2 d 18 h 40 min. Use since that reading, this chat's \
+resets Fri May 15 11:00, in 2 d 18 h 40 min. Use since that reading, this chat's \
 included, isn't counted.
 Codex, read 11 h 10 min ago, so it may be behind: 5-hour has reset since, at 09:40, and \
-hasn't been read since. Weekly 22% used, resets Sat 16 May 13:00, in 3 d 20 h 40 min.
-Today, 12 May: about $23.41 at API prices, an estimate. The index was brought up to date \
+hasn't been read since. Weekly 22% used, resets Sat May 16 13:00, in 3 d 20 h 40 min.
+Muse Code: no weekly reading in the last 8 days.
+Grok: no weekly reading in the last 8 days.
+Antigravity: no 5-hour reading in the last 8 days. No weekly reading in the last 8 days.
+Today, May 12: about $23.41 at API prices, an estimate. The index was brought up to date \
 just now.
-Dearest sessions today: Claude "Fix the login flow", $9.12; Codex "api", $4.80; Claude \
+Dearest sessions today: Claude Code "Fix the login flow", $9.12; Codex "api", $4.80; Claude Code \
 "Notes in draft.md", $3.05."""
 
 
@@ -487,7 +510,8 @@ def test_the_example_answer_validates_and_reads_with_its_sessions_and_text(env):
     value = found.structured
     assert value["now"] == "2026-05-12T14:20:00Z" and value["limits_off"] is None
     assert (value["history_days"], value["own_zone"]) == (8, False)
-    assert len(value["limits"]) == 4 and found.rows == 4
+    assert value["harness_names"]["grok"] == "Grok Build"
+    assert len(value["limits"]) == 8 and found.rows == 8
     assert (value["today"]["cost_usd"], value["today"]["requests"]) == (23.41, 1812)
     assert value["sessions_off"] is None and found.sessions == 3
     assert value["sessions"] == [
@@ -515,7 +539,11 @@ def test_an_empty_home_gets_a_plain_answer(env):
         "days.",
         "Codex: no 5-hour reading in the last 8 days. No weekly reading in the last 8 "
         "days.",
-        "Today, 12 May: usage has no token index yet, so there's no cost figure. moxi "
+        "Muse Code: no weekly reading in the last 8 days.",
+        "Grok: no weekly reading in the last 8 days.",
+        "Antigravity: no 5-hour reading in the last 8 days. No weekly reading in the last 8 "
+        "days.",
+        "Today, May 12: usage has no token index yet, so there's no cost figure. moxi "
         "usage index builds it."]
 
 
@@ -555,7 +583,7 @@ def test_another_limit_is_named_by_its_id_and_a_row_read_apart_says_its_age(env)
     put(claude(38.0, 300, NOW + 3600, NOW - 30),
         claude(71.9, 10080, NOW + 86400, NOW - 3000, limit_id="opus"))
     text = answer.build(env, now=NOW, tz=PLUS_2).text
-    assert ("Weekly opus 71% used, resets Wed 13 May 16:20, in 1 d (read 50 min ago, so "
+    assert ("Weekly opus 71% used, resets Wed May 13 16:20, in 1 d (read 50 min ago, so "
             "it may be behind).") in text
 
 
@@ -570,7 +598,7 @@ def test_an_index_another_usage_wrote_is_said(env, state, said):
     conn.execute(f"PRAGMA user_version = "
                  f"{store.INDEX_VERSION - 1 if state == 'old-version' else 999}")
     conn.close()
-    assert f"Today, 12 May: {said}" in answer.build(env, now=NOW, tz=PLUS_2).text
+    assert f"Today, May 12: {said}" in answer.build(env, now=NOW, tz=PLUS_2).text
 
 
 def test_a_readings_store_too_new_is_said(env):
@@ -585,7 +613,7 @@ def test_a_readings_store_too_new_is_said(env):
 
 def test_an_old_index_and_nothing_today_are_said(env):
     index_rows([request("old", NOW - 3 * 86400)], last_pass=NOW - 11100)
-    assert ("Today, 12 May: nothing has been used. The index was last brought up to date "
+    assert ("Today, May 12: nothing has been used. The index was last brought up to date "
             "3 h 5 min ago, so today's figure may be short.") in answer.build(
         env, now=NOW, tz=PLUS_2).text
 
@@ -613,12 +641,35 @@ def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
     assert utc.text.splitlines()[0].endswith("Times are UTC+00:00.")
     assert "resets 18:05" in plus.text and "resets 16:05" in utc.text
     assert "at 09:40" in plus.text and "at 07:40" in utc.text
-    assert plus.structured["limits"] == utc.structured["limits"]
+    assert machine_fields(plus.structured["limits"]) == machine_fields(
+        utc.structured["limits"])
     assert answer.text(json.loads(json.dumps(plus.structured))) == plus.text
     assert answer.text(json.loads(json.dumps(utc.structured))) == utc.text
     for value in _strings(plus.structured):
         if re.fullmatch(r"\d{4}-.*T.*", value):
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
+
+
+def machine_fields(rows):
+    """Rows without the fields that show their times to a person."""
+    return [{key: field for key, field in row.items() if not key.endswith("_shown")}
+            for row in rows]
+
+
+def test_a_named_zones_times_are_shown_in_the_settings_clock(env):
+    time_settings("America/Chicago", "12-hour")
+    example_readings()
+    example_index()
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    claude_5h = found.structured["limits"][0]
+    assert (claude_5h["resets_at"], claude_5h["resets_at_shown"]) == (
+        "2026-05-12T16:05:00Z", "6:05 PM")
+    assert "resets 6:05 PM, in 1 h 45 min" in found.text
+    assert "resets Fri May 15 11:00 AM" in found.text
+    assert "at 9:40 AM, and hasn't been read since" in found.text
+    assert found.structured["today"]["day_shown"] == "May 12"
+    assert_no_raw_times(found.text.split("\n", 1)[1], "12-hour")
 
 
 @pytest.fixture
@@ -657,7 +708,7 @@ def test_a_time_past_a_daylight_saving_change_prints_at_its_own_offset(env, mach
     found = answer.build(env, now=now)
     assert (found.structured["zone"], found.structured["utc_offset"]) == (
         "America/Chicago", "-05:00")
-    assert "resets Mon 2 Nov 10:05" in found.text
+    assert "resets Mon Nov 2 10:05" in found.text
 
 
 def test_where_the_core_has_only_a_fixed_offset_the_machines_own_zone_is_named(
@@ -704,23 +755,15 @@ def test_a_zone_with_no_key_or_name_is_named_by_its_offset():
     assert answer.zone_name(moment) == "UTC-03:00"
 
 
-def test_text_uses_a_value_offset_when_a_zone_name_has_different_rules(env):
+def test_the_text_repeats_the_times_written_into_the_value(env):
     example_readings()
     example_index()
-    source = answer.build(env, now=NOW, tz=PLUS_2).structured
-
-    def rendered(zone, offset, now, reset):
-        value = json.loads(json.dumps(source))
-        value.update(now=now, zone=zone, utc_offset=offset, own_zone=False)
-        value["limits"][0]["resets_at"] = reset
-        return answer.text(value)
-
-    assert "resets 17:05" in rendered(
-        "CET", "+01:00", "2026-07-12T00:00:00Z", "2026-07-12T16:05:00Z")
-    assert "resets Mon 13 Jul 02:05" in rendered(
-        "EST", "+10:00", "2026-07-12T00:00:00Z", "2026-07-12T16:05:00Z")
-    assert "resets 11:05" in rendered(
-        "America/Chicago", "-06:00", "2026-11-02T16:00:00Z", "2026-11-02T17:05:00Z")
+    value = json.loads(json.dumps(answer.build(env, now=NOW, tz=PLUS_2).structured))
+    value["limits"][0]["resets_at_shown"] = "the reset"
+    value["today"]["day_shown"] = "the day"
+    said = answer.text(value)
+    assert "resets the reset, in 1 h 45 min" in said
+    assert "Today, the day: " in said
 
 
 # --- the strings rule -----------------------------------------------------------------
@@ -731,10 +774,15 @@ TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 PLANTED = ("/home/someone/private", "/srv/projects/acme-secret", "Fix the payroll leak",
            "model-xyz-secret", TOKEN)
 FIXED = {"claude", "codex", "fresh", "reset", "unavailable", "5h", "7d", "other",
+         *(facts.display_name for facts in harnesses.built_in().values()),
          *answer.WHYS, *answer.INDEX_STATES, *answer.PASSES}
 PATTERNS = [re.compile(p) for p in (
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", r"\d{4}-\d{2}-\d{2}", r"[+-]\d{2}:\d{2}",
-    r"[a-z0-9_]{1,32}", r"\d+m")]
+    r"[a-z0-9_]{1,32}", r"\d+m",
+    # A time or day as the shared formatter shows it.
+    r"(?:(?:[A-Z][a-z]{2} )?[A-Z][a-z]{2} \d{1,2} |\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2}"
+    r"(?: [AP]M)?",
+    r"[A-Z][a-z]{2} \d{1,2}")]
 
 
 #: The fields that hold redacted text from records, which the sessions tests check.
@@ -905,20 +953,37 @@ def test_a_call_answers_the_whole_answer_and_logs_its_fields(env):
     assert not result.is_error
     assert result.text == EXAMPLE_TEXT
     jsonschema.validate(result.structured, answer.OUTPUT)
-    assert fields == {"refusal": None, "rows": 4, "index_pass": "not-needed",
+    assert fields == {"refusal": None, "rows": 8, "index_pass": "not-needed",
                       "sessions": 3}
     assert HOST.refused_field(fields) is None
     assert not set(fields) & HOST.HOST_FIELDS
 
 
-def test_a_default_zone_render_stays_with_the_value_under_changed_settings(env):
-    time_settings("Asia/Kolkata", "24-hour")
+@pytest.mark.parametrize("set_by, clock, said", [
+    ("settings", "24-hour", ["resets 21:35, in", "resets Fri May 15 14:30, in",
+                             "at 13:10, and"]),
+    ("settings", "12-hour", ["resets 9:35 PM, in", "resets Fri May 15 2:30 PM, in",
+                             "at 1:10 PM, and"]),
+    ("machine", "24-hour", ["resets 21:35, in", "resets Fri May 15 14:30, in",
+                            "at 13:10, and"]),
+    ("machine", "12-hour", ["resets 9:35 PM, in", "resets Fri May 15 2:30 PM, in",
+                            "at 1:10 PM, and"]),
+])
+def test_a_default_zone_render_stays_with_the_value_under_changed_settings(
+        env, monkeypatch, set_by, clock, said):
+    if set_by == "settings":
+        time_settings("Asia/Kolkata", clock)
+    else:
+        pin_machine_time(monkeypatch, "Asia/Kolkata", clock)
     example_readings()
     example_index()
     _usage, provider = started(env, tz=None)
     result, _fields = call(provider)
     assert result.text.splitlines()[0].endswith("Times are this machine's, UTC+05:30.")
-    assert "resets 21:35" in result.text
+    for words in said:
+        assert words in result.text
+    assert "\nToday, May 12: " in result.text
+    assert_no_raw_times(result.text.split("\n", 1)[1], clock)
 
 
 def test_a_config_usage_cant_read_refuses_usage_config(env):
@@ -1099,7 +1164,10 @@ def test_the_real_pass_runs_in_a_child_and_the_test_never_takes_the_index_lock(
     assert result.structured["today"]["index"]["age_s"] <= answer.STALE_S
     assert "The index was brought up to date" in result.text
     (proc,) = children
-    assert proc.args[:4] == [sys.executable, "-I", "-m", "moxi_usage.connector.child"]
+    args = list(proc.args)
+    if args[1:2] == ["-X"] and args[2].startswith("pycache_prefix="):
+        del args[1:3]
+    assert args[:4] == [sys.executable, "-I", "-m", "moxi_usage.connector.child"]
     assert proc.pid != os.getpid() and proc.returncode == 0
     assert store.lock_path() not in locked
 
@@ -1286,6 +1354,26 @@ def test_a_child_that_ignores_terminate_is_killed_and_gives_cut(env, children):
     assert proc.returncode == -signal.SIGKILL
 
 
+def test_a_cut_childs_warning_names_its_last_step(env, children, caplog):
+    stale_index()
+    source = ('sys.stderr.write(f"index pass child: imports done at 0.000 s '
+              'wall {time.time():.3f}\\n")\n'
+              "sys.stderr.flush()\n" + SLEEPS)
+    assert judged(env, source) == "cut"
+    assert all(proc.returncode is not None for proc in children)
+    assert "was ended; last step: index pass child: imports done" in caplog.text
+    age = re.search(r"first step at (\d+\.\d{3}) s", caplog.text)
+    assert age is not None
+    assert 0 <= float(age.group(1)) < 5
+
+
+def test_a_cut_child_that_wrote_no_step_says_so_in_the_warning(env, children, caplog):
+    stale_index()
+    assert judged(env, SLEEPS) == "cut"
+    assert all(proc.returncode is not None for proc in children)
+    assert "the child wrote none (it never reached main)" in caplog.text
+
+
 def test_a_child_ended_after_it_printed_its_line_is_still_cut(env, children):
     stale_index()
     assert judged(env, f'print("ran", flush=True)\n{SLEEPS}') == "cut"
@@ -1299,7 +1387,24 @@ def test_a_child_ended_after_the_passs_final_write_leaves_a_current_valid_index(
               "index.pass_(env=dict(os.environ), wait=0, workers=1)\n"
               f'print("ran", flush=True)\n{SLEEPS}')
     before = time.time()
-    assert judged(env, source, grace_s=3) == "cut"
+    deadline = time.monotonic()
+    reads = 0
+
+    def after_pass():
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return deadline
+        (child,) = children
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == b"ran"
+        return deadline + 3
+
+    lock = threading.Lock()
+    run = functools.partial(answer.run_pass, deadline=deadline, timer=after_pass,
+                            command=stand_in(source), grace_s=3)
+    assert answer.pass_step(env, NOW, lock=lock, run=run) == "cut"
+    assert lock.acquire(blocking=False)
     assert all(proc.returncode is not None for proc in children)
     assert answer.last_pass(env) >= before
     conn = store.connect(env=env, create=False)
@@ -1363,7 +1468,18 @@ def child_out(monkeypatch, capsys):
 
 
 def test_the_child_runs_the_pass_with_no_wait_no_pool_and_its_own_env(child_out, env):
-    assert child_out(index.PassResult(), "30") == (0, "ran\n", "")
+    before = time.time()
+    status, out, err = child_out(index.PassResult(), "30")
+    after = time.time()
+    assert (status, out) == (0, "ran\n")
+    assert [re.sub(r" at .*", "", line) for line in err.splitlines()] == [
+        "index pass child: started", "index pass child: imports done",
+        "index pass child: pass begun", "index pass child: pass ended"]
+    assert all(re.fullmatch(r"index pass child: .+ at \d+\.\d{3} s wall \d+\.\d{3}", line)
+               for line in err.splitlines())
+    walls = [float(line.rsplit(" wall ", 1)[1]) for line in err.splitlines()]
+    assert walls == sorted(walls)
+    assert before - 1 <= walls[0] <= after + 1
     (kw,) = child_out.calls
     assert (kw["wait"], kw["workers"], kw["env"]) == (0, 1, dict(os.environ))
     assert set(kw) == {"env", "wait", "workers", "cancel"}
@@ -1393,23 +1509,27 @@ def test_the_child_refuses_an_argument_that_is_not_seconds(child_out, args):
     assert child_out.calls == []
 
 
-@pytest.mark.parametrize("older", [False, True])
-def test_no_index_or_an_older_one_gives_not_run_and_builds_nothing(env, fake_run, older):
-    if older:
-        stale_index()
-        conn = store.open_index()
-        conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
-        conn.close()
+def test_no_index_gives_not_run_and_builds_nothing(env, fake_run):
     _usage, provider = started(env, run_pass=fake_run)
     result, fields = call(provider)
     assert pass_of(result) == fields["index_pass"] == "not-run"
     assert fake_run.calls == []
-    if older:
-        conn = store.connect(env=env, create=False)
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.INDEX_VERSION - 1
-        conn.close()
-    else:
-        assert not store.index_path(env).exists()
+    assert not store.index_path(env).exists()
+
+
+def test_refresh_usage_names_an_old_version_index(env, fake_run):
+    stale_index()
+    conn = store.open_index()
+    conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
+    conn.close()
+    _usage, provider = started(env, run_pass=fake_run)
+    result, fields = call(provider)
+    assert pass_of(result) == fields["index_pass"] == "old-version"
+    assert result.structured["today"]["index"]["state"] == "old-version"
+    assert fake_run.calls == []
+    conn = store.connect(env=env, create=False)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store.INDEX_VERSION - 1
+    conn.close()
 
 
 # --- today's dearest sessions ---------------------------------------------------------
@@ -1476,7 +1596,7 @@ def test_with_no_redaction_the_sessions_are_left_out_and_the_rest_goes_out(env,
     value = result.structured
     jsonschema.validate(value, answer.OUTPUT)
     assert (value["sessions"], value["sessions_off"]) == (None, "redaction-off")
-    assert value["today"]["cost_usd"] == 23.41 and len(value["limits"]) == 4
+    assert value["today"]["cost_usd"] == 23.41 and len(value["limits"]) == 8
     assert fields["sessions"] == 0
     assert result.text.splitlines()[-1] == (
         "Today's dearest sessions aren't named: secrets can't be checked right now. moxi "
@@ -1540,7 +1660,7 @@ def test_a_session_row_that_raises_gives_read_failed_and_the_rest_goes_out(env, 
     jsonschema.validate(found.structured, answer.OUTPUT)
     value = found.structured
     assert (value["sessions"], value["sessions_off"]) == (None, "read-failed")
-    assert len(value["limits"]) == 4 and value["today"]["cost_usd"] == 23.41
+    assert len(value["limits"]) == 8 and value["today"]["cost_usd"] == 23.41
     assert "sessions could not be built" in caplog.text
     assert "/home/you" not in found.text + json.dumps(value)
     assert found.text.splitlines()[-1].startswith("Today's dearest sessions couldn't be read")
@@ -1578,4 +1698,40 @@ def test_an_incomplete_session_says_at_least(env):
     found = answer.build(env, now=NOW, tz=PLUS_2)
     (row,) = found.structured["sessions"]
     assert (row["complete"], row["cost_usd"], row["requests"]) == (False, 1.0, 3)
-    assert found.text.splitlines()[-1] == "Dearest sessions today: Claude, at least $1.00."
+    assert found.text.splitlines()[-1] == "Dearest sessions today: Claude Code, at least $1.00."
+
+
+def test_dearest_sessions_use_table_names_and_raw_fallback(env):
+    from moxi import config
+
+    config.add_item("moxi", "harnesses", {"name": "copilot",
+                                            "display_name": "Copilot CLI"}, by="test")
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    names = found.structured["harness_names"]
+    assert [names[name] for name in ("claude", "codex", "opencode", "grok", "copilot")] == [
+        "Claude Code", "Codex", "OpenCode", "Grok Build", "Copilot CLI"]
+    rows = [dict(harness=name, name=None, folder=None, complete=True, cost_usd=1.0)
+            for name in ("grok", "copilot", "unlisted")]
+    assert answer.sessions_text(rows, None, names) == (
+        "Dearest sessions today: Grok Build, $1.00; Copilot CLI, $1.00; unlisted, $1.00.")
+
+
+def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
+    """Its tools and section are the same whatever the grant, so it says `identity="none"`
+    to a host offering interface 8, and says nothing to an older one."""
+    import importlib
+    from types import SimpleNamespace
+
+    from moxi import modules as moxi_modules
+
+    provider_module = importlib.import_module("moxi_usage.connector")
+
+    def provider():
+        got = provider_module.build()
+        return got[1] if isinstance(got, tuple) else got
+
+    assert provider().identity == "none"
+    real = moxi_modules.load
+    monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
+        SimpleNamespace(ok=False) if interface == 8 else real(name, interface=interface)))
+    assert provider().identity is None

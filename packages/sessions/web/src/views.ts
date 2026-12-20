@@ -2,17 +2,25 @@
 // no DOM so the Node tests can read it. Every string here goes into the page as text.
 
 import type { Entry, Failure, Header, Listing, Row, WindowAnswer } from "./feed.ts";
+import { displayName } from "./harness-names.ts";
+import type { Times } from "/m/ui/client.js";
 
 /** The harnesses whose sessions the page reads. */
-export const HARNESSES = ["claude", "codex", "opencode"] as const;
+export const HARNESSES = ["claude", "codex", "opencode", "muse", "grok", "antigravity", "pi"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 /** Each harness's name as the page shows it. */
 export const HARNESS_LABELS: Record<Harness, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
+  get claude() { return displayName("claude"); },
+  get codex() { return displayName("codex"); },
+  get opencode() { return displayName("opencode"); },
+  get muse() { return displayName("muse"); },
+  get grok() { return displayName("grok"); },
+  get antigravity() { return displayName("antigravity"); },
+  get pi() { return displayName("pi"); },
 };
+
+export const harnessLabel = (name: string): string => displayName(name);
 
 /** A message's text is shown up to this many characters until it is expanded. */
 export const CUT = 2000;
@@ -51,7 +59,8 @@ export const UNKNOWN_ROUTE = "There is no such view here. Find the session in th
 /** The line for a route that names an agent under a harness whose subagents are sessions
  * of their own. */
 export const AGENT_ONLY_CLAUDE = "Only a Claude Code subagent opens under its parent's session. "
-  + "An OpenCode or Codex subagent is a session of its own: open it by its own id.";
+  + "An OpenCode or Codex subagent is a session of its own: open it by its own id. "
+  + "Grok Build subagents are not supported yet.";
 
 /** The route `route` (the part of the URL after `/m/sessions/`) names: `""` for the
  * list, `<harness>/<session>`, or `claude/<session>/<agent>`. Each part is
@@ -111,15 +120,6 @@ export function fmtBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const two = (n: number): string => String(n).padStart(2, "0");
-
-/** Epoch seconds as this browser's local `YYYY-MM-DD HH:MM:SS`. */
-export function fmtTime(epoch: number): string {
-  const d = new Date(epoch * 1000);
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} `
-    + `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
-}
-
 /** A duration in milliseconds: `850 ms`, `1.2 s`, `3 min 4 s`. */
 export function fmtDuration(ms: number): string {
   if (ms < 1000) return `${ms} ms`;
@@ -145,7 +145,7 @@ export interface Field {
 /** The header's lines for an answer: harness, id, agent, title, directory, last activity,
  * version, parent, entrypoint and the file read. A value the harness did not say is left
  * out. */
-export function headerFields(answer: WindowAnswer): Field[] {
+export function headerFields(answer: WindowAnswer, times: Times): Field[] {
   const header: Header = answer.header;
   const fields: Field[] = [
     { name: "harness", label: "Harness", value: isHarness(answer.harness) ? HARNESS_LABELS[answer.harness] : answer.harness, code: false },
@@ -160,12 +160,21 @@ export function headerFields(answer: WindowAnswer): Field[] {
   text("title", "Title", false);
   text("cwd", "Directory", true);
   fields.push({ name: "last_activity", label: "Last activity",
-                value: answer.last_activity !== null ? fmtTime(answer.last_activity) : "none in these turns", code: false });
+                value: answer.last_activity !== null ? times.moment(answer.last_activity, { showSeconds: true }) : "none in these turns", code: false });
   text("version", "Version", false);
   text("parent", "Parent session", true);
   text("entrypoint", "Entrypoint", false);
   fields.push({ name: "path", label: "Read from", value: answer.path ?? HIDDEN, code: true });
   return fields;
+}
+
+/** The session `target` is a subagent or child of, as its header names it: the parent
+ * session itself for a Claude Code subagent, else the header's `parent`; null where the
+ * header names none or names it as hidden. */
+export function parentOf(answer: WindowAnswer, target: Target): Target | null {
+  if (target.agent !== null) return { ...target, agent: null };
+  const parent = answer.header.parent;
+  return typeof parent === "string" && parent !== "" ? { harness: target.harness, session: parent, agent: null } : null;
 }
 
 /** The view's heading: the session's title, else its harness and id. */

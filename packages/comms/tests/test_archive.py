@@ -13,7 +13,7 @@ import json
 import sqlite3
 
 import pytest
-from conftest import wait_until, write_config
+from conftest import same_history_lines, wait_until, write_config
 
 from moxi_comms import archive, directory
 from moxi_comms.client import DaemonClient, DaemonError
@@ -21,6 +21,7 @@ from moxi_comms.mcp import tools as mcp_tools
 from moxi_comms.paths import comms_db, daemon_socket
 from moxi_comms.store import books
 from moxi_comms.store.schema import ID_BASE
+from moxi_dev.testing import toml_string
 
 #: The older record's ids: one the store had already used when the counter moved (so
 #: it is reached through history only), two above it, and the counter's last id.
@@ -105,7 +106,7 @@ def older(tmp_path):
     older_dir = tmp_path / "older-comms"
     older_dir.mkdir()
     record, identities = _build(older_dir)
-    write_config(None, f'[archive]\nrecord = "{record}"\nidentities = "{identities}"\n')
+    write_config(None, f'[archive]\nrecord = {toml_string(record)}\nidentities = {toml_string(identities)}\n')
     before = _fingerprint(older_dir)
     yield older_dir
     assert _fingerprint(older_dir) == before, "the older files are never changed"
@@ -170,7 +171,7 @@ def test_the_history_tool_reads_the_same_record_as_the_verb(older, rig):
     assert newest["text"] == "a new one" and newest["state"] != "archived"
     code, out = rig.cli(["history", "planner@proj-a", "--limit", "20"])
     assert code == 0, out
-    assert got.content[0].text.splitlines() == out.splitlines()
+    assert same_history_lines(got.content[0].text, out)
 
 
 def test_the_history_tool_pages_back_to_the_older_record_with_skip(older, rig):

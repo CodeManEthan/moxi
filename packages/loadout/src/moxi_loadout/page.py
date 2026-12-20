@@ -3,7 +3,8 @@
     GET  /api/status      every item's state for each harness, as `moxi loadout status
                           --json` prints it
     GET  /api/view        everything the page's items draw, from the one plan `status`
-                          builds: its rows, the sections, the items and the global file
+                          builds: its rows, the sections, the items, the global file and
+                          the skills Codex brings itself
     GET  /api/list        every item each section lists, and the sections, as `moxi
                           loadout list --json` gives the items
     GET  /api/global      the global mode, and what the next install makes of each global
@@ -11,6 +12,9 @@
     GET  /api/folder      the loadout folder: its files git hasn't committed, the skills
                           and agents in it no section lists, and whether a commit installs
                           it again
+    GET  /api/items       each listed item's description and git facts, and the strays
+    GET  /api/item        one listed item, global instructions or stray to read
+    GET  /api/kept        copies page jobs kept that still exist
     GET  /api/replace-preview  what a Replace of one row would do: the case, the diff,
                           where the copy goes, what the diff leaves out
     GET  /api/projects    the projects a project section can name by key
@@ -27,6 +31,10 @@
     POST /api/replace     `moxi loadout install --replace ID [--user | --project P]`, as
                           the job the page names (202)
     POST /api/global-remove  `moxi loadout global remove`, as the job the page names (202)
+    POST /api/take        `moxi loadout take PATH`, as the job the page names (202)
+    POST /api/kept-dismiss  forget one kept line without touching its copy
+    POST /api/copy-back   `moxi loadout copy-back ID [--user | --project P]`, as the job the
+                          page names (202)
 
 **An act from the page does what the same verb does in the user's terminal, or refuses
 before writing.** Every act starts a page job (`moxi_loadout.pagejob`), which runs the
@@ -35,8 +43,8 @@ job's status path, `/api/job?job=<id>`. The page server's threads never install.
 reads run here, take no lock and bound every git call as the doctor does.
 
 `global mode off` is the same command as `global remove`, so the page reaches it only
-through `/api/global-remove`. That act and `/api/replace` carry a `job`, the id the page
-mints for each press, so a repeat of the press finds the job it started.
+through `/api/global-remove`. That act, `/api/replace` and `/api/copy-back` carry a `job`,
+the id the page mints for each press, so a repeat of the press finds the job it started.
 
 Every value that can hold a path carries a mark: a file or a target is `path`, and a
 sentence, a section's name or an item's source that can name a path is `redact`. Only the
@@ -86,6 +94,7 @@ _SAYS = lb.Out("string", mark="redact")
 _MAYBE_SAYS = lb.Out("string", mark="redact", nullable=True)
 _PATH = lb.Out("string", mark="path")
 _MAYBE_PATH = lb.Out("string", mark="path", nullable=True)
+_SCRUB = lb.Out("string", mark="scrub")
 _LINES = lb.Out("list", items=_SAYS)
 #: Why a read has nothing to show (a manifest, ledger or config that can't be read), or
 #: null when it reads.
@@ -142,11 +151,18 @@ KEPT = lb.Out("table", items={
     "back": _SAYS,
 })
 
+#: One skill Codex brings itself, under `skills/.system` in Codex's home: its `name` (the
+#: folder's), the folder's `path`, and the `description` its `SKILL.md` gives, null when
+#: it gives none that reads.
+CODEX_SKILL = lb.Out("table", items={"name": _TEXT, "path": _PATH,
+                                     "description": _MAYBE_SAYS})
+
 #: What a run came to, as `--json` prints it: its rows, the lines said on the way, notes,
 #: the counts, the exit code, what it kept (none for `status`), and, for `status`, the
 #: git hook's record of a failed reinstall, `{at, text}`, while it stands (else null),
-#: and the strays, each entry of a harness folder loadout places into that no placement
-#: holds, with its `path`, `harness` and `kind` (none for an install).
+#: the strays, each entry of a harness folder loadout places into that no placement
+#: holds, with its `path`, `harness` and `kind`, and the skills Codex brings itself
+#: (none of either for an install that writes; a dry run gives both, as `status` does).
 OUTCOME = {
     "rows": lb.Out("list", items=ROW),
     "lines": _LINES,
@@ -157,6 +173,7 @@ OUTCOME = {
     "reinstall_failed": lb.Out("table", items={"at": _TEXT, "text": _SAYS}, nullable=True),
     "strays": lb.Out("list", items=lb.Out("table", items={"path": _PATH, "harness": _TEXT,
                                                           "kind": _TEXT})),
+    "codex_skills": lb.Out("list", items=CODEX_SKILL),
 }
 
 #: One item a section lists: `harnesses` null for every harness; `source` a path, `module
@@ -241,11 +258,57 @@ VIEW_ITEM = lb.Out("table", items={
 })
 
 #: A note on one item for one harness: `code` one of `trust` (Codex runs a new hook only
-#: once trusted), `unconfirmed` (no run has confirmed the harness reads it as loadout
-#: writes it), `no-hooks` (OpenCode takes no hooks), `writes-nothing` (loadout writes
-#: nothing for that harness).
+#: once trusted), `agents-off` (Codex's agents switch is off), `unconfirmed` (no run has
+#: confirmed the harness reads it as loadout writes it), `no-hooks` (OpenCode takes no
+#: hooks), `writes-nothing` (loadout writes nothing for that harness).
 ITEM_NOTE = lb.Out("table", items={"kind": _TEXT, "name": _TEXT, "harness": _TEXT,
                                    "code": _TEXT})
+
+#: One item's shelf facts. Names stay plain because names show on the phone; descriptions
+#: and a path-shaped section are redacted there.
+ITEM_SUMMARY = lb.Out("table", items={
+    "scope": _SAYS, "kind": _TEXT, "name": _TEXT, "description": _MAYBE_SAYS,
+    "description_chars": lb.Out("int"), "changed_at": _MAYBE,
+    "uncommitted": lb.Out("bool"),
+})
+STRAY_SUMMARY = lb.Out("table", items={
+    "harness": _TEXT, "kind": _TEXT, "name": _TEXT, "path": _PATH,
+    "description": _MAYBE_SAYS, "description_chars": lb.Out("int"),
+})
+ITEMS = {"problem": _PROBLEM, "items": lb.Out("list", items=ITEM_SUMMARY),
+         "strays": lb.Out("list", items=STRAY_SUMMARY)}
+
+ITEM_FILE = lb.Out("table", items={"path": _PATH, "size_bytes": lb.Out("int")})
+#: A document's or form's `syntax` is `toml` for a `.toml` file (a Codex agent), else
+#: `markdown`; the page shows TOML as it is and renders Markdown.
+ITEM_FORM = lb.Out("table", items={
+    "harness": _TEXT, "form": _MAYBE, "state": _TEXT, "reason": _SAYS,
+    "target": _MAYBE_PATH, "text": lb.Out("string", mark="redact", nullable=True),
+    "text_truncated": lb.Out("bool"), "syntax": _TEXT,
+    "losses": lb.Out("list", items=_SAYS),
+})
+ITEM_PART = lb.Out("table", items={
+    "harness": _TEXT, "paths": lb.Out("list", items=_PATH),
+    "text": lb.Out("string", mark="redact"), "text_truncated": lb.Out("bool"),
+})
+ITEM_COMMIT = lb.Out("table", items={"at": _TEXT, "subject": _SAYS})
+ITEM_DETAIL = {
+    "section": _SAYS, "kind": _TEXT, "name": _TEXT, "description": _MAYBE_SAYS,
+    "description_chars": lb.Out("int"),
+    "text": lb.Out("string", mark="redact", nullable=True),
+    "text_truncated": lb.Out("bool"), "syntax": _TEXT,
+    "files": lb.Out("list", items=ITEM_FILE),
+    "more_files": lb.Out("int"), "forms": lb.Out("list", items=ITEM_FORM),
+    "parts": lb.Out("list", items=ITEM_PART),
+    "commits": lb.Out("list", items=ITEM_COMMIT), "older_commits": lb.Out("int"),
+}
+
+#: Kept lines use `scrub` for the way back: the phone may keep harmless words while
+#: removing private paths. Job outcomes retain their older, stronger redaction mark.
+KEPT_LINE = lb.Out("table", items={
+    "target": _PATH, "copy": _PATH, "how": _TEXT, "id": _MAYBE_SAYS, "back": _SCRUB,
+})
+KEPT_LINES = {"kept": lb.Out("list", items=KEPT_LINE)}
 
 #: The global file as the view gives it: `/api/global`'s, with `source`, the folder's
 #: global text (null when the manifest names none), and each file's `form`, what loadout
@@ -266,9 +329,10 @@ VIEW_GLOBAL = lb.Out("table", items={
 #: ones and any other something stands in), each in that order; `resolved_all`, whether
 #: every section resolved; the `sections` and `items` as
 #: `/api/list` gives them, with what the view adds; the notes on each item for each
-#: harness (`item_notes`); and `global` as `/api/global` gives it, with its source and
-#: forms. The paths are null only with `problem` set, and `home` when nothing places a
-#: home folder.
+#: harness (`item_notes`); `global` as `/api/global` gives it, with its source and
+#: forms; and the skills Codex brings itself (`codex_skills`), as `status` gives them.
+#: The paths are null only with `problem` set, and `home` when nothing places a home
+#: folder.
 VIEW = {
     "problem": _PROBLEM,
     "lines": _LINES,
@@ -279,6 +343,7 @@ VIEW = {
     "folder": _MAYBE_PATH,
     "manifest": _MAYBE_PATH,
     "harnesses": lb.Out("list", items=_TEXT),
+    "harness_names": lb.Out("table", items=_TEXT),
     "present": lb.Out("list", items=_TEXT),
     "shown": lb.Out("list", items=_TEXT),
     "resolved_all": lb.Out("bool"),
@@ -287,6 +352,7 @@ VIEW = {
     "rows": lb.Out("list", items=VIEW_ROW),
     "item_notes": lb.Out("list", items=ITEM_NOTE),
     "global": VIEW_GLOBAL,
+    "codex_skills": lb.Out("list", items=CODEX_SKILL),
 }
 #: The loadout folder: `uncommitted`, the files under it git hasn't committed, relative
 #: to it (at most 20, `more` counting the rest), null when it is in no
@@ -383,6 +449,12 @@ PAGE = lb.Page(
         lb.Route("/api/list", "read", _target("listing"), returns=LIST),
         lb.Route("/api/global", "read", _target("global_preview"), returns=GLOBAL),
         lb.Route("/api/folder", "read", _target("source_dir"), returns=SOURCE_DIR),
+        lb.Route("/api/items", "read", _target("items"), returns=ITEMS),
+        lb.Route("/api/item", "read", _target("item"),
+                 query={"section": lb.Field("string", max=PATH_MAX),
+                        "kind": lb.Field("enum", values=(*KINDS, "global")),
+                        "name": _NAME}, returns=ITEM_DETAIL),
+        lb.Route("/api/kept", "read", _target("kept_lines"), returns=KEPT_LINES),
         lb.Route("/api/replace-preview", "read", _target("replace_preview"),
                  query={"id": lb.Field("string", max=PATH_MAX),
                         "section": lb.Field("string", required=False, max=PATH_MAX)},
@@ -402,10 +474,16 @@ PAGE = lb.Page(
              {"replace": lb.Field("string", max=PATH_MAX), "user": _USER, "project": _SECTION,
               "job": _JOB}),
         _act("/api/global-remove", "global_remove", {"job": _JOB}),
+        _act("/api/take", "take",
+             {"path": lb.Field("string", max=PATH_MAX), "user": _USER,
+              "project": _SECTION, "job": _JOB}),
+        _act("/api/kept-dismiss", "kept_dismiss",
+             {"copy": lb.Field("string", max=PATH_MAX)}),
+        _act("/api/copy-back", "copy_back", {**_ID_BODY, "job": _JOB}),
     ),
 )
 
-__all__ = ["BUDGET", "COUNTS", "DRIFT", "SOURCE_DIR", "GLOBAL", "GLOBAL_FILE", "ITEM", "JOB", "JOB_ID_CHARS", "JOB_ROUTE", "KEPT",
+__all__ = ["BUDGET", "COUNTS", "DRIFT", "SOURCE_DIR", "GLOBAL", "GLOBAL_FILE", "ITEM", "ITEMS", "ITEM_DETAIL", "JOB", "JOB_ID_CHARS", "JOB_ROUTE", "KEPT", "KEPT_LINES",
            "LIST", "OUTCOME", "PAGE", "PROJECT", "PROJECTS", "REPLACE_PREVIEW", "ROW", "SECTION",
            "STATUS",
            "ITEM_NOTE", "VIEW", "VIEW_GLOBAL", "VIEW_ITEM", "VIEW_ROW", "VIEW_SECTION"]

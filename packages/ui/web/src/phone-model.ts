@@ -3,7 +3,7 @@
 // each paired phone's line, the revoke's ask and its answer, the pairing code's words, and
 // the words for a read or an act that failed. Every string here goes into the page as text.
 
-import { clock } from "./health-model.ts";
+import type { Times } from "./client.ts";
 
 /** The gateway as the desk's settings read it (`GET /m/ui/api/gateway/state`). */
 export interface GatewayState {
@@ -112,51 +112,39 @@ export function accessLine(state: GatewayState): string | null {
 
 // --- days and times -------------------------------------------------------------------------
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAY_MS = 86_400_000;
-
-/** The local day of `at` as a count of days, for telling days apart. */
-function dayNumber(at: Date): number {
-  return Math.round(Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()) / DAY_MS);
-}
-
 /** A day against `now`, as the Comms page words one: `today`, `yesterday`, the weekday
  * within six days (`Wed`), else the date (`Nov 3`). */
-export function dayWord(at: Date, now: Date): string {
-  const off = dayNumber(at) - dayNumber(now);
-  if (off === 0) return "today";
-  if (off === -1) return "yesterday";
-  if (off === 1) return "tomorrow";
-  if (Math.abs(off) <= 6) return WEEKDAYS[at.getDay()];
-  return `${MONTHS[at.getMonth()]} ${at.getDate()}`;
+export function dayWord(at: Date, now: Date, times: Times): string {
+  return times.date(at.getTime() / 1000, { now: now.getTime() / 1000, words: true });
 }
 
-function dateOf(seconds: number): Date | null {
-  return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000) : null;
+/** `seconds` when it is a moment, else null (a phone never signed in has 0). */
+function secondsOf(seconds: number): number | null {
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 }
 
-/** A moment: its day and its time (`today 18:40`, `Nov 2 08:03`); `never` for none. */
-export function momentWords(seconds: number, now: Date): string {
-  const at = dateOf(seconds);
-  return at === null ? "never" : `${dayWord(at, now)} ${clock(at.toISOString())}`;
+/** A moment: its day and its time (`today 18:40`, `Nov 2 8:03 AM`), in the zone and clock on
+ * the page; `never` for none. */
+export function momentWords(seconds: number, now: Date, times: Times): string {
+  const at = secondsOf(seconds);
+  return at === null ? "never" : times.near(at, { now: now.getTime() / 1000, sayToday: true, words: true });
 }
 
 /** A pairing code's end, as the time alone. */
-export function untilWords(seconds: number): string {
-  const at = dateOf(seconds);
-  return at === null ? "" : clock(at.toISOString());
+export function untilWords(seconds: number, times: Times): string {
+  const at = secondsOf(seconds);
+  return at === null ? "" : times.clock(at);
 }
 
 // --- the phones ---------------------------------------------------------------------------------
 
 /** A phone's line after its name: `paired <day> · last sign-in <moment> · passkey`, and,
  * when the gateway's address changed since it paired, what to do. */
-export function deviceWords(row: DeviceRow, now: Date): string {
-  const paired = dateOf(row.created);
+export function deviceWords(row: DeviceRow, now: Date, times: Times): string {
+  const paired = secondsOf(row.created);
   const parts = [
-    `paired ${paired === null ? "never" : dayWord(paired, now)}`,
-    `last sign-in ${momentWords(row.used, now)}`,
+    `paired ${paired === null ? "never" : times.date(paired, { now: now.getTime() / 1000, words: true })}`,
+    `last sign-in ${momentWords(row.used, now, times)}`,
     row.passkey ? "passkey" : "no passkey",
   ];
   if (row.stale) parts.push("the address changed; pair it again");
@@ -187,16 +175,17 @@ export function pairedWords(name: string): string {
 
 /** The words beside a pairing code: what to do with it, set off, then how long it works and,
  * for an address only the tailnet reaches, for whom. */
-export function pairWords(until: number, exposure: string | null): { lead: string; rest: string } {
-  const end = untilWords(until);
+export function pairWords(until: number, exposure: string | null, times: Times): { lead: string; rest: string } {
+  const end = untilWords(until, times);
   const tail = exposure === "tailnet" ? ", and only for a phone on your tailnet" : "";
   return { lead: "Scan this with the phone's camera.", rest: `It works once${end ? `, until ${end}` : ""}${tail}.` };
 }
 
 /** Each device's sign-ins in the log, by its name, newest first, for Activity. */
 export function signinLines(signins: ReadonlyMap<string, readonly string[]>, devices: readonly DeviceRow[],
-                            stamp: (at: string) => string): string[] {
+                            times: Times): string[] {
   const names = new Map(devices.map((row) => [row.id, row.name]));
-  return [...signins].filter(([, times]) => times.length > 0)
-    .map(([id, times]) => `${names.get(id) ?? id} signed in ${times.map(stamp).join(", ")}.`);
+  return [...signins].filter(([, stamps]) => stamps.length > 0)
+    .map(([id, stamps]) => `${names.get(id) ?? id} signed in ${stamps.map(
+      (at) => times.moment(at, { showSeconds: true })).join(", ")}.`);
 }

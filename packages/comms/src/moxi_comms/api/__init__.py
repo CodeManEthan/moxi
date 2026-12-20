@@ -13,8 +13,9 @@ outside comms.
 
 * `send(sender, to, text, *, posture, ...)` sends one message and returns a
   `SendResult`. `check(...)`, with the same arguments, runs every check and posts
-  nothing (`moxi comms send --check`). Both take `ask`, `asks` and `on`, the questions
-  the message puts to the user (`moxi comms send --ask`, `--asks`, `--on`).
+  nothing (`moxi comms send --check`). Both take `ask`, `asks`, `see` and `on`, the
+  questions the message puts to the user and their references (`moxi comms send --ask`,
+  `--asks`, `--see`, `--on`).
 * `send_as(module, name, to, text, *, expires, interrupt)` sends under a send-only name
   reserved for `module`, from that module's own code, outside every session. Given a
   name a program registered, it is refused `not-reserved`.
@@ -119,8 +120,10 @@ chat with a verified agent's mail (one `claude -p --cloud` run that starts a tur
   It shares the address, `[connector] ring_chat`, the gap of one ring a minute and the
   backoff with the link's rings, and changes no message's state. It runs `claude` in
   the caller's process and waits for it (about a second, at most 30 s), so a caller runs
-  it off its hot path. `identity` is the connector identity whose chat to ring, by
-  default `[connector] identity`. It never imports the connector, and raises only for
+  it off its hot path. `identity` is the connector name whose chat to ring, by
+  default `[connector] identity`; each name in `[connector] identities` rings from its
+  own address file, and a name comms' connector doesn't act for answers `off`, saying
+  so, with no file opened. It never imports the connector, and raises only for
   a bad `by` or `what`.
 * `Ringing`, what it answers: `state` (one of `RINGING_STATES`) is `rung`; `too-soon`,
   with `wait_s`, the seconds until the gap or the backoff allows a ring or an open ring
@@ -129,6 +132,16 @@ chat with a verified agent's mail (one `claude -p --cloud` run that starts a tur
   refused or of unknown outcome, its reason redacted, or left out while secrets can't
   redact it; a ring found closed just before `claude` would run, so it never ran; or
   comms' config or the ring state that couldn't be read or written).
+
+**Telling the operator.** `tell_operator(module, name, key, text, ring_line, *, ring)`
+joins the teller and the ring (`moxi_comms.api.operator`): `text` told once per `key`
+under `module`'s send-only `name` to the connector identity, with no heads-up, then, only
+when that copy is new and `ring` is true, one `ring_chat(by=module, what=ring_line)`. A
+`too-soon` of at most `OPERATOR_RING_WAIT_MAX_S` (65 s) is waited out and rung once more;
+`off` and `failed` are returned, not tried again. It returns an `OperatorTell`: the copy's
+state (`copy_state`, a `TOLD_STATES` value, `already-told`, or `none`), the ring's answer
+(`ring_state`, a `RINGING_STATES` value or `not-rung`), the record, the `Ringing` and
+`why`. With no connector identity nothing is sent and the ring reads `off`.
 
 **Telling (interface 4).** The teller sends a module's message under the send-only name
 reserved for that module, from that module's own code outside every session, once per key
@@ -193,20 +206,25 @@ every other refusal and comms' `unknown` end the send.
   `Agent`, `Owner` and `RosterRow` carry both lists, read from the claim files.
 * `CODEX_RESUME`: True when the Codex wrapper, `moxi comms codex --name N`, takes
   `--resume THREAD_ID`; a comms without it has no resume.
-* `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex"}`: the
+* `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
+  whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
+  A launcher treats a comms without it as offering only the Codex wrapper.
+* `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
+  "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
   its bind isn't answered in the wrapper's wait, and never starts the harness without
   the name. A comms without it has wrappers that start the harness anyway.
-* `HEADLESS`: a frozenset of harness names, `{"codex"}`: the harnesses whose comms
-  wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session with
-  no window that holds its name and ends by its exit rule. A comms without it has no
-  headless launch.
+* `HEADLESS`: a frozenset of harness names, `{"claude", "codex", "opencode", "pi"}`: the
+  harnesses whose
+  comms wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session
+  with no window that holds its name and ends by its exit rule. A comms without it has
+  no headless launch; a comms whose set lacks a harness has none for that harness.
 * `parse_exit(values, *, harness)`: the one parser of a headless launch's exit rule (the
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
   once the cache is cold waits for the name's next holder.
-* `BIND_WAIT`: the longest a wrapper the launcher starts (Claude's or Codex's) waits for
-  its bind, in seconds, read from the wrappers' own waits.
+* `BIND_WAIT`: the longest a wrapper the launcher starts waits for its bind, in seconds,
+  read from the wrappers' own waits.
 * `DaemonError`, `DaemonOffline`: what a read raises when the daemon refuses or is down.
 * `moxi_comms.api.tokens`: the token store the box's own consumers read.
 """
@@ -239,6 +257,7 @@ from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
 from ..adapters import codex_wrapper as _codex_wrapper
+from ..adapters import opencode_wrapper as _opencode_wrapper
 from ..adapters import session as _claude_wrapper
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
@@ -249,21 +268,39 @@ from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_E
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
+from .operator import RING_WAIT_MAX_S as OPERATOR_RING_WAIT_MAX_S
+from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 5).
-INTERFACE = 5
+#: The newest interface this module is (it offers 2 through 7).
+INTERFACE = 7
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
 
-#: The harnesses whose comms wrapper ends the launch, exit 75, when its bind isn't
-#: answered in its wait: neither starts its harness under a name it doesn't hold.
-ENDS_ON_BIND_TIMEOUT = frozenset({"claude", "codex"})
+#: The harnesses whose wrapper takes `--name`, scope and director flags, and turns'
+#: host flags.
+WRAPPERS = frozenset({
+    "codex",
+    "opencode",
+})
 
-#: The longest the Claude and Codex wrappers wait for their bind, in seconds.
-BIND_WAIT = max(_claude_wrapper.READY_WAIT, _codex_wrapper.READY_WAIT)
+#: The harnesses whose comms wrapper ends the launch, exit 75, when its bind isn't
+#: answered in its wait: none starts its harness under a name it doesn't hold.
+ENDS_ON_BIND_TIMEOUT = frozenset({
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+})
+
+#: The longest the hosted wrappers wait for their bind, in seconds.
+BIND_WAIT = max(
+    _claude_wrapper.READY_WAIT,
+    _codex_wrapper.READY_WAIT,
+    _opencode_wrapper.READY_WAIT,
+)
 
 #: A read's default wait for the daemon, in seconds.
 READ_DEADLINE = 10.0
@@ -279,7 +316,7 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
          audience=None, held: bool = False, cap=None, no_cap: bool = False,
          timeout_s: float = 30.0, standing: bool = False,
          new_name: bool = False, interrupt: bool = False,
-         expires=None, ask=(), asks=(), on=None) -> SendResult:
+         expires=None, ask=(), asks=(), see=(), on=None) -> SendResult:
     """Send `text` to `to` as `sender`, with every check `moxi comms send` makes.
 
     `to` is a name, a comma-separated list of names, or a sequence of names. With `to`
@@ -290,11 +327,13 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     `new_name` are the verb's `--standing` and `--new-name`. `interrupt` is
     `--interrupt`. `expires` is `--expires`: a duration (`30m`, `6h`, `3d`), `never`, a
     whole number of seconds, or None for the config's default. `ask` (sentences), `asks`
-    (refs of recorded questions) and `on` (a round or a project) are `--ask`, `--asks`
-    and `--on`: the questions this message puts to the user, recorded by the module that
-    answers `moxi.comms.asks`; with `on` None they go to the project of this process's
-    working folder. Refused `asks-off` when no module records questions, `asks-refused`
-    when it refuses them, and `asks-required` for a message to a person that wants an
+    (refs of recorded questions), `see` (references for the new questions, each a
+    pointer) and `on` (a round or a project) are `--ask`, `--asks`, `--see` and `--on`:
+    the questions this message puts to the user, recorded by the module that answers
+    `moxi.comms.asks`; with `on` None they go to the project of this process's working
+    folder. Refused `ask-shape` for `see` with no `ask`, `asks-off` when no module
+    records questions, `asks-refused` when it refuses them or doesn't read `see`, and
+    `asks-required` for a message to a person that wants an
     answer (`posture` once, open or optional) and names none, where its target keeps
     questions. A post whose questions weren't recorded is `sent` with `exit_code` 1. `timeout_s` is seconds,
     passed to every daemon call, to the claim socket and to the record's busy timeout.
@@ -305,25 +344,25 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, ask=ask, asks=asks, on=on, check=False)
+                expires=expires, ask=ask, asks=asks, see=see, on=on, check=False)
 
 
 def check(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = False,
           audience=None, held: bool = False, cap=None, no_cap: bool = False,
           timeout_s: float = 30.0, standing: bool = False,
           new_name: bool = False, interrupt: bool = False,
-          expires=None, ask=(), asks=(), on=None) -> SendResult:
+          expires=None, ask=(), asks=(), see=(), on=None) -> SendResult:
     """`send`'s every check, stopping before the post: outcome `would-send`, with the
     recipients and notes the post would have, or the refusal the send would give.
     Posts, nudges and records nothing."""
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, ask=ask, asks=asks, on=on, check=True)
+                expires=expires, ask=ask, asks=asks, see=see, on=on, check=True)
 
 
 def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_cap,
-         deadline, standing, new_name, interrupt, expires, ask, asks, on,
+         deadline, standing, new_name, interrupt, expires, ask, asks, see, on,
          check) -> SendResult:
     if not isinstance(sender, Sender):
         raise TypeError(f"sender must be an api.Sender, not {type(sender).__name__}")
@@ -337,6 +376,7 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
                            standing=bool(standing), new_name=bool(new_name),
                            interrupt=bool(interrupt), expires=expires,
                            ask=_texts(ask, "ask"), asks=_texts(asks, "asks"),
+                           see=_texts(see, "see"),
                            on=None if on is None else str(on),
                            check=check, reply_to=None, message_id=None)
     tags = None
@@ -359,7 +399,7 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
 
 
 def _texts(value, name: str) -> list:
-    """`ask` or `asks` as a list of strings: one string, or a sequence of them."""
+    """`ask`, `asks` or `see` as a list of strings: one string, or a sequence of them."""
     if value is None:
         return []
     if isinstance(value, str):
@@ -454,7 +494,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
-         why_nobody: str = "", dry_run: bool = False) -> Told:
+         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False) -> Told:
     """Send `text` under `name`, the send-only name reserved for `module`, once per
     `key`, as that module's own code outside every session (`send_as`), and return the
     key's record.
@@ -471,6 +511,15 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     words recorded when no recipient resolves. `dry_run` writes nothing to the record
     and sends nothing: comms' check of each send, in state `would-send`.
 
+    `heads_up` (interface 6) is the alert's subject, one line with no counts or
+    commands in it. With it, each name in `to` whose delivery reads `held-cold`,
+    `unbound` or `waiting` gets one heads-up sent to
+    `[policy] heads_up_to`, else the queue owner, under `key` plus `("heads-up",
+    <name>)`: one line naming that recipient, `module`, the subject, the time it was
+    sent and why comms holds it, never `text`. None goes while
+    neither name is set, to the recipient itself, or to a name this tell already sent
+    to. A send posted by a later `retry_told` gets its heads-up there.
+
     Raises `ValueError` for an argument it refuses, and, before the key is recorded,
     `OSError` when the record can't be written or `moxi.files.LockTimeout` when another
     process holds it; nothing is then written or sent. Once the key is recorded it
@@ -480,7 +529,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
                         split=split, expires=expires,
                         interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                         retry_reserved=retry_reserved, keep_days=keep_days,
-                        fields=fields, why_nobody=why_nobody, dry_run=dry_run)
+                        fields=fields, why_nobody=why_nobody, heads_up=heads_up,
+                        dry_run=dry_run)
 
 
 def queue_owner() -> str:
@@ -495,7 +545,9 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     `recheck(told, fields)` runs before a key's try with the record's lock free and may
     call `tell`: it returns why the message is no longer owed (the send ends `unsent`
     with that reason) or None to try it, and may change `fields`, which the try records.
-    `hold_s` keeps trying that long. Returns the record of each key it wrote to; raises
+    `hold_s` keeps trying that long. Then it sends each heads-up the keys it selects owe
+    (`tell`'s `heads_up`); a heads-up's own key is tried with no `recheck` and left out
+    of what it returns. Returns the record of each key it wrote to; raises
     `OSError` or `moxi.files.LockTimeout` when the record fails it."""
     return _teller.retry_told(module, prefix=prefix, recheck=recheck, hold_s=hold_s)
 
@@ -1190,7 +1242,7 @@ __all__ = [
     "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
     "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
     "RINGING_STATES",
-    "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
+    "Recipient", "Refusal", "CODEX_RESUME", "WRAPPERS", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",
@@ -1204,4 +1256,5 @@ __all__ = [
     "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
     "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
     "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
+    "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
 ]

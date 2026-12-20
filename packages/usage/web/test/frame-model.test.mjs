@@ -6,11 +6,9 @@ import {
   meterBeside, METER_BESIDE_MIN_PX, passLine, readsWords, shouldPass, stripMeter, stripModel, unpricedPath,
 } from "../src/frame-model.ts";
 import { spanShort } from "../src/days.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const TODAY = "2026-11-08";
 const NOW = at("2026-11-08T19:12:00Z");

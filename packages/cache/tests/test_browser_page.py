@@ -14,9 +14,7 @@ from playwright.sync_api import expect
 import page_kit
 from page_kit import put, record
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="cache runs on Linux only")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 A = "aaaaaaaa-1111-4111-8111-111111111111"
 B = "bbbbbbbb-2222-4222-8222-222222222222"
@@ -60,22 +58,30 @@ def test_the_shell_hands_on_the_watchers_reading_and_the_date(shell):
     page_kit.published(shell, lambda d: d["state"] == "up" and d["reading"] is None)
 
 
-def test_the_page_keeps_the_contract(shell, ui_page, ui_component_check):
+def test_the_page_keeps_the_contract(shell, ui_contexts, ui_times, ui_component_check):
     write(shell, record(A), record(B, age=4000))
+    page = ui_times.context(shell).pages[0]
     # The page reads launcher's and usage's facts, with both installed.
-    check = ui_component_check(ui_page, "cache", "page", allow=("launcher", "usage"))
+    check = ui_component_check(page, "cache", "page", allow=("launcher", "usage"), keep=True)
     assert check.element == "moxi-cache-page"
     assert any(page_kit.CLOCKS in url for url in check.requests), check.requests
+    expect(check.locator.locator("moxi-ui-row")).to_have_count(2)
+    ui_times.check(check.locator)
 
 
-def test_the_page_draws_its_groups_rows_and_foot_and_no_id(shell, ui_page):
+def test_the_page_draws_its_groups_rows_and_foot_and_no_id(shell, ui_contexts, ui_times):
     page_kit.put_reading(shell)
-    write(shell, record(A), record(B, age=4000))
-    panel = open_panel(ui_page)
+    warm = record(A)
+    write(shell, warm, record(B, age=4000))
+    page = ui_times.context(shell).pages[0]
+    panel = open_panel(page)
     expect(group(panel, "warm").get_by_text("1 warm", exact=True)).to_be_visible()
     expect(group(panel, "cold").get_by_text("1 cold", exact=True)).to_be_visible()
     expect(rows(panel)).to_have_count(2)
-    expect(group(panel, "warm").locator("moxi-ui-row")).to_have_attribute("fact", re.compile(r"^warm until "))
+    # The time it goes cold in the root's zone and clock, a day word before it past midnight.
+    cold_at = page_kit.shown_clock(warm["last_request"] + warm["ttl"], ui_times.zone, ui_times.clock)
+    expect(group(panel, "warm").locator("moxi-ui-row")).to_have_attribute(
+        "fact", re.compile(rf"^warm until (?:tomorrow )?{re.escape(cold_at)}$"))
     expect(group(panel, "cold").locator("moxi-ui-row")).to_have_attribute("fact", re.compile(r"^cold since "))
     for one in (group(panel, "warm"), group(panel, "cold")):
         expect(one.locator("moxi-ui-row")).to_have_attribute("rest", re.compile(r"^last request "))
@@ -94,6 +100,7 @@ def test_the_page_draws_its_groups_rows_and_foot_and_no_id(shell, ui_page):
     expect(row).to_have_attribute("open", "")
     row.get_by_role("button", name="Close").click()
     expect(row).not_to_have_attribute("open", "")
+    ui_times.check(panel)
 
 
 def test_a_fresh_reading_and_no_record_is_the_empty_state(shell, ui_page):
@@ -119,9 +126,10 @@ def test_with_no_reading_and_no_record_the_watcher_row_says_how_to_start_it(shel
     expect(rows(panel)).to_have_count(0)
 
 
-def test_the_rows_follow_the_topic_and_a_stopped_watcher_is_said_once(shell, ui_page):
+def test_the_rows_follow_the_topic_and_a_stopped_watcher_is_said_once(shell, ui_contexts, ui_times):
     write(shell, record(A, seen=120))
-    panel = open_panel(ui_page)
+    page = ui_times.context(shell).pages[0]
+    panel = open_panel(page)
     expect(rows(panel)).to_have_count(1)
     watcher = panel.locator('section[data-part="watcher"]')
     expect(watcher.get_by_text(re.compile(r"^Stopped at "))).to_be_visible()
@@ -135,24 +143,30 @@ def test_the_rows_follow_the_topic_and_a_stopped_watcher_is_said_once(shell, ui_
     page_kit.record_dir(shell).joinpath(f"{B}.json").unlink()
     expect(rows(panel)).to_have_count(1)
     expect(group(panel, "warm").get_by_text("1 warm", exact=True)).to_be_visible()
+    ui_times.check(panel)
 
 
 def test_an_opened_row_has_its_times_to_the_second_and_copies_its_id(shell, ui_contexts,
-                                                                       ui_browser):
+                                                                       ui_browser, ui_times):
     clipboard = ui_browser.browser_type.name == "chromium"
-    page = ui_contexts(**({"permissions": ["clipboard-read", "clipboard-write"]}
-                          if clipboard else {})).pages[0]
+    page = ui_times.context(shell, **({"permissions": ["clipboard-read", "clipboard-write"]}
+                                     if clipboard else {})).pages[0]
     page_kit.put_reading(shell)
-    write(shell, record(A, age=600), record(B, age=4000))
+    opened_record = record(A, age=600)
+    write(shell, opened_record, record(B, age=4000))
     panel = open_panel(page)
     warm = group(panel, "warm").locator("moxi-ui-row")
     warm.get_by_role("button", name="Open").click()
     det = warm.locator('[data-part="opened"]')
-    # Near midnight a time falls on the day before or after and carries its word.
+    # In the root's zone and clock, to the second; near midnight a time falls on the day
+    # before or after and carries its word.
+    last = opened_record["last_request"]
+    last_at, cold_at = (re.escape(page_kit.shown_clock(at, ui_times.zone, ui_times.clock, seconds=True))
+                        for at in (last, last + opened_record["ttl"]))
     expect(det.locator('[data-line="Last request"]')).to_have_text(
-        re.compile(r"^Last request\s*(?:(?:yesterday|tomorrow) )?\d\d:\d\d:\d\d"))
+        re.compile(rf"^Last request\s*(?:(?:yesterday|tomorrow) )?{last_at}$"))
     expect(det.locator('[data-line="Goes cold"]')).to_have_text(re.compile(
-        r"^Goes cold\s*(?:(?:yesterday|tomorrow) )?\d\d:\d\d:\d\d.* · in (49|50) minutes · one hour after the last request$"))
+        rf"^Goes cold\s*(?:(?:yesterday|tomorrow) )?{cold_at} · in (49|50) minutes · one hour after the last request$"))
     # sessions holds no transcript for it: the harness alone, and no link
     expect(det.locator('[data-line="session"]')).to_have_text(re.compile(r"^Session\s*Claude Code$"))
     expect(det.get_by_role("link", name="Sessions")).to_have_count(0)
@@ -170,6 +184,7 @@ def test_an_opened_row_has_its_times_to_the_second_and_copies_its_id(shell, ui_c
         cold.get_by_role("button", name="Copy id").click()
         expect(cold.locator('[data-action="copy-id"]')).to_have_text("Copied")
         assert page.evaluate("navigator.clipboard.readText()") == B
+    ui_times.check(panel)
 
 
 @pytest.mark.parametrize("status", [500, 401])
@@ -194,12 +209,14 @@ def test_an_error_from_the_page_server_shows_its_detail(shell, ui_page):
     expect(rows(panel)).to_have_count(0)
 
 
-def test_the_page_and_the_chip_fit_a_phone(shell, ui_page, ui_width_check):
+def test_the_page_and_the_chip_fit_a_phone(shell, ui_contexts, ui_times, ui_width_check):
     page_kit.put_reading(shell)
     write(shell, record(A), record(B, age=4000), record("c" * 128, seen=120))
-    panel = ui_page.locator("#moxi-panel > moxi-cache-page")
-    ui_width_check(ui_page, module="cache")
+    page = ui_times.context(shell).pages[0]
+    panel = page.locator("#moxi-panel > moxi-cache-page")
+    ui_width_check(page, module="cache")
     expect(rows(panel)).to_have_count(3)
     expect(group(panel, "cold").get_by_text("1 cold", exact=True)).to_be_visible()
-    ui_width_check(ui_page)
-    ui_width_check(ui_page, module="cache", name="chip", attrs={"session": A})
+    ui_width_check(page)
+    ui_width_check(page, module="cache", name="chip", attrs={"session": A})
+    ui_times.check(panel)

@@ -8,7 +8,7 @@
 // state alone (`FALLBACK`), never by the verdict's reason. A raw field is read only for a
 // time, a count, a name or a word.
 
-import { epochOf, LOCAL, whenWord } from "./facts.ts";
+import { epochOf, whenWord } from "./facts.ts";
 import type { When } from "./facts.ts";
 import type { Failure, Row, Rows, Timing } from "./feed.ts";
 
@@ -44,7 +44,7 @@ export const NO_PROJECT = "No project";
  * 08:52`); null when there is none or it isn't one. */
 export function timeWords(iso: string | null | undefined, when: When): string | null {
   const at = epochOf(iso ?? null);
-  return at === null ? null : whenWord(at, when.now, when.clock ?? LOCAL);
+  return at === null ? null : whenWord(at, when.now, when.times);
 }
 
 /** `words` then ` <time>` when the time is there: a time leaves out its clause when it is
@@ -240,10 +240,14 @@ export interface Group {
 /** The list: the risen rows, in order, and the groups of the rest, each with rows. With
  * projects, one group per project key the user's rows carry (by key), then `No project`;
  * without, `Yours`. Then `Moxi`. A risen row is lifted out of its group. Within a group by
- * name; in `Moxi` by module then name, rows switched off last. With `quiet`, no row rises. */
+ * name; in `Moxi` by module then name, rows switched off last. With `quiet`, no row rises.
+ * `open` is the row as it was when it opened. Until it closes, that value says whether and
+ * where it rises, and whether it sorts as switched off; the returned row is the newest. */
 export function grouped(rows: readonly Row[], projects: boolean, when: When,
-                        quiet = false): { risen: Row[]; groups: Group[] } {
-  const up = quiet ? [] : risen(rows, when);
+                        quiet = false, open: Row | null = null): { risen: Row[]; groups: Group[] } {
+  const placed = (row: Row): Row => (row.id === open?.id ? open : row);
+  const newest = new Map(rows.map((row) => [row.id, row]));
+  const up = quiet ? [] : risen(rows.map(placed), when).map((row) => newest.get(row.id)!);
   const lifted = new Set(up.map((row) => row.id));
   const by = new Map<string, Row[]>();
   const loose: Row[] = [];
@@ -265,7 +269,7 @@ export function grouped(rows: readonly Row[], projects: boolean, when: When,
   if (loose.length) {
     groups.push({ label: projects ? NO_PROJECT : YOURS, project: null, moxi: false, rows: loose.sort(byName) });
   }
-  const off = (row: Row): number => (row.verdict.cause === "switched-off" ? 1 : 0);
+  const off = (row: Row): number => (placed(row).verdict.cause === "switched-off" ? 1 : 0);
   moxi.sort((a, b) => off(a) - off(b) || a.module.localeCompare(b.module) || byName(a, b));
   if (moxi.length) groups.push({ label: MOXI, project: null, moxi: true, rows: moxi });
   return { risen: up, groups };
@@ -288,9 +292,11 @@ function listed(items: readonly string[]): string {
 const UNITS: Record<string, [string, string]> = { m: ["minute", "minutes"], h: ["hour", "hours"] };
 
 /** A timer's timing in words: `every hour`, `every 6 hours`, `every 15 minutes`, `daily at
- * 02:00`, `Mondays at 04:30`, `Mon and Fri at 09:00`; null for none. A value it can't word
- * reads as declared (`every 90s`). */
-export function timingWords(timing: Timing | null): string | null {
+ * 2:00 AM`, `Mondays at 4:30 AM`, `Mon and Fri at 9:00 AM`, each time in the shown clock;
+ * null for none. A schedule runs in the machine's zone, so its times say `machine time`
+ * when `when` says times are shown in another. A value it can't word reads as declared
+ * (`every 90s`). */
+export function timingWords(timing: Timing | null, when: When): string | null {
   if (timing === null) return null;
   if (timing.every !== null) {
     const match = /^(\d+)([mh])$/.exec(timing.every);
@@ -300,7 +306,8 @@ export function timingWords(timing: Timing | null): string | null {
     return n === 1 ? `every ${one}` : `every ${n} ${many}`;
   }
   if (timing.at === null || timing.at.length === 0) return null;
-  const at = `at ${listed(timing.at)}`;
+  const zone = when.inMachineZone === false ? " machine time" : "";
+  const at = `at ${listed(timing.at.map((text) => when.times.timeOfDay(text)))}${zone}`;
   const days = DAY_ORDER.filter((day) => timing.days?.includes(day));
   if (days.length === 0 || days.length === DAY_ORDER.length) return `daily ${at}`;
   if (days.length === 1) return `${DAY_NAMES[days[0]][1]} ${at}`;
@@ -321,7 +328,7 @@ export function commandWords(argv: Row["argv"]): string | null {
  * its directory; Moxi's row, its module. On a risen row with projects, the project key of
  * the user's row instead (a risen Moxi row keeps its module). Then a timer's timing, then
  * `spends usage` when its runs launch sessions. Null when there is none. */
-export function whereOf(row: Row, options: { projects: boolean; risen: boolean }): string | null {
+export function whereOf(row: Row, options: { projects: boolean; risen: boolean }, when: When): string | null {
   const parts: string[] = [];
   let first: string | null;
   if (row.form === "module") {
@@ -333,9 +340,10 @@ export function whereOf(row: Row, options: { projects: boolean; risen: boolean }
   }
   if (first) parts.push(first);
   if (row.kind === "timer") {
-    const timing = timingWords(row.timing);
+    const timing = timingWords(row.timing, when);
     if (timing !== null) parts.push(timing);
   }
+  if (row.kind === "triggered") parts.push("triggered");
   if (row.launches_session) parts.push(SPENDS);
   return parts.length ? parts.join(JOIN) : null;
 }
@@ -383,15 +391,15 @@ export interface ListShape {
 /** One row's view: a risen row's dim words are its project key (with projects). */
 export function rowView(row: Row, options: { projects: boolean; risen: boolean }, when: When): RowView {
   const found = rowFact(row, when);
-  return { row, name: row.name, where: whereOf(row, options), fact: found.fact, weight: found.weight,
+  return { row, name: row.name, where: whereOf(row, options, when), fact: found.fact, weight: found.weight,
            line: options.risen ? found.line : null };
 }
 
 /** The list the page draws for `rows`, read at `at`. With `quiet`, no row rises: the page
  * says in the first group's place why (every row `unknown` for one reason). */
 export function listShape(rows: readonly Row[], at: string | null, projects: boolean, when: When,
-                          { quiet = false }: { quiet?: boolean } = {}): ListShape {
-  const { risen: up, groups } = grouped(rows, projects, when, quiet);
+                          { quiet = false, open = null }: { quiet?: boolean; open?: Row | null } = {}): ListShape {
+  const { risen: up, groups } = grouped(rows, projects, when, quiet, open);
   const read = timeWords(at, when);
   const found = counts(rows, when);
   const his = rows.some((row) => row.form !== "module");

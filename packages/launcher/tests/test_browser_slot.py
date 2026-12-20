@@ -1,7 +1,7 @@
 """Real slots in a browser, through a real shell whose page server launches on them: a
-past slot session resumed from the launcher's page (the resume button, the job it starts,
-and the new launch's row arriving by push), and a launch from the box on Home, which
-starts the fake harness in a slot and names that slot under the box.
+past slot session resumed from Home (`Resume` on its row of the Launches list, the box's
+button, the job it starts, and the new launch's row arriving by push), and a launch from
+the box on Home, which starts the fake harness in a slot and names that slot under the box.
 
 The fake harness stays running in its slot, as a session must past the launcher's startup
 watch (one that exits there fails its launch), and the shell runs the fake turns in turns'
@@ -55,32 +55,54 @@ def own_slots(ui_shell):
         yield socket
 
 
-def test_a_past_slot_session_resumes_in_its_slot_and_the_new_row_arrives_by_push(
-        ui_shell, own_slots, ui_page, harness, tmp_path):
+@pytest.fixture
+def lone(ui_shells, tmp_path):
+    """A shell of the test's own, with its own fake harness first on its `PATH` and slots'
+    server on its own socket: every slot is empty and every run the harness records is one
+    this test made. Yields the shell and the harness."""
+    harness = kit.Harness(tmp_path / "fake-harness", stay=True)
+    turns = kit.FakeTurns(tmp_path / "fake-turns")
+    with kit.first_on_path(harness.bin):
+        shell = ui_shells(**turns.options())
+    with kit.for_the_test(shell), kit.own_slots(shell):
+        yield shell, harness
+
+
+def test_a_past_slot_session_resumes_in_its_slot_from_home_and_the_new_row_arrives_by_push(
+        lone, ui_times, ui_contexts, tmp_path):
+    ui_shell, harness = lone
+    ui_page = ui_times.context(ui_shell).pages[0]
     work = tmp_path / "work"
     work.mkdir()
     sid = kit.seed(ui_shell, "past-slot", target="slot", cwd=str(work))
-    panel = kit.open_panel(ui_page)
-    past = panel.locator('section.past li[data-request="past-slot"]')
-    expect(past).to_have_attribute("data-resume", "slot")
-    resume = past.locator('button[data-action="resume"]')
-    expect(resume).to_have_text("Resume")
-    resume.click()
-    said = past.locator('[data-field="resumed"]')
-    expect(said).to_contain_text("Resuming as launch")
-    expect(said.locator('[data-follow="row"]')).to_be_visible(timeout=30_000)
+    ui_page.goto("/m/ui/#launch-past-slot")
+    launches = ui_page.locator("moxi-launcher-launches")
+    past = launches.locator('li[data-request="past-slot"]')
+    expect(past).to_have_attribute("data-open", "true")
+    past.get_by_role("link", name="Resume").click()
+    expect(ui_page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(sid)}$"))
+    piece = kit.home_prompt(ui_page)
+    go = piece.locator(".go")
+    expect(go).to_have_text("Resume in slot 3")
+    go.click()
+    started = piece.locator('.said [data-line="started"]')
+    expect(started).to_have_text(re.compile(r"^Resumed in slot 3 · "), timeout=30_000)
     with kit.launch_log(ui_shell) as conn:
         [new] = [row for row in store.log(conn) if row.resume_of == "past-slot"]
-    row = panel.locator(f'section.launches li[data-request="{new.request_id}"]')
-    expect(row).to_have_count(1)
+    expect(started).to_have_text(re.compile(
+        rf"^Resumed in slot 3 · {re.escape(kit.clock_text(new.created_at, ui_times))}(?: · .+)?$"))
+    ui_times.check(piece)
+    expect(launches.locator(f'li[data-request="{new.request_id}"]')).to_have_count(1)
+    ui_times.check(launches)
     assert (new.target, new.slot, new.session_id) == ("slot", "3", sid)
     [run] = wait_for(lambda: [run for run in harness.runs() if run["cwd"] == str(work)], 20,
                      what="the fake harness's run in the slot")
     assert "--resume" in run["argv"] and sid in run["argv"], run["argv"]
 
 
-def test_a_launch_from_home_starts_in_a_real_slot_and_names_it(ui_shell, own_slots, ui_page,
+def test_a_launch_from_home_starts_in_a_real_slot_and_names_it(ui_shell, own_slots, ui_times, ui_contexts,
                                                                harness):
+    ui_page = ui_times.context(ui_shell).pages[0]
     piece = kit.open_home(ui_page)
     go = piece.locator(".go")
     expect(go).to_have_attribute("data-target", "slot")
@@ -91,6 +113,10 @@ def test_a_launch_from_home_starts_in_a_real_slot_and_names_it(ui_shell, own_slo
     row = kit.newest_launch(ui_shell)
     assert row.target == "slot" and row.slot, row
     assert f"Started in slot {row.slot} " in started.inner_text()
+    # The time exactly; after it, the words for a slot made because none was free, if one was.
+    shown = kit.started_line(ui_shell, ui_times, f"Started in slot {row.slot}")
+    expect(started).to_have_text(re.compile(rf"^{re.escape(shown)}(?: · .+)?$"))
+    ui_times.check(piece)
     # The fake harness ran in the slot, in the folder the line above the box named.
     wait_for(lambda: [run for run in harness.runs() if run["cwd"] == row.cwd], 20,
              what="the fake harness's run in the slot")

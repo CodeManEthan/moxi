@@ -8,10 +8,19 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import paths, terminal, units
+from moxi import config, paths, terminal, units
 from moxi.doctor import Row
 
-from moxi_launcher import catalog, doctor, joiner, live, presets, rotation, store
+# keep-sorted start
+from moxi_launcher import catalog
+from moxi_launcher import doctor
+from moxi_launcher import joiner
+from moxi_launcher import live
+from moxi_launcher import presets
+from moxi_launcher import rotation
+from moxi_launcher import store
+from moxi_launcher import usage_client
+# keep-sorted end
 
 from test_catalog import FakeHarness, expected_flags, help_text, matching
 from test_keepwarm import SID, launched
@@ -19,6 +28,7 @@ from test_keepwarm import SID, launched
 NOW = 1_000_000.0
 OTHER = "22222222-2222-4222-8222-222222222222"
 THIRD = "33333333-3333-4333-8333-333333333333"
+SERVICE_PROFILE_DIRS = doctor._service_profile_dirs
 
 
 @pytest.fixture(autouse=True)
@@ -35,6 +45,12 @@ def no_queue_timer(monkeypatch):
         lambda *args, **kwargs: units.SearchPath(None, "", units.NOT_INSTALLED))
 
 
+@pytest.fixture(autouse=True)
+def no_account_service_env(monkeypatch):
+    """No launcher service pins an account unless its test puts one in."""
+    monkeypatch.setattr(doctor, "_service_profile_dirs", lambda: [])
+
+
 def every_matching() -> dict:
     """A matching `--help` for every harness's every help."""
     return {key: text for harness in catalog.HARNESSES
@@ -48,15 +64,164 @@ def rows_for(read) -> dict[str, Row]:
 def test_one_row_per_harness_and_ok_when_the_help_matches():
     helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
-    assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
-                         "queue.path"}
+    assert set(rows) == {"catalog.antigravity", "catalog.claude", "catalog.codex",
+                         "catalog.copilot", "catalog.grok", "catalog.muse",
+                         "catalog.opencode", "catalog.pi", "queue",
+                         "queue.path", "relaunch.fallback", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
-    assert all(row.state == "ok" for name, row in rows.items() if name != "queue.path")
-    assert rows["queue.path"].state == "off"
-    assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
-                                            "exec --help (codex 2.1.314)")
+    assert all(row.state == "ok" for name, row in rows.items()
+               if name not in ("queue", "queue.path", "usage.store"))
+    assert rows["queue"].state == rows["queue.path"].state == "off"
+    assert rows["catalog.codex"].detail == (
+        "the catalog matches codex --help and codex exec --help and "
+        "moxi-turns-acp-host --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
-                                           "--help (muse 2.1.314)")
+                                           "--help and muse acp --help (muse 2.1.314)")
+
+
+def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
+    monkeypatch.setattr(
+        usage_client, "api",
+        lambda: SimpleNamespace(state_home=lambda: "/state/current"))
+    monkeypatch.setattr(usage_client, "recorded_state_home", lambda: "/state/queue")
+    found = doctor.usage_store_row()
+    assert (found.state, found.name) == ("warn", "usage.store")
+    assert "/state/current" in found.detail and "/state/queue" in found.detail
+    assert "MOXI_USAGE_STATE_HOME" in found.fix
+
+
+def test_pre_list_preset_and_rotation_account_pins_are_warned(tmp_path):
+    profile = tmp_path / "outside" / "profile"
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        f'[seat.profile]\nprofile_dir = {catalog.toml_literal(profile)}\n'
+        '[seat.named]\naccount = "max"\n'
+        '[rotation.queue]\nharness = "claude"\nusage_account = "max"\n'
+        'preset = "seat.profile"\n',
+        encoding="utf-8")
+    found = {row.name: row for row in doctor.account_conflict_rows()}
+    assert set(found) == {"account.seat.profile", "account.seat.named",
+                          "account.rotation.queue"}
+    assert all(row.state == "warn" for row in found.values())
+    assert "profile_dir resolves to account unlisted" in found["account.seat.profile"].detail
+    assert "still resolves through usage" in found["account.seat.named"].detail
+    assert "the preset keeps today's launch resolution" in (
+        found["account.rotation.queue"].detail)
+
+
+def test_a_harness_home_in_a_relaunch_pass_env_is_one_doctor_warning():
+    from moxi_launcher import settings
+
+    path = paths.Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[relaunch]\npass_env = ["CLAUDE_CONFIG_DIR"]\n'
+                    'director_pass_env = ["CLAUDE_CONFIG_DIR"]\n',
+                    encoding="utf-8")
+    assert settings.current()["relaunch.pass_env"] == ["CLAUDE_CONFIG_DIR"]
+    row = doctor.account_pass_env_row()
+    assert row is not None
+    assert (row.name, row.state) == ("account.relaunch-pass-env", "warn")
+    assert "relaunch.pass_env" in row.detail
+    assert "relaunch.director_pass_env" in row.detail
+    assert "CLAUDE_CONFIG_DIR" in row.detail
+    assert row.fix is not None and "remove CLAUDE_CONFIG_DIR" in row.fix
+
+
+def test_no_harness_home_in_a_relaunch_pass_env_says_nothing():
+    assert doctor.account_pass_env_row() is None
+
+
+def test_a_service_profile_dir_is_one_doctor_warning(monkeypatch):
+    monkeypatch.setattr(
+        doctor, "_service_profile_dirs",
+        lambda: [("moxi-launcher-queue.service", "/accounts/old")])
+    row = doctor.account_service_row()
+    assert row is not None
+    assert (row.name, row.state) == ("account.service-env", "warn")
+    assert "CLAUDE_CONFIG_DIR=/accounts/old" in row.detail
+
+
+def test_systemd_service_env_reader_uses_the_public_unit_id(monkeypatch):
+    monkeypatch.setattr(doctor, "_service_profile_dirs", SERVICE_PROFILE_DIRS)
+    monkeypatch.setattr(units, "backend", lambda: "systemd")
+    monkeypatch.setattr(
+        units, "ids",
+        lambda module, name, kind: ("moxi-launcher-queue.timer",
+                                    "moxi-launcher-queue.service"))
+    monkeypatch.setattr(
+        doctor.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout='"CLAUDE_CONFIG_DIR=/accounts/with space" OTHER=value\n'))
+    assert doctor._service_profile_dirs() == [
+        ("moxi-launcher-queue.service", "/accounts/with space")]
+
+
+def launchd_plist(tmp_path, monkeypatch, variables):
+    """A queue plist carrying `variables`, as launchd's writer would leave it."""
+    import plistlib
+
+    label = "moxi.launcher.queue"
+    agents = tmp_path / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / f"{label}.plist").write_bytes(plistlib.dumps(
+        {"Label": label, "EnvironmentVariables": variables}))
+    monkeypatch.setattr(doctor, "_service_profile_dirs", SERVICE_PROFILE_DIRS)
+    monkeypatch.setattr(units, "backend", lambda: "launchd")
+    monkeypatch.setattr(units, "ids", lambda module, name, kind: (label,))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what `~` reads on Windows
+    return label
+
+
+def test_launchd_service_env_reader_reads_the_plist(tmp_path, monkeypatch):
+    label = launchd_plist(tmp_path, monkeypatch,
+                          {"CLAUDE_CONFIG_DIR": "/accounts/old", "PATH": "/usr/bin"})
+    assert doctor._service_profile_dirs() == [(label, "/accounts/old")]
+    row = doctor.account_service_row()
+    assert row is not None and "CLAUDE_CONFIG_DIR=/accounts/old" in row.detail
+
+
+def test_launchd_service_without_a_profile_dir_says_nothing(tmp_path, monkeypatch):
+    launchd_plist(tmp_path, monkeypatch, {"PATH": "/usr/bin"})
+    assert doctor._service_profile_dirs() == []
+    assert doctor.account_service_row() is None
+
+
+def test_schtasks_service_env_says_nothing(monkeypatch):
+    monkeypatch.setattr(doctor, "_service_profile_dirs", SERVICE_PROFILE_DIRS)
+    monkeypatch.setattr(units, "backend", lambda: "schtasks")
+    assert doctor._service_profile_dirs() == []
+    assert doctor.account_service_row() is None
+
+
+def test_relaunch_fallback_warns_when_a_live_launch_reaches_only_itself(
+        log, monkeypatch):
+    store.insert(log, request_id="top", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={"director": ["top-lead"]}, argv=["claude"],
+                 env={}, posture="operator", session_id=OTHER, slot="3",
+                 identity="top-lead")
+    row = store.get(log, "top")
+    monkeypatch.setattr(doctor.live, "live", lambda conn: [row])
+    monkeypatch.setattr(doctor.modules, "available", lambda name: False)
+    found = doctor.relaunch_fallback_row()
+    assert found.state == "warn"
+    assert found.detail == ("a failed relaunch of top-lead reaches only the operator's "
+                            "mail; set relaunch.fallback")
+    config.set_value("launcher", "relaunch.fallback", value="queue-owner", by="test")
+    assert doctor.relaunch_fallback_row().state == "ok"
+
+
+def test_relaunch_fallback_does_not_warn_for_a_launch_with_no_identity(
+        log, monkeypatch):
+    store.insert(log, request_id="plain-1", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                 session_id=OTHER, slot="3")
+    row = store.get(log, "plain-1")
+    monkeypatch.setattr(doctor.live, "live", lambda conn: [row])
+    monkeypatch.setattr(doctor.modules, "available", lambda name: False)
+    assert doctor.relaunch_fallback_row().state == "ok"
 
 
 def test_a_removed_flag_fails_with_a_fix():
@@ -113,7 +278,13 @@ def test_the_announcement_names_these_rows():
     from moxi_launcher import module
 
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
-    assert catalog.HARNESSES == ("claude", "codex", "grok", "muse")
+    assert catalog.HARNESSES == ("antigravity", "claude", "codex", "copilot", "grok",
+                                 "muse", "opencode", "pi")
+
+
+def test_antigravity_off_names_its_command():
+    row = rows_for(FakeHarness({}, missing=True))["catalog.antigravity"]
+    assert (row.state, row.detail) == ("off", "agy is not on PATH")
 
 
 def test_a_live_child_of_a_crashed_parent_offers_its_end_repair(log, monkeypatch):
@@ -326,8 +497,10 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     monkeypatch.setattr(joiner, "cache_api", lambda: cache())
     helps = every_matching()
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
-    assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
-                     "queue.path",
+    assert names == ["catalog.antigravity", "catalog.claude", "catalog.codex",
+                     "catalog.copilot", "catalog.grok", "catalog.muse",
+                     "catalog.opencode", "catalog.pi", "queue",
+                     "queue.path", "relaunch.fallback", "usage.store",
                      "keep-warm.timer"]
 
 
@@ -343,12 +516,13 @@ def test_a_cache_without_asking_warns_to_upgrade_it_and_offers_no_restart(log):
     assert row.fix is None
 
 
-def test_a_system_that_cannot_read_an_env_is_off(log):
+def test_a_cache_that_answers_null_is_older_and_warns_to_upgrade_it(log):
     api = cache(expected=None, records=[record(SID, keyed=False)])
     row = keep_warm(api)
-    assert row.state == "off" and row.fix is None
-    assert "environment can't be read" in row.detail
-    assert api.asked == [{"MOXI_LAUNCHER_REQUEST": "doctor"}]
+    assert row.state == "warn" and row.fix is None
+    assert "older than the launcher's subscriptions" in row.detail
+    assert "upgrade moxi-cache" in row.detail
+    assert api.asked == [{}]
 
 
 def test_cache_refusing_the_subscription_warns_and_points_at_its_timers(log):
@@ -414,6 +588,6 @@ def test_every_warning_says_what_a_launch_with_keep_warm_loses_and_names_no_butt
             keep_warm(cache(records=[record(OTHER, keyed=False)])),
             keep_warm(cache(records=[record(SID, asks=[]), record(THIRD, asks=[])]))]
     for row in rows:
-        assert row.state in ("warn", "off")
+        assert row.state == "warn"
         assert "launched with keep-warm" in row.detail
         assert "Keep warm" not in row.detail and "offered" not in row.detail

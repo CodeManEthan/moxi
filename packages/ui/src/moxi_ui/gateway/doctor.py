@@ -28,10 +28,13 @@ from moxi.paths import Layout
 from . import endpoint
 from .address import REFUSED
 
-__all__ = ["ACTS_LINES", "Facts", "audit_row", "gateway_row", "login_row", "raise_tunnel",
-           "read_facts", "rows", "tunnel_state"]
+__all__ = ["ACTS_LINES", "EXTRA", "Facts", "NEEDS", "audit_row", "gateway_extra_listed",
+           "gateway_row", "login_row", "raise_tunnel", "read_facts", "rows", "tunnel_state"]
 
 MODULE = "ui"
+#: The extra the gateway needs, and how an `off` row names it when it is not installed.
+EXTRA = "gateway"
+NEEDS = f"{MODULE}[{EXTRA}]"
 #: The phone's acts, as the doctor says them for each reason they aren't mounted.
 ACTS_LINES = {
     "off": "the gateway is off",
@@ -51,7 +54,9 @@ _NOT_INSTALLED = ("missing", "nobackend")
 class Facts:
     """What the doctor read. `switch` is None when the setting can't be read; `address`
     is tunnel's `Address`, None, or `REFUSED`; `acts` is `gateway.acts` when its pid
-    runs; `held` the current `held` row."""
+    runs; `held` the current `held` row. `extra` is whether the gateway can import its
+    extra's package; `extra_listed` is whether `moxi modules` lists the `gateway` extra
+    installed, the one test an `off` row's `needs` follows."""
 
     system: str
     kind: str
@@ -62,6 +67,7 @@ class Facts:
     gateway_port: int | None = None
     moved: str | None = None
     extra: bool = False
+    extra_listed: bool = False
     tunnel: str = "absent"
     tunnel_reason: str | None = None
     address: Any = None
@@ -84,6 +90,15 @@ class Facts:
 
 
 # --- reading ------------------------------------------------------------------------------
+
+
+def gateway_extra_listed() -> bool:
+    """Whether ui's `gateway` extra is installed by the test `moxi modules` lists it with:
+    every requirement it adds is installed."""
+    from moxi import cli, modules
+
+    dist = modules.load(MODULE).distribution
+    return bool(dist) and cli.extra_installed(dist, EXTRA)
 
 
 def tunnel_state(load: Callable[..., Any] | None = None) -> tuple[str, str | None]:
@@ -194,6 +209,7 @@ def read_facts(*, env: Any = None) -> Facts:
         facts.switch = None
     facts.moved = endpoint.runtime_problem(env)
     facts.extra = extra_installed()
+    facts.extra_listed = gateway_extra_listed()
     facts.tunnel, facts.tunnel_reason = tunnel_state()
     if facts.tunnel != "absent":
         read = read_tunnel()
@@ -341,12 +357,19 @@ def _own_warns(facts: Facts) -> list[tuple[str, str | None]]:
     return out
 
 
+def _needs(facts: Facts) -> str | None:
+    """An `off` row's `needs`: `ui[gateway]` while the extra is not installed, so the row
+    is an offer; with the extra, an `off` row is a switch that is off and needs nothing."""
+    return None if facts.extra_listed else NEEDS
+
+
 def gateway_row(facts: Facts) -> Row:
     """The `gateway` row."""
     address = facts.address
     if not facts.switch and address is None:
         return Row(MODULE, "gateway", "off",
-                   "gateway.enabled is off and there is no ui/gateway tunnel entry")
+                   "gateway.enabled is off and there is no ui/gateway tunnel entry",
+                   needs=_needs(facts))
     failed = _fail(facts)
     if failed is not None:
         return Row(MODULE, "gateway", "fail", failed[0], failed[1])
@@ -370,7 +393,7 @@ def login_row(facts: Facts) -> Row:
     """The `gateway login` row: whether the shell's unit starts at login while the
     gateway is on."""
     if not facts.switch:
-        return Row(MODULE, "gateway login", "off", "the gateway is off")
+        return Row(MODULE, "gateway login", "off", "the gateway is off", needs=_needs(facts))
     unit = facts.unit
     installed = unit is not None and unit.state not in _NOT_INSTALLED \
         and getattr(unit, "enabled", None) is not False
@@ -409,7 +432,8 @@ def audit_row(facts: Facts, *, uid: int | None = None) -> Row:
     found = sorted(audit_files_dir.iterdir()) if audit_files_dir.is_dir() else []
     if not found and not audit_files_dir.is_dir():
         if not facts.switch:
-            return Row(MODULE, "gateway audit", "off", "the gateway is off and has no audit log")
+            return Row(MODULE, "gateway audit", "off",
+                       "the gateway is off and has no audit log", needs=_needs(facts))
         return Row(MODULE, "gateway audit", "ok", f"{audit_files_dir}: no rows written yet")
     if facts.system == "win32":
         return Row(MODULE, "gateway audit", "ok", f"{audit_files_dir}, {len(found)} files")

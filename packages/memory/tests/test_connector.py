@@ -9,6 +9,7 @@ import asyncio
 import itertools
 import json
 import os
+import sys
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
@@ -24,6 +25,9 @@ from moxi_sessions import api as sessions_api
 from moxi_memory import cli, connector, index, ingest, rows, state
 from moxi_memory.connector import tool, walk
 from moxi_memory.connector.redaction import Gate
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 PACKAGE = Path(connector.__file__).parent
 HOST = modules.load("connector", interface=1).api
@@ -175,7 +179,9 @@ def test_the_tool_is_read_only_ends_with_the_untrusted_line_and_bounds_its_input
                               "description": "How many hits."}
     for switch in ("results", "subagents", "scratch", "forks"):
         assert props[switch]["default"] is False
-    assert props["harness"]["enum"] == ["claude", "codex", "opencode"]
+    assert props["harness"]["enum"] == ["claude", "codex", "opencode", "pi", "grok",
+                                        "muse"]
+    assert "Grok Build, Muse Code" in only.description
     assert isinstance(connector.MEMORY.limit, HOST.Limit)
 
 
@@ -390,6 +396,7 @@ def test_each_hit_carries_its_fields_and_no_marks(db, clock):
     result, _ = search({"words": "deploy", "subagents": True})
     (hit,) = result.structured["hits"]
     assert hit == {"session": "s-9", "agent": "a-1", "harness": "codex",
+                   "held_in": "live",
                    "at": "2023-11-15T03:43:20+05:30",
                    "at_shown": moxi_times.moment(1_700_000_000.0),
                    "project": "widgets", "kind": "user", "writer": "unknown",
@@ -404,6 +411,25 @@ def test_each_hit_carries_its_fields_and_no_marks(db, clock):
     assert lines[1].startswith("1. ") and lines[1].endswith(
         "widgets user: deploy the widgets now")
     assert lines[-1] == "read_session opens a hit's session around its time."
+
+
+@pytest.mark.parametrize("clock_name", ["12-hour", "24-hour"])
+def test_a_hit_line_shows_its_time_in_the_time_settings(db, clock_name):
+    from moxi_dev.testing import assert_no_raw_times, far_zone, time_settings
+
+    zone = far_zone()
+    time_settings(zone, clock_name)
+    put(db, "deploy the widgets", at=1_700_000_000.0, label="widgets")
+    result, _ = search({"words": "deploy"})
+    shown = {("Asia/Kolkata", "12-hour"): "2023-11-15 3:43 AM",
+             ("Asia/Kolkata", "24-hour"): "2023-11-15 03:43",
+             ("America/St_Johns", "12-hour"): "2023-11-14 6:43 PM",
+             ("America/St_Johns", "24-hour"): "2023-11-14 18:43"}[(zone, clock_name)]
+    line = result.text.splitlines()[1]
+    assert line == f"1. {shown} widgets user: deploy the widgets"
+    assert_no_raw_times(line, clock_name)
+    assert result.structured["hits"][0]["at"] == datetime.fromtimestamp(
+        1_700_000_000.0, ZoneInfo(zone)).isoformat(timespec="seconds")
 
 
 def test_a_delivered_hit_s_line_says_who_delivered_it(db):
@@ -451,6 +477,28 @@ def test_deliveries_ingested_from_a_transcript_are_found_with_their_writer():
     assert "comms mail" in got["hook"] and "probe ended" in got["task"]
 
 
+def test_grok_and_muse_sessions_are_found_with_the_models_answer():
+    from moxi_memory import links
+
+    kit = sessions_api.testing
+    grok = kit.GrokSession(sessions_api.root("grok"), cwd="/work/shop")
+    grok.user("a question about the platypus")
+    grok.assistant("the grok platypus answer", turn_id="p1")
+    muse = kit.MuseSession(sessions_api.root("muse"), cwd="/work/shop")
+    muse.head()
+    muse.user("a question about the platypus")
+    muse.started("r1")
+    muse.assistant("the muse platypus answer", run_id="r1")
+    grok.write()
+    muse.write()
+    ingest.run("walk", None, None, launcher=links.Link(links.NONE), then=lambda args: None)
+    result, _ = search({"words": "platypus answer", "project": "shop"})
+    got = {(h["harness"], h["writer"], h["session"]) for h in result.structured["hits"]}
+    assert got >= {("grok", "model", grok.session_id), ("muse", "model", muse.session_id)}
+    result, _ = search({"words": "platypus", "harness": "muse"})
+    assert {h["harness"] for h in result.structured["hits"]} == {"muse"}
+
+
 # --- the switches ------------------------------------------------------------------------
 
 def test_tails_are_searched_only_with_results(db):
@@ -496,6 +544,25 @@ def test_project_since_and_harness_filter(db):
     assert snippets(search({"words": "deploy", "project": "a"})[0]) == ["deploy here"]
     assert snippets(search({"words": "deploy", "harness": "codex"})[0]) == ["deploy there"]
     assert snippets(search({"words": "deploy", "since": "7d"})[0]) == ["deploy there"]
+
+
+@pytest.mark.parametrize("clock_name", ["12-hour", "24-hour"])
+def test_since_reads_back_a_time_the_text_shows(db, clock_name):
+    from moxi import times
+    from moxi_dev.testing import far_zone, time_settings
+
+    time_settings(far_zone(), clock_name)
+    at = 1_700_000_000.0
+    put(db, "deploy before", at=at - 3600)
+    put(db, "deploy after", at=at + 60)
+    put(db, "deploy later", at=at + 2 * 86400)
+    for since in (times.moment(at), times.moment(at).lower()):
+        found = snippets(search({"words": "deploy", "since": since})[0])
+        assert sorted(found) == ["deploy after", "deploy later"]
+    since = times.day(at + 2 * 86400)
+    assert snippets(search({"words": "deploy", "since": since})[0]) == ["deploy later"]
+    result, _ = search({"words": "deploy", "since": "Wed 11:58 PM"})
+    assert result.refusal == "bad-since" and "Nov 4 19:12" in result.text
 
 
 # --- the snippet steps -------------------------------------------------------------------
@@ -908,3 +975,24 @@ def test_before_start_the_tool_refuses_and_the_search_row_reads_nothing(db):
 def test_the_real_search_needs_sessions_at_interface_seven():
     assert tool._sessions().OPENING
     assert sessions_api.writer
+
+
+def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
+    """Its tools and section are the same whatever the grant, so it says `identity="none"`
+    to a host offering interface 8, and says nothing to an older one."""
+    import importlib
+    from types import SimpleNamespace
+
+    from moxi import modules as moxi_modules
+
+    provider_module = importlib.import_module("moxi_memory.connector")
+
+    def provider():
+        got = provider_module.build()
+        return got[1] if isinstance(got, tuple) else got
+
+    assert provider().identity == "none"
+    real = moxi_modules.load
+    monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
+        SimpleNamespace(ok=False) if interface == 8 else real(name, interface=interface)))
+    assert provider().identity is None

@@ -10,6 +10,7 @@ import errno
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,9 @@ from test_ingest import NO_LAUNCHER, TOKEN, claude, config, run, texts
 
 from moxi_memory import (cli, connector, doctor, index, ingest, roots, search, state,
                          status, table)
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 ONE = "0190b000-0000-7000-8000-0000000000b1"
@@ -84,6 +88,25 @@ def meta(key):
 
 
 # -- reading order, and the walk -----------------------------------------------------
+
+def test_memory_reads_claude_account_dirs_from_sessions(arch, tmp_path):
+    account_dir = tmp_path / "second-account"
+    configure(tmp_path, text=(
+        f'[claude]\naccount_dirs = ["{account_dir}"]\n'
+        f'archives = ["{arch / "claude"}"]\n'
+        f'[codex]\narchives = ["{arch / "codex"}"]\n'
+        f'[archives]\nanswer_wait_s = {WAIT_S}\n'))
+    t = claude(ONE)
+    t.path = account_dir / "projects" / t.project / f"{ONE}.jsonl"
+    t.user("from the second account")
+    t.assistant("account answer")
+    t.write()
+
+    run()
+
+    assert "from the second account" in texts()
+    assert recorded()[str(account_dir / "projects")].answered
+
 
 def test_a_session_in_both_is_read_from_the_live_root_and_from_the_archive_once_live_goes(
         arch):
@@ -380,6 +403,20 @@ def test_a_waiting_source_whose_file_is_gone_stops_waiting_once_its_root_answers
     run()
     assert waiting() == []
     assert recorded()[str(arch / "claude")].answered
+
+
+def test_a_waiting_source_whose_harness_leaves_config_stops_waiting_at_the_next_walk(
+        arch):
+    in_archive(arch, ONE, "words kept in the archive")
+    run()
+    forget_writers()
+    with T.archive_tests(never_answer=True):
+        run("rebuild")
+        assert [w.harness for w in waiting()] == ["claude"]
+        run(config=config(harnesses=["codex", "opencode"]))
+    assert waiting() == []
+    assert "waiting" not in index_row().detail
+    assert "wait on a folder" not in search_row()[1]
 
 
 def test_a_compressed_rollout_keeps_no_writer_never_waits_and_is_never_a_hit(arch):

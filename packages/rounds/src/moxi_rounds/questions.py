@@ -18,6 +18,14 @@ stage), or a tuple of stage ids. A question that did not say is `ALL`. A project
 question is `NONE`. `holds_every(new, old)` is the test of a widening and, with its
 arguments swapped, of a narrowing.
 
+**References.** A question may carry references: pointers of the shapes `pointers`
+knows, to the files, sections, messages and sessions that bear on it. It holds up to
+`SEE_MOST`, each once, in the order given, and gains them only while it is open or
+parked; none is ever taken out. They change what is shown and nothing else: no gate,
+state, `blocks` or answer reads them. `pointers.added` gives the ones a question does not
+have yet, and `references_unmet` is the one check of the ones given, for a new question
+and for one on record.
+
 Nothing here decides whether a question stops a step: `holds` does, from `current` and
 `Question.blocks`.
 """
@@ -25,12 +33,12 @@ Nothing here decides whether a question stops a step: `holds` does, from `curren
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 
-from . import folders, log
+from . import folders, log, pointers
 from . import state as states
-from .errors import BadArgument, RoundsError
+from .errors import BadArgument, RoundsError, Unmet
 
 #: The four states of a question.
 OPEN = "open"
@@ -71,6 +79,9 @@ UNAFTER = "unafter:"
 
 Blocks = str | tuple[str, ...]
 
+#: The most references a question holds.
+SEE_MOST = 8
+
 
 def find(state: states.State, question_id: str) -> states.Question | None:
     """The question of `state` with that id, or None."""
@@ -78,6 +89,22 @@ def find(state: states.State, question_id: str) -> states.Question | None:
         if question.id == question_id:
             return question
     return None
+
+
+def references_unmet(given: Iterable[object], had: Iterable[str], fix: str) -> list[Unmet]:
+    """What refuses the references `given` for a question that has `had`: a value with
+    none of the pointer shapes, each named, and more than `SEE_MOST` in all, counting
+    each place once. `fix` is the command that gives right ones."""
+    given = list(given)
+    unmet = [Unmet(f"--see {one!r} is not a pointer; PTR below is one token: "
+                   f"{pointers.SHAPES}", fix)
+             for one in given if pointers.shape(one) is None]
+    had = tuple(had)
+    count = len(had) + len(pointers.added(given, had))
+    if count > SEE_MOST:
+        unmet.append(Unmet(f"a question holds at most {SEE_MOST} references, and this "
+                           f"would give it {count}", fix))
+    return unmet
 
 
 def next_id(letter: str, state: states.State) -> str:
@@ -303,9 +330,9 @@ def waiting(state: states.State) -> Iterator[tuple[str, Mapping]]:
     newest answer prepared for it as `prepared_data` gives it, the record it was
     moved here from with what it held up there, the mark that the operator answered it
     (`answered`) or replied in a way that may answer it (`replied`), each as
-    `mark_data` gives it, and the pointers to the messages that put it to the operator
-    (`put`), and its place in the log (`order`), which orders a ruling of the same
-    second.
+    `mark_data` gives it, the pointers to the messages that put it to the operator
+    (`put`), and its references (`see`); and its place in the log (`order`), which
+    orders a ruling of the same second.
 
     A parked question's state is the recorded one. When it waits for a stage of its own
     round and that stage is finished, the body says `reached`; whether another round it
@@ -346,6 +373,8 @@ def waiting(state: states.State) -> Iterator[tuple[str, Mapping]]:
             body["replied"] = mark_data(question.replied)
         if question.put:
             body["put"] = list(question.put)
+        if question.see:
+            body["see"] = list(question.see)
         yield question.id, body
 
 
@@ -374,7 +403,8 @@ def listed(body: Mapping, *, on_closed: Callable[[str], bool] | None = None) -> 
 
 __all__ = ["asker",
            "OPEN", "PARKED", "RULED", "WITHDRAWN", "MOVED", "LEFT", "ALL", "NONE", "ROUND_ID",
-           "PROJECT_ID", "STAGE", "UNTIL_ROUND", "UNSTAGE", "find", "next_id",
+           "PROJECT_ID", "STAGE", "UNTIL_ROUND", "UNSTAGE", "SEE_MOST", "find",
+           "references_unmet", "next_id",
            "parse_blocks", "said", "stored", "holds_every", "recorded_stages",
            "finished_stages", "left_stages", "unrecorded", "stages_said", "is_closed",
            "reached", "current", "PreparedNow", "prepared_now", "prepared_data",

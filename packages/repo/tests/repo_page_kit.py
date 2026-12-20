@@ -12,14 +12,22 @@ with the hook environment's Python instead (`conftest.hook_env`), so a commit th
 the demo pieces, each doing what its `DEMO_<NAME>` variable says.
 
 The page's acts write only once the shell has a record of the user's terminal (`typed`).
+
+The page shows a time in the zone and clock of the shell's time settings. The words a
+test expects (`shown_when`) are worked out here with `zoneinfo` and English names, not by
+the formatter, so a fault in the formatter can't match its own oracle.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -161,10 +169,46 @@ def records_file(shell) -> Path:
     return Path(shell.env["MOXI_HOME"]) / "state" / "repo" / "doctor.json"
 
 
-def at_of(page, at: str) -> str:
-    """A record's `at` as the page writes a time today."""
-    return page.evaluate("at => new Date(Date.parse(at)).toLocaleTimeString([], "
-                         "{hour: '2-digit', minute: '2-digit'})", at)
+def record_at(shell, said: str) -> float:
+    """The `at` of the shell's one open doctor record whose text has `said` in it, in
+    epoch seconds."""
+    records = json.loads(records_file(shell).read_text(encoding="utf-8")).values()
+    (at,) = [entry["at"] for entry in records if said in entry.get("text", "")]
+    return datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def shown_clock(at: float, zone: str, clock: str) -> str:
+    """The time of day of `at` in `zone` under `clock`, to the minute: `7:33 PM` or
+    `19:33`."""
+    moment = datetime.fromtimestamp(at, ZoneInfo(zone))
+    if clock == "12-hour":
+        return f"{moment.hour % 12 or 12}:{moment.minute:02d} {'AM' if moment.hour < 12 else 'PM'}"
+    return f"{moment.hour:02d}:{moment.minute:02d}"
+
+
+def shown_when(at: float, times, now: float | None = None) -> str:
+    """`at` as the page words a moment under `times` (a `ui_times` arrangement), against
+    `now`'s day in its zone: the time alone on that day, else after `yesterday`,
+    `tomorrow`, a weekday within six days, the date in that year (`Oct 6`), or the ISO
+    date."""
+    zone = ZoneInfo(times.zone)
+    day = datetime.fromtimestamp(at, zone).date()
+    today = datetime.fromtimestamp(time.time() if now is None else now, zone).date()
+    hour = shown_clock(at, times.zone, times.clock)
+    off = (day - today).days
+    if off == 0:
+        return hour
+    if abs(off) == 1:
+        return f"{'yesterday' if off < 0 else 'tomorrow'} {hour}"
+    if abs(off) <= 6:
+        return f"{_WEEKDAYS[day.weekday()]} {hour}"
+    if day.year == today.year:
+        return f"{_MONTHS[day.month - 1]} {day.day} {hour}"
+    return f"{day.isoformat()} {hour}"
 
 
 def anchor(shell) -> Path:

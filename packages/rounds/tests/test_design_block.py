@@ -67,6 +67,10 @@ repo = "proj-a"
 branch = "search-index"
 after = []
 why = ""
+files = 12
+packages = ["search", "index"]
+render_pages = ["search", "search:proj-a/notes"]
+systems = ["macos", "windows"]
 
   [[stage.slice]]
   id = "1a"
@@ -188,7 +192,12 @@ def test_every_key_of_a_design_block_is_read(design):
     assert (build.after, build.why) == ((), "")
     assert [(one.id, one.what, one.minutes) for one in build.slices] == [
         ("1a", "the index and its reader", 40), ("1b", "the search verb", 30)]
+    assert (build.files, build.packages) == (12, ("search", "index"))
+    assert build.render_pages == ("search", "search:proj-a/notes")
+    assert build.systems == ("macos", "windows")
     assert (later.after, later.slices) == (("B1",), ())
+    assert (later.files, later.packages, later.render_pages, later.systems) == (
+        None, None, (), ())
     assert later.why == "links can wait for the index to be in use"
     assert (child.id, child.repo, child.branch, child.round) == (
         "B3", None, None, "proj-b/search-page")
@@ -250,6 +259,7 @@ QUESTION = {"id": 'id = "Q1"', "text": 'text = "Which?"'}
 STAGE = {"id": 'id = "B1"', "repo": 'repo = "proj-a"', "branch": 'branch = "search"'}
 TRACE = {"id": 'id = "S1"', "as": 'as = "carried"'}
 COMMITMENT = {"id": 'id = "R1"', "text": 'text = "It writes nothing."'}
+EXPECT = {"metric": 'metric = "red-rate"', "way": 'way = "down"'}
 SLICE = {"id": 'id = "1a"', "what": 'what = "the index"', "minutes": "minutes = 40"}
 PREPARED = {
     "recommend": 'recommend = "a"', "by": 'by = "scout"', "model": 'model = "a-model"',
@@ -297,9 +307,27 @@ WRONG_VALUES = [
     ("[[stage]]", STAGE, 'after = "B2"', '`after` is "B2", not a list'),
     ("[[stage]]", STAGE, 'after = ["1a"]', '`after` holds "1a", which is not B<n>'),
     ("[[stage]]", STAGE, "why = 1", "`why` is 1, not text"),
+    ("[[stage]]", STAGE, "files = 0", "`files` is 0, not a whole number from 1 up"),
+    ("[[stage]]", STAGE, 'files = "12"', '`files` is "12", not a whole number from 1 up'),
+    ("[[stage]]", STAGE, "files = true", "`files` is true, not a whole number from 1 up"),
+    ("[[stage]]", STAGE, 'packages = "rounds"', '`packages` is "rounds", not a list'),
+    ("[[stage]]", STAGE, 'packages = ["two words"]', "which is not a package's name"),
+    ("[[stage]]", STAGE, 'packages = ["rounds", "rounds"]', "`packages` names rounds twice"),
+    ("[[stage]]", STAGE, "render_pages = []", "`render_pages` is empty; a stage that names no page leaves the key out"),
+    ("[[stage]]", STAGE, 'render_pages = "rounds"', '`render_pages` is "rounds", not a list'),
+    ("[[stage]]", STAGE, 'render_pages = ["two words"]', "which is not <module> or <module>:<route>"),
+    ("[[stage]]", STAGE, 'render_pages = ["rounds:"]', "which is not <module> or <module>:<route>"),
+    ("[[stage]]", STAGE, "render_pages = [3]", "holds a page that is an int, not a page's name"),
+    ("[[stage]]", STAGE, 'render_pages = ["rounds", "rounds"]', "`render_pages` names rounds twice"),
+    ("[[stage]]", STAGE, "systems = []", "`systems` is empty; a stage that targets no system leaves the key out"),
+    ("[[stage]]", STAGE, 'systems = "macos"', '`systems` is "macos", not a list'),
+    ("[[stage]]", STAGE, 'systems = ["linux"]', "holds a system that is 'linux', which is not macos or windows"),
+    ("[[stage]]", STAGE, 'systems = ["macOS"]', "holds a system that is 'macOS', which is not macos or windows"),
+    ("[[stage]]", STAGE, "systems = [3]", "holds a system that is an int, not a system's name"),
+    ("[[stage]]", STAGE, 'systems = ["macos", "macos"]', "`systems` names macos twice"),
     ("[[stage]]", {"id": 'id = "B1"'}, 'round = "proj-b"', '`round` is "proj-b", which is not a round\'s name'),
     ("[[stage]]", {"id": 'id = "B1"'}, 'round = "proj-b/Not A Slug"', "which is not a round's name"),
-    ("[[trace]]", TRACE, 'id = "Q1"', '`id` is "Q1", which is not S<n>, C<n> or R<n>'),
+    ("[[trace]]", TRACE, 'id = "Q1"', '`id` is "Q1", which is not S<n>, C<n>, <project>/<slug>:C<n> or R<n>'),
     ("[[trace]]", TRACE, 'as = "kept"', '`as` is "kept", which is none of carried | amended | cut'),
     ("[[trace]]", TRACE, "where = 4", "`where` is 4, not text"),
     ("[[trace]]", TRACE, "record = false", "`record` is false, not text"),
@@ -308,6 +336,10 @@ WRONG_VALUES = [
     ("[[commitment]]", COMMITMENT, 'id = "C1"', '`id` is "C1", which is not R<n>'),
     ("[[commitment]]", COMMITMENT, 'text = "  "', "`text` says nothing"),
     ("[[commitment]]", COMMITMENT, "where = []", "`where` is [], not text"),
+    ("[[expect]]", EXPECT, 'metric = "speed"', '`metric` is "speed", which is none of '
+     "landed | check-to-land | red-rate | runner-wait | run-length"),
+    ("[[expect]]", EXPECT, 'way = "sideways"', '`way` is "sideways", which is none of up | '
+     "down"),
 ]
 
 
@@ -365,6 +397,7 @@ MISSING = [
     ("[[stage]]", STAGE, "id"),
     ("[[trace]]", TRACE, "id"), ("[[trace]]", TRACE, "as"),
     ("[[commitment]]", COMMITMENT, "id"), ("[[commitment]]", COMMITMENT, "text"),
+    ("[[expect]]", EXPECT, "metric"), ("[[expect]]", EXPECT, "way"),
     ("[[stage.slice]]", SLICE, "id"), ("[[stage.slice]]", SLICE, "what"),
     ("[[stage.slice]]", SLICE, "minutes"),
     *[("[question.prepared]", PREPARED, key) for key in PREPARED],
@@ -398,7 +431,7 @@ def test_a_key_at_the_top_of_the_block_is_refused(block):
     path = block('kind = "design"\n' + entry("[[question]]", QUESTION, None))
     [problem] = problems(path)
     assert (problem.line, problem.what) == (4, "`kind` is not a key of the block")
-    assert "question, stage, trace, commitment" in problem.fix
+    assert "question, stage, trace, search, commitment" in problem.fix
 
 
 @pytest.mark.parametrize(("header", "rows", "kind"), [
@@ -412,6 +445,23 @@ def test_an_id_used_twice_among_entries_of_one_kind_is_refused_at_the_second(
     assert problem.line == line_with(path, rows["id"], 2)
     assert problem.what == (f"the id {value} is used twice: a {kind} on line "
                             f"{line_with(path, header)} has it too")
+
+
+def test_a_designs_expected_effects_are_read_and_none_is_needed(block):
+    read = design_block.read(block(
+        entry("[[expect]]", EXPECT, None) + entry("[[expect]]", EXPECT, 'metric = "landed"')
+        .replace('way = "down"', 'way = "up"')))
+    assert [(one.metric, one.way, one.line) for one in read.expects] == [
+        ("red-rate", "down", 4), ("landed", "up", 8)]
+    assert design_block.read(block("")).expects == ()
+
+
+def test_an_expected_effect_names_a_metric_once(block):
+    path = block(entry("[[expect]]", EXPECT, None) + entry("[[expect]]", EXPECT, 'way = "up"'))
+    [problem] = problems(path)
+    assert problem.line == line_with(path, EXPECT["metric"], 2)
+    assert problem.what == ("the metric red-rate is used twice: a `[[expect]]` on line "
+                            f"{line_with(path, '[[expect]]')} has it too")
 
 
 def test_a_trace_row_and_a_commitment_may_share_an_id(block):
@@ -444,6 +494,25 @@ def test_a_stage_is_a_build_or_a_round_and_not_both(block):
     assert problem.line == line_with(path, "[[stage.slice]]")
     assert "names a round and has `slice` too" in problem.what
 
+    path = block(entry("[[stage]]", {"id": 'id = "B1"', "round": 'round = "proj-b/child"'},
+                       "files = 3"))
+    [problem] = problems(path)
+    assert problem.line == line_with(path, "files = 3")
+    assert "names a round and has `files` too" in problem.what
+    assert "no repo, branch, size, pages, systems or slices of its own" in problem.what
+
+    path = block(entry("[[stage]]", {"id": 'id = "B1"', "round": 'round = "proj-b/child"'},
+                       'render_pages = ["rounds"]'))
+    [problem] = problems(path)
+    assert problem.line == line_with(path, "render_pages =")
+    assert "names a round and has `render_pages` too" in problem.what
+
+    path = block(entry("[[stage]]", {"id": 'id = "B1"', "round": 'round = "proj-b/child"'},
+                       'systems = ["windows"]'))
+    [problem] = problems(path)
+    assert problem.line == line_with(path, "systems =")
+    assert "names a round and has `systems` too" in problem.what
+
 
 @pytest.mark.parametrize(("left_out", "says"), [
     ("repo", "has no `repo`"), ("branch", "has no `branch`")])
@@ -465,6 +534,34 @@ def test_a_stage_does_not_wait_for_itself(block):
     [problem] = problems(path)
     assert problem.line == line_with(path, "after =")
     assert "`after` names B1, the stage it is in" in problem.what
+
+
+def test_a_block_gives_a_question_its_tags_in_order(block):
+    read = design_block.read(block("""
+        [[question]]
+        id = "Q1"
+        text = "Which?"
+        tags = ["search", "page-acts"]
+    """))
+    assert read.questions[0].tags == ("search", "page-acts")
+
+
+@pytest.mark.parametrize(("tags", "said"), [
+    ('["Search"]', "'Search' is not a tag"),
+    ('["search", "search"]', "'search' is given twice"),
+    ('"search"', "not a list of tags"),
+    ('["a", "b", "c", "d", "e", "f", "g", "h", "i"]', "9 tags are given, past the 8"),
+])
+def test_a_block_refuses_tags_a_question_cant_carry(block, tags, said):
+    path = block(f"""
+        [[question]]
+        id = "Q1"
+        text = "Which?"
+        tags = {tags}
+    """)
+    [problem] = problems(path)
+    assert problem.line == line_with(path, "tags =")
+    assert said in problem.what
 
 
 def test_a_prepared_answer_recommends_one_of_the_options_it_lists(block):
@@ -512,6 +609,7 @@ FILL = {
     ("[[question]]", "id"): '"Q1"', ("[[question]]", "text"): '"Which?"',
     ("[[question]]", "blocks"): '["B1"]',
     ("[[question]]", "options"): '{ a = "this", b = "that" }',
+    ("[[question]]", "tags"): '["search"]',
     ("[question.prepared]", "recommend"): '"a"', ("[question.prepared]", "by"): '"scout"',
     ("[question.prepared]", "model"): '"a-model"', ("[question.prepared]", "sure"): '"high"',
     ("[question.prepared]", "why"): '"it is plain"',
@@ -523,12 +621,17 @@ FILL = {
     ("[[question.prepared.option]]", "forecloses"): '"nothing"',
     ("[[stage]]", "id"): ['"B1"', '"B2"'], ("[[stage]]", "repo"): '"proj-a"',
     ("[[stage]]", "branch"): '"search"', ("[[stage]]", "after"): ["[]", '["B1"]'],
+    ("[[stage]]", "needs"): ["[]", '["proj-b/other:B1"]'],
     ("[[stage]]", "why"): '"it is the first"', ("[[stage]]", "round"): '"proj-b/child"',
+    ("[[stage]]", "files"): "6", ("[[stage]]", "packages"): '["search"]',
+    ("[[stage]]", "render_pages"): '["search"]', ("[[stage]]", "systems"): '["macos"]',
     ("[[stage.slice]]", "id"): '"1a"', ("[[stage.slice]]", "what"): '"the index"',
     ("[[stage.slice]]", "minutes"): "40",
     ("[[trace]]", "id"): '"S1"', ("[[trace]]", "as"): '"amended"',
     ("[[trace]]", "where"): '"the index"', ("[[trace]]", "record"): '"comms:1234567"',
     ("[[trace]]", "question"): '"Q1"', ("[[trace]]", "stages"): '["B1"]',
+    ("[[search]]", "words"): '"archived notes"', ("[[search]]", "tags"): '["search"]',
+    ("[[search]]", "passed"): '["S4", "proj-a/other:C2"]',
     ("[[commitment]]", "id"): '"R1"', ("[[commitment]]", "text"): '"It writes nothing."',
     ("[[commitment]]", "where"): '"the index"',
 }
@@ -559,7 +662,7 @@ def test_the_empty_block_has_one_comment_for_every_key_of_the_schema():
     assert all(row.count("# ") == 1 for row in rows)
     keys = {row.split(" = ")[0] for row in rows if " = " in row}
     tables = [design_block.QUESTION, design_block.STAGE, design_block.TRACE,
-              design_block.COMMITMENT]
+              design_block.SEARCH, design_block.COMMITMENT]
     while tables:
         table = tables.pop()
         assert {key.name for key in table.keys} <= keys
@@ -567,7 +670,7 @@ def test_the_empty_block_has_one_comment_for_every_key_of_the_schema():
     headers = [row.split("#")[0].strip() for row in rows if row.startswith("[")]
     assert headers == ["[[question]]", "[question.prepared]", "[[question.prepared.option]]",
                        "[[stage]]", "[[stage.slice]]", "[[stage]]", "[[trace]]",
-                       "[[commitment]]"]
+                       "[[search]]", "[[commitment]]"]
 
 
 def test_the_empty_block_is_refused_as_it_stands_and_read_once_filled(design):
@@ -575,10 +678,15 @@ def test_the_empty_block_is_refused_as_it_stands_and_read_once_filled(design):
     assert problems(path)
     read = design_block.read(design("# A design\n\n" + filled(design_block.empty(), FILL)))
     assert read.questions[0].prepared.options[0].text == "this"
+    assert read.questions[0].tags == ("search",)
     assert [(stage.id, stage.repo, stage.round) for stage in read.stages] == [
         ("B1", "proj-a", None), ("B2", None, "proj-b/child")]
     assert read.stages[0].slices[0].minutes == 40
+    assert read.stages[0].render_pages == ("search",)
+    assert read.stages[0].systems == ("macos",)
     assert read.traces[0].question == "Q1"
+    assert [(one.words, one.tags, one.passed) for one in read.searches] == [
+        ("archived notes", ("search",), ("S4", "proj-a/other:C2"))]
     assert read.commitments[0].where == "the index"
 
 

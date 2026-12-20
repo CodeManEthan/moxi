@@ -24,7 +24,12 @@ as one JSON object; flags beside it replace its keys, and `--sandbox` or
 `--permissions` replaces the file's choice of either. The sandbox has one spelling,
 `--sandbox` (or the file's `sandbox`), so `sandbox_mode` in `config` is refused; a
 thread that names a sandbox has its load answers checked by
-`turns.codex.verify_options`. A key turns owns is refused before anything starts.
+`turns.codex.verify_options`. A key turns owns is refused before anything starts. These
+refusals rest on the flags alone, so the host exits 2 for them. While the removal guard is
+on, `features.unified_exec_tty` set to true is refused before Codex starts too, with exit
+1, since that rests on a setting: the host then starts Codex with it off. Where Codex
+doesn't answer that it is off, the host says so in one line on stderr, with a window again
+once it has closed.
 
 The host ends on a lifeline only when it was given one, which it learns from
 `moxi.proc.lifeline_kind()`: a Moxi parent that spawned it with `lifeline="fd"` ends it
@@ -34,11 +39,11 @@ is gone, and on SIGTERM, SIGINT or SIGHUP (CTRL_BREAK on Windows). Its environme
 passes through unchanged to the app-server, and so to the agent's shell.
 
 Exit status: 0 once the session has ended (the endpoint stopped), 1 when the launch
-failed (the reason on stderr), 2 for a bad flag. A stop that comes once the first load
-is accepted ends the session with 0, even while the launch is still finishing; one
-before that point exits 1. With a window, the host's log goes to
-`codex-host.log` in turns' state folder, since the terminal belongs to the window;
-without one, to stderr.
+failed or a setting refuses it (the reason on stderr), 2 for a bad flag. A stop that comes
+once the first load is accepted ends the session with 0, even while the launch is still
+finishing; one before that point exits 1. With a window, the host's log goes to
+`codex-host.log` in turns' state folder, since the terminal belongs to the window; without
+one, to stderr.
 """
 
 from __future__ import annotations
@@ -51,6 +56,8 @@ import signal
 import sys
 import tomllib
 from pathlib import Path
+
+from .host_life import _Life, _Stopped
 
 PROG = "moxi-turns-codex-host"
 #: The sandbox modes `--sandbox` takes.
@@ -247,47 +254,10 @@ def _why(exc: BaseException) -> str:
 
 # -- the process -------------------------------------------------------------------------
 
-class _Stopped(BaseException):
-    """A signal or the lifeline asked the host to end."""
-
-
-class _Life:
-    """How the host is asked to end. The first ask raises `_Stopped` in the main
-    thread; later ones only keep the first reason."""
-
-    def __init__(self):
-        self.reason: str | None = None
-        self.armed = True
-        self.lifeline_closed = False
-
-    def install(self) -> None:
-        names = ["SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"]
-        for name in names:
-            number = getattr(signal, name, None)
-            if number is not None:
-                signal.signal(number, self._on_signal)
-
-    def _on_signal(self, signum, _frame) -> None:
-        if self.lifeline_closed:
-            why = "its lifeline closed"
-        else:
-            why = signal.Signals(signum).name
-        if self.reason is None:
-            self.reason = why
-        if self.armed:
-            self.armed = False
-            raise _Stopped(self.reason)
-
-    def on_lifeline(self) -> None:
-        """The lifeline's end, on the lifeline's thread: ask the main thread to stop."""
-        import _thread
-
-        self.lifeline_closed = True
-        _thread.interrupt_main(signal.SIGTERM)
-
-
-def _log_to(*, window: bool) -> None:
-    fmt = f"{PROG}[%(process)d] %(asctime)s %(levelname)s %(name)s %(message)s"
+def _log_to(*, window: bool, prog: str = PROG, log_file: str = LOG_FILE) -> None:
+    """The host's log: stderr without a window, else `log_file` in turns' state
+    folder, since the terminal belongs to the window."""
+    fmt = f"{prog}[%(process)d] %(asctime)s %(levelname)s %(name)s %(message)s"
     if not window:
         logging.basicConfig(stream=sys.stderr, level=logging.INFO, format=fmt)
         return
@@ -298,7 +268,7 @@ def _log_to(*, window: bool) -> None:
     try:
         state_dir = Layout(MODULE).state_dir()
         state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        logging.basicConfig(filename=str(state_dir / LOG_FILE), level=logging.INFO,
+        logging.basicConfig(filename=str(state_dir / log_file), level=logging.INFO,
                             format=fmt)
     except OSError:
         # No log is better than one written over the window.
@@ -318,28 +288,29 @@ def main(argv: list[str] | None = None) -> int:
 
     _log_to(window=kwargs["window"])
     life = _Life()
-    life.install()
-    if kwargs["window"] and hasattr(signal, "SIGTSTP"):
-        from .codex_window import JOB_CONTROL_SIGNALS
-
-        # The window inherits what the host ignores; give it the defaults, so its own
-        # job control (Ctrl-Z) works whatever the host's parent set.
-        for sig in JOB_CONTROL_SIGNALS:
-            signal.signal(sig, signal.SIG_DFL)
-    if moxi_proc.lifeline_kind() is not None:
-        # A pipe or stdin, whichever the parent gave; `lifeline()` holds that one.
-        moxi_proc.lifeline(on_close=life.on_lifeline)
-
-    from . import codex
-
     endpoint = None
     opened: list = []
     try:
+        life.install()
+        if kwargs["window"] and hasattr(signal, "SIGTSTP"):
+            from .codex_window import JOB_CONTROL_SIGNALS
+
+            # The window inherits what the host ignores; give it the defaults, so its
+            # own job control (Ctrl-Z) works whatever the host's parent set.
+            for sig in JOB_CONTROL_SIGNALS:
+                signal.signal(sig, signal.SIG_DFL)
+        if moxi_proc.lifeline_kind() is not None:
+            # A pipe or stdin, whichever the parent gave; `lifeline()` holds that one.
+            moxi_proc.lifeline(on_close=life.on_lifeline)
+
+        from . import codex
+
         _, endpoint = codex._launch(**kwargs, opened=opened)
         log.info("hosting Codex thread %s", endpoint.harness.session_id)
         while not endpoint.wait_closed(_POLL):
             pass
     except _Stopped:
+        life.disarm()
         if endpoint is None and opened and not opened[0].is_gone:
             # The first load was accepted, so the session was ready (a caller may hold
             # it already) while the launch was still finishing: an ordinary stop.
@@ -348,16 +319,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{PROG}: the launch was stopped before the session was ready "
                   f"({life.reason})", file=sys.stderr, flush=True)
             return moxi_exit.ERROR
-        life.armed = False
         endpoint.stop(f"the Codex host was stopped ({life.reason})")
     except Exception as exc:  # noqa: BLE001 - the launch failed; say why and exit 1
-        life.armed = False
+        life.disarm()
         if endpoint is not None:
             endpoint.stop(f"the Codex host failed: {exc}")
         print(f"{PROG}: the Codex launch failed: {_why(exc)}", file=sys.stderr,
               flush=True)
         return moxi_exit.ERROR
-    life.armed = False
+    life.disarm()
     log.info("the session ended: %s", endpoint.gone_reason)
     return moxi_exit.OK
 

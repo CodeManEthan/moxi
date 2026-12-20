@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  forHarnesses, harnessesLine, harnessWord, homeForm, joinAnd, KIND_WORDS, kindFolded, kindWord,
+  forHarnesses, harnessesLine, harnessWord, homeForm, joinAnd, KIND_WORDS, kindFolded, kindWord, setHarnessWords,
   namesLine, parentOf, sectionWord, stateWord, WORD_ORDER, wordRank,
 } from "../src/words.ts";
+
+test("harness names are raw until page data supplies them", () => {
+  assert.equal(harnessWord("claude"), "claude");
+  setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
+});
 
 test("the kind words, one table", () => {
   assert.deepEqual(Object.fromEntries(Object.entries(KIND_WORDS).map(([kind, w]) => [kind, [w.one, w.folded]])), {
@@ -17,9 +22,14 @@ test("the kind words, one table", () => {
 });
 
 test("harnesses by the names the other pages use, joined A, B and C", () => {
+  setHarnessWords({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode",
+                    grok: "Grok Build", copilot: "Copilot CLI" });
   assert.equal(harnessWord("claude"), "Claude Code");
   assert.equal(harnessWord("codex"), "Codex");
   assert.equal(harnessWord("opencode"), "OpenCode");
+  assert.equal(harnessWord("grok"), "Grok Build");
+  assert.equal(harnessWord("copilot"), "Copilot CLI");
+  assert.equal(harnessWord("unlisted"), "unlisted");
   assert.equal(harnessWord("gemini"), "gemini");
   assert.equal(harnessesLine(["claude", "codex", "opencode"]), "Claude Code, Codex and OpenCode");
   assert.equal(harnessesLine(["codex"]), "Codex");

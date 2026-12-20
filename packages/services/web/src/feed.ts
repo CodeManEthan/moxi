@@ -68,7 +68,7 @@ export interface Row {
   module: string;
   name: string;
   form: "module" | "written" | "adopted";
-  kind: "daemon" | "timer";
+  kind: "daemon" | "timer" | "triggered";
   doc: string | null;
   project: string | null;
   launches_session: boolean;
@@ -126,6 +126,9 @@ export interface Rows {
   at: string | null;
   rows: Row[];
   problems: Problem[];
+  /** False when times are shown in a zone other than the machine's own, which a timer's
+   * schedule runs in; true when the answer doesn't say. */
+  in_machine_zone: boolean;
 }
 
 export interface Project {
@@ -173,7 +176,7 @@ export const RETRY_MS = 1000;
 type Obj = Record<string, unknown>;
 
 const FORMS: ReadonlySet<string> = new Set(["module", "written", "adopted"]);
-const KINDS: ReadonlySet<string> = new Set(["daemon", "timer"]);
+const KINDS: ReadonlySet<string> = new Set(["daemon", "timer", "triggered"]);
 const VERDICT_SET: ReadonlySet<string> = new Set(VERDICTS);
 const JOB_SET: ReadonlySet<string> = new Set(JOB_STATES);
 
@@ -259,7 +262,8 @@ export function parseRow(value: unknown): Row | null {
  * be read makes the whole value unreadable, so no row is ever left out unseen. */
 export function parseRows(data: unknown): Rows | null {
   if (!isObj(data) || (data.state !== "up" && data.state !== "error") || !isStrOrNull(data.detail)
-      || !isStrOrNull(data.at) || !Array.isArray(data.rows) || !Array.isArray(data.problems)) return null;
+      || !isStrOrNull(data.at) || !Array.isArray(data.rows) || !Array.isArray(data.problems)
+      || (data.in_machine_zone !== undefined && !isBool(data.in_machine_zone))) return null;
   const rows: Row[] = [];
   for (const item of data.rows) {
     const row = parseRow(item);
@@ -271,7 +275,8 @@ export function parseRows(data: unknown): Rows | null {
     if (!isObj(item) || !isStr(item.module) || !isStrOrNull(item.reason)) return null;
     problems.push({ module: item.module, reason: item.reason });
   }
-  return { state: data.state, detail: data.detail, at: data.at, rows, problems };
+  return { state: data.state, detail: data.detail, at: data.at, rows, problems,
+           in_machine_zone: data.in_machine_zone !== false };
 }
 
 /** `/api/projects`' value, or null when it isn't one. */

@@ -35,6 +35,26 @@ def shell(ui_shell):
     return ui_shell
 
 
+@pytest.fixture
+def times_page(ui_times, ui_contexts):
+    """Open pages with the browser and root in opposite time arrangements."""
+    opened = []
+
+    def open_(shell, **options):
+        page = ui_times.context(shell, **options).pages[0]
+        opened.append(page)
+        return page
+
+    yield open_
+    for page in opened:
+        page_kit.check_times(ui_times, page)
+
+
+@pytest.fixture
+def ui_page(shell, times_page):
+    return times_page(shell)
+
+
 def placed(ui_page, ui_component_check, attrs):
     return ui_component_check(ui_page, "rounds", "answers", attrs, keep=True,
                               tokens=("text-dim",)).locator
@@ -117,8 +137,8 @@ def test_send_carries_only_its_own_questions_and_shows_each_receipt(shell, ui_pa
     expect(mine.locator(".trow")).to_contain_text("Pick fri")
 
 
-def test_at_390_px_the_block_is_within_the_edge(shell, ui_contexts, ui_width_check):
-    page = ui_contexts(viewport={"width": 390, "height": 844}).pages[0]
+def test_at_390_px_the_block_is_within_the_edge(shell, times_page, ui_width_check):
+    page = times_page(shell, viewport={"width": 390, "height": 844})
     ui_width_check(page, module="rounds", name="answers", attrs={"name": "scout"}, width=390)
     block = page.locator("moxi-rounds-answers")
     expect(block.locator(".card").first).to_be_visible()

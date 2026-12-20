@@ -52,9 +52,11 @@ def expect_keys(rows, keys: list[str]) -> None:
 
 
 @pytest.fixture
-def fixture_page(fixture_shell, ui_contexts):
+def fixture_page(fixture_shell, ui_contexts, ui_times):
+    """The fixture install's page in one of the two time arrangements: every test here
+    draws the fixture's times in the list."""
     kit.reset(fixture_shell)
-    yield ui_contexts(fixture_shell).pages[0]
+    yield ui_times.context(fixture_shell).pages[0]
     kit.reset(fixture_shell)
     kit.seed(fixture_shell)
 
@@ -67,10 +69,14 @@ def small_page(small_shell, ui_contexts):
 
 # --- forty projects ---------------------------------------------------------------------------
 
-def test_forty_projects_have_the_find_field_the_kind_filter_and_the_earlier_fold(fixture_shell, fixture_page):
+def test_forty_projects_have_the_find_field_the_kind_filter_and_the_earlier_fold(fixture_shell, fixture_page,
+                                                                                   ui_times):
     kit.seed(fixture_shell, FORTY)
     now = time.time()
-    report = kit.full_report(fixture_shell, now)
+    # The page's clock stands at the report's now, so the day 40 days back is the one the
+    # test words, in the root's zone.
+    fixture_page.clock.set_fixed_time(now)
+    report = kit.full_report(fixture_shell, now, ui_times.clock)
     for n, tool in enumerate(RECENT):
         report["projects"][tool.key] = {"at": int(now - 3600 * (n + 1))}
     for tool in OLD:
@@ -81,9 +87,11 @@ def test_forty_projects_have_the_find_field_the_kind_filter_and_the_earlier_fold
     earlier = panel.locator('section[data-part="earlier"]')
     folded = [tool.key for tool in TOOLS[20:]]
     # Not worked in for 30 days, or never: folded under `Earlier`, out of the list.
-    expect(earlier.locator('[data-line="earlier"]')).to_have_text(re.compile(r"^13 projects not used since \S"))
+    since = kit.shown_date(int(now - 40 * DAY_S), now, ui_times.zone)
+    expect(earlier.locator('[data-line="earlier"]')).to_have_text(f"13 projects not used since {since}")
     expect_keys(listed, [row.key for row in kit.SEVEN + RECENT])
     expect(panel.locator('[data-line="count"]')).to_have_text("40 projects")
+    ui_times.check(panel)
     earlier.get_by_role("button", name="Show").click()
     expect_keys(earlier.locator("moxi-ui-row"), folded)
     earlier.get_by_role("button", name="Hide").click()
@@ -115,6 +123,7 @@ def test_forty_projects_have_the_find_field_the_kind_filter_and_the_earlier_fold
     expect(panel.locator('[data-line="shown"]')).to_have_text("1 of 40 projects")
     kind.select_option("")
     expect_keys(listed, [row.key for row in kit.SEVEN + RECENT])
+    ui_times.check(panel)
 
 
 # --- the empty list ---------------------------------------------------------------------------
@@ -135,16 +144,17 @@ def test_the_small_install_with_no_project_says_what_a_project_is_and_no_more(sm
 
 # --- a report refused in part -----------------------------------------------------------------
 
-def test_a_part_over_the_texts_length_is_left_out_and_the_rest_drawn(fixture_shell, fixture_page):
+def test_a_part_over_the_texts_length_is_left_out_and_the_rest_drawn(fixture_shell, fixture_page, ui_times):
     messages: list[str] = []
     fixture_page.on("console", lambda message: messages.append(message.text))
-    report = kit.full_report(fixture_shell)
+    report = kit.full_report(fixture_shell, clock=ui_times.clock)
     report["projects"]["orbit-cli"]["parts"].insert(1, {"text": "x" * 201})
     kit.say(fixture_shell, report)
     panel = open_list(fixture_page)
     orbit = panel.locator('moxi-ui-row[data-key="orbit-cli"]')
     expect(orbit).to_have_attribute("tail", "1 active recently · $1.55 today")
-    expect(orbit).to_have_attribute("rest", "dep-audit's last run failed at 18:00")
+    expect(orbit).to_have_attribute("rest", f"dep-audit's last run failed at {kit.clock_word('18:00', ui_times.clock)}")
+    ui_times.check(panel)
     deadline = time.monotonic() + pytest.importorskip("moxi_ui.testing").WAIT_S
     while not any("over 200 characters" in text for text in messages) and time.monotonic() < deadline:
         fixture_page.wait_for_timeout(50)
@@ -156,12 +166,13 @@ def test_a_part_over_the_texts_length_is_left_out_and_the_rest_drawn(fixture_she
 
 @pytest.mark.parametrize("width", [1280, 400])
 def test_the_list_with_every_fact_an_opened_project_and_its_remove_fit_the_width(
-        fixture_shell, fixture_page, ui_width_check, width):
+        fixture_shell, fixture_page, ui_times, ui_width_check, width):
     fixture_page.set_viewport_size({"width": width, "height": 800})
-    kit.say(fixture_shell, kit.full_report(fixture_shell))
+    kit.say(fixture_shell, kit.full_report(fixture_shell, clock=ui_times.clock))
     panel = open_list(fixture_page)
     expect(panel.locator('section[data-part="folders"] moxi-ui-row')).to_have_count(1)
     ui_width_check(fixture_page, width=width)
+    ui_times.check(panel)
     # Each row's time and act stay on its first line.
     for item in panel.locator('section[data-part="projects"] moxi-ui-row').all():
         act = item.locator('[slot="acts-one"]').bounding_box()
@@ -182,6 +193,7 @@ def test_the_list_with_every_fact_an_opened_project_and_its_remove_fit_the_width
     fixture_page.goto("/m/projects/open/atlas-api")
     expect(panel.locator('moxi-ui-row[data-key="atlas-api"] [data-part="opened"]')).to_be_visible()
     ui_width_check(fixture_page, width=width)
+    ui_times.check(panel)
     fixture_page.goto("/m/projects/remove/quill-mobile")
     expect(panel.locator('[data-part="remove"]')).to_have_attribute("data-state", "ask")
     ui_width_check(fixture_page, width=width)
@@ -228,13 +240,14 @@ _COLOURS = """() => {
 }"""
 
 
-def test_every_word_is_in_a_text_token_in_the_light_theme_and_the_dark(fixture_shell, fixture_page):
-    kit.say(fixture_shell, kit.full_report(fixture_shell))
+def test_every_word_is_in_a_text_token_in_the_light_theme_and_the_dark(fixture_shell, fixture_page, ui_times):
+    kit.say(fixture_shell, kit.full_report(fixture_shell, clock=ui_times.clock))
     fixture_page.goto("/m/projects/open/atlas-api")
     panel = fixture_page.locator("#moxi-panel > moxi-projects-page")
     expect(panel.locator('moxi-ui-row[data-key="atlas-api"] [data-label="Services"]')).to_be_visible()
     expect(panel.locator('section[data-part="folders"] moxi-ui-row')).to_have_count(1)
     expect(panel.locator('moxi-ui-row[data-key="lumen-docs"]')).to_have_attribute("rest-strong", "")
+    ui_times.check(panel)
     tokens = {}
     for scheme in ("light", "dark"):
         fixture_page.emulate_media(color_scheme=scheme)

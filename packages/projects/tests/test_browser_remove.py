@@ -96,14 +96,24 @@ def fixture_page(fixture_shell, ui_contexts):
     kit.seed(fixture_shell)
 
 
+@pytest.fixture
+def timed_page(fixture_shell, ui_contexts, ui_times):
+    """`fixture_page` in one of the two time arrangements, for a test whose list draws the
+    fixture's times."""
+    kit.reset(fixture_shell)
+    yield ui_times.context(fixture_shell).pages[0]
+    kit.reset(fixture_shell)
+    kit.seed(fixture_shell)
+
+
 # --- what goes, what stays, and back --------------------------------------------------------
 
-def test_a_removed_row_is_one_line_in_its_place_and_is_added_back_as_it_was(fixture_shell, fixture_page):
-    report = kit.full_report(fixture_shell)
+def test_a_removed_row_is_one_line_in_its_place_and_is_added_back_as_it_was(fixture_shell, timed_page, ui_times):
+    report = kit.full_report(fixture_shell, clock=ui_times.clock)
     report["projects"]["harbor-infra"]["stays"] = ["the fixture's notes on it"]
     kit.say(fixture_shell, report)
     before = stored(fixture_shell, "harbor-infra")
-    step = step_of(fixture_page, "harbor-infra")
+    step = step_of(timed_page, "harbor-infra")
     expect(step).to_have_attribute("data-state", "ask")
     expect(step.locator('[data-line="title"]')).to_have_text("Remove harbor-infra from Moxi?")
     assert lines(step.locator('[data-label="Goes"]')) == [GOES]
@@ -115,18 +125,19 @@ def test_a_removed_row_is_one_line_in_its_place_and_is_added_back_as_it_was(fixt
     # Nothing would refuse a change here, so no note.
     expect(step.locator('[data-line="note"]')).to_have_count(0)
     # The row drawn before it, which its line follows once it is removed.
-    after = row(fixture_page, "harbor-infra").evaluate("item => item.previousElementSibling?.dataset.key ?? null")
-    count = panel_of(fixture_page).locator('[data-line="count"]')
+    after = row(timed_page, "harbor-infra").evaluate("item => item.previousElementSibling?.dataset.key ?? null")
+    count = panel_of(timed_page).locator('[data-line="count"]')
     expect(count).to_have_text("7 projects")
+    ui_times.check(panel_of(timed_page))
 
-    posts = posts_to(fixture_page, "api/remove")
+    posts = posts_to(timed_page, "api/remove")
     step.get_by_role("button", name="Remove from Moxi").click()
-    gone = panel_of(fixture_page).locator('[data-part="removed"]')
+    gone = panel_of(timed_page).locator('[data-part="removed"]')
     expect(gone.locator('[data-line="removed"]')).to_have_text(
         "harbor-infra was removed from Moxi. Nothing on disk was deleted.")
-    expect(row(fixture_page, "harbor-infra")).to_have_count(0)
+    expect(row(timed_page, "harbor-infra")).to_have_count(0)
     expect(count).to_have_text("6 projects")
-    expect_path(fixture_page, "/m/projects/")
+    expect_path(timed_page, "/m/projects/")
     assert gone.evaluate("item => item.previousElementSibling?.dataset.key ?? null") == after
     (body,) = [json.loads(request.post_data) for request in posts]
     assert body["key"] == "harbor-infra" and JOB.match(body["job"]), body
@@ -135,9 +146,10 @@ def test_a_removed_row_is_one_line_in_its_place_and_is_added_back_as_it_was(fixt
 
     gone.get_by_role("button", name="Add it back").click()
     expect(gone).to_have_count(0)
-    expect(row(fixture_page, "harbor-infra")).to_have_count(1)
+    expect(row(timed_page, "harbor-infra")).to_have_count(1)
     expect(count).to_have_text("7 projects")
     assert stored(fixture_shell, "harbor-infra") == before
+    ui_times.check(panel_of(timed_page))
 
 
 # --- refused --------------------------------------------------------------------------------

@@ -21,7 +21,7 @@ as unset):
 `<Roaming>` and `<Local>` are the user's roaming and local application data folders:
 `WIN_PD_OVERRIDE_APPDATA` and `WIN_PD_OVERRIDE_LOCAL_APPDATA` when set and not blank (the
 names platformdirs and test shells use), else the folders the shell gives for the user,
-whatever `%APPDATA%` and `%LOCALAPPDATA%` say. Only config roams: data holds machine paths
+whatever `%APPDATA%` and `%LOCALAPPDATA%` say; `windows_dirs(env)` gives the two. Only config roams: data holds machine paths
 and SQLite files that must not follow a profile to another machine.
 
 `~` in a default is the home folder the environment gives (`home(env)`): `HOME` on Linux
@@ -30,7 +30,11 @@ and macOS, else the user database's entry for this account; on Windows `USERPROF
 unset here too.
 
 `claude_home(env)` is Claude Code's own folder, `$CLAUDE_CONFIG_DIR` else `~/.claude`,
-with a leading `~` in the variable read as that same home folder.
+with a leading `~` in the variable read as that same home folder. `pi_path(value, env)`
+is a path as Pi reads it (its tool form with `tool=True`), the one reader every guard
+and module that judges a path Pi opens calls; it raises `LookupError` for a path it
+can't place. `pi_agent_dir(env)` is Pi's agent folder, `$PI_CODING_AGENT_DIR` else
+`~/.pi/agent`, read by `pi_path`.
 
 The anchor (`anchor_dir()`) is the one directory no variable a user sets moves: the core's
 data directory as the account itself places it, `~/.local/share/moxi/moxi` under the
@@ -59,17 +63,127 @@ a module that writes the path of its own entry point into a hook, a unit file or
 launcher's argv: neither is ever looked up on PATH, where another program of the same
 name may stand first.
 
+`uname()` is `platform.uname()`, read on Windows without the WMI query that can corrupt
+the process (its docstring says how); Moxi's code reads the system, its release and
+machine and the host name through it.
+
+`link_target(path)` is the target a link or junction holds, spelled as this system spells
+a path (on Windows without the `\\\\?\\` prefix and with `\\` for `/`). Moxi's code reads
+a link's target through it wherever it compares one.
+
+The write guard. While a pytest run is active, the core refuses a write that would land
+in a real place: the operator's own Moxi config or state, or, with Moxi code on the
+writing thread's stack, a harness home or a supervisor unit folder. It judges writes, at
+the call, through an audit hook (`sys.addaudithook`), never path resolution: every
+resolver here returns its path as it would outside a test. A read is never refused.
+
+- A run is active when `running_under_pytest()` names a signal: `PYTEST_CURRENT_TEST` or
+  `PYTEST_VERSION` set, `MOXI_TEST_RUN_PID` naming a live process whose command line is a
+  pytest run, or a frame of pytest's entry function or session wrapper on any thread's
+  stack. An imported pytest alone is no run.
+- The hook is installed once when the core is imported. It does nothing unless a pytest
+  run is active, so a process that later acquires its first run signal has no unguarded
+  write window.
+- A write is what `moxi.writes` reads as one. The guard lets through making a folder and
+  setting a folder's mode, owner or times; it refuses, in a real place, `open` for
+  writing, creating, appending or truncating, a rename or replace with either end real, a
+  removal, a link, a truncate, a file's mode, owner, times or extended attributes, a
+  copy or move's destination, a SQLite connect that isn't `mode=ro`, `tempfile.mkstemp`,
+  and a bind of a filesystem `AF_UNIX` socket. So a lock file opened to create it, a log
+  opened for append, a read-write SQLite connect and an atomic replace's temp file are
+  refused there, even for a read.
+- The refusal raises `UnfencedTest`, a `RuntimeError`, before anything is written. Its
+  message names the call and the path, the place and why it is real, the run signal,
+  that nothing was written, and the fix.
+- What counts as real: what Moxi's resolvers (the five roots of the core and of each
+  module a locator names, the anchor, `claude_home` and `.claude.json`, Codex's home,
+  OpenCode's config folders, Pi's agent folder (`pi_agent_dir`), systemd's user unit
+  folder and launchd's agents folder)
+  give from the operator's own inputs. The account's inputs every process reads itself:
+  the account's home in the user database (never `HOME`) and, on Linux, logind's
+  `/run/user/<uid>`; on Windows the folders the shell gives. The operator's environment
+  is read only by a process no test could have chosen: at the core's first import the
+  process keeps its environment (`moxi._mark`), and it is a test's when
+  `PYTEST_CURRENT_TEST` was set, `MOXI_TEST_RUN_PID` named another live pytest run, or
+  `PYTEST_VERSION` was set with no pytest frame on the stack. A clean process adds the
+  places its environment gives and hands its whole set to every process it starts, in
+  `MOXI_REAL_PLACES` (`REAL_PLACES_ENV`); a test's process adds only the set it was
+  handed. When the test fence arms a run it publishes that set at arm time
+  (`publish_real_places`), before any test, worker or child starts, so every
+  process of the run inherits it through any environment copy; plain
+  `import moxi` only reads an inherited value, and a process outside a fenced
+  run resolves its set lazily from its own first-import snapshot at the first
+  judged write. A relative result names no place. The short socket folder `/tmp/moxi-<uid>` is
+  no place: a write at an entry `socket_path` returned in this process is judged at the
+  long path it stands for. Places and write paths compare resolved, by whole
+  components, without case on Windows and macOS.
+- The run's own places are no real place, wherever they sit: the checkout that holds the
+  folder a clean process started in (`moxi._mark`; the nearest folder at or above it
+  with a `.git` entry), and the process's environment (`sys.prefix`) when it is inside
+  that checkout. A real place that holds one of them guards nothing inside it, so a run
+  started from a checkout under a module's cache, state or data folder writes its own
+  bytecode, caches and build files there; every other path in that real place stays
+  guarded. A real place inside the checkout or at its path stays guarded too, except
+  inside the environment when the environment sits in it: with a home kept in git, a
+  venv under a real place in that home is not guarded. A clean process hands its own
+  places down with its real set; a test's process has the ones it was handed. With no
+  `.git` above the start folder a run has no own places.
+- Inside a fenced test the fence's own hook refuses and records: a test kit registers
+  its fence (`register_fence`), and while it answers that it is active the core stands
+  aside. `MOXI_TEST_REAL_SUPERVISOR=1` lifts the guard for the unit folders only.
+
+What the guard can't see:
+
+- A process with no run signal: a child whose environment a test builds from nothing,
+  with no pytest variable and no `MOXI_TEST_RUN_PID`, or a process detached from the run
+  (a double-forked daemon, a unit the supervisor starts). Pass `MOXI_TEST_RUN_PID` on to
+  a child built from nothing.
+- A run started without a pytest command line (an IDE or a script calling
+  `pytest.main()`) is a run in its own process, but a child that carries only the run pid
+  has no run signal under it.
+- A program that isn't Python running the core: git, a harness's own CLI, any other
+  tool a test or Moxi starts.
+- Writes no audit event reports: SQLite's `ATTACH DATABASE` and `VACUUM INTO`, a write
+  through a descriptor opened earlier or inherited, `os.mkfifo`, `os.mknod`, and a C
+  extension's own writes.
+- A write relative to a directory descriptor: `open` or `os.open` given `dir_fd`,
+  which `os.*at` calls and `shutil.rmtree`'s walk use. The audit event reports the
+  relative path and not the folder the descriptor stands for, so the guard judges it
+  against the working directory. A real file whose relative path doesn't resolve to a
+  real place from there is changed unseen. Covering it would take a wrapper around
+  `os.open` in every Moxi process; the build's wrapper added a frame to ordinary
+  writes and misjudged nested calls, and that wrapper is taken out. Every other write
+  stays judged as before.
+- The operator's own placements where no set was handed down: a test's process that was
+  handed no `MOXI_REAL_PLACES` guards the account's places only.
+- A placement made before the core's first import without moxi-dev (a conftest that sets
+  `MOXI_HOME` at import, an ini setting, a plugin's early hook) looks like the
+  operator's, so the guard refuses the tests' writes there; the message names both fixes.
+- An account the system doesn't give (a uid with no user-database entry, no folder from
+  the shell) has no account places; the guard installs without raising.
+- A short socket path the process didn't resolve itself stands for nothing it knows, and
+  a write there goes through.
+- A hand-set `MOXI_REAL_PLACES` in a test's process is trusted as the run's; it can add
+  places, never remove the account's.
+- Code in the run that registers a fence: `register_fence` checks no caller, so code in
+  the process can switch the core's guard off in that process alone. It fences mistakes,
+  not a test written to get past it. One function per process, the last registered; one
+  that raises or answers anything but `True` counts as no fence.
+
 This module is imported on hook paths, so it imports nothing heavy at module level.
 """
 
 from __future__ import annotations
 
+import ntpath
 import os
+import posixpath
+import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from . import names
+from . import _mark, names
 
 _WINDOWS = sys.platform == "win32"
 
@@ -92,6 +206,9 @@ SOCKET_MAX = 100
 # Where a socket path too long for its runtime directory goes instead, as
 # `<_SHORT_ROOT>/moxi-<uid>/`: `/tmp`, not `$TMPDIR`, which on macOS is long itself.
 _SHORT_ROOT = "/tmp"
+# Each short socket path `socket_path` has returned in this process, resolved, with the
+# resolved long path it stands for.
+_SHORT_SOCKETS: dict[str, str] = {}
 
 # The XDG variable and its default for each root kind but runtime.
 _XDG = {
@@ -140,6 +257,7 @@ class Layout:
         return env.get(f"{self.prefix}{suffix}") or None if self.prefix else None
 
     def _root(self, kind: str, env: Mapping[str, str] | None) -> Path:
+        _arm()
         effective_env = _env(env)
         if per_root := self._own(effective_env, "RUNTIME_DIR" if kind == "runtime"
                                  else f"{kind.upper()}_HOME"):
@@ -147,7 +265,7 @@ class Layout:
         if home := self._own(effective_env, "HOME") or effective_env.get(HOME_ENV):
             return Path(home) / kind
         if _WINDOWS:
-            roaming, local = _windows_dirs(effective_env)
+            roaming, local = windows_dirs(effective_env)
             return Path(roaming if kind == "config" else local) / self.namespace / kind
         if kind == "runtime":
             if xdg := effective_env.get("XDG_RUNTIME_DIR"):
@@ -284,7 +402,7 @@ def device_label(module: str | None = None, env: Mapping[str, str] | None = None
 
     `create=False` only reads, for a reader such as a doctor: it gives None where
     `device_id()` would write the first id, and a state root it can't read raises
-    `OSError`.
+    `OSError`, on Windows after up to a second of trying again.
     """
     prefix = names.env_prefix(module) if module is not None else ""
     return _label(prefix, _env(env), create=create)
@@ -300,11 +418,27 @@ def _label(prefix: str, env: Mapping[str, str], *, create: bool = True) -> str |
 
 
 def _read_id(path: Path) -> str | None:
+    """The id in the file at `path`, or None where the file is missing or empty.
+
+    On Windows an open that meets another process renaming the file into place raises
+    `PermissionError`, so the read is then tried again for as long as `files.replace`
+    tries. `files` is imported only then, which keeps the usual read cheap for a hook.
+    """
+    def read() -> str:
+        return path.read_text(encoding="utf-8")
+
     try:
-        text = path.read_text(encoding="utf-8").strip()
+        try:
+            text = read()
+        except PermissionError:
+            if not _WINDOWS:
+                raise
+            from . import files
+
+            text = files._windows_retry(read)
     except FileNotFoundError:
         return None
-    return text or None
+    return text.strip() or None
 
 
 def _legacy_labels(prefix: str, env: Mapping[str, str]) -> list[str]:
@@ -320,10 +454,88 @@ def _legacy_labels(prefix: str, env: Mapping[str, str]) -> list[str]:
 
 def _host_name() -> str:
     if _WINDOWS:
-        import platform
-
-        return platform.node()
+        return uname().node
     return os.uname().nodename
+
+
+# Held while `uname` has platform's WMI query replaced.
+_UNAME: list = []
+
+
+def uname():
+    """This system's `platform.uname()`, read without a WMI query.
+
+    On Windows, CPython 3.12's `platform` answers its first `uname()` (and so `system()`,
+    `node()`, `release()`, `version()`, `machine()` and `processor()`) with WMI queries,
+    each run on a thread of its own. A query that outlasts its wait, as one does where WMI
+    is slow to answer the account (an account without admin rights, a loaded machine), is
+    given up while its thread runs on, holding a pointer into the caller's stack frame.
+    When the thread ends it reads that frame, long reused or gone, and closes the handle
+    it finds there: the process faults, or a file, pipe or socket it holds is closed under
+    it. Here the query is refused while `uname()` and its processor are read, so
+    `platform` takes its own fallback (`sys.getwindowsversion()`, the `ver` command, the
+    `PROCESSOR_*` variables) and keeps the answer for the process: the six calls above
+    then make no query. `platform.win32_ver()` and `platform.platform()` still do. Moxi's
+    own code reads those six through this first.
+
+    Elsewhere it is `platform.uname()`, which makes no query.
+    """
+    import platform
+
+    if not _WINDOWS:
+        return platform.uname()
+    import threading
+
+    if not _UNAME:
+        _UNAME.append(threading.Lock())
+    with _UNAME[0]:
+        query = getattr(platform, "_wmi_query", None)
+        if query is None:
+            return platform.uname()
+
+        def refused(*_args):
+            raise OSError("no WMI query: moxi.paths.uname reads platform's fallback")
+
+        platform._wmi_query = refused
+        try:
+            answer = platform.uname()
+            _ = answer.processor  # worked out on its first read, so read it here
+        finally:
+            platform._wmi_query = query
+    return answer
+
+
+# -- links --------------------------------------------------------------------------------
+
+def link_target(path: str | os.PathLike) -> str:
+    """The target the symbolic link or junction at `path` holds, spelled as this system
+    spells a path: what `os.readlink` reads, and on Linux and macOS exactly that.
+
+    On Windows `os.readlink` gives an absolute target in the form the system keeps it,
+    `\\\\?\\C:\\...` (`\\\\?\\UNC\\server\\share\\...` for a share), and a target written
+    with `/` keeps its `/`. Here each `/` reads as `\\`, and the prefix is dropped from a
+    drive or share path (a share as `\\\\server\\share\\...`), so the text compares equal
+    to the path the link was made from. A long form that names no drive or share (a
+    volume's `\\\\?\\Volume{...}`) is kept as it is. A relative target stays relative.
+    Raises what `os.readlink` raises: `OSError` where `path` is no link.
+    """
+    text = os.readlink(os.fspath(path))
+    if not _WINDOWS:
+        return text
+    return _windows_spelling(text)
+
+
+def _windows_spelling(text: str) -> str:
+    """`text`, a link's target as Windows keeps it, as `link_target` spells it."""
+    text = text.replace("/", "\\")
+    if not text.startswith("\\\\?\\"):
+        return text
+    rest = text[4:]
+    if rest[:4].upper() == "UNC\\":
+        return "\\\\" + rest[4:]
+    if rest[:1].isalpha() and rest[1:3] == ":\\":
+        return rest
+    return text
 
 
 # -- sockets and this environment's programs --------------------------------------------
@@ -336,9 +548,10 @@ def socket_path(module: str, name: str,
     with `h` the first 16 hex digits of the long path's SHA-256; `/tmp/moxi-<uid>` is made
     private and refused when another user owns it. The hash is of the long path resolved
     from `env`. Not `$TMPDIR`, which on macOS is long itself. The runtime directory is not
-    created here. `socket_path(module, "page")` is a page server's socket. Windows has no
-    such sockets (its endpoints are named pipes), so there it raises
-    `NotImplementedError`.
+    created here. `socket_path(module, "page")` is a page server's socket. This process
+    keeps each short path it has returned with the long path it stands for, so the write
+    guard judges a write there as one at the long path. Windows has no such sockets (its
+    endpoints are named pipes), so there it raises `NotImplementedError`.
     """
     if _WINDOWS:
         raise NotImplementedError("Windows has no Unix socket paths; its endpoints are "
@@ -354,7 +567,11 @@ def socket_path(module: str, name: str,
     from . import files
 
     short = files.private_dir(os.path.join(_SHORT_ROOT, f"moxi-{os.getuid()}"))
-    return os.path.join(short, f"{hashlib.sha256(encoded).hexdigest()[:16]}.sock")
+    found = os.path.join(short, f"{hashlib.sha256(encoded).hexdigest()[:16]}.sock")
+    # The write guard judges a write at this short path as one at the long path.
+    _SHORT_SOCKETS[os.path.join(os.path.realpath(short), os.path.basename(found))] = \
+        os.path.realpath(path)
+    return found
 
 
 def script(name: str) -> Path:
@@ -466,6 +683,7 @@ def claude_home(env: Mapping[str, str] | None = None) -> Path:
     the expanded one is what a shell gives for an unquoted `CLAUDE_CONFIG_DIR=~/x`.
     Raises `LookupError`, as `home` does, when the home is needed and nothing places one.
     """
+    _arm()
     from ._harness_rows import ROWS
 
     row = next(row for row in ROWS if row["name"] == "claude")
@@ -497,8 +715,260 @@ def _own_dir(variable: str, default: str, env: Mapping[str, str] | None = None
     return Path(os.path.expanduser(given))
 
 
-def _home(env: Mapping[str, str]) -> str | None:
-    if _WINDOWS:
+def pi_agent_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Pi's agent folder in `env` (`os.environ` without one), as Pi finds it: the
+    variable the core's `pi` row names, `PI_CODING_AGENT_DIR`, when it is set and not
+    empty, else the row's default, `~/.pi/agent`, each read by `pi_path`'s plain form.
+
+    Raises `LookupError` when `pi_path` can't place the folder: a `file://` URL Pi can't
+    make a path of (Pi doesn't start with one), or no home where one is needed. The
+    message names the variable when it was set.
+    """
+    from ._harness_rows import ROWS
+
+    row = next(row for row in ROWS if row["name"] == "pi")
+    effective_env = _env(env)
+    named = effective_env.get(row["own_dir_env"])
+    try:
+        return Path(pi_path(named or row["own_dir"], effective_env))
+    except LookupError as exc:
+        if not named:
+            raise
+        raise LookupError(f"Pi can't read {row['own_dir_env']}={named}: {exc}") from None
+
+
+def pi_path(value: str, env: Mapping[str, str] | None = None, *, tool: bool = False,
+            windows: bool | None = None) -> str:
+    """`value` as Pi 1.9.0 reads a path before it joins it to its working directory
+    (`normalizePath`), in `env` (`os.environ` without one), on Windows when `windows`
+    (this system's rule when None). Each guard and reader that judges a path Pi opens
+    reads it here.
+
+    The plain form, which Pi's agent folder takes (`pi_agent_dir`), reads in this order:
+
+    1. On Windows a Git Bash, MSYS, Cygwin or WSL drive path (`/c/x`, `/mnt/c/x`,
+       `/cygdrive/c/x`: one `/` first and no `\\` in it) is that drive's (`C:\\x`).
+    2. A bare `~` is the home Pi finds (Node's `os.homedir`): on Windows `USERPROFILE`,
+       else the shell's profile folder, never `HOMEDRIVE` and `HOMEPATH`; elsewhere
+       the home `home(env)` finds. `~/x` (also `~\\x` on Windows) is `x` joined
+       under it and normalized as Node's `path.join` does: `.` and `..` taken, repeated
+       separators made one, a trailing one kept.
+    3. A `file://` URL is the path Node's URL parser and `fileURLToPath` make of it
+       (`_file_url_path`).
+    4. Any other value is taken as given: `~user/x` and a relative path too, which Pi
+       reads under its working directory.
+
+    The tool form (`tool`), which Pi's `read`, `write`, `edit`, `grep`, `find` and `ls`
+    take, first makes each odd space (U+00A0, U+2000 to U+200A, U+202F, U+205F, U+3000) a
+    plain one and drops one leading `@`.
+
+    Raises `LookupError` for a path it can't place: no home where one is needed, a
+    `file://` URL Node refuses (so Pi opens nothing), a `file://` URL whose path Nodes
+    read differently (`C:a/..`, where Pi's path turns on its Node), and on Windows a URL
+    whose host Node rewrites in a way not repeated here (an international, IPv6 or
+    numeric host other than a plain dotted IPv4 address). A guard that judges a Pi path
+    refuses a call whose path this raises for.
+    """
+    effective_env = _env(env)
+    on_windows = _WINDOWS if windows is None else windows
+    if tool:
+        value = value.translate(_PI_SPACES)
+        if value.startswith("@"):
+            value = value[1:]
+    if on_windows and value.startswith("/") and not value.startswith("//") \
+            and "\\" not in value:
+        found = re.fullmatch(_PI_SHELL_DRIVE, value)
+        if found:
+            value = found[1].upper() + ":\\" + (found[2] or "").replace("/", "\\")
+    if value == "~":
+        return _pi_home(effective_env, windows=on_windows)
+    if value.startswith("~/") or (on_windows and value.startswith("~\\")):
+        home_dir = _pi_home(effective_env, windows=on_windows)
+        rest = value[2:]
+        sep = "\\" if on_windows else "/"
+        return _node_normalize(home_dir + sep + rest if rest else home_dir,
+                               windows=on_windows)
+    if value.startswith("file://"):
+        try:
+            return _file_url_path(value, windows=on_windows)
+        except ValueError as exc:
+            raise LookupError(f"Pi can't read {value!r}: {exc}") from None
+    return value
+
+
+def _pi_home(env: Mapping[str, str], *, windows: bool) -> str:
+    """The home Pi finds (Node's `os.homedir`) in `env`: on Windows `USERPROFILE`, else
+    the shell's profile folder (on a Windows system); elsewhere the home `home(env)` finds
+    there. Raises `LookupError` when nothing places one."""
+    found: str | None
+    if windows:
+        found = env.get("USERPROFILE")
+        if not found and _WINDOWS:
+            try:
+                from . import _win
+
+                found = _win.known_folder("profile")
+            except OSError:
+                found = None
+    else:
+        found = _home(env, windows=False)
+    if not found:
+        raise LookupError("nothing places the home folder Pi reads")
+    return found
+
+
+def _node_normalize(text: str, *, windows: bool) -> str:
+    """`text` as Node's `path.normalize` makes it: `.` and `..` taken, repeated
+    separators made one (on Windows `/` read as `\\`), a trailing separator kept."""
+    if windows:
+        normalized = ntpath.normpath(text)
+        trailing = text.endswith(("/", "\\"))
+        sep = "\\"
+    else:
+        normalized = re.sub(r"^//+", "/", posixpath.normpath(text))
+        trailing = text.endswith("/")
+        sep = "/"
+    if trailing and not normalized.endswith(sep):
+        normalized += sep
+    return normalized
+
+
+#: The spaces Pi's tools read in a path as a plain space.
+_PI_SPACES = dict.fromkeys((0xA0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000), " ")
+#: A Git Bash, MSYS, Cygwin or WSL drive path, which Pi reads on Windows as the drive's: Pi's
+#: own pattern, whose `.` matches no line end, as JavaScript's doesn't.
+_PI_SHELL_DRIVE = r"/(?:mnt/|cygdrive/)?([a-zA-Z])(?:/([^\n\r\u2028\u2029]*))?"
+
+
+#: What a URL parser strips from a URL's ends: C0 controls and the space.
+_URL_ENDS = "".join(map(chr, range(0x21)))
+#: What a URL parser refuses in a host once it is percent-decoded.
+_URL_HOST_REFUSED = frozenset("".join(map(chr, range(0x21))) + "#%/:<>?@[\\]^|\x7f")
+#: A Windows drive letter as a URL writes it, `C:` or `C|`.
+_URL_DRIVE = r"[a-zA-Z][:|]"
+#: A first path segment led by a drive letter and `:` that runs on (`C:a`, which isn't a
+#: drive): Node 22 never takes it away with `..`, Node 26 does, so which path Pi opens
+#: turns on the Node it runs under, and the reader raises.
+_URL_DRIVE_LED = r"[a-zA-Z]:"
+_URL_DRIVE_LED_UP = ("a file URL's `..` after a first segment led by a drive letter"
+                     " (`C:a/..`) reads differently under different Nodes")
+#: A path segment a URL parser reads as `..`, and one it reads as `.`.
+_URL_UP = frozenset(("..", ".%2e", "%2e.", "%2e%2e"))
+_URL_HERE = frozenset((".", "%2e"))
+#: A plain dotted IPv4 address, which a URL parser keeps as it is written.
+_URL_IPV4 = r"(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}" \
+    r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+
+
+def _file_url_path(url: str, *, windows: bool) -> str:
+    """The path Node's `fileURLToPath` gives for the `file://` URL `url`, on Windows when
+    `windows`.
+
+    The URL is read as a URL parser reads it: its ends stripped of controls and spaces,
+    tabs and newlines dropped, `\\` read as `/`, the query and fragment dropped, the host
+    read by `_url_host` (a drive letter where the host goes taken as the path's first
+    segment instead), and `.` and `..` segments, escaped ones too, resolved (never above
+    a drive letter). Then, as Node does: percent escapes decoded as UTF-8; on Windows a
+    host makes a share (`\\\\host\\path`) and no host needs a drive letter (`/C:/x` is
+    `C:\\x`); elsewhere the path as it is. Raises `ValueError` where Node refuses: a host
+    elsewhere than Windows, an escaped `/` (on Windows also `\\`), a bad escape or one
+    that isn't UTF-8, a host a URL can't hold, and on Windows a path with no drive; where
+    `_url_host` can't spell the host as Node does; and where Nodes differ: a `..` after a
+    first segment led by a drive letter that runs on (`C:a/..`: Node 22 keeps `C:a`,
+    Node 26 takes it away).
+    """
+    from urllib.parse import unquote
+
+    text = url.strip(_URL_ENDS).replace("\t", "").replace("\n", "").replace("\r", "")
+    rest = text[len("file://"):].replace("\\", "/")
+    for mark in "?#":
+        rest = rest.split(mark, 1)[0]
+    host, slash, rest = rest.partition("/")
+    if re.fullmatch(_URL_DRIVE, host):
+        host, rest = "", host + slash + rest
+    else:
+        host = _url_host(host, windows=windows)
+    segments: list[str] = []
+    parts = rest.split("/")
+    for position, part in enumerate(parts):
+        at_end = position == len(parts) - 1
+        if part.lower() in _URL_UP:
+            if len(segments) == 1 and re.match(_URL_DRIVE_LED, segments[0]) \
+                    and segments[0][2:]:
+                raise ValueError(_URL_DRIVE_LED_UP)
+            if segments and not (len(segments) == 1 and segments[0][1:] == ":"
+                                 and re.fullmatch(_URL_DRIVE, segments[0])):
+                segments.pop()
+            if at_end:
+                segments.append("")
+        elif part.lower() in _URL_HERE:
+            if at_end:
+                segments.append("")
+        else:
+            if not segments and re.fullmatch(_URL_DRIVE, part):
+                part = part[0] + ":"
+            segments.append(part)
+    path = "/" + "/".join(segments)
+    escaped = ("%2f", "%5c") if windows else ("%2f",)
+    if any(mark in path.lower() for mark in escaped):
+        raise ValueError("a file URL's path must not hold an escaped separator")
+    if windows:
+        path = path.replace("/", "\\")
+    if re.search(r"%(?![0-9a-fA-F]{2})", path):
+        raise ValueError("a file URL's path holds a bad percent escape")
+    try:
+        path = unquote(path, errors="strict")
+    except UnicodeDecodeError:
+        raise ValueError("a file URL's path holds an escape that isn't UTF-8") from None
+    if not windows:
+        return path
+    if host:
+        return "\\\\" + host + path
+    if not (len(path) > 2 and path[1].isascii() and path[1].isalpha() and path[2] == ":"):
+        raise ValueError("a file URL's path must be absolute, with a drive")
+    return path[1:]
+
+
+def _url_host(given: str, *, windows: bool) -> str:
+    """A `file:` URL's host as Node reads it, `""` for none: percent escapes decoded as
+    UTF-8, an international name mapped as IDNA maps it (so `localhost` in fullwidth letters,
+    or with a soft hyphen in it, is `localhost`), lower case, and `localhost` read as none.
+
+    Raises `ValueError` where Node refuses the URL (a bad escape, a character a host
+    can't hold, a name IDNA can't map, any host but `localhost` elsewhere than Windows),
+    and on Windows where Node's spelling of the share's host isn't repeated here: an
+    IPv6 address, an international name (`xn--` too) and a numeric host other than a
+    plain dotted IPv4 address, which Node rewrites."""
+    from urllib.parse import unquote_to_bytes
+
+    if not given:
+        return ""
+    if given.startswith("["):
+        raise ValueError("a file URL's IPv6 host isn't read here")
+    try:
+        decoded = unquote_to_bytes(given).decode("utf-8")
+        international = not decoded.isascii()
+        host = (decoded.encode("idna").decode("ascii") if international
+                else decoded).lower()
+    except UnicodeError:
+        raise ValueError("a file URL's host isn't a name a URL can hold") from None
+    if not host or not _URL_HOST_REFUSED.isdisjoint(host):
+        raise ValueError("a file URL's host holds a character a URL can't")
+    if host == "localhost":
+        return ""
+    if not windows:
+        raise ValueError("a file URL's host must be localhost or empty here")
+    labels = host.split(".")
+    last = labels[-2] if len(labels) > 1 and not labels[-1] else labels[-1]
+    numeric = last.isdigit() or bool(re.fullmatch(r"0x[0-9a-f]*", last))
+    if international or any(label.startswith("xn--") for label in labels) \
+            or (numeric and not re.fullmatch(_URL_IPV4, host)):
+        raise ValueError("a file URL's host is one Node rewrites, which isn't read here")
+    return host
+
+
+def _home(env: Mapping[str, str], *, windows: bool | None = None) -> str | None:
+    if _WINDOWS if windows is None else windows:
         if profile := env.get("USERPROFILE"):
             return profile
         if home_dir := env.get("HOMEPATH"):
@@ -511,7 +981,7 @@ def _home(env: Mapping[str, str]) -> str | None:
             return None
     if given := env.get("HOME"):
         return given
-    return _account_home()
+    return None if _WINDOWS else _account_home()
 
 
 def _account_home() -> str | None:
@@ -525,7 +995,7 @@ def _account_home() -> str | None:
         return None
 
 
-def _windows_dirs(env: Mapping[str, str] | None = None) -> tuple[str, str]:
+def windows_dirs(env: Mapping[str, str] | None = None) -> tuple[str, str]:
     """The user's roaming and local application data folders (Windows only), placed by
     `env` alone.
 
@@ -638,6 +1108,7 @@ def anchor_dir(env: Mapping[str, str] | None = None) -> Path:
     the user database, or no local folder from the shell. It never falls back to `HOME`.
     A `MOXI_ANCHOR_HOME` that isn't a full path raises `NoAnchor` too.
     """
+    _arm()
     effective_env = _env(env)
     if given := effective_env.get(ANCHOR_HOME_ENV):
         if not os.path.isabs(given):
@@ -669,7 +1140,145 @@ def terminal_record(env: Mapping[str, str] | None = None) -> Path:
     return anchor_dir(env) / TERMINAL_RECORD
 
 
-__all__ = ["CONFIG_FILE", "LOCATORS", "HOME_ENV", "DEVICE_ENV", "DEVICE_ID", "SOCKET_MAX",
-           "ANCHOR_HOME_ENV", "TERMINAL_RECORD", "Layout", "NoAnchor", "core", "core_lock",
-           "device_id", "device_label", "socket_path", "script", "python", "home",
-           "claude_home", "which", "anchor_dir", "terminal_record"]
+# -- the write guard ----------------------------------------------------------------------
+
+#: The real places a process whose environment is the operator's hands down to every
+#: process it starts: a JSON array of objects, each a resolved `path`, the place's `name`,
+#: `why` it is real, its `group` (`moxi`, `harness` or `units`, or `own` for a place of
+#: the run's own that no real place guards) and, for a Moxi root, its `kind`. The core
+#: sets it; nothing else should.
+REAL_PLACES_ENV = "MOXI_REAL_PLACES"
+
+#: The variables pytest sets for a run, each a run signal while it is set.
+_RUN_VARIABLES = ("PYTEST_CURRENT_TEST", "PYTEST_VERSION")
+
+
+class UnfencedTest(RuntimeError):
+    """A write the core's write guard refused: it would have landed in a real place while
+    a pytest run is active (module doc, The write guard). Nothing was written.
+
+    `call` and `path` are the call and the path it would have written, `place` names the
+    real place, `why` says why it is real, and `signal` is the run signal, from
+    `running_under_pytest`. A CLI that renders it exits 1."""
+
+    def __init__(self, message: str, *, call: str = "", path: str = "", place: str = "",
+                 why: str = "", signal: str = ""):
+        super().__init__(message)
+        self.call = call
+        self.path = path
+        self.place = place
+        self.why = why
+        self.signal = signal
+
+
+def running_under_pytest(env: Mapping[str, str] | None = None) -> str | None:
+    """Why a pytest run is active in this process, in words, or None when none is.
+
+    A run is active when `PYTEST_CURRENT_TEST` or `PYTEST_VERSION` is set in `env`
+    (`os.environ` without one), when `MOXI_TEST_RUN_PID` there names a live process whose
+    command line is a pytest run (read as the core's agent test reads it), or when a frame
+    of pytest's entry function or session wrapper is on any thread's stack. An imported
+    pytest alone is no run.
+    """
+    effective_env = _env(env)
+    for name in _RUN_VARIABLES:
+        if name in effective_env:
+            return f"{name} is set"
+    if (value := effective_env.get(_mark.TEST_RUN_PID_ENV)) is not None:
+        from . import _guard
+
+        if (pid := _guard.pytest_run_named(value)) is not None:
+            return f"{_mark.TEST_RUN_PID_ENV} names the pytest run {pid}"
+    if _mark.pytest_frame():
+        return "pytest's session is running"
+    return None
+
+
+def publish_real_places() -> str | None:
+    """Publish this process's real set into its environment, at arm time.
+
+    The test fence calls this when a fenced run arms, before any test, worker or
+    child starts, so every process of the run inherits `MOXI_REAL_PLACES` from
+    its start through any environment copy. It resolves the set from the clean
+    original snapshot with the core's resolvers; a snapshot a test could have
+    chosen retains the set it was handed and publishes nothing of its own.
+    A later arm keeps the set the process first resolved.
+    Plain `import moxi` never calls this: it only reads an inherited value, and
+    a process outside a fenced run resolves its set lazily from its own
+    first-import snapshot at the first judged write. Returns the published or
+    handed value, or None when this process publishes nothing.
+    """
+    from . import _guard
+
+    return _guard.publish_real_places()
+
+
+def register_fence(is_active: Callable[[], object]) -> None:
+    """Have the core's write guard stand aside while a test fence is active in this
+    process: `is_active()`, called with no arguments, answers whether one is now.
+
+    One function per process; registering again replaces it. A function that raises, or
+    answers anything but `True`, counts as no fence, so the core judges the write itself.
+    Only this process's guard reads it, and no child inherits it."""
+    from . import _guard
+
+    _guard.FENCE[:] = [is_active]
+
+
+_ARMED = False
+
+
+def _arm() -> None:
+    """Install the dormant write guard once, so a later run signal is guarded at once."""
+    global _ARMED
+    if _ARMED:
+        return
+    _ARMED = True
+    from . import _guard
+    _guard.install()
+    if _WINDOWS:
+        from . import _win
+
+        _guard.capture_account_resolvers(_account_home, _win.known_folder)
+    else:
+        _guard.capture_account_resolvers(_account_home)
+
+
+__all__ = [
+    # keep-sorted start
+    "ANCHOR_HOME_ENV",
+    "CONFIG_FILE",
+    "DEVICE_ENV",
+    "DEVICE_ID",
+    "HOME_ENV",
+    "LOCATORS",
+    "Layout",
+    "NoAnchor",
+    "REAL_PLACES_ENV",
+    "SOCKET_MAX",
+    "TERMINAL_RECORD",
+    "UnfencedTest",
+    "anchor_dir",
+    "claude_home",
+    "core",
+    "core_lock",
+    "device_id",
+    "device_label",
+    "home",
+    "link_target",
+    "pi_agent_dir",
+    "pi_path",
+    "publish_real_places",
+    "python",
+    "register_fence",
+    "running_under_pytest",
+    "script",
+    "socket_path",
+    "terminal_record",
+    "uname",
+    "which",
+    "windows_dirs",
+    # keep-sorted end
+]
+
+_arm()

@@ -19,8 +19,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi_dev.testing import PROC_WAIT_S, timed_slack
-from conftest import wait_until, write_config
+from moxi_dev.testing import PROC_WAIT_S, console_script, timed_slack
+from conftest import LAUNCHES, wait_until, write_config
 
 import moxi_turns
 from moxi_comms import context, listener
@@ -202,9 +202,7 @@ def test_no_daemon_is_no_tools_at_once():
 def launched(monkeypatch, tmp_path):
     """The wrapper run to its exec with turns' real additions: (main, the captures). Each
     `launch_additions` call's environment is kept too."""
-    binary = tmp_path / "claude"
-    binary.write_text("#!/bin/sh\n")
-    binary.chmod(0o755)
+    binary = console_script(tmp_path, "claude")
     seen = {"asked": []}
     real = moxi_turns.launch_additions
 
@@ -325,6 +323,9 @@ def test_a_fork_binds_the_grant_to_the_new_id_the_wrapper_names(monkeypatch, lau
     assert named != SID and grant_of(seen) == f"{named}:exit"
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: an unnamed resume is refused before anything starts, "
+                           "since no pid there says which session is the launch's")
 def test_an_unnamed_resume_keeps_the_grant_bare(monkeypatch, launched):
     monkeypatch.setenv("MOXI_TURNS_COMMANDS", "exit")
     code, seen = launched("--continue", own=None)
@@ -419,15 +420,14 @@ def test_the_pair_and_the_reach_stamp_pick_the_form(env, form):
 
 def test_the_three_harnesses_read_one_text_in_each_form():
     from moxi_comms.adapters import codex as codex_adapter
-    from moxi_comms.adapters import opencode as opencode_adapter
 
     env = {"MOXI_COMMS_COMMAND": "/opt/moxi comms", "MOXI_COMMS_DIRECTORS": "lead"}
     for form_env in ({}, pair(), {**pair(), "MOXI_COMMS_SHELL_REACH": "off"}):
         form = context.layer_one_form(form_env)
         claude, _ = shim_roster.render_snapshot(None, env={**env, **form_env})
-        for module in (codex_adapter, opencode_adapter):
-            assert module.layer_one_text(None, "/opt/moxi comms", directors=("lead",),
-                                         form=form) == claude
+        assert codex_adapter.layer_one_text(None, "/opt/moxi comms",
+                                            directors=("lead",),
+                                            form=form) == claude
         assert claude.startswith(context.layer_one_block(("lead",), form))
         assert context.DIRECTOR_LINE in claude.split("\n\n")[0]
 
@@ -474,12 +474,14 @@ def fake_host(tmp_path):
                            instructions=tmp_path / "instructions.seen")
 
 
+@LAUNCHES
 def test_a_codex_launch_stamps_the_pair_for_the_host_and_names_the_tools(
         serving, fake_host):
     code = ("import moxi.paths, moxi_turns\n"
             f"moxi.paths.script = lambda name: __import__('pathlib').Path("
             f"{str(fake_host.script)!r})\n"
             "moxi_turns.codex_host_available = lambda: True\n"
+            "moxi_turns.codex_host_refusal = lambda env=None: None\n"
             "from moxi_comms.adapters import codex_wrapper\n"
             "raise SystemExit(codex_wrapper.main(['--name', 'coder', '--no-window']))\n")
     proc = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ),
@@ -541,7 +543,11 @@ def test_the_contributor_and_listener_import_light(timed_reading):
         total = 0
         for line in done.stderr.splitlines():
             parts = line.split("|")
-            if len(parts) == 3 and parts[2].strip() in mods:
+            # A cumulative time holds the imports nested under it (their names indented
+            # further), so only the imports at the top of the tree are added up; adding
+            # a nested one too would count its time twice.
+            if (len(parts) == 3 and parts[2].strip() in mods
+                    and not parts[2].startswith("  ")):
                 total += int(parts[1])
         assert total > 0, done.stderr
         totals.append(total)

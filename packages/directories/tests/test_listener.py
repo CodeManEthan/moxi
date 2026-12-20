@@ -1,0 +1,104 @@
+"""The start row: its lines, their order, an empty template, no folder, one projects read,
+the over-cap mark, the session's folder and a kinds file that can't be read."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from moxi_directories import listener, listeners, lookup, state
+from moxi_directories.kinds import MEDIA_LINE
+
+from dirs_kit import git_env, home, repo, set_row, write_kinds
+
+
+@pytest.fixture(autouse=True)
+def _git(tmp_path, monkeypatch):
+    git_env(tmp_path, monkeypatch)
+
+
+def event(cwd=None, **env) -> SimpleNamespace:
+    return SimpleNamespace(event="start", cwd=None if cwd is None else str(cwd), env=env)
+
+
+def test_the_row_is_registered_for_start():
+    assert listeners.LISTENERS[0] == (("start",), "moxi_directories.listener:start")
+
+
+def test_media_gives_its_line_for_a_repo_under_home():
+    alpha = repo(home() / "code" / "alpha")
+    media_dir = home() / "media" / "code" / "alpha"
+    assert listener.start(event(alpha)) == MEDIA_LINE.replace("{dir}", str(media_dir))
+
+
+def test_kinds_answer_in_kind_order_and_an_empty_line_or_no_dir_gives_none():
+    set_row("datasets.root", "~/datasets")
+    set_row("audio.root", "~/audio")
+    set_row("audio.start_line", "")
+    set_row("scans.root", "~/scans")
+    set_row("scans.exclude", '["~/code"]')
+    alpha = repo(home() / "code" / "alpha")
+    lines = listener.start(event(alpha)).split("\n")
+    assert [line.split(" directory:")[0] for line in lines] == ["Media", "Datasets"]
+    assert lines[1] == f"Datasets directory: {home() / 'datasets' / 'code' / 'alpha'}"
+
+
+def test_no_kind_answering_gives_none():
+    assert listener.start(event(home())) is None
+    set_row("media.enabled", "false")
+    assert listener.start(event(repo(home() / "code" / "alpha"))) is None
+
+
+def test_the_dir_replaces_the_placeholder_as_literal_text():
+    set_row("media.start_line", "Media {x} {dir} {{dir}}")
+    alpha = repo(home() / "code" / "alpha")
+    media_dir = home() / "media" / "code" / "alpha"
+    assert listener.start(event(alpha)) == f"Media {{x}} {media_dir} {{{media_dir}}}"
+
+
+def test_a_lookup_warning_follows_in_square_brackets(monkeypatch):
+    monkeypatch.setattr(lookup, "project_for", lambda path: (None, "projects is shy"))
+    alpha = repo(home() / "code" / "alpha")
+    assert listener.start(event(alpha)).endswith(") [projects is shy]")
+
+
+def test_the_lookup_reads_projects_once(monkeypatch):
+    set_row("datasets.root", "~/datasets")
+    calls = []
+    monkeypatch.setattr(lookup, "project_for",
+                        lambda path: calls.append(path) or (None, None))
+    listener.start(event(repo(home() / "code" / "alpha")))
+    assert len(calls) == 1
+
+
+def test_a_kind_measured_past_its_cap_is_marked_and_nothing_is_walked(monkeypatch):
+    set_row("media.cap_mib", "1")
+    alpha = repo(home() / "code" / "alpha")
+    assert not listener.start(event(alpha)).endswith(listener.OVER_CAP)
+    state.change("media", lambda held: {**held, "measured": {"bytes": 2 * state.MIB}})
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "scandir", lambda *a: pytest.fail("the start row walked"))
+        patched.setattr(os, "walk", lambda *a: pytest.fail("the start row walked"))
+        line = listener.start(event(alpha))
+    assert line.endswith(f"here) {listener.OVER_CAP}")
+    set_row("media.cap_mib", "0")
+    assert not listener.start(event(alpha)).endswith(listener.OVER_CAP)
+
+
+def test_the_sessions_dir_is_cwd_then_pwd_then_the_working_dir(monkeypatch):
+    alpha = repo(home() / "code" / "alpha")
+    beta = repo(home() / "code" / "beta")
+    monkeypatch.chdir(beta)
+    assert listener.session_path(event(alpha, PWD=str(beta))) == str(alpha)
+    assert listener.session_path(event("relative", PWD=str(alpha))) == str(alpha)
+    assert listener.session_path(event(home() / "gone", PWD="")) == str(beta)
+
+
+def test_a_kinds_file_that_cannot_be_read_gives_one_line_saying_so():
+    write_kinds("[media]\ncap_mib = -1\n")
+    line = listener.start(event(repo(home() / "code" / "alpha")))
+    assert "\n" not in line
+    assert line.startswith("Directory kinds: none named here, the kinds file can't be read")
+    assert "moxi doctor directories" in line

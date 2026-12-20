@@ -13,7 +13,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
-import { api } from "/m/ui/client.js";
+import { api, times } from "/m/ui/client.js";
 
 import {
   ACTIVITY, arrived, COPY_LINK, deviceWords, EXPIRED, failedWords, NO_ACTIVITY, NO_PHONE, PAIR, PAIR_THEN,
@@ -38,11 +38,9 @@ interface Code {
 /** A code still live when the element was taken out, and the phones known when it was made. */
 let kept: { code: Code; known: Set<string> } | null = null;
 
-/** An audit row's UTC time, in this browser's own. */
+/** An audit row's time in the zone and clock on the page. */
 function stamp(at: string): string {
-  const time = Date.parse(at);
-  if (!Number.isFinite(time)) return at;
-  return new Date(time).toLocaleString([], { dateStyle: "medium", timeStyle: "medium" });
+  return times.moment(at, { showSeconds: true });
 }
 
 export class UiPhones extends LitElement {
@@ -57,6 +55,7 @@ export class UiPhones extends LitElement {
     .link:disabled { opacity: 0.6; cursor: not-allowed; }
     .dev { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 18px;
            font-size: 14px; line-height: 20px; padding: 7px 0; }
+    .dev + .dev, .devc + .dev { border-top: 1px solid var(--moxi-border); }
     .dev .d { color: var(--moxi-text-dim); margin-left: 10px; }
     .dev > span:first-child { flex: 1 1 0; min-width: 0; }
     .dev > button { margin-left: auto; }
@@ -185,7 +184,7 @@ export class UiPhones extends LitElement {
     const asking = this.#asking === row.id;
     const ask = revokeAsk(row.name);
     return html`<div class="dev" data-device=${row.id}>
-        <span><span data-line="name">${row.name}</span><span class="d" data-line="device">${deviceWords(row, new Date())}</span></span>
+        <span><span data-line="name">${row.name}</span><span class="d" data-line="device">${deviceWords(row, new Date(), times)}</span></span>
         <button type="button" class=${asking ? "link x" : "link"} data-act="revoke" ?disabled=${this.#revoking}
           @click=${() => this.#ask(row.id)}>Revoke</button>
       </div>
@@ -207,7 +206,7 @@ export class UiPhones extends LitElement {
       return html`<div class="dev"><button type="button" class="link x" data-act="pair" ?disabled=${this.#minting}
           @click=${() => this.#openPair()}>${PAIR}</button><span></span></div>${note}`;
     }
-    const words = pairWords(code.until, this.state?.exposure ?? null);
+    const words = pairWords(code.until, this.state?.exposure ?? null, times);
     const side = code.size + 8;
     return html`<div class="dev"><span>${PAIR}</span>
         <button type="button" class="link" data-act="close" @click=${() => this.#close(null)}>Close</button></div>
@@ -236,7 +235,7 @@ export class UiPhones extends LitElement {
   }
 
   #log(rows: LogRow[]) {
-    const signins = signinLines(this.#signins, this.#devices ?? [], stamp);
+    const signins = signinLines(this.#signins, this.#devices ?? [], times);
     if (rows.length === 0 && signins.length === 0) return html`<p class="dim" data-line="no-activity">${NO_ACTIVITY}</p>`;
     return html`<ul class="log" data-part="log">
       ${signins.map((line) => html`<li data-line="signins">${line}</li>`)}

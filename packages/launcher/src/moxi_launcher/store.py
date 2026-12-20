@@ -53,6 +53,24 @@ parent session that launched it as a child (`moxi_launcher.children`), `launches
 the name it runs under, and `launches.lifetime`, when it ends; all three null on every
 other row and on every row made before version 8.
 
+Schema version 9 adds `queue_bases`, the run queue's fork-base registry
+(`queue_store`): one row per base build, keyed by rotation entry, work and the
+repository's canonical Git common directory, with the generation it was built for, why
+it was built, its state (`building`, `ready`, `failed`) and the base job and session.
+
+Schema version 10 rebuilds `queue_bases` so a build may also end `expired` (no longer
+eligible: cold, unreadable or out of date) or `displaced` (ended for an ordinary job that
+needed its lane or place), and adds `queue_base_demand`, one row per fork-base key that a
+job sent fresh asked a base for: why (`first`, `expiry`, `generation`, `retry`), the job
+that asked and its notify name, and when.
+
+Schema version 11 rebuilds `launches` so its target may also be `acp`, the detached turns
+ACP host. Every row and every foreign-key reference to it is kept.
+
+Schema version 12 rebuilds `queue_bases` and `queue_base_demand` so the model written in
+a fork-base table, empty when absent, joins each table's key. Existing rows get the empty
+model and keep their ids, jobs and state.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -72,13 +90,15 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import secrets
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from moxi import exit as exits
@@ -92,15 +112,32 @@ FILE = "launcher.db"
 CAP = 64 * 1024
 
 #: Harnesses the launch command offers.
-HARNESSES = ("claude", "codex", "grok", "muse")
+HARNESSES = (
+    "antigravity",
+    "claude",
+    "codex",
+    "copilot",
+    "grok",
+    "muse",
+    "opencode",
+    "pi",
+)
+#: Harnesses whose launches the launcher mints the session id for, before the start: the
+#: session takes it (`--session-id`), and the launch is claimed and found by it.
+MINTED = ("claude", "pi")
 #: Harness-shaped run kinds the launch log can keep in addition to current agent
 #: harnesses. `command` is the run queue's headless command process, not a harness the
 #: launch command offers.
 ROW_ONLY_HARNESSES = ("command",)
-TARGETS = ("terminal", "headless", "slot")
+TARGETS = (
+    "acp",
+    "headless",
+    "slot",
+    "terminal",
+)
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.
-KINDS = ("fork", "scratch", "seat", "project", "one-off")
+KINDS = ("fork", "child", "scratch", "seat", "project", "one-off")
 #: The event a claim that moved to a new endpoint records.
 RECLAIMED = "reclaimed"
 #: The event a launch made from the page records, under its request id, when it is refused
@@ -122,7 +159,17 @@ LEAVES = {
 UNDER_WAY = ("spawning", "sending")
 #: Where a session id came from. `load` is an id first learned when a new endpoint of the
 #: session loaded (the session was cleared or compacted while its endpoint was replaced).
-SOURCES = ("minted", "sender", "startup", "resume", "clear", "compact", "load")
+SOURCES = (
+    "acp",
+    "clear",
+    "compact",
+    "harness",
+    "load",
+    "minted",
+    "resume",
+    "sender",
+    "startup",
+)
 #: How a handoff was picked: handed to a launch at insert (`given`), taken by its seat
 #: (`taken`), or shown at a seat's start by an older launcher (`shown`, still read).
 HOWS = ("given", "shown", "taken")
@@ -408,9 +455,206 @@ ALTER TABLE launches ADD COLUMN lifetime TEXT;
 CREATE INDEX launches_child_of ON launches(child_of);
 """
 
+SCHEMA_9 = """
+CREATE TABLE queue_bases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
+"""
+
+SCHEMA_10 = """
+CREATE TABLE queue_bases_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed','expired','displaced')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+INSERT INTO queue_bases_new (id, entry, work, common_dir, generation, oid, inputs_digest,
+  rows_digest, cause, state, why, job_seq, job_id, request_id, session_id, started_at,
+  ended_at)
+  SELECT id, entry, work, common_dir, generation, oid, inputs_digest, rows_digest, cause,
+  state, why, job_seq, job_id, request_id, session_id, started_at, ended_at
+  FROM queue_bases ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'queue_bases_new';
+INSERT INTO sqlite_sequence (name, seq)
+  SELECT 'queue_bases_new', seq FROM sqlite_sequence WHERE name = 'queue_bases';
+DROP TABLE queue_bases;
+ALTER TABLE queue_bases_new RENAME TO queue_bases;
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
+CREATE TABLE queue_base_demand (
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  job_id TEXT,
+  notify TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (entry, work, common_dir)
+);
+"""
+
+SCHEMA_11 = """
+CREATE TABLE launches_new (
+  request_id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  harness TEXT NOT NULL,
+  preset_kind TEXT CHECK (preset_kind IN ('seat','project') OR preset_kind IS NULL),
+  preset_name TEXT,
+  target TEXT NOT NULL CHECK (target IN ('terminal','headless','slot','acp')),
+  slot TEXT,
+  pane_id TEXT,
+  cwd TEXT NOT NULL,
+  project_key TEXT,
+  identity TEXT,
+  scope TEXT,
+  session_id TEXT,
+  values_json TEXT NOT NULL,
+  argv_json TEXT NOT NULL,
+  env_json TEXT NOT NULL,
+  posture TEXT NOT NULL,
+  brief TEXT,
+  handoff_path TEXT,
+  relaunch_of TEXT,
+  resume_of TEXT,
+  pid INTEGER,
+  pid_started REAL,
+  endpoint TEXT,
+  state TEXT NOT NULL,
+  reason TEXT,
+  updated_at TEXT NOT NULL,
+  base_env_json TEXT,
+  fork_of TEXT,
+  declaration TEXT,
+  child_of TEXT,
+  child TEXT,
+  lifetime TEXT
+);
+INSERT INTO launches_new (
+  rowid, request_id, created_at, actor, harness, preset_kind, preset_name, target, slot,
+  pane_id, cwd, project_key, identity, scope, session_id, values_json, argv_json, env_json,
+  posture, brief, handoff_path, relaunch_of, resume_of, pid, pid_started, endpoint, state,
+  reason, updated_at, base_env_json, fork_of, declaration, child_of, child, lifetime)
+  SELECT rowid, request_id, created_at, actor, harness, preset_kind, preset_name, target, slot,
+  pane_id, cwd, project_key, identity, scope, session_id, values_json, argv_json, env_json,
+  posture, brief, handoff_path, relaunch_of, resume_of, pid, pid_started, endpoint, state,
+  reason, updated_at, base_env_json, fork_of, declaration, child_of, child, lifetime
+  FROM launches ORDER BY rowid;
+DROP TABLE launches;
+ALTER TABLE launches_new RENAME TO launches;
+CREATE INDEX launches_session_id ON launches(session_id);
+CREATE INDEX launches_created_at ON launches(created_at);
+CREATE INDEX launches_relaunch_of ON launches(relaunch_of);
+CREATE INDEX launches_resume_of ON launches(resume_of);
+CREATE INDEX launches_fork_of ON launches(fork_of);
+CREATE INDEX launches_child_of ON launches(child_of);
+"""
+
+SCHEMA_12 = """
+CREATE TABLE queue_bases_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  model TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed','expired','displaced')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+INSERT INTO queue_bases_new (id, entry, work, common_dir, model, generation, oid,
+  inputs_digest, rows_digest, cause, state, why, job_seq, job_id, request_id, session_id,
+  started_at, ended_at)
+  SELECT id, entry, work, common_dir, '', generation, oid, inputs_digest, rows_digest,
+  cause, state, why, job_seq, job_id, request_id, session_id, started_at, ended_at
+  FROM queue_bases ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'queue_bases_new';
+INSERT INTO sqlite_sequence (name, seq)
+  SELECT 'queue_bases_new', seq FROM sqlite_sequence WHERE name = 'queue_bases';
+DROP TABLE queue_bases;
+ALTER TABLE queue_bases_new RENAME TO queue_bases;
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, model, id);
+CREATE TABLE queue_base_demand_new (
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  model TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  job_id TEXT,
+  notify TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (entry, work, common_dir, model)
+);
+INSERT INTO queue_base_demand_new (entry, work, common_dir, model, cause, job_id, notify,
+  at)
+  SELECT entry, work, common_dir, '', cause, job_id, notify, at
+  FROM queue_base_demand;
+DROP TABLE queue_base_demand;
+ALTER TABLE queue_base_demand_new RENAME TO queue_base_demand;
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Run `STEPS` with foreign keys off, as table rebuilds need, then restore them and
+    check that no reference broke on the way. A reference an older launcher left broken
+    stays as it was. A store already at the last step is left alone."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] == len(STEPS):
+        return
+    foreign_keys = bool(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+    if foreign_keys:
+        conn.execute("PRAGMA foreign_keys = OFF")
+    broken = set(conn.execute("PRAGMA foreign_key_check"))
+    try:
+        store.migrate(conn, STEPS)
+    finally:
+        if foreign_keys:
+            conn.execute("PRAGMA foreign_keys = ON")
+    for row in conn.execute("PRAGMA foreign_key_check"):
+        if row not in broken:
+            raise store.StoreError(
+                f"the launch log's migration left a broken reference in {row[0]}")
 
 
 class TooLarge(store.StoreError):
@@ -547,12 +791,16 @@ class LaunchRow:
     def kind(self) -> str:
         """The launch's kind, the first of `KINDS` that holds: `fork` for a launch that
         forked another session (`fork_of` set), since it copies that session's whole
-        transcript; `scratch` when it works in a scratch folder, whatever its preset;
+        transcript; `child` for a fresh child launch (`child_of` set, or the `child` name
+        alone for a child a caller launched with no parent, and no `fork_of`);
+        `scratch` when it works in a scratch folder, whatever its preset;
         `seat` for a seat preset; `project` when it names a project, by a project preset
         or a project key; else `one-off`. Scratch comes before the presets so that a seat
         launched in a scratch folder, as a test tool does, reads as scratch."""
         if self.fork_of:
             return "fork"
+        if self.child_of or self.child:
+            return "child"
         if self.values.get("scratch"):
             return "scratch"
         if self.preset_kind == "seat":
@@ -619,22 +867,38 @@ def path(env: Mapping[str, str] | None = None) -> Path:
     return Layout(MODULE).state_dir(env) / FILE
 
 
+class NoLaunchLog(store.StoreError):
+    """`connect(create=False)` found no launch log: the file is missing, or holds no
+    launch log yet. Nothing was launched."""
+
+
 def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = None,
             create: bool = True, timeout: float = 5.0) -> sqlite3.Connection:
     """Open the launch log and bring its schema up to date.
 
     `db` defaults to `path(env)`. With `create=False` nothing is created: a missing store
-    raises `moxi.store.StoreError`, and so does a file that holds no schema yet (an empty
-    file, or one another process has only just created), which is left as it is. A store
-    at an older schema version is still moved forward. A store written by a newer
-    launcher raises `moxi.store.StoreTooNew`.
+    raises `NoLaunchLog`, and so does a file that holds no schema yet (an empty file, or
+    one another process has only just created), which is left as it is; both say nothing
+    was launched. A store at an older schema version is still moved forward. A store
+    written by a newer launcher raises `moxi.store.StoreTooNew`, and any other failure to
+    open one (a lock held past `timeout`, a corrupt file, a permission error) its own
+    error.
     """
     where = path(env) if db is None else db
-    conn = store.connect(where, create=create, timeout_s=timeout)
     try:
-        if not create and conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-            raise store.StoreError(f"{where} holds no launch log yet")
-        store.migrate(conn, STEPS)
+        conn = store.connect(where, create=create, timeout_s=timeout)
+    except store.StoreError as exc:
+        if not create and not isinstance(exc, store.StoreTooNew) \
+                and not os.path.exists(where):
+            raise NoLaunchLog(f"{where} does not exist") from exc
+        raise
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if not create and version == 0:
+            raise NoLaunchLog(f"{where} holds no launch log yet")
+        if version > len(STEPS):  # refused before any lock is asked for
+            raise store.StoreTooNew(str(where), version, len(STEPS))
+        _migrate(conn)
     except BaseException:
         conn.close()
         raise
@@ -667,7 +931,12 @@ def parse_time(text: str) -> datetime:
 
 @contextmanager
 def _writing(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """One write transaction; a write lock held past the busy timeout raises `Busy`."""
+    """One write transaction; a write lock held past the busy timeout raises `Busy`.
+    Inside another one (`writing`) the block joins it: the outer one commits or rolls back
+    both."""
+    if conn.in_transaction:
+        yield conn
+        return
     try:
         with store.transaction(conn):
             yield conn
@@ -675,6 +944,12 @@ def _writing(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         if _busy(exc):
             raise Busy(f"the launch log is busy: {exc}") from exc
         raise
+
+
+def writing(conn: sqlite3.Connection) -> AbstractContextManager[sqlite3.Connection]:
+    """One write transaction over several of this module's writes, which stand or fall
+    together. Raises `Busy` when the write lock is held past the busy timeout."""
+    return _writing(conn)
 
 
 def _busy(error: sqlite3.OperationalError) -> bool:
@@ -743,7 +1018,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
     from them, with None for each credential that was set and never its value. Raises `TooLarge` for a value
     past `CAP`, `SessionTaken` when the session id is another launch's, `Busy` when the
     write lock is held past the timeout, and `ValueError` for a harness, target or preset
-    kind the store doesn't know, or a Claude launch with no session id.
+    kind the store doesn't know, or a launch of a `MINTED` harness with no session id.
     """
     if harness not in (*HARNESSES, *ROW_ONLY_HARNESSES):
         raise ValueError(f"unknown harness {harness!r}")
@@ -751,8 +1026,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
         raise ValueError(f"unknown target {target!r}")
     if preset_kind is not None and preset_kind not in PRESET_KINDS:
         raise ValueError(f"unknown preset kind {preset_kind!r}")
-    if harness == "claude" and not session_id:
-        raise ValueError("a Claude launch needs the session id minted for it")
+    if harness in MINTED and target != "acp" and not session_id:
+        raise ValueError(f"a {harness} launch needs the session id minted for it")
     values_json = _encode(dict(values))
     argv_json = _encode(list(argv))
     env_json = _encode(dict(env))
@@ -805,7 +1080,8 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
                     "WHERE declaration_id = ? AND request_id IS NULL",
                     (request_id, at, declaration)).rowcount != 1:
                 raise DeclarationUsed(declaration)
-            if session_id and (harness == "claude" or resume_of is not None):
+            if session_id and ((harness in MINTED and target != "acp")
+                               or resume_of is not None):
                 conn.execute("INSERT INTO session_ids (session_id, request_id, source, "
                              "seen_at) VALUES (?, ?, ?, ?)",
                              (session_id, request_id,
@@ -965,8 +1241,8 @@ def claim(conn: sqlite3.Connection, request_id: str, *, harness: str,
     is that endpoint's, else None.
 
     A launch belongs to the one session process the launcher started for it. The first
-    endpoint whose event matches the row claims it: the same harness, and for Claude the
-    session id minted for the launch; for Codex a launch composed for turns' host whose id
+    endpoint whose event matches the row claims it: the same harness, and for Claude or Pi
+    the session id minted for the launch; for Codex a launch composed for turns' host whose id
     is not known yet, or is the id the sender learned. One conditional update writes the
     claim, so of two endpoints only the first wins. Any other endpoint carrying the
     launch's stamp (a session started from inside the launched one) gets None.
@@ -997,13 +1273,19 @@ def claim(conn: sqlite3.Connection, request_id: str, *, harness: str,
         conn.execute(
             "UPDATE launches SET endpoint = ?, updated_at = ? "
             "WHERE request_id = ? AND harness = ? AND endpoint IS NULL "
-            "AND (harness <> 'codex' OR json_extract(values_json, '$.mode') = 'host') "
-            "AND (session_id = ? OR (session_id IS NULL AND harness = 'codex'))",
+            "AND (target = 'acp' OR harness <> 'codex' "
+            "     OR json_extract(values_json, '$.mode') = 'host') "
+            "AND (target = 'acp' OR session_id = ? "
+            "     OR (session_id IS NULL AND harness = 'codex'))",
             (endpoint, moment, request_id, harness, session_id))
         row = get(conn, request_id)
         held = row.endpoint if row is not None else None
         if held is not None and held != endpoint and row.harness == harness:
-            if harness == "claude":
+            if row.target == "acp":
+                moves = (session_id is not None and _known_by(conn, row, session_id)
+                         and endpoint_gone(held))
+                detail = {"endpoint": endpoint, "was": held}
+            elif harness == "claude":
                 moves = is_launch_parent(row, parent) and endpoint_gone(held)
                 detail = {"endpoint": endpoint, "was": held, "by": "parent"}
             else:
@@ -1048,7 +1330,7 @@ def held_by_sibling(row: LaunchRow, endpoint: str, parent: Any) -> str | None:
     from moxi import proc
 
     held = row.endpoint
-    if (row.harness != "claude" or held is None or held == endpoint
+    if (row.harness != "claude" or row.target == "acp" or held is None or held == endpoint
             or not is_launch_parent(row, parent) or endpoint_gone(held)):
         return None
     parsed = parse_endpoint(held)
@@ -1134,6 +1416,31 @@ def get(conn: sqlite3.Connection, request_id: str) -> LaunchRow | None:
     return _row(cursor, cursor.fetchone())
 
 
+#: The columns of `launches` that `newer_process` reads beside `request_id`.
+NEWER_COLUMNS = ("pid", "pid_started")
+
+
+def newer_process(request_id: str, *, env: Mapping[str, str] | None = None,
+                  timeout_s: float = 1.0) -> SimpleNamespace | None:
+    """The process of one launch (`NEWER_COLUMNS`, as `is_launch_parent` takes them) from
+    a log a newer launcher wrote, which `connect` refuses; None for an unknown launch.
+
+    The log is opened read-only: nothing is written and nothing migrates. Raises `Busy`
+    when it is held past `timeout_s`, and `sqlite3.OperationalError` when the newer log has
+    no such table or column."""
+    conn = store.connect_read_only(path(env), timeout_s=timeout_s)
+    try:
+        values = conn.execute(f"SELECT {', '.join(NEWER_COLUMNS)} FROM launches "
+                              "WHERE request_id = ?", (request_id,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if _busy(exc):
+            raise Busy(f"the launch log is busy: {exc}") from exc
+        raise
+    finally:
+        conn.close()
+    return None if values is None else SimpleNamespace(**dict(zip(NEWER_COLUMNS, values)))
+
+
 def children_of(conn: sqlite3.Connection, session_ids: Iterable[str], *,
                 child: str | None = None) -> list[LaunchRow]:
     """The child launches whose parent is any of `session_ids` (`child_of`), oldest first;
@@ -1154,7 +1461,7 @@ def resolve(conn: sqlite3.Connection, session_id: str) -> LaunchRow | None:
     """The launch a session id belongs to, with `newest_session_id` the id it was last
     known by; None when no launch holds the id.
 
-    A Claude launch resolves by the id minted for it. A Codex launch resolves only once a
+    A Claude or Pi launch resolves by the id minted for it. A Codex launch resolves only once a
     session id was learned for it, which needs turns' Codex host; a Codex launch made
     without turns, or in `exec` mode, never does.
 
@@ -1705,7 +2012,7 @@ RETIRED = "retired"
 
 def crossing_key(session_id: str, mark: Any, at: Any) -> str:
     """A crossing's key, `<session id>|<mark>|<at>`: one crossing writes once."""
-    return f"{session_id}|{mark}|{at}"
+    return f"{session_id}|{mark}|{at}"  # noqa: MX7 -- a store key
 
 
 def chain(conn: sqlite3.Connection, request_id: str) -> list[str]:
@@ -2126,6 +2433,27 @@ def add_declaration(conn: sqlite3.Connection, *, name: str, by: str, owner: str,
     return row
 
 
+def use_declaration(conn: sqlite3.Connection, declaration_id: str, request_id: str, *,
+                    at: str | None = None) -> bool:
+    """Mark a declaration used by launch `request_id`, one made on another machine, which
+    writes no row here; say whether this marked it (False when it is unknown or a launch
+    already used it)."""
+    with _writing(conn):
+        return conn.execute("UPDATE declarations SET request_id = ?, used_at = ? "
+                            "WHERE declaration_id = ? AND request_id IS NULL",
+                            (request_id, at or now(), declaration_id)).rowcount == 1
+
+
+def release_declaration(conn: sqlite3.Connection, declaration_id: str,
+                        request_id: str) -> bool:
+    """Mark a declaration that launch `request_id` used unused again, for a launch on
+    another machine that made nothing there; say whether it did."""
+    with _writing(conn):
+        return conn.execute("UPDATE declarations SET request_id = NULL, used_at = NULL "
+                            "WHERE declaration_id = ? AND request_id = ?",
+                            (declaration_id, request_id)).rowcount == 1
+
+
 def get_declaration(conn: sqlite3.Connection, declaration_id: str) -> Declaration | None:
     """One declaration, or None."""
     return _declaration(conn.execute(f"{_SELECT_DECLARATION} WHERE declaration_id = ?",
@@ -2343,7 +2671,7 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "launched", "new_declaration_id", "ENTRY_COLUMNS", "ENTRY_KINDS", "ENTRY_OUTCOMES",
            "ENTRY_STATES", "EXIT_COLUMNS", "EntryOpen", "HOLDER_PREFIX", "ParkEntry",
            "add_entry", "close_entry", "entries_log", "entries_of", "get_entry",
-           "new_park_id", "open_entries", "open_entry", "park_holder", "set_entry", "FACTS", "HARNESSES",
+           "new_park_id", "open_entries", "open_entry", "park_holder", "set_entry", "FACTS", "HARNESSES", "MINTED",
            "HOWS", "JOB_GONE", "KINDS", "LAUNCHER", "LIMIT_COMPACT_RETIRED", "RETIRED", "LAUNCH_REFUSED", "LEAVES", "PLACES_SCAN",
            "PRUNE_LIMIT", "RECLAIMED",
            "RUN_COLUMNS",
@@ -2352,7 +2680,7 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "Inserted", "Hold", "LaunchRow", "Place", "Run", "RunEvent", "RunOpen", "SessionLive",
            "SessionTaken", "TooLarge", "add_event", "add_exit", "add_pick", "add_run_event",
            "advance_run", "chain",
-           "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
+           "NoLaunchLog", "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
            "end_run", "endpoint_gone", "events", "exits_log", "get", "get_run", "held_by_sibling",
            "holds", "insert",
            "holds_log", "insert_run", "is_launch_parent", "kinds", "launch_of_process", "launched_by", "learn_session", "log", "log_lines",

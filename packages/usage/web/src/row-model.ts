@@ -2,7 +2,7 @@
 // answer of `/api/summary` read and checked, and the row's line for Home. The clock is
 // passed in, so the tests read the same words in any zone and locale.
 
-import { daysFrom, LOCAL, seconds, weekday, whenWord } from "./days.ts";
+import { daysFrom, seconds, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
 import { fmtCost } from "./views.ts";
@@ -83,10 +83,7 @@ export function parseSummary(data: unknown): Summary | null {
 
 /** A moment the row names, against `today`: `21:34` on today's date, `tomorrow 17:51` on
  * the next, the weekday up to a week on (`Wed 23:58`), else as the page words it. */
-export function rowWhen(at: number, today: string, clock: Clock = LOCAL): string {
-  const day = clock.day(at);
-  const off = daysFrom(today, day);
-  if (off >= 2 && off <= 7) return `${weekday(day)} ${clock.time(at)}`;
+export function rowWhen(at: number, today: string, clock: Clock): string {
   return whenWord(at, today, clock);
 }
 
@@ -104,7 +101,7 @@ export function rowWhen(at: number, today: string, clock: Clock = LOCAL): string
  * A window that is not there is left out with its ` · `, and a cost with an unpriced model
  * reads `$19.54+`.
  */
-export function usageLine(value: Summary | null, clock: Clock = LOCAL): UsageLine | null {
+export function usageLine(value: Summary | null, clock: Clock ): UsageLine | null {
   if (value === null) return null;
   const cost = value.cost === null ? null
     : `today ${fmtCost(value.cost.dollars)}${value.cost.complete ? "" : "+"}`;

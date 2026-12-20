@@ -1,8 +1,11 @@
 // The page's words for an event, a piece, a repo's name, a count and a time, with no DOM
-// so the Node tests read them. A day is worded against `today`, the page server's own
-// date: the same date is the time alone, the day before or after is `yesterday` or
-// `tomorrow`, a day within six either side is its weekday, and any other is its date. The
-// clock is passed in, so the tests read the same words in any zone and locale.
+// so the Node tests read them. A time is worded by ui's shared formatter, in the shown zone
+// and clock, against `today`, the page server's date in that zone: the same date is the
+// time alone, the day before or after is `yesterday` or `tomorrow`, a day within six
+// either side is its weekday, and any other is its date. The formatter is passed in, so
+// the Node tests read the same words in any zone and locale.
+
+import type { Times } from "/m/ui/client.js";
 
 import type { RepoRow } from "./feed.ts";
 
@@ -136,62 +139,32 @@ export function repoName(repo: Pick<RepoRow, "project" | "root">, home: string |
   return repo.project ?? homeForm(repo.root, home);
 }
 
-/** How the page reads a moment (epoch seconds): its time of day as ui shows one, and its
- * day. */
-export interface Clock {
-  /** The hour and minute. */
-  time(at: number): string;
-  /** The day, `YYYY-MM-DD`. */
-  day(at: number): string;
-}
-
-const pad = (n: number): string => String(n).padStart(2, "0");
-
-/** This browser's zone and its own way of writing a time. */
-export const LOCAL: Clock = {
-  time: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-  day: (at) => {
-    const d = new Date(at * 1000);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  },
-};
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAY_MS = 86_400_000;
-
 /** A day as milliseconds at its UTC midnight; NaN when it is not `YYYY-MM-DD`. */
 function stamp(day: string): number {
   return /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : NaN;
 }
 
-/** A date alone: `Oct 10`; the day as given when it is not a day. */
-export function dateWord(day: string): string {
-  const at = stamp(day);
-  if (Number.isNaN(at)) return day;
-  const d = new Date(at);
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+/** A moment the formatter reads as inside `day` in its zone, or null when `day` is not a
+ * day. Noon UTC is the next day in a zone at UTC+13 or +14, so the search steps out from
+ * it an hour at a time. */
+function inDay(day: string, times: Times): number | null {
+  const noon = stamp(day) / 1000 + 12 * 3600;
+  if (!Number.isFinite(noon)) return null;
+  for (let hours = 0; hours <= 26; hours += 1) {
+    for (const at of hours === 0 ? [noon] : [noon - hours * 3600, noon + hours * 3600]) {
+      if (times.day(at) === day) return at;
+    }
+  }
+  return null;
 }
 
-/** A day against `today`: `today`, `yesterday`, `tomorrow`, the weekday within six days
- * either side (`Fri`), else the date (`Oct 10`). */
-export function dayWord(day: string, today: string): string {
-  const off = Math.round((stamp(day) - stamp(today)) / DAY_MS);
-  if (Number.isNaN(off)) return dateWord(day);
-  if (off === 0) return "today";
-  if (off === -1) return "yesterday";
-  if (off === 1) return "tomorrow";
-  if (Math.abs(off) <= 6) return WEEKDAYS[new Date(stamp(day)).getUTCDay()];
-  return dateWord(day);
-}
-
-/** A moment in words against `today`: `19:09` on that date, else `yesterday 22:10`, `Fri
- * 22:10`, `Oct 10 08:52`. With no `today`, the time alone. */
-export function whenWord(at: number, today: string | null, clock: Clock = LOCAL): string {
-  const time = clock.time(at);
-  if (today === null) return time;
-  const day = clock.day(at);
-  return day === today ? time : `${dayWord(day, today)} ${time}`;
+/** A moment in words against `today`, by ui's formatter in the shown zone and clock: `19:09`
+ * on that date, else `yesterday 22:10`, `Fri 22:10`, `Oct 10 08:52`, or in another year
+ * `2025-10-10 08:52`. With no `today`, the time alone. */
+export function whenWord(at: number, today: string | null, times: Times): string {
+  const now = today === null ? null : inDay(today, times);
+  if (now === null) return times.clock(at);
+  return times.near(at, { now, words: true });
 }
 
 /** A record's `at` (`YYYY-MM-DDTHH:MM:SSZ`, UTC) in epoch seconds; null when it isn't one. */
@@ -202,6 +175,6 @@ export function recordSeconds(at: string | null): number | null {
   const [, y, mo, d, h, mi, s] = found.map(Number);
   const ms = Date.UTC(y, mo - 1, d, h, mi, s);
   const back = new Date(ms);
-  if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d || h > 23 || mi > 59 || s > 59) return null;
+  if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d || h > 23 || mi > 59 || s > 59) return null; // noqa: MX7 -- a parse check
   return ms / 1000;
 }

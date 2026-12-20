@@ -70,3 +70,23 @@ def test_a_step_waits_out_a_close_midnight_and_leaves_the_anchor_where_it_was():
 def test_the_fixture_gives_one_days_to_the_module(ui_days, request):
     assert isinstance(ui_days, Days)
     assert request.getfixturevalue("ui_days") is ui_days
+
+
+def test_a_named_zone_anchors_today_there_at_any_hour_of_the_machine():
+    from zoneinfo import ZoneInfo
+
+    kolkata = ZoneInfo("Asia/Kolkata")
+    clock = Clock(datetime(2026, 11, 22, 20, 0, tzinfo=ZoneInfo("UTC")))  # 01:30 the 23rd there
+    days = Days(zone="Asia/Kolkata", clock=clock, sleep=clock.sleep)
+    assert days.today() == date(2026, 11, 23) and days.key(1) == "2026-11-22"
+    assert days.noon(0) == datetime(2026, 11, 23, 12, 0, tzinfo=kolkata)
+    assert days.zone == kolkata and clock.slept == []
+
+
+def test_the_tests_time_setting_names_the_anchors_zone():
+    from moxi_dev.testing import time_settings
+
+    time_settings("Asia/Kolkata", "12-hour")
+    clock = Clock(datetime(2026, 11, 22, 20, 0).replace(tzinfo=None))
+    days = Days(clock=clock, sleep=clock.sleep)
+    assert str(days.zone) == "Asia/Kolkata"

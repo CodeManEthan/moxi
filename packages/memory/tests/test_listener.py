@@ -103,18 +103,27 @@ def when(newest):
 
 # -- the registration ------------------------------------------------------------------
 
-def test_the_six_rows_in_order():
+def test_the_four_rows_in_order():
     assert listeners.LISTENERS == (
         (("start",), "moxi_memory.listener:start"),
         (("start",), "moxi_memory.listener:lists"),
-        (("prompt",), "moxi_memory.listener:prompt"),
-        (("prompt",), "moxi_memory.listener:subconscious"),
+        (("prompt",), "moxi_memory.listener:prompt",
+         {"wait_ms": "moxi_memory.listeners:prompt_wait_ms"}),
         (("turn", "gone"), "moxi_memory.listener:fire"),
-        (("gone",), "moxi_memory.listener:subconscious_gone"),
     )
-    for _events, target in listeners.LISTENERS:
+    for row in listeners.LISTENERS:
+        target = row[1]
         name = target.split(":")[1]
         assert callable(getattr(listener, name))
+
+
+def test_the_prompt_bound_is_kept_only_when_a_note_switch_is_set():
+    assert listeners.prompt_wait_ms({}) is None
+    write_config("[prompt_note]\nidentities = ['seat']\nwait_ms = 900\n")
+    assert listeners.prompt_wait_ms({}) == 1400
+    assert listeners.kept_prompt_wait_ms() == 1400
+    write_config("[prompt_note]\nidentities = []\n")
+    assert listeners.prompt_wait_ms({}) is None
 
 
 def test_the_registration_imports_only_the_standard_library():
@@ -172,6 +181,72 @@ def test_no_answer_opens_the_index(monkeypatch, shop, conn, no_comms):
     assert listener.prompt(event("prompt")) == REMINDER
     cache = settings.cache_dir()
     assert not cache.exists() or list(cache.iterdir()) == []
+
+
+# -- a session refused a command ---------------------------------------------------------
+
+LINE_SEARCH_ONLY = (
+    "memory: `moxi memory search \"<words>\"` searches past sessions in every project "
+    "(`--project shop` for this one). Search when the task needs something from an "
+    "earlier session.")
+LINE_READ_ONLY = (
+    "memory: `moxi sessions read <session>` shows part of one of the sessions listed "
+    "below.")
+
+
+def refusing(*entries):
+    """This process's environment, as a session's whose launch refuses `entries` for a
+    child `helper`: memory reads its config through the session's environment."""
+    return {**os.environ,
+            turns.REFUSE_ENV: turns.refuse_stamp([("helper", list(entries))])}
+
+
+def test_the_start_line_drops_the_sentences_of_each_refused_command(shop):
+    read_refused = refusing("command:moxi sessions read")
+    search_refused = refusing("command:moxi memory search")
+    assert listener.start(event(cwd=shop, env=read_refused)) == LINE_SEARCH_ONLY
+    assert listener.start(event(cwd=shop, env=search_refused)) == LINE_READ_ONLY
+    both = refusing("command:moxi memory", "command:moxi sessions read")
+    assert listener.start(event(cwd=shop, env=both)) is None
+
+
+def test_a_stamp_that_refuses_no_command_memory_names_keeps_every_text(shop):
+    env = refusing("tool:mcp__memory__search", "command:moxi notes")
+    assert listener.start(event(cwd=shop, env=env)) == LINE_WITH_LABEL
+    assert listener.prompt(event("prompt", env=env)) == REMINDER
+
+
+def test_a_refuse_stamp_that_does_not_read_keeps_every_text(shop):
+    env = {**os.environ, turns.REFUSE_ENV: "not json"}
+    assert listener.start(event(cwd=shop, env=env)) == LINE_WITH_LABEL
+    assert listener.prompt(event("prompt", env=env)) == REMINDER
+
+
+def test_without_turns_nothing_is_refused(monkeypatch, shop):
+    import sys
+
+    env = refusing("command:moxi memory search", "command:moxi sessions read")
+    monkeypatch.setitem(sys.modules, "moxi_turns", None)
+    assert listener.refused(event(env=env), listener.SEARCH_COMMAND) is False
+    assert listener.start(event(cwd=shop, env=env)) == LINE_WITH_LABEL
+
+
+def test_the_reminder_is_silent_only_when_memory_search_is_refused():
+    assert listener.prompt(event("prompt", env=refusing("command:moxi memory"))) is None
+    read_refused = refusing("command:moxi sessions read")
+    assert listener.prompt(event("prompt", env=read_refused)) == REMINDER
+
+
+def test_lists_are_silent_when_sessions_read_is_refused_and_the_row_is_still_written(
+        comms, conn, shop):
+    comms(FakeComms("planner@shop"))
+    listed(conn, "claude", "own1", identity="planner@shop", newest=2000.0)
+    env = refusing("command:moxi sessions read")
+    assert listener.lists(event(cwd=shop, sid="me", env=env)) is None
+    row = table.row(conn, "claude", "me")
+    assert row.label == "shop" and row.identity == "planner@shop"
+    search_refused = refusing("command:moxi memory search")
+    assert listener.lists(event(cwd=shop, sid="me", env=search_refused)) is not None
 
 
 # -- fire ---------------------------------------------------------------------------------

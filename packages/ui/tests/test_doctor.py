@@ -5,6 +5,7 @@ and a row per page server from the shell's `/servers` data or, with the shell do
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
@@ -60,13 +61,25 @@ def runtime():
 def _set_port(port):
     path = Layout("ui").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
+    before = path.stat().st_mtime_ns if path.exists() else None
     path.write_text(f"port = {port}\n")
+    # The core reads the file again when its size or time moves. Windows' clock moves in
+    # steps of about 15 ms, so a rewrite of the same size could keep its time.
+    if before is not None and path.stat().st_mtime_ns <= before:
+        os.utime(path, ns=(before + 1_000_000, before + 1_000_000))
 
 
 # --- the rows from recorded data ----------------------------------------------------------
 
 
-def test_the_rows_with_the_shell_up_come_from_its_servers_data():
+@pytest.mark.parametrize(("clock", "crashed"), [
+    ("12-hour", "2027-01-15 1:20 PM"),
+    ("24-hour", "2027-01-15 13:20"),
+])
+def test_the_rows_with_the_shell_up_come_from_its_servers_data(clock, crashed):
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+
+    time_settings("Asia/Kolkata", clock)
     found = _running([
         _server("fine"),
         _server("heavy", sample={"pid": 101, "rss": 200 * 1024**2, "cpu_s": 0.1, "fds": 9}),
@@ -81,7 +94,8 @@ def test_the_rows_with_the_shell_up_come_from_its_servers_data():
     by = {row.name: row for row in rows}
     assert "/logs/shell.log" in by["page:broken"].detail and "exited 3" in by["page:broken"].detail
     assert "RSS 200 MB over its 120M" in by["page:heavy"].detail
-    assert "crashed at" in by["page:crashy"].detail
+    assert f"crashed at {crashed}" in by["page:crashy"].detail
+    assert_no_raw_times(by["page:crashy"].detail, clock)
     assert "1 streams" in by["page:fine"].detail
 
 
@@ -127,7 +141,14 @@ def test_a_shell_listening_off_its_port_setting_is_a_warn(runtime):
     assert doctor.shell_rows(_running([], port=8460))[0].state == "ok"
 
 
-def test_with_the_shell_down_the_page_rows_come_from_servers_json(runtime):
+@pytest.mark.parametrize(("clock", "last_exit"), [
+    ("12-hour", "2027-01-15 1:29 PM"),
+    ("24-hour", "2027-01-15 13:29"),
+])
+def test_with_the_shell_down_the_page_rows_come_from_servers_json(runtime, clock, last_exit):
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+
+    time_settings("Asia/Kolkata", clock)
     path = Layout("ui").state_dir() / SERVERS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"format": SERVERS_FORMAT, "modules": {
@@ -138,7 +159,10 @@ def test_with_the_shell_down_the_page_rows_come_from_servers_json(runtime):
     }}))
     rows = doctor.page_rows(health.Probe("down"), now=NOW)
     assert _states(rows) == {"page:broken": "fail", "page:calm": "off", "page:crashy": "warn"}
-    assert "shell.log" in {row.name: row for row in rows}["page:broken"].detail
+    by = {row.name: row for row in rows}
+    assert "shell.log" in by["page:broken"].detail
+    assert f"last exit 0 at {last_exit}" in by["page:calm"].detail
+    assert_no_raw_times("\n".join(row.detail or "" for row in rows), clock)
     # A missing file is no rows.
     path.unlink()
     assert doctor.page_rows(health.Probe("down"), now=NOW) == []
@@ -256,6 +280,8 @@ def test_with_no_socket_the_doctor_connects_once_and_a_listener_is_another_progr
     row = next(doctor.rows())
     assert row.state == "fail" and "another program" in row.detail
     assert listener.connects() == 1
+    # systemd's row: on Windows an unknown task read goes on to the connect (no socket).
+    monkeypatch.setattr(health, "_platform", lambda: "linux")
     monkeypatch.setattr(health, "_units_status", lambda: [
         SimpleNamespace(module="ui", name="shell", kind="daemon", state="unknown",
                         detail="read failed", backend="systemd")])

@@ -21,7 +21,7 @@
 import type { FieldDescriptor } from "/m/ui/client.js";
 
 import { choiceKey } from "./panel.ts";
-import type { Choice, Form, Preview } from "./panel.ts";
+import type { Choice, Form, Preview, PreviewChild } from "./panel.ts";
 import type { Run } from "./prompt-model.ts";
 
 export const PREVIEW = "Preview";
@@ -39,9 +39,13 @@ export interface PreviewEntry {
   able: boolean;
 }
 
-/** The entry for `run`, the place the button names. Every place a launch runs in now has a
- * preview. */
-export function previewEntry(_run: Run): PreviewEntry {
+/** The entry's dim words while the button is set to Cloud. */
+export const CLOUD_NO_PREVIEW = "a cloud start has no preview";
+
+/** The entry for `run`, the place the button names. Every place a launch runs in has a
+ * preview; Cloud, which starts no launch, has none, so the entry is dim. */
+export function previewEntry(run: Run): PreviewEntry {
+  if (run.target === "cloud") return { lead: PREVIEW, words: CLOUD_NO_PREVIEW, able: false };
   return { lead: PREVIEW, words: PREVIEW_SAYS, able: true };
 }
 
@@ -105,4 +109,28 @@ export function sendForAt(sendFor: string | null, choice: Choice): string | null
  * offers it and `Send it too` holds. */
 export function sentRows(line: InlineBrief | null): string[] {
   return line !== null && line.sending ? ["brief"] : [];
+}
+
+// --- the children a launch records -----------------------------------------------------------
+
+/** The heading over the children a preview lists. */
+export const CHILDREN = "Children";
+
+/** One child a preview lists, as words: its name and where it came from, then how it runs
+ * and where its report goes, then each catalog row it sets. */
+export interface ChildWords {
+  name: string;
+  from: string;
+  runs: string;
+  rows: string[];
+}
+
+/** `child` as the preview's lines name it. */
+export function childWords(child: PreviewChild): ChildWords {
+  const from = child.preset === child.name ? child.origin : `${child.preset}, ${child.origin}`;
+  const runs = [
+    `start ${child.start}`, `route ${child.route}`, `target ${child.target.join(", ") || "none"}`,
+    `lifetime ${child.lifetime}`, `report to ${child.report_to}`,
+  ].join(" · ");
+  return { name: child.name, from, runs, rows: child.overrides.map((row) => `${row.name} = ${row.value}`) };
 }

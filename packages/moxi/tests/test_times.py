@@ -52,7 +52,8 @@ def test_the_table_covers_every_form_zone_clock_and_option():
     assert {c["zone"] for c in cases} == {"UTC", "America/Chicago", "Asia/Kolkata"}
     assert {c["clock"] for c in cases} == set(times.CLOCKS)
     options = {k for c in cases for k in c.get("options", {})}
-    assert options == {"show_seconds", "say_today"}
+    assert options == {"show_seconds", "say_today", "words"}
+    assert {c["form"] for c in cases if c.get("options", {}).get("words")} == {"near", "date"}
 
 
 @pytest.mark.parametrize("case", CASES["cases"], ids=_case_id)
@@ -342,10 +343,20 @@ READ_BACK = [c for c in CASES["cases"]
              if c["text"] != str(c["at"]) and not c.get("repeated")]
 
 
+def _bare_weekday(text) -> bool:
+    """Whether `words` gave a weekday with no date (`Wed`, `Wed 23:58`)."""
+    return text.split(" ", 1)[0] in times.WEEKDAYS and not any(
+        month in text for month in times.MONTHS)
+
+
 @pytest.mark.parametrize("case", READ_BACK, ids=_case_id)
 def test_every_printed_text_reads_back(monkeypatch, case):
     shown_in(monkeypatch, case["zone"], case["clock"])
-    if case["form"] in ("day", "date"):
+    if _bare_weekday(case["text"]):
+        read = times.read_day if case["form"] == "date" else times.read_local
+        with pytest.raises(ValueError, match="give the date"):
+            read(case["text"], now=case.get("now"))
+    elif case["form"] in ("day", "date"):
         expected = case["at"] if times._day_parts(case["at"]) else times.day(case["at"])
         assert times.read_day(case["text"], now=case.get("now")) == expected
     else:
@@ -371,6 +382,18 @@ def test_a_bare_weekday_names_its_fix(monkeypatch):
     shown_in(monkeypatch, "UTC", "12-hour")
     with pytest.raises(ValueError, match="give the date, such as 2026-11-08 7:12 PM"):
         times.read_local("Wed 23:58")
+
+
+def test_a_bare_weekday_day_names_a_day_in_its_fix(monkeypatch):
+    shown_in(monkeypatch, "UTC", "12-hour")
+    with pytest.raises(ValueError, match="give the date, such as 2026-11-08 or Nov 5"):
+        times.read_day("Wed")
+
+
+def test_a_day_word_with_no_time_is_refused_by_read_local(monkeypatch):
+    shown_in(monkeypatch, "UTC", "24-hour")
+    with pytest.raises(ValueError, match="no time"):
+        times.read_local("yesterday", now="2026-11-08T20:00:00Z")
 
 
 def test_reading_back_on_the_localtime_route(monkeypatch):

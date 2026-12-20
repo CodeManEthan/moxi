@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi import times as moxi_times
 
 from moxi_rounds import builds, checking, commissioning, finishing, log, opening, verdicts
 from moxi_rounds import state as states
@@ -66,7 +67,7 @@ def ready(repo, configure, tmp_path):
     checking.check(ROUND, "B1", by="coder")
     report = path.parent / "build-report.md"
     report.write_text("# report\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{tree.rev()}"']) + "\n```\n",
         encoding="utf-8")
     verdicts.record(ROUND, report, by="critic")
@@ -387,7 +388,7 @@ def test_a_command_that_started_with_no_result_is_refused_naming_when(
         finishing.finish(ROUND, "B1", by="coder")
 
     (unmet,) = refused.value.unmet
-    assert "deploy" in unmet.reason and started["at"] in unmet.reason
+    assert "deploy" in unmet.reason and moxi_times.moment(started["at"]) in unmet.reason
     assert log.read_round(path) == before
     assert not (tmp_path / "said.txt").exists()
 

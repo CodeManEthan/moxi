@@ -11,11 +11,16 @@
 // - 1.04:1 between `bg-raised` and `bg`, with every text colour still at 4.5:1 on
 //   `bg-raised`;
 // - 3:1 between a meter's used part and `track`. `track` is a quiet ground and has no
-//   floor of its own.
+//   floor of its own;
+// - 4.5:1 for a harness mark's letters on its tint: each shipped harness's kind colour, and
+//   the neutral `text-dim`, on that colour mixed into `bg-raised` at `TINT_PERCENT`, as
+//   `color-mix(in srgb, ...)` mixes it.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import test from "node:test";
+
+import { SHIPPED, TINT_PERCENT } from "../src/harness-model.ts";
 
 const tokens = JSON.parse(fs.readFileSync(new URL("../tokens.json", import.meta.url), "utf8"));
 
@@ -42,6 +47,29 @@ function luminance(hex) {
 /** WCAG contrast ratio of two `#rrggbb` colours. */
 function contrast(a, b) {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** `#rrggbb` as three channels from 0 to 1. */
+function channels(hex) {
+  return [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
+}
+
+/** WCAG relative luminance of three channels from 0 to 1. */
+function luminanceOf(rgb) {
+  const [r, g, b] = rgb.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** `percent` of `#rrggbb` `a` over `b`, as `color-mix(in srgb, a percent, b)` mixes them. */
+function mixed(a, percent, b) {
+  const [x, y] = [channels(a), channels(b)];
+  return x.map((c, i) => c * (percent / 100) + y[i] * (1 - percent / 100));
+}
+
+/** The contrast of `hex` on a tint given as three channels. */
+function onTint(hex, tint) {
+  const [hi, lo] = [luminance(hex), luminanceOf(tint)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
 }
 
@@ -103,6 +131,17 @@ for (const set of Object.keys(tokens.$sets)) {
     for (const name of TEXT) {
       const ratio = contrast(value(name), value("bg-raised"));
       if (ratio < 4.5) failed.push(`${name} on bg-raised: ${ratio.toFixed(2)} < 4.5`);
+    }
+    assert.deepEqual(failed, []);
+  });
+
+  test(`${set} draws each harness mark's letters at 4.5:1 on its tint`, () => {
+    const colours = [...Object.values(SHIPPED).map((row) => `kind-${row.kind}`), "text-dim"];
+    assert.equal(colours.length, 6);
+    const failed = [];
+    for (const name of colours) {
+      const ratio = onTint(value(name), mixed(value(name), TINT_PERCENT, value("bg-raised")));
+      if (ratio < 4.5) failed.push(`${name} on its ${TINT_PERCENT}% tint: ${ratio.toFixed(2)} < 4.5`);
     }
     assert.deepEqual(failed, []);
   });

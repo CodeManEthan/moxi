@@ -4,6 +4,9 @@ import test from "node:test";
 import {
   HEAT_DAYS, HEAT_TITLE, heatDraw, heatModel, heatSentence, heatSince, heatStep, heatThresholds,
 } from "../src/heat-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 
 const TODAY = "2026-11-08";    // a Sunday
 const sums = (extra = {}) => ({ requests: 1, input: 0, fresh_input: 0, cache_read: 0, cache_write: 0,
@@ -83,7 +86,7 @@ test("a day names its classes only when it is in the page's range", () => {
 test("laid out: weeks as columns, Sunday on top, 13 px a week whatever the width", () => {
   const model = heatModel(report([day(TODAY, 2)]), TODAY);
   // 371 days from a Monday fill 54 columns.
-  const wide = heatDraw(model);
+  const wide = heatDraw(model, UTC);
   assert.deepEqual([wide.cell, wide.width, wide.height], [11, 22 + 54 * 13, 14 + 7 * 13]);
   assert.deepEqual([wide.cells[0].x, wide.cells[0].y], [22, 14 + 13]);
   // Today, a Sunday, opens the last column.
@@ -96,11 +99,17 @@ test("laid out: weeks as columns, Sunday on top, 13 px a week whatever the width
   assert.equal(wide.months[1].x, 22 + 4 * 13);
   // A month that starts within a column of the first day takes the name: the first's
   // partial month gives way, so no two names overprint.
-  const close = heatDraw(heatModel(report([day("2026-10-25", 2)]), "2026-10-25"));
+  const close = heatDraw(heatModel(report([day("2026-10-25", 2)]), "2026-10-25"), UTC);
   assert.deepEqual(close.months.slice(0, 2).map((month) => [month.text, month.x]), [["Nov", 22 + 13], ["Dec", 22 + 6 * 13]]);
-  const same = heatDraw(heatModel(report([day("2026-11-01", 2)]), "2026-11-01"));
+  const same = heatDraw(heatModel(report([day("2026-11-01", 2)]), "2026-11-01"), UTC);
   assert.deepEqual(same.months.slice(0, 2).map((month) => [month.text, month.x]), [["Nov", 22], ["Dec", 22 + 5 * 13]]);
   for (const draw of [wide, close, same]) {
     draw.months.slice(1).forEach((month, i) => assert.ok(month.x - draw.months[i].x >= 2 * 13, month.text));
   }
+});
+
+test("a month's name over the map is the formatter's", () => {
+  const loud = { ...UTC, date: (at, options) => UTC.date(at, options).toUpperCase() };
+  const draw = heatDraw(heatModel(report([day(TODAY, 2)]), TODAY), loud);
+  assert.deepEqual(draw.months.slice(0, 3).map((month) => month.text), ["NOV", "DEC", "JAN"]);
 });

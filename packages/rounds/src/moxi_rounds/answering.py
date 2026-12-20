@@ -44,7 +44,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import decisions, folders, leads, log, pointers, questions, telling, write
+from . import (decisions, folders, leads, log, pointers, questions, switches, telling,
+               write)
 from . import settings as own
 from . import state as states
 from .errors import NoLog, NoRound, Refused, UnfencedTest, Unmet
@@ -61,10 +62,11 @@ def of(ruling: states.Ruling, state: states.State) -> dict | None:
 def of_item(rules: str | None, chose: str | None, state: states.State) -> dict | None:
     """What a ruling of the item `rules`, that chose `chose`, answers, read from
     `state`:
-    `{"id", "text", "chose", "line"}`, the question's or decision's id and sentence, the
-    key or `accept` or `reject` it chose (None when it chose none), and the line of the
-    option it chose (None for a decision, or when the question offers that key no
-    longer). None for a ruling that answers no question or decision on record."""
+    `{"id", "text", "chose", "line"}`, the question's, decision's or switch's id and
+    sentence, the key, `accept` or `reject`, or `on` or `off` it chose (None when it
+    chose none), and the line of the option it chose (None for a decision or a switch,
+    or when the question offers that key no longer). None for a ruling that answers no
+    question, decision or switch on record."""
     rules = rules or ""
     if _QUESTION.fullmatch(rules):
         question = questions.find(state, rules)
@@ -79,6 +81,12 @@ def of_item(rules: str | None, chose: str | None, state: states.State) -> dict |
             return None
         return {"id": decision.key, "text": decision.text, "chose": chose,
                 "line": None}
+    switch_id = switches.item(rules)
+    if switch_id is not None:
+        switch = switches.find(state, switch_id)
+        if switch is None:
+            return None
+        return {"id": switch.id, "text": switch.line(), "chose": chose, "line": None}
     return None
 
 
@@ -168,13 +176,15 @@ def _send(comms: Any, to: str, text: str) -> str | None:
 
 
 def tell_each(comms: Any, chains: Mapping[str, Sequence[str]],
-              text: Callable[[str, list[str]], str]) -> tuple[dict[str, str | None],
-                                                              list[dict]]:
+              text: Callable[[str, list[str]], str], *,
+              can_send: Callable[[], bool] | None = None) -> tuple[dict[str, str | None],
+                                                                   list[dict]]:
     """Tell each key of `chains` to the first name of its chain that comms takes, one
     message per name: `text(name, keys)` is the message to `name` about `keys`. A name
     that refuses is not tried again, and each key it held moves on to the next name of
-    its own chain. Returns who was told of each key (None for nobody) and each refused
-    try, as `{"to", "refused"}`. With no comms nobody is told."""
+    its own chain. When `can_send` turns false, no later name is tried. Returns who was
+    told of each key (None for nobody) and each refused try, as
+    `{"to", "refused"}`. With no comms nobody is told."""
     told: dict[str, str | None] = {key: None for key in chains}
     tries: list[dict] = []
     if comms is None:
@@ -193,6 +203,9 @@ def tell_each(comms: Any, chains: Mapping[str, Sequence[str]],
         if not by_name:
             return told, tries
         for name, keys in by_name.items():
+            if can_send is not None and not can_send():
+                tries.append({"to": name, "refused": "time ran out before telling it"})
+                return told, tries
             why = _send(comms, name, text(name, keys))
             if why is None:
                 for key in keys:

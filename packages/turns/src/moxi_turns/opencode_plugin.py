@@ -5,9 +5,11 @@ The plugin (`opencode-plugin/moxi-turns-guards.js` in this package) judges each 
 tool call by the guards-only ping (`guards_ping`), and refuses a call the removal or
 no-nested-agents guard covers by the record of the last table when the ping doesn't
 answer. It reads the ping's command and the record's path from `SETTINGS_FILE` beside
-itself, which `write_settings` writes: `{"ping": [argv...], "guards_seen": path}`.
-The plugin is one default export that OpenCode 1 and OpenCode 2 both load, as the file's
-header says.
+itself, which `write_settings` writes: the ping's command, the last guard table's path and
+the hook-results directory (`{"ping": [argv...], "guards_seen": path, "hook_results": dir}`).
+Each refusal the plugin throws is kept there for the Sessions page; a settings file from
+before that directory was added keeps no result. The plugin is one default export that
+OpenCode 1 and OpenCode 2 both load, as the file's header says.
 
 Where. turns' setup (`place`) puts both files in the user's OpenCode plugin folder
 (`plugin_dir`): `opencode/plugins` under `XDG_CONFIG_HOME` when it is set, else under
@@ -30,6 +32,17 @@ writes into its config folder, which are OpenCode's. The doctor's row (`row`) na
 plugin that is missing where OpenCode is installed, and passes only when OpenCode reports
 the guard plugin active by its id (moxi.turns.guards); a placed plugin OpenCode reports
 failed, or whose activation it can't confirm, never passes.
+
+Writing, removing and reading the pair, and the settings checks the row makes, are
+`plugin_place`'s, which turns' Pi extension (`pi_setup`) shares; how OpenCode reports the
+plugin active is this module's own.
+
+Host mode. Under turns' OpenCode host the server's environment names the host's hook
+server (`HOST_ENV`), and the plugin sends each call to it through the ping (the settings'
+command without `--guards-only`) before it runs and after: the host judges the calls of
+its own session tree and adds the after-tool rows' text to a call's output. `points`
+reads whether the placed plugin can do that for an environment: only this turns' own
+copy, whose settings name this environment's ping, reads true.
 """
 
 from __future__ import annotations
@@ -55,6 +68,12 @@ PLUGIN_SUBDIR = ("opencode", "plugins")
 #: The id the shipped plugin's default export holds, which OpenCode 2 reports an
 #: activation failure by.
 PLUGIN_ID = "moxi.turns.guards"
+#: The variable naming turns' OpenCode host's hook server (its `moxi.ipc` name), which the
+#: host sets in its server's environment and the plugin reads.
+HOST_ENV = "MOXI_TURNS_OPENCODE_HOST"
+#: A JSON object naming a per-launch path and random value the plugin writes from its
+#: load function, before OpenCode answers ACP initialize.
+CONTACT_ENV = "MOXI_TURNS_OPENCODE_PLUGIN_CONTACT"
 #: The doctor row's name.
 ROW = "OpenCode plugin"
 _FIX = "moxi install turns"
@@ -92,17 +111,16 @@ def ping_argv() -> list[str]:
 def write_settings(plugin_dir, *, ping: list[str] | None = None,
                    env: Mapping[str, str] | None = None) -> Path:
     """Write `SETTINGS_FILE` in `plugin_dir`, the directory the plugin sits in: the
-    ping's command (`ping`, default `ping_argv()`) and the record's path for `env`.
-    Returns its path; raises `OSError` when it can't be written."""
-    from moxi import files
-
+    ping's command (`ping`, default `ping_argv()`), the guard-table record's path and the
+    OpenCode hook-results directory for `env`. Returns its path; raises `OSError` when it
+    can't be written."""
+    from . import hookresults, plugin_place
     from .guards import seen
 
-    path = Path(plugin_dir) / SETTINGS_FILE
     data = {"ping": list(ping) if ping is not None else ping_argv(),
-            "guards_seen": str(seen.record_path(env))}
-    files.atomic_write(path, json.dumps(data, indent=1) + "\n", mode=0o644)
-    return path
+            "guards_seen": str(seen.record_path(env)),
+            "hook_results": str(hookresults.harness_dir("opencode", env))}
+    return plugin_place.write_settings_file(Path(plugin_dir) / SETTINGS_FILE, data)
 
 
 def plugin_dir(env: Mapping[str, str] | None = None) -> Path:
@@ -130,23 +148,17 @@ def place(env: Mapping[str, str] | None = None, *, ping: list[str] | None = None
     written only when it differs. Returns one line saying what it did. Raises `OSError`
     when a file can't be written, and `FileNotFoundError` when this environment holds no
     ping."""
-    from moxi import files
-
+    from . import hookresults, plugin_place
     from .guards import seen
 
     plugins_dir = plugin_dir(env)
     source = plugin_source().read_bytes()
     settings = {"ping": list(ping) if ping is not None else ping_argv(),
-                "guards_seen": str(seen.record_path(env))}
-    plugins_dir.mkdir(parents=True, exist_ok=True)
-    wrote = False
-    target = plugins_dir / PLUGIN_FILE
-    if _read_bytes(target) != source:
-        files.atomic_write(target, source, mode=0o644)
-        wrote = True
-    if _read_json(plugins_dir / SETTINGS_FILE) != settings:
-        write_settings(plugins_dir, ping=settings["ping"], env=env)
-        wrote = True
+                "guards_seen": str(seen.record_path(env)),
+                "hook_results": str(hookresults.harness_dir("opencode", env))}
+    wrote = plugin_place.write_pair(
+        plugins_dir, PLUGIN_FILE, source, SETTINGS_FILE, settings,
+        write_settings=lambda: write_settings(plugins_dir, ping=settings["ping"], env=env))
     if wrote:
         return f"placed the OpenCode guards plugin in {plugins_dir}"
     return f"the OpenCode guards plugin is in place in {plugins_dir}"
@@ -160,21 +172,10 @@ def remove(env: Mapping[str, str] | None = None) -> list[str]:
         plugins_dir = plugin_dir(env)
     except LookupError:
         return []
-    removed = False
-    for name in (PLUGIN_FILE, SETTINGS_FILE):
-        try:
-            (plugins_dir / name).unlink()
-        except FileNotFoundError:
-            continue
-        removed = True
+    from . import plugin_place
+
+    removed = plugin_place.remove_pair(plugins_dir, (PLUGIN_FILE, SETTINGS_FILE))
     return [f"removed the OpenCode guards plugin from {plugins_dir}"] if removed else []
-
-
-def _read_bytes(path: Path) -> bytes | None:
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
 
 
 def _opencode_failure(line: str) -> str:
@@ -248,21 +249,21 @@ def _opencode_activation(binary: str, target: Path,
 
     major = opencode.major_version(opencode.version_text(binary))
     if major != 1:
-        argv = [binary, "models", "--standalone", "--print-logs", "--log-level", "info"]
-        try:
-            done = subprocess.run(argv, capture_output=True, text=True, check=False,
-                                  timeout=30, env=env, cwd=target.parent,
-                                  stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError) as exc:
-            return None, f"OpenCode's dry run couldn't run ({exc})"
-        lines = (done.stderr + "\n" + done.stdout).splitlines()
+        code, output = opencode.run_opencode(
+            binary, ["models", "--standalone", "--print-logs", "--log-level", "info"],
+            env=env, cwd=str(target.parent), timeout_s=30, include_stderr=True)
+        if code == opencode.COULD_NOT_RUN:
+            return None, "OpenCode's dry run couldn't run"
+        if code == opencode.TIMED_OUT:
+            return None, "OpenCode's dry run did not answer within 30 s"
+        lines = output.splitlines()
         failed = next((line for line in lines if "failed to load plugin" in line), None)
         if failed is not None:
             return False, _opencode_failure(failed)
         if any("Transport:" in re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines):
-            return False, _opencode_run_failure(lines, done.returncode)
-        if done.returncode != 0:
-            return False, _opencode_run_failure(lines, done.returncode)
+            return False, _opencode_run_failure(lines, code)
+        if code != 0:
+            return False, _opencode_run_failure(lines, code)
         if not any('message="shutdown started"' in line for line in lines):
             return False, "OpenCode's dry run ended without its shutdown report"
         expected = _normalised_opencode_path(target)
@@ -272,15 +273,15 @@ def _opencode_activation(binary: str, target: Path,
             return False, "OpenCode's dry run did not report this plugin loading"
         return True, ""
 
-    try:
-        done = subprocess.run([binary, "debug", "config"], capture_output=True, text=True,
-                              check=False, timeout=10, env=env, cwd=target.parent,
-                              stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"OpenCode's config report couldn't run ({exc})"
+    code, output = opencode.run_opencode(binary, ["debug", "config"], env=env,
+                                         cwd=str(target.parent), timeout_s=10)
+    if code == opencode.COULD_NOT_RUN:
+        return None, "OpenCode's config report couldn't run"
+    elif code == opencode.TIMED_OUT:
+        return None, "OpenCode's config report did not answer within 10 s"
     else:
         try:
-            config = json.loads(done.stdout) if done.returncode == 0 else None
+            config = json.loads(output) if code == 0 else None
         except ValueError:
             config = None
         origins = config.get("plugin_origins") if isinstance(config, dict) else None
@@ -290,7 +291,7 @@ def _opencode_activation(binary: str, target: Path,
             if target.as_uri() in specs:
                 return True, ""
             return False, "its debug config does not report this plugin active"
-        return None, (f"OpenCode's config report exited {done.returncode} without "
+        return None, (f"OpenCode's config report exited {code} without "
                       "plugin origins")
 
 
@@ -360,11 +361,47 @@ def _activation_state(target: Path, env: Mapping[str, str]) -> tuple[str, str]:
                        f"{node_reason}")
 
 
-def _read_json(path: Path):
+def _ping_here() -> list[str] | None:
+    """This environment's ping command; None when it holds no ping."""
     try:
-        return json.loads(path.read_text("utf-8"))
-    except (OSError, ValueError):
+        return ping_argv()
+    except FileNotFoundError:
         return None
+
+
+def points(env: Mapping[str, str] | None = None) -> dict:
+    """Where turns acts at an OpenCode call for `env` (`os.environ` when None), read from
+    the placed plugin: `{"pre": True, "after": True, "reason": ""}` only when the plugin
+    file in `plugin_dir(env)` is byte for byte this turns' own (`plugin_source()`) and its
+    settings name this environment's ping; else both false and `reason` says why. A
+    missing copy, an older one, or one placed by another environment's turns reads
+    false. It runs no OpenCode, so a launcher can read it for a run before any host
+    starts."""
+    from . import plugin_place
+
+    def off(reason: str) -> dict:
+        return {"pre": False, "after": False, "reason": reason}
+
+    try:
+        plugins_dir = plugin_dir(env)
+    except LookupError as exc:
+        return off(f"OpenCode's plugin folder can't be found: {exc}")
+    placed = plugin_place.read_bytes(plugins_dir / PLUGIN_FILE)
+    if placed is None:
+        return off(f"turns' OpenCode plugin is not in {plugins_dir}")
+    if placed != plugin_source().read_bytes():
+        return off(f"{plugins_dir / PLUGIN_FILE} differs from the plugin this turns ships")
+    settings = plugin_place.read_json(plugins_dir / SETTINGS_FILE)
+    here = _ping_here()
+    if here is None:
+        return off("this environment holds no ping")
+    if not isinstance(settings, dict) or settings.get("ping") != here:
+        return off(f"{plugins_dir / SETTINGS_FILE} doesn't name this environment's ping")
+    return {"pre": True, "after": True, "reason": ""}
+
+
+#: `points` by turns' public name (`turns.opencode_points`).
+opencode_points = points
 
 
 def row(env: Mapping[str, str] | None = None):
@@ -391,6 +428,7 @@ def row(env: Mapping[str, str] | None = None):
     another environment's ping or record, warn."""
     from moxi.doctor import Row
 
+    from . import plugin_place
     from .config import MODULE
     from .guards import seen
 
@@ -406,7 +444,7 @@ def row(env: Mapping[str, str] | None = None):
     except LookupError as exc:
         return Row(MODULE, ROW, "fail", f"OpenCode's plugin folder can't be found: {exc}")
     target = plugins_dir / PLUGIN_FILE
-    placed = _read_bytes(target)
+    placed = plugin_place.read_bytes(target)
     if placed is None:
         return Row(MODULE, ROW, "fail", f"turns' guards plugin is missing from "
                    f"{plugins_dir}: OpenCode runs every call unguarded", _FIX)
@@ -421,34 +459,25 @@ def row(env: Mapping[str, str] | None = None):
     if placed != plugin_source().read_bytes():
         return Row(MODULE, ROW, "fail", f"{target} differs from the plugin this turns "
                    "ships, so its moxi.turns.guards identity is not confirmed", _FIX)
-    settings = _read_json(plugins_dir / SETTINGS_FILE)
-    ping = settings.get("ping") if isinstance(settings, dict) else None
-    if not (isinstance(ping, list) and ping and all(isinstance(a, str) for a in ping)):
-        return Row(MODULE, ROW, "fail", f"{plugins_dir / SETTINGS_FILE} doesn't name the "
-                   "ping, so the plugin judges every call by the record alone", _FIX)
-    if not Path(ping[0]).is_file():
-        return Row(MODULE, ROW, "fail", f"{plugins_dir / SETTINGS_FILE} names a ping that "
-                   f"isn't there ({ping[0]}), so the plugin judges every call by the record "
-                   "alone", _FIX)
+    settings_path = plugins_dir / SETTINGS_FILE
+    failed, settings_warns = plugin_place.settings_checks(
+        settings_path, plugin_place.read_json(settings_path), key="ping", noun="ping",
+        unguarded="the plugin judges every call by the record alone", here=_ping_here,
+        record=str(seen.record_path(env)))
+    if failed is not None:
+        return Row(MODULE, ROW, "fail", failed, _FIX)
     warns = []
     if state == "unconfirmed":
         warns.append(f"OpenCode doesn't report {PLUGIN_ID} active here ({reason}); "
                      "Node confirms only that it imports as a plugin, so its "
                      "activation is unconfirmed")
-    try:
-        here = ping_argv()
-    except FileNotFoundError:
-        here = None
-    if here is not None and ping != here:
-        warns.append(f"its settings name another environment's ping ({ping[0]})")
-    if settings.get("guards_seen") != str(seen.record_path(env)):
-        warns.append("its settings name another record of the last guard table")
+    warns += settings_warns
     if warns:
         return Row(MODULE, ROW, "warn", "; ".join(warns), _FIX)
     return Row(MODULE, ROW, "ok", f"in {plugins_dir}; every OpenCode run loads it but one "
                "started with --pure")
 
 
-__all__ = ["NOT_INSTALLED", "PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_ID", "PLUGIN_SUBDIR", "ROW",
+__all__ = ["CONTACT_ENV", "HOST_ENV", "NOT_INSTALLED", "PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_ID", "PLUGIN_SUBDIR", "ROW",
            "SETTINGS_FILE", "SKIPPED", "installed", "is_placed", "place", "ping_argv", "plugin_dir",
-           "plugin_source", "remove", "row", "write_settings"]
+           "opencode_points", "plugin_source", "points", "remove", "row", "write_settings"]

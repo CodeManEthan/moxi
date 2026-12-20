@@ -25,7 +25,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi_dev.testing import time_settings
 
+import moxi.times
 from moxi_services import acts, jobs, page, pagehandlers, store
 
 from page_kit import LB, send, served
@@ -129,7 +131,8 @@ def test_a_moxi_daemon_stopped_by_hand_reads_stopped_and_counts_as_a_warning(sit
     assert (sync["verdict"]["state"], sync["verdict"]["cause"]) == ("warn", "stopped")
     assert sync["stopped"] == store.read_module_stops()["notes/sync"]
     # The summary block counts the rows by verdict state: a warning, not a failure.
-    assert [r["verdict"]["state"] for r in listed] == ["warn"]
+    assert {r["id"]: r["verdict"]["state"] for r in listed} == {
+        "notes/sync": "warn", "services/alerts": "off"}
 
 
 def busy_now() -> list[str]:
@@ -146,7 +149,8 @@ def test_rows_lists_every_row_with_its_verdict_and_state():
     listed = read("/api/rows")
     assert (listed["state"], listed["detail"], listed["problems"]) == ("up", None, [])
     by_id = {r["id"]: r for r in listed["rows"]}
-    assert set(by_id) == {"services/web", "services/nightly"}
+    assert set(by_id) == {"services/web", "services/nightly", "services/alerts"}
+    assert by_id["services/alerts"]["form"] == "module"
     web, nightly = by_id["services/web"], by_id["services/nightly"]
     assert (web["form"], web["kind"], web["flag"], web["state"]) == (
         "written", "daemon", True, "active")
@@ -156,6 +160,20 @@ def test_rows_lists_every_row_with_its_verdict_and_state():
     assert (nightly["kind"], nightly["flag"], nightly["schedule"]) == ("timer", False,
                                                                       "every 1h")
     assert nightly["verdict"]["state"] == "off"
+
+
+def test_rows_shows_an_adopted_timers_recorded_schedule_and_no_timing(fake):
+    from fake_units import Unit
+    from services_kit import add, adopted
+
+    add(**adopted("pulse", unit="pulse.timer", every="5m", platform="linux"))
+    add(**adopted("bare", unit="bare.timer", platform="linux"))
+    fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
+    fake.foreign["bare.timer"] = Unit("timer", enabled=True)
+    by_id = {r["id"]: r for r in read("/api/rows")["rows"]}
+    pulse, bare = by_id["services/pulse"], by_id["services/bare"]
+    assert (pulse["schedule"], pulse["timing"]) == ("every 5m", None)
+    assert (bare["schedule"], bare["timing"]) == (None, None)
 
 
 def test_rows_carries_the_last_health_result_and_runs_no_check(monkeypatch):
@@ -280,14 +298,14 @@ def test_has_settings_is_true_for_a_module_row_whose_module_has_settings(site):
     a_daemon()
     rows_now = by_id()
     assert {i for i, r in rows_now.items() if r["has_settings"]} == {
-        "clock/tick", "clock/chime", "clock/nudge"}
+        "clock/tick", "clock/chime", "clock/nudge", "services/alerts"}
     assert read("/api/row", "id=clock/tick")["row"]["has_settings"] is True
     assert read("/api/row", "id=slots/keeper")["row"]["has_settings"] is False
 
 
 def test_a_settings_schema_that_cannot_be_read_gives_no_settings(site):
     site.module("clock", CLOCK)
-    assert not any(r["has_settings"] for r in by_id().values())
+    assert [i for i, r in by_id().items() if r["has_settings"]] == ["services/alerts"]
 
 
 def test_last_run_carries_the_gate_lines_exit_code(fake):
@@ -691,13 +709,31 @@ def test_add_answers_202_and_its_status_has_the_rows_id_and_lines(fake):
 def test_add_takes_a_timers_schedule_and_the_other_fields(fake):
     found = ended(accepted(post("/api/add", {
         "name": "nightly", "kind": "timer", "command": f"{PY} -c pass", "at": ["03:00"],
-        "days": ["mon", "fri"], "cwd": "/", "health": f"{PY} -c 'print(1)'",
+        "days": ["mon", "fri"], "cwd": "/", "health": f'{PY} -c "print(1)"',
         "launches_session": True, "doc": "one line", "enable": True})))
     assert found["state"] == "done", found
     row = store.get("nightly")
     assert (row.kind, row.at, row.days, row.cwd, row.enabled) == (
         "timer", ("03:00",), ("mon", "fri"), "/", True)
     assert row.health == (PY, "-c", "print(1)") and row.launches_session
+
+
+@pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
+def test_add_reads_a_timers_times_in_either_clock_and_refuses_one_that_isnt_a_time(
+        fake, monkeypatch, clock):
+    time_settings("Asia/Kolkata", clock)
+    monkeypatch.setattr(moxi.times, "in_machine_zone", lambda: False)
+    found = ended(accepted(post("/api/add", {
+        "name": "nightly", "kind": "timer", "command": f"{PY} -c pass",
+        "at": ["5:30 PM", "9:00", "7:05am"]})))
+    assert found["state"] == "done", found
+    assert store.get("nightly").at == ("17:30", "09:00", "07:05")
+    first, second = ("9:00 AM", "5:30 PM") if clock == "12-hour" else ("09:00", "17:30")
+    assert refused(post("/api/add", {
+        "name": "noon", "kind": "timer", "command": f"{PY} -c pass", "at": ["noon"]})) == (
+        f"--at ['noon']: give one or more times of day, separated by commas, such as "
+        f"{first} or {second} in machine time")
+    assert store.get("noon") is None
 
 
 def test_a_repeated_add_is_a_second_job_refused_as_the_name_taken():
@@ -729,11 +765,25 @@ def test_add_takes_a_command_or_a_unit(body):
     ({"name": "web", "kind": "daemon", "command": PY, "every": "5m"}, "schedule"),
     ({"name": "web", "kind": "timer", "command": PY}, "exactly one of"),
     ({"name": "web", "kind": "daemon", "command": PY, "cwd": "here"}, "cwd"),
-    ({"name": "web", "kind": "daemon", "command": "'unbalanced"}, "quotes"),
+    pytest.param({"name": "web", "kind": "daemon", "command": "'unbalanced"}, "quotes",
+                 marks=pytest.mark.skipif(sys.platform == "win32", reason=(
+                     "Windows' command-line rules take a single quote as a plain character"))),
     ({"name": "web", "kind": "daemon", "unit": "backup.service", "cwd": "/"}, "cwd"),
+    ({"name": "web", "kind": "daemon", "unit": "backup.service", "every": "5m"},
+     "schedule"),
 ])
 def test_add_refuses_fields_out_of_shape_before_any_job(body, says):
     assert says in refused(post("/api/add", body))
+
+
+@pytest.mark.parametrize("extra, says", [
+    ({"health": PY}, "takes no health check"),
+    ({"launches_session": True}, "takes no spends-usage mark"),
+])
+def test_add_of_a_triggered_row_refuses_a_health_check_or_a_spends_usage_mark(extra, says):
+    body = {"name": "note", "kind": "triggered", "unit": "x@failure.service", **extra}
+    assert says in refused(post("/api/add", body))
+    assert store.read_rows() == []
 
 
 def test_add_adopts_a_unit_with_its_on_or_off(fake):
@@ -744,6 +794,18 @@ def test_add_adopts_a_unit_with_its_on_or_off(fake):
                                              "unit": "backup.service", "enable": True})))
     assert (found["state"], found["id"]) == ("done", "services/backup"), found
     assert store.get("backup").unit == "backup.service"
+
+
+def test_add_adopts_a_timer_with_the_schedule_its_unit_runs_on(fake):
+    from fake_units import Unit
+
+    fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
+    found = ended(accepted(post("/api/add", {"name": "pulse", "kind": "timer",
+                                             "unit": "pulse.timer", "at": ["8:00 AM"],
+                                             "days": ["mon"], "enable": False})))
+    assert (found["state"], found["id"]) == ("done", "services/pulse"), found
+    row = store.get("pulse")
+    assert (row.every, row.at, row.days) == (None, ("08:00",), ("mon",))
 
 
 def test_an_adoption_without_its_on_or_off_ends_refused_saying_what_is_read_now(fake):

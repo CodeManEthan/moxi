@@ -184,6 +184,7 @@ def _module_rows(module: str, impl) -> list[UnitState | UnitRef]:
     the `UnitRef` the backend reads. Each daemon that declares a `socket` gets its socket
     entry right after its own."""
     from .. import modules as _modules
+    from . import write_fix
 
     found = _modules.load(module)
     declared: list[tuple[str, str, Mapping | None]] = []
@@ -232,8 +233,8 @@ def _module_rows(module: str, impl) -> list[UnitState | UnitRef]:
                                          f"config set {module} {entry['switch']} true")
             else:
                 state = UnitState(module, name, kind, impl.name, "missing",
-                                  detail=f"{unit} is not installed; `moxi install "
-                                         f"{module}` writes it")
+                                  detail=f"{unit} is not installed; `{write_fix(module)}` "
+                                         "writes it")
             out.append(state)
         if not _has_socket(kind, entry):
             out += sockets
@@ -263,9 +264,10 @@ def _socket_row(impl, module: str, name: str, daemon: UnitState | None,
             return UnitRef(module, name, "socket", ref.ids, ref.paths, ref.enabled)
     elif sockets:
         return sockets[0]
+    from . import write_fix
     return UnitState(module, name, "socket", impl.name, "missing",
-                     detail=f"{module}/{name}'s socket is not installed; `moxi install "
-                            f"{module}` writes it")
+                     detail=f"{module}/{name}'s socket is not installed; "
+                            f"`{write_fix(module)}` writes it")
 
 
 class _Switches:

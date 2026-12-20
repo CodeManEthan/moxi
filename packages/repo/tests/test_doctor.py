@@ -14,7 +14,8 @@ import pytest
 
 import moxi.modules
 import moxi_repo
-from moxi import paths
+from moxi import paths, times
+from moxi_dev.testing import assert_no_raw_times, time_settings
 from moxi_repo import _records, api, checks, committer, gitconf
 from moxi_repo import install as repo_install
 from moxi_repo.run import quote_arg
@@ -247,6 +248,7 @@ def test_a_spec_path_git_reads_the_same_covers_the_same_files(demo, path):
 
 
 def test_paths_left_out_over_an_hour_are_shown_and_gone_once_committed(demo, clock):
+    time_settings("Asia/Kolkata", "12-hour")
     repo = demo.repo()
     moxi_repo.save_spec(spec(repo))
     write(repo, "notes/a.md")
@@ -259,10 +261,11 @@ def test_paths_left_out_over_an_hour_are_shown_and_gone_once_committed(demo, clo
     assert problems(f"spec {repo} demo/snap left out") == []
     demo.mp.setattr(checks, "_now", lambda: clock[0] + 3601)
     [row] = problems(f"spec {repo} demo/snap left out")
-    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock[0]))
+    since = times.moment(clock[0])
     assert row.state == "warn"
     assert row.detail == (f"1 path left out over an hour: notes/b.md (staged by someone "
                           f"else, since {since})")
+    assert_no_raw_times(row.detail, "12-hour")
     git(repo, "commit", "-q", "-m", "b by hand")
     clock[0] += 10
     assert moxi_repo.commit_saved(repo, "demo/snap").status == "clean"

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 from playwright.sync_api import expect
+from moxi_ui.testing.browser import settled, tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -147,7 +148,7 @@ def test_every_attribute_is_drawn_in_its_place_and_an_unset_one_is_not(ui_page):
     for piece in (".where", ".fact", ".dot", ".lead", ".lead-more", ".time", ".you", ".rest", ".tail"):
         expect(bare.locator(piece)).to_have_count(0)
     one = bare.evaluate("(node) => node.getBoundingClientRect().height")
-    assert one == 34  # 7 + 20 + 7
+    assert one == 35  # 7 + 20 + 7 + 1 px divider
     assert full.evaluate("(node) => node.getBoundingClientRect().height") == one + 18 + 18
     # The where follows the name, 10 px after it, with or without a fact.
     for row in (full, ui_page.locator("#named")):
@@ -345,12 +346,12 @@ def test_a_row_with_toggles_sends_one_event_for_a_click_or_key_outside_its_acts(
     # and a key on an act is the act's.
     ui_page.evaluate("() => { window.__toggles.length = 0; window.__keys.length = 0; }")
     one.focus()
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert row.evaluate("(node) => document.activeElement.textContent") == "Open"
     ui_page.keyboard.press("Enter")
     ui_page.keyboard.press("Space")
     assert _toggles(ui_page) == []
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     assert _focused(row) == "l1"
     assert _style(one, "outline-style") == "solid"
     assert _style(one, "outline-width") == "2px"
@@ -363,8 +364,8 @@ def test_a_row_with_toggles_sends_one_event_for_a_click_or_key_outside_its_acts(
     # Both keys are taken from the page, so Space does not scroll it.
     assert ui_page.evaluate("() => window.__keys") == [[" ", True], ["Enter", True]]
     # Tab goes on from the act to the next row's line one.
-    ui_page.keyboard.press("Tab")
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
+    tab(ui_page)
     ui_page.keyboard.press("Enter")
     assert _toggles(ui_page)[-1][0] == "second"
 
@@ -413,6 +414,35 @@ def test_line_one_of_a_row_with_toggles_is_a_button_whose_expanded_state_follows
     assert _stop(row) == {".head": [None, None, None], ".l1": ["0", "button", "true"]}
 
 
+#: An engine below the row's floor, made of the one the test runs: Firefox before 126
+#: has no custom states, and Chrome 123 and 124 refuse a name that doesn't start `--`.
+_OLD_STATES = {
+    "none": "() => undefined",
+    "dashed names only": """() => ({
+      add(name) { if (!name.startsWith("--")) throw new DOMException(name, "SyntaxError"); },
+      delete(name) { if (!name.startsWith("--")) throw new DOMException(name, "SyntaxError"); },
+      has() { return false; } })""",
+}
+
+
+@pytest.mark.parametrize("states", list(_OLD_STATES))
+def test_below_the_floor_a_row_still_draws_its_stop_and_button_and_nothing_throws(ui_page, states):
+    errors: list[str] = []
+    ui_page.on("pageerror", lambda err: errors.append(str(err)))
+    ui_page.evaluate("(getter) => Object.defineProperty(ElementInternals.prototype, 'states',"
+                     " { configurable: true, get: eval(getter) })", _OLD_STATES[states])
+    _place(ui_page, [("row", {"name": "proj-a", "fact": "cold", "toggles": ""}, [], None),
+                     ("none", {}, [], None),
+                     ("last", {"name": "proj-b"}, [], None)])
+    row = ui_page.locator("#row")
+    assert _stop(row) == {".head": [None, None, None], ".l1": ["0", "button", "false"]}
+    row.evaluate("(node) => node.setAttribute('open', '')")
+    expect(row.get_by_role("button", name="proj-a cold")).to_have_attribute("aria-expanded", "true")
+    ui_page.locator("#none").evaluate("(node) => node.setAttribute('name', 'proj-c')")
+    expect(ui_page.locator("#none")).to_contain_text("proj-c")
+    assert errors == []
+
+
 def test_a_row_with_toggles_and_no_line_one_keeps_its_lines_as_the_stop_with_no_role(ui_page):
     _place(ui_page, [("row", {"time": "19:07", "rest": "Done.", "toggles": ""}, ["Open"], None)])
     row = ui_page.locator("#row")
@@ -432,8 +462,8 @@ def test_a_row_with_toggles_and_no_line_one_keeps_its_lines_as_the_stop_with_no_
     assert len(_toggles(ui_page)) == 3
     assert ui_page.evaluate("() => window.__keys") == [["Enter", True], [" ", True]]
     # The ring is on the lines, on the same token.
-    ui_page.keyboard.press("Tab")
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page)
+    tab(ui_page, back=True)
     assert _focused(row) == "head"
     assert _style(head, "outline-style") == "solid"
     assert _style(head, "outline-color") == _token(ui_page, "accent")
@@ -534,7 +564,7 @@ def test_a_row_whose_only_act_is_in_acts_one_is_one_line_with_the_act_after_the_
     expect(row.locator(".l2")).to_be_hidden()
     expect(row.locator(".one")).to_be_visible()
     height = ui_page.locator("#plain").evaluate("(node) => node.getBoundingClientRect().height")
-    assert height == 34
+    assert height == 35  # 7 + 20 + 7 + 1 px divider
     assert _box(row)["height"] == height
     # The act is at line one's right end, after the fact, on the same line.
     fact, open_ = _box(row.locator(".fact")), _box(act)
@@ -549,7 +579,7 @@ def test_a_row_whose_only_act_is_in_acts_one_is_one_line_with_the_act_after_the_
     alone = ui_page.locator("#alone")
     expect(alone.locator(".l1")).to_be_hidden()
     expect(alone.locator(".l2")).to_be_hidden()
-    assert _box(alone)["height"] == 34
+    assert _box(alone)["height"] == 35
     assert abs(_box(alone.get_by_role("button", name="Add"))["right"] - _box(alone)["right"]) < 1
     # A row without the slot filled draws as before: no room is kept for it.
     expect(ui_page.locator("#plain .acts-one")).to_be_hidden()
@@ -589,9 +619,9 @@ def test_a_press_in_acts_one_is_the_acts_and_sends_no_toggle(ui_page):
     ui_page.keyboard.press("Enter")
     assert len(_toggles(ui_page)) == 2
     # Tab goes from line one's button to the act, then past the row.
-    ui_page.keyboard.press("Tab")
+    tab(ui_page)
     assert ui_page.evaluate("() => document.activeElement.textContent") == "Open"
-    ui_page.keyboard.press("Shift+Tab")
+    tab(ui_page, back=True)
     assert _focused(row) == "l1"
 
 
@@ -616,25 +646,44 @@ def test_line_ones_button_holds_no_slotted_act(ui_page):
     expect(row.locator(".one")).to_be_visible()
 
 
+_JS_LINE_ONE_BOXES = """(row) => {
+  const box = (node) => {
+    const rect = node.getBoundingClientRect();
+    return {top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right,
+            width: rect.width, height: rect.height};
+  };
+  return {row: box(row), one: box(row.shadowRoot.querySelector(".one")),
+          fact: box(row.shadowRoot.querySelector(".fact")),
+          act: box(row.querySelector("[slot=acts-one]"))};
+}"""
+
+
 def test_at_400_px_the_fact_and_the_act_stay_whole_on_line_one(ui_page):
     ui_page.set_viewport_size({"width": 400, "height": 800})
+    # The shell hides its band of pages for a phone's width in a media query listener, at
+    # the page's next frame: until then the band, one name per line, pushes the panel
+    # down, and boxes read across that frame don't line up.
+    expect(ui_page.locator("#moxi-pages")).to_be_hidden()
+    settled(ui_page)
     attrs = {"name": "a-long-project-name-that-will-not-fit", "where": "~/code/a-long-project-name",
              "fact": "last active 19:09", "toggles": ""}
     _place(ui_page, [("row", attrs, [], None, ["Open"])])
     row = ui_page.locator("#row")
-    assert _box(row)["width"] <= 400
-    act = row.get_by_role("button", name="Open", exact=True)
-    one = _box(row.locator(".one"))
+    expect(row.get_by_role("button", name="Open", exact=True)).to_be_visible()
+    # Every box from one read, so they share one layout.
+    boxes = row.evaluate(_JS_LINE_ONE_BOXES)
+    one, act = boxes["one"], boxes["act"]
+    assert boxes["row"]["width"] <= 400
     assert one["height"] == 20
-    assert _box(row)["height"] == 34
+    assert boxes["row"]["height"] == 34
     # The where and the name are cut; the fact and the act are whole, on line one.
     assert _cut(row.locator(".where")) and _cut(row.locator(".name"))
     assert not _cut(row.locator(".fact"))
     assert not _cut(row.locator(".acts-one"))
-    for part in (row.locator(".fact"), act):
-        box = _box(part)
-        assert box["top"] >= one["top"] - 1 and box["bottom"] <= one["bottom"] + 1
-    assert _box(row.locator(".fact"))["right"] <= _box(act)["left"]
-    assert abs(_box(act)["right"] - _box(row)["right"]) < 1
+    for part in ("fact", "act"):
+        box = boxes[part]
+        assert box["top"] >= one["top"] - 1 and box["bottom"] <= one["bottom"] + 1, (part, box, one)
+    assert boxes["fact"]["right"] <= act["left"]
+    assert abs(act["right"] - boxes["row"]["right"]) < 1
     assert _style(row.locator(".acts-one"), "padding-left") == "10px"
     assert row.locator(".one").evaluate("(node) => node.scrollWidth <= node.clientWidth")

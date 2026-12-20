@@ -1,13 +1,7 @@
 """Whether slots runs here: `supported()`, and which system this is.
 
-slots runs on Linux, macOS and WSL2 (which is Linux). On native Windows the package
-installs and its announcement and command load, but `supported()` is false, every
-command says where slots runs and exits 3, and the core's writer skips the daemon. A
-launcher that finds `supported()` false treats slots as absent: it still launches
-in-terminal and headless.
-
-WSL2 is told apart from other Linux by `platform.uname().release`, never by reading
-`/proc`.
+slots runs on Linux, macOS, WSL2 and native Windows. WSL2 is told apart from other Linux
+by `platform.uname().release`, never by reading `/proc`.
 """
 
 from __future__ import annotations
@@ -17,7 +11,7 @@ import sys
 from dataclasses import dataclass
 
 #: Where slots runs, said the same way everywhere.
-WHERE = "slots runs on Linux, macOS and WSL2"
+WHERE = "slots runs on Linux, macOS, WSL2 and native Windows"
 #: What a launcher still does where slots does not run.
 WITHOUT = "the launcher still launches in-terminal and headless"
 
@@ -50,7 +44,7 @@ def system(platform_name: str | None = None, release: str | None = None) -> str:
 
 def system_ok(kind: str | None = None) -> bool:
     """Whether slots runs on this kind of system at all."""
-    return (system() if kind is None else kind) in (LINUX, WSL2, MACOS)
+    return (system() if kind is None else kind) in (LINUX, WSL2, MACOS, WINDOWS)
 
 
 def label(kind: str) -> str:
@@ -59,21 +53,16 @@ def label(kind: str) -> str:
 
 
 def supported() -> Support:
-    """Whether slots can be used here: a system it runs on, and a recorded tmux.
+    """Whether slots can be used here: a system it runs on, and a configured backend.
 
-    It runs no program: the tmux check is that the recorded path names an executable
-    file (`SETUP` checked its version when it recorded it).
+    It runs no program: the check is that the recorded backend executable exists on disk.
     """
     kind = system()
     if not system_ok(kind):
         return Support(ok=False, why=f"{WHERE}, not {label(kind)}; {WITHOUT}")
-    from .settings import NotSetUp, tmux_path
+    from . import backend
 
-    try:
-        tmux_path()
-    except NotSetUp as exc:
-        return Support(ok=False, why=str(exc))
-    return Support(ok=True)
+    return backend.current().supported()
 
 
 def unsupported_words(kind: str | None = None) -> str:

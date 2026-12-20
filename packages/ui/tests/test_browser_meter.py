@@ -1,4 +1,4 @@
-"""`<moxi-ui-meter>` and `<moxi-ui-spark>` in a browser: the meter's used part, tick, label
+"""`<moxi-ui-meter>` and `<moxi-ui-spark>` in a browser: the meter's used part, ticks, label
 and tones, its name and value to assistive tech, and its size; the spark's line, its runs
 and gaps, the dot on its last value, its scale, its name and its size. Every colour is the
 theme's.
@@ -105,6 +105,24 @@ def test_a_meter_follows_its_attributes_label_max_and_tone(ui_page):
     assert _box(bare.locator(".fill"))["width"] == 0
     assert not bare.locator(".bar").evaluate("(node) => node.hasAttribute('aria-valuenow')")
     expect(bare.locator(".text")).to_be_hidden()
+
+
+def test_a_meter_draws_a_tick_for_each_number_of_its_tick(ui_page):
+    _place(ui_page, [("moxi-ui-meter", "m", {"value": "400", "max": "1000",
+                                             "tick": "116 220 279"}, None)])
+    host = ui_page.locator("#m")
+    ticks = host.locator(".tick")
+    expect(ticks).to_have_count(3)
+    bar = _box(host.locator(".bar"))
+    for i, at in enumerate((0.116, 0.22, 0.279)):
+        tick = _box(ticks.nth(i))
+        assert abs(tick["x"] + tick["width"] / 2 - (bar["x"] + 72 * at)) < 0.5, at
+        assert _style(ticks.nth(i), "background-color") == _token(ui_page, "text")
+    # Fewer numbers take ticks away, and none leaves the bar bare.
+    host.evaluate("(node) => node.setAttribute('tick', '500')")
+    expect(ticks).to_have_count(1)
+    host.evaluate("(node) => node.removeAttribute('tick')")
+    expect(ticks).to_have_count(0)
 
 
 def _dot(page, host_id: str, cls: str = ".dot:not(.lone)") -> dict:

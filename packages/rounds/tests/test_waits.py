@@ -46,7 +46,7 @@ def built(git_repo, tmp_path, capsys):
 def report(round_dir, head, *listed, name="report.md", verdict="publishable"):
     """Write a report of B1 read at `head` listing the waiting items `listed`, each
     `(id, text)`, and return its path."""
-    keys = ['kind = "build"', f'verdict = "{verdict}"', 'pass = "full"',
+    keys = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', 'pass = "full"',
             'by = "critic"', 'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     more = "".join(f'\n\n[[wait]]\nid = "{id_}"\ntext = "{text}"' for id_, text in listed)
     path = round_dir / name
@@ -402,6 +402,31 @@ def test_a_misfiled_wait_is_listed_apart_as_agents_work_and_never_as_a_job(built
     misfiled = agents.split("waiting items marked misfiled: agents' work:")[1]
     assert f"{ROUND} B1.W1: {PAGE}" in misfiled
     assert f"misfiled: agents' work   record: {MISFILED_AT}" in misfiled
+
+
+def test_list_waiting_shows_each_waits_time_in_the_settings_zone_and_clock(
+        built, capsys, monkeypatch):
+    from moxi_dev.testing import time_settings
+
+    at = "2026-11-08T19:12:30Z"
+    round_dir, tree = built
+    verdicts.record(ROUND, report(round_dir, tree.rev(), ("W1", PAGE),
+                                  ("W2", "read the page aloud")), by="critic", at=at)
+    ended(round_dir)
+    misfile()
+    real = log.stamp
+    monkeypatch.setattr(log, "stamp", lambda when_s=None: at if when_s is None
+                        else real(when_s))
+    time_settings("Asia/Kolkata", "12-hour")
+
+    assert main(["list", "--waiting"]) == 0
+    out = capsys.readouterr().out
+
+    origin = ("    from: report.md   by: critic   at: 2026-11-09 12:42 AM   "
+              "age: under a minute\n")
+    assert f"  {ROUND} B1.W2: read the page aloud\n{origin}" in out
+    assert f"  {ROUND} B1.W1: {PAGE}\n{origin}" in out
+    assert at not in out
 
 
 def test_show_and_the_note_say_a_misfiled_wait_is_agents_work(built, capsys):

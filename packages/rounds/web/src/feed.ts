@@ -18,6 +18,26 @@ export interface Cell {
   step_state: string | null;
   by: string | null;
   who: string | null;
+  /** When the step last became due and when it last became settled, ISO; null, or left
+   * out, where rounds can't name it. */
+  from_at?: string | null;
+  done_at?: string | null;
+}
+
+/** Where a build was started. `agent` is null for the main loop and while `known` is
+ * false. */
+export interface StartedIn {
+  harness: string | null;
+  session: string | null;
+  agent: string | null;
+  known: boolean;
+  at: string | null;
+}
+
+/** One claim to work on a build. */
+export interface Worker extends StartedIn {
+  role: string;
+  ended: { why: string; at: string | null } | null;
 }
 
 export interface Column {
@@ -95,6 +115,8 @@ export interface Entry {
   replied?: Mark | null;
   /** The operator's answer to it, for an agent to word. */
   answered?: Mark | null;
+  /** A question's references: pointers to what bears on it, in the order given. */
+  see?: string[];
 }
 
 /** The rulings made since a question was asked that might answer it: how many, and the
@@ -149,6 +171,8 @@ export interface Recent {
   on?: { step: string; state: string } | null;
   builder: string | null;
   branch: string | null;
+  /** The workers of this exact build, newest first. */
+  workers: Worker[];
   /** The stage's step ids, parallel to `cells`. */
   steps: string[];
   cells: (Cell | null)[];
@@ -164,6 +188,8 @@ export interface Line {
   phrase: PhrasePart[];
   /** One per column, in the columns' order. */
   cells: (Cell | null)[];
+  workers: Worker[];
+  started_in: StartedIn | null;
 }
 
 export interface Folds {
@@ -182,6 +208,7 @@ export interface Round {
   version: number | null;
   step: { step: string; stage: string | null; state: string } | null;
   counts: { open: number | null; parked: number | null };
+  stalls: Stall[];
   lead?: Lead | null;
   /** `yours`, `stuck`, `wrapping` or `moving`. */
   group: string;
@@ -191,6 +218,37 @@ export interface Round {
   rev: string;
   lines: Line[];
   folds: Folds;
+  /** Where the newest build of the round was started. */
+  started_in: StartedIn | null;
+}
+
+export interface StallDelivery {
+  to: string | null;
+  delivery: string;
+  owner: boolean;
+  why: string | null;
+  message_id: string | null;
+}
+
+export interface Stall {
+  name: string;
+  scope: string;
+  step: string;
+  since: string | null;
+  delivery: StallDelivery[];
+}
+
+export interface UnresolvedNotice {
+  repo: string;
+  line: number;
+  key: string;
+  to: string | null;
+  about: string | null;
+  delivery: string;
+  owner: boolean;
+  why: string | null;
+  at: string | null;
+  text: string | null;
 }
 
 export interface Closed {
@@ -221,6 +279,7 @@ export interface Board {
   rounds: Round[];
   closed: Closed[];
   unreadable: Unreadable[];
+  notices: UnresolvedNotice[];
 }
 
 /** One event of a record. */
@@ -310,6 +369,9 @@ export interface RecordValue {
   fixes?: { id: string; since: string | null }[];
   events?: Happened[];
   rev?: string | null;
+  // a stage build's workers and where it was started
+  workers?: Worker[];
+  started_in?: StartedIn | null;
   // a round's card
   name?: string;
   project?: string;
@@ -363,7 +425,7 @@ const object = (data: unknown): data is Record<string, unknown> =>
  * `name`, or with no lines, is dropped: it can't be drawn or told apart. */
 export function parseBoard(data: unknown): Board | null {
   if (!object(data)) return null;
-  const { today, read_at, state, columns, waiting, recent, rounds, closed, unreadable } = data;
+  const { today, read_at, state, columns, waiting, recent, rounds, closed, unreadable, notices } = data;
   if (typeof today !== "string" || typeof state !== "string" || !Array.isArray(columns)
       || !object(waiting) || !Array.isArray(rounds)) return null;
   const list = <T>(value: unknown, keep: (one: any) => boolean): T[] =>
@@ -388,6 +450,8 @@ export function parseBoard(data: unknown): Board | null {
                                          && one.lines.length > 0),
     closed: list<Closed>(closed, (one) => typeof one.name === "string"),
     unreadable: list<Unreadable>(unreadable, (one) => typeof one.name === "string"),
+    notices: list<UnresolvedNotice>(notices, (one) => typeof one.repo === "string"
+      && typeof one.delivery === "string"),
   };
 }
 

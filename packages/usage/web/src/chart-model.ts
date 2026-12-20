@@ -8,6 +8,7 @@
 import { costWords, countWords, rangeBy, rangeDays, rangeLabel, sumRows, whyNotWhole } from "./cost-model.ts";
 import type { Range, Sum } from "./cost-model.ts";
 import { dateWord, dayWord, daysOf, monthWord } from "./days.ts";
+import type { Clock } from "./days.ts";
 import type { DayRow, Report, TermsRow } from "./feed.ts";
 import { fmtCost, fmtPercent, fmtTokens } from "./views.ts";
 
@@ -232,7 +233,7 @@ function measured(dated: DayRow[], range: Range, today: string, by: "day" | "mon
 
 /** The chart of one gauge: its bars, the axis's top, and no sentence. */
 function gaugeChart(dated: DayRow[], range: Range, today: string, measure: Measure, gauge: Gauge,
-                    series: Series[], aria: string): ChartModel {
+                    series: Series[], aria: string, clock: Clock): ChartModel {
   const by = rangeBy(range, today);
   const current = by === "day" ? today : today.slice(0, 7);
   const sums = measured(dated, range, today, by);
@@ -246,7 +247,7 @@ function gaugeChart(dated: DayRow[], range: Range, today: string, measure: Measu
     const words = gauge.words(sum, rows);
     const segments = empty || value <= 0 ? [] : gauge.parts(period, rows);
     const lines = segments.map((part) => `\n${labels.get(part.key) ?? part.key} ${gauge.partWords(part.value)}`).join("");
-    const label = by === "month" ? monthWord(period) : period === today ? dayWord(period, today) : dateWord(period);
+    const label = by === "month" ? monthWord(period, clock) : period === today ? dayWord(period, today, clock) : dateWord(period, clock);
     return {
       period, label, empty, value, share: top === null ? 0 : value / top, words, now: period === current, whole,
       hover: empty ? null : `${label}: ${words}${whole ? "" : ", not whole"}${lines}`, segments,
@@ -273,7 +274,7 @@ function gaugeChart(dated: DayRow[], range: Range, today: string, measure: Measu
  * named by `costName`, with `MODEL_CAPTION` under it split by model.
  */
 export function chartModel(report: Report<DayRow>, range: Range, measure: Measure, today: string,
-                           terms: Report<TermsRow> | null = null, split: Split = "class"): ChartModel | null {
+                           terms: Report<TermsRow> | null = null, split: Split = "class", clock: Clock): ChartModel | null {
   const by = rangeBy(range, today);
   const dated = report.rows.filter((row) => row.period !== null);
   if (dated.length === 0) return null;
@@ -288,10 +289,10 @@ export function chartModel(report: Report<DayRow>, range: Range, measure: Measur
   const unit = by === "day" ? "day" : "month";
   const series = byModel ? models : measure === "cost" && classes.size ? COST_SERIES : [];
   const chart = gaugeChart(dated, range, today, measure, gauge, series,
-    `${measure === "cost" ? `Estimated cost${byModel ? " by model" : ""}` : "Tokens"} each ${unit}, ${rangeLabel(range, today)}`);
+    `${measure === "cost" ? `Estimated cost${byModel ? " by model" : ""}` : "Tokens"} each ${unit}, ${rangeLabel(range, today, clock)}`, clock);
 
   const sums = measured(dated, range, today, by);
-  const name = (period: string): string => (by === "month" ? monthWord(period) : dayWord(period, today));
+  const name = (period: string): string => (by === "month" ? monthWord(period, clock) : dayWord(period, today, clock));
   const value = (sum: Sum): number => gauge.value(sum, []);
   const words = (sum: Sum): string => gauge.words(sum, []);
   const span = `these ${countWords(sums.length, unit)}`;
@@ -322,18 +323,18 @@ export function chartModel(report: Report<DayRow>, range: Range, measure: Measur
  * and output, stacked. Each names itself and says its share of the range's tokens. Null
  * as for `chartModel`.
  */
-export function tokenCharts(report: Report<DayRow>, range: Range, today: string): ChartModel[] | null {
+export function tokenCharts(report: Report<DayRow>, range: Range, today: string, clock: Clock): ChartModel[] | null {
   const dated = report.rows.filter((row) => row.period !== null);
   if (dated.length === 0) return null;
   const unit = rangeBy(range, today) === "day" ? "day" : "month";
-  const span = rangeLabel(range, today);
+  const span = rangeLabel(range, today, clock);
   const all = dated.reduce((total, row) => total + row.tokens, 0);
   const reads = dated.reduce((total, row) => total + row.cache_read, 0);
   const share = all > 0 ? reads / all : 0;
   const cache = gaugeChart(dated, range, today, "tokens", columnsGauge([{ key: "cache_read", label: "Cache read", shade: 3 }]),
-    [], `Cache read tokens each ${unit}, ${span}`);
+    [], `Cache read tokens each ${unit}, ${span}`, clock);
   const billable = gaugeChart(dated, range, today, "tokens", columnsGauge(BILLABLE_SERIES), BILLABLE_SERIES,
-    `Billable tokens each ${unit}, ${span}`);
+    `Billable tokens each ${unit}, ${span}`, clock);
   return [
     { ...cache, name: CACHE_READS,
       caption: `${fmtPercent(share * 100)} of all tokens in this range. Shown alone because a single stack would be one shade.` },
@@ -368,13 +369,13 @@ export interface NamedTable {
  * or Month cell: its cost is spread over its cells, so no one of them is the row's.
  * Requests with no time are the last row, `no time`. */
 function periodTable(report: Report<DayRow>, measure: Measure, by: "day" | "month", heads: string[],
-                     cells: (rows: DayRow[], period: string | null) => string[]): Table {
+                     cells: (rows: DayRow[], period: string | null) => string[], clock: Clock): Table {
   const keys = [...new Set(report.rows.map((row) => row.period))]
     .sort((a, b) => (a === null ? 1 : b === null ? -1 : a < b ? -1 : 1));
   const lines = keys.map((period) => {
     const mine = report.rows.filter((row) => row.period === period);
     const why = whyNotWhole(sumRows(mine), measure);
-    const name = period === null ? "no time" : by === "month" ? monthWord(period) : period;
+    const name = period === null ? "no time" : by === "month" ? monthWord(period, clock) : period;
     return { key: period ?? "no time", cells: [name, ...cells(mine, period)], why };
   });
   return {
@@ -386,9 +387,9 @@ function periodTable(report: Report<DayRow>, measure: Measure, by: "day" | "mont
 }
 
 /** A tokens chart's table: a column per token class in `columns`. */
-function tokenTable(report: Report<DayRow>, by: "day" | "month", columns: readonly TokenColumn[]): Table {
+function tokenTable(report: Report<DayRow>, by: "day" | "month", columns: readonly TokenColumn[], clock: Clock): Table {
   return periodTable(report, "tokens", by, columns.map(([, label]) => label), (rows) =>
-    columns.map(([key]) => fmtTokens(rows.reduce((total, row) => total + (Number(row[key]) || 0), 0))));
+    columns.map(([key]) => fmtTokens(rows.reduce((total, row) => total + (Number(row[key]) || 0), 0))), clock);
 }
 
 /**
@@ -400,10 +401,10 @@ function tokenTable(report: Report<DayRow>, by: "day" | "month", columns: readon
  * Cache create and Output.
  */
 export function chartTables(report: Report<DayRow>, measure: Measure, by: "day" | "month" = "day",
-                            split: Split = "class", terms: Report<TermsRow> | null = null): NamedTable[] {
+                            split: Split = "class", terms: Report<TermsRow> | null = null, clock: Clock): NamedTable[] {
   if (measure === "tokens") {
-    return [{ name: CACHE_READS, table: tokenTable(report, by, CACHE_READ_COLUMNS) },
-            { name: BILLABLE_WORK, table: tokenTable(report, by, BILLABLE_COLUMNS) }];
+    return [{ name: CACHE_READS, table: tokenTable(report, by, CACHE_READ_COLUMNS, clock) },
+            { name: BILLABLE_WORK, table: tokenTable(report, by, BILLABLE_COLUMNS, clock) }];
   }
   if (split === "model") {
     const models = modelSeries(report.rows);
@@ -412,14 +413,14 @@ export function chartTables(report: Report<DayRow>, measure: Measure, by: "day" 
       models.map((item) => {
         const mine = rows.filter((row) => part(row) === item.key);
         return costWords({ cost: mine.length ? sumRows(mine).cost : 0, complete: true });
-      })) }];
+      }), clock) }];
   }
   const classes = classCosts(terms);
   return [{ name: null, table: periodTable(report, measure, by, COST_SERIES.map((item) => item.label), (_rows, period) =>
     COST_SERIES.map((item) => {
       if (terms === null || period === null) return "";
       return fmtCost(classes.get(period)?.find((one) => one.key === item.key)?.value ?? 0);
-    })) }];
+    }), clock) }];
 }
 
 // --- the group the chart stands in --------------------------------------------------------
@@ -472,21 +473,21 @@ export interface ChartGroup {
  */
 export function chartGroup(report: Report<DayRow>, range: Range, measure: Measure, today: string,
                            tabled: ReadonlySet<string>, terms: Report<TermsRow> | null = null,
-                           split: Split = "class"): ChartGroup {
+                           split: Split = "class", clock: Clock): ChartGroup {
   const by = rangeBy(range, today);
   const label = by === "day" ? "Each day" : "Each month";
   if (report.rows.length === 0) {
     return { label, sentence: null, nothing: NOTHING_USED, parts: [] };
   }
-  const chart = chartModel(report, range, measure, today, terms, split);
+  const chart = chartModel(report, range, measure, today, terms, split, clock);
   let tables: NamedTable[] | null = null;
-  const tableAt = (at: number) => (tables ??= chartTables(report, measure, by, split, terms))[at];
+  const tableAt = (at: number) => (tables ??= chartTables(report, measure, by, split, terms, clock))[at];
   if (chart === null) {
-    const parts = chartTables(report, measure, by, split, terms).map(({ name, table }) =>
+    const parts = chartTables(report, measure, by, split, terms, clock).map(({ name, table }) =>
       ({ key: name ?? COST_CHART, name, toggle: null, chart: null, table }));
     return { label, sentence: null, nothing: null, parts };
   }
-  const charts = measure === "tokens" ? tokenCharts(report, range, today) ?? [] : [chart];
+  const charts = measure === "tokens" ? tokenCharts(report, range, today, clock) ?? [] : [chart];
   const parts = charts.map((one, at) => {
     const key = measure === "tokens" && one.name !== null ? one.name : COST_CHART;
     const shown = tabled.has(key);

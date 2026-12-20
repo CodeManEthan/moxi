@@ -6,18 +6,25 @@
    and the user-scope plugins.
 2. Codex's step (`codex_user.place`): turns' guards hook and its trust in the user's
    Codex config, so every Codex run on the machine is judged. Setup then runs the written
-   command through that shell and fails the step when the ping does not answer.
+   command through that shell and fails the step when the ping does not answer. The step
+   also brings the terminal-shell line there in line with the removal guard
+   (`codex_user.follow_guard`).
 3. OpenCode's step (`opencode_plugin.place`): turns' guards plugin and its settings file
    in the user's OpenCode plugin folder, so every OpenCode run on the machine is judged.
+4. Pi's step (`pi_setup.place`): turns' extension and its settings file in Pi's global
+   extensions folder, so every Pi run on the machine loads turns' guards.
 
 Each step is skipped, with one line, when its harness isn't installed here (Claude Code's
 when `claude` isn't on PATH, Codex's when `codex_user.installed` says no, OpenCode's when
-`opencode_plugin.installed` says no), and writes nothing then: run `moxi install turns`
+`opencode_plugin.installed` says no, Pi's when `pi_setup.installed` says no), and writes nothing then: run `moxi install turns`
 again once that harness is installed. Each step runs whatever the one before it did, and
 `setup()` returns 1 when any failed.
 
-`teardown()` takes turns' hook out of the user's Codex config and its plugin out of the
-user's OpenCode plugin folder, whether or not that harness is still installed, then runs
+`on_install` is turns' `moxi.installs` listener: after turns' own install questions it
+brings that line in line again, since the answer may have turned the guard on or off.
+
+`teardown()` takes turns' hook and its terminal-shell line out of the user's Codex config, its
+plugin out of the user's OpenCode plugin folder and its extension out of Pi's extensions folder, whether or not that harness is still installed, then runs
 Claude's teardown, which removes the marketplace and every placement of turns'. A step
 that fails stops the uninstall.
 """
@@ -26,7 +33,12 @@ from __future__ import annotations
 
 import sys
 
-from . import claude_setup, codex_user, opencode_plugin
+from . import claude_setup, codex_user, opencode_plugin, pi_setup
+
+
+#: The terminal-shell lines setup printed, so the listener of the same install says none of
+#: them twice.
+_said: set[str] = set()
 
 
 def setup() -> int:
@@ -35,11 +47,54 @@ def setup() -> int:
     failed = claude_setup.setup() != 0
     failed = _codex_step() or failed
     failed = _opencode_step() or failed
+    failed = _pi_step() or failed
     return 1 if failed else 0
 
 
 def _codex_step() -> bool:
     """Codex's step; True when it failed."""
+    failed = _hook_step()
+    _said.clear()
+    try:
+        lines = codex_user.follow_guard()
+    except (codex_user.CodexConfigError, OSError, LookupError) as exc:
+        if not codex_user.installed():
+            return failed
+        print(f"turns: cannot bring the Codex config in line with the removal guard: {exc}. "
+              "Fix that and run moxi install turns again", file=sys.stderr)
+        return True
+    for line in lines:
+        print(f"turns: {line}")
+        _said.add(line)
+    return failed
+
+
+def on_install(module: str, found=None) -> None:
+    """Bring the user's Codex config in line with the removal guard once turns' install
+    questions are answered. Does nothing for another module's install. Raises
+    `CodexConfigError` or `OSError` when it can't, which fails the install with the
+    reason; with no Codex installed it says and fails nothing then, as setup does."""
+    if module != "turns":
+        return
+    try:
+        lines = codex_user.follow_guard()
+    except LookupError:
+        return          # no home folder: setup has said so
+    except (codex_user.CodexConfigError, OSError):
+        if not codex_user.installed():
+            return
+        raise
+    for line in lines:
+        if line not in _said:
+            print(f"turns: {line}")
+
+
+def on_uninstall(module: str) -> None:
+    """Nothing to do: `teardown` takes the line out."""
+
+
+def _hook_step() -> bool:
+    """The guards hook in the user's Codex config; True when it failed."""
     if not codex_user.installed():
         print(f"turns: {codex_user.SKIPPED}")
         return False
@@ -75,13 +130,28 @@ def _opencode_step() -> bool:
     return False
 
 
+def _pi_step() -> bool:
+    """Pi's step; True when it failed."""
+    if not pi_setup.installed():
+        print(f"turns: {pi_setup.SKIPPED}")
+        return False
+    try:
+        print(f"turns: {pi_setup.place()}")
+    except (OSError, LookupError, claude_setup.SetupError) as exc:
+        print(f"turns: cannot place the Pi extension: {exc}. Until it is placed, a Pi run "
+              "you start by hand runs unguarded (a Moxi launch still loads the extension "
+              "with -e); fix that and run moxi install turns again", file=sys.stderr)
+        return True
+    return False
+
+
 def teardown() -> int:
     """turns' `TEARDOWN`. Returns 0, or 1 when a step failed, which stops the uninstall."""
     try:
-        for line in codex_user.remove():
+        for line in (*codex_user.remove(), *codex_user.take_switches()):
             print(f"turns: {line}")
     except (codex_user.CodexConfigError, OSError, LookupError) as exc:
-        print(f"turns: cannot remove the Codex guards hook: {exc}. Fix that and uninstall "
+        print(f"turns: cannot take turns out of the Codex config: {exc}. Fix that and uninstall "
               "again, or uninstall without it: moxi uninstall turns --skip-teardown",
               file=sys.stderr)
         return 1
@@ -93,7 +163,15 @@ def teardown() -> int:
               "uninstall again, or uninstall without it: moxi uninstall turns --skip-teardown",
               file=sys.stderr)
         return 1
+    try:
+        for line in pi_setup.remove():
+            print(f"turns: {line}")
+    except OSError as exc:
+        print(f"turns: cannot remove the Pi extension: {exc}. Fix that and uninstall again, "
+              "or uninstall without it: moxi uninstall turns --skip-teardown",
+              file=sys.stderr)
+        return 1
     return claude_setup.teardown()
 
 
-__all__ = ["setup", "teardown"]
+__all__ = ["on_install", "on_uninstall", "setup", "teardown"]

@@ -21,15 +21,13 @@ The line that teaches a send's questions (`asks.TAUGHT`, in the tools' words
 `moxi.comms.asks` and `[asks] person_answers` is `require` (`asks.taught`), read when the
 block is rendered.
 
-**Which comms to run.** Every session comms launches is told once in its layer one, after
-the block, which comms to run, by absolute path: `MOXI_COMMS_PATH_LINE`, filled with the
-launching install's own command (`own_comms`). The agent's shell builds its PATH from the
-login shell, not from the wrapper, so a bare `moxi` there can be another install's. The
-Codex and OpenCode wrappers write the line into the layer one they hand their harness;
-the Claude wrapper stamps the command into the session's environment
-(`MOXI_COMMS_COMMAND`) and comms' listener renders the line from it
-(`adapters/shim_roster.render_snapshot`). Every other text names the bare verb, because
-layer one says how to run it.
+**Which comms to run.** A positive identity match between the agent shell's bare `moxi`
+and the launching install uses the bare command and no path line. A different or
+unavailable lookup gets the launching install's absolute command in that shell's syntax
+and a specific line. The Codex and OpenCode wrappers write the result into layer one;
+the Claude wrapper stamps `MOXI_COMMS_COMMAND` and `MOXI_COMMS_PATH_CLASS` for comms'
+listener. An older Claude wrapper with no class keeps the generic
+`MOXI_COMMS_PATH_LINE`. Every other text names the bare verb.
 
 **The tools form.** A session whose launch carries comms' tools (the wrapper stamped the
 pair, `moxi_comms.mcp.additions.carries`) is taught the tools as the way to send and read,
@@ -45,11 +43,12 @@ context (`adapters/shim_roster`), and the layer one the Codex and OpenCode wrapp
 write. Without the pair, layer one is the CLI form, unchanged.
 """
 
+import os
 import shlex
 
 from moxi import paths as moxi_paths
 
-from .constants import COMMAND_ENV
+from .constants import COMMAND_ENV, PATH_CLASS_ENV
 
 CONTEXT_BLOCK = (
     'You can message other agents with `moxi comms send <name> --posture <posture> "text"`. '
@@ -126,18 +125,111 @@ def layer_one_block(directors=(), form: str | None = None) -> str:
 #: has no `moxi` script to name.
 BARE_COMMS = "moxi comms"
 
+POSIX = "posix"
+POWERSHELL = "powershell"
+CMD = "cmd"
+
+SAME = "same"
+DIFFERENT = "different"
+UNAVAILABLE = "unavailable"
+PATH_CLASSES = frozenset({SAME, DIFFERENT, UNAVAILABLE})
+
 #: The line of layer one that names the comms to run, filled with its command.
 MOXI_COMMS_PATH_LINE = (
     "Run every comms verb with {comms} (this agent's own comms install). A bare "
     "`moxi comms` on your shell's PATH may be a different install.")
 
+DIFFERENT_PATH_LINE = (
+    "Run every comms verb with {comms}; bare `moxi` selects a different install."
+)
+UNAVAILABLE_PATH_LINE = (
+    "Run every comms verb with {comms}; bare `moxi` is unavailable in this agent shell."
+)
+
+
+class CommsCommand:
+    """The command layer one names and what the agent shell's bare lookup found."""
+
+    def __init__(self, command: str, path_class: str):
+        self.command = command
+        self.path_class = path_class
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, CommsCommand) and \
+            (self.command, self.path_class) == (other.command, other.path_class)
+
+    def __repr__(self) -> str:
+        return f"CommsCommand(command={self.command!r}, path_class={self.path_class!r})"
+
+
+def own_script(find=None) -> str | None:
+    """This install's absolute ``moxi`` script, or None when it has none.
+
+    This is never a PATH lookup. ``find`` stands in for `moxi.paths.script` in tests.
+    """
+    find = moxi_paths.script if find is None else find
+    try:
+        return str(find("moxi"))
+    except FileNotFoundError:
+        return None
+
+
+def format_comms_command(path: str, dialect: str) -> str:
+    """Write this install's absolute comms command in an agent shell's dialect."""
+    if dialect == POSIX:
+        return f"{shlex.quote(path)} comms"
+    if dialect == POWERSHELL:
+        escaped = path.replace("'", "''")
+        return f"& '{escaped}' comms"
+    if dialect == CMD:
+        import subprocess
+
+        return subprocess.list2cmdline([path, "comms"])
+    raise ValueError(f"unknown agent shell dialect: {dialect!r}")
+
+
+def same_script(left: str, right: str) -> bool:
+    """Whether two paths positively name one script, with a path fallback."""
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return os.path.normcase(os.path.realpath(left)) == \
+            os.path.normcase(os.path.realpath(right))
+
+
+def comms_command(path: str, dialect: str, found: str | None) -> CommsCommand:
+    """Classify an agent shell's bare lookup and choose the command layer one names.
+
+    ``found`` is the lookup's one absolute application path. A failed lookup, an alias
+    or function, several answers, a nonzero result, timeout or shell-start failure is
+    represented by None by the harness-specific resolver.
+    """
+    if found is None or not os.path.isabs(found):
+        path_class = UNAVAILABLE
+    elif same_script(path, found):
+        return CommsCommand(BARE_COMMS, SAME)
+    else:
+        path_class = DIFFERENT
+    return CommsCommand(format_comms_command(path, dialect), path_class)
+
+
+def path_line(comms: str | None, path_class: str | None) -> str | None:
+    """The path line for a classified command, or the older wrapper's generic line."""
+    if not comms or path_class == SAME:
+        return None
+    if path_class == DIFFERENT:
+        return DIFFERENT_PATH_LINE.format(comms=comms)
+    if path_class == UNAVAILABLE:
+        return UNAVAILABLE_PATH_LINE.format(comms=comms)
+    return MOXI_COMMS_PATH_LINE.format(comms=comms)
+
 #: Where the Claude wrapper stamps its own comms command for the listener to name.
 
 
-def _parts(directors, comms, form) -> tuple[str, str | None]:
+def _parts(directors, comms, form, path_class=None) -> tuple[str, str | None]:
     """Layer one's fixed text: what goes before the roster, and what goes after it."""
     block = layer_one_block(directors, form)
-    path = MOXI_COMMS_PATH_LINE.format(comms=comms) if comms else None
+    path = path_line(comms, path_class)
     if form is None:
         return (f"{block}\n\n{path}" if path else block), None
     if form == TOOLS_ONLY:
@@ -146,20 +238,20 @@ def _parts(directors, comms, form) -> tuple[str, str | None]:
 
 
 def layer_one(body: str, *, directors=(), comms: str | None = None,
-              form: str | None = None) -> str:
+              form: str | None = None, path_class: str | None = None) -> str:
     """Layer one around `body` (the roster, or the offline line), one blank line between
     parts. The CLI form (`form` None): the block, the line naming `comms` when there is
     one, then `body`. A tools form: the block, `body`, then the fallback line with the
     path line, or, for `TOOLS_ONLY`, the line saying the shell can't reach comms."""
-    head, tail = _parts(directors, comms, form)
+    head, tail = _parts(directors, comms, form, path_class)
     return "\n\n".join(part for part in (head, body, tail) if part)
 
 
 def layer_one_fixed(*, directors=(), comms: str | None = None,
-                    form: str | None = None) -> str:
+                    form: str | None = None, path_class: str | None = None) -> str:
     """Layer one's fixed part, the roster left out: what a Codex thread's record
     hashes."""
-    head, tail = _parts(directors, comms, form)
+    head, tail = _parts(directors, comms, form, path_class)
     return "\n\n".join(part for part in (head, tail) if part)
 
 
@@ -167,9 +259,5 @@ def own_comms(find=None) -> str | None:
     """How this install's comms is run: its own `moxi` script, by absolute path, with
     `comms`, or None when this environment holds no `moxi` script. Never a PATH lookup
     (`moxi.paths.script`; `find` stands in for it in tests)."""
-    find = moxi_paths.script if find is None else find
-    try:
-        path = find("moxi")
-    except FileNotFoundError:
-        return None
-    return f"{shlex.quote(str(path))} comms"
+    path = own_script(find)
+    return None if path is None else format_comms_command(path, POSIX)

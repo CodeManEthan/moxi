@@ -1,7 +1,7 @@
 """The one shape: the record kinds every harness's session records map into.
 
 Claude Code transcripts, Codex rollouts and OpenCode's database each map, line by line or
-row by row, into the same nine record kinds with the same field names. A mapping owns
+row by row, into the same eleven record kinds with the same field names. A mapping owns
 which lines exist and what their fields say; which records count for anything is the
 caller's.
 
@@ -49,11 +49,15 @@ SHAPE = 1
 #: on, under the same names.
 OTEL_CONVENTIONS = "1.41.0"
 
-#: The three harnesses, as `Record.harness` names them.
+#: The harnesses, as `Record.harness` names them.
 CLAUDE = "claude"
 CODEX = "codex"
 OPENCODE = "opencode"
-HARNESSES = (CLAUDE, CODEX, OPENCODE)
+GROK = "grok"
+MUSE = "muse"
+ANTIGRAVITY = "antigravity"
+PI = "pi"
+HARNESSES = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY, PI)
 
 
 # --- unknown ----------------------------------------------------------------------------
@@ -238,9 +242,12 @@ class ToolResult(Record):
 MARKERS: Mapping[str, tuple[str, ...]] = {
     "compaction": ("trigger", "pre_tokens"),
     "turn_start": ("model_context_window",),
-    "turn_end": ("duration_ms",),
+    "turn_end": ("duration_ms", "input_tokens", "cache_read_input_tokens",
+                 "cache_creation_input_tokens", "output_tokens",
+                 "reasoning_output_tokens", "cost_usd", "model_calls", "stop_reason"),
     "turn_aborted": (),
     "rollback": (),
+    "fork": ("parent", "parent_session"),
     "settings": ("model", "provider", "service_tier"),
     "title": ("title", "source"),
     "session_meta": ("history_mode", "originator", "cli_version", "source",
@@ -263,6 +270,11 @@ class Marker(Record):
 
     marker: str = ""
     fields: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        own = {name: UNKNOWN for name in MARKERS.get(self.marker, ())}
+        own.update(self.fields)
+        object.__setattr__(self, "fields", own)
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):
@@ -363,10 +375,106 @@ class Other(Record):
     recognised: bool = False
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Unmapped(Record):
+    """A record no other kind maps, kept with what it may show: no content, tool input or
+    tool output. Antigravity's reader gives it for a record of a type it doesn't
+    recognise and for a subagent tracking file (`moxi_sessions.antigravity` holds the
+    rule).
+
+    * `raw_kind`: the record's own `type`, or empty where it has none.
+    * `keys`: the record's key names, and an object's key names one level down as
+      `key.name`, names only.
+    * `meta`: the values of its top-level metadata keys (ids, statuses, times, step
+      indexes, a conversation link), each a number, a boolean, null or one word.
+      No nested value shows, so a nested link such as
+      metadata.parentConversationId gives its key name in `keys` only.
+    * `linked`: the file it came from, relative to the session's folder, when that is not
+      the transcript; else None.
+    """
+
+    kind: ClassVar[str] = "unmapped"
+
+    keys: tuple[str, ...] = ()
+    meta: Mapping[str, Any] = field(default_factory=dict)
+    linked: str | None = None
+
+
+#: The values of `SkillLoad.via`: each harness skill mechanism, and `unsure`.
+VIA_SKILL = "skill"
+VIA_TYPED = "typed"
+VIA_PRELOAD = "preload"
+VIA_INJECTED = "injected"
+VIA_LISTED_READ = "listed_read"
+VIA_SKILLS_READ = "skills_read"
+VIA_UNSURE = "unsure"
+VIAS = (VIA_SKILL, VIA_TYPED, VIA_PRELOAD, VIA_INJECTED, VIA_LISTED_READ, VIA_SKILLS_READ,
+        VIA_UNSURE)
+
+#: The values of `SkillLoad.why`, for a record with `via` `unsure`.
+UNSURE_UNPARSED = "unparsed"
+UNSURE_NO_LIST = "no_list"
+UNSURE_NO_ID = "no_id"
+
+#: The version of what `skill_load` serves for a transcript already written. A build
+#: that changes the records this kind gives for lines a harness has already written
+#: raises it, so a caller that keeps loads reads every source again.
+SKILL_LOAD_VERSION = 1
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SkillLoad(Record):
+    """One skill load: one skill mechanism of a harness firing for one skill.
+
+    A read gives this kind only to a caller that names it in `kinds`; a read that asks
+    for every kind gives none, so a caller that never asked for loads reads what it
+    read before.
+
+    * `name`: the skill's name as the mechanism gave it (a leading `/` dropped), or
+      None where the record gave none.
+    * `dir`: the folder the harness loaded the skill from, as the harness wrote it, or
+      None where the record gave none (a skill with no files, or a skill not on the
+      filesystem).
+    * `via`: the mechanism (`VIAS`): `skill` (Claude Code's `Skill` call, OpenCode's
+      `skill` tool), `typed` (a typed `/NAME`), `preload` (a subagent's preloaded skill),
+      `injected` (Codex injecting a skill the user named), `listed_read` (Codex's model
+      reading a skill file its skill list names), `skills_read` (Codex's `skills.read`),
+      or `unsure`.
+    * `id`: the harness's own id for the load, the one every copy of the record keeps:
+      Claude Code's `tool_use` id, or for a typed load or preload its meta line's
+      lineage id; Codex's message `id`, command item `id` or `call_id`; OpenCode's
+      `callID` with its message's creation time. Two records with one `id` are writings
+      of one load.
+    * `copy`: true when the harness marks the line a copy of another session's history.
+    * `ok`: false when the harness marked the load failed, None while its outcome is
+      unknown, else true.
+    * `final`: false while a later line may still give its outcome or its folder; the
+      load is then handed again, whole, when they come, and replaces the earlier one.
+    * `why`: for `via` `unsure` only (else None): `unparsed`, `no_list` or `no_id`.
+
+    A record with `via` `unsure` is not a load. It names one the reader can't count,
+    with its name where known and the folder of the file named.
+
+    The load's turn is `turn_id`, its agent `agent_id` (None for the main agent) and its
+    time `time`, as on every record.
+    """
+
+    kind: ClassVar[str] = "skill_load"
+
+    name: Any = None
+    dir: str | None = None
+    via: str = ""
+    id: str = ""
+    copy: bool = False
+    ok: bool | None = None
+    final: bool = True
+    why: str | None = None
+
+
 #: Each kind's class, by its `kind`.
 KINDS: Mapping[str, type[Record]] = {
     cls.kind: cls for cls in (Request, Message, ToolCall, ToolResult, Marker, Limits,
-                              Hook, Malformed, Other)}
+                              Hook, Malformed, Other, SkillLoad, Unmapped)}
 
 
 # --- tool summaries ---------------------------------------------------------------------
@@ -541,6 +649,8 @@ def from_json(obj: Mapping[str, Any]) -> Record:
                                   if isinstance(w, Mapping))
     elif cls is Message and isinstance(values.get("content_kinds"), list):
         values["content_kinds"] = tuple(values["content_kinds"])
+    elif cls is Unmapped and isinstance(values.get("keys"), list):
+        values["keys"] = tuple(values["keys"])
     if not known_kind:
         values["recognised"] = False
     for f in fields(cls):
@@ -569,10 +679,15 @@ def _document_value(value: Any) -> Any:
 
 
 __all__ = [
-    "SHAPE", "OTEL_CONVENTIONS", "CLAUDE", "CODEX", "OPENCODE", "HARNESSES",
+    "SHAPE", "OTEL_CONVENTIONS", "CLAUDE", "CODEX", "OPENCODE", "MUSE", "GROK",
+    "ANTIGRAVITY", "PI", "HARNESSES",
     "UNKNOWN", "known",
     "Record", "Request", "Message", "ToolCall", "ToolResult", "Marker", "MARKERS",
-    "LimitWindow", "Limits", "Hook", "ADDED", "REFUSED", "Malformed", "Other", "KINDS",
+    "LimitWindow", "Limits", "Hook", "ADDED", "REFUSED", "Malformed", "Other", "SkillLoad",
+    "Unmapped",
+    "KINDS", "VIA_SKILL", "VIA_TYPED", "VIA_PRELOAD", "VIA_INJECTED", "VIA_LISTED_READ",
+    "VIA_SKILLS_READ", "VIA_UNSURE", "VIAS", "UNSURE_UNPARSED", "UNSURE_NO_LIST",
+    "UNSURE_NO_ID", "SKILL_LOAD_VERSION",
     "UNDECODABLE", "NOT_OBJECT", "BAD_STRUCTURE",
     "SUMMARY_KEYS", "SUMMARY_CHARS", "one_line", "squeezed_first", "tool_summary",
     "to_json", "from_json", "document",

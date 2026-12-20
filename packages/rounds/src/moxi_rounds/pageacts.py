@@ -7,7 +7,8 @@ the operator sends it, through rounds' own calls, each under the round's lock wi
 wait of `WAIT_S`, `actors.default()` as who recorded it and a page pointer of its own,
 `page:<page>/<act id>@<UTC second>`, `<page>` being the module whose page or door the
 act came through (`PAGE_NAME` for rounds' own page): an option picked (`PICK`), a
-decision accepted or rejected (`ACCEPT`, `REJECT`), a job marked done (`DONE`), a
+decision accepted or rejected (`ACCEPT`, `REJECT`), a switch answered on or off (`ON`,
+`OFF`, the ruling `N<n>=on|off`), a job marked done (`DONE`), a
 question parked with nothing to wait for (`PARK`), a parking taken back (`UNPARK`, a
 ruling of `revoke:` the parking that stands), and a question closed by an earlier
 ruling that answers it (`ANSWERED_BY`, recorded with that ruling's own pointer). An
@@ -64,12 +65,13 @@ from __future__ import annotations
 import contextlib
 import re
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from . import (actors, answering, builds, checking, ci_refs, corrections, dropping, folders,
-               leads, log, pointers, questions, removal, ruling, telling, waits, write)
+               leads, log, pointers, questions, removal, ruling, step_workers, switches,
+               telling, waits, write)
 from . import settings as own
 from . import state as states
 from .errors import BadName, Locked, NoLog, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -89,16 +91,21 @@ EACH = "each"
 # The kinds of draft.
 PICK, ACCEPT, REJECT, DONE, PARK, UNPARK, ANSWERED_BY = (
     "pick", "accept", "reject", "done", "park", "unpark", "answered-by")
+ON, OFF = switches.ON, switches.OFF
 WORDS, CORRECT, EXPLAIN = "words", "correct", "explain"
 #: The kinds the page records on Send.
-PAGE_KINDS = (PICK, ACCEPT, REJECT, DONE, PARK, UNPARK, ANSWERED_BY)
+PAGE_KINDS = (PICK, ACCEPT, REJECT, ON, OFF, DONE, PARK, UNPARK, ANSWERED_BY)
+#: The kinds the connector door records itself; the rest it runs as agent kinds.
+CONNECTOR_KINDS = (PICK, ACCEPT, REJECT, ON, OFF, DONE, PARK, UNPARK)
 #: The kinds the chosen agent words and records, or that need no record.
 AGENT_KINDS = (WORDS, CORRECT, EXPLAIN)
 KINDS = PAGE_KINDS + AGENT_KINDS
+#: The kinds each door records itself, by the page name its pointers carry.
+RECORDED_BY_PAGE = {PAGE_NAME: PAGE_KINDS, "connector": CONNECTOR_KINDS}
 
 # What became of a draft.
-RECORDED, NOT_TOLD, SENT, REFUSED, KEPT = (
-    "recorded", "recorded-not-told", "sent", "refused", "kept")
+RECORDED, NOT_TOLD, SENT, REFUSED, KEPT, NOT_RUN = (
+    "recorded", "recorded-not-told", "sent", "refused", "kept", "not-run")
 #: The answers after which something happened: only these are kept for a repeat.
 _KEPT_ANSWERS = (RECORDED, NOT_TOLD, SENT)
 
@@ -116,10 +123,12 @@ NOTHING_TO_RECORD = "Nothing for you to record."
 class Draft:
     """One answer from the tray: its `act` id, the `holder` (`<project>/<slug>`, or a
     project's key), the `item` it answers (`Q<n>`, `P<n>`, `C<n>`, `S<n>`, `B<n>.M<k>`,
-    `B<n>.W<k>`), its `kind`, the option it `chose`, the operator's `text` (own words, a
-    correction, a done job's note, or what to explain), for a draft sent again its
-    `tell` id, and for `ANSWERED_BY` the earlier `ruling` that answers the question
-    (`C<n>`, `S<n>` or `<project>/<slug>:C<n>`)."""
+    `B<n>.W<k>`, a switch's `N<n>`), its `kind`, the option it `chose`, the operator's
+    `text` (own words, a correction, a done job's note, or what to explain), for a
+    draft sent again its
+    `tell` id, for `ANSWERED_BY` the earlier `ruling` that answers the question
+    (`C<n>`, `S<n>` or `<project>/<slug>:C<n>`), and a separate `said` quotation when
+    the door supplied both text fields."""
 
     act: str
     holder: str
@@ -129,6 +138,7 @@ class Draft:
     text: str | None = None
     tell: str | None = None
     ruling: str | None = None
+    said: str | None = None
 
     @property
     def key(self) -> str:
@@ -200,6 +210,8 @@ class _Done:
     to: str | None = None
     recorded: bool = False
     line: str | None = None
+    chain: list[str] = field(default_factory=list)
+    tries: list[str] = field(default_factory=list)
 
 
 # -- reading what a draft names ------------------------------------------------------------
@@ -302,7 +314,7 @@ def _unmet(reason: str, fix: str) -> Unmet:
 def pointer(act: str, at: str, page: str = PAGE_NAME) -> str:
     """The pointer of one act through the page or door `page`, at the handler's UTC
     second."""
-    return f"page:{page}/{act}@{at}"
+    return f"page:{page}/{act}@{at}"  # noqa: MX7 -- at is part of a record pointer
 
 
 def _facts(event: Mapping, draft: Draft) -> dict:
@@ -325,6 +337,7 @@ def _record(draft: Draft, held: _Held, at: str, *, by: str, settings,
             page: str = PAGE_NAME) -> dict:
     """Record one draft of the page's kinds, or find the record its act id made; its
     receipt's facts. Raises a `RoundsError` for a refusal."""
+    _fits_switch(draft)
     found = on_record(draft.holder, draft.act, settings)
     if found is not None:
         return {**_facts(found, draft), "again": True}
@@ -338,13 +351,13 @@ def _record(draft: Draft, held: _Held, at: str, *, by: str, settings,
                             by=by, wait_s=WAIT_S, settings=settings)
         return {"record": ruled.event.get("record"), "at": ruled.event.get("at"),
                 "ruling": {"id": ruled.id, "text": ruled.text}}
-    if draft.kind in (PICK, ACCEPT, REJECT, PARK, UNPARK):
+    if draft.kind in (PICK, ACCEPT, REJECT, ON, OFF, PARK, UNPARK):
         if draft.kind == PICK:
             if not draft.chose:
                 raise Refused([_unmet(f"a pick of {draft.item} names no option",
                                       "pick one of the question's options")])
             ruled = ruling.rule(draft.holder, item=draft.item, chose=draft.chose, **common)
-        elif draft.kind in (ACCEPT, REJECT):
+        elif draft.kind in (ACCEPT, REJECT, ON, OFF):
             ruled = ruling.rule(draft.holder, item=f"{draft.item}={draft.kind}", **common)
         elif draft.kind == PARK:
             ruled = ruling.rule(draft.holder, item=f"park:{draft.item}", **common)
@@ -358,6 +371,21 @@ def _record(draft: Draft, held: _Held, at: str, *, by: str, settings,
     return {"record": ptr, "at": at, "done": draft.item,
             "closed": any(one.closed is not None for one in writes),
             "already": done.found}
+
+
+def _fits_switch(draft: Draft) -> None:
+    """Refuse `on` or `off` on an item that is no switch, and `accept` or `reject` on a
+    switch, each with the answer that item takes."""
+    is_switch = switches.ID.fullmatch(draft.item or "") is not None
+    if draft.kind in (ON, OFF) and not is_switch:
+        raise Refused([_unmet(f"{draft.kind} answers a switch (N<n>), and {draft.item} "
+                              "is none",
+                              "accept or reject a decision, pick an option of a "
+                              "question, or mark a job done")])
+    if draft.kind in (ACCEPT, REJECT) and is_switch:
+        raise Refused([_unmet(f"{draft.kind} answers a decision, and {draft.item} is a "
+                              "switch",
+                              f"answer {draft.item} {ON} or {OFF}")])
 
 
 def _freed(draft: Draft, before: _Held, settings) -> dict:
@@ -412,36 +440,48 @@ def command(draft: Draft, held: _Held | None, record: str) -> str | None:
         rules = f" {ruled.rules}" if ruled is not None and ruled.rules else ""
         return (f"moxi rounds rule {draft.holder}{rules} --text {TEXT} --said {SAID} "
                 f"--supersedes {draft.item} --record {record}")
+    if draft.kind == ANSWERED_BY and draft.ruling:
+        return f"moxi rounds rule {draft.holder} {draft.item} --answered-by {draft.ruling}"
     return None
 
 
 def _recorded_line(done: _Done) -> str:
     draft, receipt = done.draft, done.receipt
     where = f"{draft.holder} {draft.item}"
-    if draft.kind in (PICK, ACCEPT, REJECT, ANSWERED_BY):
+    own_words = (f"\n  In the operator's words:\n{quoted(draft.text)}"
+                 if draft.text else "")
+    if draft.said and draft.said != draft.text:
+        own_words += ("\n  The operator also supplied this quotation:\n"
+                      f"{quoted(draft.said)}")
+    if draft.kind in (PICK, ACCEPT, REJECT, ON, OFF, ANSWERED_BY):
         ruled = receipt.get("ruling") or {}
         said = f"recorded as {ruled.get('id')}: {ruled.get('text')}"
-        return f"- {where}: {draft.kind}, {said} ({receipt.get('record')})"
+        return f"- {where}: {draft.kind}, {said} ({receipt.get('record')}){own_words}"
     if draft.kind == PARK:
-        return f"- {where}: parked, as {(receipt.get('ruling') or {}).get('id')} ({receipt.get('record')})"
+        return (f"- {where}: parked, as {(receipt.get('ruling') or {}).get('id')} "
+                f"({receipt.get('record')}){own_words}")
     if draft.kind == UNPARK:
         return (f"- {where}: unparked, open again, as {(receipt.get('ruling') or {}).get('id')} "
-                f"({receipt.get('record')})")
+                f"({receipt.get('record')}){own_words}")
     note = f"\n  The operator's note:\n{quoted(draft.text)}" if draft.text else ""
     closed = " The round closed." if receipt.get("closed") else ""
     return f"- {where}: marked done ({receipt.get('record')}).{closed}{note}"
 
 
-def message_text(done: Sequence[_Done], helds: Mapping[str, _Held]) -> str:
+def message_text(done: Sequence[_Done], helds: Mapping[str, _Held], *,
+                 heading: str = "The operator answered on the rounds page.") -> str:
     """The one message to a recipient: what the page recorded, each by id; each answer
     in the operator's own words and each correction, quoted line by line, with the
     command that records the agent's wording of it, and the words, with this message as
     the pointer;
     then each request to explain, with the operator's words quoted the same way."""
     recorded = [one for one in done if one.recorded]
-    words = [one for one in done if one.draft.kind in (WORDS, CORRECT)]
+    words = [one for one in done
+             if not one.recorded and one.draft.kind in (WORDS, CORRECT)]
+    answered_by = [one for one in done
+                   if not one.recorded and one.draft.kind == ANSWERED_BY]
     explain = [one for one in done if one.draft.kind == EXPLAIN]
-    lines = ["The operator answered on the rounds page."]
+    lines = [heading]
     if recorded:
         lines += ["", "Recorded by the page:"] + [_recorded_line(one) for one in recorded]
     if words:
@@ -457,6 +497,20 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held]) -> str:
                 lines.append(f"- {draft.holder} {draft.item} is not what the operator said, "
                              "who said:")
             lines.append(quoted(draft.text))
+            if draft.said and draft.said != draft.text:
+                lines += ["  The operator also supplied this quotation:",
+                          quoted(draft.said)]
+            lines.append(f"  {command(draft, helds.get(draft.holder), THIS_MESSAGE)}")
+    if answered_by:
+        lines += ["", "In the operator's own words, for you to close as answered by the "
+                      "named ruling:"]
+        for one in answered_by:
+            draft = one.draft
+            lines.append(f"- {draft.holder} {draft.item}:")
+            lines.append(quoted(draft.text))
+            if draft.said and draft.said != draft.text:
+                lines += ["  The operator also supplied this quotation:",
+                          quoted(draft.said)]
             lines.append(f"  {command(draft, helds.get(draft.holder), THIS_MESSAGE)}")
     if explain:
         lines += ["", "The operator asks you to explain:"]
@@ -470,7 +524,10 @@ def message_text(done: Sequence[_Done], helds: Mapping[str, _Held]) -> str:
             lines.append(f"- {draft.holder} {draft.item}{asked}")
             if draft.text:
                 lines += ["  The operator adds:", quoted(draft.text)]
-    if not words:
+            if draft.said and draft.said != draft.text:
+                lines += ["  The operator also supplied this quotation:",
+                          quoted(draft.said)]
+    if not words and not answered_by:
         lines += ["", NOTHING_TO_RECORD]
     return "\n".join(lines)
 
@@ -510,12 +567,23 @@ def _base(draft: Draft) -> dict:
 
 def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
          settings=None, at: str | None = None, by: str | None = None,
-         page: str = PAGE_NAME) -> dict:
+         page: str = PAGE_NAME, recorded_kinds: Sequence[str] | None = None,
+         recipient_chains: Mapping[str, Sequence[str]] | None = None,
+         can_start: Callable[[], bool] | None = None,
+         message_heading: str = "The operator answered on the rounds page.") -> dict:
     """Send the tray's `drafts` to `to` (`EACH`, or one agent's name), with `comms`
     comms' API or None for none installed: record the page's drafts, then send one
     message per recipient. `page` is the page or door the acts came through, which
-    their pointers name. Returns `{"receipts": [...], "messages": [...]}`, a receipt
-    per draft in the order given and each message sent or refused."""
+    their pointers name; `recorded_kinds` is the kinds that door records itself
+    (by default the kinds for `page` in `RECORDED_BY_PAGE`), and every other kind
+    runs as an agent kind. `recipient_chains`, when given, supplies each draft's ordered
+    recipients and groups a fallback with entries already headed to that recipient.
+    `can_start` is checked before each draft and message attempt. Returns
+    `{"receipts": [...], "messages": [...]}`, a receipt per draft in the order given
+    and each message sent or refused."""
+    recorded = PAGE_KINDS if recorded_kinds is None else tuple(recorded_kinds)
+    if recorded_kinds is None:
+        recorded = RECORDED_BY_PAGE.get(page, PAGE_KINDS)
     settings = own.load() if settings is None else settings
     at = log.stamp() if at is None else at
     with receipts.holding([one.key for one in drafts]):
@@ -530,6 +598,10 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
         answered: list[_Done] = []
         for one in fresh:
             draft = one.draft
+            if can_start is not None and not can_start():
+                one.receipt = {**_base(draft), "state": NOT_RUN,
+                               "reason": "time ran out"}
+                continue
             try:
                 held = helds.get(draft.holder) or _read(draft.holder, settings)
             except RoundsError as exc:
@@ -540,18 +612,23 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
                 answered.append(one)
                 continue
             if comms is None:
-                if draft.kind in AGENT_KINDS:
+                if draft.kind not in recorded:
                     one.receipt = {**_base(draft), "state": KEPT,
                                    "reason": "comms is not installed, so nothing sends the "
                                              "operator's words: a lead records them",
                                    "fix": command(draft, held, "PTR")}
                     continue
             else:
-                one.to = held.lead if to == EACH else to
-                if not one.to:
+                if recipient_chains is not None:
+                    one.chain = list(dict.fromkeys(recipient_chains.get(draft.key, ())))
+                else:
+                    one.chain = [held.lead if to == EACH else to]
+                one.chain = [name for name in one.chain if name]
+                one.to = one.chain[0] if one.chain else None
+                if not one.chain:
                     one.receipt = {**_base(draft), **_no_lead(draft.holder)}
                     continue
-            if draft.kind not in PAGE_KINDS:
+            if draft.kind not in recorded:
                 continue
             if draft.tell:
                 found = on_record(draft.holder, draft.act, settings)
@@ -577,19 +654,69 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
             one.recorded = True
         messages = []
         if comms is not None:
-            by_recipient: dict[str, list[_Done]] = {}
-            for one in fresh:
-                if one.to and (one.recorded or (not one.receipt
-                                                and one.draft.kind in AGENT_KINDS)):
-                    by_recipient.setdefault(one.to, []).append(one)
-            for recipient, listed in by_recipient.items():
-                sent = tell(comms, recipient, message_text(listed, helds), at)
-                messages.append(sent)
-                for one in listed:
-                    _answered(one, sent, helds.get(one.draft.holder))
+            pending = [one for one in fresh
+                       if one.chain and (one.recorded or (not one.receipt
+                                                         and one.draft.kind not in recorded))]
+            accepted: set[str] = set()
+            while pending:
+                by_recipient: dict[str, list[_Done]] = {}
+                later = {recipient for one in pending for recipient in one.chain[1:]}
+                for one in pending:
+                    if one.chain[0] not in later:
+                        by_recipient.setdefault(one.chain[0], []).append(one)
+                if not by_recipient:
+                    first = pending[0].chain[0]
+                    by_recipient[first] = [one for one in pending
+                                           if one.chain[0] == first]
+                for recipient, listed in by_recipient.items():
+                    if recipient in accepted:
+                        for one in listed:
+                            one.tries.append(
+                                f"{recipient}: already accepted another message in this call")
+                            one.chain.pop(0)
+                            if not one.chain:
+                                why = f"comms did not take it ({'; '.join(one.tries)})"
+                                if one.recorded:
+                                    one.receipt.update(state=NOT_TOLD, not_told=why)
+                                else:
+                                    one.receipt = {**_base(one.draft), "state": REFUSED,
+                                                   "reason": why, "fix": None}
+                        continue
+                    if can_start is not None and not can_start():
+                        for one in listed:
+                            if one.recorded:
+                                one.receipt.update(state=NOT_TOLD,
+                                                   not_told="time ran out before telling the lead")
+                            else:
+                                one.receipt = {**_base(one.draft), "state": NOT_RUN,
+                                               "reason": "time ran out"}
+                            one.chain.clear()
+                        continue
+                    sent = tell(comms, recipient,
+                                message_text(listed, helds, heading=message_heading), at)
+                    messages.append(sent)
+                    if sent.get("refused") is None:
+                        accepted.add(recipient)
+                        for one in listed:
+                            _answered(one, sent, helds.get(one.draft.holder))
+                            one.chain.clear()
+                        continue
+                    for one in listed:
+                        one.tries.append(f"{recipient}: {sent['refused']}")
+                        one.chain.pop(0)
+                        if one.chain:
+                            one.to = one.chain[0]
+                            continue
+                        why = f"comms did not take it ({'; '.join(one.tries)})"
+                        if one.recorded:
+                            one.receipt.update(state=NOT_TOLD, not_told=why)
+                        else:
+                            one.receipt = {**_base(one.draft), "state": REFUSED,
+                                           "reason": why, "fix": None}
+                pending = [one for one in pending if one.chain]
         if answered:
             _words_answered(answered, to, comms=comms, at=at, by=by or actors.default(),
-                            settings=settings, page=page)
+                            settings=settings, page=page, can_start=can_start)
         for one in fresh:
             if not one.receipt:
                 one.receipt = {**_base(one.draft), "state": RECORDED}
@@ -602,7 +729,9 @@ def send(drafts: Sequence[Draft], to: str, *, receipts: Receipts, comms: Any,
 _QUESTION = re.compile(r"[QP][1-9][0-9]*")
 
 
-def _words_answered(listed: Sequence[_Done], to: str, *, comms: Any, at: str, by: str, settings, page: str) -> None:
+def _words_answered(listed: Sequence[_Done], to: str, *, comms: Any, at: str, by: str,
+                    settings, page: str,
+                    can_start: Callable[[], bool] | None = None) -> None:
     """Mark each question of `listed`, words drafts, answered with the act's pointer and
     the operator's words, and tell one name for each: the agent picked, then the first
     of the question's chain comms takes, one message per name. With `EACH` the chain
@@ -641,14 +770,26 @@ def _words_answered(listed: Sequence[_Done], to: str, *, comms: Any, at: str, by
     by_key = {one.draft.key: one for one in listed}
 
     def text(_name: str, keys: list[str]) -> str:
-        return "\n\n".join(
-            answering.answer_text(asked[key][0], asked[key][1], asked[key][2],
-                                  by_key[key].draft.text) for key in keys)
+        messages = []
+        for key in keys:
+            draft = by_key[key].draft
+            message = answering.answer_text(
+                asked[key][0], asked[key][1], asked[key][2], draft.text)
+            if draft.said and draft.said != draft.text:
+                message += ("\n\nThe operator also supplied this quotation:\n"
+                            f"{quoted(draft.said)}")
+            messages.append(message)
+        return "\n\n".join(messages)
 
-    told, _tries = answering.tell_each(comms, chains, text)
+    told, _tries = answering.tell_each(comms, chains, text, can_send=can_start)
     for key, (name, _question, ptr) in asked.items():
         one = by_key[key]
         draft = one.draft
+        if can_start is not None and not can_start():
+            one.receipt = {**_base(draft), "state": NOT_RUN,
+                           "reason": "time ran out before marking it answered",
+                           "to": told[key]}
+            continue
         try:
             marked = answering.write_marks(
                 name, [{"id": draft.item, "record": ptr, "words": draft.text,
@@ -748,7 +889,8 @@ def drop_facts(name: str, stage: str, *, settings=None) -> dict:
         tip = Git(root).branch(build.branch)
     except RoundsError:
         tip = None
-    made.update(open=True, branch=build.branch, builder=commissioned.get("builder"),
+    made.update(open=True, branch=build.branch,
+                builder=step_workers.build_worker(held.state, build).builder,
                 at=commissioned.get("at"), tip=tip,
                 folders=[one for one in (_judged(name, commissioned, kind, settings)
                                          for kind in (removal.WORKTREE, removal.SCRATCH))
@@ -877,7 +1019,9 @@ def agents(comms: Any) -> dict:
 
 
 __all__ = ["WAIT_S", "PAGE_NAME", "ACT_ID", "EACH", "PICK", "ACCEPT", "REJECT",
-           "DONE", "PARK", "UNPARK", "ANSWERED_BY", "WORDS", "CORRECT", "EXPLAIN", "PAGE_KINDS",
+           "ON", "OFF", "DONE", "PARK", "UNPARK", "ANSWERED_BY", "WORDS", "CORRECT",
+           "EXPLAIN", "PAGE_KINDS",
+           "CONNECTOR_KINDS", "RECORDED_BY_PAGE",
            "AGENT_KINDS", "KINDS", "RECORDED", "NOT_TOLD", "SENT", "REFUSED", "KEPT",
            "THIS_MESSAGE", "TEXT", "SAID", "NOTHING_TO_RECORD", "Draft", "Receipts", "on_record",
            "pointer", "quoted", "command", "message_text", "tell", "send", "drop_facts",

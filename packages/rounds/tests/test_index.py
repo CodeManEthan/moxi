@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from moxi import times as moxi_times
 
 from moxi_rounds import folders, index, log, paths, write
 from moxi_rounds.errors import NoLog, Unreadable
@@ -387,7 +388,8 @@ def test_a_log_whose_earlier_bytes_changed_carries_the_notice_and_is_still_read(
     last_seen = seen_at()
     rewrite_first_line(at.round_log)
     found = index.read("proj-a", home.rounds_dir, "a-round")
-    assert found.notice == f"log changed outside this machine since {last_seen}"
+    assert found.notice == (
+        f"log changed outside this machine since {moxi_times.moment(last_seen)}")
     assert found.status == "open" and found.unreadable is None
 
 
@@ -398,7 +400,8 @@ def test_a_log_that_got_shorter_carries_the_notice(home):
     first, _rest = at.round_log.read_bytes().split(b"\n", 1)
     at.round_log.write_bytes(first + b"\n")
     found = index.read("proj-a", home.rounds_dir, "a-round")
-    assert found.notice == f"log changed outside this machine since {last_seen}"
+    assert found.notice == (
+        f"log changed outside this machine since {moxi_times.moment(last_seen)}")
     assert found.status == "open"
 
 
@@ -420,7 +423,7 @@ def test_the_notice_stays_through_every_read_and_rebuild_until_the_next_write_he
     assert index.disagreements([home]) == []
     assert index.read("proj-a", home.rounds_dir, "a-round").changed_since == last_seen
     assert index.rounds("proj-a", home.rounds_dir)[0].notice == (
-        f"log changed outside this machine since {last_seen}")
+        f"log changed outside this machine since {moxi_times.moment(last_seen)}")
 
     finish(at)
     assert index.read("proj-a", home.rounds_dir, "a-round").notice is None

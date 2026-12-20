@@ -13,7 +13,7 @@
 // started at the desk.
 
 import { css, html, LitElement, nothing } from "lit";
-import { api, gateway, navigate, subscribe } from "/m/ui/client.js";
+import { api, gateway, navigate, subscribe, times } from "/m/ui/client.js";
 
 import { clock, healthEntries, healthLine, healthRest, runFailed } from "./health-model.ts";
 import type { Checks, HealthEntry } from "./health-model.ts";
@@ -31,6 +31,7 @@ export class HealthRow extends LitElement {
     :host { display: block; min-width: 0; font-size: 14px; }
     * { box-sizing: border-box; }
     .check { padding: 7px 0; }
+    .check + .check { border-top: 1px solid var(--moxi-border); }
     .line { display: flex; justify-content: space-between; align-items: baseline; gap: 18px; }
     .line > :first-child { min-width: 0; overflow-wrap: anywhere; }
     .line > :last-child { flex: none; }
@@ -39,7 +40,7 @@ export class HealthRow extends LitElement {
     .failing { font-weight: 600; }
     code { font: 12px/18px var(--moxi-font-mono); color: var(--moxi-text); }
     .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 18px; padding: 8px 0 3px;
-            font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
+            border-top: 1px solid var(--moxi-border); font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
     .sep { margin: 0 8px; }
     a { color: var(--moxi-text); text-decoration: none; }
     button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
@@ -93,7 +94,7 @@ export class HealthRow extends LitElement {
   /** Tells Home the row's line. */
   #report(): void {
     this.dispatchEvent(new CustomEvent("moxi-home-row", {
-      detail: healthLine(this.value, !gateway()), bubbles: true, composed: true,
+      detail: healthLine(this.value, !gateway(), times), bubbles: true, composed: true,
     }));
   }
 
@@ -138,7 +139,7 @@ export class HealthRow extends LitElement {
     if (!this.open || this.value === null || this.value.at === null) return nothing;
     const value = this.value;
     const desk = !gateway();
-    const stamp = clock(value.at);
+    const stamp = clock(value.at, times);
     const foot = [healthRest(value), stamp ? `checked ${stamp}` : ""].filter(Boolean);
     const busy = value.running || this.asking;
     return html`

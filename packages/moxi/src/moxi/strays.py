@@ -19,6 +19,10 @@ The scan is stats and directory listings. Its answer is cached in
 modification times, a hash of PATH and this environment's prefix; an unchanged key uses
 the cached answer. The same file records which strays were already told, under the
 environment that told them, so each environment tells each stray once.
+
+A stray inside an environment the core's `dependents` setting registers (`moxi.dependents`)
+is left out of `find`'s answer, after the cache: that copy is meant to be there, and the
+doctor's `dependent <name>` row checks it.
 """
 
 from __future__ import annotations
@@ -290,19 +294,46 @@ def _read(path) -> dict:
 
 def find(env=None, *, write: bool = True) -> list[Stray]:
     """The strays, from the cache when its key is unchanged, else scanned (and, with
-    `write`, cached)."""
+    `write`, cached), less any inside an environment registered as a dependent."""
     path = record_path(env)
     key = cache_key(env)
     held = _read(path)
     if held.get("key") == key and isinstance(held.get("strays"), list):
         try:
-            return [Stray.from_json(s) for s in held["strays"]]
+            return _unregistered([Stray.from_json(s) for s in held["strays"]], env)
         except (KeyError, TypeError):
             pass
     strays = scan(env)
     if write:
         _write(path, key=key, strays=strays)
-    return strays
+    return _unregistered(strays, env)
+
+
+def _unregistered(strays: list[Stray], env=None) -> list[Stray]:
+    """`strays` less those whose `where` lies inside an environment the core's
+    `dependents` setting registers (`moxi.dependents`). The setting is read only when
+    there is a stray; a core config that can't be read leaves every stray in."""
+    if not strays:
+        return strays
+    try:
+        from . import dependents
+
+        roots = dependents.roots(env)
+    except Exception:  # noqa: BLE001 - the strays never fail because of the setting
+        return strays
+    return [s for s in strays if not _inside(s.where, roots)] if roots else strays
+
+
+def _inside(where: str, roots: list[str]) -> bool:
+    """Whether `where`, or a folder above it, is one of `roots`."""
+    path = os.path.abspath(where)
+    while True:
+        if any(_same(path, root) for root in roots):
+            return True
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
 
 
 def _write(path, *, key=None, strays=None, here=None, told=None) -> None:

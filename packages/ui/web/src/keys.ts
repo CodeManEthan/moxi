@@ -2,8 +2,9 @@
 // `o` pops out, `/` goes to find and Escape closes, each calling the page's handler. They
 // are read on the document, are quiet while a field is typed in (Escape there leaves the
 // field), while the kit's dialog is open (Escape there is the dialog's), while the
-// shell's band of pages is open (Escape there is the band's) and while a popover shows
-// (Escape there is the popover's), and leave a key with Ctrl, Meta or Alt to the browser.
+// shell's band of pages is open at a phone's width (Escape there is the band's) and while
+// a popover shows (Escape there is the popover's), and leave a key with Ctrl, Meta or Alt
+// to the browser. Wider than a phone the shown band takes none of them.
 
 import type { ListKey, ListKeyHandlers, ListKeys } from "./client.ts";
 import { keyLine, keyMove } from "./keys-model.ts";

@@ -134,11 +134,11 @@ def test_the_pyproject_declares_the_module(workspace):
 
 
 
-def test_the_changelog_opens_with_the_package_s_version(workspace):
+def test_the_changelog_opens_with_unreleased_and_leaves_the_version_undated(workspace):
     run("sample", "--summary", "Moxi's sample: a test.")
     text = (workspace / "packages/sample/CHANGELOG.md").read_text()
-    assert text == ("# Changelog\n\n## 0.1.0 (unreleased)\n\n"
-                    "- Moxi's sample: a test.\n")
+    assert text == "# Changelog\n\n## Unreleased\n\n- Moxi's sample: a test.\n"
+    assert release.tags.read_changelog(text).newest is None
 
 
 def test_a_new_package_passes_the_release_step_once_the_catalogue_lists_it(workspace):

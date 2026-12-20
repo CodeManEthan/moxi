@@ -3,6 +3,9 @@ import test from "node:test";
 
 import { entryOf, Feed, parseLaunches, parseStates, RETRIES, SessionPick } from "../src/feed.ts";
 import { stateView } from "../src/views.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
+
 
 const RUN = { run_id: "r1", kind: "relaunch", mode: "self", state: "ended", outcome: "failed",
               word: null, detail: "the pane went away", created_at: "2026-10-31T10:00:00.000000Z",
@@ -193,14 +196,14 @@ test("a session given a new id by a clear or a compact is still followed", async
   const pick = new SessionPick("s1");
   const { feed, reads } = feedOf([{ status: 200, data: cleared }], { topic: pick.topic }, pick.route);
   await feed.refresh();
-  const view = stateView(feed, pick.session, pick.request);
+  const view = stateView(feed, pick.session, TIMES, pick.request);
   assert.deepEqual([view.state, view.red, view.text], ["up", true, "failed"]);
   // A compact gives it a third id; the topic's entry for the launch replaces the state.
   feed.topic({ state: "up", detail: null,
                sessions: [entry({ session_id: "s3", word: null }), entry({ session_id: "s1", request_id: "q9" })] });
   assert.equal(reads.length, 1);
   assert.deepEqual(feed.value.sessions.map((item) => [item.session_id, item.request_id]), [["s3", "q1"]]);
-  const after = stateView(feed, pick.session, pick.request);
+  const after = stateView(feed, pick.session, TIMES, pick.request);
   assert.deepEqual([after.state, after.red, after.text], ["up", false, "ok"]);
 });
 
