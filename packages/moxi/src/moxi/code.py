@@ -44,7 +44,6 @@ from typing import Any
 
 SETTLE_S = 60.0
 _COMPARING = "a Moxi update is being compared"
-_PROCESS_START_SLOP_S = 5.0
 
 _RUNS = re.compile(r"[-_.]+")
 _CURRENT = "current"
@@ -275,12 +274,6 @@ class Held:
 
         if self._started is None:
             self._unknown("this process's start time could not be read")
-            return
-        close_to_start = [package for package in self._packages.values()
-                          if self._started < package.record_mtime
-                          <= self._started + _PROCESS_START_SLOP_S]
-        if close_to_start:
-            self._unknown("the process start and Moxi RECORD times are too close to order")
             return
         started_during = [package for package in self._packages.values()
                           if package.record_mtime > self._started]
