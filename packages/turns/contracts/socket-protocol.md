@@ -97,7 +97,7 @@ The session's capabilities:
 | `agents` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `agents` |
 | `cancel` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `cancel` |
 | `chat` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `chat` and the `chat.items` notification |
-| `clear` | yes | no | yes | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
+| `clear` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `command` `clear` |
 | `compact` | yes | yes | yes | profile | profile | profile | profile | profile | profile | profile | `command` `compact` |
 | `deliver` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` |
 | `environ` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `environ` |
@@ -210,7 +210,9 @@ is null but for a `fork`'s. turns never acts on a
   (unknown, which counts as busy: a `deliver` with `refuse_agents` and a command refuse
   `busy-agents`).
 - `draft` is true when the person has typed into the prompt box, and true when the box
-  could not be read; false where the harness cannot tell.
+  could not be read; false where the harness cannot tell. On a Codex session with a window
+  it is false with `box` null, which there means the box was not read: Codex has no call
+  that reads what is typed in its window.
 - `at` is the wall-clock time of the read, in Unix seconds.
 - `stale` is true when the turn ledger moved while the live facts were read, so the reading
   is not one moment.
@@ -334,7 +336,8 @@ A shell left over does not make the command a failure: the command ran.
 
 - `busy-turn`: a turn is open, or a delivery is in flight or held (`only_if_idle`).
 - `stale-turn`: the turn number moved from `if_turn_number`.
-- `draft`: there is a draft in the prompt box (`refuse_draft`); an unreadable box counts.
+- `draft`: there is a draft in the prompt box (`refuse_draft`); an unreadable box counts,
+  and so does every Codex window, whose box can't be read.
 - `busy-agents`: a subagent is live (`refuse_agents`); an unreadable list counts.
 - `idle`: a steer with no turn running to take it.
 - `loading`: a Codex host has no accepted load.
@@ -344,7 +347,7 @@ A shell left over does not make the command a failure: the command ran.
 
 A command's refusal `reason` is one of `busy-turn`, `stale-turn`, `draft`, `busy-agents`,
 `not-allowed` (no consent), `in-flight` (one is already running), `rate` (one was accepted
-in the last 60 s), `loading` (`compact` on a Codex host with no accepted load) and
+in the last 60 s), `loading` (`clear` or `compact` on a Codex host with no accepted load) and
 `unsupported` (the harness has no way at run time; with `stop_shells`, the harness turned
 the stop down before the command ran).
 
@@ -495,7 +498,9 @@ after_tool_dropped?}`.
   wall-clock time it started.
 - `endpoint_version` is turns' package version; `mod_version` the version of the endpoint's
   harness-side code where there is one, else null.
-- `cache_source` is the harness's session database, as its host read it. `agent_model` is
+- `cache_source` is where the harness keeps its sessions, as its host read it: OpenCode's
+  session database, or the `sessions` folder of the Codex home the host's app-server runs
+  with. `agent_model` is
   `{agent, model}`, the agent a prompt that names none runs on and its model, as the host
   read them. Each is absent when the harness did not report it.
 - `transport` is `acp` on an ACP host and absent on another endpoint.
@@ -738,7 +743,12 @@ after it was handed, which frees the slot for the next one (the 60 s rate still 
 `timeout_ms` bounds only how long this call waits: past it the answer is `failed`
 `timeout`, and the command may still run.
 
-- **`clear`** reads `ran` with the new session's id.
+- **`clear`** reads `ran` with the new session's id. On Codex the host opens a new thread
+  on the same app-server, and the session moves to it, with one `session.ready` of source
+  `clear`, once Codex has taken the thread's first item. A clear that fails before that
+  settles `failed` and leaves the session on its old thread. The new thread's first turn
+  carries the listeners' start context. In a Codex window `clear` is refused `draft`; a
+  `compact` there runs, since it reads no draft.
 - **`compact`** reads `ran` with `new_session_id` null. Compaction is confirmed by the
   session, not by the call's return: the endpoint settles a handed `compact` `ran` at the
   next `session.ready` with source `compact`, and `failed` when the harness answers an
