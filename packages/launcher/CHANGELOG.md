@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
+  targets do. It took them and carried them nowhere.
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an
   exported `GROK_SANDBOX`, refuses a chosen row it can't carry and shows a default one as not
   applied. A launch, a resume or a relaunch over ACP is refused (`off-posture`) when a file the

@@ -587,7 +587,7 @@ class AcpHost(Harness):
                 print(waiting, file=sys.stderr, flush=True)
         if wait_for([future], timeout=max(0.0, ends - time.monotonic())).not_done:
             raise TimeoutError(self.process_config.start_timeout_failure
-                               or _timed_out(method, timeout_s))
+                               or self._unanswered_call(method, timeout_s))
         try:
             return future.result()
         except AcpError as exc:
@@ -1950,14 +1950,17 @@ class AcpHost(Harness):
         if not ended_by_host and not self.endpoint.is_gone:
             self.endpoint.on_gone(self._ended(code))
 
+    def _unanswered_call(self, method: str, timeout_s: float) -> str:
+        """What a call that got no answer in time says, at a start and after it."""
+        if self.profile.is_agent is None:
+            return _timed_out(method, timeout_s)
+        return f"{self.profile.title} did not answer {method} within {timeout_s:g} s"
+
     def _call(self, method: str, params: object = None, *, timeout_s: float = 30):
         try:
             return self._connection.call(method, params, timeout_s=timeout_s)
         except TimeoutError as exc:
-            reason = (f"{self.profile.title} did not answer {method} within {timeout_s:g} s"
-                      if self.profile.is_agent is not None
-                      else _timed_out(method, timeout_s))
-            raise TimeoutError(reason) from exc
+            raise TimeoutError(self._unanswered_call(method, timeout_s)) from exc
         except AcpError as exc:
             if exc.code == AUTH_REQUIRED and self.profile.sign_in_with is not None:
                 raise ValueError(self._signed_out()) from exc
