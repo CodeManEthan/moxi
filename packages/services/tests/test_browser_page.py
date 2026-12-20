@@ -890,6 +890,13 @@ def test_an_open_row_rises_only_after_it_closes(seeded, ui_shell, ui_page):
     release()
     expect(item).to_have_attribute("data-verdict", "fail")
     expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    # A route that names the row that is open already leaves it in its place.
+    panel.evaluate("""async (page) => {
+        page.route = "row/services/nostart";
+        await page.updateComplete;
+    }""")
+    expect_path(ui_page, "/m/services/row/nostart")
+    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
     item.get_by_role("button", name="Close nostart", exact=True).click()
     expect(panel.locator('section[data-part="first"] .item[data-id="services/nostart"]')).to_have_count(1)
 

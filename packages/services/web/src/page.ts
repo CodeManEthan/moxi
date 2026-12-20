@@ -320,8 +320,8 @@ export class ServicesPage extends LitElement {
   // one that named nothing the page has.
   #filter: string | null = null;
   #open: string | null = null;
-  /** The open row as it was placed when it opened. Its live row still supplies the text
-   * and acts drawn in that place. */
+  /** The open row as it was when it opened, or when the list first held it: what places it
+   * until it closes. Its newest value supplies the text and acts drawn there. */
   #openedAs: Row | null = null;
   #panel: "add" | "adopt" | null = null;
   #pending: Address | null = null;
@@ -468,8 +468,9 @@ export class ServicesPage extends LitElement {
     this.#pendingKnown = known;
   }
 
-  /** The rows were read: an opened row that is no longer listed closes, and a route given
-   * before they were read is opened. */
+  /** The rows were read: an opened row that is no longer listed closes, one the list now
+   * holds for the first time takes its place, and a route given before they were read is
+   * opened. */
   #listed(): void {
     const value = this.#rows?.value ?? null;
     if (value !== null && value.state === "up" && this.#rows?.failure === null && this.#open !== null
@@ -477,6 +478,7 @@ export class ServicesPage extends LitElement {
       this.#setOpen(null);
       this.#write();
     }
+    this.#setOpen(this.#open);
     this.#openPending();
     this.requestUpdate();
   }
@@ -513,10 +515,15 @@ export class ServicesPage extends LitElement {
     if (path !== null) history.replaceState(history.state, "", path);
   }
 
-  /** Sets the open row and remembers its current placement until it closes. */
+  /** Sets the open row and remembers what places it until it closes. Opening the row that
+   * is open already leaves it in its place. */
   #setOpen(id: string | null, row: Row | null = null): void {
+    if (id === null) {
+      this.#openedAs = null;
+    } else if (id !== this.#open || this.#openedAs === null) {
+      this.#openedAs = row ?? this.#rows?.value?.rows.find((item) => item.id === id) ?? null;
+    }
     this.#open = id;
-    this.#openedAs = id === null ? null : row ?? this.#rows?.value?.rows.find((item) => item.id === id) ?? null;
   }
 
   /** `Open` or `Close`: the row opens, or closes, and the address says so. */

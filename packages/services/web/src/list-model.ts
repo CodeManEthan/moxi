@@ -241,27 +241,25 @@ export interface Group {
  * projects, one group per project key the user's rows carry (by key), then `No project`;
  * without, `Yours`. Then `Moxi`. A risen row is lifted out of its group. Within a group by
  * name; in `Moxi` by module then name, rows switched off last. With `quiet`, no row rises.
- * `open` is the row as it was when it opened: it keeps that placement until it closes,
- * while the returned row carries the newest value. */
+ * `open` is the row as it was when it opened. Until it closes, that value says whether and
+ * where it rises, and whether it sorts as switched off; the returned row is the newest. */
 export function grouped(rows: readonly Row[], projects: boolean, when: When,
                         quiet = false, open: Row | null = null): { risen: Row[]; groups: Group[] } {
-  const live = new Map(rows.map((row) => [row.id, row]));
-  const placed = open === null ? rows : rows.map((row) => row.id === open.id ? open : row);
-  const newest = (row: Row): Row => live.get(row.id) ?? row;
-  const up = (quiet ? [] : risen(placed, when)).map(newest);
+  const placed = (row: Row): Row => (row.id === open?.id ? open : row);
+  const newest = new Map(rows.map((row) => [row.id, row]));
+  const up = quiet ? [] : risen(rows.map(placed), when).map((row) => newest.get(row.id)!);
   const lifted = new Set(up.map((row) => row.id));
   const by = new Map<string, Row[]>();
   const loose: Row[] = [];
   const moxi: Row[] = [];
-  for (const placedRow of placed) {
-    const row = newest(placedRow);
+  for (const row of rows) {
     if (lifted.has(row.id)) continue;
-    if (placedRow.form === "module") {
+    if (row.form === "module") {
       moxi.push(row);
-    } else if (projects && placedRow.project !== null) {
-      const list = by.get(placedRow.project) ?? [];
+    } else if (projects && row.project !== null) {
+      const list = by.get(row.project) ?? [];
       list.push(row);
-      by.set(placedRow.project, list);
+      by.set(row.project, list);
     } else {
       loose.push(row);
     }
@@ -271,7 +269,7 @@ export function grouped(rows: readonly Row[], projects: boolean, when: When,
   if (loose.length) {
     groups.push({ label: projects ? NO_PROJECT : YOURS, project: null, moxi: false, rows: loose.sort(byName) });
   }
-  const off = (row: Row): number => (row.verdict.cause === "switched-off" ? 1 : 0);
+  const off = (row: Row): number => (placed(row).verdict.cause === "switched-off" ? 1 : 0);
   moxi.sort((a, b) => off(a) - off(b) || a.module.localeCompare(b.module) || byName(a, b));
   if (moxi.length) groups.push({ label: MOXI, project: null, moxi: true, rows: moxi });
   return { risen: up, groups };
