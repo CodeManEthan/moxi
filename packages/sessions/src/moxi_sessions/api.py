@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 14, the module other Moxi modules import
+"""sessions' interfaces 2 to 15, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -34,6 +34,11 @@ header with no recorded `cwd` gives its workspace root.
 Interface 14 is interface 13 plus `named_under`'s `exceptions` and `strict`, the
 variables a tool call changes (`changed_env`) and the loopback origin a text names
 (`find_loopback`).
+
+Interface 15 is interface 14 with no new name: an Antigravity prompt, answer, thought,
+tool call and tool output, which interface 13 gave as `unmapped` or not at all, come as
+`message`, `tool_call` and `tool_result` records, and a caller whose `kinds` names
+`unmapped` no longer gets them. Its requests are what they were.
 Every call of interface 7 behaves as it did for the other harnesses.
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
