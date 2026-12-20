@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The queue reads a round's folder once a tick, not several times for each job. With many
+  queued jobs of long rounds a tick took minutes, and nothing started until it ended.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
@@ -9,6 +11,9 @@
 - Muse launches on the `acp` target. `trust_cwd` and `disable_request_user_input` reach it
   there, and the new posture row `session_mode` sets when Muse asks before a tool runs. A
   row a harness's `acp` mode doesn't take is refused when you chose it.
+- A rotation entry's `fork_base` table may name a `model`. Jobs use only a base that
+  resolves to their model, and tables for different models keep separate base records,
+  demand, build budgets and failure latches.
 - OpenCode has an `acp` mode for turns' shared ACP host. It takes the launch directory and
   compaction control, preserves the person's OpenCode config environment for the host to
   resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags
