@@ -133,6 +133,11 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
                         help="never runs a harness's usage command, even when the newest "
                              "reading is stale")
     limits.add_argument("--json", action="store_true", help="print one JSON object")
+    account_rows = verbs.add_parser(
+        "accounts", help="read every account's sign-in and plan tier",
+        description="Read every account's sign-in on demand, then print its state and "
+                    "plan tier.")
+    account_rows.add_argument("--json", action="store_true", help="print one JSON object")
     _room_parser(verbs)
     _context_parser(verbs)
     _restart_parser(verbs)
@@ -144,6 +149,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     try:
         if parsed.verb == "limits":
             return _limits(parsed, prog)
+        if parsed.verb == "accounts":
+            return _accounts(parsed, prog)
         if parsed.verb == "room":
             return _room(parsed, prog)
         if parsed.verb == "context":
@@ -326,6 +333,45 @@ def _print_in_index(found: Any) -> None:
 
 
 # --- limits ---------------------------------------------------------------------------
+
+def _accounts(args: argparse.Namespace, prog: str) -> int:
+    from moxi.store import StoreTooNew
+
+    from . import accounts, signin
+
+    try:
+        found = accounts.all_accounts()
+        states = {result.usage_account_id: result
+                  for result in signin.refresh_all(force=True)}
+    except StoreTooNew as exc:
+        print(f"{prog} accounts: {exc}", file=sys.stderr)
+        return exc.exit_code
+    rows = []
+    for account in found:
+        status = states.get(account.id)
+        if status is None:
+            continue
+        row = {
+            "id": account.id,
+            "name": account.name,
+            "harness": account.harness,
+            "default": account.default,
+            "sign_in": status.as_dict(),
+            "configured_plan": None if account.plan is None else account.plan.as_dict(),
+        }
+        rows.append(row)
+    if args.json:
+        print(json.dumps({"accounts": rows}, indent=2))
+    else:
+        for row in rows:
+            status = states[row["id"]]
+            print(signin.words(status, name=f"{row['name']} ({row['id']}, {row['harness']})"))
+            plan = row["configured_plan"]
+            if (plan is not None and status.state == signin.SIGNED_IN
+                    and plan["tier"] is not None and status.tier is not None
+                    and plan["tier"] != status.tier):
+                print(f"  configured tier {plan['tier']} is not used")
+    return codes.OK
 
 def _limits(args: argparse.Namespace, prog: str, *, now: float | None = None) -> int:
     from moxi.store import StoreTooNew

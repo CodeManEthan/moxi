@@ -87,6 +87,10 @@ def run(*, dry_run: bool = False, now: float | None = None,
     """Run one notice pass. A dry run writes nothing and prints teller's preview."""
     now = time.time() if now is None else float(now)
     current = settings.current(env)
+    if not dry_run:
+        from . import signin
+
+        signin.refresh_all(now=now, force=False, env=env)
     rows = settings.notices(current)
     default_age = int(current["limits.max_age_s"])
     found_comms = _comms()

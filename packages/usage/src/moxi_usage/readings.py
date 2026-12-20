@@ -233,6 +233,33 @@ STEPS: Sequence[str] = (
       version_ok INTEGER,
       PRIMARY KEY (usage_account_id, harness));
     """,
+    """
+    CREATE TABLE signin_reads (
+      usage_account_id TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      observed_at REAL NOT NULL,
+      state TEXT NOT NULL,
+      tier TEXT,
+      provider_plan_id TEXT,
+      reason TEXT,
+      exit_code INTEGER,
+      PRIMARY KEY (usage_account_id, harness, observed_at));
+    CREATE TABLE account_signins (
+      usage_account_id TEXT PRIMARY KEY,
+      harness TEXT NOT NULL,
+      state TEXT NOT NULL,
+      observed_at REAL NOT NULL,
+      tier TEXT,
+      provider_plan_id TEXT,
+      reason TEXT,
+      exit_code INTEGER,
+      confirmed_tier TEXT,
+      confirmed_provider_plan_id TEXT,
+      pending_tier TEXT,
+      pending_provider_plan_id TEXT,
+      pending_at REAL,
+      last_tier_change REAL);
+    """,
 )
 
 _COLUMNS = ("harness", "limit_id", "window_minutes", "slot", "used_percent", "resets_at",
@@ -521,9 +548,12 @@ def sync_plan_epoch(conn: sqlite3.Connection, account: Any, detected: Any = None
     fingerprint closes it and starts another. An incomplete account with no detected
     plan has no epoch.
     """
+    from . import signin
     from .accounts import effective_plan
 
-    effective, mismatch = effective_plan(getattr(account, "plan", None), detected)
+    effective, mismatch = effective_plan(
+        getattr(account, "plan", None), detected,
+        signin.confirmed_plan(conn, account.id))
     if effective is None:
         return None, mismatch
     active = conn.execute(

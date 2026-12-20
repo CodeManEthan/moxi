@@ -227,7 +227,9 @@ under its mark, a window with no reading in the last `limits.history_days`, or a
 with no percent. A reading at or over its mark, with the reset still ahead, is no room
 however old it is.
 
-No marks is room. The reason is `no-rule`. A harness with no reader, or a main window
+Before marks are considered, a signed-out account has no room, with reason
+`signed-out`. An unknown sign-in changes nothing. Otherwise no marks is room, with
+reason `no-rule`. A harness with no reader, or a main window
 (`5h` or `7d`) its reader does not give, is no room. The reason is `no-reader`. A window
 such as `7d opus` or `60m` is read from the store, and with no reading the answer says
 the harness has not reported it in the history it keeps. `windows(harness)` names the
@@ -310,6 +312,17 @@ to Claude when the row omits it. Usage ignores `name`, `home`, `default`, and `h
 in that row because the core list decides them; `moxi doctor usage` names those keys as
 removable. Add and name an account in the core list, then add a usage row only when you
 want to configure its tier or window shape.
+
+For a harness that declares a sign-in status command, usage runs that command in each
+account's own environment. The notice tick reads it at most hourly;
+`moxi usage accounts` and `moxi doctor usage` read it on demand. A read has a 15-second
+deadline and is classed from the JSON it prints, not its exit code: a boolean false is
+signed out, true is signed in, and an absent or unreadable boolean, a missing binary, or
+a timeout is unknown. Usage keeps the last two results and the last confirmed tier
+change. A different tier changes the plan epoch only after two agreeing reads at least
+an hour apart. The sign-in supplies tier and provider plan id; configuration supplies
+windows when present, otherwise limits readings do. A configured tier that differs is
+shown but not used.
 
 Before the core list has a row for a harness, usage keeps reading its old account rows
 in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
@@ -833,6 +846,7 @@ until it has.
 
 ## Commands
 
+    moxi usage accounts [--json]
     moxi usage limits [--harness claude|codex] [--no-pull] [--json]
     moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
         [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
@@ -849,6 +863,10 @@ until it has.
 it resets, when it fills at the recent rate, and the age of the oldest reading on the line.
 The age counts from the last report of that reading's figures.
 `--no-pull` never asks Codex for a new reading.
+
+`accounts` reads every declared sign-in on demand and prints the state, tier, provider
+plan id, a pending tier confirmation, and a configured-tier mismatch. Its JSON answer
+also carries the confirmed tier, the pending candidate, and the last tier-change time.
 
 `room HARNESS` prints whether that harness has room under the marks you give, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there is

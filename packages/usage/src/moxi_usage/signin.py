@@ -1,0 +1,311 @@
+"""Account sign-in reads, their two-result history, and confirmed plan tier.
+
+A harness declares its status command and JSON fields in the core harness table. This
+module runs that command in one usage account's environment, reads stdout only, and
+keeps the account's two newest results in the limits store. A signed-in tier is
+confirmed immediately when the account has none; a different tier is confirmed only
+after two agreeing reads at least an hour apart.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from moxi import harnesses as core_harnesses
+
+from . import accounts, client, readings
+
+SIGNED_IN = "signed-in"
+SIGNED_OUT = "signed-out"
+UNKNOWN = "unknown"
+STATES = (SIGNED_IN, SIGNED_OUT, UNKNOWN)
+TIMEOUT_S = 15.0
+READ_EVERY_S = 3600.0
+CONFIRM_AFTER_S = 3600.0
+
+
+@dataclass(frozen=True, slots=True)
+class Result:
+    """One status command result and the tier state kept for its account."""
+
+    usage_account_id: str
+    harness: str
+    state: str
+    observed_at: float
+    tier: str | None = None
+    provider_plan_id: str | None = None
+    reason: str | None = None
+    exit_code: int | None = None
+    confirmed_tier: str | None = None
+    confirmed_provider_plan_id: str | None = None
+    pending_tier: str | None = None
+    pending_provider_plan_id: str | None = None
+    pending_at: float | None = None
+    last_tier_change: float | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        """JSON-ready fields, with no path, environment value, or command output."""
+        return {name: getattr(self, name) for name in self.__slots__}
+
+
+def refresh_all(*, now: float | None = None, force: bool = False, persist: bool = True,
+                env: Mapping[str, str] | None = None) -> list[Result]:
+    """Read every account whose shipped harness row declares a sign-in command.
+
+    Without ``force``, an account read less than an hour ago is returned as it stands.
+    An on-demand caller uses ``force=True``. One account's failure becomes its
+    ``unknown`` result and never stops the others.
+    """
+    when = time.time() if now is None else float(now)
+    return [refresh(account, now=when, force=force, persist=persist, env=env)
+            for account in accounts.all_accounts(env=env)
+            if _declaration(account.harness) is not None]
+
+
+def refresh(account: Any, *, now: float | None = None, force: bool = False,
+            persist: bool = True,
+            env: Mapping[str, str] | None = None) -> Result:
+    """Read and store one account's sign-in, or return its recent stored result."""
+    when = time.time() if now is None else float(now)
+    held = None if force and not persist else latest(account.id, env=env)
+    if not force and held is not None and when - held.observed_at < READ_EVERY_S:
+        return held
+    declaration = _declaration(account.harness)
+    if declaration is None:
+        result = Result(account.id, account.harness, UNKNOWN, when,
+                        reason=f"{account.harness} declares no sign-in status command")
+    else:
+        result = _run(account, declaration, now=when, env=env)
+    return _store(result, env=env) if persist else result
+
+
+def latest(usage_account_id: str, *, env: Mapping[str, str] | None = None,
+           ) -> Result | None:
+    """The last stored result for an account, without creating or migrating a store."""
+    from moxi.store import StoreError, StoreTooNew, connect
+
+    target = readings.path(env)
+    if not target.exists():
+        return None
+    try:
+        conn = connect(target, create=False)
+    except (StoreError, StoreTooNew):
+        return None
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version != len(readings.STEPS):
+            return None
+        row = conn.execute(
+            "SELECT usage_account_id, harness, state, observed_at, tier, "
+            "provider_plan_id, reason, exit_code, confirmed_tier, "
+            "confirmed_provider_plan_id, pending_tier, pending_provider_plan_id, "
+            "pending_at, last_tier_change FROM account_signins "
+            "WHERE usage_account_id = ?", (usage_account_id,)).fetchone()
+    finally:
+        conn.close()
+    return None if row is None else Result(*row)
+
+
+def history(usage_account_id: str, *, env: Mapping[str, str] | None = None,
+            ) -> tuple[Result, ...]:
+    """The account's two newest raw results, newest first."""
+    conn = readings.open_store(env)
+    try:
+        rows = conn.execute(
+            "SELECT usage_account_id, harness, state, observed_at, tier, "
+            "provider_plan_id, reason, exit_code FROM signin_reads "
+            "WHERE usage_account_id = ? ORDER BY observed_at DESC LIMIT 2",
+            (usage_account_id,)).fetchall()
+        return tuple(Result(*row) for row in rows)
+    finally:
+        conn.close()
+
+
+def confirmed_plan(conn: Any, usage_account_id: str) -> accounts.Plan | None:
+    """The confirmed sign-in tier in ``conn``, as a plan with no window facts."""
+    row = conn.execute(
+        "SELECT confirmed_tier, confirmed_provider_plan_id FROM account_signins "
+        "WHERE usage_account_id = ?", (usage_account_id,)).fetchone()
+    if row is None or row[0] is None:
+        return None
+    return accounts.Plan(str(row[0]), (), None if row[1] is None else str(row[1]),
+                         source="signin")
+
+
+def words(result: Result | None, *, name: str | None = None) -> str:
+    """One account's stored state in words for CLI, doctor, and the usage page."""
+    label = name or (result.usage_account_id if result is not None else "account")
+    if result is None:
+        return f"{label}: sign-in unknown (not read yet)"
+    if result.state == SIGNED_OUT:
+        return f"{label}: signed out"
+    if result.state == UNKNOWN:
+        return f"{label}: sign-in unknown ({result.reason or 'status could not be read'})"
+    tier = f", tier {result.tier}" if result.tier else ""
+    plan_id = (f", provider plan {result.provider_plan_id}"
+               if result.provider_plan_id else "")
+    pending = (f"; tier change to {result.pending_tier} awaits a second read"
+               if result.pending_tier else "")
+    return f"{label}: signed in{tier}{plan_id}{pending}"
+
+
+def _declaration(harness: str) -> core_harnesses.SigninStatus | None:
+    facts = core_harnesses.built_in().get(harness)
+    return None if facts is None else facts.signin_status
+
+
+def _account_env(account: Any, env: Mapping[str, str] | None) -> dict[str, str]:
+    effective = dict(os.environ if env is None else env)
+    selected = client.account_home(account.harness, account.id, env=env)
+    if selected.variable:
+        if selected.value is None:
+            effective.pop(selected.variable, None)
+        else:
+            effective[selected.variable] = selected.value
+    return effective
+
+
+def _run(account: Any, declaration: core_harnesses.SigninStatus, *, now: float,
+         env: Mapping[str, str] | None) -> Result:
+    effective = _account_env(account, env)
+    program = core_harnesses.binary(account.harness, effective)
+    if program is None:
+        return Result(account.id, account.harness, UNKNOWN, now,
+                      reason=f"{account.harness} binary was not found")
+    try:
+        completed = subprocess.run(
+            [program, *declaration.args], capture_output=True, check=False,
+            env=effective, text=True, timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return Result(account.id, account.harness, UNKNOWN, now,
+                      reason=f"sign-in status timed out after {TIMEOUT_S:g} s")
+    except OSError as exc:
+        return Result(account.id, account.harness, UNKNOWN, now,
+                      reason=f"sign-in status could not run: {exc}")
+    try:
+        data = json.loads(completed.stdout)
+    except (TypeError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        return Result(account.id, account.harness, UNKNOWN, now,
+                      reason="sign-in status printed no JSON object",
+                      exit_code=completed.returncode)
+    signed_in = data.get(declaration.signed_in)
+    if not isinstance(signed_in, bool):
+        return Result(account.id, account.harness, UNKNOWN, now,
+                      reason=f"sign-in status printed no boolean {declaration.signed_in}",
+                      exit_code=completed.returncode)
+    if not signed_in:
+        return Result(account.id, account.harness, SIGNED_OUT, now,
+                      exit_code=completed.returncode)
+    return Result(
+        account.id, account.harness, SIGNED_IN, now,
+        tier=_text(data.get(declaration.tier)),
+        provider_plan_id=_text(data.get(declaration.plan_id)),
+        exit_code=completed.returncode)
+
+
+def _text(value: Any) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _store(result: Result, *, env: Mapping[str, str] | None) -> Result:
+    from moxi.store import transaction
+
+    conn = readings.open_store(env)
+    try:
+        with transaction(conn):
+            conn.execute(
+                "INSERT OR REPLACE INTO signin_reads "
+                "(usage_account_id, harness, observed_at, state, tier, provider_plan_id, "
+                "reason, exit_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (result.usage_account_id, result.harness, result.observed_at,
+                 result.state, result.tier, result.provider_plan_id, result.reason,
+                 result.exit_code))
+            conn.execute(
+                "DELETE FROM signin_reads WHERE usage_account_id = ? AND harness = ? "
+                "AND observed_at NOT IN (SELECT observed_at FROM signin_reads "
+                "WHERE usage_account_id = ? AND harness = ? "
+                "ORDER BY observed_at DESC LIMIT 2)",
+                (result.usage_account_id, result.harness,
+                 result.usage_account_id, result.harness))
+            previous = conn.execute(
+                "SELECT confirmed_tier, confirmed_provider_plan_id, pending_tier, "
+                "pending_provider_plan_id, pending_at, last_tier_change "
+                "FROM account_signins WHERE usage_account_id = ?",
+                (result.usage_account_id,)).fetchone()
+            confirmed, confirmed_id, pending, pending_id, pending_at, changed_at = (
+                previous if previous is not None else (None,) * 6)
+            if result.state == SIGNED_IN and result.tier is not None:
+                candidate = (result.tier, result.provider_plan_id)
+                if confirmed is None:
+                    confirmed, confirmed_id = candidate
+                    changed_at = result.observed_at
+                    pending = pending_id = pending_at = None
+                elif candidate == (confirmed, confirmed_id):
+                    pending = pending_id = pending_at = None
+                elif (candidate == (pending, pending_id) and pending_at is not None
+                      and result.observed_at - pending_at >= CONFIRM_AFTER_S):
+                    confirmed, confirmed_id = candidate
+                    changed_at = result.observed_at
+                    pending = pending_id = pending_at = None
+                elif candidate != (pending, pending_id):
+                    pending, pending_id = candidate
+                    pending_at = result.observed_at
+            conn.execute(
+                "INSERT INTO account_signins "
+                "(usage_account_id, harness, state, observed_at, tier, provider_plan_id, "
+                "reason, exit_code, confirmed_tier, confirmed_provider_plan_id, "
+                "pending_tier, pending_provider_plan_id, pending_at, last_tier_change) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(usage_account_id) DO UPDATE SET harness = excluded.harness, "
+                "state = excluded.state, observed_at = excluded.observed_at, "
+                "tier = excluded.tier, provider_plan_id = excluded.provider_plan_id, "
+                "reason = excluded.reason, exit_code = excluded.exit_code, "
+                "confirmed_tier = excluded.confirmed_tier, "
+                "confirmed_provider_plan_id = excluded.confirmed_provider_plan_id, "
+                "pending_tier = excluded.pending_tier, "
+                "pending_provider_plan_id = excluded.pending_provider_plan_id, "
+                "pending_at = excluded.pending_at, "
+                "last_tier_change = excluded.last_tier_change",
+                (result.usage_account_id, result.harness, result.state,
+                 result.observed_at, result.tier, result.provider_plan_id,
+                 result.reason, result.exit_code, confirmed, confirmed_id,
+                 pending, pending_id, pending_at, changed_at))
+            try:
+                account = accounts.by_id(result.usage_account_id, env=env)
+            except ValueError:
+                account = None
+            if account is not None:
+                readings.sync_plan_epoch(conn, account, observed_at=result.observed_at)
+        held = latest(result.usage_account_id, env=env)
+        assert held is not None
+        return held
+    finally:
+        conn.close()
+
+
+__all__ = [
+    # keep-sorted start
+    "CONFIRM_AFTER_S",
+    "READ_EVERY_S",
+    "Result",
+    "SIGNED_IN",
+    "SIGNED_OUT",
+    "STATES",
+    "TIMEOUT_S",
+    "UNKNOWN",
+    "confirmed_plan",
+    "history",
+    "latest",
+    "refresh",
+    "refresh_all",
+    "words",
+    # keep-sorted end
+]
