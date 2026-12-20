@@ -2830,7 +2830,10 @@ with the stage, the build, the tip, its merge-base, the part, the run id, the ar
 code, duration and output file, the fingerprint, the settings and the `entry` only when
 the result's `run` is this call's id. A part started detached with this call's id is
 recorded as `precheck.started`; `--wait` reads it, and records its result only when its
-`run` is the started one's at the same tip, merge-base and fingerprint, and only once. A
+`run` is the started one's at the same tip, merge-base and fingerprint, and only once. An
+answer that nothing is owed is recorded as `precheck.done`, with the stage, the build, the
+tip, its merge-base, the fingerprint and this call's run id; `check_due` (interface 4)
+reads it. A
 result with no id or another one, a hand run of the command included, output that
 doesn't parse, a part the call didn't name or start, a run past its limit, an interrupt,
 and a tip or worktree that changed during the run record nothing.
@@ -4175,8 +4178,10 @@ false, `reason` is the first that applies, read in this order: `build-ended` (th
 has no open build), `check-passed-at-tip`, `check-failed-at-tip` (a run at the tip failed
 and none passed there), `check-not-ready` (`moxi rounds next` reads the check step as
 other than ready), `check-in-line` (a check of the stage waits in the machine's check
-line or holds a place of its lock) and `check-step-owned` (the check step has a worker
-record, a name or `queued`); `detail` says it in a line. `cwd` is the build's worktree,
+line or holds a place of its lock), `check-step-owned` (the check step has a worker
+record, a name or `queued`) and `precheck-owed` (the check table's `precheck` gate applies
+to the build, and no `precheck.done` stands at its tip under its merge-base with the
+target, whatever its fingerprint); `detail` says it in a line. `cwd` is the build's worktree,
 `lead` the round's lead and `tip` the branch's tip, each None where it can't be read;
 `run` is `{"n", "exit", "log"}` for the run an `-at-tip` reason names: its event number,
 its exit code (None for a run ended at its time limit) and its output file. It takes no

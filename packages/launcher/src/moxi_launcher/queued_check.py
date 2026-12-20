@@ -2,27 +2,36 @@
 
 A job whose round step (`round_step`, from `queue add --round/--stage/--step` or the
 pull) is a stage's `build` step and that ends `done` owes a reading: `settle` marks it
-(`queue_store.CHECK_OWED`), and the next tick reads it here, once. A job without a round
-step is never read as a build.
+(`queue_store.CHECK_OWED`), and the next tick reads it here, until it is decided, once. A
+job without a round step is never read as a build.
 
 The tick queues the stage's check only if no check of the stage's tip has run, is running
 or is arranged by anyone else. rounds answers the first part (its read API, interface 4,
 `check_due(round, stage)`): the check step ready, no run of any result at the tip, no
-ticket in the check line naming the stage, and no worker record on the step. The queue
-answers the last from its own jobs, read in the same transaction as the write: no job not
-ended is `--after` the build job, or carries the round step `{round, stage, step:
-"check"}`.
+ticket in the check line naming the stage, no worker record on the step, and no pre-check
+owed at the tip. The queue answers the last from its own jobs, read in the same
+transaction as the write: no job not ended waits on the build job through `--after`,
+directly or through other jobs, or carries the round step `{round, stage, step: "check"}`.
+
+**The wait for the pre-check.** Where the only thing left is the pre-check
+(`precheck-owed`), nothing is decided: the build keeps owing its reading, and rounds is
+asked again no sooner than `WAIT_READ_S` after it was last asked (`READ_AT`). Once per
+tip the build gets a `check-waits` event and the round's lead is told. The first answer
+that is anything else is decided as below.
 
 What it queues is one command job, `moxi rounds check ROUND B<n> --if-due`, in the
 stage's worktree, with that round step, telling the round's lead with `notify_on =
 "failed"`, holding its folder alone, in a chain of its own. The ended job's chain ends
 and is told as it would be without this.
 
-Each reading writes one event on the ended job: `check-queued`, naming the job it added,
+The decision writes one event on the ended job: `check-queued`, naming the job it added,
 or `check-not-queued`, naming the first reason none was. A build that ended `done` with a
 failed run already at its tip is told to the lead once per tip
 (`check-failed-at-tip`). Without rounds at interface 4 nothing is queued, and the event
 says so.
+
+A check queued here (`is_tick_check`) holds no other job: the tick lets a job `--after` it
+go on once it ended, whatever its end.
 """
 
 from __future__ import annotations
@@ -40,6 +49,14 @@ ROUNDS_INTERFACE = 4
 QUEUED = "check-queued"
 NOT_QUEUED = "check-not-queued"
 FAILED_AT_TIP = "check-failed-at-tip"
+WAITS = "check-waits"
+#: rounds' reason that leaves the reading to wait: the build's pre-check has not said
+#: nothing is owed at its tip.
+PRECHECK_OWED = "precheck-owed"
+#: The settings key of a build job whose reading waits: when rounds was last asked.
+READ_AT = "check_read_at"
+#: How long after that rounds is asked again, in seconds.
+WAIT_READ_S = 300
 #: The round steps read here.
 BUILD, CHECK = "build", "check"
 #: Who adds the check job.
@@ -76,10 +93,15 @@ def build_step(settings: Mapping[str, Any]) -> Mapping[str, Any] | None:
 
 def follow(conn, job: queue_store.Job, api: Any, *, at: datetime) -> str | None:
     """Read and write whether the stage's check follows the ended build `job`; the
-    tick's line for it, or None when another reading has already written it."""
+    tick's line for it, or None when another reading has already written it or rounds
+    said less than `WAIT_READ_S` ago that its pre-check is owed."""
+    if _read_lately(job, at):
+        return None
     mark = build_step(job.settings) or {}
     round_name, stage = str(mark.get("round") or ""), str(mark.get("stage") or "")
     due = _due(api, round_name, stage)
+    if due_reason(due) == PRECHECK_OWED:
+        return _wait(conn, job, due, round_name, stage, at=at)
 
     def decide(ended: queue_store.Job, open_jobs: list[queue_store.Job]):
         return _decide(conn, ended, open_jobs, due, round_name, stage)
@@ -95,6 +117,54 @@ def follow(conn, job: queue_store.Job, api: Any, *, at: datetime) -> str | None:
     if added is not None:
         return f"{job.job_id}: queued {added.job_id}, the check of {round_name} {stage}"
     return f"{job.job_id}: no check of {round_name} {stage} queued ({due_reason(due)})"
+
+
+def is_tick_check(job: queue_store.Job) -> bool:
+    """Whether `job` is a check the tick queued after a build. An `--again` copy of one is
+    its copier's, and is not."""
+    mark = job.settings.get(round_step.ROUND_STEP)
+    return (job.is_command and job.actor == BY and isinstance(mark, Mapping)
+            and mark.get("step") == CHECK)
+
+
+def _read_lately(job: queue_store.Job, at: datetime) -> bool:
+    """Whether rounds was asked about `job`'s waiting reading within `WAIT_READ_S`."""
+    read_at = job.settings.get(READ_AT)
+    if not isinstance(read_at, str):
+        return False
+    try:
+        since_s = (at - store.parse_time(read_at)).total_seconds()
+    except ValueError:
+        return False
+    return 0 <= since_s < WAIT_READ_S
+
+
+def _wait(conn, job: queue_store.Job, due: Mapping[str, Any], round_name: str, stage: str,
+          *, at: datetime) -> str | None:
+    """Leave the reading of `job` owed until its pre-check is done: keep when rounds was
+    asked and, once per tip, an event and its notice to the round's lead."""
+    now = queue_store.get(conn, job.seq)
+    if now is None or now.settings.get(queue_store.CHECK_OWED) is not True:
+        return None
+    tip, lead = str(due.get("tip") or ""), due.get("lead")
+    key = f"{WAITS}:{job.seq}:{tip}"
+    text = (f"{round_name} {stage}: its build ended; the queue's check waits for a "
+            f"pre-check pass at its tip {tip[:12]}: run moxi rounds precheck {round_name} "
+            f"{stage} until it says nothing is owed. A chain of your own stands it aside "
+            f"when its first job is --after {job.job_id}.")
+    stamp = store.stamp(at)
+    written = queue_store.update(
+        conn, job.seq, expect=("done",), at=stamp,
+        settings={**now.settings, READ_AT: stamp},
+        events=[queue_store.NewEvent(WAITS, {"round": round_name, "stage": stage,
+                                             "tip": due.get("tip"),
+                                             "detail": due.get("detail")}, once_key=key),
+                queue_store.NewEvent("notice", {"to": [lead] if lead else [],
+                                                "text": text},
+                                     once_key=f"notice:{key}")])
+    if written is None:
+        return None
+    return f"{job.job_id}: the check of {round_name} {stage} waits for its pre-check"
 
 
 def due_reason(due: Mapping[str, Any]) -> str:
@@ -126,7 +196,7 @@ def _decide(conn, ended: queue_store.Job, open_jobs: Sequence[queue_store.Job],
         notices = (_failed_at_tip(due, round_name, stage)
                    if due.get("reason") == FAILED_AT_TIP else [])
         return None, queue_store.NewEvent(NOT_QUEUED, detail), notices
-    arranged = _arranged(ended, open_jobs, round_name, stage)
+    arranged = _arranged(conn, ended, open_jobs, round_name, stage)
     if arranged is not None:
         reason, words = arranged
         return None, queue_store.NewEvent(NOT_QUEUED, {**base, "reason": reason,
@@ -140,22 +210,47 @@ def _decide(conn, ended: queue_store.Job, open_jobs: Sequence[queue_store.Job],
         queue_store.NewEvent(QUEUED, base), []
 
 
-def _arranged(ended: queue_store.Job, open_jobs: Sequence[queue_store.Job],
+def _arranged(conn, ended: queue_store.Job, open_jobs: Sequence[queue_store.Job],
               round_name: str, stage: str) -> tuple[str, str] | None:
     """The first job not ended that arranges the check already, as a reason and its
-    words: one `--after` the build job, or one carrying the stage's check step."""
+    words: one that waits on the build job through `--after`, directly or through other
+    jobs, or one carrying the stage's check step."""
     for other in open_jobs:
-        if other.seq == ended.seq:
-            continue
-        for binding in other.settings.get("after") or ():
-            seq, dep = binding.get("seq"), str(binding.get("id") or "")
-            if seq == ended.seq or (seq is None and dep.lower() == ended.job_id.lower()):
-                return JOB_AFTER, f"{other.job_id} waits --after {ended.job_id}"
+        through = _links_to(conn, other, ended)
+        if through is not None:
+            by_way = f", through {', '.join(through)}," if through else ""
+            return JOB_AFTER, f"{other.job_id} waits{by_way} --after {ended.job_id}"
     for other in open_jobs:
         mark = other.settings.get(round_step.ROUND_STEP)
         if isinstance(mark, Mapping) and mark.get("round") == round_name \
                 and mark.get("stage") == stage and mark.get("step") == CHECK:
             return JOB_CHECKS, f"{other.job_id} carries the check step of {stage}"
+    return None
+
+
+def _links_to(conn, job: queue_store.Job, ended: queue_store.Job) -> list[str] | None:
+    """The ids of the jobs between `job` and `ended` on the shortest way its `after`
+    bindings lead there, through jobs in any state, in order from `job`: empty when `job`
+    itself is `--after` it, None when no way leads there."""
+    if job.seq == ended.seq:
+        return None
+    seen = {job.seq}
+    reached: list[tuple[queue_store.Job, list[str]]] = [(job, [])]
+    for here, through in reached:
+        for binding in here.settings.get("after") or ():
+            seq, dep_id = binding.get("seq"), str(binding.get("id") or "")
+            if seq == ended.seq or (seq is None
+                                    and dep_id.lower() == ended.job_id.lower()):
+                return through
+            if seq is not None:
+                dep = queue_store.get(conn, seq)
+            else:
+                # Added before the job it names, and bound at the next pick; a binding
+                # that keeps an `end` names a job swept since.
+                dep = None if binding.get("end") else queue_store.find(conn, dep_id)
+            if dep is not None and dep.seq not in seen:
+                seen.add(dep.seq)
+                reached.append((dep, [*through, dep.job_id]))
     return None
 
 
@@ -207,11 +302,16 @@ __all__ = [
     "NOT_QUEUED",
     "NO_ROUNDS",
     "NO_WORKTREE",
+    "PRECHECK_OWED",
     "QUEUED",
+    "READ_AT",
     "ROUNDS_INTERFACE",
     "ROUNDS_REFUSED",
+    "WAITS",
+    "WAIT_READ_S",
     "build_step",
     "due_reason",
     "follow",
+    "is_tick_check",
     "rounds_api",
 ]

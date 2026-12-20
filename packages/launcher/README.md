@@ -2375,7 +2375,7 @@ The settings, each a flag of `queue add`:
 | `--cwd DIR`, `--add-dir DIR` | the preset's place, none | the working folder, and more folders the session may reach |
 | `--target headless\|slot` | the rotation entry's | `terminal` is refused (`no-terminal`): the tick that starts a job has none |
 | `--work W` | `build` | a label: `build`, `check`, `recheck`, `draft`, `bookkeeping`, `trial`, or a name of your own; a rotation entry takes only the work it accepts |
-| `--after ID` | none | launch only once that job ended `done` (repeatable); bound at add to the job holding the id then |
+| `--after ID` | none | launch only once that job ended `done` (repeatable), or ended at all for a check the tick queued after a build; bound at add to the job holding the id then |
 | `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve. A ref may not start with `-`. With `--cwd`, the folder must be in a git repository (`pre-merge-needs-git`); with no `--cwd` the folder is known only at the pick, where one outside git fails the job `pre-merge-failed` |
 | `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
 | `--chain C` | the job's id | the chain name its notices carry (`queue: C: ...`) |
@@ -2430,12 +2430,13 @@ new brief. A brief whose bytes changed after the step was marked is refused
 nothing.
 
 A job whose round step is a stage's `build` step (any role) and that ends `done` is read
-once at the next tick: the queue's check of the stage follows it only if no check of the
+at the next tick: the queue's check of the stage follows it only if no check of the
 stage's tip has run, is running or is arranged by anyone else. rounds answers the first
 part (its read API interface 4, `check_due`): the check step ready in `moxi rounds next`,
-no run of any result at the tip, no ticket in the check line naming the stage, and no
-worker record on the step. The queue answers the rest from its own jobs: no job not
-ended is `--after` the build job or carries the stage's check step. When all hold, the
+no run of any result at the tip, no ticket in the check line naming the stage, no
+worker record on the step, and no pre-check owed at the tip. The queue answers the rest
+from its own jobs: no job not ended waits on the build job through `--after`, directly or
+through other jobs, or carries the stage's check step. When all hold, the
 tick adds one command job, `moxi rounds check ROUND B<n> --if-due`, in the stage's
 worktree, with the round step `{round, stage, step: "check"}`, `--one-per folder`,
 `--notify` the round's lead with `--notify-on failed`, in a chain of its own; the build
@@ -2446,9 +2447,21 @@ job's chain ends and is told as it would be without it. The build job gets one e
 `no-rounds`, `rounds-refused`), which `queue show` lists. A build that ends `done` with a
 failed run already at its tip tells the round's lead once per tip (`check-failed-at-tip`):
 `ROUND B<n>: its build ended, but the check at its tip TIP failed (exit N): LOG`, or
-`was ended at its time limit` in place of `failed (exit N)` for a run that hit it. A chain
-that should wait on the check uses `--after` the job `check-queued` names. A job without a
+`was ended at its time limit` in place of `failed (exit N)` for a run that hit it. A job without a
 round step is never read as a build, and without rounds nothing is queued.
+
+Where only the build's pre-check is still owed (rounds' `precheck-owed`: the project's
+check table names a pre-check, and none has said nothing is owed at the tip), the reading
+waits, and rounds is asked again every 5 minutes until it answers anything else. Once per
+tip the build job gets a `check-waits` event and the round's lead is told to run `moxi
+rounds precheck ROUND B<n>` until it says nothing is owed.
+
+A chain that owns the check binds its first job `--after` the build job, and the tick
+queues none. A chain that should wait on the tick's check uses `--after` the job
+`check-queued` names: its job waits until that check has ended, then goes on whatever the
+end, since a check the tick queued holds no job. After one that failed or was removed the
+job is told so once. A job `--after` any other job, an `--again` copy of the tick's check
+included, launches only once that job ended `done`.
 
 ### Command jobs
 
@@ -2909,8 +2922,8 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
 
 1. settles each run that ended and was not settled by its waiter, and, with the switch
    on, launches again, with the same request id, a job whose launch never got its row;
-   then reads, once, for each job of a stage's build step that ended `done`, whether the
-   stage's check follows it (see "A round's step");
+   then reads, for each job of a stage's build step that ended `done`, whether the
+   stage's check follows it, again while its pre-check is owed (see "A round's step");
 2. sweeps ended jobs past `queue.keep_days` and sends the notices not yet sent;
 3. with the switch on, picks: `continuing` jobs first, then waiting ones. Within each
    group, ranked jobs come first by rank, then unranked jobs in added order. A command

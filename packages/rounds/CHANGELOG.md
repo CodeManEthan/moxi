@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi rounds precheck` records a nothing-owed answer as `precheck.done`, and `check_due`
+  reads a build whose pre-check has not said nothing is owed at its tip as
+  `precheck-owed`.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.

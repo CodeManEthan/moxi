@@ -317,6 +317,12 @@ TYPES = _types(
               ("stage", "build", "commit", "merge_base", "part", "fingerprint", "run"),
               required=("stage", "build", "commit", "merge_base", "part", "fingerprint",
                         "run")),
+    # The command of a build's pre-check said nothing is owed: the stage, the build, the
+    # tip and its merge-base, the settings fingerprint it was asked under and the run id
+    # of the call that asked.
+    EventType("precheck.done",
+              ("stage", "build", "commit", "merge_base", "fingerprint", "run"),
+              required=("stage", "build", "commit", "merge_base", "fingerprint", "run")),
     # The agent of an act (a claim, or a commission's `started_in`) was settled: the
     # act's id and the agent whose own record held the act's call result, its id as
     # that record names it, None for the session's main loop.

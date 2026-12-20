@@ -14,8 +14,8 @@ from moxi import modules
 from test_check_slots import refuse_holder_reads
 
 from moxi_rounds import (api, check_line, checking, commissioning, dropping, freezing,
-                         leads, log, opening, paths, places, step_launch, step_workers,
-                         verdicts)
+                         leads, log, opening, paths, places, prechecking, ruling,
+                         step_launch, step_workers, verdicts)
 from moxi_rounds.errors import BadArgument, NoRound, Refused
 
 ROUND = "proj-a/a-round"
@@ -350,7 +350,7 @@ def test_check_due_reads_due_with_the_worktree_the_lead_and_the_tip_and_writes_n
 def test_check_due_names_its_reasons_in_their_order():
     assert step_launch.DUE_REASONS == (
         "build-ended", "check-passed-at-tip", "check-failed-at-tip", "check-not-ready",
-        "check-in-line", "check-step-owned")
+        "check-in-line", "check-step-owned", "precheck-owed")
 
 
 def test_check_due_reads_build_ended_for_a_stage_with_no_open_build(project_env, capsys):
@@ -480,6 +480,110 @@ def test_check_due_gives_the_first_reason_that_applies(checked_build, tmp_path):
         assert api.check_due(ROUND, "B1")["reason"] == "check-failed-at-tip"
     finally:
         check_line.leave(lock, ticket)
+
+
+@pytest.fixture
+def gated(checked_build, write_config):
+    """`checked_build` in a project whose check table names the pre-check; calling it
+    writes the config again with `extra` in the check table and `project` beside it."""
+
+    def configure(extra: str = "", project: str = "") -> None:
+        words = json.dumps(shlex.join(CHECK_OK))
+        write_config('[models]\nfirst = "model-one"\nsecond = "model-two"\n'
+                     f'third = "model-three"\n[projects.proj-a]\n{project}'
+                     f"check = {{ command = {words}, precheck = {words}, "
+                     f"precheck_run = {words}, settings = {words}{extra} }}\n")
+
+    configure()
+    return configure
+
+
+def precheck_event(path: Path, kind: str, commit: str, merge_base: str, **more) -> None:
+    """Record a pre-check event of B1's build, as rounds records one."""
+    made = next(one for one in log.read(path) if one["type"] == "build.commissioned")
+    log.append(path, kind, {"stage": "B1", "build": made["n"], "commit": commit,
+                            "merge_base": merge_base, "fingerprint": "a" * 64,
+                            "run": "b" * 16, **more}, by="coder")
+
+
+def test_check_due_reads_precheck_owed_until_an_answer_at_the_tip_says_nothing_is(
+        checked_build, gated, project_env, tmp_path):
+    git_repo, _notes_dir = project_env
+    path, worktree, tip = checked_build
+    base = git_repo.rev("main")
+    precheck_event(path, prechecking.RAN, tip, base, part="static:tags",
+                   entry={"ok": True})
+    before = snapshot(tmp_path)
+
+    found = api.check_due(ROUND, "B1")
+
+    assert snapshot(tmp_path) == before
+    assert reason_of(found) == (False, "precheck-owed")
+    assert found["detail"] == (
+        f"no pre-check of B1 says nothing is owed at its tip {tip[:12]}: moxi rounds "
+        f"precheck {ROUND} B1 until it says so")
+    assert (found["tip"], found["cwd"], found["lead"]) == (tip, str(worktree), "proj-lead")
+
+    precheck_event(path, prechecking.DONE, tip, base)
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+    # A commit on the branch is a tip no answer covers.
+    git_repo.git("-C", str(worktree), "commit", "--allow-empty", "-m", "a fix")
+    tip = git_repo.rev("work")
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "precheck-owed")
+    precheck_event(path, prechecking.DONE, tip, base)
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+    # The target merged in gives another tip and another merge-base.
+    git_repo.commit("target.txt", "the target moved")
+    git_repo.git("-C", str(worktree), "merge", "--no-edit", "main")
+    tip = git_repo.rev("work")
+    precheck_event(path, prechecking.DONE, tip, base)
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "precheck-owed")
+    precheck_event(path, prechecking.DONE, tip, git_repo.rev("main"))
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+
+def test_check_due_reads_no_precheck_owed_where_no_gate_applies(
+        checked_build, gated, project_env):
+    git_repo, _notes_dir = project_env
+    _path, _worktree, tip = checked_build
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "precheck-owed")
+
+    gated(f', precheck_from = "{git_repo.rev("main")}"')
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "precheck-owed")
+    # The merge-base is before the commit the pre-check starts from.
+    gated(f', precheck_from = "{tip}"')
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+    # A commit git doesn't have: the check would refuse.
+    gated(f', precheck_from = "{"1" * 40}"')
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "precheck-owed")
+
+    gated()
+    ruling.rule(ROUND, item="skip-precheck:B1", record="comms:1234567", by="planner")
+    assert reason_of(api.check_due(ROUND, "B1")) == (True, None)
+
+
+def test_a_build_checked_elsewhere_owes_no_precheck(checked_build, gated):
+    from moxi_rounds import builds, settings, state
+
+    path, _worktree, tip = checked_build
+    folded = state.fold(log.read(path))
+    build = builds.current(folded, "B1")
+    assert prechecking.owed(folded, build, settings=settings.load(), tip=tip)
+
+    gated(extra=', scoped = "make check --base {base}"',
+          project='land = "queue"\ncheck_by = "ci"\nci = { workflows = ["ci.yml"], '
+                  'build_workflows = ["check.yml"], local = "none", remote = "origin", '
+                  'ref = "ci/{branch}" }\n')
+
+    assert not prechecking.owed(folded, build, settings=settings.load(), tip=tip)
+
+
+def test_an_owned_check_step_reads_before_an_owed_precheck(checked_build, gated):
+    step_workers.mark(ROUND, "check", stage="B1", worker="checker-1", by="planner")
+
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "check-step-owned")
 
 
 def test_check_due_refuses_bad_arguments_and_unknown_rounds(checked_build):

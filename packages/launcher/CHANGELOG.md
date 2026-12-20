@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The check the tick queues after a build waits until rounds reads its pre-check passed at
+  the tip, stands aside for a chain bound after the build through any of its jobs, and
+  never holds a job bound after it once it fails.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and

@@ -45,6 +45,8 @@ read and to append:
    call's id is appended as `precheck.started`. Under `wait`, an ended part's result
    is appended only when its `run` is the `run` of a `precheck.started` of that part
    at `T`, `B` and the fingerprint, and no `precheck.ran` carries that id already. A
+   null `part` on exit 0, the command saying nothing is owed, is appended as
+   `precheck.done` with this call's id; under `wait` it refuses instead. A
    result with any other id, output that doesn't parse, and a `part` the call didn't
    name (or, under `wait`, didn't start) record nothing and refuse. A run the caller
    interrupts, and one past its limit, record nothing.
@@ -59,6 +61,11 @@ under one merge-base and one fingerprint, in the log's order; `handed` gives eac
 `entry` with `commit` and `base` set from the event. A later event of the same part
 supersedes an earlier one for the command that judges them, not here: every event stays
 in the log.
+
+**Whether it is still owed.** `done_at` gives the `precheck.done` events of a build at one
+tip under one merge-base, and `owed` whether a check of the build at a tip has a gate and
+no such event stands there: what `check_due` reads, with no command of the project run and
+no fingerprint compared.
 """
 
 from __future__ import annotations
@@ -76,7 +83,7 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import builds, checking, folders, gitreads, paths, places, write
+from . import builds, checking, folders, gitreads, paths, places, skips, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -88,6 +95,8 @@ RUN_ENV = "MOXI_ROUNDS_PRECHECK_RUN"
 RAN = "precheck.ran"
 #: The record of a part rounds started that runs on detached.
 STARTED = "precheck.started"
+#: The record of the part's command saying nothing is owed at a tip.
+DONE = "precheck.done"
 #: The name of a part's output file in the build's scratch folder, by its number.
 OUTPUT = "precheck-{n}.log"
 #: The time limit of the settings command, in seconds.
@@ -209,6 +218,42 @@ def started(state: states.State, build: builds.Build, *, tip: str, merge_base: s
     return [event for event in _of_build(state, build, STARTED)
             if event.get("commit") == tip and event.get("merge_base") == merge_base
             and event.get("fingerprint") == fingerprint and event.get("part") == part]
+
+
+def done_at(state: states.State, build: builds.Build, *, tip: str,
+            merge_base: str) -> list[dict]:
+    """The `precheck.done` events of the build `build` at `tip` under `merge_base`, under
+    any settings fingerprint, in the log's order."""
+    return [event for event in _of_build(state, build, DONE)
+            if event.get("commit") == tip and event.get("merge_base") == merge_base]
+
+
+def owed(state: states.State, build: builds.Build, *, settings, tip: str | None) -> bool:
+    """Whether a check of the build `build` at `tip` has a pre-check's gate, and no
+    `precheck.done` stands there under its merge-base with the target's head. No gate
+    applies where the repo's check table names no `precheck`, the build is checked
+    elsewhere, a skip of its pre-check stands, or its merge-base is before
+    `precheck_from`. True also where the check would refuse: a merge-base that is not one
+    commit, and a `precheck_from` or a repo git can't read. Runs no command of the
+    project."""
+    table = own.build_setting(settings, build.repo, "check")
+    if (not isinstance(table, Mapping) or not isinstance(table.get("precheck"), str)
+            or checking.checked_elsewhere(settings, build.repo)
+            or skips.precheck_skipped(state, build.stage) is not None):
+        return False
+    try:
+        _key, root = folders.root(build.repo)
+        git = Git(root)
+        target_head = git.branch(build.target)
+        bases = (() if tip is None or target_head is None
+                 else git.merge_bases(tip, target_head))
+        if len(bases) != 1:
+            return True
+        if not applies(git, table.get("precheck_from"), bases[0]):
+            return False
+    except RoundsError:
+        return True
+    return not done_at(state, build, tip=tip, merge_base=bases[0])
 
 
 def handed(events: Iterable[Mapping]) -> list[dict]:
@@ -587,7 +632,10 @@ def _event(view, before: _Look, result: _Result, *, name: str, stage: str, asked
         if code != PASSED or asked == WAIT:
             raise Refused([unread])
         ran()
-        return None
+        return write.Entry(DONE, {
+            "stage": stage, "build": before.build.n, "commit": before.tip,
+            "merge_base": before.merge_base, "run": result.run,
+            "fingerprint": result.settings.fingerprint})
     if not isinstance(part, str) or asked not in (NEXT, WAIT) and part != asked:
         raise Refused([unread])
     entry = found.get("entry")
@@ -647,7 +695,7 @@ def _moved(before: _Look, *, again: str) -> list[Unmet]:
     return unmet
 
 
-__all__ = ["RUN_ENV", "RAN", "STARTED", "OUTPUT", "SETTINGS_TIMEOUT_S", "NEXT", "WAIT",
+__all__ = ["RUN_ENV", "RAN", "STARTED", "DONE", "OUTPUT", "SETTINGS_TIMEOUT_S", "NEXT", "WAIT",
            "PART_FIELD", "PASSED", "FAILED", "NOT_RUN", "DETACHED", "Settings",
            "fingerprint", "settings_of", "read_settings", "last_line", "last_object",
-           "applies", "kept", "started", "handed", "stdin_of", "fill", "Ran", "precheck"]
+           "applies", "kept", "started", "done_at", "owed", "handed", "stdin_of", "fill", "Ran", "precheck"]

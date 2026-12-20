@@ -1,12 +1,13 @@
-"""The check that follows a stage's build: a build job that ends `done` is read once by
-the tick, which queues one `moxi rounds check ... --if-due` command job when rounds reads
-the check due and no job of the queue arranges it already; each reason none is queued;
-the failed run at the tip told to the lead once; the build's own end told as before; and
-the queued check's ends told by `notify_on`."""
+"""The check that follows a stage's build: a build job that ends `done` is read by the
+tick, which queues one `moxi rounds check ... --if-due` command job when rounds reads the
+check due and no job of the queue arranges it already; the reading that waits for the
+build's pre-check; each reason none is queued; the failed run at the tip told to the lead
+once; the build's own end told as before; the queued check's ends told by `notify_on`;
+and the jobs after it going on whatever its end."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -134,9 +135,9 @@ def add_plain(brief, tmp_path, job_id: str, **flags) -> queue_store.Job:
     return find(job_id)
 
 
-def run_tick(rounds, check, teller=None):
+def run_tick(rounds, check, teller=None, at=None):
     return tick.tick(room_api=Usage(), teller=teller, launch=Launcher(), rounds_api=rounds,
-                     check_api=check)
+                     check_api=check, at=at)
 
 
 def running(brief, tmp_path, rounds, check, job_id: str = "b") -> queue_store.Job:
@@ -302,6 +303,148 @@ def test_a_job_after_another_job_does_not_stand_the_check_aside(brief, tmp_path,
     assert len(checks_added()) == 1
 
 
+def precheck_owed(check: CheckDue, tip: str = TIP) -> None:
+    check.not_due(queued_check.PRECHECK_OWED)
+    check.answer["tip"] = tip
+
+
+def check_due(check: CheckDue) -> None:
+    check.answer.update(due=True, reason=None, detail=None)
+
+
+def test_no_check_is_queued_until_the_builds_pre_check_passes(brief, tmp_path, rounds,
+                                                              check):
+    job = running(brief, tmp_path, rounds, check)
+    precheck_owed(check)
+    end_row(job.request_id, 0)
+    teller = Teller()
+    start = datetime.now(timezone.utc)
+    done = run_tick(rounds, check, teller=teller, at=start)
+
+    assert checks_added() == []
+    build = find("b")
+    assert build.settings[queue_store.CHECK_OWED] is True
+    assert build.settings[queued_check.READ_AT] == store.stamp(start)
+    [waits] = events("b", queued_check.WAITS)
+    assert waits.detail == {"round": "p/r", "stage": "B2", "tip": TIP,
+                            "detail": "precheck-owed in a line"}
+    told = (f"p/r B2: its build ended; the queue's check waits for a pre-check pass at its "
+            f"tip {TIP[:12]}: run moxi rounds precheck p/r B2 until it says nothing is "
+            "owed. A chain of your own stands it aside when its first job is --after b.")
+    assert sorted((to[0], text) for _, to, text in teller.sent) == [
+        (LEAD, told), (LEAD, "queue: b: b ended done.")]
+    assert events("b", queued_check.NOT_QUEUED) == []
+    assert "b: the check of p/r B2 waits for its pre-check" in done.lines
+
+    # Within WAIT_READ_S rounds is not asked again.
+    soon = start + timedelta(seconds=queued_check.WAIT_READ_S - 1)
+    run_tick(rounds, check, teller=teller, at=soon)
+    assert len(check.asked) == 1
+
+    # After it, it is: still owed at the same tip tells nothing new, a new tip does.
+    later = start + timedelta(seconds=queued_check.WAIT_READ_S)
+    run_tick(rounds, check, teller=teller, at=later)
+    assert len(check.asked) == 2 and len(events("b", queued_check.WAITS)) == 1
+    precheck_owed(check, tip="f" * 40)
+    later += timedelta(seconds=queued_check.WAIT_READ_S)
+    run_tick(rounds, check, teller=teller, at=later)
+    assert [e.detail["tip"] for e in events("b", queued_check.WAITS)] == [TIP, "f" * 40]
+    assert len(teller.sent) == 3 and "f" * 12 in teller.sent[-1][2]
+
+    check_due(check)
+    later += timedelta(seconds=queued_check.WAIT_READ_S)
+    run_tick(rounds, check, teller=teller, at=later)
+    [added] = checks_added()
+    assert len(events("b", queued_check.QUEUED)) == 1
+    assert queue_store.CHECK_OWED not in find("b").settings
+    run_tick(rounds, check, at=later + timedelta(seconds=queued_check.WAIT_READ_S))
+    assert len(check.asked) == 4 and checks_added() == [find(added.job_id)]
+
+
+def test_a_stale_reading_of_a_decided_build_does_not_make_it_wait(brief, tmp_path, rounds,
+                                                                  check):
+    job = running(brief, tmp_path, rounds, check)
+    end_row(job.request_id, 0)
+    owed = settle_by_waiter("b")
+    run_tick(rounds, check)
+    precheck_owed(check)
+    conn = store.connect()
+    try:
+        assert queued_check.follow(conn, owed, check,
+                                   at=datetime.now(timezone.utc)) is None
+    finally:
+        conn.close()
+    assert queue_store.CHECK_OWED not in find("b").settings
+    assert events("b", queued_check.WAITS) == []
+
+
+def test_a_reason_read_after_the_wait_is_decided_and_ends_it(brief, tmp_path, rounds, check):
+    job = running(brief, tmp_path, rounds, check)
+    precheck_owed(check)
+    end_row(job.request_id, 0)
+    start = datetime.now(timezone.utc)
+    run_tick(rounds, check, at=start)
+    check.not_due("check-step-owned")
+    run_tick(rounds, check, at=start + timedelta(seconds=queued_check.WAIT_READ_S))
+    assert checks_added() == []
+    [not_queued] = events("b", queued_check.NOT_QUEUED)
+    assert not_queued.detail["reason"] == "check-step-owned"
+    assert queue_store.CHECK_OWED not in find("b").settings
+
+
+def test_an_again_copy_of_a_build_that_waited_is_read_at_its_own_end(brief, tmp_path, rounds,
+                                                                     check):
+    job = running(brief, tmp_path, rounds, check)
+    precheck_owed(check)
+    end_row(job.request_id, 0)
+    start = datetime.now(timezone.utc)
+    run_tick(rounds, check, at=start)
+    queue.add(queue.Asked(caller_cwd=str(tmp_path), job_id="b-2", again="b"))
+    run_tick(rounds, check, at=start)
+    end_row(find("b-2").request_id, 0)
+    check_due(check)
+    run_tick(rounds, check, at=start + timedelta(seconds=1))
+    assert queued_check.READ_AT not in find("b-2").settings
+    assert len(events("b-2", queued_check.QUEUED)) == 1
+
+
+def command(tmp_path, job_id: str, *after: str) -> None:
+    """Queue a command job in a folder of its own; the `started` fixture runs none."""
+    work_dir = tmp_path / "work" / job_id
+    work_dir.mkdir(parents=True)
+    queue.add(queue.Asked(command=True, argv=("true",), caller_cwd=str(tmp_path),
+                          cwd=str(work_dir), job_id=job_id, after=after))
+
+
+def end_job(job_id: str, state: str) -> None:
+    conn = store.connect()
+    try:
+        assert queue_store.update(conn, find(job_id).seq, state=state) is not None
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("order", [("kpre", "chk"), ("chk", "kpre")],
+                         ids=["bound-at-add", "named-before-it-was-added"])
+def test_a_chain_bound_after_the_build_while_its_reading_waits_stands_the_check_aside(
+        brief, tmp_path, rounds, check, order):
+    job = running(brief, tmp_path, rounds, check)
+    precheck_owed(check)
+    end_row(job.request_id, 0)
+    start = datetime.now(timezone.utc)
+    run_tick(rounds, check, at=start)
+    after = {"kpre": "b", "chk": "kpre"}
+    for one in order:
+        command(tmp_path, one, after[one])
+    end_job("kpre", "done")
+    check_due(check)
+    run_tick(rounds, check, at=start + timedelta(seconds=queued_check.WAIT_READ_S))
+    assert checks_added() == []
+    [not_queued] = events("b", queued_check.NOT_QUEUED)
+    assert not_queued.detail["reason"] == queued_check.JOB_AFTER
+    assert not_queued.detail["detail"] == "chk waits, through kpre, --after b"
+
+
 def test_a_failed_build_queues_none(brief, tmp_path, rounds, check):
     job = running(brief, tmp_path, rounds, check)
     end_row(job.request_id, 3)
@@ -452,21 +595,77 @@ def test_the_queued_checks_end_is_told_by_notify_on(brief, tmp_path, rounds, che
     assert [to for _, to, text in teller.sent if added.job_id in text] == told
 
 
-@pytest.mark.parametrize(("status", "then"), [
-    (0, ("running", None)),
-    (1, ("waiting", "after-failed {job}")),
-])
-def test_a_job_after_the_queued_check_runs_or_is_held_as_after_that_run(
-        brief, tmp_path, rounds, check, status, then):
+def released(job_id: str) -> list[str]:
+    return [e.detail["text"] for e in events(job_id, "notice")
+            if e.once_key.startswith("after-released:")]
+
+
+@pytest.mark.parametrize("end", ["done", "failed", "removed"])
+def test_a_job_after_the_queued_check_waits_for_its_end_and_goes_on_whatever_it_is(
+        brief, tmp_path, rounds, check, end):
     added = queued_check_job(brief, tmp_path, rounds, check)
     add_plain(brief, tmp_path, "next", after=(added.job_id,))
     run_tick(rounds, check)
     assert (find("next").state, find("next").reason) == ("waiting", f"after {added.job_id}")
-    settle_check(added, status, Teller())
+    teller = Teller()
+    if end == "removed":
+        queue.remove(added.job_id)
+    else:
+        settle_check(added, 0 if end == "done" else 1, teller)
     run_tick(rounds, check)
-    state, reason = then
-    assert (find("next").state, find("next").reason) == (
-        state, None if reason is None else reason.format(job=added.job_id))
+    assert (find("next").state, find("next").reason) == ("running", None)
+    assert released("next") == ([] if end == "done" else [
+        f"queue: next: next waited on {added.job_id}, the check the tick queued for p/r B2, "
+        f"which ended {end}; a check the tick queued holds no job, so next goes on."])
+    if end == "failed":
+        [failed] = {text for _, _, text in teller.sent if added.job_id in text}
+        assert ("Waiting on it: 1 job(s), first next; a check the tick queued holds none of "
+                "them.") in failed
+        assert "Held behind it" not in failed
+
+
+def test_a_released_job_stays_released_once_the_check_is_swept(brief, tmp_path, rounds,
+                                                               check):
+    added = queued_check_job(brief, tmp_path, rounds, check)
+    add_plain(brief, tmp_path, "other")
+    add_plain(brief, tmp_path, "next", after=(added.job_id, "other"))
+    settle_check(added, 1, Teller())
+    run_tick(rounds, check)
+    assert find("next").reason == "after other"
+    [check_binding, other_binding] = find("next").settings["after"]
+    assert check_binding["released"] == "failed" and "released" not in other_binding
+    conn = store.connect()
+    try:
+        with conn:
+            conn.execute("DELETE FROM queue_events WHERE job_seq = ?", (added.seq,))
+            conn.execute("UPDATE queue_jobs SET ended_at = ? WHERE seq = ?",
+                         (store.stamp(datetime.now(timezone.utc) - timedelta(days=400)),
+                          added.seq))
+        queue_store.sweep(conn, 90)
+        assert queue_store.get(conn, added.seq) is None
+    finally:
+        conn.close()
+    end_job("other", "done")
+    run_tick(rounds, check)
+    assert find("next").state == "running"
+    assert len(released("next")) == 1
+
+
+@pytest.mark.parametrize("kind", ["again-copy", "other-job"])
+def test_a_job_after_any_other_failed_job_is_held(brief, tmp_path, rounds, check, kind):
+    added = queued_check_job(brief, tmp_path, rounds, check)
+    if kind == "again-copy":
+        settle_check(added, 1, Teller())
+        queue.add(queue.Asked(caller_cwd=str(tmp_path), job_id="dep", command=True,
+                              again=added.job_id), rounds=rounds)
+        assert find("dep").settings[round_step.ROUND_STEP]["step"] == "check"
+    else:
+        command(tmp_path, "dep")
+    add_plain(brief, tmp_path, "next", after=("dep",))
+    end_job("dep", "failed")
+    run_tick(rounds, check)
+    assert (find("next").state, find("next").reason) == ("waiting", "after-failed dep")
+    assert released("next") == []
 
 
 def test_the_launchers_words_for_rounds_say_a_check_follows_a_build():
