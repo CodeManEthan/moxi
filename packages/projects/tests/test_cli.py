@@ -495,6 +495,15 @@ def test_add_dir_refusals_and_usage_errors(capsys, site, argv, code):
     assert api.list_projects() == []
 
 
+@pytest.mark.skipif(os.name != "nt", reason="drives are Windows'")
+@pytest.mark.parametrize("path", ["\\srv\\web", "/srv/web"])
+def test_a_rooted_dir_with_no_drive_is_refused(capsys, site, path):
+    got, out, err = run(capsys, "add", "web", "--root", rooted("/srv/web"),
+                        "--dir", f"media={path}")
+    assert got == 3 and out == "" and "not an absolute path" in err
+    assert api.list_projects() == []
+
+
 @pytest.mark.parametrize("argv, code", [
     (("set", "gamma", "--dir", "notes=/srv/n"), 3),
     (("set", "gamma", "--no-dir", "notes"), 3),

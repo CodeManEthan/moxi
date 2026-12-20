@@ -140,13 +140,16 @@ def check_dir_path(path: object, name: str = "", *, relative_ok: bool = True) ->
     label = f"directory {name!r}" if name else "a directory"
     if not isinstance(path, str) or not path or "\0" in path:
         raise Refused(f"{label} needs a path", "give a path")
-    if os.path.isabs(path):
+    drive, rest = os.path.splitdrive(path)
+    # Windows reads a path that starts with one slash from whichever drive is current, and
+    # Python 3.12 still calls it absolute there.
+    rooted = os.name == "nt" and not drive and rest.startswith(("/", "\\"))
+    if os.path.isabs(path) and not rooted:
         return os.path.normpath(path)
     if not relative_ok:
         raise Refused(f"the path {path!r} for {label} is not an absolute path",
                       "give an absolute path, or one starting with ~")
-    drive, rest = os.path.splitdrive(path)
-    if drive or (os.name == "nt" and rest.startswith(("/", "\\"))):
+    if drive or rooted:
         raise Refused(f"the path {path!r} for {label} is not an absolute or relative path",
                       "give an absolute path, or a relative path with no '..' part")
     parts = (rest.replace("\\", "/") if os.name == "nt" else rest).split("/")
@@ -164,6 +167,17 @@ def expand_dir_path(path: str, name: str = "") -> str:
     return check_dir_path(os.path.expanduser(path), name, relative_ok=False)
 
 
-__all__ = ["DEVICE_NAMES", "DIR_NAME", "RESERVED_DIR_NAMES", "check_key", "absolutize",
-           "check_root", "same_root", "check_agent", "check_kind_name", "check_dir_name",
-           "check_dir_path", "expand_dir_path"]
+__all__ = [
+    "DEVICE_NAMES",
+    "DIR_NAME",
+    "RESERVED_DIR_NAMES",
+    "absolutize",
+    "check_agent",
+    "check_dir_name",
+    "check_dir_path",
+    "check_key",
+    "check_kind_name",
+    "check_root",
+    "expand_dir_path",
+    "same_root",
+]

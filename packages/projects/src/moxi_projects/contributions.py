@@ -98,7 +98,11 @@ INTERFACES = frozenset({1, 2, 3, 4})
 #: How `add --create` may make a root.
 MINTS = ("git", "dir", "refuse")
 #: The fields a `prepare` may default (interface 4 adds `dirs`).
-DEFAULTABLE = ("root", "notes_root", "dirs")
+DEFAULTABLE = (
+    "dirs",
+    "notes_root",
+    "root",
+)
 _DEFAULTABLE_V2 = ("root", "notes_root")
 #: The kinds projects itself declares: labels, with no rule on their roots.
 BUILT_IN = {

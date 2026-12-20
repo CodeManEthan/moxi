@@ -113,4 +113,8 @@ def refuse_remove(project) -> str | None:
     return "; ".join(reasons) if reasons else None
 
 
-__all__ = ["INTERFACE", "prepare", "refuse_remove"]
+__all__ = [
+    "INTERFACE",
+    "prepare",
+    "refuse_remove",
+]

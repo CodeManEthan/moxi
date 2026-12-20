@@ -99,7 +99,13 @@ STATUS_KEPT = 24 * 60 * 60
 
 #: The fields `update` may change. The key is not one: other modules store it, so a
 #: rename would have to rewrite their rows. `created` is a birth time.
-FIELDS = ("root", "kind", "lead", "notes_root", "dirs")
+FIELDS = (
+    "dirs",
+    "kind",
+    "lead",
+    "notes_root",
+    "root",
+)
 
 #: How long a write waits for another writer's lock, in seconds, before `Busy`.
 TIMEOUT = 5.0
@@ -443,7 +449,27 @@ def remove_agent(conn: sqlite3.Connection, key: str, name: str) -> Project:
     return project(conn, current.key)
 
 
-__all__ = ["STEPS", "STATUS_VERSION", "DIRS_VERSION", "STATUS_KEPT", "FIELDS", "TIMEOUT",
-           "path", "now", "writing", "write", "project", "refuse_root", "refuse_key",
-           "refuse_held_by_agents", "insert", "update", "delete", "keep_remove_status",
-           "remove_status", "add_agent", "remove_agent", "setup"]
+__all__ = [
+    "DIRS_VERSION",
+    "FIELDS",
+    "STATUS_KEPT",
+    "STATUS_VERSION",
+    "STEPS",
+    "TIMEOUT",
+    "add_agent",
+    "delete",
+    "insert",
+    "keep_remove_status",
+    "now",
+    "path",
+    "project",
+    "refuse_held_by_agents",
+    "refuse_key",
+    "refuse_root",
+    "remove_agent",
+    "remove_status",
+    "setup",
+    "update",
+    "write",
+    "writing",
+]

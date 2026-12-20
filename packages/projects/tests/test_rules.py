@@ -130,6 +130,17 @@ def test_a_bad_dir_path_is_refused(bad):
     assert caught.value.exit_code == 3
 
 
+@pytest.mark.skipif(os.name != "nt", reason="drives are Windows'")
+@pytest.mark.parametrize("rooted", ["\\media\\alpha", "/media/alpha"])
+def test_a_rooted_dir_path_with_no_drive_is_refused(rooted):
+    with pytest.raises(Refused, match="not an absolute or relative path"):
+        rules.check_dir_path(rooted, "media")
+    with pytest.raises(Refused, match="not an absolute path"):
+        rules.expand_dir_path(rooted, "media")
+    for whole in ("D:\\media\\alpha", "\\\\nas\\media\\alpha"):
+        assert rules.expand_dir_path(whole, "media") == whole
+
+
 def test_expand_dir_path_expands_tilde_and_refuses_relative(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
