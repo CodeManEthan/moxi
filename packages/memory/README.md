@@ -426,7 +426,7 @@ environment. The snapshot itself is never written, so any number of runs, at onc
 later, see the same thing. A launch from inside a seat runs on the seat's snapshot; a
 name other than its own, or another snapshot's run folder, is refused there. A snapshot whose cut list can't be read, or
 that a newer memory cut, is refused, and so is every seat while the moxi-sessions installed
-doesn't offer interface 13, which the guard below reads calls with.
+doesn't offer interface 14, which the guard below reads calls with.
 
 **The protected paths** are the live places an agent in a seat must not reach, each with
 its kind: every live notes folder the snapshot froze and the launch's own (`notes`); the

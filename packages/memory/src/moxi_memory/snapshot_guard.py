@@ -32,7 +32,7 @@ count (memory's live data folder holds the snapshots, and the seat's snapshot's 
   frozen notes are open to reads, not writes.
 
 The paths a call names are read by sessions' reader, the one its transcript-read guard
-uses, in its strict reading (`named_under` with `strict`, interface 13), which reads any
+uses, in its strict reading (`named_under` with `strict`, interface 14), which reads any
 tool by its input: a `command` as shell text, and any string that is a path. A shell
 command running `moxi sessions` passes whatever paths its own arguments name (`ESCAPES`):
 in a seat sessions reads past sessions only through the snapshot's cut list. Its leading
@@ -94,7 +94,7 @@ WRITES = {"claude": frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"}),
 ESCAPES = ("sessions",)
 #: sessions' interface that offers the strict `named_under`, `changed_env` and
 #: `find_loopback`.
-SESSIONS_INTERFACE = 13
+SESSIONS_INTERFACE = 14
 #: How each kind of protected entry is named in a refusal.
 KIND_SAYS = {"history": "harness history file", "module": "Moxi module folder",
              "notes": "notes folder", "transcripts": "transcript folder"}

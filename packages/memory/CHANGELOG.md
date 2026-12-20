@@ -10,7 +10,7 @@
   memory's data folder with the snapshot's frozen notes as its exception). A launch from
   inside a seat runs on its snapshot, and another snapshot's name or run folder is
   refused there. A snapshot whose cut list can't be read is refused, and so is every seat
-  while the moxi-sessions installed doesn't offer interface 13.
+  while the moxi-sessions installed doesn't offer interface 14.
 - The snapshot-read guard, `memory.snapshot-read`, registered with turns: in a session
   whose launch set `MOXI_MEMORY_SNAPSHOT` (now in memory's `SESSION_ENV`), while the new
   setting `guard.snapshot_read` is on (by default, and in every snapshot's config copy), it
@@ -19,7 +19,7 @@
   it, and a loopback address outside the file tools, and refuses a call it can't judge. On
   Claude Code and Pi it reads every tool, one it doesn't know by its input; on Codex the
   shell and patches, and on OpenCode the shell and writes. It needs moxi-sessions'
-  interface 13, for the strict `named_under`, `changed_env` and `find_loopback`; cutting a
+  interface 14, for the strict `named_under`, `changed_env` and `find_loopback`; cutting a
   snapshot needs interface 12 as before.
 - In a seat memory's listener records the session in `snapshots/runs.jsonl`, which every
   later snapshot leaves out, and starts no ingest.

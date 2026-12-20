@@ -1,6 +1,6 @@
 """A sessions that offers interfaces 2 to 12 only, as its 0.2.12 release does, for the
-tests of what memory does beside one: its announcement names no interface 13, its API
-lacks interface 13's names, and its `named_under` takes neither `exceptions` nor
+tests of what memory does beside one: its announcement names no interface 14, its API
+lacks interface 14's names, and its `named_under` takes neither `exceptions` nor
 `strict`."""
 
 import importlib
@@ -13,7 +13,7 @@ from moxi_sessions import api
 
 #: sessions' announcement, where `moxi.modules` reads the interfaces it offers.
 announcement = importlib.import_module("moxi_sessions.module")
-#: The names interface 13 adds to sessions' API.
+#: The names interface 14 adds to sessions' API.
 ADDED = ("changed_env", "find_loopback")
 
 

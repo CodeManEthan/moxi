@@ -22,8 +22,8 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_13():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
+def test_the_announcement_offers_interfaces_2_to_14():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -67,7 +67,8 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=11).ok
     assert modules.load("sessions", interface=12).ok
     assert modules.load("sessions", interface=13).ok
-    assert not modules.load("sessions", interface=14).ok
+    assert modules.load("sessions", interface=14).ok
+    assert not modules.load("sessions", interface=15).ok
 
 
 def test_interface_3_adds_retention():
@@ -111,7 +112,7 @@ def test_interface_12_adds_the_cut_list():
         "at", "markers", "harnesses"]
 
 
-def test_interface_13_adds_the_strict_reading_to_interface_12s_named_under():
+def test_interface_14_adds_the_strict_reading_to_interface_12s_named_under():
     from moxi_sessions import pathcut, readguard, strictread
 
     assert {"named_under", "changed_env", "find_loopback"} <= set(api.__all__)

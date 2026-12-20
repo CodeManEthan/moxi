@@ -48,13 +48,44 @@ def test_muse_is_in_the_three_harness_lists():
     assert cat.command == "muse"
     assert cat.links == ("slots", "projects") and cat.passthrough
     assert cat.env_remove == ("META_API_KEY",)
-    assert list(cat.modes) == ["interactive", "exec"]
+    assert list(cat.modes) == ["interactive", "exec", "acp"]
     assert cat.modes["interactive"].targets == ("terminal", "slot")
     assert dict(cat.modes["interactive"].target_values["slot"]) == {"trust_cwd": True}
-    assert [help_.name for help_ in cat.helps] == ["muse", "exec"]
-    assert catalog.MODES["muse"] == ("interactive", "exec")
+    assert [help_.name for help_ in cat.helps] == ["muse", "exec", "acp"]
+    assert catalog.MODES["muse"] == ("interactive", "exec", "acp")
     assert catalog.COMMANDS["muse", "interactive"] == "muse"
     assert catalog.COMMANDS["muse", "exec"] == "muse exec"
+
+
+def over_acp(work, *, chosen=(), compaction_enabled=True, **typed):
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief="hi",
+                  chosen=frozenset(chosen), acp_host="/bin/moxi-turns-acp-host",
+                  modules=frozenset({"turns"}), compaction_enabled=compaction_enabled)
+    return compose.compose({"harness": "muse", "cwd": str(work), "target": "acp", **typed},
+                           ctx)
+
+
+def test_an_acp_launch_passes_trust_to_muse_and_the_mode_to_the_host(work):
+    plain = over_acp(work)
+    assert plain.mode == "acp" and plain.unset_env == ("META_API_KEY",)
+    assert list(plain.argv)[-3:] == ["--mode", "on-request", "--keep-stricter"]
+    assert not any(w.startswith("--agent-arg") for w in plain.argv)
+    got = list(over_acp(work, chosen=("session_mode",), trust_cwd=True,
+                        session_mode="deny-unmatched").argv)
+    assert "--keep-stricter" not in got
+    assert "--agent-arg=--trust-workspace" in got
+    assert got[got.index("--mode") + 1] == "deny-unmatched"
+
+
+def test_an_acp_launch_refuses_a_chosen_row_it_does_not_take(work):
+    with pytest.raises(catalog.NotTaken):
+        over_acp(work, chosen=("disable_sandbox",), disable_sandbox=True)
+    assert "disable_sandbox" in over_acp(work, disable_sandbox=True).values["not_applied"]
+
+
+def test_compaction_off_reaches_muse_over_acp(work):
+    got = over_acp(work, compaction_enabled=False)
+    assert "--agent-arg=context_compaction.hard_threshold=1.0" in got.argv
 
 
 def test_a_headless_launch_runs_muse_exec_with_its_first_turn_in_the_brief_run_file(work):
@@ -123,7 +154,8 @@ def test_a_headless_only_row_is_not_taken_in_a_terminal(work, row, value):
 
 @pytest.mark.parametrize("target", ["terminal", "headless"])
 @pytest.mark.parametrize(("row", "value"), [
-    ("approval_mode", "never"), ("permission_profile", "p"),
+    ("approval_mode", "never"), ("approval_judge", "off"),
+    ("permission_profile", "p"),
     ("disable_approval", True), ("disable_sandbox", True),
     ("sandbox_network", "enabled"),
 ])
@@ -348,11 +380,31 @@ MUSE_EXEC_HELP = help_text(
 )
 
 
+MUSE_ACP_HELP = """\
+Options:
+  -h, --help
+      --no-session-log
+  -c, --config <KEY=VALUE>
+      --preset <PRESET>
+      --provider <PROVIDER>
+      --model <MODEL>
+      --contributor-mode <on|off>
+      --disable-request-user-input
+      --disable-sandbox
+      --sandbox-network <MODE>
+      --disable-write
+      --disable-shell
+      --trust-workspace
+"""
+
+
 def fake_help(seen):
     def fake(argv, *, remove=()):
         seen.append((list(argv), tuple(remove)))
         if argv[-1] == "--version":
             return "Muse Code 1.4.25 (1.4.25-R9361.1)"
+        if argv[1:2] == ["acp"]:
+            return MUSE_ACP_HELP
         if argv[1:2] == ["exec"]:
             return MUSE_EXEC_HELP
         return MUSE_HELP
@@ -367,6 +419,7 @@ def test_the_doctor_runs_both_helps_and_the_version_without_meta_api_key(monkeyp
         (["muse", "--help"], ("META_API_KEY",)),
         (["muse", "--version"], ("META_API_KEY",)),
         (["muse", "exec", "--help"], ("META_API_KEY",)),
+        (["muse", "acp", "--help"], ("META_API_KEY",)),
     ]
 
 
@@ -375,7 +428,7 @@ def test_the_doctor_reads_the_safety_flags_of_both_helps(monkeypatch):
     monkeypatch.setattr(catalog, "_run_help", fake_help(seen))
     diff = catalog.diff("muse")
     assert diff.clean
-    assert [help_.help.name for help_ in diff.helps] == ["muse", "exec"]
+    assert [help_.help.name for help_ in diff.helps] == ["muse", "exec", "acp"]
     for help_ in diff.helps:
         assert help_.version == "1.4.25"
         assert help_.removed == help_.added == help_.gone == ()

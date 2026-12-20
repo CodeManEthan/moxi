@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import subprocess
@@ -23,8 +24,10 @@ from pathlib import Path
 import pytest
 
 import fake_codex
-from conftest import write_config
+from conftest import SHELL_GUARD, write_config
 from moxi import paths as core_paths
+from moxi import files as core_files
+from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, toml_string
 from moxi_turns import codex, codex_appserver, codex_hooks, codex_shell, codex_user
 from moxi_turns import codex_protocol, codex_ws, guards_ping, harness_setup
@@ -782,6 +785,483 @@ class _Host:
 
     def foreign_hook(self, *a):
         pass
+
+
+# -- the terminal-shell line ---------------------------------------------------------------
+
+REMOVAL_ON = "[guards]\nremoval = true\n"
+LINE = {"features": {"unified_exec_tty": False}}
+
+
+@pytest.fixture
+def tty_codex(monkeypatch, tmp_path):
+    """The stand-in Codex as the one installed, answering `features list` from the config
+    file; returns a function that makes it answer another way."""
+    program = str(fake_codex.install(tmp_path / "bin"))
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: program)
+    config_dir().mkdir(parents=True, exist_ok=True)
+
+    def answers(how: str) -> None:
+        monkeypatch.setenv("FAKE_CODEX_TTY", how)
+
+    answers("")
+    return answers
+
+
+def config_path() -> Path:
+    return config_dir() / CONFIG_FILE
+
+
+def shell_records() -> dict:
+    path = codex_user.lock_path().with_name(codex_user.SWITCH_FILE)
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def switch_row():
+    row = codex_user.switch_row()
+    return None if row is None else (row.state, row.detail)
+
+
+def test_with_the_guard_on_it_writes_the_line_once_and_says_what_is_lost(turns_env, tty_codex):
+    write_config(turns_env, REMOVAL_ON)
+    said, = codex_user.follow_guard()
+    assert config() == LINE
+    assert "can't answer a prompt or use a terminal program from now on" in said
+    assert "moxi config set turns guards.removal false, then moxi install turns" in said
+    before = config_path().read_bytes()
+    assert codex_user.follow_guard() == []
+    assert config_path().read_bytes() == before
+
+
+@pytest.mark.parametrize("text", ["", "[guards]\nno_nested_agents = true\n"])
+def test_with_the_guard_off_it_asks_nothing_and_writes_nothing(turns_env, tty_codex, text,
+                                                               monkeypatch):
+    monkeypatch.setattr(codex_user, "ask_switch", lambda env=None: pytest.fail("asked"))
+    write_config(turns_env, text)
+    assert codex_user.follow_guard() == []
+    assert not config_path().exists() and switch_row() is None
+
+
+@pytest.mark.parametrize(("text", "is_on"), [
+    (REMOVAL_ON, True), ("[guards]\nrun = ['turns.removal']\n", True),
+    ("[guards]\nremoval = true\nrun = ['turns.removal']\n", True), ("", False)])
+def test_the_installer_and_the_doctor_read_the_guard_by_switch_or_list(turns_env, tty_codex,
+                                                                      text, is_on):
+    write_config(turns_env, text)
+    assert codex_user.removal_guard() == (is_on, None)
+    assert (switch_row() is not None) is is_on
+    assert bool(codex_user.follow_guard()) is is_on
+
+
+def test_another_guard_on_the_shell_tool_writes_and_says_nothing(turns_env, tty_codex,
+                                                                 monkeypatch, tmp_path,
+                                                                 capsys):
+    monkeypatch.setattr(codex_user, "ask_switch", lambda env=None: pytest.fail("asked"))
+    guard = tmp_path / "shell.toml"
+    guard.write_text(SHELL_GUARD)
+    write_config(turns_env, f"[guards]\nrun = [{json.dumps(str(guard))}]\n")
+    assert codex_hooks.selects(codex_user.wanted(ping=PING)["matcher"], "Bash")
+    assert codex_user.removal_guard() == (False, None)
+    assert codex_user.follow_guard() == []
+    harness_setup.on_install("turns")
+    assert capsys.readouterr().out == "" and switch_row() is None
+    assert not config_path().exists() and shell_records() == {}
+
+
+def test_a_turns_config_that_wont_read_changes_nothing_and_is_said(turns_env, tty_codex):
+    write_config(turns_env, "[guards\n")
+    said, = codex_user.follow_guard()
+    assert said.startswith("left the Codex config as it is") and "not valid TOML" in said
+    assert not config_path().exists()
+    state_, detail = switch_row()
+    assert state_ == "warn" and "turns' config can't be read" in detail
+
+
+@pytest.mark.parametrize(("how", "words"), [
+    ("absent", "this Codex can't turn terminal shells off"),
+    ("on", "Codex still has terminal shells on"),
+])
+def test_a_codex_that_does_not_take_it_keeps_no_line_and_it_is_said(turns_env, tty_codex,
+                                                                    how, words):
+    tty_codex(how)
+    write_config(turns_env, REMOVAL_ON)
+    for _ in range(2):      # at every install
+        said, = codex_user.follow_guard()
+        assert said.startswith(codex_user.UNJUDGED) and words in said
+        assert config() == {} and shell_records() == {}
+
+
+def test_a_line_on_record_goes_once_this_codex_has_no_such_feature(turns_env, tty_codex):
+    write_config(turns_env, REMOVAL_ON)
+    codex_user.follow_guard()
+    tty_codex("absent")
+    assert "moxi install turns takes it out" in switch_row()[1]
+    took, unjudged = codex_user.follow_guard()
+    assert took.startswith("took features.unified_exec_tty = false out of")
+    assert unjudged.startswith(codex_user.UNJUDGED)
+    assert config() == {} and shell_records() == {}
+
+
+USER_FILES = {
+    "comments and a table": ("# mine\nmodel = \"x\" # keep\n\n[features]\n# why\nhooks = true\n"
+                             "\n# about b\n[b]\ny = 1\n"),
+    "no table": "# mine\nmodel = \"x\"\n\n[b]\n# in b\ny = 1\n",
+    "an empty table": "model = \"x\"\n\n[features]\n",
+    "inline": "features = { hooks = true } # mine\nmodel = \"x\"\n",
+    "dotted": "features.hooks = true # mine\nmodel = \"x\"\n",
+    "a table inside": "[features.sub]\nx = 1\n",
+    "CRLF": "# mine\r\nmodel = \"x\"\r\n\r\n[features]\r\nhooks = true\r\n",
+}
+
+
+def _kept(text: str) -> list[str]:
+    """The lines of a config file that must stay, in order."""
+    return [line for line in text.splitlines() if line.strip()]
+
+
+@pytest.mark.parametrize("name", USER_FILES)
+@pytest.mark.parametrize("out", ["uninstall", "guard off"])
+def test_every_setting_and_comment_stays_through_install_twice_and_out(turns_env, tty_codex,
+                                                                       name, out):
+    text = USER_FILES[name]
+    config_path().write_bytes(text.encode())
+    write_config(turns_env, REMOVAL_ON)
+    codex_user.follow_guard()
+    codex_user.follow_guard()
+    assert config()["features"]["unified_exec_tty"] is False
+    if out == "uninstall":
+        took, = codex_user.take_switches()
+    else:
+        write_config(turns_env, "")
+        assert "still in" in switch_row()[1]
+        took, = codex_user.follow_guard()
+    assert "took" in took and shell_records() == {}
+    left = _kept(config_path().read_text())
+    if name == "a table inside":    # an empty header of the same table may stay
+        left = [line for line in left if line != "[features]"]
+    assert left == _kept(text)
+
+
+def test_a_table_turns_made_stays_once_something_else_is_in_it(turns_env, tty_codex):
+    write_config(turns_env, REMOVAL_ON)
+    codex_user.follow_guard()
+    path = config_path()
+    path.write_text(path.read_text() + "# a note\n")
+    codex_user.take_switches()
+    assert _kept(path.read_text()) == ["[features]", "# a note"]
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_a_value_the_user_set_stays(turns_env, tty_codex, value):
+    text = f"[features]\nunified_exec_tty = {value} # mine\n"
+    config_path().write_text(text)
+    write_config(turns_env, REMOVAL_ON)
+    said = codex_user.follow_guard()
+    assert len(said) == (1 if value == "true" else 0)
+    assert all("take that line out" in line for line in said)
+    write_config(turns_env, "")
+    assert codex_user.follow_guard() == [] == codex_user.take_switches()
+    assert config_path().read_text() == text
+
+
+def test_a_config_that_does_not_parse_is_left_as_it_is(turns_env, tty_codex):
+    config_path().write_text("model = [\n")
+    write_config(turns_env, REMOVAL_ON)
+    with pytest.raises(codex_user.CodexConfigError, match="not valid TOML"):
+        codex_user.follow_guard()
+    assert config_path().read_text() == "model = [\n" and shell_records() == {}
+    assert switch_row()[0] == "warn"
+
+
+def test_one_uninstall_takes_the_line_out_of_every_config_on_record(turns_env, tty_codex,
+                                                                    monkeypatch, tmp_path):
+    write_config(turns_env, REMOVAL_ON)
+    homes = [tmp_path / "a", tmp_path / "b"]
+    for home in homes:
+        home.mkdir()
+        monkeypatch.setenv("CODEX_HOME", str(home))
+        codex_user.follow_guard()
+    assert len(shell_records()) == 2
+    monkeypatch.delenv("CODEX_HOME")
+    assert len(codex_user.take_switches()) == 2
+    assert [tomllib.loads((h / CONFIG_FILE).read_text()) for h in homes] == [{}, {}]
+    assert shell_records() == {}
+
+
+@pytest.mark.parametrize("look", ["install", "doctor"])
+def test_a_line_the_user_deleted_then_wrote_themselves_is_theirs(turns_env, tty_codex, look):
+    write_config(turns_env, REMOVAL_ON)
+    codex_user.follow_guard()
+    config_path().write_text("")
+    if look == "install":
+        write_config(turns_env, "")
+        assert codex_user.follow_guard() == []
+    else:
+        assert switch_row()[0] == "warn"
+    assert shell_records() == {}
+    theirs = "[features]\nunified_exec_tty = false\n"
+    config_path().write_text(theirs)
+    assert codex_user.take_switches() == []
+    assert config_path().read_text() == theirs
+
+
+@pytest.mark.parametrize(("text", "how", "state_", "words"), [
+    ("[features]\nunified_exec_tty = false\n", "", "ok", "a profile or a launch flag"),
+    ("", "", "warn", "isn't judged in runs you start by hand"),
+    ("[features]\nunified_exec_tty = true\n", "", "warn", "take that line out, then run"),
+    ("[features]\nunified_exec_tty = false\n", "on", "warn", "something other than"),
+    ("", "absent", "warn", "To have it judged, update Codex, then run moxi install turns"),
+])
+def test_the_doctors_row_for_each_answer(turns_env, tty_codex, text, how, state_, words):
+    write_config(turns_env, REMOVAL_ON)
+    config_path().write_text(text)
+    tty_codex(how)
+    got, detail = switch_row()
+    assert got == state_ and words in detail
+    assert config_path().read_text() == text and shell_records() == {}
+    assert codex_user.SWITCH_ROW in [r.name for r in codex.rows()]
+
+
+def test_the_row_gives_codexs_reason_when_it_cannot_be_asked(turns_env, monkeypatch, tmp_path):
+    write_config(turns_env, REMOVAL_ON)
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: str(tmp_path / "codex"))
+    state_, detail = switch_row()
+    assert state_ == "warn" and "couldn't be asked" in detail and "did not start" in detail
+
+
+def test_codex_is_asked_in_an_empty_cwd_with_no_flags(turns_env, tty_codex, monkeypatch,
+                                                         tmp_path):
+    monkeypatch.setenv("FAKE_CODEX_DIR", str(tmp_path))
+    write_config(turns_env, REMOVAL_ON)
+    switch_row()
+    asked, = fake_codex.events(tmp_path, "features")
+    assert asked["flags"] == [] and asked["cwd"] != os.getcwd()
+    assert not Path(asked["cwd"]).exists()
+
+
+@pytest.mark.skipif(proc.terminal_here() is not None, reason="no private terminal here")
+@pytest.mark.parametrize("answer", ["y", "n"])
+def test_an_install_follows_the_answer_to_its_question(turns_env, tty_codex, monkeypatch,
+                                                       answer):
+    program = codex_user.find_program()
+    monkeypatch.setenv("PATH", f"{Path(program).parent}{os.pathsep}{os.environ['PATH']}")
+    answered = []
+
+    def keys(shown: str) -> str | None:
+        """Answer the removal guard's question with `answer` and each other with no."""
+        questions = [part for part in re.split(r"\[(?:Y/n|y/N)\]", shown)[:-1]]
+        if len(questions) <= len(answered):
+            return None
+        answered.append(questions[len(answered)])
+        return (answer if "the removal guard" in answered[-1] else "n") + "\r"
+
+    ran = proc.run([sys.executable, "-m", "moxi._settle", "turns", "--no-skills"],
+                   timeout_s=PROC_WAIT_S, terminal=True, keys=keys)
+    shown = " ".join(ran.output.split())
+    assert "Codex agents can't answer prompts or use terminal programs" in shown
+    assert ("features" in config()) is (answer == "y"), shown
+    assert shown.count("wrote features.unified_exec_tty") == (1 if answer == "y" else 0)
+
+
+def test_an_install_says_once_what_this_codex_cannot_do(turns_env, tty_codex, monkeypatch,
+                                                        capsys):
+    tty_codex("absent")
+    write_config(turns_env, REMOVAL_ON)
+    monkeypatch.setattr(codex_user, "run_check", lambda env=None: (True, "it runs"))
+    harness_setup.setup()
+    harness_setup.on_install("comms")
+    harness_setup.on_install("turns")
+    assert capsys.readouterr().out.count(codex_user.UNJUDGED) == 1
+
+
+def test_teardown_takes_the_line_out(turns_env, tty_codex, capsys):
+    write_config(turns_env, REMOVAL_ON)
+    codex_user.follow_guard()
+    assert harness_setup.teardown() == 0
+    assert config() == {} and "took features.unified_exec_tty" in capsys.readouterr().out
+
+
+THEIRS = "# mine\nmodel = \"x\" # keep\n"
+UNRELATED = "# another program's\r\n[features]\r\nx = 1"
+
+
+def _linked(how: str, dotfiles: Path) -> Path:
+    """Make the user's `config.toml` a link into `dotfiles`; returns the file it is."""
+    target = dotfiles / "codex.toml"
+    dotfiles.mkdir()
+    first = target
+    if how != "nothing beside it":
+        (dotfiles / CONFIG_FILE).write_bytes(UNRELATED.encode())
+    if how == "a chain":
+        middle = dotfiles / "middle"
+        middle.mkdir()
+        (middle / CONFIG_FILE).write_bytes(UNRELATED.encode())
+        first = middle / "link.toml"
+        first.symlink_to(target)
+    if how != "a missing file":
+        target.write_text(THEIRS)
+    config_path().symlink_to(first)
+    return target
+
+
+@pytest.mark.parametrize("how", ["a file beside it", "nothing beside it", "a chain",
+                                 "a missing file"])
+def test_a_config_linked_under_another_name_is_the_one_file_written(
+        turns_env, tty_codex, monkeypatch, tmp_path, how):
+    dotfiles = tmp_path / "dotfiles"
+    target = _linked(how, dotfiles)
+    monkeypatch.setattr(codex_user, "run_check", lambda env=None: (True, "it runs"))
+
+    def others() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in dotfiles.rglob("*")
+                if path.is_file() and path.resolve() != target.resolve()}
+
+    def install() -> None:
+        assert harness_setup.setup() == 0
+        harness_setup.on_install("turns")
+        assert others() == before and config_path().is_symlink()
+
+    def line() -> object:
+        return tomllib.loads(target.read_text()).get("features")
+
+    before = others()
+    write_config(turns_env, REMOVAL_ON)
+    install()
+    assert line() == LINE["features"]
+    assert shell_records() == {str(target.resolve()): {"made_table": True}}
+    written = target.read_bytes()
+    install()
+    assert target.read_bytes() == written
+    write_config(turns_env, "")
+    install()
+    assert line() is None and shell_records() == {}
+    write_config(turns_env, REMOVAL_ON)
+    install()
+    assert line() == LINE["features"]
+    assert harness_setup.teardown() == 0
+    assert others() == before and config_path().is_symlink()
+    assert _kept(target.read_text()) == _kept("" if how == "a missing file" else THEIRS)
+    assert shell_records() == {}
+
+
+def _meanwhile(monkeypatch, when: str, act) -> list:
+    """Run `act` once at one point of the next look at the Codex config: `looked`, after
+    its first read of the file, or `locking`, just before it first takes turns' lock.
+    Returns a list that holds `when` once it ran."""
+    ran: list[str] = []
+
+    def once() -> None:
+        if not ran:
+            ran.append(when)
+            act()
+
+    if when == "looked":
+        read = codex_user._read_toml
+
+        def reads(path):
+            data = read(path)
+            once()
+            return data
+
+        monkeypatch.setattr(codex_user, "_read_toml", reads)
+        return ran
+    for name in ("lock", "edit_toml"):
+        def takes(*args, _real=getattr(core_files, name), **given):
+            once()
+            return _real(*args, **given)
+
+        monkeypatch.setattr(core_files, name, takes)
+    return ran
+
+
+@pytest.mark.parametrize("when", ["looked", "locking"])
+def test_a_doctor_beside_an_install_keeps_the_new_record(turns_env, tty_codex, monkeypatch,
+                                                         when):
+    write_config(turns_env, REMOVAL_ON)
+    codex_user.follow_guard()
+    config_path().write_text("")       # the user took the line out: its record is stale
+    ran = _meanwhile(monkeypatch, when, codex_user.follow_guard)
+    switch_row()
+    assert ran == [when] and config() == LINE
+    assert list(shell_records()) == [str(config_path().resolve())]
+    assert len(codex_user.take_switches()) == 1
+    assert config() == {}
+
+
+@pytest.mark.parametrize("when", ["looked", "locking"])
+def test_two_installs_leave_no_table_behind(turns_env, tty_codex, monkeypatch, when):
+    write_config(turns_env, REMOVAL_ON)
+    said = []
+    ran = _meanwhile(monkeypatch, when, lambda: said.extend(codex_user.follow_guard()))
+    assert codex_user.follow_guard() == [] and len(said) == 1
+    assert ran == [when] and config() == LINE
+    write_config(turns_env, "")
+    codex_user.follow_guard()
+    assert config_path().read_text().strip() == "" and shell_records() == {}
+
+
+@pytest.mark.parametrize("when", ["looked", "locking"])
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_a_value_the_user_saves_during_an_install_stays(turns_env, tty_codex, monkeypatch,
+                                                        when, value):
+    write_config(turns_env, REMOVAL_ON)
+    theirs = f"[features]\nunified_exec_tty = {value} # mine\n"
+    ran = _meanwhile(monkeypatch, when, lambda: config_path().write_text(theirs))
+    said = codex_user.follow_guard()
+    assert ran == [when] and config_path().read_text() == theirs and shell_records() == {}
+    assert ["take that line out" in line for line in said] == [True] * (value == "true")
+
+
+def test_an_install_during_a_removal_keeps_its_line_and_what_the_record_says(
+        turns_env, tty_codex, monkeypatch):
+    write_config(turns_env, REMOVAL_ON)
+    codex_user.follow_guard()
+    path = config_path()
+    path.write_text(path.read_text() + "# a note\n")      # so the table stays
+    # After the removal's edit, the first read is the look that may drop the record.
+    ran = _meanwhile(monkeypatch, "looked",
+                     lambda: codex_user._write_switch(None, codex_user._config_file(None)))
+    assert len(codex_user.take_switches()) == 1
+    assert ran == ["looked"] and config() == LINE
+    assert list(shell_records().values()) == [{"made_table": True}]
+
+
+@pytest.mark.parametrize("record", [False, True])
+def test_a_broken_config_left_by_a_codex_that_is_gone_fails_no_install(
+        turns_env, tty_codex, monkeypatch, capsys, record):
+    if record:
+        write_config(turns_env, REMOVAL_ON)
+        codex_user.follow_guard()
+    write_config(turns_env, "")
+    config_path().write_text("model = \n")
+    program = codex_user.find_program()
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: None)
+    assert harness_setup.setup() == 0
+    capsys.readouterr()
+    harness_setup.on_install("turns")
+    said = capsys.readouterr()
+    assert said.out == said.err == "" and config_path().read_text() == "model = \n"
+    if record:      # with Codex here the install still fails with the reason
+        monkeypatch.setattr(codex_user, "find_program", lambda env=None: program)
+        with pytest.raises(codex_user.CodexConfigError, match="not valid TOML"):
+            harness_setup.on_install("turns")
+
+
+@pytest.mark.parametrize("config_text", ["[guards\n", REMOVAL_ON, ""])
+def test_with_no_codex_here_there_is_no_row_and_no_word(turns_env, monkeypatch, tmp_path,
+                                                        config_text):
+    monkeypatch.setattr(codex_user, "find_program", codex_appserver.program)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    write_config(turns_env, config_text)
+    assert switch_row() is None and codex_user.follow_guard() == []
+
+
+def test_a_turns_config_that_wont_read_is_said_where_codex_is_on_path(turns_env, tty_codex,
+                                                                      monkeypatch):
+    monkeypatch.setenv("PATH", str(Path(codex_user.find_program()).parent))
+    monkeypatch.setattr(codex_user, "find_program", codex_appserver.program)
+    write_config(turns_env, "[guards\n")
+    assert switch_row()[0] == "warn" and len(codex_user.follow_guard()) == 1
 
 
 @pytest.fixture

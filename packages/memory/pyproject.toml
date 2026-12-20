@@ -28,7 +28,7 @@ classifiers = [
 # the only way memory reads a transcript (it needs the release that says which messages
 # the harness injected, the one with `retention()`, the one with archive folders and
 # `corpus`, interface 7, with `writer` and `opening`, and interface 12, with the cut list,
-# all in released versions, and interface 13, with the strict `named_under`, `changed_env`
+# all in released versions, and interface 14, with the strict `named_under`, `changed_env`
 # and `find_loopback` the snapshot-read guard reads, which no released version carries yet:
 # the release that ships both raises this floor); secrets' sets redact every text memory
 # stores. The core's floor is the release with `moxi.times`, which every time memory shows

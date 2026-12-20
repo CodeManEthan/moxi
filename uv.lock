@@ -758,7 +758,7 @@ wheels = [
 
 [[package]]
 name = "moxi"
-version = "0.1.14"
+version = "0.1.15"
 source = { editable = "packages/moxi" }
 dependencies = [
     { name = "psutil" },
@@ -909,7 +909,7 @@ dev = [
 
 [[package]]
 name = "moxi-comms"
-version = "0.3.2"
+version = "0.3.3"
 source = { editable = "packages/comms" }
 dependencies = [
     { name = "keyring" },
@@ -1913,7 +1913,7 @@ dev = [
 
 [[package]]
 name = "moxi-statusline"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/statusline" }
 dependencies = [
     { name = "moxi" },
@@ -1976,7 +1976,7 @@ dev = [
 
 [[package]]
 name = "moxi-turns"
-version = "0.2.11"
+version = "0.2.12"
 source = { editable = "packages/turns" }
 dependencies = [
     { name = "moxi" },
@@ -1993,7 +1993,9 @@ ui = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "moxi-comms" },
     { name = "moxi-dev" },
+    { name = "moxi-notes" },
     { name = "moxi-ui", extra = ["testing"] },
     { name = "playwright" },
     { name = "pytest" },
@@ -2011,7 +2013,9 @@ provides-extras = ["codex", "ui"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "moxi-comms", editable = "packages/comms" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-notes", editable = "packages/notes" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "pytest" },
@@ -2048,6 +2052,7 @@ tunnel = [
 dev = [
     { name = "cryptography" },
     { name = "moxi-dev" },
+    { name = "moxi-launcher" },
     { name = "moxi-ui", extra = ["gateway", "testing"] },
     { name = "pytest" },
 ]
@@ -2072,6 +2077,7 @@ provides-extras = ["testing", "gateway", "tunnel"]
 dev = [
     { name = "cryptography", specifier = ">=46" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-launcher", editable = "packages/launcher" },
     { name = "moxi-ui", extras = ["testing", "gateway"], editable = "packages/ui" },
     { name = "pytest" },
 ]

@@ -301,7 +301,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     cwd = common.cwd_of(values)
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
-    catalog.refuse_passthrough(harness, extra, mode.name)
+    catalog.refuse_passthrough(harness, extra, mode.name,
+                               off_posture=bool(values.get("off_posture")))
     fit = catalog.fit(harness, mode.name, {**values, "cwd": cwd}, ctx.chosen)
     applied = dict(fit.applied)
     reach_record = None
