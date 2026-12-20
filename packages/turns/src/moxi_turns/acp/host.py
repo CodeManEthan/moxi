@@ -17,6 +17,7 @@ import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping
 from concurrent.futures import Future, wait as wait_for
+from dataclasses import replace
 from pathlib import Path
 
 from moxi_turns import codex_hooks, protocol
@@ -92,7 +93,7 @@ class _HookServer(codex_hooks.IpcHookServer):
         sid = given.get("session_id") if isinstance(given, dict) else None
         mine = sid == self.harness.session_id
         if self.harness.owns_session(sid):
-            self.harness.hook_heard = True
+            self.harness.hook_from(sid)
         if params.get("event") != "SessionStart":
             return super().answer(params)
         context = self.harness.take_start_context() if mine else None
@@ -190,6 +191,10 @@ class AcpHost(Harness):
         self._hook_ping: Path | None = None
         self._hook_snapshot: bytes | None = None
         self._hook_matcher: str | None = None
+        #: The sessions this launch's own hook was heard from, and those of them, with the
+        #: host's own, that a clear left behind.
+        self._hooked_sessions: set[str] = set()
+        self._left_sessions: set[str] = set()
         self._hook_context: str | None = None
         #: Why the session ends once its turn does: its hooks never ran.
         self._unguarded: str | None = None
@@ -374,10 +379,10 @@ class AcpHost(Harness):
             wait_s = max([HOOK_WAIT_S, *(e.deadline_ms / 1000 + 1 for e in entries)])
             name = self.hooks
             assert name is not None
-            table = codex_hooks.refuse_table([e for e in entries if e.step == "call"])
+            judged = [self._hook_entry(e) for e in entries if e.step == "call"]
+            table = codex_hooks.refuse_table(judged)
             pre_matcher = codex_hooks.matcher(
-                pattern for entry in entries if entry.step == "call"
-                for pattern in entry.calls)
+                pattern for entry in judged for pattern in entry.calls)
             ping = script(codex_hooks.PING_SCRIPT)
             commands = []
             for event in ("SessionStart", "PreToolUse"):
@@ -1065,6 +1070,7 @@ class AcpHost(Harness):
                     self._call("session/close", {"sessionId": self.session_id})
                 self._first_prompt_context = None
                 with self._lock:
+                    self._left_sessions |= {*self._hooked_sessions, str(self.session_id)}
                     self.hook_heard = False
                 response = self._open_session(self._start_context, resume=False)
                 self._remember_options(response, replace=True)
@@ -1161,14 +1167,31 @@ class AcpHost(Harness):
         with self._lock:
             return session_id in self._own_session_ids
 
-    def answers_for(self, session_id: str, _tool: str) -> bool:
-        """Whether this process's hook judges a call before the user-level Codex hook.
+    def hook_from(self, session_id: str) -> None:
+        """This launch's own hook ran for `session_id`. One of a session a clear left
+        behind says nothing of the session open now."""
+        self._hooked_sessions.add(session_id)
+        if session_id not in self._left_sessions:
+            self.hook_heard = True
 
-        Codex's process hook matches every tool. Other profiles never put the ACP Codex
-        host variable in their agent's environment, so they do not ask this method.
+    def answers_for(self, session_id: str, tool: str) -> bool:
+        """Whether this process's hook judges a call, so that turns' user-level Codex hook
+        can leave it: only for a session that hook was heard from, and a tool its matcher
+        selects. A Codex started from a shell of this session inherits the host's name and
+        runs none of its hooks, so its sessions are never heard here. A session of this
+        host's not heard yet is judged by both.
         """
-        return self._hooks_registered() and self.owns_session(session_id) \
-            and codex_hooks.selects(self._hook_matcher, _tool)
+        return self._hooks_registered() and session_id in self._hooked_sessions \
+            and codex_hooks.selects(self._hook_matcher, tool)
+
+    def _hook_entry(self, entry):
+        """A call-step guard's entry as the hook's matcher and refusals read it: one that
+        names only ACP kinds gets the names this harness's hook gives tools of them."""
+        if not entry.by_kind or not self.profile.kind_tools:
+            return entry
+        return replace(entry, calls=tuple(
+            tool for kind, tools in self.profile.kind_tools.items()
+            if entry.names("", kind) for tool in tools))
 
     def foreign_hook(self, _event: object, _session_id: object) -> None:
         """Nothing to do for a hook of a session that isn't this host's (`owns_session`)."""
@@ -1379,7 +1402,7 @@ class AcpHost(Harness):
                 if not self._answer_record(record, {"action": "cancel"},
                                            how="answered", by=by):
                     return False
-                self.endpoint.deliver(text, by=PAGE)
+                self.endpoint.deliver(text, by=by)
                 return True
         return self._answer_record(record, payload, how="answered", by=by)
 

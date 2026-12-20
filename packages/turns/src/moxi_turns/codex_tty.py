@@ -25,6 +25,7 @@ FEATURE = "unified_exec_tty"
 KEY = f"{TABLE}.{FEATURE}"
 #: The flags that turn the feature off for one start of Codex.
 OFF_FLAGS = ("-c", f"{KEY}=false")
+ON_FLAGS = ("-c", f"{KEY}=true")
 #: How long Codex may take to answer, in seconds.
 ASK_S = 10.0
 #: The most characters of Codex's own error kept as a reason.
@@ -111,5 +112,5 @@ def why_unjudged(answer: Answer) -> tuple[str, str] | None:
             "fix what Codex says")
 
 
-__all__ = ["ABSENT", "ASK_S", "Answer", "FEATURE", "KEY", "OFF", "OFF_FLAGS", "ON", "TABLE",
+__all__ = ["ABSENT", "ASK_S", "Answer", "FEATURE", "KEY", "OFF", "OFF_FLAGS", "ON", "ON_FLAGS", "TABLE",
            "UNKNOWN", "terminal_shells", "turned_on", "why_unjudged"]

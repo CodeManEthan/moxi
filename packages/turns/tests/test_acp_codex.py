@@ -11,11 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_turns import additions, codex_hooks, codex_tty
+from moxi_turns import additions, codex_hooks, codex_tty, doctor
 from moxi_turns.acp import codex, profiles
 from moxi_turns.acp.host import AcpHost, launch
 from moxi_turns.acp.profiles import HookLaunch, ProcessLaunch
-from moxi_turns.guards.run import Entry
+from moxi_turns.guards import Found, Guard, On
+from moxi_turns.guards.run import Entry, entry_for
 
 
 FAKE = str(Path(__file__).with_name("fake_acp_agent.py"))
@@ -145,6 +146,12 @@ def test_the_user_level_hook_defers_to_the_acp_process_hook(turns_env, tmp_path)
     host._hook_matcher = "Bash"  # noqa: SLF001
     try:
         env = {**os.environ, codex_hooks.IPC_HOST_ENV: host.hooks}
+        # A Codex started from this session's shell inherits the name; its own session has
+        # no hook of this host's, so nobody else would judge its calls.
+        another = {"session_id": "another-codex", "tool_name": "Bash"}
+        assert not codex_hooks.host_answers(another, env)
+        host.hook_from("title-or-cleared")
+        assert not codex_hooks.host_answers(another, env)
         assert codex_hooks.host_answers(
             {"session_id": "title-or-cleared", "tool_name": "Bash"}, env)
         assert not codex_hooks.host_answers(
@@ -155,6 +162,91 @@ def test_the_user_level_hook_defers_to_the_acp_process_hook(turns_env, tmp_path)
         server.stop()
 
 
+def test_the_hosts_name_is_a_stamp_of_one_launch():
+    from moxi_turns import module
+
+    assert codex_hooks.IPC_HOST_ENV in module.INTERNAL_ENV
+    assert codex_hooks.IPC_HOST_ENV in module.SESSION_ENV
+
+
+def test_a_hook_of_a_session_left_by_a_clear_says_nothing_of_the_one_open_now(tmp_path):
+    host = AcpHost(codex.PROFILE, cwd=tmp_path)
+    host.hook_from("old")
+    assert host.hook_heard is True
+    host._left_sessions, host.hook_heard = {"old"}, False  # noqa: SLF001 -- a clear
+    host.hook_from("old")
+    assert host.hook_heard is False
+    host.hook_from("new")
+    assert host.hook_heard is True
+
+
+@pytest.mark.parametrize("kinds, matcher, refused", [
+    (("execute",), "Bash", "Bash"),
+    (("edit",), "apply_patch", "apply_patch"),
+    (("execute", "edit"), "apply_patch|Bash", "Bash"),
+    (("other",), "*", "mcp__x__y"),
+])
+def test_a_guard_that_names_only_acp_kinds_is_judged_at_codexs_hook(
+        tmp_path, kinds, matcher, refused):
+    guard = Guard(name="kinds", calls={"acp": kinds}, deny="no", on_error="deny")
+    by_kind = entry_for(On(Found("t.kinds", guard, "py", path="/g.py"), ("list",)),
+                        "codex", 3000, reads_name=True, acp_match=True)
+    host = AcpHost(codex.PROFILE, cwd=tmp_path)
+    read = host._hook_entry(by_kind)  # noqa: SLF001
+    assert by_kind.by_kind and codex_hooks.matcher(read.calls) == matcher
+    table = codex_hooks.refuse_table([read])
+    assert codex_hooks.refuses(table, {"tool_name": refused, "tool_input": {}})
+    if "other" not in kinds:
+        assert not codex_hooks.refuses(table, {"tool_name": "mcp__x__y", "tool_input": {}})
+
+
+def test_a_launch_inside_a_session_drops_the_outer_hosts_hooks(monkeypatch):
+    monkeypatch.setattr(codex, "_terminal_answer",
+                        lambda _launch: codex_tty.Answer(codex_tty.OFF))
+    mine = {"hooks": [{"type": "command", "command": "mine"}]}
+    env = {"CODEX_CONFIG": json.dumps({"model": "m", "hooks": {
+        "SessionStart": [mine], "state": {"mine": {"trusted_hash": "sha256:mine"}}}})}
+    outer = HookLaunch(env, "/run", tuple(
+        (event, f"/bin/moxi-turns-ping {event} --hooks outer --wait-s 3", 9)
+        for event in ("SessionStart", "PreToolUse")), "outer", "Bash")
+    codex.place(outer)
+    assert "outer" in env["CODEX_CONFIG"]
+    made = codex.process_config(ProcessLaunch(argv=("codex-acp",), cwd="/work", env=env))
+    assert json.loads(made.env["CODEX_CONFIG"]) == {"model": "m", "hooks": {
+        "SessionStart": [mine], "state": {"mine": {"trusted_hash": "sha256:mine"}}}}
+
+
+@pytest.mark.parametrize("exported, flags", [
+    ({"features": {"unified_exec_tty": True}}, ("-c", "features.unified_exec_tty=true")),
+    ({}, ("-c", "features.unified_exec_tty=false"))])
+def test_codex_is_asked_with_what_the_exported_object_sets(monkeypatch, exported, flags):
+    asked = []
+    monkeypatch.setattr(codex_tty, "terminal_shells", lambda _program, **given: (
+        asked.append(given["flags"]), codex_tty.Answer(codex_tty.ON))[1])
+    codex._terminal_answer(ProcessLaunch(  # noqa: SLF001
+        argv=("codex-acp",), cwd="/work",
+        env={"CODEX_PATH": "/bin/codex", "CODEX_CONFIG": json.dumps(exported)}))
+    assert asked == [flags]
+
+
+def test_the_doctor_asks_the_codex_a_launch_would_run(turns_env, monkeypatch):
+    asked = []
+    monkeypatch.setattr(codex_tty, "terminal_shells", lambda program, **given: (
+        asked.append((program, "CODEX_PATH" in given["env"])),
+        codex_tty.Answer(codex_tty.OFF))[1])
+    monkeypatch.setattr(codex.shutil, "which", lambda *_a, **_k: "/path/codex")
+    rows = {name: said for name, _, said in codex.doctor_rows(
+        {**os.environ, "CODEX_PATH": "/exported/codex"})}
+    assert asked == [("/path/codex", False)]
+    assert "in the middle of a turn" in rows["ACP codex lost hook"]
+    assert "no account rate limits" in rows["ACP codex limits"]
+
+
+def test_the_doctor_says_which_calls_were_proved_where():
+    row = doctor._acp_hook_guard_row(codex.PROFILE)  # noqa: SLF001
+    assert "a subagent's call on Linux" in row.detail
+
+
 def test_a_lost_ping_stops_the_next_guarded_prompt(tmp_path, monkeypatch):
     host = AcpHost(codex.PROFILE, cwd=tmp_path)
     host._hook_ping = tmp_path / "gone-ping"  # noqa: SLF001
@@ -163,8 +255,9 @@ def test_a_lost_ping_stops_the_next_guarded_prompt(tmp_path, monkeypatch):
         host._check_hook_ping()  # noqa: SLF001
 
 
-def test_an_idle_form_answer_is_cancelled_and_delivered_as_a_prompt(tmp_path,
-                                                                    monkeypatch):
+@pytest.mark.parametrize("who", ["page", "another-session"])
+def test_an_idle_form_answer_is_delivered_as_a_prompt_from_whoever_gave_it(
+        tmp_path, monkeypatch, who):
     profile = replace(
         codex.PROFILE,
         command=lambda _settings, _env: (sys.executable, FAKE),
@@ -184,8 +277,8 @@ def test_an_idle_form_answer_is_cancelled_and_delivered_as_a_prompt(tmp_path,
         monkeypatch.setattr(host.endpoint, "deliver",
                             lambda text, by=None: delivered.append((text, by)))
         assert host.answer_interaction(record["interaction"], {
-            "action": "accept", "content": {"colour": "blue"}})
-        assert delivered == [('{"colour":"blue"}', "page")]
+            "action": "accept", "content": {"colour": "blue"}}, by=who)
+        assert delivered == [('{"colour":"blue"}', who)]
         closed = host.endpoint._interactions[record["interaction"]]  # noqa: SLF001
         assert closed["chosen_kind"] == "cancel"
     finally:

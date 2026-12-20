@@ -126,7 +126,11 @@ not replaced. Moxi adds its process-wide hooks and per-launch trust there, keeps
 groups and permission settings, carries tokened MCP servers by `bearer_token_env_var`, and
 keeps those token variables out of model-run shells. The hooks judge every `PreToolUse`
 from that app-server, including its title session, a subagent and a session left from before
-clear. A deny at a permission ask cancels the turn, for shell commands as for edits.
+clear. A deny at a permission ask cancels the turn, for shell commands as for edits. The host
+checks the hook program before every prompt; if it is lost or fails in the middle of a turn,
+Codex runs a covered call with nothing judging it. A Codex you start from a shell of such a
+session is judged by your own Codex config's hook, as from any shell. A session over ACP gives
+no account rate limits.
 
 With a shell-command guard on, the launch sets `features.unified_exec_tty=false` and asks
 that Codex what took effect. When it stayed off, the session offers guards at the pre-tool

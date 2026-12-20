@@ -199,6 +199,12 @@ class Profile:
     prompt_guard: Callable[[ProcessLaunch], str | None] | None = None
     #: An idle accepted form is cancelled at the harness and sent as turns' next prompt.
     idle_question_prompt: bool = False
+    #: The names the harness's hook gives the tools of each ACP kind, where a guard that
+    #: names only kinds is judged at the hook.
+    kind_tools: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    #: On which systems the hooks were seen to judge which calls, where that isn't every
+    #: kind of call on each of them.
+    hook_proof: str | None = None
     #: Kinds of work the harness never reports over ACP; they never keep it busy.
     agents: tuple[str, ...] = ()
     #: Private methods that open interactions, keyed by method name.

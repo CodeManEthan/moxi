@@ -45,16 +45,38 @@ def command(_settings: Mapping[str, object], _env: Mapping[str, str]) -> tuple[s
 
 
 def _config(env: Mapping[str, str]) -> dict:
-    raw = env.get(CONFIG_ENV, "")
-    if not raw:
-        return {}
-    try:
-        value = json.loads(raw)
-    except ValueError as exc:
-        raise ValueError(f"{CONFIG_ENV} must be a JSON object") from exc
-    if not isinstance(value, dict):
-        raise ValueError(f"{CONFIG_ENV} must be a JSON object")
-    return value
+    from moxi_turns.opencode import config_content
+
+    return config_content(env, variable=CONFIG_ENV)
+
+
+def _without_outer_hooks(config: dict) -> dict:
+    """`config` without the hooks a turns host put in it. A launch from a shell of an ACP
+    Codex session inherits that session's object, and its host's hooks would refuse this
+    one's calls once that host is gone."""
+    hooks = config.get("hooks")
+    if not isinstance(hooks, dict):
+        return config
+    state = hooks.get("state") if isinstance(hooks.get("state"), dict) else {}
+    for event, label in _LABELS.items():
+        groups = hooks.get(event)
+        if not isinstance(groups, list):
+            continue
+        theirs = [n for n, group in enumerate(groups) if _is_host_hook(group)]
+        # A host appends its own, so the person's keep the places their trust names.
+        for n in reversed(theirs):
+            groups.pop(n)
+            state.pop(codex_hooks.hook_key(label, n, 0), None)
+        if theirs and not groups:
+            del hooks[event]
+    return config
+
+
+def _is_host_hook(group: object) -> bool:
+    handlers = group.get("hooks") if isinstance(group, Mapping) else None
+    return isinstance(handlers, list) and any(
+        isinstance(one, Mapping) and codex_hooks.PING_SCRIPT in str(one.get("command"))
+        and " --hooks " in str(one.get("command")) for one in handlers)
 
 
 def _table(config: dict, name: str) -> dict:
@@ -72,7 +94,9 @@ def _shell_guarded(guards) -> bool:
 
 
 def _terminal_answer(launch: ProcessLaunch):
-    flags = () if codex_tty.turned_on(_config(launch.env)) else codex_tty.OFF_FLAGS
+    # `codex features list` doesn't read CODEX_CONFIG, so what it sets goes as a flag.
+    flags = codex_tty.ON_FLAGS if codex_tty.turned_on(_config(launch.env)) \
+        else codex_tty.OFF_FLAGS
     program = launch.env.get(PATH_ENV)
     if program:
         return codex_tty.terminal_shells(program, env=launch.env, cwd=launch.cwd,
@@ -95,18 +119,14 @@ def _terminal_reason(answer) -> str | None:
 
 def process_config(launch: ProcessLaunch) -> ProcessConfig:
     """Lay Moxi's references and terminal-shell setting over the exported object."""
-    config = _config(launch.env)
+    from moxi_turns.additions import codex_server
+
+    config = _without_outer_hooks(_config(launch.env))
     mcp_servers = _table(config, "mcp_servers") if launch.servers else {}
-    token_names = []
     for name, spec in launch.servers.items():
-        entry: dict[str, object] = {
-            "url": spec.url,
-            "default_tools_approval_mode": "approve",
-        }
-        if spec.token_env is not None:
-            entry["bearer_token_env_var"] = spec.token_env
-            token_names.append(spec.token_env)
-        mcp_servers[name] = entry
+        mcp_servers[name] = codex_server(spec)
+    token_names = [spec.token_env for spec in launch.servers.values()
+                   if spec.token_env is not None]
     if token_names:
         policy = _table(config, "shell_environment_policy")
         excluded = policy.get("exclude", [])
@@ -217,9 +237,11 @@ def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
         settings = {}
     bundled = settings["acp.bundled_cli"] if "acp.bundled_cli" in settings else []
     use_bundled = isinstance(bundled, (list, tuple)) and "codex" in bundled
+    # As a launch chooses it: the host sets or removes CODEX_PATH itself, whatever is
+    # exported.
+    env = {name: value for name, value in env.items() if name != PATH_ENV}
     argv = PROFILE.argv(settings, env) if use_bundled else ()
-    program = argv[0] if argv else env.get(PATH_ENV) or shutil.which(
-        "codex", path=env.get("PATH"))
+    program = argv[0] if argv else shutil.which("codex", path=env.get("PATH"))
     if not program:
         yield "ACP codex CLI", "off", "codex is not on PATH; use acp.bundled_cli or install it"
     else:
@@ -237,6 +259,14 @@ def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
             yield "ACP codex terminal shells", "warn", f"case 2: {reason}"
     yield ("ACP codex permissions", "ok",
            "a deny at a permission ask cancels the turn, for a shell command as for an edit")
+    yield "ACP codex lost hook", "ok", LOST_HOOK
+    yield ("ACP codex limits", "ok",
+           "a Codex session over ACP gives no account rate limits, so turns and usage read "
+           "none from it")
+
+
+LOST_HOOK = ("the host checks turns' hook program before every prompt; if it is lost or fails "
+             "in the middle of a turn, Codex runs a covered call with nothing judging it")
 
 
 PROFILE = Profile(
@@ -258,6 +288,10 @@ PROFILE = Profile(
     mcp=Mcp(reference=reference, bridge=False, shell_filter=True),
     tool_name=tool_name,
     tool_kind=tool_kind,
+    kind_tools={"edit": ("apply_patch",), "execute": ("Bash",),
+                "other": (codex_hooks.EVERY_TOOL,)},
+    hook_proof="a shell call is proved on macOS, Linux and Windows; a patch, an MCP call and "
+               "a subagent's call on Linux",
     reject_fallback="cancel",
     pre_tool_complete=True,
     prompt_guard=prompt_guard,

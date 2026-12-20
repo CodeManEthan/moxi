@@ -554,7 +554,8 @@ def _acp_hook_guard_row(profile) -> moxi_doctor.Row:
         systems = ", ".join({"darwin": "macOS", "linux": "Linux", "win32": "Windows"}
                             .get(system, system) for system in profile.hooks.systems)
         detail = (f"turns' hooks judge every tool call, a subagent's and an MCP call "
-                  f"included (proved on {systems}, {profile.title} {profile.tested}); "
+                  f"included ({profile.hook_proof or f'proved on {systems}'}; "
+                  f"{profile.title} {profile.tested}); "
                   f"a guard that "
                   f"names no {profile.title} tool, question mode among them, doesn't "
                   "cover it, and one that names only ACP kinds of call judges only what "
