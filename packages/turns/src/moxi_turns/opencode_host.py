@@ -57,6 +57,8 @@ import threading
 import time
 from pathlib import Path
 
+from .host_life import _Life, _Stopped
+
 PROG = "moxi-turns-opencode-host"
 #: The host's log file in turns' state folder, when it runs a window.
 LOG_FILE = "opencode-host.log"
@@ -355,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
     from moxi import exit as moxi_exit
     from moxi import proc as moxi_proc
 
-    from .codex_host import UsageError, _Life, _log_to, _Stopped, _why
+    from .codex_host import UsageError, _log_to, _why
 
     try:
         kwargs = launch_args(sys.argv[1:] if argv is None else argv)
@@ -365,26 +367,27 @@ def main(argv: list[str] | None = None) -> int:
 
     _log_to(window=kwargs["window"], prog=PROG, log_file=LOG_FILE)
     life = _Life()
-    life.install()
-    if kwargs["window"] and hasattr(signal, "SIGTSTP"):
-        from .codex_window import JOB_CONTROL_SIGNALS
-
-        # The window inherits what the host ignores; give it the defaults.
-        for sig in JOB_CONTROL_SIGNALS:
-            signal.signal(sig, signal.SIG_DFL)
-    if moxi_proc.lifeline_kind() is not None:
-        moxi_proc.lifeline(on_close=life.on_lifeline)
-
-    from . import opencode
-
     endpoint = None
     opened: list = []
     try:
+        life.install()
+        if kwargs["window"] and hasattr(signal, "SIGTSTP"):
+            from .codex_window import JOB_CONTROL_SIGNALS
+
+            # The window inherits what the host ignores; give it the defaults.
+            for sig in JOB_CONTROL_SIGNALS:
+                signal.signal(sig, signal.SIG_DFL)
+        if moxi_proc.lifeline_kind() is not None:
+            moxi_proc.lifeline(on_close=life.on_lifeline)
+
+        from . import opencode
+
         _, endpoint = opencode._launch(**kwargs, opened=opened)
         log.info("hosting OpenCode session %s", endpoint.harness.session_id)
         while not endpoint.wait_closed(_POLL):
             pass
     except _Stopped:
+        life.disarm()
         if endpoint is None and opened and opened[0].harness.started.is_set() \
                 and not opened[0].is_gone:
             # The session was up (a caller may hold it already) while the launch was
@@ -394,16 +397,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{PROG}: the launch was stopped before the session was ready "
                   f"({life.reason})", file=sys.stderr, flush=True)
             return moxi_exit.ERROR
-        life.armed = False
         endpoint.stop(f"the OpenCode host was stopped ({life.reason})")
     except Exception as exc:  # noqa: BLE001 - the launch failed; say why and exit 1
-        life.armed = False
+        life.disarm()
         if endpoint is not None:
             endpoint.stop(f"the OpenCode host failed: {exc}")
         print(f"{PROG}: the OpenCode launch failed: {_why(exc)}", file=sys.stderr,
               flush=True)
         return moxi_exit.ERROR
-    life.armed = False
+    life.disarm()
     log.info("the session ended: %s", endpoint.gone_reason)
     return moxi_exit.OK
 
