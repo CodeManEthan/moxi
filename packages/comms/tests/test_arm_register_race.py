@@ -23,7 +23,7 @@ from __future__ import annotations
 import itertools
 
 import pytest
-from claim_kit import RegisterDrop
+from claim_kit import RegisterDrop, wait_for_claim
 from conftest import LIVE_S, clock_reads_warm, wait_until
 
 from moxi_comms import claimfile, claimhold, codex_threads
@@ -32,11 +32,9 @@ from moxi_comms.adapters import opencode_roster
 from moxi_comms.adapters.claude_shim import OFFLINE_MESSAGE
 from moxi_comms.adapters.codex import CodexAdapter
 from moxi_comms.adapters.codex_roster import CodexAgent
-from moxi_comms.adapters.opencode import OpenCodeAdapter
-from moxi_comms.adapters.opencode_roster import OpenCodeAgent
 from moxi_comms.claimhold import ClaimServer
 from fake_turns import FakeSession, fake_find
-from fake_opencode import FakeOpenCode
+from opencode_host_kit import hosted_adapter
 
 FAST = 0.05
 PASSWORD = "test-password"
@@ -110,31 +108,9 @@ def codex_arm(rig, tmp_path, request):
         backoff=itertools.repeat(FAST), clock=rig.clock))
 
 
-class _Handle:
-    def __init__(self, fake):
-        self.fake = fake
-        self.alive = True
-        self.returncode = None
-
-    def wait_listening(self, timeout=None):
-        return self.fake.url
-
-    def stop(self):
-        pass
-
-
 def opencode_arm(rig, tmp_path, request):
-    fake = FakeOpenCode(password=PASSWORD, default_model="opencode/minimax-m3.1-flash-free",
-                        heartbeat=0.5).start()
-    request.addfinalizer(fake.stop)
-    agent = OpenCodeAgent(qualified="coder@proj-a", name="coder", scope="proj-a",
-                          cwd=str(tmp_path),
-                          session_file=opencode_roster.session_path("coder@proj-a"),
-                          models=["opencode/minimax-m3.1-flash-free"], directors=[])
-    adapter = OpenCodeAdapter(agent, spawn=False, server=_Handle(fake), password=PASSWORD,
-                              autoreconnect=True, backoff=itertools.repeat(FAST),
-                              clock=rig.clock)
-    fake.on_log = adapter.on_log_line
+    adapter, _session = hosted_adapter(
+        rig, tmp_path, autoreconnect=True, backoff=itertools.repeat(FAST))
     return HarnessArm(rig, adapter)
 
 
@@ -227,7 +203,7 @@ def test_a_stop_under_an_answered_register_leaves_nothing_bound(arm):
     arm.start()
     assert wait_until(lambda: holds(arm), timeout=LIVE_S), arm.kind
     key = claim_key(arm)
-    assert claimfile.read(key) is not None
+    assert wait_for_claim(key) is not None
     arm.rig.daemon.stop()
     assert wait_until(lambda: not arm.bound(), timeout=LIVE_S), arm.kind
     arm.drop.arm("after_answer_stop", on_answer=arm.stop)
@@ -247,7 +223,7 @@ def test_a_plain_stop_leaves_no_claim_file(arm):
     arm.start()
     assert wait_until(lambda: holds(arm), timeout=LIVE_S), arm.kind
     key = claim_key(arm)
-    assert claimfile.read(key) is not None
+    assert wait_for_claim(key) is not None
     arm.stop()
     assert claimfile.read(key) is None, arm.kind
     # The close handler runs on the reader thread, after `stop()` returns: give it the

@@ -1,8 +1,10 @@
 """Interface 5's `stage_build(name, stage)`: one stage's build state, its repo, that
-repo's origin and the round's lead, read for that stage alone."""
+repo's origin and the round's lead, read for that stage alone. Interface 7 adds an
+open build's `worktree` and `scratch` folders."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -55,9 +57,15 @@ def test_rounds_announces_interface_5_with_stage_build():
     assert found.api.stage_build is api.stage_build
 
 
+def test_rounds_announces_interface_7_with_stage_build():
+    found = modules.load("rounds", interface=7)
+    assert found.ok
+    assert found.api.stage_build is api.stage_build
+
+
 def test_a_commissioned_stage_with_no_work_reads_empty_and_writes_nothing(
         project, tmp_path):
-    commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
     before = snapshot(tmp_path)
 
     found = api.stage_build(ROUND, "B1")
@@ -65,8 +73,11 @@ def test_a_commissioned_stage_with_no_work_reads_empty_and_writes_nothing(
     assert snapshot(tmp_path) == before
     assert found == {"round": ROUND, "stage": "B1", "state": "empty", "why": found["why"],
                      "repo": "proj-a", "branch": "work", "origin": ORIGIN,
-                     "origin_why": None, "lead": "proj-lead"}
+                     "origin_why": None, "lead": "proj-lead",
+                     "worktree": found["worktree"], "scratch": found["scratch"]}
     assert found["why"]
+    assert found["worktree"] == str(made.worktree)
+    assert found["scratch"] == str(made.scratch)
 
 
 def test_a_stage_with_work_on_its_branch_reads_building(project):
@@ -105,6 +116,44 @@ def test_a_finished_build_reads_finished(project):
     commissioning.commission(ROUND, "B1", builder="coder", by="planner")
     log.append(path, "finish.done", {"stage": "B1", "tip": "a" * 40}, by="coder")
     assert api.stage_build(ROUND, "B1")["state"] == "finished"
+
+
+def test_a_finished_build_gives_no_worktree_or_scratch(project):
+    _git_repo, path = project
+    commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    log.append(path, "finish.done", {"stage": "B1", "tip": "a" * 40}, by="coder")
+    found = api.stage_build(ROUND, "B1")
+    assert found["worktree"] is None and found["scratch"] is None
+
+
+def test_a_stage_with_no_build_gives_no_worktree_or_scratch(project):
+    found = api.stage_build(ROUND, "B1")
+    assert found["worktree"] is None and found["scratch"] is None
+
+
+def test_an_open_build_gives_its_worktree_and_scratch(project):
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    found = api.stage_build(ROUND, "B1")
+    assert (found["worktree"], found["scratch"]) == (str(made.worktree),
+                                                     str(made.scratch))
+
+
+def test_an_open_build_expands_its_recorded_home_paths(
+        project, tmp_path, monkeypatch, write_config):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+    write_config(f"worktree_dir = {json.dumps(str(home / 'worktrees'))}\n")
+    env = dict(os.environ)
+    env[paths.CACHE_HOME_ENV] = str(home / ".cache")
+
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner", env=env)
+    found = api.stage_build(ROUND, "B1")
+
+    assert made.event["worktree"].startswith("~" + os.sep)
+    assert made.event["scratch"].startswith("~" + os.sep)
+    assert (found["worktree"], found["scratch"]) == (str(made.worktree),
+                                                     str(made.scratch))
 
 
 def test_an_open_build_in_a_closed_round_reads_round_closed(project):

@@ -30,6 +30,9 @@ sections, messages and sessions that bear on it, of the shapes `--from` takes, u
 `questions.SEE_MOST`, each place once. `questions` says what they change: only what is
 shown. More are added to a question on record with `options.fill`.
 
+**Tags.** A question may be asked with tags (`tagging`), index words kept in its event;
+an answer or a pick of it takes them (`ruling`).
+
 **A decision is not a question.** A report's decision, `B<n>.M<k>`, offers `accept` and
 `reject` and nothing else; `ask` given its id refuses, so its options are never changed
 and its id is never read as a new question's sentence.
@@ -45,7 +48,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from . import (builds, decisions, ending, folders, log, pointers, questions, stages,
-               step_workers, write)
+               step_workers, tagging, write)
 from . import options as choices
 from . import settings as own
 from .errors import BadArgument, NoLog, NoRound, RoundsError, Unmet
@@ -72,13 +75,15 @@ class Asked:
     by: str | None = None
     #: Its references, in the order given.
     see: tuple[str, ...] = ()
+    #: Its tags, in the order given.
+    tags: tuple[str, ...] = ()
 
 
 def ask(target: str, text: str, *, by: str, origin: str | None = None,
         record: str | None = None, build: str | None = None,
         blocks: str | None = None, options: Sequence[str] = (),
-        see: Sequence[str] = (), settings=None, wait_s: float = write.WAIT_S,
-        at: str | None = None) -> Asked:
+        see: Sequence[str] = (), tags: str | Sequence[str] | None = None, settings=None,
+        wait_s: float = write.WAIT_S, at: str | None = None) -> Asked:
     """Record one question on `target`, a round `<project>/<slug>` or a project's key,
     and return it as recorded.
 
@@ -95,6 +100,8 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
       line: two to four, or none.
     - `see`: the question's references, each a pointer; two that point at one place
       count once.
+    - `tags`: the question's tags, `a,b` as `--tags` takes them or a list; none when
+      left out or empty. An answer or a pick of it takes them.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
     - `wait_s`: how long to wait for the lock; `at`: the event's time.
@@ -144,6 +151,8 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
         held = questions.ALL
     offered = choices.parse(options)
     given = [str(one) for one in see]
+    carried = (() if tags is None else tagging.parse(tags) if isinstance(tags, str)
+               else tagging.checked(tags))
 
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
@@ -208,6 +217,8 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
             fields["options"] = dict(offered)
         if given:
             fields["see"] = list(pointers.added(given))
+        if carried:
+            fields["tags"] = list(carried)
         return write.Entry("question.asked", fields,
                            log=write.ROUND if slug is not None else write.PROJECT)
 
@@ -225,7 +236,7 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
                  origin=event["from"], event=event, failed=written.failed,
                  options=tuple(event.get("options", {}).items()),
                  builder=event.get("builder"), by=event["asked_by"],
-                 see=tuple(event.get("see") or ()))
+                 see=tuple(event.get("see") or ()), tags=tagging.of(event))
 
 
 @dataclass(frozen=True)

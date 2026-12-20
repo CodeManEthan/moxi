@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 (2026-12-18)
+
 The first version.
 
 - The module: the record of your machines, the `machines` table of machines' config file

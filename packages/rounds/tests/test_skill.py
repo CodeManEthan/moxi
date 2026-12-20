@@ -50,7 +50,7 @@ def test_the_description_is_one_plain_line_a_harness_reads_without_quoting():
 
 def test_the_skill_stays_short():
     _, body = front_and_body(skill_text())
-    assert 800 <= len(body.split()) <= 1400
+    assert 800 <= len(body.split()) <= 1650
 
 
 def section(body: str, heading: str) -> str:
@@ -63,8 +63,10 @@ def test_the_skill_holds_judgment_and_leaves_the_commands_to_next():
     _, body = front_and_body(skill_text())
     assert "moxi rounds next" in body and "--help" in body
     assert "```" not in body
-    asking = section(body, "Asking the user")
-    flags = {*re.findall(r"--[a-z][a-z-]*", body.replace(asking, ""))}
+    rest = body
+    for heading in ("Asking the user", "Past rulings and the search"):
+        rest = rest.replace(section(body, heading), "")
+    flags = {*re.findall(r"--[a-z][a-z-]*", rest)}
     assert flags == {"--help", "--work"}
 
 
@@ -76,12 +78,25 @@ def test_asking_the_user_names_the_options_that_record_and_close_a_question():
     assert "moxi rounds ask" in asking and "`rule`" in asking
 
 
+def test_the_search_part_tells_the_drafter_and_the_verifier_their_share():
+    _, body = front_and_body(skill_text())
+    searching = " ".join(section(body, "Past rulings and the search").split())
+    assert {*re.findall(r"--[a-z][a-z-]*", searching)} == {"--tags", "--untagged",
+                                                            "--json"}
+    assert "moxi rounds search PROJECT" in searching and "`[[search]]`" in searching
+    assert "`<project>/<slug>:C<n>`" in searching and "`passed`" in searching
+    assert ("proves only that searches were declared, one by words, and that every hit "
+            "was accounted for") in searching
+    assert "is the verifier's call" in searching and "is a finding" in searching
+
+
 def test_the_skill_covers_each_call_a_tool_cannot_check():
     _, body = front_and_body(skill_text())
     headings = re.findall(r"^## (.+)$", body, re.M)
     assert headings == ["The brake on design passes", "Where routing comes from",
                         "Is a decision major?", "Cutting slices", "Writing a ruling",
-                        "Writing a question", "Asking the user", "What a re-check reads"]
+                        "Writing a question", "Asking the user",
+                        "Past rulings and the search", "What a re-check reads"]
 
 
 def test_routing_points_to_the_round_and_launcher_settings():

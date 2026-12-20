@@ -50,9 +50,8 @@ def test_the_refusal_names_the_harness_command_and_exits_refused():
     refused = catalog.PlainHarness("toy", "resume")
     assert refused.exit_code == catalog.Refused.exit_code
     assert refused.hint == "a toy session is toy's own: use toy itself in a terminal"
-    catalog.refuse_plain("claude", "resume")
-    with pytest.raises(catalog.PlainHarness):
-        catalog.refuse_plain("toy", "resume")
+    assert plain_refused(catalog.not_reached("toy", "resume"), "resume")
+    assert catalog.not_reached("claude", "resume").code == "harness-not-reached"
 
 
 # -- the acts -------------------------------------------------------------------------------
@@ -330,12 +329,12 @@ def test_a_shared_row_line_names_the_harnesses_that_have_it():
 
 
 @pytest.mark.parametrize("meta, hint", [
-    ("", "nothing to do now: an unknown flag passes on after --"),
+    ("", "nothing to do now: an unknown flag needs --off-posture"),
     ("passthrough = false\n", "nothing to do now: an unknown flag is refused")])
 def test_the_doctor_hint_follows_passthrough(monkeypatch, meta, hint):
     kit.install(monkeypatch, meta=meta)
     gone = SimpleNamespace(command="toy --help", added=("--new",), gone=(), removed=(),
-                           error=None)
+                           mismatched=(), error=None)
     diff = SimpleNamespace(harness="toy", missing=False, errors=(), helps=(gone,),
                            version=None, problems=(), not_found=False)
     monkeypatch.setattr(doctor, "_version", lambda d: "")

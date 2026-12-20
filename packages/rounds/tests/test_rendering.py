@@ -623,6 +623,46 @@ def test_a_write_to_one_log_leaves_the_files_of_the_others_as_they_were(rounds):
     assert stamps(note(rounds), note(rounds, "b-round")) == kept
 
 
+def inodes(*paths):
+    return [(path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ino)
+            for path in paths]
+
+
+def render_again(rounds, slug="a-round"):
+    """Render the files of the round `slug` and of its project from the logs as they
+    stand, as a write to both would, with no new line in either."""
+    where = write.Where("proj-a", rounds, slug)
+    view = write.View(where=where, events=[], state=state.fold([]), project_events=[],
+                      project_state=state.fold([]))
+    project_events = tuple(log.read(log.project_log(rounds)))
+    rendering.on_append(write.Written(where=where, view=view, events=(), round_events=(),
+                                      project_events=project_events))
+
+
+def test_a_render_whose_text_is_unchanged_leaves_each_file_untouched(rounds):
+    ask("proj-a", text=SAID)
+    ask()
+    paths = (note(rounds), rounds / "rulings.md", rounds / "questions.md")
+    before = inodes(*paths)
+
+    render_again(rounds)
+
+    assert inodes(*paths) == before
+
+
+def test_a_render_whose_text_changed_writes_the_file_at_once(rounds):
+    ask()
+    paths = (note(rounds), rounds / "rulings.md", rounds / "questions.md")
+    ask("proj-a", text=SAID)
+    for path in paths:
+        path.write_text("stale\n", encoding="utf-8")
+
+    render_again(rounds)
+
+    assert [path.read_text(encoding="utf-8") for path in paths] == list(
+        from_the_logs(rounds))
+
+
 def test_a_hand_edit_is_gone_after_the_next_write(rounds):
     ask("proj-a", text=SAID)
     for path in (note(rounds), rounds / "rulings.md", rounds / "questions.md"):

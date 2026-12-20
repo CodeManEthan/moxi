@@ -16,7 +16,8 @@ import pytest
 
 from moxi import proc
 from moxi_dev import cap, check, durations, passes, precheck, scope, testing
-from test_check import Runs, commit_file, git, repo  # noqa: F401 -- the repo fixture
+from test_check import (  # noqa: F401 -- the repo fixture
+    Runs, commit_file, git, program, repo, run_check)
 
 
 def identity(root: Path) -> tuple[str, str]:
@@ -574,6 +575,48 @@ def test_a_hung_single_test_ends_as_a_recorded_failure_and_never_splits(repo, mo
     assert all(one.shard is None or one.shard.endswith("/4") for one in again)
     assert not precheck.passes.tests_passed(
         precheck.passes.at(given, tip, base), "sessions", base)
+
+
+# --- the stamps part --------------------------------------------------------------------
+
+def _npm_args(commands) -> list[list[str]]:
+    return [list(cmd[1:]) for cmd in commands if Path(cmd[0]).stem == "npm"]
+
+
+@pytest.mark.parametrize("rel, node_tests", [
+    ("packages/sessions/web/src/page.ts", True),
+    ("package-lock.json", True),
+    ("packages/sessions/src/moxi_sessions/change.py", False)])
+def test_the_stamps_part_runs_the_node_tests_exactly_when_the_check_would(
+        repo, monkeypatch, tmp_path, rel, node_tests):
+    commit_file(repo, rel)
+    (repo / "node_modules").mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    program(bin_dir, "node")
+    program(bin_dir, "npm")
+    path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+
+    def stamped(root, chosen, result):
+        result.stamps = "pass"
+        return True
+    monkeypatch.setattr(check, "_stamps", stamped)
+    one = precheck.plan(repo, "main", [])
+    stamps = next(owed for owed in one.owed if owed.kind == "stamps")
+    seen = []
+    monkeypatch.setattr(precheck._LoggedRun, "__call__",
+                        lambda self, cmd, cwd, env, timeout_s=None: seen.append(list(cmd)) or 0)
+    monkeypatch.setenv("PATH", path)
+    context = {"base": one.base, "bound_s": None, "lint": list(one.linted),
+               "packages": list(one.packages), "part": dataclasses.asdict(stamps),
+               "result": str(repo / "result.json"), "root": str(repo), "run": None,
+               "tip": one.tip}
+    entry = precheck._execute(context)
+    runs = Runs()
+    result = run_check(repo, runs, with_dependents=False, env={"PATH": path})
+    expected = [["run", "check"], *([list(check.NODE_TESTS)] if node_tests else [])]
+    assert entry["ok"] and result.web == "pass"
+    assert _npm_args(seen) == _npm_args(cmd for cmd, _, _ in runs.calls) == expected
 
 
 # --- the list of line passes -----------------------------------------------------------

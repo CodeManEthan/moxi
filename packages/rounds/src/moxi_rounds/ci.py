@@ -22,7 +22,11 @@ other, of a ref someone else pushes for a build's branch (`check` never pushes i
 which removal and the sweep read beside `ref`'s; and the three commands that read CI,
 `status` (a commit's runs), `ids` (each workflow file's id) and an optional configured
 `jobs` (one run's jobs), each bounded by `status_timeout_s`. With no `jobs` command,
-the built-in read asks GitHub for pages of at most 50 jobs and joins every page.
+the built-in read asks GitHub for pages of at most 50 jobs and joins every page. For a
+stage that names target systems, `systems` gives, for each system of
+`settings.SYSTEMS`, the names and `matrix`-style patterns of the full run's jobs that
+test it, and `systems_reference` the branch whose newest completed full run is the
+target's reference for them (`Declared.systems`, read by `system_check`).
 
 **The read** (`read`). The commands run with no shell in the build's worktree, stdin
 closed, with the caller's environment less every `GIT_` variable, and only their
@@ -80,8 +84,9 @@ batch's members.
 `retest`, when the project sets it, names the focused command the lander runs for the
 pytest ids from a red candidate. Its standalone `{tests}` word expands to one argument
 per id; `{report}` is the JUnit file it writes. `timeout_s` bounds each run,
-`memory_mib` admits it to the machine's check line, and `jobs` limits which failed CI
-jobs the command can retest. A project that leaves `retest` out keeps the full-run red
+`memory_mib` admits it to the machine's check line, `workers` is how many test workers
+one run uses, which it declares there and which fills `{workers}`, and `jobs` limits
+which failed CI jobs the command can retest. A project that leaves `retest` out keeps the full-run red
 path.
 
 **CI's form of the gate** (`why_not`), apart from the target: the newest `ci.read` of
@@ -187,13 +192,15 @@ class Workflow:
 
 @dataclass(frozen=True)
 class Retest:
-    """A focused red-batch retest: its command words, one run's bounds and the CI job
-    name patterns it accepts."""
+    """A focused red-batch retest: its command words, one run's bounds, the CI job
+    name patterns it accepts, and how many test workers one run uses (`workers`, None
+    when the table declares none, which counts as every CPU)."""
 
     command: tuple[str, ...]
     timeout_s: float
     memory_mib: int | None = None
     jobs: tuple[str, ...] = ()
+    workers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -224,8 +231,10 @@ class Declared:
     `status_timeout_s`, the words of the `reach` command with `{base}` still unfilled
     (None when the project declares none), `reach_timeout_s` (None then too), the
     focused red-batch `retest` (None when absent), the `build_workflows` a queue
-    project's check by CI reads (empty when it names none), and its queued-job `move`
-    (None when absent)."""
+    project's check by CI reads (empty when it names none), `systems`, each target
+    system with the job names and patterns of the full run that test it (empty when it
+    names none), `systems_reference`, the branch of the target's reference run for
+    them (None when it names none), and its queued-job `move` (None when absent)."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -244,7 +253,14 @@ class Declared:
     reach_timeout_s: float | None = None
     retest: Retest | None = None
     build_workflows: tuple[Workflow, ...] = ()
+    systems: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    systems_reference: str | None = None
     move: Move | None = None
+
+    def system_jobs(self, system: str) -> tuple[str, ...] | None:
+        """The job names and patterns `systems` gives `system`, or None where it gives
+        none."""
+        return next((jobs for name, jobs in self.systems if name == system), None)
 
     @property
     def templates(self) -> tuple[str, ...]:
@@ -309,6 +325,9 @@ def declared(settings, repo: str) -> Declared | None:
         reach_timeout_s=reach_timeout_s,
         retest=retest,
         build_workflows=tuple(_workflow(one) for one in found.get("build_workflows") or ()),
+        systems=tuple((str(system), tuple(str(one) for one in jobs))
+                      for system, jobs in (found.get("systems") or {}).items()),
+        systems_reference=found.get("systems_reference"),
         move=_move_of(found))
 
 
@@ -334,7 +353,7 @@ def _retest_of(found: Mapping) -> Retest | None:
     if not isinstance(table, Mapping) or not isinstance(table.get("command"), str):
         return None
     try:
-        words = tuple(own.fill_memory(shlex.split(table["command"]), table))
+        words = tuple(own.fill_figures(shlex.split(table["command"]), table))
     except ValueError:
         return None
     timeout_s = table.get("timeout_s")
@@ -342,7 +361,7 @@ def _retest_of(found: Mapping) -> Retest | None:
             or timeout_s <= 0):
         return None
     return Retest(words, float(timeout_s), own.memory_mib(table),
-                  tuple(str(one) for one in table.get("jobs") or ()))
+                  tuple(str(one) for one in table.get("jobs") or ()), own.workers(table))
 
 
 def _reach_of(found: Mapping) -> tuple[tuple[str, ...] | None, float | None]:
@@ -479,6 +498,17 @@ def ref_problem(template: str) -> str | None:
                    for part in prefix[:-1].split("/"))):
         return (f"has the prefix {prefix!r}, which git takes as no start of a branch "
                 "name, or which holds another placeholder")
+    return None
+
+
+def branch_problem(name: str) -> str | None:
+    """Why `name` is not a branch name git takes, read by git's rules for one; None
+    when it is."""
+    if (not name or name.startswith(("/", "-")) or name.endswith(("/", ".", ".lock"))
+            or name == "@" or _NOT_IN_REF.search(name)
+            or any(not part or part.startswith(".") or part.endswith(".lock")
+                   for part in name.split("/"))):
+        return f"is {name!r}, which git takes as no branch name"
     return None
 
 
@@ -1033,6 +1063,7 @@ __all__ = [
     "STATUS",
     "STATUS_TIMEOUT_S",
     "Workflow",
+    "branch_problem",
     "build_why_not",
     "candidate_why_not",
     "declared",

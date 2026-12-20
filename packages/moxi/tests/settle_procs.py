@@ -25,6 +25,9 @@ test reads what every process did to it.
 
 Every process appends what it sees to one JSON-lines log (`MOXITEST_LOG`): who it is,
 its pid, and the event. The box's layout is in the JSON file `MOXITEST_BOX` names.
+
+A step the test needs to act during waits in `hold` until the test lets it go, so what the
+test does lands inside the step however slowly either process runs.
 """
 
 from __future__ import annotations
@@ -65,16 +68,30 @@ def events(path) -> list[dict]:
     return [json.loads(line) for line in text.splitlines() if line.endswith("}")]
 
 
+def gate(log) -> Path:
+    """The file that lets go of every `hold` of the processes that log to `log`."""
+    return Path(f"{log}.go")
+
+
+def hold() -> None:
+    """Wait until the test makes the `gate`. Signal handlers run meanwhile."""
+    go = gate(os.environ[LOG])
+    deadline = time.monotonic() + 120
+    while not go.exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError("the test never let go")
+        time.sleep(0.02)
+
+
 class Supervisor(FakeSupervisor):
     """The fake supervisor with its state in a JSON file, so every process sees one
     supervisor. The file holds `units`, `loaded`, `extra`, `fail` (a list of `[verb,
-    unit, stderr]`), `sleep` (`"<verb> <unit>"` or `"<verb>"` to seconds a call takes)
-    and `probe` (verbs before which a process is spawned and its ignored signals
-    logged)."""
+    unit, stderr]`), `held` (the `"<verb> <unit>"` calls that wait in `hold`) and `probe`
+    (verbs before which a process is spawned and its ignored signals logged)."""
 
     def __init__(self, root, path):
         self.path = Path(path)
-        self.sleep: dict[str, float] = {}
+        self.held: list[str] = []
         self.probe: list[str] = []
         super().__init__(root)
         self.load()
@@ -87,14 +104,14 @@ class Supervisor(FakeSupervisor):
         self.loaded = set(data.get("loaded", ()))
         self.extra = set(data.get("extra", ()))
         self.fail = {(verb, unit): text for verb, unit, text in data.get("fail", ())}
-        self.sleep = data.get("sleep", {})
+        self.held = data.get("held", [])
         self.probe = data.get("probe", [])
 
     def save(self) -> None:
         data = {"units": self.units, "loaded": sorted(self.loaded),
                 "extra": sorted(self.extra),
                 "fail": [[verb, unit, text] for (verb, unit), text in self.fail.items()],
-                "sleep": self.sleep, "probe": self.probe}
+                "held": self.held, "probe": self.probe}
         tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(json.dumps(data, indent=1))
         os.replace(tmp, self.path)
@@ -107,9 +124,8 @@ class Supervisor(FakeSupervisor):
             note("sup", begin=args)
         if args and args[0] in self.probe:
             note("sup", ignored=_ignored_in_a_spawned_process())
-        delay = self.sleep.get(" ".join(args), self.sleep.get(args[0] if args else ""))
-        if delay:
-            time.sleep(delay)
+        if " ".join(args) in self.held:
+            hold()
         done = super().__call__(cmd, env=env, timeout=timeout)
         self.save()
         if LOG in os.environ:

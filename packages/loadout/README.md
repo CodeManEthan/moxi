@@ -1,7 +1,7 @@
 # moxi-loadout
 
-Your own skills, agents and settings, placed for each harness: Claude Code, Codex and
-OpenCode. You keep one folder of your items and one manifest, `loadout.toml`, that says
+Your own skills, agents and settings, placed for each harness: Claude Code, Codex,
+OpenCode and Pi. You keep one folder of your items and one manifest, `loadout.toml`, that says
 which item goes where; `moxi loadout install` puts each item where each harness looks,
 and `moxi loadout status` says what has drifted.
 
@@ -14,12 +14,14 @@ and `moxi loadout status` says what has drifted.
    what you chose; `moxi config loadout` holds only facts about this machine: the
    folder's place, how many backups to keep and each harness's project folders.
 3. `moxi loadout install` plans the whole manifest through the core's one placer and
-   applies what is in scope (`--user`, `--project P`, or one item's verb). Skills and
-   agent files go to each harness: at user scope to each row of the core's harness
-   table, in a project to the folders `project_folders` names (Codex's are
+   applies what is in scope (`--user`, `--project P`, or one item's verb). Skills go to
+   each row of the core's harness table and to Pi: at user scope under each harness's
+   own folder, in a project in the folders `project_folders` names (Codex's are
    `.codex/skills` and `.codex/agents`, not `.agents/skills`, which other harnesses read
-   too); a project's own copies are placed from where they are; Codex and OpenCode agent
-   files are generated from the Markdown one, and a hand
+   too, and Pi's skills folder is `.pi/skills`). Agent files go to the harness-table
+   rows; Pi has no loadout agent-file form, so its agent rows are off. A project's own
+   copies are placed from where they are; Codex and OpenCode agent files are generated
+   from the Markdown one, and a hand
    edit to a generated file is kept and reported. An agent can instead be a Codex agent's
    own file, `agents/<name>.toml`, or a project's own `.codex/agents/<name>.toml`: Codex
    gets it as it is, and no other harness gets it, since none of them reads a `.toml`
@@ -33,7 +35,11 @@ and `moxi loadout status` says what has drifted.
    from the user section only (a project section that lists one is refused with a line):
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
-   extends by plugins), and MCP servers through the `claude` and `codex` CLIs. Each file
+   extends by plugins), and Pi's `mcp.json`. Pi takes MCP servers only: loadout writes no
+   Pi hook or permission entry. With turns installed, a Pi MCP name that a Moxi launch
+   registers is refused, including each contributing module's own name, so the file
+   cannot shadow the launch's server. MCP servers for Claude and Codex go through their
+   CLIs. Each file
    is read once and written once per run, backed up first. It removes only what it added:
    an entry you had first stays yours, and one you edited is left and reported until
    `--replace` takes it. **Experimental:** Codex's `hooks.json` and rules file, and
@@ -45,9 +51,9 @@ and `moxi loadout status` says what has drifted.
    of three modes: `off` (the default), `managed` (a line or a marked block added to your
    own file, which `moxi loadout global remove` takes out exactly) or `if-absent` (placed
    only where a harness has none). Text for one harness goes beside it in
-   `global.claude.md`, `global.codex.md` or `global.opencode.md`: each harness reads
-   `global.md` and its own part, never another's. Claude gets an `@` line per file; Codex
-   and OpenCode get one marked block in their `AGENTS.md`, rewritten by each install; in
+   `global.claude.md`, `global.codex.md`, `global.opencode.md` or `global.pi.md`: each
+   harness reads `global.md` and its own part, never another's. Claude gets an `@` line
+   per file; Codex, OpenCode and Pi get one marked block in their `AGENTS.md`, rewritten by each install; in
    `if-absent` a harness with a part gets a generated file of both. OpenCode's `AGENTS.md`
    is under `OPENCODE_CONFIG_DIR` when that is set, else `XDG_CONFIG_HOME/opencode` or
    `~/.config/opencode`; while it exists OpenCode doesn't read Claude's
@@ -96,8 +102,9 @@ and `moxi loadout status` says what has drifted.
     only, in that section alone: the section's `disabled` switches it off for each other
     harness, so `enable` and `disable` change it later, and `remove` takes those switches
     out with the item. A plain `add` is for every harness. The line `add` prints names the
-    harnesses the item is on for. A harness the core's table has no row for is refused,
-    and so is one an item's own `harnesses` leaves out.
+    harnesses the item is on for. Pi is included as loadout's shipped adapter even though
+    the core's placer has no Pi folder row. Any other harness the core's table has no row
+    for is refused, and so is one an item's own `harnesses` leaves out.
 12. `status` lists, after its rows and under `not loadout's:`, each entry of a harness's
     skills or agents folder (the user's, and each project section's) that no placement
     holds: not loadout's, not a module's, not tracked by git, and not a dotted name of
@@ -256,8 +263,8 @@ reads through loadout (the shared file, then its part), empty while the global m
 ## Install
 
 Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/), with the harnesses you
-place for: Claude Code, Codex or OpenCode, each signed in with its own account. MCP
-servers are added through the `claude` and `codex` commands, so those need to be on
+place for: Claude Code, Codex, OpenCode or Pi, each signed in with its own account. MCP
+servers for Claude and Codex are added through their commands, so those need to be on
 `PATH`, and `git` lets loadout check that nothing it places would be committed. loadout
 also has macOS and Windows code, which the repository's CI tests without gating and
 nobody runs yet: treat both as untested.
@@ -270,9 +277,12 @@ moxi install loadout
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds loadout beside it, runs its setup and offers its optional extras: `projects`
 (project sections by key), `repo` (reinstall on commit; with secrets, the push),
-`secrets` (with repo, the push's scan) and `ui` (the page). The
-repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers
-the `moxi` command and lists the other modules.
+`secrets` (with repo, the push's scan), `turns` (Pi launch-server name protection), and
+`ui` (the page). The repository's README, at
+[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
+lists the other modules. The `turns` extra protects Pi's `mcp.json` from names a Moxi
+launch registers; without turns, no such launch server is registered, so Pi's MCP
+entries are written normally.
 
 The loadout folder is the `source` setting (`moxi config set loadout source DIR`); empty,
 it is a folder in loadout's data directory (`moxi paths loadout`). Setup writes an example
@@ -308,7 +318,7 @@ copy stays until you delete it.
   refused (`<path> is tracked by git in <repo>; untracking it is a commit in that
   repo`), since placing over it would leave a deletion in that repo's `git status`.
 - **An entry in a harness's file** (Claude Code's `settings.json` and `.claude.json`,
-  Codex's `hooks.json` and `config.toml`, OpenCode's `opencode.json`, a managed global
+  Codex's `hooks.json` and `config.toml`, OpenCode's `opencode.json`, Pi's `mcp.json`, a managed global
   file), when you edited it or loadout didn't write it (one you had before loadout
   included): the whole file is kept before the write, and before the `claude` or `codex`
   command runs for an MCP server. Codex's rules file is kept the same way. The rest of the
@@ -433,7 +443,7 @@ write somewhere other than your last `moxi` command in a terminal did. Moxi itse
 record of the environment that command ran in, and the page compares, through the shell's
 own check, every folder the change touches: loadout's data and state folders and config
 file, Moxi's state folder and settings file, each harness row's skills and agents
-folders, Claude Code's, Codex's and OpenCode's homes, projects' or repo's folders when the
+folders, Claude Code's, Codex's, OpenCode's and Pi's homes, projects' or repo's folders when the
 change reads them, and your home folder. It also refuses when your terminal found git and
 the shell's `PATH` doesn't: without git, nothing could check what git would commit. While
 the two differ, the page says so first and shows each change as the command to run in a
@@ -447,10 +457,10 @@ home's block show the same comparison as a note, which changes neither the exit 
 the count; in a terminal, the note says what the page does, and it shows only when the
 browser UI is installed.
 
-MCP servers are added through the `claude` and `codex` CLIs, so the page needs them on
-the shell's `PATH`. Without one, a change from the page does what the terminal does
-without it: the servers that need it stand, each with a note naming the fix, and the
-rest is written.
+MCP servers for Claude and Codex are added through their CLIs, so the page needs those
+on the shell's `PATH`. Pi's are written directly to `mcp.json`. Without a needed CLI, a
+change from the page does what the terminal does without it: those servers stand, each
+with a note naming the fix, and the rest is written.
 
 The page is for the browser on this machine: none of its routes is offered through the
 shell's gateway, so the phone doesn't reach it.

@@ -16,7 +16,8 @@ function, `"package.module:function"`, called with one `SessionEvent`, and a tab
 named options. The events:
 
 - `start` adds start context, at each session start, resume, clear and compaction. It is
-  asked only for a module on the start list (below), and returns text or None.
+  asked only for a module on the start list (below), and returns text, a
+  `results.KeptText` the start keeps whole, a list of both, or None.
   A Claude Code fork's start (source `fork`, `FORK_SOURCE`) asks no start entry at all:
   the fork carries its parent's conversation, start context included. Its `ready` rows
   are still told.
@@ -105,9 +106,15 @@ log says so. The total is `start.limit_chars`, at most the harness's ceiling. An
 nothing to say takes no room: the total is shared equally over the entries that answered,
 as if a silent entry weren't on the list. In list order, an answer shorter than what it
 holds passes the rest on to the answers after it, and one longer is cut on a line
-boundary, with a last line `[turns: <entry> cut at <n> characters]`. `start_plan` reads
-the list and its shares as a session of a harness would get them, running nothing: no
-listener and no run entry.
+boundary, with a last line `[turns: <entry> cut at <n> characters]`. A `start` row may
+answer kept text (`results.KeptText`) in place of text, or a list of both: kept text is
+accounted first, each whole in list order with the separator before it, and the rest of
+the total is shared over the plain texts as above; in the output an entry's kept text
+goes ahead of its plain text, and the separator between them comes out of the plain
+text's share. Kept text is cut, in list order and as above, only when the kept texts
+together pass the total. `start_plan` reads the list and its shares as a session of a
+harness would get them, running nothing: no listener and no run entry; the kept lengths
+it accounts are its caller's.
 
 Asking: every function that names the event runs in its own thread; all start together
 and are bounded together by one `listen.wait_ms`, or for `prompt` by the session's prompt
@@ -162,7 +169,7 @@ from pathlib import Path
 from moxi import names
 
 from .codex_hooks import UNSAFE_CHARS
-from .results import Fired, SessionEvent
+from .results import Fired, KeptText, SessionEvent
 
 log = logging.getLogger("moxi.turns.listeners")
 
@@ -173,6 +180,7 @@ EVENTS = (
     "after-tool",
     "codex_limits",
     "gone",
+    "interaction",
     "invocation",
     "load",
     "prompt",
@@ -208,6 +216,9 @@ AFTER_TOOL = "after-tool"
 START_CEILINGS = {"claude": 9500, "codex": 9000, "opencode": 9500, "pi": 9500}
 #: The ceiling for any other harness.
 DEFAULT_CEILING = min(START_CEILINGS.values())
+#: The smallest start total turns gives any harness, in characters: start context this
+#: long fits whole in every harness's start at its ceiling.
+SMALLEST_START_CHARS = DEFAULT_CEILING
 
 _TARGET = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
 
@@ -639,21 +650,25 @@ def start_total(registry: Registry, harness: str) -> int:
 class StartEntry:
     """One entry of a start plan.
 
-    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `share` is what
-    the entry holds when every entry before it fills its own: the total split equally as
-    the start does it, the first entry taking the remainder and each later one giving up
-    the two-character separator before it. It is a floor, not a promise: an earlier entry
-    that answers short passes its room on, and an entry with nothing to say takes no room,
-    so the entries that answer split the total among fewer. `size` is a file's present
-    length in characters, read up to the total (a longer file reads as the total; one that
-    cannot be read now as 0), and None for a listener or run entry, whose length is known
-    only by running it.
+    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `kept_chars` is
+    the kept text (`KeptText`) a listener entry holds whole, from the length the plan's
+    caller gave, at most what is left when the kept texts together pass the total; 0 for
+    none. `share` is what its plain text holds when every entry before it fills its own:
+    the total less every entry's kept text and the separator before it, split equally as
+    the start does it, the first entry taking the remainder and each later one, or one
+    with kept text, giving up the two-character separator before its plain text. It is
+    a floor, not a promise: an earlier entry that answers short passes its room on, and
+    an entry with nothing to say takes no room, so the entries that answer split the
+    total among fewer. `size` is a file's present length in characters, read up to the
+    total (a longer file reads as the total; one that cannot be read now as 0), and None
+    for a listener or run entry, whose length is known only by running it.
     """
 
     name: str
     kind: str
     share: int
     size: int | None = None
+    kept_chars: int = 0
 
 
 @dataclass(frozen=True)
@@ -674,12 +689,15 @@ class StartPlan:
     skipped: tuple[tuple[str, str], ...]
 
 
-def start_plan(harness: str, env=None) -> StartPlan:
+def start_plan(harness: str, env=None, *,
+               kept_chars: Mapping[str, int] | None = None) -> StartPlan:
     """The start plan of a session of `harness` in the environment `env` (this process's
     when None): the start list from turns' config there and the listener group installed
     here, each entry's nominal share of the total (what it holds when every entry answers),
-    and a file entry's present size. A read only: it runs no listener and opens no
-    endpoint. Raises `ValueError` for a harness turns does not know."""
+    and a file entry's present size. `kept_chars` maps a listener entry to the length of
+    the kept text its `start` rows would answer, which the plan accounts first, as the
+    start does; a file or run entry, or one not on the list, is ignored. A read only: it runs no listener and opens
+    no endpoint. Raises `ValueError` for a harness turns does not know."""
     from moxi import modules
 
     if harness not in START_CEILINGS:
@@ -687,16 +705,24 @@ def start_plan(harness: str, env=None) -> StartPlan:
     registry = load(env=env)
     the_plan = plan(registry, present=modules.present)
     total = start_total(registry, harness)
+    wanted = {e.entry: (kept_chars or {}).get(e.entry, 0) for e in the_plan.entries
+              if e.program is None and e.path is None}
+    kept = _kept_shares([e.entry for e in the_plan.entries], wanted, total)
+    left = total - sum(kept.values()) - len(JOIN) * sum(
+        1 for i, e in enumerate(the_plan.entries) if i and kept.get(e.entry))
     count = len(the_plan.entries)
-    share = total // count if count else 0
+    share = max(0, left) // count if count else 0
     entries: list[StartEntry] = []
     for i, e in enumerate(the_plan.entries):
-        held = share + (total - share * count) if i == 0 else max(0, share - len(JOIN))
+        held = share + (max(0, left) - share * count) if i == 0 else share
+        if i or kept.get(e.entry):
+            held = max(0, held - len(JOIN))
+        own = kept.get(e.entry, 0)
         if e.program is not None:
-            entries.append(StartEntry(e.entry, "run", held))
+            entries.append(StartEntry(e.entry, "run", held, kept_chars=own))
             continue
         if e.path is None:
-            entries.append(StartEntry(e.entry, "listener", held))
+            entries.append(StartEntry(e.entry, "listener", held, kept_chars=own))
             continue
         try:
             size = min(len(_read_file(e.path, total)), total)
@@ -708,6 +734,28 @@ def start_plan(harness: str, env=None) -> StartPlan:
         for module in the_plan.off_list)
     return StartPlan(harness, total, registry.limit, start_ceiling(harness), tuple(entries),
                      skipped)
+
+
+def _kept_shares(entries: list[str], kept_chars: Mapping[str, int],
+                 total: int) -> dict[str, int]:
+    """Each listed entry's kept characters as `share_out` would hold them: in list order,
+    whole while they fit with the separator before each but the first entry's; one that
+    passes holds at most what is left (the start cuts it on a line boundary, with its cut
+    line, so a little less), and an entry with no room left holds none."""
+    out: dict[str, int] = {}
+    left = total
+    for i, entry in enumerate(entries):
+        want = max(0, int(kept_chars.get(entry) or 0))
+        if not want:
+            continue
+        joined = len(JOIN) if i else 0
+        held = min(want, max(0, left - joined))
+        if held < want and not _cut_has_room(entry, held):
+            held = 0
+        if held:
+            out[entry] = held
+            left -= joined + held
+    return out
 
 
 def _file(entry: str) -> tuple[Path | None, str | None]:
@@ -743,45 +791,76 @@ def _read_file(path: Path, most: int) -> str:
         return fh.read(max(0, most) + 1)
 
 
+#: The last line of a cut start text.
+_CUT_LINE = "[turns: {entry} cut at {n} characters]"
+
+
+def _cut_has_room(entry: str, holds: int) -> bool:
+    """Whether `holds` characters leave room for any text beside `entry`'s cut line."""
+    return holds - 1 - len(_CUT_LINE.format(entry=entry, n=holds)) > 0
+
+
 def cut(text: str, holds: int, entry: str) -> str:
     """`text` as it fits in `holds` characters: whole, or cut on a line boundary where one
     exists, with the last line `[turns: <entry> cut at <n> characters]` (counted in)."""
     if len(text) <= holds:
         return text
-    marker = "[turns: {entry} cut at {n} characters]"
-    room = holds - 1 - len(marker.format(entry=entry, n=holds))
-    if room <= 0:
+    if not _cut_has_room(entry, holds):
         log.warning("start context of %s dropped: its %d characters left no room for "
                     "the cut line", entry, holds)
         return ""
-    kept = text[:room]
+    kept = text[:holds - 1 - len(_CUT_LINE.format(entry=entry, n=holds))]
     newline = kept.rfind("\n")
     if newline > 0:
         kept = kept[:newline]
     log.warning("start context of %s cut at %d characters (it had %d, it held %d)",
                 entry, len(kept), len(text), holds)
-    return f"{kept}\n{marker.format(entry=entry, n=len(kept))}"
+    return f"{kept}\n{_CUT_LINE.format(entry=entry, n=len(kept))}"
 
 
-def share_out(answers: list[tuple[str, str | None]], total: int) -> str | None:
-    """Join the entries' answers, in list order, within `total` characters. A silent entry
-    (None or empty) takes no room: each entry that answered holds an equal share of the
-    total, taken over the answering entries alone, plus what the answers before it left;
-    the separator between two answers comes out of the later one's."""
-    answered = [(entry, text) for entry, text in answers if text]
+def share_out(answers: list[tuple[str, str | None]], total: int, *,
+              kept: Mapping[str, str] | None = None) -> str | None:
+    """Join the entries' answers, in list order, within `total` characters.
+
+    `kept` maps an entry to its kept text (`KeptText`), which goes in the entry's place
+    ahead of its plain text. Kept texts are accounted first: in list order, each takes
+    its whole length off the total, with the separator before it when its entry is not
+    the first that answered, and is cut only when the kept texts together pass the
+    total. What is left is shared over the entries' plain texts: a silent entry (None or
+    empty) takes no room, each entry with plain text holds an equal share of it plus
+    what the plain answers before it left, and the separator before a plain text (from
+    the entry before, or from the entry's own kept text) comes out of its share."""
+    kept = {entry: text for entry, text in (kept or {}).items() if text}
+    answered = [(entry, text or None) for entry, text in answers
+                if text or kept.get(entry)]
     if not answered:
         return None
-    share = total // len(answered)
-    carry = total - share * len(answered)
+    left = total
+    kept_out: dict[str, str] = {}
+    for i, (entry, _) in enumerate(answered):
+        if entry not in kept:
+            continue
+        joined = len(JOIN) if i else 0
+        whole = cut(kept[entry], max(0, left - joined), entry)
+        if whole:
+            kept_out[entry] = whole
+            left -= joined + len(whole)
+    plain = sum(1 for _, text in answered if text)
+    share = max(0, left) // plain if plain else 0
+    carry = max(0, left) - share * plain
     parts: list[str] = []
     for entry, text in answered:
+        if entry in kept_out:
+            parts.append(kept_out[entry])
+        if not text:
+            continue
         holds = share + carry
         if parts:
             holds -= len(JOIN)
-        kept = cut(text, max(0, holds), entry)
-        carry = max(0, holds - len(kept))
-        if kept:
-            parts.append(kept)
+        fitted = cut(text, max(0, holds), entry)
+        carry = max(0, holds - len(fitted))
+        if fitted:
+            parts.append(fitted)
     return JOIN.join(parts) if parts else None
 
 
@@ -881,18 +960,43 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
                 files[e.entry] = None
                 _log_once(registry, e.entry, f"it cannot be read: {exc}")
     _join(threads, wait_s)
-    texts = {id(ls): _text(ls, start, answers[i], done=done[i], wait_s=wait_s)
-             for i, ls in enumerate(rows)}
+    said = {id(ls): _start_answer(ls, start, answers[i], done=done[i], wait_s=wait_s)
+            for i, ls in enumerate(rows)}
     per_entry: list[tuple[str, str | None]] = []
+    kept: dict[str, str] = {}
     for e in the_plan.entries:
         if e.path is not None:
             per_entry.append((e.entry, files.get(e.entry)))
         elif e.program is not None:
             per_entry.append((e.entry, ran.get(e.entry)))
         else:
-            joined = JOIN.join(t for t in (texts[id(ls)] for ls in e.rows) if t)
+            kept_joined = JOIN.join(t for ls in e.rows for t in said[id(ls)][0])
+            if kept_joined:
+                kept[e.entry] = kept_joined
+            joined = JOIN.join(t for ls in e.rows for t in said[id(ls)][1])
             per_entry.append((e.entry, joined or None))
-    return share_out(per_entry, total)
+    return share_out(per_entry, total, kept=kept)
+
+
+def _start_answer(listener: Listener, event: SessionEvent, answer: object, *, done: bool,
+                  wait_s: float) -> tuple[list[str], list[str]]:
+    """A `start` row's answer as its kept texts and its plain texts: text, a `KeptText`,
+    or a list of them. Anything else in it counts as no answer, as `_text` says."""
+    if not done or not isinstance(answer, (list, tuple)):
+        items: list[object] = [answer]
+    else:
+        items = list(answer)
+    kept: list[str] = []
+    plain: list[str] = []
+    for item in items:
+        if done and isinstance(item, KeptText):
+            if isinstance(item.text, str) and item.text:
+                kept.append(item.text)
+            continue
+        text = _text(listener, event, item, done=done, wait_s=wait_s)
+        if text:
+            plain.append(text)
+    return kept, plain
 
 
 def is_claude_fork(event: SessionEvent) -> bool:
@@ -1346,17 +1450,20 @@ class Floors:
 
     def _set(self, new: dict[str, tuple[_Read, int]]) -> None:
         """Take each row's value from its read, unless a newer read has begun for the row
-        since."""
+        since. A change is handed to `send` after this lock is released."""
+        snapshot: dict[str, int] | None = None
         with self._lock:
             new = {rid: value for rid, (read, value) in new.items()
                    if self._reads.get(rid) is read}
             changed = builtins.any(self._values.get(rid) != v for rid, v in new.items())
             self._values.update(new)
             if changed and self._send is not None:
-                try:
-                    self._send(dict(self._values))
-                except Exception:  # noqa: BLE001 - a send's fault costs the line
-                    log.exception("the floors could not be sent")
+                snapshot = dict(self._values)
+        if snapshot is not None:
+            try:
+                self._send(snapshot)
+            except Exception:  # noqa: BLE001 - a send's fault costs the line
+                log.exception("the floors could not be sent")
 
     def _say(self, rid: str, kind: str, what: str) -> None:
         with self._lock:
@@ -1367,7 +1474,8 @@ class Floors:
 
 
 __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
-           "AFTER_WORKERS", "AFTER_TOOL", "START_CEILINGS", "DEFAULT_CEILING", "Listener",
+           "AFTER_WORKERS", "AFTER_TOOL", "START_CEILINGS", "DEFAULT_CEILING", "SMALLEST_START_CHARS",
+           "Listener",
            "Broken", "Notice", "Registry", "Entry", "Plan", "SessionEvent", "After",
            "default_order", "start_ceiling", "load", "plan", "is_file_entry", "cut",
            "share_out", "ask", "after_rows", "AfterTool", "Floors", "CYCLE_READY_SOURCES",

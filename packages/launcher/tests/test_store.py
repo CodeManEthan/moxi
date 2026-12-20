@@ -52,11 +52,11 @@ def count(conn, table):
 # -- schema ------------------------------------------------------------------------------
 
 
-def test_a_new_store_is_version_ten_in_wal_and_private(tmp_path):
+def test_a_new_store_is_version_twelve_in_wal_and_private(tmp_path):
     db = tmp_path / "state" / "launcher.db"
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         tables = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -85,7 +85,7 @@ def test_opening_again_runs_no_step(tmp_path):
     store.connect(db).close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
     finally:
         conn.close()
 
@@ -383,6 +383,15 @@ def test_a_claude_launch_resolves_by_its_minted_id(conn):
     row = store.resolve(conn, CLAUDE_ID)
     assert row.request_id == "r1"
     assert row.session_id == CLAUDE_ID and row.newest_session_id == CLAUDE_ID
+
+
+def test_a_pi_launch_needs_its_minted_id_and_resolves_by_it(conn):
+    with pytest.raises(ValueError, match="a pi launch needs the session id minted"):
+        claude(conn, harness="pi", session_id=None)
+    claude(conn, harness="pi", argv=["pi", "--session-id", CLAUDE_ID])
+    row = store.resolve(conn, CLAUDE_ID)
+    assert row.request_id == "r1" and row.harness == "pi"
+    assert store.session_ids(conn, "r1") == [(CLAUDE_ID, "minted")]
 
 
 def test_a_cleared_session_resolves_from_either_id_to_the_newest(conn):

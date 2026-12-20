@@ -13,7 +13,7 @@ import pytest
 from moxi import exit as codes
 from moxi import modules, paths, proc
 
-from moxi_launcher import (api, cachetimers, job, keepwarm, recycle, relaunch, store, target,
+from moxi_launcher import (api, cachetimers, catalog, job, keepwarm, recycle, relaunch, store, target,
                            waits)
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
@@ -940,7 +940,8 @@ def test_the_api_opens_and_releases_a_hold_by_request_id(conn):
     assert api.release_hold("r1", "port-cache", conn=conn) == []
 
 
-def test_the_api_refuses_a_launch_unknown_or_not_keeping_warm(conn):
+def test_the_api_refuses_a_launch_unknown_or_not_keeping_warm(conn, monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
     with pytest.raises(target.NotLaunched):
         api.open_hold("nope", "x", conn=conn)
     launched(conn, request_id="r2", session_id=NEW, values={"keep_warm": "off"})
@@ -952,6 +953,28 @@ def test_the_api_refuses_a_launch_unknown_or_not_keeping_warm(conn):
     with pytest.raises(relaunch.Refused) as refused:
         api.open_hold("r3", "x", conn=conn)
     assert refused.value.hint == "keep-warm keeps only claude sessions warm"
+
+
+def test_a_hold_on_an_opencode_launch_follows_whether_cache_times_opencode(
+        conn, monkeypatch):
+    launched(conn, request_id="o1", session_id=NEW, harness="opencode",
+             values={"keep_warm": "off"})
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
+    with pytest.raises(relaunch.Refused) as refused:
+        api.open_hold("o1", "x", conn=conn)
+    assert refused.value.hint == "launch it with keep_warm on to use holds"
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
+    with pytest.raises(relaunch.Refused) as refused:
+        api.open_hold("o1", "x", conn=conn)
+    assert refused.value.hint == "keep-warm keeps only claude sessions warm"
+
+
+def test_an_opencode_session_is_timed_where_cache_times_opencode(monkeypatch):
+    record = {"session": NEW, "seen_at": 100.0, "stale_after": 60.0}
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
+    assert keepwarm.timed("opencode", NEW, [record], 120.0) == record
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
+    assert keepwarm.timed("opencode", NEW, [record], 120.0) is None
 
 
 def test_a_released_hold_blocks_no_clear_and_no_keep_warm(conn):

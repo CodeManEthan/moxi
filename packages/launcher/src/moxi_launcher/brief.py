@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import targets
+from . import catalog, targets
 
 RESULT_SUFFIX = targets.TURN_RESULT_FILE
 LOG_TAIL_BYTES = 128 * 1024
@@ -133,10 +133,11 @@ def from_end(request_id: str, *, argv: Sequence[str], status: object, signal: ob
 
 
 def wrapped_headless(argv: Sequence[str]) -> bool:
-    """Whether `argv` is one of comms' headless harness wrappers."""
+    """Whether `argv` is one of comms' headless harness wrappers: `comms <harness>`
+    for every harness the catalog's files declare, with `--headless`."""
+    pairs = {("comms", harness) for harness in catalog.HARNESSES}
     return "--headless" in argv and any(
-        tuple(argv[index:index + 2]) in (("comms", "claude"), ("comms", "codex"),
-                                        ("comms", "grok"), ("comms", "muse"))
+        tuple(argv[index:index + 2]) in pairs
         for index in range(max(0, len(argv) - 1)))
 
 

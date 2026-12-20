@@ -160,6 +160,17 @@ def test_an_unset_root_inherits_the_callers_profile_and_usage_state():
                               "usage_state_home": ""}, caller) == caller
 
 
+def test_the_resolved_account_is_applied_after_profile_dir_and_can_remove_it():
+    caller = {"CLAUDE_CONFIG_DIR": "/profiles/inherited"}
+    assert common.launch_env(
+        {"harness": "claude", "profile_dir": "/profiles/preset",
+         "account_env": {"CLAUDE_CONFIG_DIR": "/profiles/account"}}, caller
+    )["CLAUDE_CONFIG_DIR"] == "/profiles/account"
+    assert "CLAUDE_CONFIG_DIR" not in common.launch_env(
+        {"harness": "claude", "profile_dir": "/profiles/preset",
+         "account_env": {"CLAUDE_CONFIG_DIR": None}}, caller)
+
+
 def test_usage_state_home_refuses_when_usage_lacks_interface_7(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
@@ -353,6 +364,15 @@ def test_one_word_past_the_system_limit_is_refused():
     with pytest.raises(common.TooLong, match="variable X"):
         common.check_sizes(["claude"], values={}, env={"X": "a" * (common.WORD - 2)},
                            is_windows=False)
+
+
+def test_on_windows_an_env_value_past_the_limit_is_refused():
+    name = "OPENCODE_CONFIG_CONTENT"
+    common.check_sizes(["claude"], values={},
+                       env={name: "a" * (common.WINDOWS_LINE - 30)}, is_windows=True)
+    with pytest.raises(common.TooLong, match=f"variable {name}"):
+        common.check_sizes(["claude"], values={},
+                           env={name: "a" * common.WINDOWS_LINE}, is_windows=True)
 
 
 def test_on_windows_the_whole_line_is_limited():

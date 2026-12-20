@@ -30,7 +30,8 @@
 //            table never holds question mode.
 //   guards   {op, table, guards_ok, stand_in}   the guard table again, at each ready; it
 //            replaces the one held
-//   floors   {op, rows}    every after-tool row's floor, at each change; replaces the map
+//   floors   {op, rows}    every after-tool row's floor, at each change, including
+//            WAKE_FLOOR_ROW at 0 while hidden wake items wait; replaces the map
 //   failed   {op, leg, error}   the endpoint could not start: its only line
 //   submit   {op, delivery, kind, text, nonce, note?}
 //            opens the submit's window and calls $.prompt.submit with the line
@@ -54,12 +55,17 @@
 // Runner to endpoint: HTTP POST with a JSON body to `mod_sock`, answered with a JSON object.
 //   /report  {seq, kind, ...} through one ordered queue, each sent once the one before it
 //            landed; `seq` counts from 1 per runner load, in the order sent. Kinds:
-//              session        {session_id, mod_version, transcript_path?}  first, once the
-//                             hello came; `transcript_path` from the session record (below)
+//              session        {session_id, mod_version, transcript_path?, turn_id?}
+//                             first, once the hello came; `transcript_path` and `turn_id`
+//                             from the session record (below)
 //              turn.start     {turn_id, prompted}  prompted: the prompt the turn's list
 //                             took is one this runner's UserPromptSubmit asked about
-//              turn.complete  {turn_id, reason, is_aborted, answer}  answer: the turn's
-//                             final visible text
+//              turn.uncarried {turn_id}  the turn the session report carried is not open:
+//                             the record no longer held it at the re-check (below)
+//              turn.complete  {turn_id, reason, is_aborted, answer, synthetic?,
+//                             error_kind?, error?, resets_at?}  answer: the turn's
+//                             final visible text; a synthetic error turn (no usage)
+//                             carries the StopFailure kind and the stated reset
 //              submit.close   {delivery, end, reason}  the submit settled: end is resolve,
 //                             drop (reason: the gate's code, else `dropped`; `unsupported`
 //                             when the gate is not loaded and nothing was submitted) or
@@ -184,10 +190,21 @@
 // into a new one. A /clear empties $.state until the clear's own ready writes it again.
 // Its fields:
 //   transcript_path   the last ready's, written at each ready that names one
+//   turn_id           the open main-loop turn's id, or null: written at its turn.start
+//                     beside the report (queued first), cleared at its turn.complete before anything
+//                     else, and written again by a ready inside the turn
 // At the first line the runner reads it once (`keptSession`); when its session id is
 // `$.session.id()`, the session report carries its `transcript_path`, so a new endpoint
 // can judge the session's subagents without waiting for a ready. A read that fails, or a
 // record of another session, adds nothing.
+//
+// The carry: when that record holds a `turn_id` and this load has seen no turn.start, the
+// turn was open when the module was loaded again. The runner takes it as its open turn and
+// the session report carries `turn_id`. `CARRY_RECHECK_MS` later it reads the record once
+// more; when its open turn is still the carried one and the record no longer holds that
+// id (an older copy's clear landed after the read), it drops the turn and reports
+// `turn.uncarried`. The endpoint takes a carried turn as unconfirmed and ends it by its
+// own rules too.
 //
 // The non-interactive rule: a session is headless only when Claude Code's own
 // session.start says nobody is at the prompt (`isInteractive` false). The runner decides
@@ -344,7 +361,11 @@
 // through, bounded by `after_tool_wait_ms` plus 1 s: on the main loop (no `agentId`) a row is skipped while
 // the context's tokens, from the last `session.measure` or turn-end reading since the last
 // SessionStart, are below its floor; an agent's call, or a context not known, skips none.
-// With every row skipped no trip is made. The answer's `context` goes into the result's
+// With every row skipped no trip is made. While hidden findings or reports wait, the
+// map also names the row turns.wake at floor 0 (`WAKE_FLOOR_ROW`), so the trip is made
+// and names that row even when every listener row is below the context; the row is
+// absent once those items are taken. The endpoint adds their text and asks no listener
+// for that id. The answer's `context` goes into the result's
 // `context` after the guards' lines. The trip is timed as the hook-time event `after-tool`
 // and left out of the tool.call event's own time. For a tool the hello's `after_tool_io`
 // names, `call` also carries `tool_input`, the call's input, and `tool_response`, the
@@ -440,11 +461,14 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.16'
+const MOD_VERSION = '0.3.17'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
 const HELLO_WAIT_MS = 2000
+/** How long after the first line the runner reads the session record again for a carried
+ *  turn (the carry, above). */
+const CARRY_RECHECK_MS = 2000
 /** How long a SessionStart that runs before the decision holds for it. */
 const DECIDE_WAIT_MS = 1000
 /** The switch at the entry to SessionStart's hold: on, a SessionStart whose
@@ -620,6 +644,8 @@ let ended = false
 let helloSeen: () => void = () => {}
 let helloP = new Promise<void>(resolve => { helloSeen = resolve })
 let turnOpen: string | null = null
+/** The StopFailure kept for the open main turn: its error kind and one-line details. */
+let stopFailure: { kind: string | null; details: string | null } | null = null
 /** The opening prompt text of the current (or just-ended) main turn, for `replyFromMessages`. */
 let turnPromptText = ''
 /** The steers appended into the open main turn, in order, each until its turn.complete. */
@@ -1590,12 +1616,7 @@ async function command($: Dollar, request: string, name: Name, stopShellsToo: bo
     } else {
       // The command took effect: only now are the shells stopped.
       const shells = stopShellsToo ? await stopShells($, name) : undefined
-      let sessionId: string | null = null
-      try {
-        sessionId = await $.session.id()
-      } catch {
-        sessionId = null
-      }
+      const sessionId = await sessionIdOf($)
       done({ state: 'ran', new_session_id: sessionId, ...(shells === undefined ? {} : { shells }) })
     }
   } finally {
@@ -1640,18 +1661,19 @@ async function onLine($: Dollar, line: string): Promise<void> {
       endpointEnded($, `it speaks leg ${String(m.leg)}, the runner leg ${LEG}`)
       return
     }
-    let sessionId: string | null = null
-    try {
-      sessionId = await $.session.id()
-    } catch {
-      sessionId = null
-    }
+    const sessionId = await sessionIdOf($)
     const kept = await keptSession($, sessionId)
     // The session report goes first, ahead of anything queued before the line came.
     let land: () => void = () => {}
     const landed = new Promise<void>(resolve => { land = resolve })
     const fields: Json = { session_id: sessionId, mod_version: MOD_VERSION }
     if (typeof kept?.transcript_path === 'string' && kept.transcript_path !== '') fields.transcript_path = kept.transcript_path
+    const carried = turnOpen === null && typeof kept?.turn_id === 'string' && kept.turn_id !== '' ? kept.turn_id : null
+    if (carried !== null) {
+      turnOpen = carried
+      fields.turn_id = carried
+      $.clock.after(CARRY_RECHECK_MS, () => { void recheckCarry($, sessionId, carried) })
+    }
     queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
     hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS), afterToolIo: toolNames(m.after_tool_io) }
     if (m.guards !== undefined) takeTable($, m.guards, m)
@@ -1937,12 +1959,33 @@ export async function keepInSession($: Dollar, sessionId: string, fields: Omit<P
   }
 }
 
-/** Keep a ready's transcript path in the session record (above). */
+/** Keep a ready's transcript path in the session record (above), with the open main
+ *  turn's id while one is open: a compaction inside a turn may have emptied the record. */
 async function keepRecord($: Dollar, facts: ReadyFacts): Promise<void> {
   const sessionId = str(facts.session_id)
   const transcriptPath = str(facts.transcript_path)
   if (!sessionId || !transcriptPath) return
-  await keepInSession($, sessionId, { transcript_path: transcriptPath })
+  await keepInSession($, sessionId, turnOpen === null ? { transcript_path: transcriptPath } : { transcript_path: transcriptPath, turn_id: turnOpen })
+}
+
+/** The carry's re-check (the session record, above): a carried turn the record no longer
+ *  holds is dropped and reported `turn.uncarried`. */
+async function recheckCarry($: Dollar, sessionId: string | null, carried: string): Promise<void> {
+  if (turnOpen !== carried) return
+  const kept = await keptSession($, sessionId)
+  if (turnOpen !== carried || kept?.turn_id === carried) return
+  turnOpen = null
+  log($, `the carried turn ${carried} is no longer in the session record; it is not open`)
+  void report($, 'turn.uncarried', { turn_id: carried })
+}
+
+/** The session id, or null when it cannot be read. */
+async function sessionIdOf($: Dollar): Promise<string | null> {
+  try {
+    return await $.session.id()
+  } catch {
+    return null
+  }
 }
 
 /** The ready: keep its transcript path, wait at most 2 s for the first line (not when the endpoint has ended), write
@@ -2216,12 +2259,7 @@ export function runLimitDeny(
  *  fails is logged and sent again at the next such refusal. Never throws. */
 async function tellRunLimitRefused($: Dollar): Promise<void> {
   if (hello === undefined || ended) return
-  let sessionId: string | null = null
-  try {
-    sessionId = await $.session.id()
-  } catch {
-    sessionId = null
-  }
+  const sessionId = await sessionIdOf($)
   if (sessionId === null || sessionId === runLimitToldFor) return
   runLimitToldFor = sessionId
   try {
@@ -2533,6 +2571,33 @@ function noteContext(reading: Json): void {
   if (typeof tokens === 'number' && Number.isFinite(tokens)) contextTokens = tokens
 }
 
+/** One line of `text`, bounded to 1000 characters. */
+function oneLine(text: unknown): string | null {
+  if (typeof text !== 'string') return null
+  const line = text.split('\n').map(s => s.trim()).find(s => s !== '') ?? '' // noqa: MX7 -- a line of error text, not a stamp
+  return line === '' ? null : line.slice(0, 1000) // noqa: MX7 -- a bound on error text, not a stamp
+}
+
+/** The latest stated reset among windows at or over 100%, as ISO 8601, else null. */
+function syntheticReset(reading: Json): string | null {
+  const limits = reading.rateLimits
+  if (!Array.isArray(limits)) return null
+  let best: string | null = null
+  let bestAt = -Infinity
+  for (const entry of limits) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const e = entry as Json
+    const used = typeof e.percentUsed === 'number' ? e.percentUsed : typeof e.percent === 'number' ? e.percent : null
+    if (used === null || used < 100) continue
+    const raw = e.resetsAt
+    if (typeof raw !== 'string' && typeof raw !== 'number') continue
+    const at = typeof raw === 'number' ? raw * (raw < 1e12 ? 1000 : 1) : Date.parse(raw)
+    if (!Number.isFinite(at)) continue
+    if (at > bestAt) { bestAt = at; best = new Date(at).toISOString() } // noqa: MX7 -- a stored machine stamp on the report wire
+  }
+  return best
+}
+
 /** Posts a reading on /report/usage, not waited for. */
 function postUsage($: Dollar, reading: Json): void {
   if (hello === undefined || ended) return
@@ -2654,12 +2719,34 @@ export const register: Register = on => {
       turnOpen = e.turnId
       turnPromptText = typeof e.text === 'string' ? e.text : ''
       steers = []
+      stopFailure = null
       if (pointed !== null && pointed.turnId === null) pointed.turnId = e.turnId
       stopTimer(win)
-      await reportAndWait($, 'turn.start', { turn_id: e.turnId, prompted })
+      // The report is queued before the hook awaits anything: Claude Code may resolve the
+      // prompt's submit while this hook runs, and its close must not reach the endpoint
+      // before the turn it opened. The record's write goes alongside, and the hook returns
+      // once both are done.
+      const reported = reportAndWait($, 'turn.start', { turn_id: e.turnId, prompted })
+      const sessionId = await sessionIdOf($)
+      if (sessionId !== null && sessionId !== '') await keepInSession($, sessionId, { turn_id: e.turnId })
+      await reported
       return behind(hook, performance.now(), await next(e))
     } finally {
       timeHook($, 'turn.start', hook)
+    }
+  })
+
+  on('classic.StopFailure', async ($, e, next) => {
+    const hook = watch()
+    try {
+      if ((e as Json).agent_id === undefined && (e as Json).agentId === undefined) {
+        const kind = typeof (e as Json).error === 'string' ? (e as Json).error as string : null
+        const details = oneLine((e as Json).error_details ?? (e as Json).errorDetails ?? (e as Json).details ?? (e as Json).last_assistant_message)
+        stopFailure = { kind, details }
+      }
+      return behind(hook, performance.now(), await next(e))
+    } finally {
+      timeHook($, 'classic.StopFailure', hook)
     }
   })
 
@@ -2676,8 +2763,10 @@ export const register: Register = on => {
         if (gate !== undefined) return behind(hook, performance.now(), await checkedForkTurn(gate, () => next(e)))
         return behind(hook, performance.now(), await next(e))
       }
-      if (ended) return behind(hook, performance.now(), await next(e))
       turnOpen = null
+      const sessionId = await sessionIdOf($)
+      if (sessionId !== null && sessionId !== '') await keepInSession($, sessionId, { turn_id: null })
+      if (ended) return behind(hook, performance.now(), await next(e))
       const mine = steers
       steers = []
       for (const delivery of await heldSteers($, mine)) {
@@ -2692,11 +2781,33 @@ export const register: Register = on => {
           void report($, 'append.held', { delivery: p.delivery })
         }
       }
-      await reportAndWait($, 'turn.complete', { turn_id: e.turnId, reason: e.reason, is_aborted: e.isAborted, answer: e.answer })
+      const failure = stopFailure
+      stopFailure = null
+      const synthetic = e.reason === 'error' && (e as Json).usage === undefined
+      let resetsAt: string | null = null
+      let preReading: Json | null = null
+      if (synthetic) {
+        try {
+          preReading = (await $.session.usage()) as unknown as Json
+          resetsAt = syntheticReset(preReading)
+        } catch (err) {
+          log($, `the synthetic turn's usage was not read: ${String(err)}`)
+        }
+      }
+      const extra: Json = {}
+      if (e.reason === 'error') {
+        extra.synthetic = synthetic
+        if (synthetic) {
+          extra.error_kind = failure?.kind ?? null
+          extra.error = failure?.details ?? oneLine(e.answer) ?? null
+          extra.resets_at = resetsAt
+        }
+      }
+      await reportAndWait($, 'turn.complete', { turn_id: e.turnId, reason: e.reason, is_aborted: e.isAborted, answer: e.answer, ...extra })
       if (win !== null) arm($, win, IDLE_FAIL_MS)
       // A reading at every turn's end, whatever the measures said (the plain call is free).
       try {
-        const reading = (await $.session.usage()) as unknown as Json
+        const reading = preReading ?? (await $.session.usage()) as unknown as Json
         noteContext(reading)
         postUsage($, reading)
       } catch (err) {
