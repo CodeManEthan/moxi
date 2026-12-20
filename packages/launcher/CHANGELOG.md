@@ -3,6 +3,23 @@
 ## Unreleased
 
 - A queue tick's reads of rounds share one read of each round for the whole pass.
+- The queue asks rounds for a step's tier only when a lane could take the job, right before
+  it starts. It asked for every waiting step at every tick, and each answer reads the
+  round's builds in git. Until then a waiting job shows the tier it was last given, and may
+  give `no-tier-model` as its reason for a full lane that a newer tier would allow.
+- A running fork base is no longer ended for a round step whose tier names no model for the
+  base's lane.
+- A queued build job, read from the rounds fixed line in its brief, spends
+  `queue.context_handoffs` as a fix job does: only for a context end whose run made no
+  known commit.
+- A queued fix job runs at most 10 sessions in total. A run that would continue it after
+  its 10th, or try it again after a rate limit, fails the job `session-cap`, told with how
+  that run ended and its hand-off file. No setting changes the figure, and a build job has
+  no such cap.
+- A queued build or fix job that makes several commits is no longer told that one was
+  expected; one that makes none still is.
+- The queue reads a round's folder once a tick, not several times for each job. With many
+  queued jobs of long rounds a tick took minutes, and nothing started until it ended.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
@@ -10,6 +27,9 @@
 - Muse launches on the `acp` target. `trust_cwd` and `disable_request_user_input` reach it
   there, and the new posture row `session_mode` sets when Muse asks before a tool runs. A
   row a harness's `acp` mode doesn't take is refused when you chose it.
+- A rotation entry's `fork_base` table may name a `model`. Jobs use only a base that
+  resolves to their model, and tables for different models keep separate base records,
+  demand, build budgets and failure latches.
 - OpenCode has an `acp` mode for turns' shared ACP host. It takes the launch directory and
   compaction control, preserves the person's OpenCode config environment for the host to
   resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags
@@ -31,6 +51,24 @@
   rest of a brief and the deliveries `own-and-deliveries` admits do neither, and a prompt
   that starts a new child has no such line. With a turns older than interface
   8 prompts are steered as before, and the feeder's log says so once a run.
+- `declare.names`, a new setting, holds the name patterns `moxi launcher declare`
+  admits, with the placeholders `<lane>`, `<lane:new>` and `<n>`. While it holds any, a
+  name none matches is refused (`no-name-pattern`), naming the patterns tried, and a name
+  that opens a lane no seat has needs `--approved` (`new-lane`), whatever
+  `declare.new_name` says. It ships empty, which checks no name. `moxi config set`
+  refuses a pattern of another shape. Library: `name_patterns`, `declare.NoNamePattern`,
+  `declare.NewLane`.
+- `run --declaration`, on this machine or with `--machine`, refuses a mark a job not
+  yet ended holds in its settings (`declaration-queued`). A launch that sets
+  `declaration_nameless_ok` and takes no name uses its declaration. Library:
+  `queue.refuse_queued_declaration`, `api.LaunchRequest.declaration_nameless_ok`.
+- While `declare_guard.enabled` is on, `moxi launcher run` (with `--machine` too)
+  checks the declaration itself: a process started with a harness's
+  tool mark (`CLAUDECODE`, `CODEX_THREAD_ID` and the rest) that gives no
+  `--declaration` is refused (`no-declaration`), writing nothing, however the call was
+  run. Your own terminal and the launcher's own launches (the queue's tick, relaunch,
+  keep-warm, recycle) are never refused, and the setting no longer needs turns. Library:
+  `declare_guard.refuse_undeclared`, `declare.Undeclared`.
 
 ## 0.1.5 (2026-12-18)
 
