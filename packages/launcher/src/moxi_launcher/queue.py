@@ -66,6 +66,13 @@ not a launch row, so the job resolves the same rows as without it. Its runs laun
 it never forks a fork base (`moxi_launcher.forkbase`), never holds for one and never
 counts toward building one. `--again` copies it.
 
+`--base FILE` stores the path of a base brief (`forkbase.BASE_BRIEF_FILE`), a queue
+setting too: the job forks the base built from that file, shared with every job of its
+work naming the same one, or starts fresh naming why. A file that can't be used is refused
+at add (`no-base-brief`), and so is `--base` beside `--no-reuse` (`base-without-reuse`).
+`--again` copies it; a `--no-reuse` given over the copy drops it, and a `--base` given
+over a copied `--no-reuse` drops that.
+
 A command job takes `--command -- ARGV`, a non-empty list of non-empty words. It takes
 none of an agent launch's brief, harness, model, effort, add-dir, target, preset, budget
 or declaration rows. Its work defaults to `command`, its folder defaults to where `add`
@@ -124,6 +131,7 @@ TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd", "run_limit_s",
               "run_limit_calls")
 #: Agent-only settings refused when explicitly given to a command job, by field and flag.
 COMMAND_TAKES_NO = {
+    "base_brief_file": "--base",
     "brief_file": "--brief-file", "harness": "--harness", "model": "--model",
     "effort": "--effort", "add_dir": "--add-dir", "target": "--target",
     "pre_merge": "--pre-merge", "preset": "--preset", "run_limit_s": "--run-limit-s",
@@ -202,6 +210,8 @@ class Asked:
     #: False for `--no-reuse`: the job never forks a fork base, holds for one or counts
     #: toward building one. None leaves it on (or as `--again` copies it).
     reuse: bool | None = None
+    #: `--base`: the base brief file whose base the job forks.
+    base_brief_file: str | None = None
     command: bool = False
     argv: Sequence[str] = ()
     caller_cwd: str | None = None
@@ -332,8 +342,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "config set launcher queue.notify_default NAME, or set "
                                "comms policy.queue_owner")
         _notify_on(settings, asked.notify_on)
-        if asked.reuse is False:
-            settings["reuse"] = False
+        _base_of(settings, asked, here)
         if base is not None:
             settings["again_of"] = base.job_id
         if asked.urgent:
@@ -432,6 +441,31 @@ def _notify_on(settings: dict[str, Any], value: str | None) -> None:
                            f"give {' or '.join(NOTIFY_ON_VALUES)}", row=NOTIFY_ON,
                            exit_code=codes.USAGE)
     settings[NOTIFY_ON] = value
+
+
+def _base_of(settings: dict[str, Any], asked: Asked, here: str) -> None:
+    """Lay `--no-reuse` or `--base` over `settings`, each dropping the other an `--again`
+    copy brought."""
+    from . import forkbase
+
+    if asked.base_brief_file is None:
+        if asked.reuse is False:
+            settings["reuse"] = False
+            settings.pop(forkbase.BASE_BRIEF_FILE, None)
+        return
+    if asked.reuse is False:
+        raise QueueRefused("base-without-reuse", "--base names a base to fork, and "
+                           "--no-reuse starts every run fresh", "give one of the two",
+                           exit_code=codes.USAGE)
+    path = _absolute(asked.base_brief_file, here)
+    try:
+        forkbase.read_named(path)
+    except (OSError, ValueError, store.TooLarge) as exc:
+        raise QueueRefused("no-base-brief", f"the base brief {asked.base_brief_file} "
+                           f"can't be used: {exc}", "give --base a UTF-8 file that says "
+                           "what every job forking the base reads first") from None
+    settings[forkbase.BASE_BRIEF_FILE] = path
+    settings.pop("reuse", None)
 
 
 def _ahead(conn, job: queue_store.Job) -> int:

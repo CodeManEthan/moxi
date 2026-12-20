@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from moxi import store as core_store
 
-from moxi_launcher import store
+from moxi_launcher import queue_store, store
 
 V1_DUMP = Path(__file__).with_name("launcher_v1.sql")
 #: The ids the version 1 log holds for launch `r-slot`: minted, then a clear and a compact
@@ -128,8 +128,8 @@ def test_a_version_3_log_moves_to_4_with_fork_of_and_keeps_its_park_entries(
         conn.close()
 
 
-def test_a_fresh_log_is_made_at_version_11_with_queue_child_and_base_parts(conn):
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 11 == len(store.STEPS)
+def test_a_fresh_log_is_made_at_version_12_with_queue_child_and_base_parts(conn):
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 12 == len(store.STEPS)
     assert conn.execute("SELECT count(*) FROM queue_jobs").fetchone()[0] == 0
     assert conn.execute("SELECT count(*) FROM queue_bases").fetchone()[0] == 0
     columns = [r[1] for r in conn.execute("PRAGMA table_info(launches)")]
@@ -569,7 +569,7 @@ def test_no_launcher_code_reads_or_writes_pending_compacts_but_prune():
     assert text.count("FROM pending_compacts") == body.count("FROM pending_compacts") == 2
 
 
-def test_a_version_6_log_moves_to_11_with_no_child_launch(tmp_path, monkeypatch):
+def test_a_version_6_log_moves_to_12_with_no_child_launch(tmp_path, monkeypatch):
     db = version_1(tmp_path / "launcher.db")
     with monkeypatch.context() as patched:
         patched.setattr(store, "STEPS", store.STEPS[:6])
@@ -580,7 +580,7 @@ def test_a_version_6_log_moves_to_11_with_no_child_launch(tmp_path, monkeypatch)
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
         assert snapshot(conn) == before
         assert set(conn.execute("SELECT child_of, child, lifetime FROM launches")) \
             == {(None, None, None)}
@@ -595,7 +595,7 @@ def test_a_version_6_log_moves_to_11_with_no_child_launch(tmp_path, monkeypatch)
         conn.close()
 
 
-def test_a_version_7_log_moves_to_11_with_child_columns_and_rows_kept(
+def test_a_version_7_log_moves_to_12_with_child_columns_and_rows_kept(
         tmp_path, monkeypatch):
     db = version_1(tmp_path / "launcher.db")
     with monkeypatch.context() as patched:
@@ -617,7 +617,7 @@ def test_a_version_7_log_moves_to_11_with_child_columns_and_rows_kept(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12 == len(store.STEPS)
         assert snapshot(conn) == before
         assert conn.execute("SELECT job_id, state FROM queue_jobs").fetchall() == [
             ("job-7", "waiting")]
@@ -632,7 +632,7 @@ def test_a_version_7_log_moves_to_11_with_child_columns_and_rows_kept(
         conn.close()
 
 
-def test_a_version_9_log_moves_to_11_keeping_every_build_and_its_ids(
+def test_a_version_9_log_moves_to_12_keeping_every_build_and_its_ids(
         tmp_path, monkeypatch):
     db = version_1(tmp_path / "launcher.db")
     base = ("INSERT INTO queue_bases (entry, work, common_dir, generation, oid, "
@@ -652,8 +652,14 @@ def test_a_version_9_log_moves_to_11_keeping_every_build_and_its_ids(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11 == len(store.STEPS)
-        assert conn.execute("SELECT * FROM queue_bases ORDER BY id").fetchall() == before
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12 == len(store.STEPS)
+        # Every build is a table's own: kept as it was, with no base file.
+        assert conn.execute("SELECT * FROM queue_bases ORDER BY id").fetchall() == [
+            (*row, "") for row in before]
+        kept = queue_store.bases(conn, ("c1", "check", "/repo/.git", ""))
+        assert [(b.id, b.state, b.base_file) for b in kept] == [
+            (2, "failed", ""), (1, "ready", "")]
+        assert queue_store.bases(conn, ("c1", "check", "/repo/.git", "sha")) == []
         for state in ("expired", "displaced"):
             conn.execute(base, (state, state, at()))
         # Ids go on past every id used before, the swept one too.
@@ -668,9 +674,9 @@ def test_a_version_9_log_moves_to_11_keeping_every_build_and_its_ids(
         conn.close()
 
 
-def test_the_schema_stays_at_version_11(conn):
-    assert len(store.STEPS) == 11
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+def test_the_schema_stays_at_version_12(conn):
+    assert len(store.STEPS) == 12
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
 
 
 def test_a_version_4_log_moves_to_5_keeping_every_pick_and_allowing_taken(
@@ -734,7 +740,7 @@ def test_a_newer_store_than_this_launchers_is_refused(tmp_path):
         store.connect(db)
 
 
-def test_a_version_6_log_moves_to_11_keeping_every_row_with_an_empty_queue(
+def test_a_version_6_log_moves_to_12_keeping_every_row_with_an_empty_queue(
         tmp_path, monkeypatch):
     db = version_1(tmp_path / "launcher.db")
     with monkeypatch.context() as patched:
@@ -746,7 +752,7 @@ def test_a_version_6_log_moves_to_11_keeping_every_row_with_an_empty_queue(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
         assert snapshot(conn) == before
         for table in ("queue_jobs", "queue_events"):
             assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
@@ -777,13 +783,13 @@ def _version_10(db: Path, monkeypatch) -> dict:
             conn.close()
 
 
-def test_a_version_10_log_moves_to_11_with_every_row_and_reference_kept(
+def test_a_version_10_log_moves_to_12_with_every_row_and_reference_kept(
         tmp_path, monkeypatch):
     db = tmp_path / "launcher.db"
     before = _version_10(db, monkeypatch)
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12 == len(store.STEPS)
         assert {t: rows(conn, t) for t in before} == before
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -832,4 +838,39 @@ def test_a_step_that_breaks_a_reference_is_refused(tmp_path, monkeypatch):
     with monkeypatch.context() as patched:
         patched.setattr(store, "STEPS", store.STEPS[:10] + (breaks,))
         with pytest.raises(core_store.StoreError, match="broken reference"):
+            store.connect(db)
+
+
+# -- the step to version 12 ----------------------------------------------------------------
+
+
+def test_a_version_11_log_moves_to_12_keeping_each_ask_for_a_tables_own_base(
+        tmp_path, monkeypatch):
+    db = tmp_path / "launcher.db"
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:11])
+        conn = store.connect(db)
+        try:
+            conn.execute("INSERT INTO queue_base_demand (entry, work, common_dir, cause, "
+                         "job_id, notify, at) VALUES ('c1', 'build', '/repo/.git', "
+                         "'expiry', 'j1', 'lead', ?)", (at(),))
+        finally:
+            conn.close()
+    conn = store.connect(db)
+    try:
+        own = ("c1", "build", "/repo/.git", "")
+        [ask] = queue_store.demands(conn)
+        assert (ask.key, ask.cause, ask.job_id, ask.notify, ask.at) == (
+            own, "expiry", "j1", "lead", at())
+        # An ask for a named base is kept beside the table's own, and dropped alone.
+        named = (*own[:3], "sha")
+        queue_store.demand(conn, named, "first")
+        assert {d.key for d in queue_store.demands(conn)} == {own, named}
+        queue_store.drop_demand(conn, named)
+        assert [d.key for d in queue_store.demands(conn)] == [own]
+    finally:
+        conn.close()
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:11])
+        with pytest.raises(core_store.StoreTooNew):
             store.connect(db)

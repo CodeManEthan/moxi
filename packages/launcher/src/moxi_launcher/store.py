@@ -67,6 +67,10 @@ that asked and its notify name, and when.
 Schema version 11 rebuilds `launches` so its target may also be `acp`, the detached turns
 ACP host. Every row and every foreign-key reference to it is kept.
 
+Schema version 12 adds `base_file` to the fork-base registry's key, in `queue_bases` and
+`queue_base_demand`: the SHA-256 of the base brief file a job named, empty for a table's
+own base and on every row made before version 12.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -575,9 +579,30 @@ CREATE INDEX launches_fork_of ON launches(fork_of);
 CREATE INDEX launches_child_of ON launches(child_of);
 """
 
+SCHEMA_12 = """
+ALTER TABLE queue_bases ADD COLUMN base_file TEXT NOT NULL DEFAULT '';
+DROP INDEX queue_bases_key;
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, base_file, id);
+CREATE TABLE queue_base_demand_new (
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  base_file TEXT NOT NULL DEFAULT '',
+  cause TEXT NOT NULL,
+  job_id TEXT,
+  notify TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (entry, work, common_dir, base_file)
+);
+INSERT INTO queue_base_demand_new (entry, work, common_dir, cause, job_id, notify, at)
+  SELECT entry, work, common_dir, cause, job_id, notify, at FROM queue_base_demand;
+DROP TABLE queue_base_demand;
+ALTER TABLE queue_base_demand_new RENAME TO queue_base_demand;
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:

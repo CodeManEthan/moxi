@@ -56,7 +56,8 @@ launched.
                       [--notify NAME] [--notify-on failed] [--preset P]
                       [--max-budget-usd N] [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
-                      [--again JOB] [--declaration ID] [--no-reuse] [--urgent] [--json]
+                      [--again JOB] [--declaration ID] [--no-reuse | --base FILE]
+                      [--urgent] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -1319,7 +1320,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
             declaration=args.declaration, command=args.command, argv=command_argv,
-            reuse=False if args.no_reuse else None, caller_cwd=os.getcwd(),
+            reuse=False if args.no_reuse else None, base_brief_file=args.base,
+            caller_cwd=os.getcwd(),
             urgent=args.urgent, round=args.round, step=args.step, stage=args.stage)
         return _said(queue.add(asked), args)
     if args.action == "tick":
@@ -2025,6 +2027,10 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--no-reuse", action="store_true",
                      help="launch every run fresh: never fork a fork base, hold for one or "
                           "count toward building one")
+    add.add_argument("--base", metavar="FILE",
+                     help="fork the base built from this base brief, shared with every job "
+                          "of its work naming the same file; a run starts fresh while "
+                          "there is none to fork")
     add.add_argument("--urgent", action="store_true",
                      help="mark the job urgent: it is taken ahead of every waiting job "
                           "that is not urgent; an --again copy of it is urgent too")

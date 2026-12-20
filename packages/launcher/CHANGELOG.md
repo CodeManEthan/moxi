@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `queue add --base FILE` names the fork base a job uses: the base built from that base
+  brief, shared by every job of its work that names the same file and forked again for each
+  continuation. It needs the entry's `fork_base` table for that work; without one the job
+  starts fresh with `no-fork-base-table`. No commit puts such a base out of date. The
+  launch log moves to schema version 12, so an older launcher refuses the log once this one
+  has opened it: update every launcher that shares it.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
