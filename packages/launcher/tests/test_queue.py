@@ -120,7 +120,6 @@ def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
 @pytest.mark.parametrize("argv, code, exit_code", [
     (["--target", "terminal"], "no-terminal", codes.USAGE),
     (["--harness", "codex", "--run-limit-s", "60"], "run-limit-unreachable", codes.REFUSED),
-    (["--harness", "claude,codex", "--run-limit-calls", "9"], "run-limit-unreachable", codes.REFUSED),
     (["--harness", "claude", "--run-limit-s", "-1"], "bad-value", codes.USAGE),
     (["--wall-clock-s", "59"], "bad-value", codes.USAGE),
     (["--wall-clock-s", "86401"], "bad-value", codes.USAGE),
@@ -584,13 +583,22 @@ def test_a_job_and_an_again_copy_refuse_a_presets_prompt_words(brief, capsys):
     assert "preset project.plain" in err
 
 
-def test_a_row_must_hold_on_every_harness_of_the_list(brief, capsys):
-    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
-                  "--max-budget-usd", "5", code="bad-value", exit_code=codes.USAGE)
-    assert "codex takes no max_budget_usd" in err
-    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex,claude",
-                  "--effort", "high", code="bad-value", exit_code=codes.USAGE)
-    assert "codex takes no effort" in err
+def test_a_row_one_harness_cannot_do_skips_it_with_a_warning(brief, capsys):
+    data = json.loads(_json_add(capsys, "--brief-file", str(brief), "--harness",
+                                "claude,codex", "--max-budget-usd", "5"))
+    assert data["job"]["settings"]["max_budget_usd"] == 5.0
+    assert [(warning["harness"], warning["row"], warning["reason"])
+            for warning in data["warnings"]] == [
+                ("codex", "max_budget_usd", "codex takes no max_budget_usd")]
+    data = json.loads(_json_add(capsys, "--brief-file", str(brief), "--harness",
+                                "codex,claude", "--effort", "high"))
+    assert data["job"]["settings"]["effort"] == "high"
+    assert [(warning["harness"], warning["row"])
+            for warning in data["warnings"]] == [("codex", "effort")]
+    data = json.loads(_json_add(capsys, "--brief-file", str(brief), "--harness",
+                                "claude,codex", "--run-limit-calls", "9"))
+    assert [(warning["harness"], warning["row"])
+            for warning in data["warnings"]] == [("codex", "run_limit_calls")]
     err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
                   "--model", "opus", code="needs-one-harness", exit_code=codes.USAGE)
     job = added(capsys, "--brief-file", str(brief), "--harness", "claude",
@@ -598,21 +606,40 @@ def test_a_row_must_hold_on_every_harness_of_the_list(brief, capsys):
     assert job["settings"]["max_budget_usd"] == 5.0
 
 
+def test_a_row_no_harness_can_do_is_refused_naming_each(brief, capsys):
+    add_dir = str(brief.parent)
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "grok",
+                  "--add-dir", add_dir, code="bad-value", exit_code=codes.USAGE)
+    assert "no harness the job may run on" in err and "grok takes no add_dir" in err
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness",
+                  "muse,opencode", "--add-dir", add_dir, code="bad-value",
+                  exit_code=codes.USAGE)
+    assert "muse takes no add_dir" in err and "opencode takes no add_dir" in err
+
+
+def test_harness_can_checks_the_targets_mode():
+    settings = {"max_budget_usd": 5.0}
+    assert queue.harness_can("claude", settings, "slot") == (
+        "max_budget_usd", "claude takes no max_budget_usd in slot")
+    assert queue.harness_can("claude", settings, "headless") is None
+    assert queue.harness_can("grok", {"add_dir": ["/work"]}, None) == (
+        "add_dir", "grok takes no add_dir")
+
+
 def test_an_any_job_is_checked_on_the_harnesses_rotation_gives_its_work(brief, capsys):
-    err = refused(capsys, "add", "--brief-file", str(brief), "--effort", "high",
-                  code="bad-value", exit_code=codes.USAGE)
-    assert "codex takes no effort" in err
+    data = json.loads(_json_add(capsys, "--brief-file", str(brief), "--effort", "high"))
+    assert data["job"]["settings"]["effort"] == "high"
+    assert [warning["harness"] for warning in data["warnings"]] == ["codex"]
     rotation.save("codex", {"accepts": ["check"]})
-    rotation.save("claude", {})
-    job = added(capsys, "--brief-file", str(brief), "--effort", "high")
-    assert job["settings"]["effort"] == "high"
-    err = refused(capsys, "add", "--brief-file", str(brief), "--effort", "high",
-                  "--work", "check", code="bad-value", exit_code=codes.USAGE)
-    assert "codex takes no effort" in err
+    rotation.save("claude", {"accepts": ["check"]})
+    data = json.loads(_json_add(capsys, "--brief-file", str(brief), "--effort", "high",
+                                "--work", "check"))
+    assert [warning["harness"] for warning in data["warnings"]] == ["codex"]
     rotation.save("codex", {"in_rotation": False})
     job = added(capsys, "--brief-file", str(brief), "--effort", "high", "--work", "check")
     assert job["settings"]["effort"] == "high"
-    refused(capsys, "add", "--brief-file", str(brief), "--effort", "loud",
+    refused(capsys, "add", "--brief-file", str(brief), "--effort", "loud", "--work",
+            "check",
             code="bad-value", exit_code=codes.USAGE)
 
 

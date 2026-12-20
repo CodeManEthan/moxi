@@ -13,7 +13,7 @@ import pytest
 from moxi.config import Key
 from moxi.paths import Layout
 
-from moxi_launcher import catalog
+from moxi_launcher import catalog, queue
 from moxi_launcher.catalog import (BadValue, CatalogError, NeedsModule, NotTaken, Owned,
                                    Spelling)
 
@@ -54,6 +54,14 @@ def test_each_shipped_catalog_holds_exactly_its_rows():
     assert set(catalog.load("codex").rows) == CODEX_ROWS
     assert set(catalog.load("pi").rows) == PI_ROWS
     assert set(catalog.launcher().rows) == LAUNCHER_ROWS
+
+
+def test_grok_lists_add_dir_in_help_but_does_not_offer_the_row():
+    assert catalog.row("grok", "add_dir") is None
+    assert "--add-dir" in {flag for help_ in catalog.load("grok").helps
+                           for flag in help_.others}
+    assert queue.harness_can("grok", {"add_dir": ["/work"]}, "headless") == (
+        "add_dir", "grok takes no add_dir")
 
 
 #: What a fork does with each shipped row: the rows that shape the request are copied,

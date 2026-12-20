@@ -153,6 +153,10 @@ def _flags(argv) -> dict:
             flag = "job_id"
         if flag == "after":
             out.setdefault("after", []).append(value)
+        elif flag == "add_dir":
+            out.setdefault("add_dir", []).append(value)
+        elif flag == "max_budget_usd":
+            out[flag] = float(value)
         elif flag in ("wall_clock_s", "run_limit_s", "run_limit_calls"):
             out[flag] = int(value)
         else:
@@ -470,6 +474,53 @@ def test_a_two_harness_job_goes_to_its_second_harness_when_the_first_has_no_room
     request = launcher.requests[0]
     assert (request.request_id, request.typed["posture"], request.typed["brief"]) == (
         job.request_id, "go", "Do the work.\n")
+
+
+def test_a_job_skips_a_harness_that_cannot_take_its_setting(
+        usage, brief, tmp_path):
+    write_rotation(("g1", "grok", 1), ("c1", "claude", 1))
+    add(brief, tmp_path, "--id", "j", "--harness", "grok,claude", "--add-dir",
+        str(tmp_path))
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    found = presets.read()
+    grok = next(item for item in rotation.entries(found) if item.name == "g1")
+    assert (job.state, job.entry, launcher.harnesses()) == ("running", "c1", ["claude"])
+    assert tick.row_refused(job, grok, found) == "add_dir"
+
+
+def test_a_job_skips_a_mode_that_cannot_compose_its_setting(
+        usage, brief, tmp_path):
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[rotation.slot]\n'
+        'harness = "claude"\n'
+        'target = "slot"\n'
+        '[rotation.headless]\n'
+        'harness = "claude"\n'
+        'target = "headless"\n'
+    )
+    add(brief, tmp_path, "--id", "j", "--harness", "claude", "--max-budget-usd", "5")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    found = presets.read()
+    slot = next(item for item in rotation.entries(found) if item.name == "slot")
+    assert (job.state, job.entry, launcher.harnesses()) == (
+        "running", "headless", ["claude"])
+    assert tick.row_refused(job, slot, found) == "max_budget_usd"
+
+
+def test_a_job_falls_through_from_codex_to_claude_for_effort(
+        usage, brief, tmp_path):
+    write_rotation(("c1", "codex", 1), ("a1", "claude", 1))
+    add(brief, tmp_path, "--id", "j", "--harness", "codex,claude", "--effort", "high")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert (job.state, job.entry, launcher.harnesses()) == ("running", "a1", ["claude"])
 
 
 def test_a_two_harness_job_goes_on_when_its_first_harness_is_full(usage, brief, tmp_path):
