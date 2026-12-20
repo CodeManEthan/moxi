@@ -9110,6 +9110,8 @@ directories	packages/directories/tests/test_lookup.py	monkeypatch.setenv("HOME",
 directories	packages/directories/tests/test_lookup.py	store.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 launcher	packages/launcher/src/moxi_launcher/queue_foreground.py	__all__ = ["CALLS", "DEADLINE_MS", "GUARD_ID", "MONITOR", "NAME", "QUEUE_JOB_ENV",	keep	NAME	NAME
 launcher	packages/launcher/tests/test_queued_check.py	assert added.settings["one_per"] == "folder"	keep	folder	folder
+launcher	packages/launcher/tests/test_first_text_live.py	home_dir = Path(os.environ["HOME"])	keep	HOME	HOME
+launcher	packages/launcher/tests/test_first_text_live.py	home_file = Path(os.environ["HOME"]) / "homefile.txt"	keep	HOME	HOME
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	said = {"round": found.name, "stage": stage, "due": False, "reason": None,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	return (fields.get("round") == name and fields.get("stage") == stage	keep	round	round
 rounds	packages/rounds/tests/test_render_step.py	("round", "its round is"),	keep	round	round
