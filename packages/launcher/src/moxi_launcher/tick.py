@@ -48,10 +48,12 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    accepting the job's work is not walked; one whose harness can't carry a row the job
    sets, or whose wall-clock bound would cut the job's run limit short (each side the
    job's own, else the entry's), is passed over (`row-refused <entry>: <row>`), as is
-   one whose harness a round step's tier names no model for (`no-tier-model <entry>`;
-   the tier read from rounds at each tick, kept on the job when it changed); then
-   `full <entry>` or `no-room <entry>: <why>`. The job goes to the first entry with a
-   place and room. Where that entry has a fork-base table for the job's work and model
+   one whose harness a round step's tier names no model for (`no-tier-model <entry>`);
+   then `full <entry>` or `no-room <entry>: <why>`. The job goes to the first entry with a
+   place and room. A round step's tier is read from rounds only at an entry with a place
+   that has room, or that the tier kept on the job keeps it from; when it changed it is
+   kept on the job and the walk starts again. rounds reads a round's builds in git to give
+   it, and for a job no lane can take it decides nothing. Where that entry has a fork-base table for the job's work and model
    (`forkbase.Bases.decide`; the pick first reads the builds whose base jobs ended), the
    job forks an eligible base or starts fresh naming why on its run (`fresh_because`); no
    job waits for a base. Base jobs are not walked there: after every other job, the
@@ -144,17 +146,20 @@ through five retries after the first attempt; non-zero
 while usage reads a window of its plan harness at its limit, `continuing` as a cut-off; other
 non-zero, `failed` `exit <n>` (or `signal <n>`). A base job never continues: an
 outcome that would continue it fails it `base-not-done`. A fix job, one whose brief
-carries rounds' fixed line with role fix, spends `queue.context_handoffs` only when
-that run's commit list is known and empty or cannot be read, including a run outside
-git. A run with one or more known commits records `spent` false on `context_handoff`
-and spends nothing. Every other job spends on each such end. A record with no `spent`
-key counts as spent. A continuation starts fresh
-with the brief and the last run's hand-off when it wrote one (forking its fork base
-again where one serves it), never resuming the run it follows. A run is ended only by its one
-`ended` event, written by a live process that saw it end; one gone with no such event and
-no live waiter is `lost`, headless or slot. A cut-off writes a `cut-off` event naming its
-reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or `entry`, and
-who ended the run).
+carries rounds' fixed line with role fix, has at most `FIX_SESSIONS` runs: an outcome
+that would continue it after that many fails it `session-cap`, whatever the run ended
+with, told with that reason and the run's hand-off when it wrote one. No other job has
+that cap. A fix or build job, read from the same line's role, spends
+`queue.context_handoffs` only when that run's commit list is known and empty or cannot
+be read, including a run outside git. A run with one or more known commits records
+`spent` false on `context_handoff` and spends nothing. Every other job spends on each
+such end. A record with no `spent` key counts as spent. A continuation starts fresh with
+the brief and the last run's hand-off when it wrote one (forking its fork base again
+where one serves it), never resuming the run it follows. A run is ended only by its one
+`ended` event, written by a live process that saw it end; one gone with no such event
+and no live waiter is `lost`, headless or slot. A cut-off writes a `cut-off` event
+naming its reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or
+`entry`, and who ended the run).
 
 Marks: every Claude run and every `build` job's run is intended to get the 1x notice
 and its harness's queue stop (`mark_choice`), from queue facts alone. It gets them only where
@@ -275,6 +280,11 @@ WALL_CLOCK_CUTOFFS_DEFAULT = 3
 #: The bounds and default of `queue.context_handoffs`.
 CONTEXT_HANDOFFS = (1, 20)
 CONTEXT_HANDOFFS_DEFAULT = 3
+#: The roles of rounds' fixed line whose jobs commit once for each slice: they spend one
+#: only for a run with no known commit, and several commits are as expected.
+COMMITTING_ROLES = ("build", "fix")
+#: How many runs a fix job has in total: one that would continue after them fails.
+FIX_SESSIONS = 10
 #: The bounds and default of `queue.held_screen_end_s` above zero.
 HELD_SCREEN_END = (60, 86400)
 HELD_SCREEN_END_DEFAULT = 1800
@@ -522,11 +532,11 @@ class _Tick:
     def __init__(self, conn, *, env, room_api, teller, launch, at,
                  rounds_api: Any = None, check_api: Any = ...) -> None:
         self.conn, self.env = conn, env
+        #: The job and entry whose request the last room check could not resolve.
+        self.request_refused: tuple[int, str] | None = None
         self.rounds_api = round_step.rounds_api() if rounds_api is ... else rounds_api
         #: rounds' read API with `check_due`, looked up only when a build job owes it.
         self.check_api = check_api
-        #: Each round step's tier as rounds gives it this tick, by its mark.
-        self.tiers: dict[tuple, dict[str, Any] | None] = {}
         self.room_api = room_api
         self.usage_api = usage_client.api() if room_api is ... else room_api
         self.teller = _teller(teller)
@@ -806,8 +816,7 @@ class _Tick:
                     if started.place:
                         held_places[started.place] = started.job_id
                 continue
-            job = self._fresh_tier(job)
-            reasons, item = self._walk(job, running)
+            reasons, item, job = self._walk(job, running, ask_tier=True)
             if item is None:
                 job = self._waits(job, reasons)
                 stalled.append((job, reasons))
@@ -846,7 +855,8 @@ class _Tick:
                 return
             if job.is_command or job.settings.get("base") or self._holds(job, places):
                 continue
-            _, item = self._walk(job, free)
+            # A base ends only for a job its lane can take, so the tier is asked for here too.
+            _, item, job = self._walk(job, free, ask_tier=True)
             if item is None:
                 continue
             taken = running.get(item.name, 0) + planned.get(item.name, 0)
@@ -970,7 +980,7 @@ class _Tick:
             if counted.get(own, job.seq) != job.seq:
                 self._waits(job, [f"entry-has-base {own}"])
                 continue
-            reasons, item = self._walk(job, running)
+            reasons, item, job = self._walk(job, running)
             if item is None:
                 self._waits(job, reasons)
                 continue
@@ -1163,8 +1173,14 @@ class _Tick:
             memgate.release(admission, env=self.env)
         return started
 
-    def _walk(self, job: queue_store.Job, running: Mapping[str, int]
-              ) -> tuple[list[str], rotation.Entry | None]:
+    def _walk(self, job: queue_store.Job, running: Mapping[str, int], *,
+              ask_tier: bool = False,
+              ) -> tuple[list[str], rotation.Entry | None, queue_store.Job]:
+        """Why each entry passed over can't take `job`, the first that can, or None, and
+        the job. Without `ask_tier` the tier kept on a round step's job stands. With it,
+        rounds is asked once, at the first entry with a place that has room or that only the
+        kept tier keeps from the job; when the tier changed, the job comes back with it and
+        the answer is a new walk's."""
         reasons: list[str] = []
         usable = self._usable()
         own = (job.settings.get("base") or {}).get("entry")
@@ -1186,21 +1202,32 @@ class _Tick:
                 if refused_row:
                     reasons.append(f"row-refused {item.name}: {refused_row}")
                     continue
-                if tier_refused(job, item):
-                    reasons.append(f"{round_step.NO_TIER_MODEL} {item.name}")
+                no_model = f"{round_step.NO_TIER_MODEL} {item.name}"
+                refused_tier = tier_refused(job, item)
+                if refused_tier and not ask_tier:
+                    reasons.append(no_model)
                     continue
                 if running.get(item.name, 0) >= item.max_running:
-                    reasons.append(f"full {item.name}")
+                    reasons.append(no_model if refused_tier else f"full {item.name}")
                     continue
                 answer = self._room(item, job)
+                if ask_tier and (answer.has_room
+                                 or self.request_refused == (job.seq, item.name)):
+                    fresh, ask_tier = self._fresh_tier(job), False
+                    if fresh.settings.get(round_step.ROUND_TIER) \
+                            != job.settings.get(round_step.ROUND_TIER):
+                        return self._walk(fresh, running)
+                if refused_tier:
+                    reasons.append(no_model)
+                    continue
                 if not answer.has_room:
                     why = answer.why or answer.reason or "no room"
                     expected = (f" (room expected {room.expected(answer.room_at)})"
                                 if answer.room_at else "")
                     reasons.append(f"no-room {item.name}: {why}{expected}")
                     continue
-                return reasons, item
-        return reasons, None
+                return reasons, item, job
+        return reasons, None, job
 
     def _fresh_tier(self, job: queue_store.Job) -> queue_store.Job:
         """A round step job with its tier and models as rounds gives them now, kept on
@@ -1209,16 +1236,12 @@ class _Tick:
         mark = job.settings.get(round_step.ROUND_STEP)
         if not isinstance(mark, Mapping) or self.rounds_api is None:
             return job
-        key = (mark.get("round"), mark.get("stage"), mark.get("step"))
-        if key not in self.tiers:
-            try:
-                found = round_step.from_json(self.rounds_api.step_launch(
-                    key[0], key[2], key[1]))
-                self.tiers[key] = round_step.tier_of(found)
-            except Exception:  # noqa: BLE001 -- unread: the kept tier stands
-                self.tiers[key] = None
-        tier = self.tiers[key]
-        if tier is None or tier == job.settings.get(round_step.ROUND_TIER):
+        try:
+            tier = round_step.tier_of(round_step.from_json(self.rounds_api.step_launch(
+                mark.get("round"), mark.get("step"), mark.get("stage"))))
+        except Exception:  # noqa: BLE001 -- unread: the kept tier stands
+            return job
+        if tier == job.settings.get(round_step.ROUND_TIER):
             return job
         changed = queue_store.update(self.conn, job.seq, expect=queue_store.PICKABLE,
                                      settings={**job.settings,
@@ -1257,6 +1280,7 @@ class _Tick:
                                       caller_env=self.env)
             account_id = str(resolved.values.get(accounts.ACCOUNT) or accounts.UNLISTED)
         except (catalog.Refused, ConfigError, LookupError, ValueError) as exc:
+            self.request_refused = (job.seq, item.name)
             answer = room.Answer(has_room=False, wrap=False, reason=room.USAGE_ERROR,
                                  why=str(exc))
             self.shown[item.name] = answer
@@ -2758,6 +2782,14 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = (f"failed (base-not-done: a base never continues, and its run "
                         f"ended {reason}).", True)
         state, reason = "failed", "base-not-done"
+    elif state in ("continuing", "waiting") and len(runs) >= FIX_SESSIONS \
+            and _brief_role(job) == "fix":
+        # A rate-limited run leaves its job waiting: its next try is a run too.
+        path = handoff_path(job, run, env)
+        written = f"; its hand-off is {path}" if path.is_file() else ""
+        tell, behind = (f"failed (session-cap: {FIX_SESSIONS} sessions in total, the last "
+                        f"one ended {reason}){written}.", True)
+        state, reason = "failed", "session-cap"
     if state in ("done", "removed"):
         tell = f"ended {state}."
     if state == "done" and outcome == "done" and limit_refused and handoff.state == "done":
@@ -2811,8 +2843,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             and any("commits" in one for one in runs) \
             and not any(one.get("commit_notice") for one in runs[:-1]):
         # Told only where git counted the commits; a run outside a repository counts none.
+        # A build or fix brief asks for a commit for each slice: several are as expected.
         made = job_commits(runs)
-        if len(made) != 1:
+        if not made or (len(made) > 1 and _brief_role(job) not in COMMITTING_ROLES):
             run["commit_notice"] = {"count": len(made)}
             oids = f": {', '.join(oid[:12] for oid in made)}" if made else ""
             events += notices(
@@ -2983,8 +3016,8 @@ def wall_clock_cutoffs() -> int:
 def context_handoffs() -> int:
     """`queue.context_handoffs`: verified context hand-offs that end one job.
 
-    A fix job spends one only for a run with no known commit. The count stays a total
-    across the job.
+    A fix or build job spends one only for a run with no known commit. The count stays a
+    total across the job.
     """
     return _clamp(_get(_settings(), "queue.context_handoffs", CONTEXT_HANDOFFS_DEFAULT),
                   CONTEXT_HANDOFFS, CONTEXT_HANDOFFS_DEFAULT)
@@ -3040,21 +3073,22 @@ def marks_fired(row: store.LaunchRow | None, end: Mapping[str, Any]) -> MarksFir
     return MarksFired(inside[0], inside[1])
 
 
-def _is_fix_job(job: queue_store.Job) -> bool:
-    """Whether `job`'s brief carries rounds' fixed line with role fix."""
+def _brief_role(job: queue_store.Job) -> str | None:
+    """The role in rounds' fixed line of `job`'s brief, or None for a brief without the
+    line and for a command job."""
     if job.is_command:
-        return False
+        return None
     found = round_step.brief_round(job.brief)
-    return found is not None and found.role == "fix"
+    return None if found is None else found.role
 
 
 def _spends_context_handoff(job: queue_store.Job, commits: Mapping[str, Any]) -> bool:
     """Whether this context end spends one of `queue.context_handoffs`.
 
-    A fix job spends only when its commit list is known and empty, or unknown. Every
-    other job spends. `commits` is what `run_commits` returned for the run.
+    A fix or build job spends only when its commit list is known and empty, or unknown.
+    Every other job spends. `commits` is what `run_commits` returned for the run.
     """
-    if not _is_fix_job(job):
+    if _brief_role(job) not in COMMITTING_ROLES:
         return True
     known = commits.get("commits")
     return not isinstance(known, list) or len(known) == 0
@@ -3066,7 +3100,7 @@ def _settle_context_handoff(job: queue_store.Job, runs: list[dict[str, Any]],
     """Record the marks on the last of `runs` and say whether the cap is reached.
 
     The record is the marks as today. A run that spends nothing adds `spent` false.
-    A fix job with known commits continues and spends nothing; the job is told
+    A fix or build job with known commits continues and spends nothing; the job is told
     `words` with that count and `context_handoffs not spent`.
     """
     run = runs[-1]
