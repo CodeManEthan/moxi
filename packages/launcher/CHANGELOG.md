@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- `moxi doctor launcher` warns when Claude Code, Codex, Grok or Muse has a setting saved in
-  its own config that lets calls run without asking (the rows `asking.<harness>`). The
+- `moxi doctor launcher` warns when Claude Code, Codex, Grok or Muse has a setting it reads
+  from saved config that lets calls run without asking (the rows `asking.<harness>`). The
   warning names the file, the key and how to put it back, and says when your launch
   defaults do the same.
 - The queue reads a round's folder once a tick, not several times for each job. With many
