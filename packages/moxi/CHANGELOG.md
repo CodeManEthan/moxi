@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi install comms` and `moxi install statusline` now install both from PyPI by name.
+  The catalogue this core ships marks no module unreleased any more.
+
 ## 0.1.15 (2026-12-19)
 
 - On Windows, Moxi commands started together on a new machine no longer fail with
