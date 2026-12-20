@@ -62,6 +62,20 @@ def pytest_collection_modifyitems(items):
 
 
 @pytest.fixture
+def ui_contexts(ui_contexts):
+    """ui's `ui_contexts`, with each context's reads of `/api/targets` answered with
+    `cloud_offered` false (`launcher_page_kit.without_cloud`), and each context and its
+    pages unrouted with errors ignored before ui closes them. Whether cloud is offered
+    depends on whether it installs and loads on the machine, so without this a browser
+    test would see a Cloud row in the button's menu on one machine and not another. A test
+    of the Cloud row answers the read on its page (`test_browser_home_cloud.py`)."""
+    import launcher_page_kit as kit
+
+    with kit.without_cloud_contexts(ui_contexts) as open_context:
+        yield open_context
+
+
+@pytest.fixture
 def ticking_store_clock(monkeypatch):
     """`store.now` that never gives one time twice. On Windows the wall clock moves in
     steps of about 15 ms, so writes a test makes at once can share a time, and a read of

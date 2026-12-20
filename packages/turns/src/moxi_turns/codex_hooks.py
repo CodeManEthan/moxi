@@ -29,7 +29,9 @@ Stop answered unblocked marks the turn ending, so it takes no more steers.
 SessionStart fires inside a thread's first turn. Codex says ``resume`` there when the
 thread was reloaded before it had any turn; while the host holds the thread unturned
 (``start_source``), that ``resume`` is asked of the listeners as ``startup``, and once
-the answer is out the host clears the mark (``start_answered``).
+the answer is out the host clears the mark (``start_answered``). The first SessionStart of
+a thread the host's clear opened is asked as ``clear``, whatever Codex says, and raises no
+Ready, since the clear raised it (``start_raised``).
 
 A subagent's hooks run turns' commands too. Its input carries the root thread's
 ``session_id`` and the subagent's own ``agent_id`` (absent, not null, on the main loop),
@@ -560,8 +562,8 @@ def answer_hook(harness, frame: dict) -> HookAnswer:
     with, or None to answer it empty, for a host that runs a process per turn and says
     which of their starts are the session's), `ready_at_load` (False when the host's
     load raised no Ready, so a start's or resume's SessionStart raises it), and Codex's
-    `start_source`, `start_answered`, `guards_ready`, `mcp_ready`, `on_compacted`,
-    `place_prompt` and `prompt_seen`."""
+    `start_source`, `start_raised`, `start_answered`, `guards_ready`, `mcp_ready`,
+    `on_compacted`, `place_prompt` and `prompt_seen`."""
     event = frame.get("event")
     if event not in EVENT_NAMES:
         return HookAnswer({"ok": False, "error": f"unknown hook event {event!r}"})
@@ -583,16 +585,19 @@ def answer_hook(harness, frame: dict) -> HookAnswer:
             # Codex says `resume` at the first turn of a thread reloaded before it
             # had any; while the thread has had no turn, that is its start.
             source = start_source(source)
-        # The accepted load raised this start's or resume's Ready.
-        loaded = (event == "SessionStart" and source in ("startup", "resume")
-                  and getattr(harness, "ready_at_load", True))
+        # The accepted load raised this start's or resume's Ready, and a clear the host
+        # ran raised its new thread's.
+        start_raised = getattr(harness, "start_raised", None)
+        loaded = event == "SessionStart" and (
+            (source in ("startup", "resume") and getattr(harness, "ready_at_load", True))
+            or (start_raised is not None and start_raised(source)))
         # The guards are read again at each ready; their notes join its context.
         guards_ready = getattr(harness, "guards_ready", None)
         notes = guards_ready() if guards_ready is not None else []
         context = endpoint.ready(source, harness.session_id, announce=not loaded)
         if not loaded:
-            # The load settled the MCP servers at its own ready; this one settles them
-            # again (a compaction's two readys each do, or join a settle running).
+            # The load, or the clear, settled the MCP servers at its own ready; this one
+            # settles them again (a compaction's two readys each do, or join a settle running).
             mcp_ready = getattr(harness, "mcp_ready", None)
             if mcp_ready is not None:
                 mcp_ready()

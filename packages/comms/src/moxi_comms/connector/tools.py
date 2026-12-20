@@ -409,7 +409,7 @@ class Tools:
         if self.ringer is None:
             return None
         return await asyncio.to_thread(chat_address.wake_line, self.ringer.identity,
-                                       self.ringer.env)
+                                       names=self.ringer.names, env=self.ringer.env)
 
     # ---------------------------------------------------------------- agents
     @_tells_wake
@@ -803,7 +803,9 @@ class Tools:
         if self.ringer is not None:
             from ..ring import write_done
 
-            await asyncio.to_thread(write_done, list(ids), self.ringer.env)
+            ringer = self.ringer
+            await asyncio.to_thread(write_done, list(ids), name=ringer.identity,
+                                    names=ringer.names, env=ringer.env)
 
     async def _waiting_old(self) -> int:
         """The daemon's count of the identity's unread mail: the rows its queue holds for

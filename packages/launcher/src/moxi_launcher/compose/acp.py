@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .. import catalog
+from .. import brief_text, catalog
 from . import common, plain
 from .common import Composition, Context, NotYet, PromptFile
 
@@ -93,6 +93,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                              handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
                              handoff_to=values.get("handoff_to") or None,
                              context_handoff=ctx.context_handoff, posture=None)
+    text = brief_text.prepare(text, harness, cwd)
     block = common.identity_block(
         cwd=cwd, project_key=ctx.project_key, handoff_dir=ctx.handoff_dir,
         agent_role=common.agent_role(str(values.get("agent") or ""),
