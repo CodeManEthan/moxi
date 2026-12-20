@@ -1,0 +1,21 @@
+{
+  "tip": "4369c82cb132a3545beeb115d6daf3a3a759b49c",
+  "base": "2c7af1fe2d726e522c03b4cb5e2c558415111c86",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 2c7af1fe2d726e522c03b4cb5e2c558415111c86",
+  "exit": 1,
+  "packages": {
+    "comms": "failed"
+  },
+  "failed_ids": [
+    "packages/comms/tests/test_page.py::test_comms_works_without_the_ui",
+    "packages/comms/tests/test_contract.py::test_the_repo_keeps_the_module_contract"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "duration_s": 758,
+  "failure_text": {
+    "packages/comms/tests/test_page.py::test_comms_works_without_the_ui": "        assert out[\"refused\"].startswith(\"comms' page needs the ui module\")\n>       assert out[\"findings\"] == []\nE       AssertionError: assert ['src/moxi_co...te-sites.txt'] == []\nE         \nE         Left contains one more item: 'src/moxi_comms/listener.py:120: check 8: writes a file itself (take_file os.replace); write through moxi.files or moxi.store, or, for a site this module had before, list it in tests/write-sites.txt'\nE         Use -v to get more diff\n\ntests/test_page.py:819: AssertionError",
+    "packages/comms/tests/test_contract.py::test_the_repo_keeps_the_module_contract": "    def test_the_repo_keeps_the_module_contract():\n>       assert [str(finding) for finding in check(ROOT)] == []\nE       AssertionError: assert ['src/moxi_co...te-sites.txt'] == []\nE         \nE         Left contains one more item: 'src/moxi_comms/listener.py:120: check 8: writes a file itself (take_file os.replace); write through moxi.files or moxi.store, or, for a site this module had before, list it in tests/write-sites.txt'\nE         Use -v to get more diff\n\ntests/test_contract.py:57: AssertionError"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); no failure tied to old git. All static steps passed; 2 failed, 6451 passed, 54 skipped in comms, both failures reproduce alone: contract check 8 flags listener.py:120 take_file os.replace write. Chromium 1243 symlinked as 1248; npm ci ok."
+}
