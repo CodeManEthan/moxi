@@ -45,6 +45,8 @@
   `moxi sessions read --results` withholds every output of a response when any of its calls
   names a secret path, and an output the response just before it made no call for, since the
   record ties an output to its call by place alone.
+- The backward reader joins a long line's blocks once, so a line many blocks long reads
+  in time proportional to its length. It read in time growing with the square of its length.
 - The API offers interface 13, which adds no name: the number tells a caller that Grok
   Build's and Muse Code's readers have the four fixes below.
 - `records_since` on a Grok Build or Muse Code file that ends on a prompt whose turn
