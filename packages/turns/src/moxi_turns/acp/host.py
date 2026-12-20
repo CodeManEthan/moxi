@@ -195,6 +195,7 @@ class AcpHost(Harness):
             raise ValueError(f"{profile.title} has no session mode {mode!r}")
         self.profile = profile
         self.agent_args = tuple(agent_args)
+        self._launch_argv: tuple[str, ...] = ()
         self.mode = mode
         #: Whether a stricter mode the person set in the harness stays.
         self.keep_stricter = keep_stricter
@@ -281,6 +282,7 @@ class AcpHost(Harness):
         #: The id and answer text of the turn a held steer is about to open.
         self._next_turn: str | None = None
         self._next_answer: list[str] = []
+        self._next_turn_activity = False
         self._compacting = False
         #: The current turn's prompts with their origins, for a guard that reads them.
         self._prompts: list[tuple[str | None, str]] = []
@@ -482,10 +484,11 @@ class AcpHost(Harness):
         if self.profile.guard_notice is not None:
             print(f"moxi-turns-acp-host: {self.profile.guard_notice}", file=sys.stderr,
                   flush=True)
-        missed = self._guard_gaps(self._wanted.get("mode", ""))
+        argv = (*argv, *self.agent_args, *self._own_flags())
+        self._launch_argv = argv
+        missed = self._guard_gaps(self._wanted.get("mode", ""), argv)
         if missed is not None:
             raise ValueError(missed)
-        argv = (*argv, *self.agent_args, *self._own_flags())
         servers, notes = self._mcp_servers()
         agent_env = self._configure(argv, servers)
         agent_env = {**agent_env, **self.profile.env}
@@ -522,6 +525,7 @@ class AcpHost(Harness):
         self.auth_methods = tuple(
             str(item.get("id")) for item in auth
             if isinstance(item, dict) and item.get("id")) if isinstance(auth, list) else ()
+        self._warn_guard_list_version()
         if self.profile.server_name and self.agent_info.get("name") != self.profile.server_name:
             raise ProtocolError(f"expected {self.profile.server_name}, got "
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
@@ -586,18 +590,23 @@ class AcpHost(Harness):
                     old.unlink()
         return logs_dir / f"{self.name}-{self.endpoint.name}.log"
 
-    def _guard_gaps(self, mode: str) -> str | None:
-        """Why the guards that are on would miss otherwise askable calls in `mode`, or
-        None when the mode and settings leave their asks intact."""
-        if self.profile.guard_gaps is None or self.guards is None:
+    def _guard_gaps(self, mode: str, argv: tuple[str, ...] | None = None) -> str | None:
+        """Why this launch would let a guard-covered call run without an ask."""
+        if self.profile.guard_check is None or self.guards is None:
             return None
-        gaps = self.profile.guard_gaps(self.guards.entries, mode, self.env)
-        if not gaps:
-            return None
-        detail = "; ".join(f"guard {one} would miss {calls}" for one, calls in gaps.items())
-        return (f"{self.profile.title} runs some calls without asking, so Moxi's guards "
-                f"would not see them: {detail}. Turn the guard off, or change what runs "
-                "without an ask")
+        launch = ProcessLaunch(argv=argv or self._launch_argv, cwd=self.cwd, env=self.env,
+                               guards=self.guards.entries, mode=mode)
+        return self.profile.guard_check(launch)
+
+    def _warn_guard_list_version(self) -> None:
+        """Say when the running agent is not the version its guard tool list came from."""
+        read_from = self.profile.guard_list_tested
+        running = self.agent_info.get("version")
+        if read_from is None or not isinstance(running, str) or running == read_from:
+            return
+        print(f"moxi-turns-acp-host: {self.profile.title}'s guard tool list was read from "
+              f"{read_from}, but this agent reports {running}; a tool added later may not "
+              "be listed", file=sys.stderr, flush=True)
 
     def _start_left_s(self) -> float:
         """What is left of the profile's start deadline, or one step's wait without one."""
@@ -900,6 +909,8 @@ class AcpHost(Harness):
             self._answer = []
             if sent is not None:
                 self._answer, self._next_answer = self._next_answer, []
+                self._turn_activity, self._next_turn_activity = \
+                    self._next_turn_activity, False
                 self._next_turn = None
             self._prompts = [(delivery.by, delivery.text)]
             self.chat_delivery(delivery, "delivered")
@@ -1008,6 +1019,7 @@ class AcpHost(Harness):
             goes_on = bool(self._steer_requests)
             if goes_on:
                 self._next_turn, self._next_answer = uuid.uuid4().hex, []
+                self._next_turn_activity = False
         for delivery in reversed(steers):
             self.endpoint.on_steer_held(delivery.id)
         try:
@@ -1084,9 +1096,11 @@ class AcpHost(Harness):
                 refused = "idle"
             if refused is None:
                 try:
+                    blocks = [{"type": "text", "text": one}
+                              for one in _prompt_texts(delivery.text, delivery.by, ())]
                     sent = self._request("session/prompt", {
                         "sessionId": self.session_id,
-                        "prompt": [{"type": "text", "text": delivery.text}]})
+                        "prompt": blocks})
                 except ProtocolError:
                     refused = "unsupported"
                 else:
@@ -1104,6 +1118,7 @@ class AcpHost(Harness):
             if self._steer_requests.pop(delivery_id, None) is not None \
                     and not self._steer_requests:
                 self._next_turn, self._next_answer = None, []
+                self._next_turn_activity = False
 
     def fork(self, delivery: Delivery) -> None:
         self.endpoint.on_refused(delivery.id, "unsupported")
@@ -1708,8 +1723,11 @@ class AcpHost(Harness):
                      if key not in ("_meta", "sessionUpdate", "size")}
             acted = usage != self._usage and _counted(usage)
             self._usage = usage
-        if acted and self._turn_id is not None and not self._replaying:
-            self._turn_activity = True
+        if acted and not self._replaying:
+            if self._turn_id is not None:
+                self._turn_activity = True
+            elif self._next_turn is not None:
+                self._next_turn_activity = True
 
     def _route_update(self, update: dict, *, session_id: object = None,
                       ) -> tuple[bool, str | None]:
@@ -2079,9 +2097,10 @@ def main(argv: list[str] | None = None) -> int:
         endpoint.stop(f"the ACP host was stopped ({life.reason})")
     except Exception as exc:  # noqa: BLE001 -- the launch failure is printed for its caller
         life.armed = False
+        reason = _why(exc)
         if endpoint is not None:
-            endpoint.stop(f"the ACP host failed: {exc}")
-        print(f"moxi-turns-acp-host: the ACP launch failed: {_why(exc)}", file=sys.stderr,
+            endpoint.stop(f"the ACP host failed: {reason}")
+        print(f"moxi-turns-acp-host: the ACP launch failed: {reason}", file=sys.stderr,
               flush=True)
         return moxi_exit.ERROR
     life.armed = False

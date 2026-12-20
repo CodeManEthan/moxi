@@ -530,6 +530,8 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             version_text = "version not found"
         else:
             version_text = f"version {version}"
+        if profile.guard_list_tested is not None:
+            version_text += f"; guard tool list read from {profile.guard_list_tested}"
         yield moxi_doctor.Row(
             MODULE, f"ACP {name}", state,
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")

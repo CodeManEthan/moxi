@@ -61,7 +61,8 @@ for line in sys.stdin:
     elif method == "initialize":
         send({"id": request_id, "result": {
             "protocolVersion": 1,
-            "agentInfo": {"name": "Antigravity ACP Server", "version": "1.6.0"},
+            "agentInfo": {"name": "Antigravity ACP Server",
+                          "version": os.environ.get("FAKE_AGY_VERSION", "1.6.0")},
             "agentCapabilities": {"loadSession": True, "sessionCapabilities": {
                 "close": {}, "resume": {}}}}})
     elif method in ("session/new", "session/load", "session/resume"):

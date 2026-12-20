@@ -97,6 +97,7 @@ class ProcessLaunch:
     runtime_dir: Path | None = None
     servers: Mapping[str, McpServer] = field(default_factory=dict)
     guards: tuple = ()
+    mode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -190,6 +191,8 @@ class Profile:
     tool_kind: Callable[[str], str] | None = None
     #: What the doctor says about the calls the guards don't see.
     guard_note: str | None = None
+    #: The harness version whose tool names and permission behavior the guard note lists.
+    guard_list_tested: str | None = None
     #: A pre-launch guard refusal the doctor can read in its own environment.
     guard_check: Callable[[ProcessLaunch], str | None] | None = None
     #: The covered tools no permission request can be judged for, with why, and whether

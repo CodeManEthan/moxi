@@ -132,7 +132,9 @@ the guard and the exact mode, setting or allow rule. This includes `toolPermissi
 or `unsandboxed(...)` allow rules. turns reads your rules in
 `~/.gemini/antigravity-cli/settings.json` and `~/.gemini/config/config.json`, not a
 project's. Moxi answers a request itself only when a guard refuses or approves it; a bare
-shell start that no guard refuses waits for you.
+shell start that no guard refuses waits for you. A judge you wrote that answers Allow does
+approve it. A personal `PreToolUse` hook can auto-approve too, so while a guard covers an
+askable call the launch is refused and names that hook and its file.
 
 A message sent while Antigravity works joins that work, but agy ends the first turn at
 once and gives no sign that it took the message in. The message therefore reads held, and

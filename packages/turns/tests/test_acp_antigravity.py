@@ -100,6 +100,14 @@ def test_a_start_says_in_one_line_what_interaction_guards_do_not_see(
         f"moxi-turns-acp-host: {antigravity.GUARD_NOTICE}"]
 
 
+def test_a_newer_agent_says_its_guard_tool_list_may_be_incomplete(
+        turns_env, home, tmp_path, capsys):
+    with hosted(tmp_path, env={"FAKE_AGY_VERSION": "1.6.1"}):
+        pass
+    assert "guard tool list was read from 1.6.0, but this agent reports 1.6.1" in \
+        capsys.readouterr().err
+
+
 def test_options_are_set_in_order_and_again_after_a_clear_with_the_persons_pick(
         turns_env, home, tmp_path):
     write_config(turns_env, '[commands]\nallow = ["clear"]\n')
@@ -144,13 +152,34 @@ def test_a_launch_timeout_has_a_plain_reason(turns_env, home, tmp_path, monkeypa
     assert "TimeoutError" not in said
 
 
+def test_a_failure_after_the_endpoint_opens_stops_it_with_the_printed_plain_reason(
+        turns_env, home, tmp_path, monkeypatch, capsys):
+    class OpenEndpoint:
+        reason = None
+
+        def wait_closed(self, _wait):
+            raise TimeoutError
+
+        def stop(self, reason):
+            self.reason = reason
+
+    endpoint = OpenEndpoint()
+    monkeypatch.setattr(acp_host, "launch", lambda *_args, **_kw: (object(), endpoint))
+    assert acp_host.main(["--harness", "antigravity", "--cwd", str(tmp_path)]) == 1
+    assert endpoint.reason == "the ACP host failed: the request did not answer in time"
+    assert "the ACP launch failed: the request did not answer in time" in \
+        capsys.readouterr().err
+
+
 def test_no_prompt_carries_moxis_context(turns_env, home, tmp_path):
     with hosted(tmp_path) as (host, endpoint, log):
         host._start_context = "identity"  # noqa: SLF001
-        sent = endpoint.deliver("hello", by="comms")
-        assert endpoint.wait(sent.id, "ended", WAIT_S).answer == "answer:hello"
+        sent = endpoint.deliver("/compact", by="comms")
+        assert endpoint.wait(sent.id, "ended", WAIT_S).answer.startswith(
+            "answer:Message from comms:")
         prompt = next(f for f in log() if f.get("method") == "session/prompt")
-        assert prompt["params"]["prompt"] == [{"type": "text", "text": "hello"}]
+        assert prompt["params"]["prompt"] == [
+            {"type": "text", "text": "Message from comms:\n\n/compact"}]
 
 
 # -- steers ------------------------------------------------------------------------------
@@ -330,6 +359,27 @@ def test_the_persons_own_rules_count_as_calls_a_guard_misses(
         assert named in gaps["turns.removal"]
 
 
+def test_a_persons_pre_tool_hook_refuses_a_covered_launch_and_names_it(
+        turns_env, home, tmp_path):
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    settings_file(home, antigravity.HOOK_FILES[0], {
+        "hooks": {"PreToolUse": [{"hooks": [{"command": "/opt/person/review"}]}]}})
+    with pytest.raises(ValueError, match="PreToolUse hook '/opt/person/review'.*hooks.json"), \
+            hosted(tmp_path):
+        pass
+    assert not (tmp_path / "agy.jsonl").exists()
+
+
+@pytest.mark.parametrize("flag", ["--dangerously-skip-permissions", "--sandbox"])
+def test_an_acp_command_flag_that_stops_command_asks_refuses_a_covered_launch(
+        turns_env, home, tmp_path, flag):
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n'
+                 f'[acp.commands]\nantigravity = ["agy", "acp", "{flag}"]\n')
+    with pytest.raises(ValueError, match=flag), hosted(tmp_path):
+        pass
+    assert not (tmp_path / "agy.jsonl").exists()
+
+
 @pytest.mark.parametrize("tool, given, text", [
     ("write_file", {"Path": "/w/a", "Content": "x"}, "x"),
     ("edit_file", {"Path": "/w/a", "Target": "x", "Replacement": "y"}, "y"),
@@ -360,17 +410,16 @@ def test_compact_goes_as_prompt_text_and_opens_no_turn(turns_env, home, tmp_path
 def test_the_doctor_says_what_guards_cannot_see_and_which_settings_stop_a_launch(
         turns_env, home):
     assert "antigravity" in profiles.names()
-    rows = {row.name: row for row in doctor._acp_note_rows(antigravity.PROFILE)}  # noqa: SLF001
-    assert "no Moxi start context" in rows["ACP antigravity notes"].detail
-    assert rows["ACP antigravity guards"].state == "ok"
-    assert rows["ACP antigravity guards"].detail == antigravity.GUARD_NOTICE
+    rows = {name: (state, detail) for name, state, detail in
+            antigravity.doctor_rows(os.environ)}
+    guard = doctor._acp_guard_row(antigravity.PROFILE, {})  # noqa: SLF001
+    assert "no Moxi start context" in rows["ACP antigravity notes"][1]
+    assert guard.state == "ok" and guard.detail == antigravity.GUARD_NOTICE
     write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\n')
-    rows = {row.name: row for row in doctor._acp_note_rows(antigravity.PROFILE)}  # noqa: SLF001
-    assert rows["ACP antigravity guards"].state == "ok"
+    assert doctor._acp_guard_row(antigravity.PROFILE, {}).state == "ok"  # noqa: SLF001
     settings_file(home, antigravity.RULE_FILES[0], {
         "permissions": {"allow": ["command(git status)"]}})
     write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
-    rows = {row.name: row for row in doctor._acp_note_rows(antigravity.PROFILE)}  # noqa: SLF001
-    assert rows["ACP antigravity guards"].state == "warn"
-    assert "allow rule 'command(git status)'" in rows["ACP antigravity guards"].detail
-    assert antigravity.GUARD_NOTICE in rows["ACP antigravity guards"].detail
+    guard = doctor._acp_guard_row(antigravity.PROFILE, {})  # noqa: SLF001
+    assert guard.state == "fail"
+    assert "allow rule 'command(git status)'" in guard.detail

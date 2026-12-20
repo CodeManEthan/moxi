@@ -15,10 +15,10 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-from .profiles import Profile
+from .profiles import ProcessLaunch, Profile
 
 #: Antigravity's tools, as its calls name them, each with the ACP kind it carries.
 TOOLS = {
@@ -59,12 +59,16 @@ RULE_TOOLS = {
 }
 #: The person's files that hold permission rules, under the home folder.
 RULE_FILES = (".gemini/antigravity-cli/settings.json", ".gemini/config/config.json")
+#: The person's hook file under agy's default gemini directory.
+HOOK_FILES = (".gemini/config/hooks.json",)
 #: The `toolPermission` setting that approves every call.
 ALWAYS_PROCEED = "always-proceed"
 PROCEED_IN_SANDBOX = "proceed-in-sandbox"
 
 GUARD_NOTICE = (
-    "Antigravity guards do not see text sent to a running shell through manage_task "
+    "Antigravity asks its ACP client about only some calls and gives it no point before "
+    "the others run. Moxi's guards therefore do not see text sent to a running shell "
+    "through manage_task "
     "send_input; calls to define_subagent, invoke_subagent, manage_subagents, manage_task, "
     "read_file, schedule, search_web, send_message, swarm or update_steps; or the script "
     "inside run_workflow."
@@ -116,7 +120,45 @@ def _home(env: Mapping[str, str]) -> Path:
     return Path(named) if named else Path.home()
 
 
-def unasked(env: Mapping[str, str]) -> dict[str, str]:
+def _flag(argv: Sequence[str], name: str) -> bool:
+    return any(word == name or word.startswith(f"{name}=") for word in argv)
+
+
+def _pre_tool_hooks(data: object) -> list[str]:
+    """Names found under a nonempty `PreToolUse` entry, or an empty list when none is
+    configured. A name is its command where the file gives one, else `PreToolUse hook`."""
+    found: list[str] = []
+
+    def commands(value: object) -> None:
+        if isinstance(value, Mapping):
+            command = value.get("command")
+            if isinstance(command, str) and command.strip():
+                found.append(command.strip())
+            for nested in value.values():
+                commands(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                commands(nested)
+
+    def visit(value: object) -> None:
+        if isinstance(value, Mapping):
+            for key, nested in value.items():
+                if str(key).casefold() == "pretooluse".casefold() and nested:
+                    before = len(found)
+                    commands(nested)
+                    if len(found) == before:
+                        found.append("PreToolUse hook")
+                else:
+                    visit(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                visit(nested)
+
+    visit(data)
+    return list(dict.fromkeys(found))
+
+
+def unasked(env: Mapping[str, str], argv: Sequence[str] = ()) -> dict[str, str]:
     """The tools the person's own settings let run without an ask, each with why. A file
     that can't be read as settings counts against every tool a rule can cover."""
     reasons: dict[str, list[str]] = {}
@@ -150,16 +192,35 @@ def unasked(env: Mapping[str, str]) -> dict[str, str]:
             kind = rule.partition("(")[0].strip() if isinstance(rule, str) else ""
             for tool in RULE_TOOLS.get(kind, ()):
                 add(tool, f"allow rule {rule!r} in {path} covers some of its calls")
+    for name in HOOK_FILES:
+        path = _home(env) / name
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            for tool in _DEFAULT_ASKS:
+                add(tool, f"{path} can't be read, so its PreToolUse hooks aren't known")
+            continue
+        for hook in _pre_tool_hooks(data):
+            for tool in _DEFAULT_ASKS:
+                add(tool, f"PreToolUse hook {hook!r} in {path} can auto-approve its call")
+    if _flag(argv, "--dangerously-skip-permissions"):
+        for tool in _DEFAULT_ASKS:
+            add(tool, "acp.commands adds '--dangerously-skip-permissions'")
+    if _flag(argv, "--sandbox"):
+        add("run_command", "acp.commands adds '--sandbox'")
     return {tool: "; ".join(why) for tool, why in reasons.items()}
 
 
-def guard_gaps(entries: Iterable, mode: str, env: Mapping[str, str]) -> dict[str, str]:
+def guard_gaps(entries: Iterable, mode: str, env: Mapping[str, str],
+               argv: Sequence[str] = ()) -> dict[str, str]:
     """Each guard in `entries` that covers an ask this launch's mode or settings disable,
     by id, with the tools and why. Calls that Antigravity never asks about are disclosed by
     `GUARD_NOTICE`, not refused. A question always comes to the host, so it is never one."""
     asks = ASKS.get(mode, frozenset())
     asks_in_some_mode = frozenset().union(*ASKS.values())
-    allowed = unasked(env)
+    allowed = unasked(env, argv)
     out: dict[str, str] = {}
     for entry in entries:
         if entry.step != "call":
@@ -176,6 +237,33 @@ def guard_gaps(entries: Iterable, mode: str, env: Mapping[str, str]) -> dict[str
         if missed:
             out[entry.id] = ", ".join(missed)
     return out
+
+
+def guard_check(launch: ProcessLaunch) -> str | None:
+    """Why this launch is refused before agy starts, or None. The doctor reads the same
+    result without starting it."""
+    mode = launch.mode or DEFAULT_MODE
+    gaps = guard_gaps(launch.guards, mode, launch.env, launch.argv)
+    if not gaps:
+        return None
+    detail = "; ".join(f"guard {one} would miss {calls}" for one, calls in gaps.items())
+    return (f"Antigravity runs some calls without asking, so Moxi's guards would not see "
+            f"them: {detail}. Turn the guard off, or change what runs without an ask")
+
+
+NOTES = (
+    "gets no Moxi start context, instructions or per-prompt context: turns doesn't send "
+    "the private field Google names for them",
+    "guards judge only the calls Antigravity asks about; a launch is refused when your "
+    "mode or settings keep an otherwise askable call from them",
+    "a version before 1.5.30 ignores your permission rules over ACP",
+    "mode auto is offered only where Antigravity lists it, which needs its OS sandbox",
+    "background commands aren't reported: a session reads idle once its turn ends",
+)
+
+
+def doctor_rows(_env: Mapping[str, str]) -> Iterable[tuple[str, str, str]]:
+    yield "ACP antigravity notes", "ok", "; ".join(NOTES)
 
 
 PROFILE = Profile(
@@ -200,19 +288,16 @@ PROFILE = Profile(
     tool_name=tool_name,
     tool_input=tool_input,
     call_agent=call_agent,
-    guard_gaps=guard_gaps,
     guard_notice=GUARD_NOTICE,
+    guard_check=guard_check,
+    guard_gaps=None,
+    guard_list_tested="1.6.0",
+    guard_note=GUARD_NOTICE,
     question_tool="ask_question",
     agents=("shell",),
-    notes=(
-        "gets no Moxi start context, instructions or per-prompt context: turns doesn't send "
-        "the private field Google names for them",
-        "guards judge only the calls Antigravity asks about; a launch is refused when your "
-        "mode or settings keep an otherwise askable call from them",
-        "a version before 1.5.30 ignores your permission rules over ACP",
-        "mode auto is offered only where Antigravity lists it, which needs its OS sandbox",
-        "background commands aren't reported: a session reads idle once its turn ends",
-    ),
+    notes=NOTES,
+    doctor_rows=doctor_rows,
+    modes={mode: mode for mode in ("default", "accept-edits", "auto", "plan")},
 )
 
 
@@ -220,10 +305,12 @@ __all__ = [
     "ASKS",
     "DEFAULT_MODE",
     "GUARD_NOTICE",
+    "HOOK_FILES",
     "PROFILE",
     "TOOLS",
     "call_agent",
     "guard_gaps",
+    "guard_check",
     "tool_input",
     "tool_name",
     "unasked",
