@@ -29,6 +29,10 @@ finds in a window's `extra`) or leaves it out (a price's `source`, any lane fact
 declared). An argument the API refuses (`ReportError`), an index written by a newer usage
 (`StoreTooNew`) and a config usage can't read are a 422 with the error's text.
 
+**Skill loads.** `GET /api/skill-loads` reads the `skills` report as every read does, and
+adds `running`, whether a pass this server started runs now, so a page that finds the
+count old asks `POST /api/pass` only when none runs.
+
 **The pass.** `POST /api/pass` starts `report("status", fresh=True)`, which runs the pass,
 through `moxi.aio.offload`, holds `busy("pass")` until it ends, and answers at once with
 `{started, running}`. While a pass it started runs, a second call starts nothing. With no
@@ -851,6 +855,7 @@ def _lane(row: Mapping[str, Any]) -> dict[str, Any]:
            "state": _str(row.get("state")), "reason": _str(row.get("reason")),
            "root": _str(row.get("root")), "listed": _int(row.get("listed")),
            "compressed": _int(row.get("compressed")),
+           "other_root": _int(row.get("other_root")),
            "checked_at": _num(row.get("checked_at")), "unreadable": unreadable,
            "imports_path": _str(row.get("imports_path")),
            "imports_reason": _str(row.get("imports_reason")),
@@ -894,9 +899,51 @@ def status(call: Any) -> dict[str, Any]:
     """`GET /api/status`: the index's lanes, held rows, last pass and note."""
     from moxi.harnesses import display_name
 
-    names = ("claude", "codex", "opencode", "grok", "muse", "antigravity")
     return {**_status(_status_now()),
-            "harness_names": {name: display_name(name) for name in names}}
+            "harness_names": {name: display_name(name) for name in HARNESSES}}
+
+
+# --- skill loads ---------------------------------------------------------------------------
+
+def _skills_now(tz: str | None) -> dict[str, Any]:
+    try:
+        found = api.report("skills", fresh=False, tz=tz)
+    except api.ReportError:
+        raise lb.BadRequest("tz", "not a time zone this system knows") from None
+    except _OWN_WORDS as exc:
+        raise lb.Refused(str(exc)) from None
+    return reports.skills_answer(found)
+
+
+def _skill_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {"harness": str(row.get("harness")), "name": _str(row.get("name")),
+            "dir": _str(row.get("dir")), "via": str(row.get("via")),
+            "counts": [_int(n) or 0 for n in row.get("counts") or ()],
+            "loads": _int(row.get("loads")) or 0, "last_at": _num(row.get("last_at")),
+            "in": [_int(n) or 0 for n in row.get("in") or ()]}
+
+
+def _missing(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {"code": str(row.get("code")), "harness": _str(row.get("harness")),
+            "count": _int(row.get("count")), "date": _str(row.get("date")),
+            "note": _str(row.get("note")), "name": _str(row.get("name")),
+            "dir": _str(row.get("dir"))}
+
+
+async def skill_loads(call: Any) -> dict[str, Any]:
+    """`GET /api/skill-loads`: each skill's loads in the last 30 days, cut in `tz` (the
+    shown zone when none is given), from the index as it is, with `running`. A zone this
+    system doesn't know is a 400."""
+    running = _feed().running()
+    answer = await aio.offload(_skills_now, call.query.get("tz") or None)
+    return {"tz": str(answer["tz"]), "days": _words(answer["days"]),
+            "rows": [_skill_row(row) for row in answer["rows"]],
+            "sessions": [{"harness": str(item.get("harness")),
+                          "session": str(item.get("session"))}
+                         for item in answer["sessions"]],
+            "complete": bool(answer["complete"]),
+            "missing": [_missing(item) for item in answer["missing"]],
+            "last_pass": _num(answer["last_pass"]), "running": running}
 
 
 # --- limits --------------------------------------------------------------------------------
@@ -907,8 +954,10 @@ _WINDOW_KEYS = frozenset(WINDOW.items)
 def _window(row: Mapping[str, Any]) -> dict[str, Any]:
     extra = row.get("extra")
     return {
-        "harness": str(row.get("harness")), "limit_id": str(row.get("limit_id")),
-        "window_minutes": _int(row.get("window_minutes")), "label": str(row.get("label")),
+        "harness": str(row.get("harness")),
+        "usage_account_id": _str(row.get("usage_account_id")),
+        "usage_account_name": _str(row.get("usage_account_name")),
+        "limit_id": str(row.get("limit_id")), "window_minutes": _int(row.get("window_minutes")), "label": str(row.get("label")),
         "state": str(row.get("state")), "reason": _str(row.get("reason")),
         "slot": _str(row.get("slot")), "used_percent": _num(row.get("used_percent")),
         "resets_at": _str(row.get("resets_at")), "observed_at": _str(row.get("observed_at")),

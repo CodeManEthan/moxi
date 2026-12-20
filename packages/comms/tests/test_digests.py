@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 from conftest import projects_root, store_rows, wait_until, warm_session
+from test_unread import handed
 
 from moxi_comms import client as client_mod, wire
 
@@ -18,15 +19,10 @@ def planner(bind):
                 projects_root=str(projects_root()))
 
 
-def handed(ids) -> bool:
-    got = {m for m, _, st in store_rows(PLANNER) if st == "handed"}
-    return set(ids) <= got
-
-
 def test_open_digest_takes_the_handed_rows_into_one_digest(rig, bind):
     c = planner(bind)
     ids = [rig.post_as("main@proj-a", [PLANNER], f"m{i}").id for i in range(3)]
-    assert wait_until(lambda: handed(ids))
+    assert wait_until(lambda: handed(rig, ids))
     answer = c.call("open_digest", {"ids": ids[:2] + ["4611686018427387900"]})
     assert answer["ids"] == ids[:2] and answer["dropped"] == []
     digest = answer["digest"]
@@ -37,12 +33,27 @@ def test_open_digest_takes_the_handed_rows_into_one_digest(rig, bind):
     assert not (set(ids[:2]) & b.window), "the digest's ids left the window"
 
 
+def test_open_digest_takes_an_overflow_id_before_any_later_top_up(rig, bind):
+    c = planner(bind)
+    ids = [rig.post_as("main@proj-a", [PLANNER], f"m{i}").id for i in range(65)]
+    assert wait_until(lambda: handed(rig, ids))
+    b = rig.daemon.bindings[PLANNER]
+    target = ids[-1]
+    assert target in b.overflow and target not in b.window
+
+    answer = c.call("open_digest", {"ids": [target]})
+    assert answer["ids"] == [target]
+    assert target not in b.overflow and target not in b.window
+    c.call("open_digest", {"ids": [ids[0]]})
+    assert target not in b.overflow and target not in b.window
+
+
 def test_open_digest_drops_a_withdrawn_message_and_names_it(rig, bind):
     if rig.backend != "local":
         pytest.skip("only the local record keeps its messages in comms.db")
     c = planner(bind)
     mid = rig.post_as("main@proj-a", [PLANNER], "take it back").id
-    assert wait_until(lambda: handed([mid]))
+    assert wait_until(lambda: handed(rig, [mid]))
     rig.daemon.books._conn.execute(
         "UPDATE messages SET withdrawn_at = '2027-01-01T00:00:00Z' WHERE id = ?",
         (int(mid),))
@@ -55,7 +66,7 @@ def test_open_digest_drops_a_withdrawn_message_and_names_it(rig, bind):
 def test_injected_keeps_the_digest_text_and_a_turns_ref_marks_it_started(rig, bind):
     c = planner(bind)
     mid = rig.post_as("main@proj-a", [PLANNER], "hello").id
-    assert wait_until(lambda: handed([mid]))
+    assert wait_until(lambda: handed(rig, [mid]))
     digest = c.call("open_digest", {"ids": [mid]})["digest"]
     c.notify("injected", {"identity": PLANNER, "digest": digest, "text": "the digest"})
     c.notify("activity", {"identity": PLANNER, "ref": digest})
@@ -68,7 +79,7 @@ def test_injected_keeps_the_digest_text_and_a_turns_ref_marks_it_started(rig, bi
 def test_injected_text_is_capped(rig, bind):
     c = planner(bind)
     mid = rig.post_as("main@proj-a", [PLANNER], "hello").id
-    assert wait_until(lambda: handed([mid]))
+    assert wait_until(lambda: handed(rig, [mid]))
     digest = c.call("open_digest", {"ids": [mid]})["digest"]
     c.notify("injected", {"identity": PLANNER, "digest": digest, "text": "x" * 70_000})
     c.call("max_id")

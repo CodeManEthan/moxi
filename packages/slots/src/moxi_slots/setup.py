@@ -32,12 +32,13 @@ import shutil
 
 from moxi import exit as codes
 
-from . import support, tmux
+from . import backend, support, tmux
 from .places import MODULE
 from .settings import REINSTALL, SETUP_BY
 
 #: How tmux is installed, by system.
-INSTALL = {support.MACOS: "brew install tmux (or port install tmux)",  # noqa: MX6 -- macOS
+INSTALL = {support.MACOS: "brew install tmux, port install tmux, or a user-level "  # noqa: MX6 -- macOS
+                          "Homebrew install without admin rights",
            support.LINUX: "your package manager: apt install tmux, dnf install tmux, ...",  # noqa: MX6 -- Linux
            support.WSL2: "your distribution's package: apt install tmux, dnf install "  # noqa: MX6 -- WSL2
                          "tmux, ..."}
@@ -78,16 +79,13 @@ def resolve(value: str, path_env: str | None) -> tuple[str | None, str]:
     return os.path.abspath(found), "found on PATH"
 
 
-def setup() -> int:
+def setup_tmux() -> int:
     """Record tmux's absolute path; 0 when recorded, 3 when tmux is missing or too old."""
     from moxi import config
 
     from .settings import current
 
     kind = support.system()
-    if not support.system_ok(kind):
-        print(f"{MODULE}: {support.unsupported_words(kind)}; nothing to set up")
-        return codes.OK
     try:
         value = current()["tmux"]
     except config.ConfigError as exc:
@@ -109,6 +107,15 @@ def setup() -> int:
     return codes.OK
 
 
+def setup() -> int:
+    """Set up the current platform's backend."""
+    kind = support.system()
+    if not support.system_ok(kind):
+        print(f"{MODULE}: {support.unsupported_words(kind)}; nothing to set up")
+        return codes.OK
+    return backend.current().setup()
+
+
 def teardown() -> int:
     """Accept the uninstall (0) unless a slot is occupied or not idle, or a job runs;
     then raise `moxi.modules.Refused` naming them. A server that can't be read is
@@ -122,7 +129,7 @@ def teardown() -> int:
     if not support.system_ok():
         return codes.OK
     try:
-        if tmux.ping() is None:
+        if backend.current().ping() is None:
             return codes.OK
         lines = busy()
     except NotSetUp:
@@ -138,4 +145,5 @@ def teardown() -> int:
     return codes.OK
 
 
-__all__ = ["INSTALL", "install_hint", "setup_wrote", "resolve", "setup", "teardown"]
+__all__ = ["INSTALL", "install_hint", "setup_wrote", "resolve", "setup_tmux", "setup",
+           "teardown"]

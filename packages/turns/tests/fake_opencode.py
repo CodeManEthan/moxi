@@ -10,14 +10,26 @@ the assistant message parented to it, its final update sent twice), `session.sta
 `session.idle`, `session.error`, `session.compacted`, `session.created`, and
 `message.part.updated` for a tool part when a test sends one (`tool_part`).
 `POST /session/:id/summarize` runs the loop busy, sends `session.compacted`, goes idle and answers `true`; with
-`summarize_route = False` it is an unknown route. An unknown route gets
+`summarize_route = False` it is an unknown route. `GET /session/:id` reads a session and
+`POST /session/:id/fork` copies one into a new session. A permission ask (`ask`) or a
+question (`ask_question`) is sent as `permission.asked` or `question.asked`, waits in
+`GET /permission` or `GET /question` until `POST /permission/:id/reply` or
+`POST /question/:id/reject` answers it, and each answer is kept in `answers`; with
+`ask_routes = False` those are unknown routes. A prompt with `noReply` is stored as its
+user message and runs no loop. `POST /tui/select-session` keeps each session it is asked
+to show in `selected` and answers `true`, or the next of `select_answers`; with
+`select_route = False` it is an unknown route. An unknown route gets
 `missing_route_answer`: by default 1.18.34's, a 200 `text/html` web page, never a 404.
 Every id here is synthetic.
 
-As an executable (`install`), it answers `opencode serve ...` and `opencode --version`,
-driven by `FAKE_OPENCODE_DIR` (records: `events.jsonl`, and `sessions.json`, kept across
-restarts) and `FAKE_OPENCODE_AUTO` ("0" leaves turns running until a control call ends
-them). A control route on the server itself, `POST /__fake/<op>`, drives it.
+As an executable (`install`), it answers `opencode serve ...`, `opencode attach URL
+--session ID` and `opencode --version`, driven by `FAKE_OPENCODE_DIR` (records:
+`events.jsonl`, and `sessions.json`, kept across restarts) and `FAKE_OPENCODE_AUTO` ("0"
+leaves turns running until a control call ends them). A control route on the server
+itself, `POST /__fake/<op>`, drives it. `attach` records a `window` event and runs until
+`quit-window` appears in the records folder (exit 0, the person closed it) or its server
+stops answering (exit 1). `FAKE_OPENCODE_WINDOW` may name `console-mode=N`, which makes
+the attached window leave a Windows console's input mode changed.
 """
 
 from __future__ import annotations
@@ -41,6 +53,21 @@ PROVIDER, MODEL = "fakeprovider", "fake-model"
 DROP_ADMITTED = ("drop", True)
 #: One that closes the connection unanswered and admits nothing.
 DROP_UNADMITTED = ("drop", False)
+
+
+class _Server(ThreadingHTTPServer):
+    """The fake's HTTP server, bound without a hostname lookup.
+
+    `HTTPServer.server_bind` calls `socket.getfqdn` for its display name. A launch waits
+    on this server from another process, so its listening time must not depend on the
+    system resolver.
+    """
+
+    def server_bind(self):
+        import socketserver
+
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def mint(prefix: str) -> str:
@@ -84,6 +111,18 @@ class FakeOpenCode:
         self.missing_route_answer = WEB_PAGE
         #: (status, body) to answer the next summarize posts with, in place of running.
         self.summarize_answers: list = []
+        #: False: the server has no `/tui/select-session` route.
+        self.select_route = True
+        #: (status, body) to answer the next select-session asks with.
+        self.select_answers: list = []
+        #: Every session a select-session ask named, in order.
+        self.selected: list = []
+        #: False: the server has no ask routes.
+        self.ask_routes = True
+        #: The open asks by request id, each `(kind, properties)`.
+        self.asks: dict = {}
+        #: Every answer, in order: `(request id, reply)`, a question's reply `reject`.
+        self.answers: list = []
         if self.store and self.store.exists():
             # A session's status lives in the server's memory: a new server finds every
             # stored session idle.
@@ -107,7 +146,7 @@ class FakeOpenCode:
             def do_POST(self):
                 fake.handle(self, "POST")
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = _Server(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -185,9 +224,21 @@ class FakeOpenCode:
                 busy = {sid: {"type": s["status"]} for sid, s in self.sessions.items()
                         if s["status"] != "idle"}
             return self.reply(handler, 200, busy)
+        if method == "POST" and path == "/tui/select-session" and self.select_route:
+            with self.lock:
+                answer = self.select_answers.pop(0) if self.select_answers else None
+                if answer is None:
+                    self.selected.append((body or {}).get("sessionID"))
+            if answer is not None:
+                return self.reply(handler, answer[0], answer[1])
+            return self.reply(handler, 200, body=True)
         if method == "POST" and path == "/session":
             return self.reply(handler, 200, self.create_session((body or {}).get("title")))
         parts = path.strip("/").split("/")
+        if self.ask_routes and parts[0] in ("permission", "question"):
+            answered = self.handle_ask(handler, method, parts, body)
+            if answered:
+                return None
         if len(parts) >= 2 and parts[0] == "session":
             sid = parts[1]
             with self.lock:
@@ -195,6 +246,10 @@ class FakeOpenCode:
             if session is None:
                 return self.reply(handler, 404, {"name": "NotFoundError", "data": {
                     "message": f"Session not found: {sid}"}})
+            if method == "GET" and parts[2:] == []:
+                return self.reply(handler, 200, {"id": sid, "title": session["title"]})
+            if method == "POST" and parts[2:] == ["fork"]:
+                return self.reply(handler, 200, self.fork(sid))
             if method == "GET" and parts[2:] == ["message"]:
                 with self.lock:
                     return self.reply(handler, 200, list(session["messages"]))
@@ -218,7 +273,10 @@ class FakeOpenCode:
                 if not mid or not str(mid).startswith("msg"):
                     return self.reply(handler, 400, {"name": "BadRequest", "data": {
                         "message": "Expected a string starting with \"msg\""}})
-                self.prompt(sid, mid, body)
+                if (body or {}).get("noReply") is True:
+                    self.note(sid, mid, body)
+                else:
+                    self.prompt(sid, mid, body)
                 return self.reply(handler, 204)
             if method == "POST" and parts[2:] == ["summarize"] and self.summarize_route:
                 with self.lock:
@@ -230,6 +288,58 @@ class FakeOpenCode:
                 return self.reply(handler, 200, body=True)
         status, content_type, text = self.missing_route_answer
         return self.reply(handler, status, raw=text, content_type=content_type)
+
+    def handle_ask(self, handler, method: str, parts: list, body) -> bool:
+        """The ask routes; False for a path that is none of them."""
+        kind = "permission.asked" if parts[0] == "permission" else "question.asked"
+        if method == "GET" and len(parts) == 1:
+            with self.lock:
+                listed = [props for k, props in self.asks.values() if k == kind]
+            self.reply(handler, 200, listed)
+            return True
+        verb = "reply" if kind == "permission.asked" else "reject"
+        if method != "POST" or len(parts) != 3 or parts[2] != verb:
+            return False
+        with self.lock:
+            found = self.asks.get(parts[1])
+            if found is None or found[0] != kind:
+                found = None
+            else:
+                del self.asks[parts[1]]
+                answer = (body or {}).get("reply") if verb == "reply" else "reject"
+                self.answers.append((parts[1], answer))
+        if found is None:
+            self.reply(handler, 404, {"name": "NotFoundError", "data": {
+                "message": f"no open ask {parts[1]}"}})
+            return True
+        replied = "permission.replied" if verb == "reply" else "question.rejected"
+        self.emit(replied, {"sessionID": found[1]["sessionID"], "requestID": parts[1],
+                            **({"reply": answer} if verb == "reply" else {})})
+        self.reply(handler, 200, body=True)
+        return True
+
+    def ask(self, sid, permission, patterns=("*",), *, emit=True) -> str:
+        """A permission ask of session `sid`, open until it is answered; returns its id.
+        With `emit` false it is only listed, as one the stream missed."""
+        rid = mint("per")
+        props = {"id": rid, "sessionID": sid, "permission": permission,
+                 "patterns": list(patterns), "metadata": {}, "always": []}
+        with self.lock:
+            self.asks[rid] = ("permission.asked", props)
+        if emit:
+            self.emit("permission.asked", props)
+        return rid
+
+    def ask_question(self, sid, *, emit=True) -> str:
+        """A question of session `sid`, open until it is answered; returns its id."""
+        rid = mint("que")
+        props = {"id": rid, "sessionID": sid, "questions": [
+            {"question": "Which one?", "header": "Pick", "options": []}]}
+        with self.lock:
+            self.asks[rid] = ("question.asked", props)
+        if emit:
+            self.emit("question.asked", props)
+        return rid
 
     def serve_events(self, handler):
         q = queue.Queue()
@@ -291,6 +401,19 @@ class FakeOpenCode:
         self.emit("session.created", {"sessionID": sid, "info": info})
         return {"id": sid, "title": self.sessions[sid]["title"]}
 
+    def fork(self, sid) -> dict:
+        """A new session holding a copy of `sid`'s messages."""
+        new = mint("ses")
+        with self.lock:
+            source = self.sessions[sid]
+            self.sessions[new] = {"title": f"{source['title']} (fork #1)",
+                                  "messages": json.loads(json.dumps(source["messages"])),
+                                  "status": "idle", "running": None, "parent": None,
+                                  "forked_from": sid}
+            self._save()
+        self.emit("session.created", {"sessionID": new, "info": {"id": new}})
+        return {"id": new, "title": self.sessions[new]["title"]}
+
     def _message(self, sid, info, text=""):
         with self.lock:
             msgs = self.sessions[sid]["messages"]
@@ -309,6 +432,17 @@ class FakeOpenCode:
             self.sessions[sid]["status"] = status
             self._save()
         self.emit("session.status", {"sessionID": sid, "status": {"type": status}})
+
+    def note(self, sid, mid, body):
+        """A prompt with `noReply`: its user message, with its parts as posted; no loop
+        runs."""
+        now = int(time.time() * 1000)
+        info = {"id": mid, "role": "user", "sessionID": sid, "time": {"created": now}}
+        with self.lock:
+            self.sessions[sid]["messages"].append(
+                {"info": dict(info), "parts": list((body or {}).get("parts") or [])})
+            self._save()
+        self.emit("message.updated", {"sessionID": sid, "info": info})
 
     def prompt(self, sid, mid, body=None, *, text=None):
         """Admit a prompt: its user message, busy, and an assistant message parented to
@@ -380,16 +514,31 @@ class FakeOpenCode:
         """A prompt of the person's own (a window's)."""
         self.prompt(sid, mint("msg"), text=text)
 
+    def window_new(self, title=None) -> dict:
+        """A top-level session a window's `/new` starts: no parent, on the stream."""
+        return self.create_session(title)
+
     # ------------------------------------------------------------- control
     def control(self, op: str, body: dict) -> dict:
         sid = body.get("session")
         if op == "finish":
             self.finish(sid, finish=body.get("finish", "stop"))
+        elif op == "new":
+            return self.window_new(body.get("title"))
         elif op == "type":
             self.type(sid, body.get("text", "typed"))
+        elif op == "ask":
+            return {"id": self.ask(sid, body.get("permission", "bash"))}
+        elif op == "question":
+            return {"id": self.ask_question(sid)}
+        elif op == "answers":
+            with self.lock:
+                return {"answers": [list(a) for a in self.answers],
+                        "open": sorted(self.asks)}
         elif op == "sessions":
             with self.lock:
                 return {"sessions": {k: {"status": v["status"],
+                                         "forked_from": v.get("forked_from"),
                                          "messages": [m["info"] for m in v["messages"]]}
                                      for k, v in self.sessions.items()}}
         return {"ok": True}
@@ -422,10 +571,83 @@ def serve(argv) -> int:
     sys.stdout.flush()
     try:
         while True:
+            if value and (Path(value) / "stop-server").exists():
+                (Path(value) / "stop-server").unlink()
+                return 0
             time.sleep(0.5)
     except KeyboardInterrupt:
         pass
     return 0
+
+
+def attach(argv) -> int:
+    """`opencode attach URL --session ID`: a window that records where it runs and stays
+    until `quit-window` appears in the records folder or its server stops answering."""
+    import urllib.error
+    import urllib.request
+
+    url, session = argv[1], argv[argv.index("--session") + 1]
+    value = os.environ.get("FAKE_OPENCODE_DIR")
+    records_dir = Path(value) if value else None
+    foreground = None
+    if hasattr(os, "tcgetpgrp"):
+        try:
+            foreground = os.tcgetpgrp(0) == os.getpgrp()
+        except OSError:
+            foreground = False
+    modes = dict(part.partition("=")[::2] for part in
+                 os.environ.get("FAKE_OPENCODE_WINDOW", "").split(",") if part)
+    console = _console_mode(0)
+    event("window", url=url, session=session, ppid=os.getppid(),
+          pgid=os.getpgrp() if hasattr(os, "getpgrp") else None,
+          sid=os.getsid(0) if hasattr(os, "getsid") else None,
+          stdin_tty=os.isatty(0), foreground=foreground,
+          password=bool(os.environ.get("OPENCODE_SERVER_PASSWORD")), console=console)
+    if "console-mode" in modes:
+        _set_console_mode(0, int(modes["console-mode"], 0))
+    password = os.environ.get("OPENCODE_SERVER_PASSWORD") or ""
+    token = base64.b64encode(f"opencode:{password}".encode()).decode()
+    misses = 0
+    while True:
+        if records_dir is not None and (records_dir / "quit-window").exists():
+            (records_dir / "quit-window").unlink()
+            event("window-exit", url=url, status=0)
+            return 0
+        request = urllib.request.Request(f"{url}/global/health",
+                                         headers={"authorization": f"Basic {token}"})
+        try:
+            urllib.request.urlopen(request, timeout=1).read()
+            misses = 0
+        except (OSError, urllib.error.URLError):
+            misses += 1
+            if misses >= 3:
+                event("window-exit", url=url, status=1)
+                return 1
+        time.sleep(0.1)
+
+
+def _console_mode(fd: int):
+    """The Windows console mode of `fd`, or None off Windows or for another device."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    mode = wintypes.DWORD()
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    if not ctypes.WinDLL("kernel32").GetConsoleMode(handle, ctypes.byref(mode)):
+        return None
+    return mode.value
+
+
+def _set_console_mode(fd: int, mode: int) -> None:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    ctypes.WinDLL("kernel32").SetConsoleMode(
+        wintypes.HANDLE(msvcrt.get_osfhandle(fd)), wintypes.DWORD(mode))
 
 
 def main(argv) -> int:
@@ -434,16 +656,21 @@ def main(argv) -> int:
         return 0
     if argv[:1] == ["serve"]:
         return serve(argv)
+    if argv[:1] == ["attach"]:
+        return attach(argv)
     print(f"fake opencode: unknown arguments {argv}", file=sys.stderr)
     return 2
 
 
 def install(bin_dir: Path, name: str = "opencode") -> Path:
+    """Write a stand-in `name` into `bin_dir` that runs this stub, and return its path."""
+    from moxi_dev.testing import console_script
+
     bin_dir.mkdir(parents=True, exist_ok=True)
-    script = bin_dir / name
-    script.write_text(f"#!/bin/sh\nexec {sys.executable} {Path(__file__).resolve()} \"$@\"\n")
-    script.chmod(0o755)
-    return script
+    return console_script(bin_dir, name, (
+        "import runpy, sys\n"
+        f"sys.argv[0] = {str(Path(__file__).resolve())!r}\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"))
 
 
 def control(url: str, op: str, **body) -> dict:

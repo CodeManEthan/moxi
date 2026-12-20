@@ -6,9 +6,10 @@ id of the tmux server it was placed under (`server`, `<boot id>:<tmux pid>`). It
 a `pane-died` hook on the run window at `HOOK`, its own index (`launch.HOOK`, which
 `wait_ended` sets, is another), with the token written into the hook's command. When the
 pane dies, tmux runs `main` in the background with the slot's state directory, the slot
-number, the token, `#{pane_dead_status}`, `#{pane_dead_signal}` and
-`#{pane_dead_time}`. Under the module lock, waited for up to `LOCK_WAIT_S` seconds, it
-writes `last.ended` only when the slot's `last.run` is still that token.
+number, the token, `#{pane_dead_status}`, `#{pane_dead_signal}` (a number, or on macOS
+a name, recorded as the number) and `#{pane_dead_time}`. Under the module lock, waited
+for up to `LOCK_WAIT_S` seconds, it writes `last.ended` only when the slot's `last.run`
+is still that token.
 
 The rule: an ended record is written to the run it belongs to, or not at all. A respawn
 places a new run with a new token and sets the hook again, so a late hook from the run
@@ -103,13 +104,16 @@ def boot_id(platform_name: str | None = None) -> str | None:
     """This boot's id, or None where it can't be read: Linux's
     `/proc/sys/kernel/random/boot_id`, read each time; macOS's `sysctl
     kern.bootsessionuuid`, read once per process (a failed read is asked again);
-    None on any other system. `platform_name` stands in for `sys.platform`."""
+    Windows' boot time in whole seconds; None on any other system. `platform_name`
+    stands in for `sys.platform`."""
     global _mac_boot
     name = sys.platform if platform_name is None else platform_name
     if name == "darwin":
         if _mac_boot is None:
             _mac_boot = _sysctl_boot()
         return _mac_boot
+    if name in ("win32", "cygwin"):
+        return _windows_boot()
     if not name.startswith("linux"):
         return None
     try:
@@ -117,6 +121,43 @@ def boot_id(platform_name: str | None = None) -> str | None:
     except OSError:
         return None
     return text or None
+
+
+#: Windows FILETIME (100-ns intervals since 1601-01-01) at the Unix epoch (1970-01-01).
+_WIN_EPOCH_FILETIME = 116_444_736_000_000_000
+#: SystemTimeOfDayInformation class for NtQuerySystemInformation.
+_WIN_TIMEOFDAY_CLASS = 3
+#: Size in bytes of the Windows time-of-day info struct (starts with BootTime FILETIME).
+_WIN_TIMEOFDAY_BYTES = 48
+
+
+def _windows_boot() -> str | None:
+    """Windows' boot time in whole seconds since the epoch, or None when unread."""
+    import ctypes
+
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return None
+    try:
+        buf = ctypes.create_string_buffer(_WIN_TIMEOFDAY_BYTES)
+        ret = ctypes.c_ulong()
+        status = windll.ntdll.NtQuerySystemInformation(
+            _WIN_TIMEOFDAY_CLASS, buf, _WIN_TIMEOFDAY_BYTES, ctypes.byref(ret))
+        if status == 0:
+            boot_ft = int.from_bytes(buf.raw[:8], byteorder="little", signed=True)
+            boot_s = (boot_ft - _WIN_EPOCH_FILETIME) // 10_000_000
+            if boot_s > 0:
+                return str(boot_s)
+    except (AttributeError, OSError):
+        pass
+    try:
+        get_tick = windll.kernel32.GetTickCount64
+        get_tick.restype = ctypes.c_uint64
+        uptime_ms = int(get_tick())
+    except (AttributeError, OSError):
+        return None
+    boot_s = int(time.time() - uptime_ms / 1000.0)
+    return str(boot_s) if boot_s > 0 else None
 
 
 def _sysctl_boot() -> str | None:
@@ -139,11 +180,18 @@ def _sysctl_boot() -> str | None:
     return out.strip() or None
 
 
-def server_id(pid: int | None, boot: str | None = None) -> str | None:
-    """`<boot id>:<tmux pid>` of a server, or None when either is unknown."""
+def server_id(pid: int | None, boot: str | None = None, *,
+              started: float | None = None) -> str | None:
+    """`<boot id>:<process identity>` of a server, or None when either is unknown.
+
+    With `started` (the server's process start time, epoch seconds), the process
+    identity includes the start time in milliseconds (`<pid>@<started_ms>`) so a reused
+    pid after a server restart never matches."""
     boot = boot_id() if boot is None else boot
     if boot is None or pid is None:
         return None
+    if started is not None:
+        return f"{boot}:{pid}@{int(round(started * 1000))}"
     return f"{boot}:{pid}"
 
 
@@ -315,7 +363,8 @@ def crashed(state: str, last: Last | None, current: ServerNow | None) -> bool:
     `current`, the server answering now (None: none answers, and nothing is crashed)."""
     if current is None or state == OCCUPIED or last is None or last.server is None:
         return False
-    if last.server == server_id(current.pid):
+    current_id = current.server_id if current.server_id is not None else server_id(current.pid)
+    if last.server == current_id:
         return False
     if ended_by_itself(last):
         return False
@@ -332,12 +381,32 @@ def _number(text: str) -> int | None:
     return int(text) if text.lstrip("-").isdigit() else None
 
 
+def _signal(text: str) -> int | None:
+    """The hook's `#{pane_dead_signal}` as a signal number. tmux on Linux prints the
+    number and tmux on macOS the name (hup, term), so a name is matched case-blind,
+    with or without its `SIG` prefix, against this system's signal table. Anything else
+    is no signal. The name lookup is the core's idiom for systemd's `$EXIT_STATUS`
+    (`moxi.run._systemd_exit`), repeated here rather than imported."""
+    if (number := _number(text)) is not None:
+        return number
+    import signal
+
+    try:
+        return int(signal.Signals[f"SIG{text.strip().upper().removeprefix('SIG')}"])
+    except KeyError:
+        return None
+
+
 def write_ended(number: int, token: str, status: int | None, signal: int | None,
                 at: float | None, *, state_dir: Path | None = None,
-                timeout_s: float = LOCK_WAIT_S) -> bool:
+                timeout_s: float = LOCK_WAIT_S,
+                only_if_absent: bool = False,
+                trust: bool | None = None) -> bool:
     """Write `last.ended` for slot `number` when its `last.run` is `token`; True when
-    written. `at` None is now. Raises `TryAgain` when the lock is not had in
-    `timeout_s` seconds."""
+    written. `at` None is now. With `only_if_absent`, writes nothing when `last.ended` is
+    already recorded. With `trust` False, also marks `last.status_trusted` False so an
+    untrusted end never reads as a clean end. Raises `TryAgain` when the lock is not had
+    in `timeout_s` seconds."""
     path = lock = None
     if state_dir is not None:
         path, lock = Path(state_dir) / "slots.json", Path(state_dir) / "slots.lock"
@@ -346,15 +415,19 @@ def write_ended(number: int, token: str, status: int | None, signal: int | None,
         row = reg.rows.get(number)
         if row is None or row.last is None or row.last.run != token:
             return False
+        if only_if_absent and row.last.ended is not None:
+            return False
         ended = RunEnd(time.time() if at is None else float(at), status, signal)
-        row.last = _with_ended(row.last, ended)
+        row.last = _with_ended(row.last, ended, trust=trust)
         registry.write(reg, path)
         return True
 
 
-def _with_ended(last: Last, ended: RunEnd) -> Last:
+def _with_ended(last: Last, ended: RunEnd, *, trust: bool | None = None) -> Last:
     from dataclasses import replace
 
+    if trust is False:
+        return replace(last, ended=ended, status_trusted=False)
     return replace(last, ended=ended)
 
 
@@ -364,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     try:
         state_dir, number, token, status, signal, at = args
-        write_ended(int(number), token, _number(status), _number(signal),
+        write_ended(int(number), token, _number(status), _signal(signal),
                     None if _number(at) is None else float(_number(at)),
                     state_dir=Path(state_dir))
     except Exception as exc:  # noqa: BLE001 -- the screen is no place for it; the log is

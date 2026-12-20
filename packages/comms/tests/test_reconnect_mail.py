@@ -42,14 +42,12 @@ from conftest import LIVE_S, clock_reads_warm, wait_until
 
 from moxi_comms import claimfile, codex_threads
 from moxi_comms import daemon as daemon_mod
-from moxi_comms.adapters import binding, opencode_roster
+from moxi_comms.adapters import binding
 from moxi_comms.adapters.codex import CodexAdapter
 from moxi_comms.adapters.codex_roster import CodexAgent
-from moxi_comms.adapters.opencode import OpenCodeAdapter
-from moxi_comms.adapters.opencode_roster import OpenCodeAgent
 from moxi_comms.client import DaemonError, DaemonOffline
-from fake_opencode import FakeOpenCode
 from fake_turns import FakeSession, fake_find
+from opencode_host_kit import hosted_adapter
 
 FAST = 0.05
 HOLD_S = 1.0
@@ -62,39 +60,15 @@ def _warm(monkeypatch):
     clock_reads_warm(monkeypatch, "codex", "opencode")
 
 
-class _Handle:
-    """The fake OpenCode server as the adapter's server: listening, never respawned."""
-
-    def __init__(self, fake):
-        self.fake = fake
-        self.alive = True
-        self.returncode = None
-
-    def wait_listening(self, timeout=None):
-        return self.fake.url
-
-    def stop(self):
-        pass
-
-
 def opencode_port(rig, tmp_path, request):
-    """An OpenCode adapter over a fake server, and how many of its posts carry `MARK`."""
-    fake = FakeOpenCode(password=PASSWORD, default_model="opencode/minimax-m3.1-flash-free",
-                        heartbeat=0.5).start()
-    request.addfinalizer(fake.stop)
-    fake.auto = False
-    agent = OpenCodeAgent(qualified="coder@proj-a", name="coder", scope="proj-a",
-                          cwd=str(tmp_path),
-                          session_file=opencode_roster.session_path("coder@proj-a"),
-                          models=["opencode/minimax-m3.1-flash-free"], directors=[])
-    adapter = OpenCodeAdapter(agent, spawn=False, server=_Handle(fake), password=PASSWORD,
-                              autoreconnect=True, backoff=itertools.repeat(FAST),
-                              clock=rig.clock)
-    fake.on_log = adapter.on_log_line
+    """An OpenCode adapter over a fake hosted session, and how many of its hand-ins
+    carry `MARK`."""
+    adapter, session = hosted_adapter(
+        rig, tmp_path, autoreconnect=True, backoff=itertools.repeat(FAST))
+    request.addfinalizer(lambda: session.gone("the test ended"))
 
     def carried() -> int:
-        return sum(MARK in body["parts"][0]["text"] for method, path, body in fake.requests
-                   if method == "POST" and path.endswith("/prompt_async"))
+        return sum(MARK in handed.text for handed in session.delivered)
 
     return adapter, carried
 

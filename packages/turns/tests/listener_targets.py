@@ -128,3 +128,19 @@ INVOCATIONS = []
 
 def invocation(event):
     INVOCATIONS.append((event.invocation, event.child, event.end, event.reason))
+
+
+def io(event):
+    """An after-tool row that records the call's input, result and drop flag."""
+    CALLS.append(("io", event.tool, event.tool_input, event.tool_response,
+                  event.tool_io_dropped))
+    return None
+
+
+#: What `kept` answers: a list of text, `KeptText` and anything else, set by a test.
+KEPT_ANSWER = None
+
+
+def kept(event):
+    """A start row whose answer the test sets in `KEPT_ANSWER`."""
+    return KEPT_ANSWER

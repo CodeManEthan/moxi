@@ -23,6 +23,13 @@ Driven by the environment it inherits from the host:
                           Codex
     FAKE_CODEX_HOOKS_ERROR  set: `hooks/list` answers with an error
     FAKE_CODEX_SILENT     set: the app-server opens its socket and never answers
+    FAKE_CODEX_TTY        how `features list` answers for `unified_exec_tty`: `absent`
+                          leaves its row out, `on` reads true whatever is set, `hang`
+                          never answers; else the row is the last `-c` given for it, then
+                          `CODEX_HOME`'s config.toml, then true
+
+`codex features list [-c KEY=VALUE]...` prints a feature list, and exits 1 with a reason
+when the config.toml doesn't parse.
 
 `hooks/list` also lists the user's hooks in `CODEX_HOME` (else `~/.codex`), from
 `hooks.json` and the `[hooks]` table of `config.toml`, each trusted by Codex's rule: the
@@ -53,24 +60,16 @@ LIMITS = {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 12,
 
 
 def install(bin_dir: Path, name: str = "codex") -> Path:
-    """Write a program `name` into `bin_dir` that runs this stub, and return its path: an
-    executable script whose first line names this interpreter, or on Windows a `.cmd`
-    file that runs this interpreter on a script beside it."""
+    """Write a stand-in program `name` into `bin_dir` that runs this stub, and return its
+    path."""
+    from moxi_dev.testing import console_script
+
     bin_dir.mkdir(parents=True, exist_ok=True)
-    body = ("import sys\n"
-            f"sys.path.insert(0, {str(HERE)!r})\n"
-            "import fake_codex\n"
-            "sys.exit(fake_codex.main(sys.argv[1:]))\n")
-    if sys.platform == "win32":
-        script = bin_dir / f"{name}.py"
-        script.write_text(body)
-        path = bin_dir / f"{name}.cmd"
-        path.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
-        return path
-    path = bin_dir / name
-    path.write_text(f"#!{sys.executable}\n" + body)
-    path.chmod(0o755)
-    return path
+    return console_script(bin_dir, name, (
+        "import sys\n"
+        f"sys.path.insert(0, {str(HERE)!r})\n"
+        "import fake_codex\n"
+        "sys.exit(fake_codex.main(sys.argv[1:]))\n"))
 
 
 def records() -> Path | None:
@@ -87,7 +86,8 @@ def event(kind: str, **fields) -> None:
     except OSError:
         stdin_tty = None
     line = {"event": kind, "pid": os.getpid(), "ppid": os.getppid(),
-            "pgid": os.getpgrp(), "sid": os.getsid(0), "stdin_tty": stdin_tty,
+            "pgid": os.getpgrp() if os.name == "posix" else None,
+            "sid": os.getsid(0) if os.name == "posix" else None, "stdin_tty": stdin_tty,
             "t": time.time(), **fields}
     with open(records_dir / "events.jsonl", "a") as fh:
         fh.write(json.dumps(line) + "\n")
@@ -112,6 +112,8 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["--version"]:
         print("codex-cli 0.160.0 (stub)")
         return 0
+    if argv[:2] == ["features", "list"]:
+        return features(argv[2:])
     if argv[:1] == ["app-server"]:
         socket = argv[argv.index("--listen") + 1].removeprefix("unix://")
         return AppServer(socket, argv).run()
@@ -119,6 +121,33 @@ def main(argv: list[str]) -> int:
         return window(argv[argv.index("resume") + 1])
     print(f"fake codex: unknown command {argv}", file=sys.stderr)
     return 2
+
+
+# -- the feature list --------------------------------------------------------------------
+
+def features(flags: list[str]) -> int:
+    event("features", flags=flags, cwd=os.getcwd())
+    given = os.environ.get("FAKE_CODEX_TTY")
+    while given == "hang":
+        time.sleep(0.05)
+    config = codex_home() / "config.toml"
+    try:
+        value = tomllib.loads(config.read_text() if config.exists() else "").get(
+            "features", {}).get("unified_exec_tty", True)
+    except tomllib.TOMLDecodeError as exc:
+        print(f"Error: failed to load configuration\n\nCaused by:\n    {config}: {exc}",
+              file=sys.stderr)
+        return 1
+    for word in flags:
+        key, _, text = word.partition("=")
+        if key == "features.unified_exec_tty":
+            value = text == "true"
+    rows = {"hooks": True, "unified_exec": True, "unified_exec_tty": value or given == "on"}
+    if given == "absent":
+        del rows["unified_exec_tty"]
+    for name, on in rows.items():
+        print(f"{name:<40} {'under development':<18} {str(on).lower()}")
+    return 0
 
 
 # -- the app-server ----------------------------------------------------------------------
@@ -132,6 +161,7 @@ class _Error(Exception):
 class AppServer:
     def __init__(self, socket: str, argv: list[str]):
         self.socket = socket
+        self.argv = argv
         self.keys = _hook_keys(argv)
         self.lock = threading.RLock()
         self.conns: list = []
@@ -150,7 +180,8 @@ class AppServer:
         server = unix_serve(self.handle, path=self.socket, compression=None)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         echo = os.environ.get("FAKE_CODEX_ECHO")
-        event("app-server", echo=os.environ.get(echo) if echo else None)
+        event("app-server", echo=os.environ.get(echo) if echo else None,
+              argv=self.argv)
         while not stop.wait(0.05):
             pass
         server.shutdown()
@@ -330,11 +361,15 @@ def _hash(label: str, handler: dict, matcher) -> str:
     return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def codex_home() -> Path:
+    given = os.environ.get("CODEX_HOME")
+    return Path(os.path.realpath(given)) if given else Path.home() / ".codex"
+
+
 def user_hooks() -> list[dict]:
     """The user layer's hooks, as Codex lists them: each handler's key, matcher, whether
     it is enabled and its trust by the `hooks.state` entry at its key."""
-    given = os.environ.get("CODEX_HOME")
-    home = Path(os.path.realpath(given)) if given else Path.home() / ".codex"
+    home = codex_home()
     config: dict = {}
     if (home / "config.toml").exists():
         config = tomllib.loads((home / "config.toml").read_text())

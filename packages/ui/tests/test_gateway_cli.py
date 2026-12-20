@@ -10,11 +10,13 @@ import argparse
 import json
 import os
 import stat
+import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from gateway_kit import windows_profile_env
 
 from moxi import modules
 from moxi.paths import Layout
@@ -25,6 +27,8 @@ from moxi_ui.gateway.address import REFUSED
 from moxi_ui.gateway.audit import Audit, read_rows
 from moxi_ui.gateway.devices import Devices
 from moxi_ui.gateway.doctor import Facts
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,10 @@ class Address:
         return f"https://{self.host}:{self.port}/"
 
 
+#: A Unix socket's path walk reads user ids; Windows has none, and its gateway takes TCP.
+UNIX_SOCKET = pytest.mark.skipif(os.name != "posix",
+                                 reason="Windows: the gateway takes TCP, never a socket")
+
 def _not_ready() -> type:
     return modules.load("tunnel", interface=2).api.NotReady
 
@@ -54,7 +62,7 @@ def _not_ready() -> type:
 def env(tmp_path):
     """An environment with no Moxi locator, whose runtime directory is its own."""
     shell_env = {"HOME": str(tmp_path / "h"), "XDG_RUNTIME_DIR": str(tmp_path / "r"),
-               "XDG_STATE_HOME": str(tmp_path / "s")}
+               "XDG_STATE_HOME": str(tmp_path / "s"), **windows_profile_env(tmp_path / "h")}
     os.makedirs(shell_env["XDG_RUNTIME_DIR"], mode=0o700)
     return shell_env
 
@@ -88,6 +96,7 @@ def test_upstream_refuses_with_the_locator_text_when_the_runtime_dir_moves(env, 
     assert decl.upstream(env=env, kind="tcp") == "http://127.0.0.1:8471"
 
 
+@UNIX_SOCKET
 def test_upstream_on_a_socket_gives_its_path_only_when_the_path_passes(env, monkeypatch):
     path = endpoint.socket_path(Layout("ui"), env)
     with pytest.raises(_not_ready()) as err:
@@ -123,7 +132,8 @@ def test_the_listener_keeps_every_persistent_origin_and_never_takes_one_out(tmp_
     assert decl.read_retired(state) == [{"host": "box.example.ts.net", "port": 8461},
                                         {"host": "box.example.ts.net", "port": 8462}]
     path = decl.retired_path(state)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     decl.on_change("ui/gateway", new, None, state_dir=state)
     assert len(decl.read_retired(state)) == 2
 
@@ -298,11 +308,12 @@ def test_on_checks_in_order_and_names_each_fix(env, tmp_path, monkeypatch):
     World(monkeypatch, env, state=("absent", "tunnel isn't installed"))
     with pytest.raises(cli.Refused, match="moxi install ui --with tunnel"):
         verbs.cmd_enable(_ns(), print, env=env)
-    world = World(monkeypatch, env, kind="unix")
-    world.runtime.chmod(0o777)
-    with pytest.raises(cli.Refused, match="the gateway's socket"):
-        verbs.cmd_enable(_ns(), print, env=env)
-    assert world.ran == []  # nothing set, nothing started
+    if os.name == "posix":  # Windows' gateway takes TCP, never a socket path
+        world = World(monkeypatch, env, kind="unix")
+        world.runtime.chmod(0o777)
+        with pytest.raises(cli.Refused, match="the gateway's socket"):
+            verbs.cmd_enable(_ns(), print, env=env)
+        assert world.ran == []  # nothing set, nothing started
 
 
 def test_on_sets_the_switch_starts_the_shell_waits_for_the_hold_then_adds_the_entry(
@@ -509,6 +520,8 @@ def test_the_login_row_follows_the_resolved_start_and_the_unit(tmp_path):
     assert row.state == "ok" and "every logon" in row.detail
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows keeps no mode bits, so its audit "
+                    "row reads none")
 def test_the_audit_row_checks_modes(tmp_path):
     facts = _facts(tmp_path, switch=False)
     assert doctor.audit_row(facts).state == "off"
@@ -555,14 +568,17 @@ def test_the_doctor_names_a_copy_of_the_retired_origins_it_cant_read(monkeypatch
 
 
 def test_the_command_that_raises_an_installed_tunnel(tmp_path):
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    [wanted] = project["optional-dependencies"]["tunnel"]
+    assert wanted.startswith("moxi-tunnel>=")
     (tmp_path / "uv-receipt.toml").write_text("[tool]\n")
     assert doctor.raise_tunnel(str(tmp_path)) == "uv tool upgrade moxi"
     plain = tmp_path / "plain"
     plain.mkdir()
     text = doctor.raise_tunnel(str(plain), which=lambda name: "/bin/uv", python="/env/python")
-    assert text == "uv pip install --python /env/python 'moxi-tunnel>=0.2,<0.3'"
+    assert text == f"uv pip install --python /env/python '{wanted}'"
     text = doctor.raise_tunnel(str(plain), which=lambda name: None, python="/env/python")
-    assert text == "/env/python -m pip install 'moxi-tunnel>=0.2,<0.3'"
+    assert text == f"/env/python -m pip install '{wanted}'"
 
 
 def test_the_installer_counts_any_installed_tunnel_as_the_extra():

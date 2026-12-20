@@ -6,7 +6,7 @@ conversation.
 **A fork is a replay of the launch row of the session it forks** (`api.ReplayRequest`
 with `fork_of`), which may be live: that is the point, and the session forked goes on as
 it was. Claude Code gets `--resume <id> --fork-session` beside the session id the launcher
-mints for the fork; turns' Codex host gets `--fork <thread id>`, which forks the thread
+mints for the fork; turns' hosts get `--fork <session id>`, which forks the session
 where `--resume` resumes it. What the fork copies is each catalog row's `fork` class
 (`catalog.forked`): the rows that shape the request the harness sends are copied as the
 parent ran them, since a fork that sends another prefix misses the parent's prompt cache;
@@ -16,7 +16,8 @@ each launch are composed again. So a fork has no start posture and no preset, an
 headless fork may carry its own brief. A fork made by hand of a session with a comms name
 takes a name of its own, the session's with `-fork-` and a tag of its request id
 (`api._fork_name`), so the children it keeps start as in any session; a child's fork
-takes none. Its row records `fork_of`, the session id it
+takes one only when a child its own preset turns on reports to it, so the report has a
+name to reach. Its row records `fork_of`, the session id it
 copies, which makes its launch kind `fork`.
 
 **Its model** is the one the session forked runs, so the fork shares its prompt cache: the
@@ -39,33 +40,41 @@ slot, `slot` naming one (the lowest free one when unset), or a headless Claude l
 On Linux and macOS a fork into this terminal does not return: the process becomes the
 harness.
 
+**A Pi fork** names its parent by its absolute session file, never by id: the
+`record_path` the parent's newest ready recorded for that session id
+(`listen_ready.recorded_path`). Before it launches, it waits up to `PARENT_FILE_WAIT_S`
+for that file to hold a readable header and at least one whole user or assistant message
+(`parent_ready`, through sessions' Pi reader; a line cut mid-write is not one). With no
+row-named model, its model is the parent file's newest request's, as `provider/model`
+(`pi_model`); none read runs Pi's default.
+
 It is refused, with nothing written, when:
 
 - no launch holds the id (`not-launched`);
-- the launch has no session id (`no-session-id`): a Codex launch made without turns'
-  host never learned its thread id;
+- the launch has no session id (`no-session-id`): a host launch made without turns'
+  host never learned its session id;
 - its harness is no longer one the launcher launches (`not-catalogued`);
-- its harness is a plain one, whose sessions the launcher doesn't know
-  (`plain-harness`);
+- its harness's traits don't let the launcher fork its sessions (`catalog.traits`,
+  `fork`): `plain-harness` for a plain one, whose sessions the launcher doesn't know,
+  `harness-not-reached` for any other;
 - it is a Codex session and turns' Codex host can't start here (`not-yet`), or the host
   found has no `--fork` (`not-yet`, naming the turns version it needs);
 - a stamp is not one a module owns and lists, or is the launcher's or turns'
   (`bad-value`).
+- it is a Pi session whose parent's ready recorded no session file (`no-record-file`), or
+  whose file holds no conversation within `PARENT_FILE_WAIT_S` (`no-parent-file`).
 
 The new session's id is printed once the launch knows it: at once for Claude Code, whose
-id is minted, and for a Codex fork into a slot once its host is ready.
+id is minted, and for a host fork into a slot once its host is ready.
 
 **A child session** is a fork a child preset fired (`firing.launch_child`): `start`
 with `child`, an `api.ChildMark`, gives it the child preset's rows, its session name,
 turns' report duty among its stamps, and a brief as its first turn, and its row records
-`child_of`, `child` and `lifetime` (`child_launch`).
-
-**A recall's slot fork** (`recall_fork`) is a launch whose recorded environment carries
-memory's fork stamp (`SUBCONSCIOUS_FORK_ENV`, read from memory's API): memory forked it
-to answer one recall and ends it when the recall ends. Park leaves it running, crash
-discovery settles its slot and restore drops its entry, so its slot is never reserved
-for it and it is never brought back. Where memory can't be loaded, no launch counts as
-one.
+`child_of`, `child` and `lifetime`, and the children its own preset turns on under
+`children` in place of its parent's. A caller's child launched with no parent records
+`child` alone. Either mark makes the row a child launch (`child_launch`): park leaves
+it running, crash discovery settles its slot and restore drops its entry, so its slot is
+never reserved for it and it is never brought back.
 """
 
 from __future__ import annotations
@@ -73,6 +82,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -81,7 +91,7 @@ from moxi import exit as codes
 from moxi import modules as moxi_modules
 from moxi import names as moxi_names
 
-from . import catalog, first, pin, relaunch, store
+from . import catalog, first, listen_ready, pin, relaunch, store
 from .target import NotLaunched
 
 Refused = relaunch.Refused
@@ -93,28 +103,21 @@ CODEX_FORK_TURNS = "0.2.6"
 #: The modules whose variables a fork's caller may not stamp: the launch stamps them
 #: itself.
 UNSTAMPED = ("launcher", "turns")
-
-
-def recall_fork(row: store.LaunchRow | None) -> bool:
-    """Whether `row` launched a recall's slot fork: its recorded environment carries
-    memory's fork stamp."""
-    if row is None:
-        return False
-    found = moxi_modules.load("memory", interface=1)
-    name = getattr(found.api, "SUBCONSCIOUS_FORK_ENV", None) if found.ok else None
-    if not name:
-        return False
-    try:
-        env = row.env
-    except ValueError:
-        return False
-    return isinstance(env, Mapping) and bool(env.get(name))
+#: The longest a Pi fork waits for its parent's session file to hold a conversation, in
+#: seconds, and how often it looks.
+PARENT_FILE_WAIT_S = 30.0
+PARENT_FILE_STEP_S = 0.2
+#: The sessions interface whose Pi reader a Pi fork reads its parent's file through.
+SESSIONS_PI_INTERFACE = 8
+#: The record kinds that count as a conversation in a Pi session file.
+CONVERSATION_KINDS = ("message/user", "message/assistant")
 
 
 def child_launch(row: store.LaunchRow | None) -> bool:
-    """Whether `row` launched a child session (`child_of` set), which ends with its parent
-    and is never brought back."""
-    return row is not None and bool(row.child_of)
+    """Whether `row` launched a child session: one of a parent (`child_of` set) or a
+    caller's child with no parent (`child` alone). Either ends on its own or with its
+    parent, and is never brought back."""
+    return row is not None and bool(row.child_of or row.child)
 
 
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
@@ -186,7 +189,17 @@ def start(session_id: str, *, target: str = "terminal",
             raise api.ReuseRefused(
                 "target", "a headless fork is available only for Claude Code",
                 "fork it into a terminal or slot, or start fresh")
-    chosen = pin.choose(row, parent, sessions=sessions, env=env)
+        path = None
+        if row.harness == "pi":
+            path = listen_ready.recorded_path(c, row.request_id, str(parent))
+            if path is None:
+                raise Refused("no-record-file", f"session {parent} has recorded no Pi "
+                                                "session file to fork",
+                              "the parent has not started a Pi session yet")
+    if row.harness == "pi":
+        chosen = _pi_parent(row, str(parent), path, sessions)
+    else:
+        chosen = pin.choose(row, parent, sessions=sessions, env=env)
     request = api.ReplayRequest(row, fork_of=parent, target=target, slot=slot,
                                 model_pin=chosen.model if chosen.pinned else None,
                                 stamps=dict(stamps or {}),
@@ -206,14 +219,107 @@ def refusal(row: store.LaunchRow, session_id: str | None) -> catalog.Refused | N
     if row.harness not in catalog.HARNESSES:
         return Refused("not-catalogued", f"the launcher no longer launches {row.harness}",
                        f"fork it with {row.harness} itself")
-    if catalog.plain(row.harness):
-        return catalog.PlainHarness(row.harness, "fork")
+    if not catalog.traits(row.harness).fork:
+        return catalog.not_reached(row.harness, "fork")
     if not session_id:
         return Refused("no-session-id", f"launch {row.request_id} has no session id to "
                                         "fork",
-                       "a Codex launch made without turns' host never learned its thread "
-                       "id")
+                       f"a {row.harness} launch made without turns' host never "
+                       f"learned its session id")
     return None
+
+
+def recorded_file(session_id: str, *, conn: sqlite3.Connection | None = None
+                  ) -> str | None:
+    """The session file the launch holding `session_id` recorded for it at its newest
+    ready; None when no launch holds it, none was recorded or the launch log can't be
+    read."""
+    try:
+        with relaunch._store(conn) as c:
+            row = store.resolve(c, session_id)
+            return (None if row is None
+                    else listen_ready.recorded_path(c, row.request_id, session_id))
+    except (NotLaunched, store.Busy, sqlite3.Error):
+        return None
+
+
+def parent_ready(path: str, reader: Any) -> bool:
+    """Whether the Pi session file `path` holds a readable header and at least one whole
+    user or assistant message, read through sessions' Pi reader `reader`."""
+    try:
+        head, records = reader.conversation(path)
+    except (OSError, ValueError):
+        return False
+    return head.unreadable is None and any(
+        getattr(record, "raw_kind", None) in CONVERSATION_KINDS for record in records)
+
+
+def wait_parent(path: str, reader: Any, *, wait_s: float = PARENT_FILE_WAIT_S,
+                step_s: float = PARENT_FILE_STEP_S,
+                clock: Callable[[], float] = time.monotonic,
+                sleep: Callable[[float], None] = time.sleep) -> None:
+    """Wait until `path` holds a conversation (`parent_ready`); past `wait_s` refuse
+    `no-parent-file`."""
+    deadline = clock() + wait_s
+    while not parent_ready(path, reader):
+        if clock() >= deadline:
+            raise Refused("no-parent-file", f"the parent's session file {path} holds no "
+                                            "conversation yet",
+                          "fire the child once its first prompt is under way")
+        sleep(step_s)
+
+
+def pi_model(path: str, reader: Any) -> str | None:
+    """The model of the newest request in the Pi session file `path` that names one, as
+    `provider/model` when it names its provider; None when none does or it can't be
+    read."""
+    try:
+        _head, records = reader.conversation(path)
+    except (OSError, ValueError):
+        return None
+    for record in reversed(records):
+        if getattr(record, "kind", None) != "request":
+            continue
+        model, provider = getattr(record, "model", None), getattr(record, "provider", None)
+        if isinstance(model, str) and model:
+            if isinstance(provider, str) and provider and not model.startswith(
+                    f"{provider}/"):
+                return f"{provider}/{model}"
+            return model
+    return None
+
+
+def _pi_reader(sessions: Any) -> Any:
+    """sessions' Pi reader: `sessions.pi` of the api given, else of the installed
+    sessions' interface `SESSIONS_PI_INTERFACE`; None when it can't be had."""
+    if sessions is pin.LOOK:
+        if not moxi_modules.available("sessions"):
+            return None
+        found = moxi_modules.load("sessions", interface=SESSIONS_PI_INTERFACE)
+        sessions = found.api if found.ok else None
+    return getattr(sessions, "pi", None) if sessions is not None else None
+
+
+def _pi_parent(row: store.LaunchRow, parent: str, path: str | None,
+               sessions: Any) -> pin.Pin:
+    """Wait for a Pi parent's file at `path` and choose the fork's model: the row's, else
+    the file's newest (`pi_model`)."""
+    assert path is not None
+    reader = _pi_reader(sessions)
+    if reader is None:
+        raise Refused("no-parent-file", f"sessions' Pi reader is not installed, so the "
+                                        f"parent's session file {path} can't be read",
+                      "install moxi-sessions, then fork again")
+    wait_parent(path, reader)
+    named = row.values.get("model")
+    if isinstance(named, str) and named:
+        return pin.Pin(named, pin.ROW)
+    model = pi_model(path, reader)
+    if model is None:
+        return pin.default(pin.NO_MODEL_LINE)
+    if not pin.shaped(model):
+        return pin.default(pin.BAD_ID, model)
+    return pin.Pin(model, pin.PINNED, model)
 
 
 def stamp_refusal(stamps: Mapping[str, str]) -> catalog.BadValue | None:
@@ -279,8 +385,8 @@ def _lists(session_env: Mapping[str, str], name: str) -> bool:
 
 
 def _learned(result: Any, conn: sqlite3.Connection | None) -> Any:
-    """`result` with the session id its launch has learned since it started (a Codex
-    thread's, once its host is ready), when the launch log holds one."""
+    """`result` with the session id its launch has learned since it started (a host
+    session's, once its host is ready), when the launch log holds one."""
     import dataclasses
 
     try:
@@ -293,5 +399,7 @@ def _learned(result: Any, conn: sqlite3.Connection | None) -> Any:
     return dataclasses.replace(result, session_id=row.session_id)
 
 
-__all__ = ["CODEX_FORK_TURNS", "Refused", "Result", "TARGETS", "UNSTAMPED", "fork",
-           "child_launch", "host_refusal", "recall_fork", "refusal", "stamp_refusal", "start"]
+__all__ = ["CODEX_FORK_TURNS", "CONVERSATION_KINDS", "PARENT_FILE_STEP_S",
+           "PARENT_FILE_WAIT_S", "Refused", "Result", "SESSIONS_PI_INTERFACE", "TARGETS",
+           "UNSTAMPED", "child_launch", "fork", "host_refusal", "parent_ready", "pi_model",
+           "recorded_file", "refusal", "stamp_refusal", "start", "wait_parent"]

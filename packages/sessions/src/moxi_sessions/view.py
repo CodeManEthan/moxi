@@ -48,11 +48,12 @@ as a labelled rule, a request as its model and token counts.
 
 from __future__ import annotations
 
-import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
+
+from moxi import times
 
 from .shape import CODEX, UNKNOWN, Record, squeezed_first, tool_summary
 
@@ -97,15 +98,24 @@ FIELDS: Mapping[str, tuple[tuple[str, str], ...]] = {
     "hook": (("event", STRING), ("label", STRING), ("outcome", STRING)),
     "malformed": (("why", STRING), ("unterminated", BOOL)),
     "other": (("recognised", BOOL),),
+    "unmapped": (("linked", STRING),),
 }
 
 #: A marker's own fields the row carries, by the marker's name: (field, row key, type).
 MARKER_FIELDS: Mapping[str, tuple[tuple[str, str, str], ...]] = {
     "compaction": (("trigger", "trigger", STRING), ("pre_tokens", "pre_tokens", INT)),
-    "turn_end": (("duration_ms", "duration_ms", INT),),
+    "turn_end": (("duration_ms", "duration_ms", INT),
+                 ("input_tokens", "input_tokens", INT),
+                 ("cache_read_input_tokens", "cache_read_input_tokens", INT),
+                 ("cache_creation_input_tokens", "cache_creation_input_tokens", INT),
+                 ("output_tokens", "output_tokens", INT),
+                 ("reasoning_output_tokens", "reasoning_output_tokens", INT),
+                 ("cost_usd", "cost_usd", FLOAT), ("model_calls", "model_calls", INT),
+                 ("stop_reason", "stop_reason", STRING)),
     "title": (("title", "title", STRING), ("source", "title_source", STRING)),
     "settings": (("model", "model", STRING), ("provider", "provider", STRING),
                  ("service_tier", "service_tier", STRING)),
+    "fork": (("parent", "parent", STRING),),
 }
 
 #: The row keys a None cannot fill: those the row declares not nullable.
@@ -274,6 +284,9 @@ def view_row(record: Record, *, redact: Redact | None = None,
             put(row, unknown, key, value, typed)
     elif kind == "limits":
         row["windows"] = _windows(record.windows)
+    elif kind == "unmapped":
+        row["keys"] = list(record.keys)
+        row["meta"] = dict(record.meta)
     elif outputs is not None and kind == "tool_call":
         outputs.note(record)
     elif outputs is not None and kind == "tool_result":
@@ -506,13 +519,6 @@ def harness_label(name: str) -> str:
     return display_name(name)
 #: A synthetic message's first line is shown up to this many characters.
 SYNTHETIC_CUT = 200
-#: What a row with no time shows in the time's place.
-NO_TIME = "(no time)".ljust(20)
-
-
-def stamp(epoch: float) -> str:
-    """Epoch seconds as UTC `YYYY-MM-DDTHH:MM:SSZ`, the form `--around` takes back."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
 def _count(n: int | float) -> str:
@@ -578,14 +584,18 @@ def marker_line(row: Mapping[str, Any]) -> str:
         return f"Title ({source}): {title}" if source else f"Title: {title}"
     if marker == "session_meta":
         return "Session started"
+    if marker == "fork":
+        parent = row.get("parent")
+        return f"Forked from {parent}" if isinstance(parent, str) else "Forked"
     return f"Marker {marker or row.get('raw_kind')}"
 
 
 def hook_lines(row: Mapping[str, Any], when: str = "") -> list[str]:
-    """A hook row's lines: what the hook did and its label, then its text below."""
+    """A hook row's lines: what the hook did and its label, then its text below. `when`
+    is the row's time as `lines` words it."""
     did = "Hook refused" if row.get("outcome") == "refused" else "Hook added"
     label = row.get("label") or row.get("event")
-    out = [f"{when}  {did}" + (f" ({label})" if isinstance(label, str) else "")]
+    out = [f"{when}  {did}" + (f" ({label})" if isinstance(label, str) else "")]  # noqa: MX7 -- when is lines' moxi.times text
     text = row.get("text") or ""
     out += [f"  {line}" for line in text.split("\n")] if text else []
     if row.get("truncated"):
@@ -630,7 +640,8 @@ def _output_lines(row: Mapping[str, Any]) -> list[str]:
 def lines(row: Mapping[str, Any]) -> list[str]:
     """The lines one row prints as: its time, then what it is, and for a message its text
     below, each line indented two spaces."""
-    when = stamp(row["time"]) if isinstance(row.get("time"), (int, float)) else NO_TIME
+    when = (times.moment(row["time"], show_seconds=True)
+            if isinstance(row.get("time"), (int, float)) else "(no time)")
     kind = row.get("kind")
     if kind == "message":
         text = row.get("text") or ""
@@ -677,5 +688,5 @@ __all__ = ["TEXT_MAX", "SETS", "OUTPUT_KEEP_CHARS", "WITHHELD_SECRET", "WITHHELD
            "Outputs", "Redact", "Redactor", "SecretPath", "Shown", "Turns", "around",
            "cut_message", "cut_output",
            "cut_text",
-           "header_row", "last", "lines", "redactor", "stamp", "summary", "turns_around",
+           "header_row", "last", "lines", "redactor", "summary", "turns_around",
            "turns_last", "view_row", "whole"]

@@ -10,6 +10,7 @@ import time
 from datetime import datetime
 
 import pytest
+from moxi_dev.testing import time_settings
 
 from moxi import modules
 from moxi_sessions import catalog, cli, view
@@ -183,9 +184,10 @@ def test_a_time_out_of_range_is_refused(env, capsys, at):
 
 
 def test_the_last_second_of_year_9999_is_a_time(env, capsys):
+    time_settings("UTC", "24-hour")
     t = claude(env)
     code, out, _ = run(capsys, "read", t.session_id, "--around", "253402300799")
-    assert code == 0 and "around 9999-12-31T23:59:59Z" in out
+    assert code == 0 and "around 9999-12-31 23:59:59" in out
 
 
 def test_all_is_the_whole_session(env, capsys):

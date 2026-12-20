@@ -16,7 +16,7 @@ import pytest
 
 import moxi_repo
 from moxi import files
-from moxi_repo import api, cli, committer, gitrun
+from moxi_repo import api, catchup, cli, committer, gitrun
 from tests.conftest import POSIX_ONLY, git, head
 
 pytestmark = POSIX_ONLY
@@ -398,9 +398,12 @@ def test_what_prepare_did_not_judge_is_named_committed_unjudged(demo, monkeypatc
     write(repo, "notes/a.md")
     result = moxi_repo.commit(spec(repo, prepare="demo_pieces.committing:prepare"))
     assert result.status == "committed"
-    # notes/a.md was edited after prepare judged it; the piece staged a file of its own.
-    assert result.unjudged == ("notes/a.md", "staged-by-piece.txt")
-    assert "committed unjudged 2: notes/a.md, staged-by-piece.txt" in result.line()
+    # notes/a.md was edited after prepare judged it: what lands is what prepare judged,
+    # and the edit waits in the work tree. The piece staged a file of its own.
+    assert result.unjudged == ("staged-by-piece.txt",)
+    assert "committed unjudged 1: staged-by-piece.txt" in result.line()
+    assert git(repo, "show", "HEAD:notes/a.md").stdout == "a line\n"
+    assert "edited after prepare" in (repo / "notes/a.md").read_text()
     [run] = demo.runs()
     assert run["committer"] == "demo/snap"
 
@@ -423,10 +426,11 @@ def test_odd_names_commit_by_name_and_every_path_is_literal(demo, calls):
     assert set(last_files(repo)) == set(ODD) - {"notes/a1.md"}
     assert result.left == (("notes/a1.md", "dropped: no"),)
     assert git(repo, "status", "--porcelain", "-z").stdout == "?? notes/a1.md\0"
-    log = calls()
+    # The git hooks take the message file after `--`, not paths.
+    log = [c for c in calls() if c["argv"][2:3] != ["hook"]]
     handed = [x for call in log for x in paths_handed(call)]
     assert handed and all(x.startswith(":(literal)") for x in handed), handed
-    assert any(c["stdin"] for c in log if c["argv"][:3] == ["-C", str(repo), "commit"])
+    assert any(c["stdin"] for c in log if c["argv"][:3] == ["-C", str(repo), "add"])
 
 
 def test_no_call_holds_a_pathspec_variable_or_option(demo, calls, monkeypatch):
@@ -590,6 +594,7 @@ def test_a_busy_pass_never_pushes_and_an_index_busy_pass_does(demo, clock):
         busy = moxi_repo.commit(s)
     assert busy.status == "busy" and busy.pushed == () and remote_head(bare) is None
     write(repo, "notes/b.md")
+    demo.mp.setattr(catchup, "INDEX_WAIT_S", 0.2)
     (repo / ".git" / "index.lock").write_text("", encoding="utf-8")
     try:
         held = moxi_repo.commit(s)
@@ -682,6 +687,7 @@ def test_moxi_repo_commit_runs_saved_specs_and_gives_exit_codes(demo, capsys):
         assert cli.main(["commit", str(repo), "--spec", "demo/snap"]) == 0
         assert "busy" in capsys.readouterr().out
         assert cli.main(["commit", str(repo), "--spec", "demo/snap", "--wait-s", "0.2"]) == 75
+    demo.mp.setattr(catchup, "INDEX_WAIT_S", 0.2)
     (repo / ".git" / "index.lock").write_text("", encoding="utf-8")
     write(repo, "notes/c.md")
     try:
@@ -714,13 +720,15 @@ def test_our_deletion_paired_with_someone_elses_staged_add_is_still_ours(demo):
     assert staged(repo) == ["notes/b.md"] and "notes/a.md" not in in_head(repo)
 
 
-def test_a_path_staged_by_the_pass_but_not_read_back_as_ours_is_unstaged(demo, monkeypatch):
+def test_a_pass_that_reads_nothing_back_as_ours_leaves_the_index_alone(demo, monkeypatch):
     repo = demo.repo()
     write(repo, "notes/a.md")
     real = committer._staged
 
-    def blind(p, paths, *, renames):
-        return [] if renames else real(p, paths, renames=renames)
+    def blind(p, paths, *, renames, base, index=None):
+        if renames and index is not None:
+            return []
+        return real(p, paths, renames=renames, base=base, index=index)
 
     monkeypatch.setattr(committer, "_staged", blind)
     result = moxi_repo.commit(spec(repo))
@@ -810,7 +818,7 @@ def test_the_sha_is_our_commit_even_when_head_moves_right_after(demo, monkeypatc
 
     def another_commit_lands(p, *args, **kw):
         done = real(p, *args, **kw)
-        if args[0] == "commit" and done.returncode == 0:
+        if args[:4] == ("hook", "run", "--ignore-missing", "post-commit"):
             write(repo, "elsewhere.md")
             git(repo, "add", "elsewhere.md")
             git(repo, "commit", "-q", "-m", "someone else")

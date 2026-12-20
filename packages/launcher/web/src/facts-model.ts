@@ -18,13 +18,14 @@
 //
 // Every string here goes into the page as text.
 
+import type { TimeAt, Times } from "/m/ui/client.js";
+
 import type { Preset, Presets } from "./panel.ts";
 import { paletteOrder, presetPlace } from "./preset-model.ts";
 import type { Last } from "./fill-model.ts";
 import { lastWhen } from "./fill-model.ts";
 import type { Named } from "./name-model.ts";
-import { DAY, HOUR, runWords } from "./prompt-model.ts";
-import type { Clock } from "./prompt-model.ts";
+import { runWords } from "./prompt-model.ts";
 import { clock, runsWhere } from "./running-model.ts";
 import type { Running, RunningEntry, Where } from "./running-model.ts";
 
@@ -116,11 +117,10 @@ export interface Reads {
   name: Named | null;
 }
 
-/** What the times are worded against: now, and how the browser writes an hour and a day. */
+/** What the times are worded against: the shared formatter and now. */
 export interface When {
-  now: Date;
-  hour?: Clock;
-  day?: Clock;
+  times: Times;
+  now: TimeAt;
 }
 
 // -- the given projects -------------------------------------------------------------------
@@ -219,7 +219,7 @@ export function presetClause(presets: Presets, key: string): string {
  * there, or a time that doesn't parse. */
 export function lastClause(last: Last, when: When): string | null {
   if (last.at === null) return null;
-  const said = lastWhen(last.at, when.now, when.hour ?? HOUR, when.day ?? DAY);
+  const said = lastWhen(last.at, when.times, when.now);
   return said === "" ? null : `last launched ${said}`;
 }
 
@@ -248,23 +248,23 @@ export function launchSection(reads: Reads, key: string, when: When): Section | 
  * session was last active, each left out when it is none. It claims its session and says
  * it runs (`runs`); its `last active` part holds only while the session is not in a turn
  * (`idle_only`), so the page can join another module's word for a turn in its place. */
-export function sessionLine(entry: RunningEntry): Line {
+export function sessionLine(entry: RunningEntry, times: Times): Line {
   const parts: Part[] = [{ text: clip(entry.name || entry.request_id) }];
   const where = runsWhere(entry.where);
   if (where !== "") parts.push({ text: clip(where) });
-  const at = entry.activity === null || epochOf(entry.activity.at) === null ? "" : clock(entry.activity.at);
+  const at = entry.activity === null || epochOf(entry.activity.at) === null ? "" : clock(entry.activity.at, times);
   if (at !== "") parts.push({ text: `last active ${at}`, idle_only: true });
   return { parts, claims: [claimOf(entry)], runs: true };
 }
 
 /** The `Sessions` row: a line per running launch, newest first; past the contract's cap,
  * the last line says how many more and claims their sessions. */
-export function sessionsSection(entries: readonly RunningEntry[]): Section | null {
+export function sessionsSection(entries: readonly RunningEntry[], times: Times): Section | null {
   if (!entries.length) return null;
-  if (entries.length <= LINES_MAX) return { label: SESSIONS, lines: entries.map(sessionLine) };
+  if (entries.length <= LINES_MAX) return { label: SESSIONS, lines: entries.map((entry) => sessionLine(entry, times)) };
   const shown = entries.slice(0, LINES_MAX - 1);
   const rest = entries.slice(LINES_MAX - 1);
-  return { label: SESSIONS, lines: [...shown.map(sessionLine),
+  return { label: SESSIONS, lines: [...shown.map((entry) => sessionLine(entry, times)),
                                     { parts: [{ text: `${rest.length} more` }], claims: rest.map(claimOf) }] };
 }
 
@@ -326,7 +326,7 @@ export function factsReport(reads: Reads, given: readonly Given[], open: string 
     const sections: Section[] = [];
     const launch = launchSection(reads, opened.key, when);
     if (launch !== null) sections.push(launch);
-    const sessions = sessionsSection(list);
+    const sessions = sessionsSection(list, when.times);
     if (sessions !== null) sections.push(sessions);
     if (sections.length) facts.sections = sections;
     const agents = agentsOf(list, opened);

@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 HERE = Path(__file__).parent
 
@@ -55,7 +56,9 @@ def test_a_config_path_outside_the_tests_tmp_fails_the_test(fixture, monkeypatch
 
 def test_the_config_file_is_the_tests_own(write_config, config_file, fence):
     assert write_config("x = 1\n") == config_file
-    assert config_file.resolve().is_relative_to(fence.short.resolve())
+    # Under the fence's rounds home: in its short directory, or on Windows in the test's
+    # own profile.
+    assert config_file.resolve().is_relative_to(fence.module_home("rounds").resolve())
 
 
 def _conftest():
@@ -93,10 +96,8 @@ def test_a_home_behind_a_link_into_the_tests_roots_is_in_force(tmp_path):
     real = tmp_path / "real"
     real.mkdir()
     link = tmp_path.parent / f"{tmp_path.name}-link"
-    try:
-        link.symlink_to(real, target_is_directory=True)
-    except OSError:
-        pytest.skip("this system makes no symbolic links for this user")
+    need_symlinks()
+    link.symlink_to(real, target_is_directory=True)
     try:
         env = {"MOXI_ROUNDS_HOME": str(link / "rounds"),
                "MOXI_PROJECTS_HOME": str(real / "projects")}

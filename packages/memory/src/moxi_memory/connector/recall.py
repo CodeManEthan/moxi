@@ -30,7 +30,7 @@ at most what is left of it. In order:
    abandoned, frees them for the next call.
 
 The tool is listed whether the chat recall is on or off; each call reads
-`subconscious.chat.enabled` afresh.
+`recall.chat.enabled` afresh.
 """
 
 from __future__ import annotations
@@ -128,7 +128,7 @@ SKIPPED_TEXT = {
     recall_chat.NO_WORDS: "",
     recall_chat.NO_KEYWORD: "No recall started: the words held nothing to search for.",
     recall_chat.OFF: ("The chat recall is off, so no recall started; moxi config set "
-                      "memory subconscious.chat.enabled true turns it on."),
+                      "memory recall.chat.enabled true turns it on."),
     recall_chat.BUSY: "No recall started: too many are running; the next call tries again.",
 }
 #: Why pieces wait when the sessions installed can't cut their local paths.
@@ -287,7 +287,7 @@ class Recaller:
         launcher = self.launcher()
         collected = recall_chat.collect(
             conversation, has_words=has_words,
-            drop_after_s=float(settings["subconscious.chat.drop_after_s"]),
+            drop_after_s=float(settings["recall.chat.drop_after_s"]),
             deadline=deadline, launcher=launcher, env=env)
         try:
             return self._answer(conversation, words, context, collected, has_words=has_words,
@@ -406,8 +406,8 @@ def status_row(env: Mapping[str, str] | None, *,
     now = time.time() if now is None else now
     midnight = _midnight(now)
     today = f"{_plural(recall_chat.started_since(midnight), 'recall')} today"
-    if not settings["subconscious.chat.enabled"]:
-        return ("recall", "ok", "off: moxi config set memory subconscious.chat.enabled "
+    if not settings["recall.chat.enabled"]:
+        return ("recall", "ok", "off: moxi config set memory recall.chat.enabled "
                                 f"true turns it on; {today}")
     skip = recall_chat.why_not(settings, env=env)
     if skip is not None:

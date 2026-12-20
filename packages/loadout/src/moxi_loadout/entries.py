@@ -16,8 +16,10 @@ Every run plans every entry the manifest lists, whatever the scope; a scope appl
 A refused harness file, a missing CLI or a global text that can't be read leaves its
 entries as they stand, and only a dropped or disabled item plans a remove. Per entry:
 
-- **Recorded**: found equal to what was written: `ok`, or updated in place when the
-  manifest now wants something else; removed when the item is dropped or disabled.
+- **Recorded**: found equal to what was written (a global block or Codex's rules file
+  in CRLF line endings too): `ok`, or updated in place when the manifest now wants
+  something else; removed when the item is dropped or disabled. A block written into a
+  file whose every line ends in CRLF is written in CRLF.
   Found different: `modified`, left and reported; `--replace` rewrites it (or removes it
   when the item is gone). Not found: handled as unrecorded.
 - **Unrecorded**: absent: added. Equal to what loadout would write: `ok`, recorded as
@@ -151,6 +153,9 @@ class Run:
     #: The notes on one item for one harness, for the page: `{kind, name, harness,
     #: code}`, `code` one of `NOTE_CODES`. Each stands beside a sentence in `notes`.
     item_notes: list = field(default_factory=list)
+    #: Pi server names registered through turns, read at most once per plan. None means
+    #: turns has not been asked yet; an empty dict means turns is not installed.
+    pi_mcp_names: dict[str, str] | None = None
 
     def note_item(self, item: str, harness: str, code: str) -> None:
         kind, _, name = item.partition(":")
@@ -196,8 +201,9 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[lis
                     continue
                 try:
                     out += _build(kind, name, table, h, loadout_dir, run)
-                except _Carry as exc:
-                    carried.add((item, h))
+                except (_Carry, _Reject) as exc:
+                    if isinstance(exc, _Carry):
+                        carried.add((item, h))
                     run.rows.append(Row(USER, kind, name, h, "blocked", str(exc), None,
                                         REFUSED))
     rules = [e for e in out if e.kind == "rule-line"]
@@ -230,8 +236,16 @@ class _Carry(Exception):
     pass
 
 
+class _Reject(Exception):
+    """A refused wanted entry whose loadout-written record is no longer wanted."""
+
+
 def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
     item = f"{kind}:{name}"
+    if h == "pi" and kind != "mcp":
+        run.notes.append(f"{kind} {name}: loadout writes no {kind} entry for pi")
+        run.note_item(item, h, "writes-nothing")
+        return []
     if kind == "hook":
         if h == "opencode":
             run.notes.append(f"hook {name}: not for opencode, which extends by plugins")
@@ -250,7 +264,7 @@ def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
                       [table["event"], matcher or "", handler["command"]], group)]
     if kind == "permissions":
         return _permissions(item, name, table, h)
-    return [_mcp(item, name, table, h, loadout_dir)]
+    return [_mcp(item, name, table, h, loadout_dir, run)]
 
 
 def _permissions(item, name, table, h) -> list[Entry]:
@@ -288,7 +302,7 @@ def _permissions(item, name, table, h) -> list[Entry]:
     return out
 
 
-def _mcp(item, name, table, h, loadout_dir) -> Entry:
+def _mcp(item, name, table, h, loadout_dir, run: Run) -> Entry:
     args = [expand(a, loadout_dir) for a in table.get("args", ())]
     env = {k: expand(v, loadout_dir) for k, v in (table.get("env") or {}).items()}
     url, headers = table.get("url"), dict(table.get("headers") or {})
@@ -306,11 +320,42 @@ def _mcp(item, name, table, h, loadout_dir) -> Entry:
                                          "env": env}
         return Entry(item, h, str(hz.codex_home() / "config.toml"), "mcp",
                      ["mcp_servers", name], None, sent)
+    if h == "pi":
+        if run.pi_mcp_names is None:
+            run.pi_mcp_names = _pi_mcp_names()
+        if (module := run.pi_mcp_names.get(name)) is not None:
+            raise _Reject(f"mcp {name}: Pi server {name!r} belongs to module {module!r} "
+                          "through turns; choose another name")
+        value = ({"url": url} | ({"headers": headers} if headers else {})
+                 if url else {"command": table["command"], "args": args, "env": env})
+        return Entry(item, h, str(hz.settings_file("pi")), "pi-mcp",
+                     ["mcpServers", name], value)
     value = ({"type": "remote", "url": url} | ({"headers": headers} if headers else {})
              if url else {"type": "local", "command": [table["command"], *args]}
              | ({"environment": env} if env else {}))
     return Entry(item, h, str(hz.settings_file("opencode")), "opencode-mcp", ["mcp", name],
                  value)
+
+
+def _pi_mcp_names() -> dict[str, str]:
+    """Names a Pi launch registers through turns, or none without turns.
+
+    turns is an optional dependency and is loaded only at this use. A broken turns
+    installation registers no launch servers, as an absent one does.
+    """
+    from moxi import modules
+
+    found = modules.load("turns")
+    if not found.ok or found.api is None:
+        return {}
+    reader = getattr(found.api, "mcp_server_names", None)
+    if reader is None:
+        return {}
+    try:
+        return dict(reader("pi", cwd=os.getcwd(), env=os.environ))
+    except (LookupError, OSError, TypeError, ValueError) as exc:
+        raise _Carry(f"Pi's registered MCP server names can't be read from turns ({exc})") \
+            from None
 
 
 def _global(manifest, rows, run, carried, records=()) -> list[Entry]:
@@ -465,13 +510,37 @@ def _get(doc, kind: str, key: list):
     return node
 
 
+#: The kinds whose text differs from what loadout wrote by line endings alone and is still
+#: loadout's: Windows editors and git's autocrlf turn LF into CRLF without the user
+#: changing the text.
+_LINE_TEXT_KINDS = ("global-block", "rules")
+
+
+def _holds(kind: str, found, written) -> bool:
+    """Whether what a file holds is what loadout wrote. A global block or Codex's rules
+    file that differs only in line endings is the same (`_LINE_TEXT_KINDS`)."""
+    if kind in _LINE_TEXT_KINDS and isinstance(found, str) and isinstance(written, str):
+        return found.replace("\r\n", "\n") == written.replace("\r\n", "\n")
+    return found == written
+
+
+def _newline(text: str) -> str:
+    """CRLF when every line of `text` ends so (a file a Windows editor or git's autocrlf
+    saved), else LF."""
+    breaks = text.count("\n")
+    return "\r\n" if breaks and text.count("\r\n") == breaks else "\n"
+
+
 def _set(doc, kind: str, key: list, value) -> None:
     if kind == "global-block":
+        # The block takes the file's line endings, so a file saved in CRLF stays so.
+        nl = _newline(doc.data)
+        value = value.replace("\r\n", "\n").replace("\n", nl)
         found = _block(doc.data)
         if found is None:
-            sep = "" if not doc.data or doc.data.endswith("\n\n") else (
-                "\n" if doc.data.endswith("\n") else "\n\n")
-            doc.data = doc.data + sep + value + "\n"
+            sep = "" if not doc.data or doc.data.endswith(nl * 2) else (
+                nl if doc.data.endswith(nl) else nl * 2)
+            doc.data = doc.data + sep + value + nl
         else:
             doc.data = doc.data[:found[0]] + value + doc.data[found[1]:]
         return
@@ -489,10 +558,13 @@ def _delete(doc, kind: str, key: list) -> None:
         found = _block(doc.data)
         if found is not None:
             start, end = found
-            if doc.data[end:end + 1] == "\n":
-                end += 1
-            doc.data = doc.data[:start].rstrip("\n") + (
-                "\n" if doc.data[:start].strip() else "") + doc.data[end:]
+            nl = _newline(doc.data)
+            if doc.data.startswith(nl, end):
+                end += len(nl)
+            head = doc.data[:start]
+            while head.endswith(nl):
+                head = head[:-len(nl)]
+            doc.data = head + (nl if head.strip() else "") + doc.data[end:]
         return
     if kind == "rules":
         doc.data = ""
@@ -606,6 +678,8 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
         run.notes.append("the global file is off: the manifest sets no [global] mode; "
                          "moxi loadout global mode MODE sets one")
     table, _ = place.harnesses()
+    table = dict(table)
+    table.setdefault("pi", None)
     records = [r for r in data.get("entries", []) if isinstance(r, dict)
                and r.get("kind") not in KEPT_ELSEWHERE]
     want, carried = wanted(manifest, loadout_dir, table, run, records)
@@ -683,7 +757,7 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
         path, last = ["hooks", key[0]] if key else [], list
     elif kind in MEMBERS:
         path, last = key[:-1], list
-    elif kind in ("opencode-permission", "opencode-mcp"):
+    elif kind in ("opencode-permission", "opencode-mcp", "pi-mcp"):
         path, last = key[:-1], dict
     else:
         return
@@ -771,7 +845,7 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
         return Action(e, rec, "add")
     found = _get(doc, e.kind, e.key)
     if rec is not None and found is not _MISSING:
-        if found == rec.get("written"):
+        if _holds(e.kind, found, rec.get("written")):
             old = rec.get("sent") if e.kind == "mcp" else rec.get("written")
             return Action(e, rec, "ok" if old == value else "update",
                           prior=rec.get("prior", False),
@@ -783,7 +857,7 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
                       "rewrites it")
     if found is _MISSING:
         return Action(e, rec, "add")
-    equal = _plain(found) == _plain(value) if e.kind == "mcp" else found == value
+    equal = _plain(found) == _plain(value) if e.kind == "mcp" else _holds(e.kind, found, value)
     if equal:
         return Action(e, rec, "ok", prior=_shared_prior(records, e))
     if claimed:
@@ -824,8 +898,9 @@ def _gone(r: dict, doc, records: list, used: set, *, claimed: bool, want=()) -> 
     found = _get(doc, kind, key)
     if found is _MISSING:
         return Action(None, r, "end")
-    if found == written or claimed:
-        return Action(None, r, "remove", over=found != written)
+    same = _holds(kind, found, written)
+    if same or claimed:
+        return Action(None, r, "remove", over=not same)
     how = " permissions:NAME@codex, NAME any permissions item," if kind == "rules" else ""
     return Action(None, r, "modified", f"edited since loadout wrote it; --replace{how} "
                   "removes it")

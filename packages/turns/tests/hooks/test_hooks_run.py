@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import io
 import json
+import signal
+import sys
 
 import pytest
 
@@ -309,6 +311,7 @@ def test_the_body_is_handed_an_empty_dict_when_the_stream_is_garbage():
     assert errors.wheres == ["read"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: no SIGALRM, so the hook kit arms no wall there")
 def test_the_body_can_derive_its_own_timeouts_from_what_is_left():
     """In the shape a caller uses it: inside `run`'s deadline, `remaining()` is a
     share of the hook's own wall, so a blocking call on the boot path stops needing its
@@ -349,3 +352,23 @@ def test_each_where_token_arrives_from_the_place_it_names(where, kwargs):
     assert run("SessionStart", body, out=Recorder(), on_error=seen, **kwargs,
                **extra) == 0
     assert seen.wheres == [where]
+
+
+# -- the hooks kit with no SIGALRM -----------------------------------------------------
+
+def test_run_arms_no_wall_and_reports_nothing_without_sigalrm(monkeypatch):
+    monkeypatch.delattr(signal, "SIGALRM", raising=False)
+    out = Recorder()
+    seen = Collector()
+    assert run("SessionStart", lambda d: "x", stream=io.StringIO("{}"),
+                       out=out, seconds=2.0, on_error=seen) == 0
+    assert seen.wheres == []
+    assert json.loads(out.text)["hookSpecificOutput"]["additionalContext"] == "x"
+
+
+def test_run_still_refuses_a_non_positive_bound_without_sigalrm(monkeypatch):
+    monkeypatch.delattr(signal, "SIGALRM", raising=False)
+    seen = Collector()
+    run("SessionStart", lambda d: "x", stream=io.StringIO("{}"), out=Recorder(),
+                seconds=0, on_error=seen)
+    assert seen.wheres == ["deadline"]

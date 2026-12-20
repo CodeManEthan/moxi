@@ -69,9 +69,29 @@ def test_a_parent_session_gets_the_fork_brief_and_skips_itself(monkeypatch):
     assert "--project" not in search_line
     assert "End of recall." not in text
     assert "your last message" not in text
-    assert "one single-quoted argument to moxi turns report" in text
-    assert "cannot contain an apostrophe" in text
+    report_text = " ".join(text.split())
+    assert "one double-quoted argument to moxi turns report" in report_text
+    assert "An apostrophe needs no escape" in report_text
+    assert ("Backslash-escape each backslash, dollar sign, backtick or double quote" in
+            report_text)
     assert "at most 8 tool calls" not in text
+
+
+@pytest.mark.parametrize("facts", [
+    Facts("why did the ingest stall", session="sess-parent", cwd="/work"),
+    Facts(caller_text="why did the ingest stall"),
+])
+def test_the_brief_says_how_a_claim_or_an_assumption_is_written(monkeypatch, facts):
+    monkeypatch.setattr("moxi_memory.labels.project_label", lambda cwd: "shop")
+    text = " ".join(recall_brief.recall(facts, search=FakeSearch({}),
+                                        places=no_notes).split())
+    assert ("Whenever you write about a claim or an assumption, quote the statement as it "
+            "was made, in its speaker's own words, then give the verdict and what is true, "
+            "with its source:") in text
+    assert ('Claim "the release hasn\'t shipped yet": false: version 2.3 shipped on March '
+            "4 [session <id>].") in text
+    assert ("Never restate the statement in other words with the verdict in front of it: "
+            "that can turn its sense around.") in text
 
 
 def test_the_project_scope_searches_with_project(monkeypatch):
@@ -85,6 +105,28 @@ def test_the_project_scope_searches_with_project(monkeypatch):
     assert "at most 3 points" in text
     assert "In this project" not in text
     assert "These search past" not in text
+
+
+def test_a_sessions_notes_dir_override_is_where_its_recall_reads_notes(
+        monkeypatch, tmp_path):
+    from moxi_memory import links
+
+    notes_api = types.SimpleNamespace(NOTES_DIR_ENV="MOXI_NOTES_DIR")
+    monkeypatch.setattr(links, "notes", lambda: links.Link(links.READY, notes_api))
+    monkeypatch.setenv("MOXI_NOTES_DIR", str(tmp_path))
+    asked = []
+
+    def places(cwd, override):
+        asked.append((cwd, override))
+        return None, None
+
+    recall_brief.recall(Facts("why did the ingest stall", session="s1", cwd="/work"),
+                        search=FakeSearch({}), places=places)
+    assert asked == [("/work", str(tmp_path))]
+    monkeypatch.delenv("MOXI_NOTES_DIR")
+    recall_brief.recall(Facts("why did the ingest stall", session="s1", cwd="/work"),
+                        search=FakeSearch({}), places=places)
+    assert asked[-1] == ("/work", None)
 
 
 def test_an_empty_prompt_and_caller_declines():
@@ -170,3 +212,41 @@ def test_memory_declares_the_recall_brief_builder():
         (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
     declared = pyproject["project"]["entry-points"]["moxi.launcher.briefs"]
     assert declared["memory.recall"] == "moxi_memory.recall_brief:recall"
+
+
+def test_a_firing_that_can_take_a_later_part_gets_the_brief_before_the_search(
+        monkeypatch):
+    monkeypatch.setattr("moxi_memory.labels.project_label", lambda cwd: "shop")
+    search = FakeSearch({"shop": [hit("other-1")], None: [hit("wide-1", project="farm")]})
+    facts = Facts("why did the ingest stall", session="sess-parent", cwd="/work")
+    whole = recall_brief.recall(facts, search=search, places=no_notes)
+    search.asked.clear()
+    facts.later_ok = True
+    first, later = recall_brief.recall(facts, search=search, places=no_notes)
+    assert search.asked == []
+    assert recall_brief.FIRST_SEARCH_LATER in first
+    assert "already run for you" not in first
+    assert "- session other-1" not in first
+    block = later()
+    assert search.asked
+    assert block.startswith("A first search of past sessions and notes, already run for "
+                            "you:\n<<<\nIn this project, shop:\n")
+    assert block.endswith("\n>>>")
+    assert "- session other-1" in block and "- session wide-1" in block
+    assert first.replace(recall_brief.FIRST_SEARCH_LATER, block) == whole
+
+
+def test_a_firing_with_nothing_to_search_gets_the_whole_brief_alone():
+    facts = Facts("ok go", session="sess-1")
+    facts.later_ok = True
+    text = recall_brief.recall(facts, search=FakeSearch({}), places=no_notes)
+    assert isinstance(text, str)
+    assert recall_brief.NO_KEYWORD in text
+
+
+def test_later_ok_must_be_true_itself():
+    facts = Facts("ingest lock stall", session="sess-1")
+    facts.later_ok = "yes"
+    text = recall_brief.recall(facts, search=FakeSearch({None: [hit("other-1")]}),
+                               places=no_notes)
+    assert isinstance(text, str) and "- session other-1" in text

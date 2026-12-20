@@ -6,19 +6,21 @@ from __future__ import annotations
 import calendar
 import dataclasses
 import os
+import shlex
 import time
 
 import pytest
+from moxi_dev.testing import time_settings
 
 from moxi_sessions import resume as resume_module
 from moxi_sessions.catalog import Catalog, Gathered
 from moxi_sessions.lists import (DAY_ROWS, EARLIER, FOUND, MORE_ROWS, RECENT, RECENT_ROWS,
                                  SUBAGENTS_MAX, UNDATED, list_work_dirs, list_sessions,
-                                 local_day, more_sessions, newest_sessions, open_session,
+                                 shown_day, more_sessions, newest_sessions, open_session,
                                  parse_position, position)
 from moxi_sessions.resume import resume
-from moxi_sessions.shape import CLAUDE, CODEX, OPENCODE
-from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
+from moxi_sessions.shape import CLAUDE, CODEX, OPENCODE, PI
+from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession
 
 HOUR = 3600.0
 DAY = 24 * HOUR
@@ -40,22 +42,15 @@ def tid(n: int) -> str:
     return f"0190c000-0000-7000-8000-{n:012x}"
 
 
-def set_zone(zone: str | None) -> None:
-    if zone is None:
-        os.environ.pop("TZ", None)
-    else:
-        os.environ["TZ"] = zone
-    time.tzset()
+def set_zone(zone: str) -> None:
+    time_settings(zone, "24-hour")
 
 
 @pytest.fixture(autouse=True)
 def zone():
-    """Every test runs in UTC unless it sets a zone; the process's own comes back
-    after."""
-    before = os.environ.get("TZ")
+    """Every test cuts days in UTC, the time settings' zone, unless it sets another."""
     set_zone("UTC")
-    yield set_zone
-    set_zone(before)
+    return set_zone
 
 
 @pytest.fixture
@@ -155,6 +150,23 @@ def test_a_work_dir_is_the_same_work_dir_with_or_without_a_slash_at_its_end(root
     work_dirs = {f["folder"]: f["count"] for f in list_work_dirs(catalog(roots))["folders"]}
     assert work_dirs == {"/work/proj-a": 4, "/work/proj-b": 1}
     assert listed(roots, work_dir="/work/proj-A")["total"] == 0     # nothing else is folded
+
+
+def test_a_work_dir_in_windows_form_drops_its_end_slashes(roots):
+    claude(roots, 1, NOW - 10, cwd="C:\\work\\proj-a")
+    claude(roots, 2, NOW - 20, cwd="C:\\work\\proj-a\\")
+    claude(roots, 3, NOW - 30, cwd="C:\\")
+    claude(roots, 4, NOW - 40, cwd="\\\\srv\\share\\proj-b")
+
+    assert listed(roots, work_dir="C:\\work\\proj-a")["total"] == 2
+    assert listed(roots, work_dir="C:\\work\\proj-a\\/")["total"] == 2
+    assert listed(roots, work_dir="C:\\")["total"] == 1
+    assert listed(roots, work_dir="\\\\srv\\share\\proj-b\\")["total"] == 1
+    assert listed(roots, work_dir="C:/work/proj-a")["total"] == 0   # nothing else is folded
+    assert ids(group(listed(roots, find="proj-b"), "found")["rows"]) == [sid(4)]
+    for relative in ("work\\proj-a", "C:work", "\\work\\proj-a"):
+        with pytest.raises(ValueError, match="absolute path"):
+            listed(roots, work_dir=relative)
 
 
 def test_a_harness_filter_leaves_the_harness_counts_as_they_were(roots):
@@ -458,7 +470,7 @@ def test_a_day_the_clocks_change_on_is_one_day(roots, zone):
     assert ids(group(answer, "2026-11-01")["rows"]) == [sid(2), sid(1)]
     assert ids(group(answer, "2026-11-02")["rows"]) == [sid(3)]
     assert ids(group(answer, "2026-03-08")["rows"]) == [sid(5), sid(4)]
-    assert local_day(utc(2026, 11, 2, 4, 59)) == "2026-11-01"
+    assert shown_day(utc(2026, 11, 2, 4, 59)) == "2026-11-01"
 
 
 def test_a_session_with_no_change_time_sorts_last_and_is_earlier(roots):
@@ -597,7 +609,7 @@ def paged(cat, first: dict, **asked) -> list[str]:
 
 def test_a_file_changing_while_a_days_main_rows_are_paged_is_not_answered_twice(roots):
     noon = NOW - 2 * DAY - 3 * HOUR                 # two days back, in UTC
-    day = local_day(noon)
+    day = shown_day(noon)
     files = {n: claude(roots, n, noon - n) for n in range(1, 51)}
     for n in range(51, 56):
         claude(roots, n, noon - n, program=True)
@@ -620,7 +632,7 @@ def test_a_file_changing_while_a_days_main_rows_are_paged_is_not_answered_twice(
 def test_a_file_changing_while_a_days_program_rows_are_paged_is_not_answered_twice(
         roots):
     noon = NOW - 2 * DAY - 3 * HOUR
-    day = local_day(noon)
+    day = shown_day(noon)
     claude(roots, 99, noon)
     files = {n: claude(roots, n, noon - n, program=True) for n in range(1, 51)}
     cat = catalog(roots)
@@ -635,9 +647,9 @@ def test_a_file_changing_while_a_days_program_rows_are_paged_is_not_answered_twi
     # A program's session is never recent: both are counted under the day they moved to.
     again = list_sessions(cat, recent_s=HOUR, now=NOW + 3)
     assert group(again, RECENT)["count"] == 0
-    assert group(again, local_day(NOW))["program"]["count"] == 2
+    assert group(again, shown_day(NOW))["program"]["count"] == 2
     assert group(again, day)["program"]["count"] == 48
-    moved = more_sessions(cat, group=local_day(NOW), kind="program", recent_s=HOUR,
+    moved = more_sessions(cat, group=shown_day(NOW), kind="program", recent_s=HOUR,
                           now=NOW + 3)
     assert ids(moved["rows"]) == [sid(40), sid(3)]
 
@@ -677,7 +689,7 @@ def test_a_file_changing_while_earlier_is_paged_is_in_no_later_day(roots):
     second = more_sessions(cat, group=EARLIER, before=first["before"], recent_s=HOUR,
                            now=NOW + 3)
 
-    days = [local_day(NOW - back * DAY) for back in range(8, 12)]
+    days = [shown_day(NOW - back * DAY) for back in range(8, 12)]
     assert earlier["count"] == 64
     assert [(g["key"], g["count"]) for g in first["groups"]] == [(days[0], 16),
                                                                  (days[1], 16)]
@@ -901,6 +913,8 @@ def test_each_harness_has_its_resume_command():
                                                     "folder": None}
     assert resume(OPENCODE, "ses_1", "/work/proj-a") == {
         "command": "opencode --session ses_1", "folder": "/work/proj-a"}
+    assert resume(PI, "abc", "/work/proj-a") == {"command": "pi --session abc",
+                                                 "folder": "/work/proj-a"}
 
 
 def test_an_id_a_shell_would_read_is_quoted():
@@ -912,6 +926,7 @@ def test_an_id_a_shell_would_read_is_quoted():
 def test_a_command_that_needs_the_sessions_dir_is_not_given_without_it(roots):
     assert resume(CLAUDE, "abc") is None and resume(CLAUDE, "abc", "") is None
     assert resume(OPENCODE, "ses_1") is None
+    assert resume(PI, "abc") is None and resume(PI, "abc", "") is None
     assert resume(CODEX, "abc") == {"command": "codex resume abc", "folder": None}
 
     silent = ClaudeTranscript(roots[CLAUDE], session_id=sid(1))
@@ -928,13 +943,67 @@ def test_a_command_that_needs_the_sessions_dir_is_not_given_without_it(roots):
     assert thread["resume"] == {"command": f"codex resume {tid(1)}", "folder": None}
 
 
-def test_a_harness_left_out_of_the_table_has_no_resume_command(roots, monkeypatch):
+def test_an_opened_pi_session_resumes_in_its_headers_work_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    root = tmp_path / "agent" / "sessions"
+    session = PiSession(root, session_id="pi-one", cwd="/work/proj-a", start=NOW - 60)
+    session.user("Do the thing.")
+    session.assistant("Done.")
+    session.write()
+    headless = PiSession(root, session_id="pi-two", cwd="/work/proj-b", start=NOW - 50)
+    del headless.header["cwd"]
+    headless.user("Do the thing.")
+    headless.write()
+    roots = {PI: root}
+
+    row = opened(roots, "pi-one", PI)
+    assert row["resume"] == {"command": "pi --session pi-one",
+                             "folder": "/work/proj-a"}
+    row = opened(roots, "pi-two", PI)
+    assert row["folder"] is None and row["resume"] is None
+
+
+def test_a_pi_session_pi_would_not_find_by_its_id_resumes_by_its_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    # Under a root of sessions' own, where Pi doesn't look for an id.
+    elsewhere = tmp_path / "kept runs"
+    session = PiSession(elsewhere, session_id="pi-one", cwd="/work/proj-a", start=NOW - 60)
+    session.user("Do the thing.")
+    session.write()
+
+    row = opened({PI: elsewhere}, "pi-one", PI)
+    assert row["resume"] == {"command": f"pi --session {shlex.quote(str(session.path))}",
+                             "folder": "/work/proj-a"}
+
+
+def test_a_pi_session_in_the_session_dir_pi_is_set_to_resumes_by_its_id(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    session = PiSession(tmp_path / "set", session_id="pi-one", cwd="/work/proj-a",
+                        start=NOW - 60)
+    session.user("Do the thing.")
+    session.write()
+    flat = session.path.parent
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(flat))
+    assert opened({PI: flat}, "pi-one", PI)["resume"]["command"] == "pi --session pi-one"
+    # The same file, with Pi set to look in another folder, is picked up by its path.
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "other"))
+    assert opened({PI: flat}, "pi-one", PI)["resume"]["command"] == (
+        f"pi --session {shlex.quote(str(session.path))}")
+
+
+def test_a_harness_left_out_of_the_table_is_rejected(roots, monkeypatch):
     monkeypatch.delitem(resume_module.LINES, CODEX)
     codex(roots, 1, NOW - 10)
 
-    assert resume(CODEX, "abc") is None
-    assert resume("other", "abc") is None
-    assert opened(roots, tid(1), CODEX)["resume"] is None
+    with pytest.raises(ValueError):
+        resume(CODEX, "abc")
+    with pytest.raises(ValueError):
+        resume("other", "abc")
+    with pytest.raises(ValueError):
+        opened(roots, tid(1), CODEX)
 
 
 # --- the sessions as one run ----------------------------------------------------------------
@@ -974,6 +1043,8 @@ def bare_home(tmp_path, monkeypatch):
     home = tmp_path / "bare-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    if os.name == "nt":
+        monkeypatch.setenv("USERPROFILE", str(home))
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
@@ -1010,8 +1081,9 @@ def test_a_root_that_failed_has_no_count_and_no_zero(roots, tmp_path):
     assert answer["unreadable"] is None
 
 
-not_root = pytest.mark.skipif(os.geteuid() == 0,
-                              reason="root lists a folder without permission")
+not_root = pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                              reason="Windows has no POSIX modes to take a read away with, "
+                                     "and root lists a folder without permission")
 
 
 @pytest.fixture

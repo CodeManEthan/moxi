@@ -28,7 +28,15 @@ the catalog's own:
              an optional `join`. A template holds `{value}` (the value as text), `{toml}`
              (the value as a TOML literal, a list whole) or `{cwd_toml}` (the launch's
              directory as a TOML string); a `join` puts a list's items in one token.
-    items    on a `list` row: "path" when each item is a path
+    items    on a `list` row: "path" when each item is a path, or "setting" when each
+             item is a `<key>=<value>` setting (`parse_setting`: a TOML dotted key,
+             where a quoted part stays one part, and a value read as a TOML value,
+             else as the bare string)
+    config_path
+             on a harness row with a composer of its own: the dotted path the row sets
+             in the one object its composer builds, its parts names or `<agent>` (the
+             `agent` row's value) or `<item>` (one item of the row's list). Only that
+             composer reads it; a plain harness's file takes none
     owned    the launcher sets the row itself; it is never offered, and a pass-through
              flag that spells it is refused
     posture  the row is part of the permission posture
@@ -40,9 +48,9 @@ the catalog's own:
     condition
              a condition on this system or the launch's harness that must hold for the
              row to be offered, by name (`CONDITIONS`): `cache-timer`, cache's timer
-             asks about the harness's sessions and can read a session's environment here;
+             asks about the harness's sessions;
              `profile-dir`, the selected harness publishes a profile variable;
-             `slots-here`, tmux slots run here; `usage-state-home`, usage publishes its
+             `slots-here`, slots run here; `usage-state-home`, usage publishes its
              state-home variable
     retired_values
              on an `enum` row: a table from each value the row no longer takes to what
@@ -78,8 +86,6 @@ and `COMMANDS` are read from them. Its other fields, each optional:
     composer     "plain" for the general composer (`compose/plain.py`), which composes
                  the harness from this file alone; absent for a harness with its own
     command      the program a plain launch runs, required with `composer = "plain"`
-    launched_by  "anyone" (the default) or "person": whether only the person may start
-                 the harness's launches
     links        the Moxi modules the harness's launches use; a launch of it composes as
                  if no other were installed, so a launcher row that `requires` another is
                  not offered for it (`Row.unoffered`). Absent: every module
@@ -87,20 +93,61 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  false any flag passed on is refused (`NoPassthrough`), and
                  `[defaults] extra_flags` is left out of the harness's launches
     env_remove   environment names taken out of the child's environment, after the scrub
-    reads        the folders the harness reads skills, rules, hooks or settings from:
-                 `~/...` for the account's, a bare relative path for a project's
+    search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
+                 the harness's own installers use, tried in order after `PATH` for a
+                 launch or a sign-in read asked from another machine (`targets.locate`)
+    signin       `[catalog.signin]`: how its sign-in is read (`signin`): `status`, the
+                 status command's arguments after the found command; `login`, what the
+                 user runs to sign in; `env`, the harness's own sign-in names in the
+                 environment; `model_flag`, the flag the status command takes the
+                 launch's model with; and `[catalog.signin.keychain]`, per system, the
+                 name of the keychain item that holds the sign-in there
+    traits       `[catalog.traits]`: what the launcher does with the harness's launched
+                 session, its comms name and its first turn's command line (`TRAITS`,
+                 `traits`). Each key takes one of its values, and an absent key, or an
+                 absent table, takes the first, which is a plain harness's answer. A plain
+                 harness's file takes no table: the launcher reaches nothing of its
+                 sessions. The keys:
+                   agents        whether a directed wait reads the session's agents list
+                                 as well as its open turn
+                   batch_prompt  whether its first turn may ride the command line of a
+                                 command found as a Windows batch file
+                   cache         whether the launcher reads its prompt cache and its
+                                 transcript
+                   fork          whether the launcher forks its sessions
+                   identity      whether its launches carry a comms name: `none`; `own`,
+                                 bound in the harness's own session; `wrapper`, bound
+                                 through comms' wrapper for it
+                   resume        whether the launcher resumes its sessions, and park parks
+                                 its slots
+                   turns         whether turns reads the launched session, and how it is
+                                 found: `none`; `session-id`, by the session id the
+                                 launcher mints; `host`, by the pid of turns' host process
+                                 for the harness
+    trust        `[catalog.trust]`: how a plain harness settles a slot launch's folder
+                 trust: `flag`, the session-only settings flag; `key`, the saved settings
+                 list holding trusted folders; `saved`, the saved settings file read but
+                 never written; optional `git`, read rules for a linked worktree's git
+                 folders; and optional `quiet`, session-only values for unattended slots
 
 A plain harness's mode tables also take `args` (the words after the command), `targets`
 (the launch targets that compose in the mode, each in one mode), `target_values` (row
 values the mode always sets for one target), `prompt` (where the first turn goes: `argv`,
-the first word after `args`; `file`, a run file whose path follows `prompt_flag`; absent,
-the mode takes none) and `prompt_flag`.
+the first word after `args`; `flag`, the word after `prompt_flag`; `file`, a run file
+whose path follows `prompt_flag`; absent, the mode takes none), `prompt_flag` and
+`compaction_off`: what a launch in the mode adds while the launcher's
+`compaction.enabled` is off, `args` (words after the rows) and `env` (names set in the
+child's environment), when the harness has a per-run control for its automatic
+compaction. A mode without one launches with a warning instead. A harness with its own
+composer takes `compaction_off` too, beside `words`, and its composer reads it.
 
 What this module gives the rest of the launcher:
 
 - `load(harness)` and `launcher()`: the parsed catalogs, checked when read; `offered(...)`
   the rows a user may set on this install, for a harness when one is named; `plain`,
-  `linked` and `passes_on`, what a harness's `[catalog]` table says of its launches.
+  `linked` and `passes_on`, what a harness's `[catalog]` table says of its launches;
+  `traits`, what the launcher does with a harness's launched session, and
+  `not_reached(harness, act)`, the refusal of an act a trait doesn't allow.
 - `forked(harness, values)`: a fork's values from its parent's, by each row's `fork`
   class.
 - `refuse_values(harness, values, chosen=...)`: the rules between a launch's values that
@@ -141,7 +188,16 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity")
+HARNESSES = (
+    "antigravity",
+    "claude",
+    "codex",
+    "copilot",
+    "grok",
+    "muse",
+    "opencode",
+    "pi",
+)
 
 
 class _FromFiles(Mapping):
@@ -190,7 +246,8 @@ TAKES_POLICY = "takes_policy_directors"
 #: (`--always-approve`, and its hidden `--yolo`) or add an allow rule (`--allow`, and the
 #: hidden `--allowedTools` and `--allowed-tools`), each what its permission mode sets.
 #: Muse's `--yolo` turns approval and the sandbox off and trusts the folder; it stands
-#: in for `disable_approval`.
+#: in for `disable_approval`. OpenCode reads its hidden `--yolo` and
+#: `--dangerously-skip-permissions` as `--auto`, which `auto_approve` spells.
 POSTURE_FLAGS = {
     "claude": {"--dangerously-skip-permissions": "permission_mode",
                "--allow-dangerously-skip-permissions": "permission_mode"},
@@ -205,13 +262,41 @@ POSTURE_FLAGS = {
              "--allowedTools": "permission_mode",
              "--allowed-tools": "permission_mode"},
     "muse": {"--yolo": "disable_approval"},
+    "opencode": {"--dangerously-skip-permissions": "auto_approve",
+                 "--yolo": "auto_approve"},
 }
-#: Flags of turns' Codex host that a launch never passes on, though the host takes them,
-#: each with what to do instead. A thread is resumed only through the launcher's own
-#: resume, which adds `--resume` itself, and forked only through its fork, which adds
-#: `--fork`; a launch always
-#: runs the Codex window; an options file can set the sandbox where the posture check
-#: can't see it; and the launcher gives the seat's instructions itself.
+#: Passed-on flags the launcher cannot judge: what one does depends on content supplied
+#: with it, on what the person's own configuration holds, or on something its help speaks
+#: of and nobody has tried. Such a flag passes only where the launch allows words the
+#: launcher cannot judge, and each one it lets through is named with that reason.
+UNJUDGED_FLAGS = {
+    "claude": {
+        "--agents", "--plugin-url", "--print", "--restricted", "--safe-mode",
+        "--setting-sources", "-p",
+    },
+    "codex": {
+        "--dangerously-bypass-hook-trust", "--disable", "--enable", "--ignore-rules",
+        "--ignore-user-config", "--search", "--trust",
+    },
+    "grok": {
+        "--agents", "--tools",
+    },
+    "muse": {
+        "--agents", "--enable-shell-tool",
+    },
+}
+#: Flags a launch never passes on, though the harness's command takes them, per harness,
+#: each with what to do instead; `HELD_OWNERS` names whose flags they are. Of turns'
+#: Codex host: a thread is resumed only through the launcher's own resume, which adds
+#: `--resume` itself, and forked only through its fork, which adds `--fork`; a launch
+#: always runs the Codex window; an options file can set the sandbox where the posture
+#: check can't see it; and the launcher gives the seat's instructions itself. Of
+#: OpenCode: `--pure` loads no plugin, so turns' guards would not run; where a server
+#: listens and who may reach it are turns' host's; a session is resumed and forked only
+#: through the launcher's resume and fork; and the launch's directory is the launcher's.
+#: Of Pi: a session is resumed, forked and kept only through the launcher; turns'
+#: extension must load; the agent folder is the environment's `PI_CODING_AGENT_DIR`;
+#: the output mode is the composer's; and folder trust is settled by the launcher.
 HELD_FLAGS = {
     "codex": {
         "--resume": "resume a past session with moxi launcher resume",
@@ -222,6 +307,438 @@ HELD_FLAGS = {
                           "--config",
         "--instructions-file": "give the seat's instructions with the launcher's own "
                                "--instructions-file, before any --",
+    },
+    "opencode": {
+        "--attach": "a launch starts its own OpenCode; leave --attach out",
+        "--continue": "resume a past session with moxi launcher resume",
+        "--cors": "who may reach OpenCode's server is turns' host's; leave --cors out",
+        "--fork": "fork a session with moxi launcher fork",
+        "--hostname": "where OpenCode's server listens is turns' host's; leave --hostname "
+                      "out",
+        "--mdns": "where OpenCode's server listens is turns' host's; leave --mdns out",
+        "--mdns-domain": "where OpenCode's server listens is turns' host's; leave "
+                         "--mdns-domain out",
+        "--password": "who may reach OpenCode's server is turns' host's; leave --password "
+                      "out",
+        "--port": "where OpenCode's server listens is turns' host's; leave --port out",
+        "--pure": "it loads no plugin, so turns' guards would not run; leave --pure out",
+        "--session": "resume a past session with moxi launcher resume",
+        "--username": "who may reach OpenCode's server is turns' host's; leave --username "
+                      "out",
+        "-c": "resume a past session with moxi launcher resume",
+        "-p": "who may reach OpenCode's server is turns' host's; leave -p out",
+        "-s": "resume a past session with moxi launcher resume",
+        "-u": "who may reach OpenCode's server is turns' host's; leave -u out",
+    },
+    "pi": {
+        "--agent-dir": "Pi's agent folder is the environment's PI_CODING_AGENT_DIR; set "
+                       "that in place of --agent-dir",
+        "--approve": "the launcher settles the folder's trust; leave --approve out",
+        "--continue": "resume a past session with moxi launcher resume",
+        "--export": "a launch runs a session; export one with pi --export outside a launch",
+        "--fork": "fork a session with moxi launcher fork",
+        "--mode": "the launch's output mode is the launcher's; leave --mode out",
+        "--no-approve": "the launcher settles the folder's trust; leave --no-approve out",
+        "--no-extensions": "turns' extension must load; leave --no-extensions out",
+        "--no-session": "a launch keeps its session, which resume and fork read; leave "
+                        "--no-session out",
+        "--resume": "resume a past session with moxi launcher resume",
+        "--session": "resume a past session with moxi launcher resume",
+        "-a": "the launcher settles the folder's trust; leave -a out",
+        "-c": "resume a past session with moxi launcher resume",
+        "-na": "the launcher settles the folder's trust; leave -na out",
+        "-ne": "turns' extension must load; leave -ne out",
+        "-r": "resume a past session with moxi launcher resume",
+    },
+}
+#: Whose flags each harness's `HELD_FLAGS` are, as a refusal names them.
+HELD_OWNERS = {"codex": "turns' Codex host", "opencode": "OpenCode", "pi": "Pi"}
+#: OpenCode 1.19.5's yargs aliases across the root, TUI and `run` commands. Its parser
+#: enables boolean negation, camel-case expansion, dot notation, short-option groups and
+#: number parsing, and the command enables `populate--`; every other parser setting is
+#: the yargs default. `_flag_keys` handles the four settings and aliases that can add or
+#: change keys. `_first_word` handles option types, number parsing and `populate--`.
+OPENCODE_YARGS_ALIASES = {
+    "c": "continue",
+    "f": "file",
+    "h": "help",
+    "i": "interactive",
+    "m": "model",
+    "p": "password",
+    "s": "session",
+    "u": "username",
+    "v": "version",
+}
+
+#: How a flag with no catalog row takes values when it is passed on. Each entry was
+#: read from the installed command's help and checked against its parser. An absent flag
+#: stays unknown: the pass-through walk never guesses that it takes a value. Copilot and
+#: Pi have no entries because neither command was installed for the check.
+PASSTHROUGH_FLAG_CLASSES = {
+    "claude": {
+        "--agents": "one",
+        "--allow-account-switch": "none",
+        "--allow-dangerously-skip-permissions": "none",
+        "--append-system-prompt": "one",
+        "--autocompact": "one",
+        "--ax-screen-reader": "none",
+        "--background": "none",
+        "--bare": "none",
+        "--betas": "several",
+        "--bg": "none",
+        "--brief": "none",
+        "--chrome": "none",
+        "--cloud": "optional",
+        "--continue": "none",
+        "--dangerously-skip-permissions": "none",
+        "--debug": "optional",
+        "--debug-file": "one",
+        "--desktop": "none",
+        "--disable-slash-commands": "none",
+        "--environment": "one",
+        "--exclude-dynamic-system-prompt-sections": "none",
+        "--fallback-model": "one",
+        "--file": "several",
+        "--fork-session": "none",
+        "--forward-subagent-text": "none",
+        "--from-pr": "optional",
+        "--help": "none",
+        "--ide": "none",
+        "--include-hook-events": "none",
+        "--include-partial-messages": "none",
+        "--input-format": "one",
+        "--json-schema": "one",
+        "--no-chrome": "none",
+        "--no-session-persistence": "none",
+        "--output-format": "one",
+        "--permission-prompts": "one",
+        "--plugin-url": "one",
+        "--print": "none",
+        "--prompt-suggestions": "optional",
+        "--remote-control-session-name-prefix": "one",
+        "--replay-user-messages": "none",
+        "--restricted": "none",
+        "--safe-mode": "none",
+        "--setting-sources": "one",
+        "--system-prompt": "one",
+        "--system-prompt-snapshot": "one",
+        "--teleport": "optional",
+        "--tmux": "none",
+        "--verbose": "none",
+        "--version": "none",
+        "--worktree": "optional",
+        "-c": "none",
+        "-d": "optional",
+        "-h": "none",
+        "-p": "none",
+        "-v": "none",
+        "-w": "optional",
+    },
+    "codex": {
+        "--approve-for-me": "none",
+        "--color": "one",
+        "--dangerously-bypass-approvals-and-sandbox": "none",
+        "--dangerously-bypass-hook-trust": "none",
+        "--disable": "one",
+        "--enable": "one",
+        "--ephemeral": "none",
+        "--help": "none",
+        "--ignore-rules": "none",
+        "--ignore-user-config": "none",
+        "--image": "several",
+        "--json": "none",
+        "--local-provider": "one",
+        "--no-alt-screen": "none",
+        "--oss": "none",
+        "--output-last-message": "one",
+        "--output-schema": "one",
+        "--remote": "one",
+        "--remote-auth-token-env": "one",
+        "--strict-config": "none",
+        "--thread-source": "one",
+        "--trust": "none",
+        "--version": "none",
+        "-V": "none",
+        "-h": "none",
+        "-i": "several",
+        "-o": "one",
+    },
+    "copilot": {},
+    "grok": {
+        "--agent": "one",
+        "--agents": "one",
+        "--allow": "one",
+        "--allowed-tools": "one",
+        "--allowedTools": "one",
+        "--always-approve": "none",
+        "--continue": "none",
+        "--debug": "none",
+        "--debug-file": "one",
+        "--deny": "one",
+        "--disable-web-search": "none",
+        "--disallowedTools": "one",
+        "--fork-session": "none",
+        "--fullscreen": "none",
+        "--help": "none",
+        "--include-partial-messages": "none",
+        "--json-schema": "one",
+        "--leader-socket": "one",
+        "--memory-flush": "none",
+        "--no-alt-screen": "none",
+        "--no-plan": "none",
+        "--oauth": "none",
+        "--prompt-file": "prompt",
+        "--prompt-json": "prompt",
+        "--ref": "one",
+        "--restore-code": "none",
+        "--resume": "optional",
+        "--rules": "one",
+        "--session-id": "one",
+        "--single": "prompt",
+        "--system-prompt": "one",
+        "--system-prompt-file": "one",
+        "--system-prompt-override": "one",
+        "--tools": "one",
+        "--verbatim": "none",
+        "--version": "none",
+        "--worktree": "optional",
+        "--worktree-ref": "one",
+        "--yolo": "none",
+        "-c": "none",
+        "-h": "none",
+        "-p": "prompt",
+        "-r": "optional",
+        "-s": "one",
+        "-v": "none",
+        "-w": "optional",
+    },
+    "muse": {
+        "--agents": "one",
+        "--allow-workspace-switch": "none",
+        "--api-key-stdin": "none",
+        "--base-url": "one",
+        "--context-compaction-hard-threshold": "one",
+        "--context-compaction-soft-threshold": "one",
+        "--context-compaction-strategy": "one",
+        "--contributor-mode": "one",
+        "--disable-reminders": "none",
+        "--disable-shell": "none",
+        "--disable-web-tools": "none",
+        "--disable-write": "none",
+        "--echo-delay-ms": "one",
+        "--enable-shell-tool": "none",
+        "--help": "none",
+        "--image": "one",
+        "--list-models": "none",
+        "--max-tool-output-bytes": "one",
+        "--no-foreign-personal-context": "none",
+        "--no-parallel-tool-calls": "none",
+        "--no-session-log": "none",
+        "--output-schema": "one",
+        "--parallel-tool-calls": "none",
+        "--preset": "one",
+        "--prompt-file": "prompt",
+        "--provider": "one",
+        "--session-id": "one",
+        "--subagent-worktree-isolation": "none",
+        "--user-input-auto-resolve": "none",
+        "--version": "none",
+        "--workspace": "one",
+        "--worktree": "optional",
+        "--worktree-base": "one",
+        "--worktree-existing": "one",
+        "--yolo": "none",
+        "-V": "none",
+        "-h": "none",
+        "-w": "optional",
+    },
+    "opencode": {
+        "--attach": "one",
+        "--command": "prompt",
+        "--continue": "none",
+        "--cors": "several",
+        "--dangerously-skip-permissions": "none",
+        "--dir": "one",
+        "--file": "several",
+        "--fork": "none",
+        "--help": "none",
+        "--hostname": "one",
+        "--interactive": "none",
+        "--log-level": "one",
+        "--mdns": "none",
+        "--mdns-domain": "one",
+        "--mini": "none",
+        "--no-replay": "none",
+        "--password": "one",
+        "--port": "one",
+        "--print-logs": "none",
+        "--prompt": "prompt",
+        "--pure": "none",
+        "--replay-limit": "one",
+        "--session": "one",
+        "--thinking": "none",
+        "--username": "one",
+        "--version": "none",
+        "--yolo": "none",
+        "-c": "none",
+        "-f": "several",
+        "-h": "none",
+        "-i": "none",
+        "-p": "one",
+        "-s": "one",
+        "-u": "one",
+        "-v": "none",
+    },
+    "pi": {},
+}
+
+#: Why each flag of `PASSTHROUGH_FLAG_CLASSES` passes on, per harness, by one of three
+#: reasons. `tried`: the installed harness was run with it against a scripted model, and
+#: a call it asks about was still asked about. `narrows`: its help says that it only
+#: denies, narrows, names or logs something. `silent`: its help says nothing of asking.
+#: A flag of the table in none of them, in no row and in no table of refused flags is one
+#: the launcher cannot judge (`_unreasoned`).
+PASSTHROUGH_REASONS = {
+    "claude": {
+        "tried": frozenset({
+            "--bare", "--permission-prompts",
+        }),
+        "narrows": frozenset({
+            "--background", "--bg", "--brief", "--debug", "--forward-subagent-text",
+            "--include-hook-events", "--verbose", "-d",
+        }),
+        "silent": frozenset({
+            "--allow-account-switch", "--append-system-prompt", "--autocompact",
+            "--ax-screen-reader", "--betas", "--chrome", "--cloud", "--continue",
+            "--debug-file", "--desktop", "--disable-slash-commands", "--environment",
+            "--exclude-dynamic-system-prompt-sections", "--fallback-model", "--file",
+            "--fork-session", "--from-pr", "--help", "--ide",
+            "--include-partial-messages", "--input-format", "--json-schema",
+            "--no-chrome", "--no-session-persistence", "--output-format",
+            "--prompt-suggestions", "--remote-control-session-name-prefix",
+            "--replay-user-messages", "--system-prompt", "--system-prompt-snapshot",
+            "--teleport", "--tmux", "--version", "--worktree", "-c", "-h", "-v", "-w",
+        }),
+    },
+    "codex": {
+        "tried": frozenset(),
+        "narrows": frozenset({
+            "--color", "--local-provider", "--output-last-message", "--strict-config",
+            "-o",
+        }),
+        "silent": frozenset({
+            "--ephemeral", "--help", "--image", "--json", "--no-alt-screen", "--oss",
+            "--output-schema", "--remote", "--remote-auth-token-env", "--thread-source",
+            "--version", "-V", "-h", "-i",
+        }),
+    },
+    "grok": {
+        "tried": frozenset({
+            "--agent", "--rules", "--system-prompt", "--system-prompt-file",
+            "--system-prompt-override",
+        }),
+        "narrows": frozenset({
+            "--deny", "--disable-web-search", "--disallowedTools",
+        }),
+        "silent": frozenset({
+            "--continue", "--debug", "--debug-file", "--fork-session", "--fullscreen",
+            "--help", "--include-partial-messages", "--json-schema", "--leader-socket",
+            "--memory-flush", "--no-alt-screen", "--no-plan", "--oauth", "--ref",
+            "--restore-code", "--resume", "--session-id", "--verbatim", "--version",
+            "--worktree", "--worktree-ref", "-c", "-h", "-r", "-s", "-v", "-w",
+        }),
+    },
+    "muse": {
+        "tried": frozenset({
+            "--user-input-auto-resolve", "--workspace",
+        }),
+        "narrows": frozenset({
+            "--disable-reminders", "--disable-shell", "--disable-web-tools",
+            "--disable-write", "--max-tool-output-bytes",
+            "--no-foreign-personal-context", "--no-parallel-tool-calls",
+            "--parallel-tool-calls", "--subagent-worktree-isolation",
+        }),
+        "silent": frozenset({
+            "--allow-workspace-switch", "--api-key-stdin", "--base-url",
+            "--context-compaction-hard-threshold",
+            "--context-compaction-soft-threshold", "--context-compaction-strategy",
+            "--contributor-mode", "--echo-delay-ms", "--help", "--image",
+            "--list-models", "--no-session-log", "--output-schema", "--preset",
+            "--provider", "--session-id", "--version", "--worktree", "--worktree-base",
+            "--worktree-existing", "-V", "-h", "-w",
+        }),
+    },
+    "opencode": {
+        "tried": frozenset(),
+        "narrows": frozenset(),
+        "silent": frozenset({
+            "--file", "--help", "--interactive", "--log-level", "--mini", "--no-replay",
+            "--print-logs", "--replay-limit", "--thinking", "--version", "-f", "-h",
+            "-i", "-v",
+        }),
+    },
+}
+
+PASSTHROUGH_CLASSES = frozenset({"none", "one", "optional", "prompt", "several"})
+
+
+@dataclass(frozen=True)
+class PassthroughIssue:
+    """One span the pass-through walk cannot hand to a harness: `prompt` when the
+    harness reads it as the first turn, `unclear` when its place cannot be known, or
+    `separator` for a second `--`. `start` and `stop` index the original words."""
+
+    start: int
+    stop: int
+    reason: str
+    word: str
+    flag: str | None = None
+
+
+@dataclass(frozen=True)
+class Positionals:
+    """What a mode's command reads its first word that is no flag and no flag's value
+    as: a subcommand when the word names one, else the project folder it starts in.
+    `switches` are the exact flags yargs knows are boolean: the word after any other flag
+    is that flag's value, as is `true` or `false` after a switch, and a `--no-` flag takes
+    none. The command reads no word after a `--`.
+    `commands` are the subcommands a launch passes on; `held` the ones it never passes
+    on, each with what to do instead; `project` what to do instead of any other word."""
+
+    switches: frozenset[str]
+    commands: frozenset[str]
+    held: Mapping[str, str]
+    project: str
+
+
+#: The first word a mode's command reads as a subcommand or its project folder, per
+#: harness and mode (`Positionals`). OpenCode's TUI (`opencode [project]`) does: a word
+#: passed on would start it in another folder, start OpenCode's server or attach to one,
+#: which its `HELD_FLAGS` --dir, --port and --attach are held for. Its `run` reads every
+#: such word as the message's.
+HELD_POSITIONALS = {
+    "opencode": {
+        "interactive": Positionals(
+            switches=frozenset({
+                "--auto", "--continue", "--dangerously-skip-permissions",
+                "--dangerouslySkipPermissions", "--demo", "--fork", "--help", "--mdns",
+                "--mini", "--no-replay", "--noReplay", "--print-logs", "--printLogs",
+                "--pure", "--replay", "--version", "--yolo", "-c", "-h", "-v",
+            }),
+            commands=frozenset({
+                "acp", "agent", "auth", "completion", "db", "debug", "export", "github",
+                "import", "mcp", "models", "plug", "plugin", "pr", "providers",
+                "session", "stats", "uninstall", "upgrade",
+            }),
+            held={
+                "attach": "a launch starts its own OpenCode; leave attach out",
+                "run": "a launch chooses OpenCode's command from its target; leave run out",
+                "serve": "where OpenCode's server listens is turns' host's; leave serve "
+                         "out",
+                "web": "where OpenCode's server listens is turns' host's; leave web out",
+            },
+            project="the launch's directory is the launcher's; launch with --cwd",
+        ),
     },
 }
 #: Values of a flag a launch never passes on, per harness, though the harness takes the
@@ -260,19 +777,55 @@ POSTURE_KEYS = {
     "muse": (("-c", "--config"), {"permissions.*": "permission_profile",
                                      "approval*": "approval_mode",
                                      "sandbox*": "disable_sandbox"}),
+    "opencode": ((), {"permission": "permission", "tools": "permission",
+                      "permission.*": "permission", "tools.*": "permission",
+                      "agent.*.permission": "permission",
+                      "agent.*.tools": "permission"}),
+}
+#: The config-object paths a flag row sets besides its flag, per harness, each path
+#: with the row that sets it: a `config` item at one of these paths is refused naming
+#: that row (`refuse_config_keys`). OpenCode's `model` row also sets each agent's
+#: model, and its `agent` row sets the object's `default_agent`.
+CONFIG_ROW_PATHS = {
+    "opencode": {"model": (("model",), ("agent", "*", "model")),
+                 "agent": (("default_agent",),)},
+}
+#: The config-object keys an owner sets, per harness, each with the owner's words:
+#: a `config` item at one is refused naming the owner. OpenCode's are its compaction
+#: setting (the launcher's one setting, never a per-launch key), turns' plugin load
+#: and turns' host's server.
+CONFIG_OWNED_KEYS = {
+    "opencode": {"compaction": "the launcher's compaction setting",
+                 "plugin": "turns' plugin load",
+                 "server": "turns' host's server"},
 }
 #: Claude's `--settings` (a file or a JSON string) takes a `permissions` table whose
-#: entries set what these posture rows set. A JSON string holding one is refused like the
-#: row; a file is not read here.
+#: entries set what these posture rows set. Settings holding one are refused like the
+#: row, in a text as in a file (`read_settings`).
 SETTINGS_FLAG = "--settings"
 POSTURE_SETTINGS = {"claude": {"defaultMode": "permission_mode", "allow": "allowed_tools",
                                "deny": "disallowed_tools"}}
+#: Settings keys the launcher knows and knows nothing in that turns asking off, judged
+#: key by key wherever settings are given, as a text or in a file. A key in neither
+#: this set nor `SETTINGS_UNJUDGED` is one the launcher cannot judge either, so a
+#: newer key is treated the same way until the table knows it.
+SETTINGS_KNOWN = frozenset({
+    "alwaysThinkingEnabled", "apiKeyHelper", "cleanupPeriodDays", "editorMode",
+    "env", "includeCoAuthoredBy", "language", "model", "outputStyle",
+    "respectGitignore", "theme", "verbose",
+})
+#: Settings keys whose value is supplied content of its own, so what it does depends
+#: on that content and the launcher cannot judge it from the key alone.
+SETTINGS_UNJUDGED = frozenset({"hooks", "sandbox"})
+#: Keys under a settings `permissions` table the launcher knows and knows nothing in
+#: that turns asking off.
+SETTINGS_PERMISSIONS_KNOWN = frozenset({"additionalDirectories"})
 
 TYPES = ("bool", "int", "float", "string", "enum", "path", "list")
 KEY_FIELDS = ("type", "default", "doc", "values", "env", "retired")
 OWN_FIELDS = ("flag", "aliases", "repeatable", "optional_value", "variadic", "modes",
-              "items", "owned", "posture", "since", "hidden", "requires", "condition",
-              "when", "offered_with", "fork", "retired_values", "unset")
+              "items", "config_path", "owned", "posture", "since", "hidden", "requires",
+              "condition", "when", "offered_with", "fork", "retired_values", "unset")
 #: What the browser's launch options read of a row: where it is drawn, what it is called,
 #: which of its values can hurt, and what it needs to be drawn or typed.
 PANEL_FIELDS = ("group", "sub", "label", "danger", "carry", "shown_with", "typed_with")
@@ -284,8 +837,9 @@ GROUPS = ("model", "access", "tools", "seat", "runs-in", "lifecycle", "config")
 FORK_CLASSES = ("copy", "drop", "own")
 #: The fields of one value's table under `when`.
 WHEN_FIELDS = ("requires", "condition", "target", "refused", "hint")
-#: The harnesses whose sessions cache's timer asks about: it keeps clock records for
-#: Claude sessions only, so a row that rides its asks is offered for Claude alone.
+#: The harnesses whose sessions cache's timer asks about when cache does not say
+#: (`cache_timed`): a cache that publishes no `TIMED_HARNESSES` keeps clock records for
+#: Claude sessions only.
 CACHE_TIMED = ("claude",)
 SPELLING_FIELDS = ("flag", "value", "join")
 PLACEHOLDERS = ("{value}", "{toml}", "{cwd_toml}")
@@ -380,12 +934,120 @@ class PostureFlag(Owned):
 
 
 class HeldFlag(Owned):
-    """A flag of turns' Codex host that a launch never passes on (`HELD_FLAGS`)."""
+    """A flag of a harness's command that a launch never passes on (`HELD_FLAGS`), named
+    as the harness's `HELD_OWNERS` entry names it."""
 
-    def __init__(self, token: str, hint: str):
+    def __init__(self, token: str, hint: str, harness: str = "codex"):
         self.token = token
-        Refused.__init__(self, None, f"{token} is a flag of turns' Codex host that a launch "
-                                     "does not pass on", hint)
+        Refused.__init__(self, None, f"{token} is a flag of {HELD_OWNERS[harness]} that a "
+                                     "launch does not pass on", hint)
+
+
+class UnclassifiedFlag(Owned):
+    """An OpenCode flag form whose yargs keys the launcher cannot classify safely."""
+
+    def __init__(self, token: str):
+        self.token = token
+        Refused.__init__(self, None,
+                         f"{token} uses an OpenCode flag form the launcher cannot classify",
+                         "spell the option as a long flag or one short letter")
+
+
+class UnjudgedFlag(Refused):
+    """A passed-on word the launcher cannot judge from what it knows of it."""
+
+    code = "passed-prompt"
+
+    def __init__(self, token: str, source: str = "the API", *,
+                 allow_off_posture: bool = True, unread: "Settings | None" = None):
+        self.token = token
+        if unread is not None:
+            # `--off-posture` opens nothing here: the launch has no settings to write.
+            Refused.__init__(self, EXTRA, f"{unread.problem} (from {source})",
+                             unread_hint(unread.value))
+            return
+        hint = ("leave it out, or add --off-posture to pass a word Moxi does not know"
+                if allow_off_posture else
+                "leave it out of [defaults]; set it on the launches that need it instead")
+        Refused.__init__(
+            self, EXTRA,
+            f"the word {_shown_passed_word(token)} from {source} is one Moxi "
+            "does not know",
+            hint)
+
+
+class HeldPositional(Owned):
+    """A word passed on that a mode's command would read as a subcommand a launch never
+    passes on, or as the project folder it starts in (`HELD_POSITIONALS`)."""
+
+    def __init__(self, token: str, harness: str, mode: str):
+        self.token = token
+        words = HELD_POSITIONALS[harness][mode]
+        owner = HELD_OWNERS[harness]
+        if token in words.held:
+            problem = f"{token} is a command of {owner} that a launch does not pass on"
+            hint = words.held[token]
+        else:
+            problem = (f"{token} would be the project folder {owner} starts in, which a "
+                       "launch does not pass on")
+            hint = words.project
+        Refused.__init__(self, None, problem, hint)
+
+
+def _shown_passed_word(word: str) -> str:
+    """A passed word for a refusal: control characters removed and at most 80
+    characters, quoted so an empty word is visible."""
+    clean = "".join(char for char in word if char.isprintable())[:80]
+    return repr(clean)
+
+
+class PassedPrompt(Refused):
+    """A passed word the harness reads as its prompt, or whose place is unclear."""
+
+    code = "passed-prompt"
+
+    def __init__(self, harness: str, issue: PassthroughIssue, source: str,
+                 rewritten: str | None = None,
+                 issues: Sequence[PassthroughIssue] = ()):
+        self.harness = harness
+        self.issue = issue
+        self.issues = tuple(issues) or (issue,)
+        self.source = source
+        self.rewritten = rewritten
+        shown = _shown_passed_word(issue.word)
+        if len(self.issues) > 1:
+            named = "; ".join(
+                f"the word {_shown_passed_word(one.word)} from {source}"
+                + (f" follows {one.flag}" if one.reason == "unclear" else "")
+                for one in self.issues)
+            problem = f"{named}: each would be a prompt to {harness} or cannot be placed"
+            hint = ("move prompt text to the launch's brief, and write each other "
+                    "value attached, as FLAG=VALUE")
+            super().__init__(EXTRA, problem, hint)
+            return
+        if issue.reason == "unclear":
+            problem = (f"the word {shown} from {source} follows {issue.flag}, and Moxi "
+                       "does not know whether the harness reads it as that flag's value "
+                       "or as a prompt")
+            hint = (f"write the value attached, as {issue.flag}=VALUE, or move prompt "
+                    "text to the launch's brief")
+        elif issue.reason == "separator":
+            problem = (f"the second -- from {source} and the words after it cannot be "
+                       f"passed to {harness}")
+            hint = "leave the second -- out, and move prompt text to the launch's brief"
+        else:
+            problem = f"the word {shown} from {source} would be a prompt to {harness}"
+            if rewritten is not None:
+                hint = f"run this command instead:\n{rewritten}"
+            elif source == "the page":
+                hint = "move the text from Extra flags to Brief"
+            elif source == "[defaults]":
+                hint = "move the text from [defaults] extra_flags to brief or brief_file"
+            elif source.startswith("preset "):
+                hint = f"move the text from {source}'s extra_flags to brief or brief_file"
+            else:
+                hint = "give the text with --brief, --brief-file or a handoff instead"
+        super().__init__(EXTRA, problem, hint)
 
 
 class HeldValue(Owned):
@@ -396,6 +1058,20 @@ class HeldValue(Owned):
         self.token = token
         problem, hint = HELD_WORDS[harness]
         Refused.__init__(self, None, f"{token}: {problem}", hint)
+
+
+class ConfigKey(Refused):
+    """A `config` item whose key sets what a row, the posture or an owner sets in the
+    config object, where that row's own check can't see it (`refuse_config_keys`).
+    `owner` is the words for what sets it: a row's name, the posture, or an owner."""
+
+    code = "config-key"
+
+    def __init__(self, key: str, owner: str):
+        self.token = key
+        super().__init__(None, f"the config key {key} sets what {owner} sets",
+                         f"leave {key} out of the config row, and set it with its own "
+                         "row or leave it to its owner")
 
 
 class PostureKey(Owned):
@@ -411,18 +1087,20 @@ class PostureKey(Owned):
 
 
 class WrapperFlags(Refused):
-    """Flags passed on to a Codex launch with a comms identity. The launch runs comms'
-    Codex wrapper, whose grammar is its own and takes nothing past it."""
+    """Flags passed on to a launch with a comms identity whose harness binds its name
+    through comms' wrapper. The launch runs that wrapper, whose grammar is its own
+    and takes nothing past it."""
 
     code = "not-taken"
 
-    def __init__(self, tokens: Sequence[str]):
+    def __init__(self, harness: str, tokens: Sequence[str]):
+        self.harness = harness
         self.tokens = tuple(tokens)
-        super().__init__(EXTRA, f"a Codex launch with an identity can't pass on "
+        super().__init__(EXTRA, f"a {harness} launch with an identity can't pass on "
                                 f"{' '.join(self.tokens)}",
-                         "leave the extra flags out: comms' Codex wrapper (moxi comms "
-                         "codex) takes no other flags. Set what they set with the rows "
-                         "(model, sandbox, add_dir, config), or launch without an identity")
+                         f"leave the extra flags out: comms' {harness} wrapper (moxi "
+                         f"comms {harness}) takes no other flags. Set what they set "
+                         "with the rows, or launch without an identity")
 
 
 class NoPassthrough(Refused):
@@ -440,12 +1118,12 @@ class NoPassthrough(Refused):
                          + ")")
 
 
-class PlainHarness(Refused):
-    """An act on a plain harness's launch (`plain`): the launcher knows no session of
-    one, so it can't resume, fork, relaunch, continue, keep warm or recycle it.
+class HarnessNotReached(Refused):
+    """An act on a harness's launch that its traits don't allow (`traits`): the launcher
+    doesn't reach that part of its sessions, so it can't, say, resume or fork one.
     `act` is the act's words, after "the launcher doesn't"."""
 
-    code = "plain-harness"
+    code = "harness-not-reached"
 
     def __init__(self, harness: str, act: str):
         self.harness, self.act = harness, act
@@ -455,18 +1133,27 @@ class PlainHarness(Refused):
                          "a terminal")
 
 
-def refuse_plain(harness: object, act: str) -> None:
-    """Raise `PlainHarness` when `harness` is a plain harness; `act` is the refused act's
-    words ("resume", "keep warm")."""
-    if plain(harness):
-        raise PlainHarness(str(harness), act)
+class PlainHarness(HarnessNotReached):
+    """An act on a plain harness's launch (`plain`): the launcher knows no session of
+    one, so it can't resume, fork, relaunch, continue, keep warm or recycle it."""
+
+    code = "plain-harness"
+
+
+def not_reached(harness: str, act: str) -> HarnessNotReached:
+    """The refusal of `act` on a `harness` launch, which its traits don't allow:
+    `PlainHarness` for a plain harness, else `HarnessNotReached`. `act` is the act's words
+    ("resume", "keep warm")."""
+    return (PlainHarness(harness, act) if plain(harness)
+            else HarnessNotReached(harness, act))
 
 
 def refuse_wrapper_flags(harness: str, identity: object, tokens: Sequence[str]) -> None:
-    """Raise `WrapperFlags` when a Codex launch with a comms identity passes flags on."""
+    """Raise `WrapperFlags` when a launch with a comms identity passes flags on and
+    its harness binds its name through comms' wrapper (its `identity` trait)."""
     tokens = [str(token) for token in tokens or ()]
-    if harness == "codex" and identity and tokens:
-        raise WrapperFlags(tokens)
+    if traits(harness).identity == "wrapper" and identity and tokens:
+        raise WrapperFlags(harness, tokens)
 
 
 def _option(row_name: str) -> str:
@@ -596,6 +1283,7 @@ class Row:
     variadic: bool = False
     modes: Mapping[str, Spelling] = field(default_factory=lambda: MappingProxyType({}))
     items: str | None = None
+    config_path: str | None = None
     owned: bool = False
     posture: bool = False
     since: str | None = None
@@ -725,6 +1413,16 @@ class Row:
                                    "make every item a string")
             if self.items == "path":
                 return [_path(self.name, item) for item in value]
+            if self.items == "setting":
+                for item in value:
+                    _, parsed = parse_setting(item, self.name)
+                    if self.name == "permission" and parsed not in ("allow", "ask",
+                                                                     "deny"):
+                        raise BadValue(self.name, f"the setting {item!r} sets a "
+                                       "permission to something other than allow, ask "
+                                       "or deny", "set each permission item to "
+                                                  "<tool>[.<pattern>]=allow, ask or deny")
+                return list(value)
             return list(value)
         return value
 
@@ -741,6 +1439,9 @@ class Row:
         """The tokens mode `mode` spells `value` as; [] when the value does not set the
         row (`sets`). Raises `KeyError` when the mode does not take the row."""
         spelling = self.modes[mode]
+        if not spelling.flag:
+            raise ValueError(f"row {self.name} is composed in its harness's config "
+                             f"object, not spelled as a flag in mode {mode}")
         if not self.sets(value):
             return []
         if self.type == "bool":
@@ -775,12 +1476,24 @@ class Help:
 
 
 @dataclass(frozen=True)
+class CompactionControl:
+    """A mode's per-run control for its harness's automatic compaction
+    (`compaction_off`): the words a launch adds after its rows (`args`) and the names it
+    sets in the child's environment (`env`) while `compaction.enabled` is off."""
+
+    args: tuple[str, ...] = ()
+    env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True)
 class Mode:
     """One `[catalog.modes.<mode>]` table: how a refusal names the mode's command
     (`words`), and for a plain harness the words after its command (`args`), the launch
     targets that compose in it (`targets`), row values fixed for one of those targets
-    (`target_values`), where the first turn goes (`prompt`: `argv`, `file`, or None when
-    the mode takes none) and the flag a `file` prompt's path follows (`prompt_flag`)."""
+    (`target_values`), where the first turn goes (`prompt`: `argv`, `flag`, `file`, or
+    None when the mode takes none), the flag a `flag` prompt's text or a `file` prompt's
+    path follows (`prompt_flag`) and, for any harness, its per-run compaction control
+    (`compaction_off`, None when it has none)."""
 
     name: str
     words: str
@@ -790,6 +1503,58 @@ class Mode:
         default_factory=lambda: MappingProxyType({}))
     prompt: str | None = None
     prompt_flag: str | None = None
+    compaction_off: CompactionControl | None = None
+
+
+@dataclass(frozen=True)
+class Signin:
+    """A harness's sign-in check, from its `[catalog.signin]` table: `status`, the status
+    command's arguments after the found command; `login`, what the user runs to sign in;
+    `env`, the harness's own sign-in names in the environment; `keychain`, per system,
+    the keychain item that holds the sign-in there; `model_flag`, the flag the status
+    command takes the launch's model with, None when it takes none."""
+
+    status: tuple[str, ...]
+    login: str
+    env: tuple[str, ...] = ()
+    keychain: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    model_flag: str | None = None
+
+
+@dataclass(frozen=True)
+class Traits:
+    """What the launcher does with a harness's launched session, its comms name and its
+    first turn's command line: its file's `[catalog.traits]`, each field one key of
+    `TRAITS`. The defaults are each key's first value, a plain harness's answer."""
+
+    agents: bool = False
+    batch_prompt: bool = False
+    cache: bool = False
+    fork: bool = False
+    identity: str = "none"
+    resume: bool = False
+    turns: str = "none"
+
+
+@dataclass(frozen=True)
+class TrustGit:
+    """A plain harness's read rules for a linked worktree's git folders."""
+
+    key: str
+    allow: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Trust:
+    """A plain harness's folder-trust metadata: its session settings `flag`, the `key`
+    holding trusted folders, the `saved` settings file read for the record, optional
+    linked-worktree read rules and optional unattended-slot settings."""
+
+    flag: str
+    key: str
+    saved: str
+    git: TrustGit | None = None
+    quiet: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True)
@@ -798,10 +1563,13 @@ class Catalog:
     `LAUNCHER`). A harness's file also says, in its `[catalog]` table, how its launches
     are made: `modes`, its `[catalog.modes.*]` tables in file order; `composer`, `plain`
     for the general composer or None for the harness's own; `command`, the program a plain
-    launch runs; `launched_by`, `anyone` or `person`; `links`, the Moxi modules its
-    launches use (None for every one); `passthrough`, whether unknown flags pass on;
-    `env_remove`, the names taken out of the child's environment; and `reads`, the folders
-    the harness reads skills, rules, hooks or settings from."""
+    launch runs; `links`, the Moxi modules its launches use (None for every one);
+    `passthrough`, whether unknown flags pass on; `reach`, the path-list row that takes
+    folders the launcher tells a plain harness it may write;
+    `env_remove`, the names taken out of the child's environment; `search`, per system,
+    the folders its installers use; `signin`, how its sign-in is read; `traits`, what
+    the launcher does with its launched session (`Traits`); and `trust`, how a plain
+    harness settles folder trust (each None when its file says nothing of it)."""
 
     harness: str
     rows: Mapping[str, Row]
@@ -811,11 +1579,15 @@ class Catalog:
     modes: Mapping[str, Mode] = field(default_factory=lambda: MappingProxyType({}))
     composer: str | None = None
     command: str | None = None
-    launched_by: str = "anyone"
     links: tuple[str, ...] | None = None
     passthrough: bool = True
+    reach: str | None = None
     env_remove: tuple[str, ...] = ()
-    reads: tuple[str, ...] = ()
+    search: Mapping[str, tuple[str, ...]] = field(
+        default_factory=lambda: MappingProxyType({}))
+    signin: Signin | None = None
+    traits: Traits = field(default_factory=Traits)
+    trust: Trust | None = None
 
     def __getitem__(self, name: str) -> Row:
         return self.rows[name]
@@ -862,6 +1634,25 @@ def plain(harness: object) -> bool:
     """Whether `harness` is a plain harness: one the general composer composes from its
     catalog alone (`composer = "plain"`). False for a name no catalog ships."""
     return harness in HARNESSES and load(str(harness)).composer == PLAIN
+
+
+def traits(harness: object) -> Traits:
+    """What the launcher does with a `harness` launch's session, its comms name and its
+    first turn's command line: its catalog's `[catalog.traits]`. A name no catalog ships
+    (a turns session that names no harness, or one the launcher never launched) gets
+    `UNSHIPPED_TRAITS`."""
+    return load(str(harness)).traits if harness in HARNESSES else UNSHIPPED_TRAITS
+
+
+#: The target whose launches run under turns' shared ACP host, whatever their harness.
+ACP_TARGET = "acp"
+
+
+def turns_by(harness: object, target: object = None) -> str:
+    """How turns finds a launch's session: `host` for any launch on the `acp` target,
+    whose session turns' ACP host serves and is found by that host's process whatever
+    the harness's traits say; otherwise the harness's `traits().turns`."""
+    return "host" if target == ACP_TARGET else traits(harness).turns
 
 
 def linked(harness: object) -> tuple[str, ...] | None:
@@ -974,16 +1765,17 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
     if harness == LAUNCHER and meta is not None:
         raise CatalogError(source, None, "the launcher's rows take no [catalog] table")
     mode_names = () if harness == LAUNCHER else _mode_names(meta, harness, source)
+    composer = meta.get("composer") if isinstance(meta, dict) else None
     rows = {}
     for name, spec in data.items():
-        rows[name] = _row(name, spec, harness, source, mode_names)
+        rows[name] = _row(name, spec, harness, source, mode_names, composer)
     if harness == LAUNCHER:
         for row_ in rows.values():
             if row_.offered_with is not None and row_.offered_with not in rows:
                 raise CatalogError(source, row_.name, f"is offered_with "
                                    f"{row_.offered_with!r}, which is not a launcher row")
         return Catalog(LAUNCHER, MappingProxyType(rows), source)
-    fields_ = _meta(meta, harness, source, mode_names)
+    fields_ = _meta(meta, harness, source, mode_names, rows)
     fields_["modes"] = _check_target_values(fields_["modes"], rows, source)
     catalog = Catalog(harness, MappingProxyType(rows), source, **fields_)
     covered = {mode for help_ in catalog.helps for mode in help_.modes}
@@ -994,18 +1786,69 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 
 
 #: The `[catalog]` table's fields.
-META_FIELDS = ("harness", "checked", "help", "composer", "command", "launched_by", "links",
-               "passthrough", "env_remove", "reads", "modes")
+META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
+               "passthrough", "reach", "env_remove", "modes", "search", "signin",
+               "traits", "trust")
+#: The keys of `[catalog.traits]`, each with the values it takes; an absent key takes
+#: its first value (`Traits`, whose fields document each one).
+TRAITS: Mapping[str, tuple[object, ...]] = MappingProxyType({
+    "agents": (False, True),
+    "batch_prompt": (False, True),
+    "cache": (False, True),
+    "fork": (False, True),
+    "identity": ("none", "own", "wrapper"),
+    "resume": (False, True),
+    "turns": ("none", "session-id", "host"),
+})
+#: The traits of a harness no catalog ships: a session turns found by its session id,
+#: which every launcher site reads as it reads one it launched with every trait on.
+UNSHIPPED_TRAITS = Traits(agents=True, batch_prompt=True, cache=True, fork=True,
+                          identity="own", resume=True, turns="session-id")
+#: The systems `[catalog.search]` and `[catalog.signin.keychain]` name.
+SYSTEMS = ("linux", "macos", "windows")
+#: The fields of `[catalog.signin]`.
+SIGNIN_FIELDS = ("status", "login", "env", "keychain", "model_flag")
+#: Required and optional fields of `[catalog.trust]`.
+TRUST_FIELDS = (
+    "flag",
+    "git",
+    "key",
+    "quiet",
+    "saved",
+)
+TRUST_REQUIRED_FIELDS = (
+    "flag",
+    "key",
+    "saved",
+)
+#: Fields of `[catalog.trust.git]` and `[catalog.trust.quiet]`.
+TRUST_GIT_FIELDS = (
+    "allow",
+    "key",
+)
+TRUST_QUIET_FIELDS = ("showFeedbackSurvey",)
+#: A linked-worktree rule is one read of one folder supplied by the launcher.
+TRUST_GIT_ALLOW = re.compile(r"read_file\(\{(dotgit|common)\}\)")
 #: The fields of one `[catalog.modes.<mode>]` table; a harness with its own composer
-#: takes `words` alone.
-MODE_FIELDS = ("words", "args", "targets", "target_values", "prompt", "prompt_flag")
+#: takes `words` and `compaction_off` alone (`OWN_MODE_FIELDS`).
+MODE_FIELDS = (
+    "args",
+    "compaction_off",
+    "prompt",
+    "prompt_flag",
+    "target_values",
+    "targets",
+    "words",
+)
+#: The fields of a `[catalog.modes.<mode>]` table of a harness with its own composer.
+OWN_MODE_FIELDS = ("compaction_off", "words")
+#: The fields of a mode's `compaction_off` table.
+COMPACTION_FIELDS = ("args", "env")
 #: The composer a plain harness names: the general one, `compose/plain.py`.
 PLAIN = "plain"
-#: Who may start a harness's launches (`launched_by`): anyone, or only the person.
-LAUNCHED_BY = ("anyone", "person")
 #: Where a plain mode puts a launch's first turn (`prompt`): the first word after its
-#: `args`, or a run file whose path follows `prompt_flag`.
-PROMPTS = ("argv", "file")
+#: `args`, the word after `prompt_flag`, or a run file whose path follows `prompt_flag`.
+PROMPTS = ("argv", "file", "flag")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -1028,21 +1871,23 @@ def _mode_names(meta, harness: str, source: str) -> tuple[str, ...]:
 
 def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
     """A harness file's `[catalog.modes.*]` tables, checked: each names its command's
-    `words`; a plain harness's also its `targets`, its `args` and where its first turn
-    goes. No target composes in two modes."""
+    `words` and may give its harness's per-run compaction control; a plain harness's
+    also its `targets`, its `args` and where its first turn goes. No target composes in
+    two modes."""
     plain = composer == PLAIN
     out: dict[str, Mode] = {}
     seen: dict[str, str] = {}
     for name, spec in (raw or {}).items():
         where = f"[catalog.modes.{name}]"
-        allowed = MODE_FIELDS if plain else ("words",)
+        allowed = MODE_FIELDS if plain else OWN_MODE_FIELDS
         if not isinstance(spec, dict) or set(spec) - set(allowed):
             raise bad(f"{where} takes only {', '.join(allowed)}")
         words = spec.get("words")
         if not isinstance(words, str) or not words.strip() or "\n" in words:
             raise bad(f"{where} has no words: how a refusal names its command")
         if not plain:
-            out[name] = Mode(name, words)
+            out[name] = Mode(name, words,
+                             compaction_off=_compaction_control(spec, where, bad))
             continue
         args, targets = spec.get("args", []), spec.get("targets")
         if not _str_list(args):
@@ -1074,15 +1919,39 @@ def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
         if prompt is not None and prompt not in PROMPTS:
             raise bad(f"{where} prompt is {prompt!r}; use one of {', '.join(PROMPTS)}, "
                       "or leave it out for a mode that takes no first turn")
-        if (prompt == "file") != (prompt_flag is not None):
-            raise bad(f"{where} has a prompt_flag exactly when its prompt is file")
+        if (prompt in ("file", "flag")) != (prompt_flag is not None):
+            raise bad(f"{where} has a prompt_flag exactly when its prompt is file or flag")
         if prompt_flag is not None and not (isinstance(prompt_flag, str)
                                             and _FLAG.fullmatch(prompt_flag)):
             raise bad(f"{where} prompt_flag {prompt_flag!r} is not a flag")
         out[name] = Mode(name=name, words=words, args=tuple(args), targets=tuple(targets),
                          target_values=MappingProxyType(fixed), prompt=prompt,
-                         prompt_flag=prompt_flag)
+                         prompt_flag=prompt_flag,
+                         compaction_off=_compaction_control(spec, where, bad))
     return out
+
+
+def _compaction_control(spec: Mapping, where: str, bad) -> CompactionControl | None:
+    """A mode table's `compaction_off`, checked: a nonempty table of `args`, a list
+    of words, and `env`, a table of environment names to string values; None when the
+    table has none."""
+    raw = spec.get("compaction_off")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not raw or set(raw) - set(COMPACTION_FIELDS):
+        raise bad(f"{where} compaction_off is not a table of "
+                  f"{' and '.join(COMPACTION_FIELDS)}")
+    args, env = raw.get("args", []), raw.get("env", {})
+    if not _str_list(args) or not all(arg.strip() for arg in args):
+        raise bad(f"{where} compaction_off.args is not a list of words")
+    if not isinstance(env, dict) or not all(
+            isinstance(name, str) and _ENV_NAME.fullmatch(name) and isinstance(value, str)
+            for name, value in env.items()):
+        raise bad(f"{where} compaction_off.env is not a table of environment names to "
+                  "strings")
+    if not args and not env:
+        raise bad(f"{where} compaction_off sets neither args nor env")
+    return CompactionControl(args=tuple(args), env=MappingProxyType(dict(env)))
 
 
 def _check_target_values(tables: Mapping[str, Mode], rows: Mapping[str, Row],
@@ -1118,7 +1987,7 @@ def _check_target_values(tables: Mapping[str, Mode], rows: Mapping[str, Row],
     return MappingProxyType(checked_tables)
 
 
-def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
+def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, Row]) -> dict:
     """The `[catalog]` table's fields, as `Catalog` takes them."""
     def bad(problem):
         return CatalogError(source, None, problem)
@@ -1145,10 +2014,6 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
     if composer == PLAIN and "modes" not in meta:
         raise bad("[catalog] has no modes tables, which a plain harness needs")
     tables = _mode_tables(meta.get("modes"), composer, bad)
-    launched_by = meta.get("launched_by", "anyone")
-    if launched_by not in LAUNCHED_BY:
-        raise bad(f"[catalog] launched_by is {launched_by!r}; use one of "
-                  f"{', '.join(LAUNCHED_BY)}")
     links = meta.get("links")
     if links is not None and (not _str_list(links) or len(set(links)) != len(links)
                               or not all(names.is_module_name(m) for m in links)):
@@ -1156,16 +2021,18 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
     passthrough = meta.get("passthrough", True)
     if not isinstance(passthrough, bool):
         raise bad(f"[catalog] passthrough is {passthrough!r}, not a bool")
+    reach = meta.get("reach")
+    if reach is not None:
+        if composer != PLAIN:
+            raise bad("[catalog] reach is only for a plain harness")
+        if not isinstance(reach, str) or reach not in rows:
+            raise bad(f"[catalog] reach {reach!r} names no harness row")
+        reach_row = rows[reach]
+        if reach_row.type != "list" or reach_row.items != "path":
+            raise bad(f"[catalog] reach {reach!r} is not a list of paths")
     env_remove = meta.get("env_remove", [])
     if not _str_list(env_remove) or not all(_ENV_NAME.fullmatch(n) for n in env_remove):
         raise bad("[catalog] env_remove is not a list of environment names")
-    reads = meta.get("reads", [])
-    if not _str_list(reads) or not all(
-            item.strip() and (item.startswith("~/") or not (
-                item.startswith(("/", "\\", "~")) or re.match(r"[A-Za-z]:", item)))
-            for item in reads):
-        raise bad("[catalog] reads is not a list of folders, each ~/... or a path "
-                  "relative to the project")
     checked = meta.get("checked")
     if checked is not None and not (isinstance(checked, str)
                                     and _VERSION.fullmatch(checked)):
@@ -1187,11 +2054,169 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
         if not _str_list(others) or not all(_FLAG.fullmatch(f) for f in others):
             raise bad(f"[catalog.help.{name}] others is not a list of flags")
         helps.append(Help(name, tuple(command), tuple(modes), frozenset(others)))
+    trust = _trust(meta.get("trust"), tuple(helps), tables, rows, composer, bad)
     return {"checked": checked, "helps": tuple(helps),
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
-            "launched_by": launched_by, "links": None if links is None else tuple(links),
-            "passthrough": passthrough, "env_remove": tuple(env_remove),
-            "reads": tuple(reads)}
+            "links": None if links is None else tuple(links),
+            "passthrough": passthrough, "reach": reach, "env_remove": tuple(env_remove),
+            "search": _search(meta.get("search"), bad),
+            "signin": _signin(meta.get("signin"), bad),
+            "traits": _traits(meta.get("traits"), composer, bad), "trust": trust}
+
+
+def _traits(raw, composer: str | None, bad) -> Traits:
+    """`[catalog.traits]`, checked: each key one of `TRAITS`, with one of its values; none
+    in a plain harness's file."""
+    if raw is None:
+        return Traits()
+    if composer == PLAIN:
+        raise bad("[catalog.traits] is not taken with composer = \"plain\": the launcher "
+                  "reaches nothing of a plain harness's sessions")
+    if not isinstance(raw, dict):
+        raise bad("[catalog.traits] is not a table")
+    unknown = sorted(set(raw) - set(TRAITS))
+    if unknown:
+        raise bad(f"[catalog.traits] has unknown key(s) {', '.join(unknown)}; the keys are "
+                  f"{', '.join(TRAITS)}")
+    for key, value in raw.items():
+        if not any(type(value) is type(v) and value == v for v in TRAITS[key]):
+            raise bad(f"[catalog.traits] {key} is {value!r}; use one of "
+                      f"{', '.join(toml_literal(v) for v in TRAITS[key])}")
+    return Traits(**raw)
+
+
+def _trust(raw, helps: Sequence[Help], modes: Mapping[str, Mode], rows: Mapping[str, Row],
+           composer: str | None, bad) -> Trust | None:
+    """`[catalog.trust]`, checked against the flags its help tables expect."""
+    if raw is None:
+        return None
+    if composer != PLAIN:
+        raise bad("[catalog] trust is only for a plain harness")
+    if not isinstance(raw, dict):
+        raise bad("[catalog.trust] is not a table")
+    unknown = sorted(set(raw) - set(TRUST_FIELDS))
+    missing = sorted(set(TRUST_REQUIRED_FIELDS) - set(raw))
+    if unknown:
+        raise bad(f"[catalog.trust] has unknown field(s) {', '.join(unknown)}")
+    if missing:
+        raise bad(f"[catalog.trust] lacks field(s) {', '.join(missing)}")
+    if not all(isinstance(raw[name], str) and raw[name]
+               for name in TRUST_REQUIRED_FIELDS):
+        raise bad("[catalog.trust] flag, key and saved are not nonempty strings")
+    flag = raw["flag"]
+    if not _FLAG.fullmatch(flag):
+        raise bad(f"[catalog.trust] flag {flag!r} is not a flag")
+    saved = raw["saved"]
+    if not (Path(saved).is_absolute() or saved == "~"
+            or saved.startswith(("~/", "~\\"))):
+        raise bad(f"[catalog.trust] saved {saved!r} is not an absolute path or one "
+                  "starting with ~")
+    expected = {
+        spelling.flag
+        for help_ in helps
+        for mode in help_.modes
+        for row_ in rows.values()
+        for spelling in [row_.modes.get(mode)]
+        if spelling is not None
+    }
+    if flag not in expected:
+        raise bad(f"[catalog.trust] flag {flag!r} is not expected by its help tables")
+    for mode in modes.values():
+        if "slot" not in mode.targets:
+            continue
+        carries_flag = any(
+            (spelling := row_.modes.get(mode.name)) is not None
+            and spelling.flag == flag
+            for row_ in rows.values())
+        if not carries_flag:
+            raise bad(f"[catalog.trust] flag {flag!r} has no row in slot mode "
+                      f"{mode.name!r}")
+    git = _trust_git(raw.get("git"), bad)
+    quiet = _trust_quiet(raw.get("quiet"), bad)
+    return Trust(flag=flag, key=raw["key"], saved=saved, git=git, quiet=quiet)
+
+
+def _trust_git(raw, bad) -> TrustGit | None:
+    """`[catalog.trust.git]`, limited to reads of launcher-supplied folders."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise bad("[catalog.trust.git] is not a table")
+    unknown = sorted(set(raw) - set(TRUST_GIT_FIELDS))
+    missing = sorted(set(TRUST_GIT_FIELDS) - set(raw))
+    if unknown:
+        raise bad(f"[catalog.trust.git] has unknown field(s) {', '.join(unknown)}")
+    if missing:
+        raise bad(f"[catalog.trust.git] lacks field(s) {', '.join(missing)}")
+    key, allow = raw["key"], raw["allow"]
+    if not isinstance(key, str) or not key:
+        raise bad("[catalog.trust.git] key is not a nonempty string")
+    if not _str_list(allow) or not allow:
+        raise bad("[catalog.trust.git] allow is not a nonempty list of strings")
+    for template in allow:
+        if TRUST_GIT_ALLOW.fullmatch(template) is None:
+            raise bad(f"[catalog.trust.git] allow template {template!r} is not one "
+                      "read_file of dotgit or common")
+    return TrustGit(key=key, allow=tuple(allow))
+
+
+def _trust_quiet(raw, bad) -> Mapping[str, object]:
+    """`[catalog.trust.quiet]`, the unattended slot values the launcher supplies."""
+    if raw is None:
+        return MappingProxyType({})
+    if not isinstance(raw, dict):
+        raise bad("[catalog.trust.quiet] is not a table")
+    unknown = sorted(set(raw) - set(TRUST_QUIET_FIELDS))
+    missing = sorted(set(TRUST_QUIET_FIELDS) - set(raw))
+    if unknown:
+        raise bad(f"[catalog.trust.quiet] has unknown field(s) {', '.join(unknown)}")
+    if missing:
+        raise bad(f"[catalog.trust.quiet] lacks field(s) {', '.join(missing)}")
+    if not isinstance(raw["showFeedbackSurvey"], bool):
+        raise bad("[catalog.trust.quiet] showFeedbackSurvey is not a bool")
+    return MappingProxyType(dict(raw))
+
+
+
+def _search(raw, bad) -> Mapping[str, tuple[str, ...]]:
+    """`[catalog.search]`, checked: per system, a list of folders."""
+    if raw is None:
+        return MappingProxyType({})
+    if not isinstance(raw, dict) or set(raw) - set(SYSTEMS):
+        raise bad(f"[catalog.search] takes only {', '.join(SYSTEMS)}")
+    for system, search_dirs in raw.items():
+        if not _str_list(search_dirs) or not all(f.strip() for f in search_dirs):
+            raise bad(f"[catalog.search] {system} is not a list of folders")
+    return MappingProxyType({system: tuple(search_dirs) for system, search_dirs in raw.items()})
+
+
+def _signin(raw, bad) -> Signin | None:
+    """`[catalog.signin]`, checked, or None when the file has none."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - set(SIGNIN_FIELDS):
+        raise bad(f"[catalog.signin] takes only {', '.join(SIGNIN_FIELDS)}")
+    status, login = raw.get("status"), raw.get("login")
+    if not _str_list(status) or not status:
+        raise bad("[catalog.signin] status is not a list of the status command's "
+                  "arguments")
+    if not isinstance(login, str) or not login.strip():
+        raise bad("[catalog.signin] login is not the command the user runs to sign in")
+    env = raw.get("env", [])
+    if not _str_list(env) or not all(_ENV_NAME.fullmatch(n) for n in env):
+        raise bad("[catalog.signin] env is not a list of environment names")
+    keychain = raw.get("keychain", {})
+    if (not isinstance(keychain, dict) or set(keychain) - set(SYSTEMS)
+            or not all(isinstance(v, str) and v.strip() for v in keychain.values())):
+        raise bad("[catalog.signin.keychain] is not a table of systems, each a keychain "
+                  "item's name")
+    model_flag = raw.get("model_flag")
+    if model_flag is not None and (not isinstance(model_flag, str)
+                                   or not model_flag.startswith("-")):
+        raise bad("[catalog.signin] model_flag is not the flag the status command takes "
+                  "a model with")
+    return Signin(tuple(status), login, tuple(env), MappingProxyType(dict(keychain)),
+                  model_flag)
 
 
 @cache
@@ -1218,7 +2243,8 @@ def _shipped_modes() -> tuple[Mapping, Mapping]:
     return MappingProxyType(modes), MappingProxyType(commands)
 
 
-def _row(name, spec, harness, source, mode_names: Sequence[str] = ()) -> Row:
+def _row(name, spec, harness, source, mode_names: Sequence[str] = (),
+         composer: str | None = None) -> Row:
     def bad(problem):
         return CatalogError(source, name, problem)
 
@@ -1266,8 +2292,21 @@ def _row(name, spec, harness, source, mode_names: Sequence[str] = ()) -> Row:
             raise bad("has env on a list")
 
     items = spec.get("items")
-    if items is not None and (kind != "list" or items != "path"):
-        raise bad("has items, which only a list row takes, as \"path\"")
+    if items is not None and (kind != "list" or items not in ("path", "setting")):
+        raise bad("has items, which only a list row takes, as \"path\" or \"setting\"")
+    config_path = spec.get("config_path")
+    if config_path is not None:
+        if harness == LAUNCHER:
+            raise bad("has config_path, which only a harness row takes")
+        if composer == PLAIN:
+            raise bad("has config_path, which a harness with no composer of its own "
+                      "does not take")
+        parts = config_path.split(".") if isinstance(config_path, str) else []
+        if (not parts or any(part not in ("<agent>", "<item>")
+                             and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", part)
+                             for part in parts)):
+            raise bad(f"has config_path {config_path!r}, which is not a dotted path "
+                      "of names, <agent> or <item>")
     if (flags["repeatable"] or flags["variadic"]) and kind != "list":
         raise bad("is repeatable or variadic but not a list")
 
@@ -1286,7 +2325,8 @@ def _row(name, spec, harness, source, mode_names: Sequence[str] = ()) -> Row:
             raise bad("has aliases that are not a list of flags")
         if aliases and flag is None:
             raise bad("has aliases but no flag")
-        modes = _modes(raw_modes, flag, harness, mode_names, bad)
+        modes = _modes(raw_modes, flag, harness, mode_names, bad,
+                       allow_empty=config_path is not None or flags["owned"])
     if flags["optional_value"]:
         if kind != "string" or default is not False:
             raise bad("takes an optional value, so it is a string row whose default is "
@@ -1317,6 +2357,7 @@ def _row(name, spec, harness, source, mode_names: Sequence[str] = ()) -> Row:
     built = Row(name=name, harness=None if harness == LAUNCHER else harness, type=kind,
                 default=default, doc=doc, values=values, env=env, retired=retired,
                 flag=flag, aliases=tuple(aliases), modes=modes, items=items,
+                config_path=config_path,
                 since=since, requires=requires, condition=condition,
                 when=MappingProxyType(when), retired_values=retired_values,
                 offered_with=offered_with, fork=fork, unset=unset_value, **panel, **flags)
@@ -1457,16 +2498,17 @@ def _when(raw, kind, values, bad) -> dict[str, When]:
     return out
 
 
-def _modes(raw, flag, harness, mode_names, bad) -> Mapping[str, Spelling]:
+def _modes(raw, flag, harness, mode_names, bad, *, allow_empty: bool = False
+           ) -> Mapping[str, Spelling]:
     if raw is None:
         raise bad("has no modes; a harness row names the commands it composes into")
     out: dict[str, Spelling] = {}
     if isinstance(raw, list):
         if not _str_list(raw) or not raw:
             raise bad("has modes that are not a list of mode names")
-        if flag is None:
+        if flag is None and not allow_empty:
             raise bad("lists its modes by name but has no flag for them to take")
-        raw = {mode: flag for mode in raw}
+        raw = {mode: flag or "" for mode in raw}
     if not isinstance(raw, dict) or not raw:
         raise bad("has modes that are neither a list of names nor a table of spellings")
     for mode, spelling in raw.items():
@@ -1479,7 +2521,7 @@ def _modes(raw, flag, harness, mode_names, bad) -> Mapping[str, Spelling]:
             raise bad(f"spells mode {mode} with something other than a flag or a table "
                       f"of {', '.join(SPELLING_FIELDS)}")
         f, value, join = spelling.get("flag"), spelling.get("value"), spelling.get("join")
-        if not (isinstance(f, str) and _FLAG.fullmatch(f)):
+        if not (isinstance(f, str) and (_FLAG.fullmatch(f) or f == "")):
             raise bad(f"spells mode {mode} with {f!r}, which is not a flag")
         if value is not None and (not isinstance(value, str) or not value):
             raise bad(f"spells mode {mode} with a value template that is not a string")
@@ -1549,6 +2591,7 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
     here too, so a preset and a typed launch reject the same negative or unsupported
     value."""
     refuse_scratch_recycle(values)
+    refuse_compact_recycle(values)
     refuse_stop_mark(values)
     from . import run_limit
 
@@ -1589,6 +2632,25 @@ def refuse_scratch_recycle(values: Mapping[str, object]) -> None:
     `off` on a scratch launch, so what reaches here was typed or set by the preset."""
     if bool(values.get("scratch")) and values.get("recycle_at_limit") == "relaunch":
         raise ScratchRecycle("recycle_at_limit", *SCRATCH_RECYCLE)
+
+
+class CompactionOff(Refused):
+    """A launch set to compact on cache expiry while automatic compaction is off."""
+
+    code = "compaction-off"
+
+
+def refuse_compact_recycle(values: Mapping[str, object]) -> None:
+    """Refuse cache-expiry compaction while `compaction.enabled` is off."""
+    if values.get("recycle_on_expiry") != "compact":
+        return
+    from . import settings
+
+    if settings.current()["compaction.enabled"] is False:
+        raise CompactionOff(
+            "recycle_on_expiry",
+            "recycle_on_expiry compact needs compaction.enabled",
+            "set compaction.enabled true, use recycle_on_expiry clear, or leave it off")
 
 
 class StopMark(Refused):
@@ -1659,31 +2721,8 @@ def native_windows() -> bool:
     return sys.platform in ("win32", "cygwin")
 
 
-def session_env_readable() -> bool:
-    """Whether cache can read a session's environment on this system, so that its timer
-    can check what a subscription's `requires_env` asks: cache's own `env_checkable()`
-    when its API offers it, else true everywhere but native Windows. Asked of cache once
-    per process; cache answers from the platform alone."""
-    return _session_env_readable()
-
-
-@cache
-def _session_env_readable() -> bool:
-    from moxi import modules
-
-    if modules.available("cache"):
-        found = modules.load("cache")
-        ask = getattr(found.api, "env_checkable", None) if found.ok else None
-        if callable(ask):
-            try:
-                return bool(ask())
-            except Exception:  # noqa: BLE001  (an answer cache can't give is a no)
-                return False
-    return not native_windows()
-
-
 def slots_here() -> bool:
-    """Whether tmux slots run here: slots is installed and its `supported()` says so."""
+    """Whether slots run here: slots is installed and its `supported()` says so."""
     from . import slots
 
     api = slots.api()
@@ -1695,20 +2734,38 @@ def slots_here() -> bool:
         return False
 
 
+def cache_timed() -> tuple[str, ...]:
+    """The harnesses whose sessions cache's timer asks about: cache's own
+    `TIMED_HARNESSES`, else `CACHE_TIMED` when cache is absent, does not load or does
+    not publish it."""
+    from moxi import modules
+
+    try:
+        found = modules.load("cache", interface=1)
+    except Exception:  # noqa: BLE001  (a cache that can't say times what an older one does)
+        return CACHE_TIMED
+    named = getattr(found.api, "TIMED_HARNESSES", None) if found.ok else None
+    if not isinstance(named, (tuple, list)) or not all(isinstance(h, str) for h in named):
+        return CACHE_TIMED
+    return tuple(named)
+
+
 def _cache_timer(harness: str | None) -> str | None:
     """Words for why cache's timer can't ask about a launch's session, or None when it
-    can: it times only `CACHE_TIMED` harnesses' sessions, and checks a subscription's
-    `requires_env` only where it can read a session's environment."""
-    if harness is not None and harness not in CACHE_TIMED:
+    can: it times only the harnesses `cache_timed` names. Its asks read no session's
+    environment (the job decides from the launch log), so the condition is the same on
+    every system."""
+    if harness is None:
+        return None
+    timed = cache_timed()
+    if harness not in timed:
         return (f"needs cache to time {harness} sessions, and cache times only "
-                f"{', '.join(CACHE_TIMED)} sessions")
-    if not session_env_readable():
-        return "needs cache to read session environments on this system"
+                f"{', '.join(timed)} sessions")
     return None
 
 
 def _slots_here(harness: str | None) -> str | None:
-    return None if slots_here() else "needs tmux slots, which can't run here"
+    return None if slots_here() else "needs slots, which can't run here"
 
 
 #: usage's interface that publishes `STATE_HOME_ENV`, the usage state-home variable.
@@ -1847,7 +2904,9 @@ class Parsed:
 
 
 def parse(argv: Sequence[str], harness: str, *,
-          available: Callable[[str], bool] | None = None) -> Parsed:
+          available: Callable[[str], bool] | None = None,
+          off_posture: bool = False,
+          source: str = "the API") -> Parsed:
     """Read a launch's flags for `harness`. Words after the first `--` are passed on as
     given; unknown flags before it are passed on too, after one warning. A passed-on flag
     that spells an owned or a posture row raises `Owned`; a flag of a row this install
@@ -1868,8 +2927,13 @@ def parse(argv: Sequence[str], harness: str, *,
             continue
         found = row(harness, name)
         values[name] = found.check(value) if found is not None else value
+        if name == "settings" and settings_text(str(values[name])):
+            typed = read_settings(harness, {name: values[name]}, cwd=None)
+            if typed is not None:
+                typed.refuse(harness, off_posture=True, source=source)
     extra = [*unknown, *tail]
-    refuse_passthrough(harness, extra)
+    refuse_passthrough(harness, extra, prompt_words=False, off_posture=off_posture,
+                       source=source)
     return Parsed(harness, MappingProxyType(values), tuple(unknown), tuple(extra),
                   tuple(tail))
 
@@ -1886,50 +2950,178 @@ def typed_harness(argv: Sequence[str]) -> str | None:
     return namespace.harness
 
 
-def refuse_passthrough(harness: str, tokens: Sequence[str],
-                       mode: str | None = None) -> None:
+def _unreasoned(harness: str) -> set[str]:
+    """The flags of `PASSTHROUGH_FLAG_CLASSES` with no reason on record to pass on: in no
+    set of `PASSTHROUGH_REASONS`, in no row, and not refused or classed elsewhere."""
+    table = PASSTHROUGH_FLAG_CLASSES.get(harness, {})
+    placed = set().union(*PASSTHROUGH_REASONS.get(harness, {}).values(),
+                         POSTURE_FLAGS.get(harness, ()), HELD_FLAGS.get(harness, ()),
+                         UNJUDGED_FLAGS.get(harness, ()))
+    left = {flag for flag, class_ in table.items()
+            if class_ != "prompt" and flag not in placed}
+    if left:
+        for row_ in load(harness):
+            left -= {row_.flag, *row_.aliases, *(one.flag for one in row_.modes.values())}
+    return left
+
+
+def unjudged_passed_words(harness: str, tokens: Sequence[str], *,
+                          settings: Settings | None = None) -> tuple[tuple[str, str], ...]:
+    """Every passed-on word of `tokens` the launcher cannot judge, as (word,
+    reason) pairs in the order they stand: a flag in `UNJUDGED_FLAGS`, a flag the
+    table does not hold standing alone, and each settings key it cannot judge
+    (`settings` as in `refuse_passthrough`).
+    A word known to set what a posture row sets is not one of these."""
+    tokens = [str(token) for token in tokens]
+    unjudged_flags = UNJUDGED_FLAGS.get(harness, set()) | _unreasoned(harness)
+    found: list[tuple[str, str]] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token == "--":
+            break
+        flag, attached = _split_passed_flag(harness, token)
+        if flag is None:
+            i += 1
+            continue
+        value = attached if attached is not None else (
+            tokens[i + 1] if i + 1 < len(tokens) else None)
+        if flag == SETTINGS_FLAG and value is not None:
+            passed = _passed_settings(harness, value, settings)
+            found += passed.pairs if passed is not None else ()
+        elif flag in unjudged_flags:
+            found.append((flag, "unknown to Moxi"))
+        elif _passthrough_flag_class(harness, flag) is None:
+            # Standing alone only: with a value the walk refuses it as unclear.
+            following = tokens[i + 1] if i + 1 < len(tokens) else None
+            if attached is None and (following is None or following == "--"
+                                     or _split_passed_flag(harness, following)[0]
+                                     is not None):
+                found.append((flag, "unknown to Moxi"))
+        i += 1
+    return tuple(found)
+
+
+def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = None, *,
+                       source: str = "the API", rewritten: str | None = None,
+                       prompt_words: bool = True, off_posture: bool = False,
+                       unjudged: list | None = None,
+                       settings: Settings | None = None) -> None:
     """Raise `Owned` when a token of `tokens`, flags passed on to `harness`, spells an
     owned or a posture row in any of its modes, `PostureFlag` when it is a flag with
     no row that sets what a posture row sets (`POSTURE_FLAGS`), `HeldFlag` when it is a
-    host flag no launch passes on (`HELD_FLAGS`), `HeldValue` when a token is a held
+    flag no launch passes on (`HELD_FLAGS`), `HeldValue` when a token is a held
     value of a flag or a config override with a held key (`HELD_VALUES`, `HELD_KEYS`),
     and `PostureKey` when it is a config override or a settings string whose key does
     (`POSTURE_KEYS`, `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
-    check_for_update_on_startup=false`) matches only when the value's key does. `mode`
-    is the launch's mode when it is known, for the refusal's hint. A harness that
-    passes nothing on (`passes_on`) refuses any token, `NoPassthrough`."""
+    check_for_update_on_startup=false`) matches only when the value's key does. For
+    OpenCode, every key yargs derives from an argument is compared: aliases, short
+    groups, negation, dotted keys, and camelCase or kebab-case expansion. A form that
+    cannot be classified safely raises `UnclassifiedFlag`. `mode` is the launch's mode
+    when it is known, for the refusal's hint; a mode that reads its first word as a
+    subcommand or a folder (`HELD_POSITIONALS`) raises `HeldPositional` when that word is
+    a held subcommand or no subcommand. A harness that passes nothing on (`passes_on`)
+    refuses any token, `NoPassthrough`. `settings` is what the launch read of a passed-on
+    `--settings` (`read_settings`); without it a text is judged and a file is not."""
     tokens = list(tokens)
     if tokens and not passes_on(harness):
         raise NoPassthrough(harness, [str(token) for token in tokens])
     rows = [r for r in load(harness) if r.owned or r.posture]
-    standing_in = POSTURE_FLAGS.get(harness, {})
-    held = HELD_FLAGS.get(harness, {})
-    held_values = HELD_VALUES.get(harness, {})
-    held_key_flags, _ = HELD_KEYS.get(harness, ((), ()))
-    key_flags, _ = POSTURE_KEYS.get(harness, ((), {}))
-    tokens = list(tokens)
+
+    def keyed(table):
+        found = {}
+        for flag, entry in table.items():
+            for key in _flag_keys(harness, flag):
+                found.setdefault(key, entry)
+        return found
+
+    posture_flags = POSTURE_FLAGS.get(harness, {})
+    held_flags = HELD_FLAGS.get(harness, {})
+    standing_in = keyed(posture_flags)
+    held = keyed(held_flags)
+    held_values = keyed(HELD_VALUES.get(harness, {}))
+    held_key_flags = {key for flag in HELD_KEYS.get(harness, ((), ()))[0]
+                      for key in _flag_keys(harness, flag)}
+    key_flags = {key for flag in POSTURE_KEYS.get(harness, ((), {}))[0]
+                 for key in _flag_keys(harness, flag)}
     for i, token in enumerate(tokens):
-        flag, attached = _split_flag(token)
+        if harness == "opencode" and token == "--":
+            break
+        flag, attached = _split_passed_flag(harness, token)
         if flag is None:
             continue
-        if flag in standing_in:
-            raise PostureFlag(standing_in[flag], flag, harness, mode)
-        if flag in held:
-            raise HeldFlag(flag, held[flag])
+        keys = _flag_keys(harness, flag)
+        if harness == "opencode" and not keys:
+            raise UnclassifiedFlag(flag)
+        if flag in posture_flags:
+            raise PostureFlag(posture_flags[flag], flag, harness, mode)
+        if flag in held_flags:
+            raise HeldFlag(flag, held_flags[flag], harness)
+        for key in keys:
+            if key in standing_in:
+                raise PostureFlag(standing_in[key], flag, harness, mode)
+        for key in keys:
+            if key in held:
+                raise HeldFlag(flag, held[key], harness)
         value = attached if attached is not None else (
             tokens[i + 1] if i + 1 < len(tokens) else None)
-        if (value is not None and flag in held_values
-                and value.strip().casefold() in held_values[flag]):
-            raise HeldValue(harness, f"{flag} {value}")
-        if value is not None and flag in held_key_flags:
+        for key in keys:
+            if (value is not None and key in held_values
+                    and value.strip().casefold() in held_values[key]):
+                raise HeldValue(harness, f"{flag} {value}")
+        if value is not None and any(key in held_key_flags for key in keys):
             refuse_held_keys(harness, [value])
         for row_ in rows:
-            if _spells(row_, flag, value):
+            if _spells(harness, row_, flag, value):
+                if (flag == SETTINGS_FLAG and row_.name == "settings"
+                        or flag in UNJUDGED_FLAGS.get(harness, ())):
+                    continue
                 raise Owned(row_, flag, mode)
-        if value is not None and flag in key_flags:
+        if value is not None and any(key in key_flags for key in keys):
             refuse_posture_keys(harness, [value], mode)
         if value is not None and flag == SETTINGS_FLAG:
-            refuse_posture_settings(harness, value, mode)
+            passed = _passed_settings(harness, value, settings)
+            if passed is not None:
+                passed.refuse(harness, mode, off_posture=off_posture, source=source)
+    words = HELD_POSITIONALS.get(harness, {}).get(mode or "")
+    if words is not None:
+        word = _first_word(harness, tokens, words.switches)
+        if word is not None and word not in words.commands:
+            raise HeldPositional(word, harness, str(mode))
+    # A launch that does not allow such words has no settings key left to name here.
+    found = unjudged_passed_words(harness, tokens, settings=settings)
+    if found and not off_posture:
+        raise UnjudgedFlag(found[0][0], source)
+    if unjudged is not None:
+        unjudged += [pair for pair in found if pair not in unjudged]
+    if prompt_words:
+        issues = passthrough_issues(harness, tokens, mode)
+        if issues:
+            raise PassedPrompt(harness, issues[0], source, rewritten, issues)
+
+
+def _first_word(harness: str, tokens: Sequence[str],
+                switches: frozenset[str]) -> str | None:
+    """The first of `tokens` that is no flag and no flag's value, read as `Positionals`
+    says, or None. A `--` ends the words: none after it is read."""
+    takes_value = after_switch = False
+    for token in tokens:
+        if takes_value and (not token.startswith("-") or _YARGS_NUMBER.fullmatch(token)):
+            takes_value = after_switch = False
+            continue
+        if after_switch and token in ("true", "false"):
+            takes_value = after_switch = False
+            continue
+        takes_value = after_switch = False
+        if token == "--":
+            return None
+        flag, attached = _split_passed_flag(harness, token)
+        if flag is not None:
+            if attached is None:
+                takes_value, after_switch = _flag_value_state(harness, flag, switches)
+            continue
+        return token
+    return None
 
 
 def key_matches(pattern: str, key: str) -> bool:
@@ -1941,6 +3133,149 @@ def key_matches(pattern: str, key: str) -> bool:
     if pattern.endswith("*"):
         return key.casefold().startswith(pattern[:-1].casefold())
     return key == pattern
+
+
+_SETTING_KEY_PART = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _setting_key_parts(key: str) -> tuple[str, ...] | None:
+    """A TOML dotted key's parts, or None when it does not parse: bare parts, and
+    quoted parts (`"..."` or `'...'`) that stay one part, dots and all."""
+    parts: list[str] = []
+    i = 0
+    while True:
+        if i >= len(key):
+            return None
+        if key[i] in "\"'":
+            quote = key[i]
+            if quote == '"':
+                try:
+                    part, used = json.JSONDecoder().raw_decode(key[i:])
+                except ValueError:
+                    return None
+                if not isinstance(part, str):
+                    return None
+                i += used
+            else:
+                end = key.find("'", i + 1)
+                if end < 0:
+                    return None
+                part, i = key[i + 1:end], end + 1
+            parts.append(part)
+        else:
+            found = _SETTING_KEY_PART.match(key, i)
+            if found is None:
+                return None
+            parts.append(found.group(0))
+            i = found.end()
+        if i == len(key):
+            return tuple(parts)
+        if key[i] != ".":
+            return None
+        i += 1
+        if i == len(key):
+            return None
+
+
+def parse_setting(item: object, row: str | None = None) -> tuple[tuple[str, ...], object]:
+    """One `items = "setting"` item as its key's parts and its value: `<key>=<value>`,
+    the key a TOML dotted key (`_setting_key_parts`), the value read as a TOML value,
+    else as the bare string. `BadValue` when the item has no `=` or its key does not
+    parse, naming the item."""
+    text = str(item)
+    eq = -1
+    quote = ""
+    for i, char in enumerate(text):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "=":
+            eq = i
+            break
+    parts = _setting_key_parts(text[:eq].strip()) if eq > 0 else None
+    if parts is None:
+        raise BadValue(row, f"the setting {text!r} is not <key>=<value> with a dotted "
+                            "key", "give each item as <key>=<value>, a quoted key part "
+                                   "staying one part")
+    raw = text[eq + 1:].strip()
+    try:
+        value = tomllib.loads(f"v = {raw}")["v"]
+    except Exception:  # noqa: BLE001  (not a TOML value: the bare string it is)
+        value = raw
+    return parts, value
+
+
+def _path_matches(pattern: tuple[str, ...], parts: tuple[str, ...]) -> bool:
+    """Whether a config path `parts` is at or under a refused `pattern`, part by
+    part, `*` matching any one part; a pattern ending in `*` takes the bare name
+    before it and every path under that name."""
+    if pattern and pattern[-1] == "*":
+        pattern = pattern[:-1]
+    return len(parts) >= len(pattern) and all(
+        want == "*" or want == got for want, got in zip(pattern, parts))
+
+
+def _set_paths(parts: tuple[str, ...], value: object) -> list[tuple[str, ...]]:
+    """Every path an item sets: its key's path and, for a table value, each path
+    under it, the table's own path included."""
+    paths = [parts]
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            paths += _set_paths(parts + (str(key),), inner)
+    return paths
+
+
+def config_refusals(harness: str) -> tuple[tuple[tuple[str, ...], str], ...]:
+    """The config-object paths a `config` item of `harness` may not set, each with the
+    words for what sets it, generated from the rows' `config_path` (its `<agent>` and
+    `<item>` parts as `*`), `CONFIG_ROW_PATHS`, `POSTURE_KEYS` and
+    `CONFIG_OWNED_KEYS`, so a row added later refuses its key. Posture paths name
+    their posture row; owned keys name their owner."""
+    found: dict[tuple[str, ...], str] = {}
+
+    def add(parts: tuple[str, ...], owner: str) -> None:
+        found.setdefault(tuple(parts), owner)
+
+    for row_ in load(harness):
+        if row_.config_path:
+            add(tuple("*" if part in ("<agent>", "<item>") else part
+                      for part in row_.config_path.split(".")), f"the {row_.name} row")
+    for row_name, paths in CONFIG_ROW_PATHS.get(harness, {}).items():
+        for parts in paths:
+            add(parts, f"the {row_name} row")
+    for pattern, row_name in POSTURE_KEYS.get(harness, ((), {}))[1].items():
+        add(tuple(pattern.split(".")), f"the posture row {row_name}")
+    for key, owner in CONFIG_OWNED_KEYS.get(harness, {}).items():
+        add((key,), owner)
+    return tuple(found.items())
+
+
+def refuse_config_keys(harness: str, items: Iterable[object]) -> None:
+    """Raise `ConfigKey` when a `config` item of `harness` sets a path at or under
+    one `config_refusals` names, by its key or by a table value under its key,
+    naming the row, the posture or the owner that sets it. Every other key
+    passes."""
+    refused = config_refusals(harness)
+    if not refused:
+        return
+    for item in items:
+        parts, value = parse_setting(item, "config")
+        key = str(item).partition("=")[0].strip()
+        best: tuple[int, int, str] | None = None
+        for pattern, owner in refused:
+            star = bool(pattern) and pattern[-1] == "*"
+            core = pattern[:-1] if star else pattern
+            for path in _set_paths(parts, value):
+                if not _path_matches(pattern, path):
+                    continue
+                score = (len(pattern) if star and len(path) >= len(pattern)
+                         else len(core), 0 if star else 1)
+                if best is None or score > best[:2]:
+                    best = (*score, owner)
+        if best is not None:
+            raise ConfigKey(key, best[2])
 
 
 def refuse_posture_keys(harness: str, items: Iterable[object],
@@ -1967,24 +3302,171 @@ def refuse_held_keys(harness: str, items: Iterable[object]) -> None:
                 raise HeldValue(harness, key)
 
 
-def refuse_posture_settings(harness: str, value: str, mode: str | None = None) -> None:
-    """Raise `PostureKey` when `value`, given to Claude's `--settings`, is a JSON string
-    whose `permissions` table has an entry that sets what a posture row sets
-    (`POSTURE_SETTINGS`). A value that is not a JSON object is a settings file, which is
-    not read here."""
-    entries = POSTURE_SETTINGS.get(harness, {})
-    if not entries:
-        return
+#: How a settings value that could not be read is named among the keys the launcher
+#: cannot judge.
+COULDNT_BE_READ = "couldn't be read"
+
+
+@dataclass(frozen=True)
+class Settings:
+    """The settings a launch gives its harness, as they were read once
+    (`read_settings`), with what the launcher knows of each key. Every later step takes
+    this value: the posture check, the composer, the run file and the lines a launch
+    prints. None of them opens the file again.
+
+    `row` is where the launch gives them: the `settings` row, or `extra_flags` for a
+    passed-on `--settings`. `value` is what was given, a JSON text or a file's name.
+    `content` is the object read, None when there is none, with `problem` saying why.
+    `judged` is False for a file that is judged at the launch instead. `posture` holds
+    each key that sets what a posture row sets, with that row, and `unjudged` each key
+    the launcher cannot judge."""
+
+    row: str
+    value: str
+    content: Mapping[str, object] | None = None
+    problem: str | None = None
+    judged: bool = True
+    posture: tuple[tuple[str, str], ...] = ()
+    unjudged: tuple[str, ...] = ()
+
+    @property
+    def off_posture(self) -> bool:
+        """Whether a launch with these settings needs more than its default posture."""
+        return bool(self.posture or self.unjudged)
+
+    @property
+    def pairs(self) -> tuple[tuple[str, str], ...]:
+        """Each (word, reason) a launch that lets these settings through names."""
+        return tuple((SETTINGS_FLAG if key == COULDNT_BE_READ else key, key)
+                     for key in self.unjudged)
+
+    def refuse(self, harness: str, mode: str | None = None, *, off_posture: bool = False,
+               source: str = "the API", allow_off_posture: bool = True) -> None:
+        """Raise `PostureKey` for a key that sets what a posture row sets, and
+        `UnjudgedFlag` for one the launcher cannot judge unless `off_posture`."""
+        for key, row_name in self.posture:
+            raise PostureKey(row_name, key, harness, mode)
+        if not off_posture:
+            for word, why in self.pairs:
+                raise UnjudgedFlag(word, source, allow_off_posture=allow_off_posture,
+                                   unread=self if why == COULDNT_BE_READ else None)
+
+
+#: Settings a check leaves to the launch that follows it.
+SETTINGS_AT_LAUNCH = Settings("", "", judged=False)
+
+
+def given_settings(values: Mapping[str, object]) -> tuple[str, str] | None:
+    """Where a launch's values give its settings, and what they give: the `settings` row,
+    or the `--settings` its passed-on flags carry; None when they give neither. `Refused`
+    when they give both, since Claude reads only one of them."""
+    row = str(values.get("settings") or "") or None
+    passed = None
+    extra = values.get(EXTRA)
+    tokens = [str(token) for token in extra] if isinstance(extra, (list, tuple)) else []
+    for i, token in enumerate(tokens):
+        if token.startswith(SETTINGS_FLAG + "="):
+            passed = token.split("=", 1)[1]
+            break
+        if token == SETTINGS_FLAG and i + 1 < len(tokens):
+            passed = tokens[i + 1]
+            break
+    if row is not None and passed is not None:
+        raise Refused("settings", f"the settings row {row} and the passed-on "
+                      f"--settings {passed} both give this launch's settings, "
+                      "and Claude reads only one",
+                      "give the settings once: in the settings row, or as a "
+                      "passed-on --settings")
+    if row is not None:
+        return "settings", row
+    return None if passed is None else (EXTRA, passed)
+
+
+def settings_text(value: str) -> bool:
+    """Whether a `--settings` value is a JSON text, not a file's name."""
+    return value.lstrip().startswith("{")
+
+
+def unread_hint(value: str) -> str:
+    """What to do about a `--settings` value that could not be read."""
+    return ("pass a JSON object or a settings file, or leave --settings out"
+            if settings_text(value) else "fix the file, or leave --settings out")
+
+
+def read_settings(harness: str, values: Mapping[str, object], *,
+                  cwd: str | None) -> Settings | None:
+    """The settings `values` give a `harness` launch, read and judged: the one place a
+    settings file is opened. `cwd` is the launch's working folder, which a relative name
+    is read against. None says that there is no launch yet: a text is judged, and a file
+    whose name is absolute or under `~` and that is there to read; any other file is left
+    to the launch (`judged` False). None when `values` give no settings."""
+    given = given_settings(values)
+    if given is None:
+        return None
+    row_name, value = given
+    if settings_text(value):
+        try:
+            content = json.loads(value)
+        except ValueError as exc:
+            return _unread(row_name, value, f"--settings {value} is not JSON: {exc}")
+        return _judged(harness, row_name, value, content)
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        if cwd is None:
+            return Settings(row_name, value, judged=False)
+        path = Path(cwd) / path
     try:
-        settings = json.loads(value)
-    except ValueError:
-        return
-    permissions = settings.get("permissions") if isinstance(settings, dict) else None
-    if not isinstance(permissions, dict):
-        return
-    for entry, row_name in entries.items():
-        if entry in permissions:
-            raise PostureKey(row_name, f"permissions.{entry}", harness, mode)
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        if cwd is None and isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            return Settings(row_name, value, judged=False)
+        return _unread(row_name, value,
+                       f"the --settings file {path} can't be read as JSON: {exc}")
+    if not isinstance(content, dict):
+        return _unread(row_name, value, f"the --settings file {path} is not a JSON object")
+    return _judged(harness, row_name, value, content)
+
+
+def _unread(row_name: str, value: str, problem: str) -> Settings:
+    return Settings(row_name, value, problem=problem, unjudged=(COULDNT_BE_READ,))
+
+
+def _judged(harness: str, row_name: str, value: str,
+            content: Mapping[str, object]) -> Settings:
+    """`content` judged key by key: each top-level key, and each under `permissions`."""
+    entries = POSTURE_SETTINGS.get(harness)
+    if entries is None:
+        return Settings(row_name, value, content)
+    posture: list[tuple[str, str]] = []
+    unjudged: list[str] = []
+    for key, inner in content.items():
+        if key != "permissions":
+            if key not in SETTINGS_KNOWN:
+                unjudged.append(str(key))
+        elif isinstance(inner, dict):
+            posture += [(f"permissions.{sub}", entries[sub]) for sub in inner
+                        if sub in entries]
+            unjudged += [f"permissions.{sub}" for sub in inner
+                         if sub not in entries and sub not in SETTINGS_PERMISSIONS_KNOWN]
+    return Settings(row_name, value, content, posture=tuple(posture),
+                    unjudged=tuple(unjudged))
+
+
+def _passed_settings(harness: str, value: str, settings: Settings | None
+                     ) -> Settings | None:
+    """What is known of one passed-on `--settings` value: the launch's own `settings`
+    when it is theirs, else a text judged here. A file is never opened here, so one that
+    `settings` does not hold is None: the launch that reads it judges it."""
+    if harness not in POSTURE_SETTINGS:
+        return None
+    if settings is not None and (not settings.judged or settings.value == value):
+        return settings if settings.judged else None
+    if settings_text(value):
+        return read_settings(harness, {EXTRA: [f"{SETTINGS_FLAG}={value}"]}, cwd=None)
+    return None
+
+
+_YARGS_NUMBER = re.compile(r"-(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?", re.IGNORECASE)
 
 
 def _split_flag(token: str) -> tuple:
@@ -1996,12 +3478,299 @@ def _split_flag(token: str) -> tuple:
     return None, None
 
 
-def _spells(row_: Row, flag: str, value: str | None) -> bool:
+def _split_passed_flag(harness: str, token: str) -> tuple[str | None, str | None]:
+    """Split one passed-on flag from its attached `=value`. OpenCode's yargs reads a
+    short token as a group, so its full spelling stays intact for `_flag_keys`. Pi reads
+    each short token whole (`-ne` is its own flag, never `-n` with a value), so its
+    spelling stays intact too."""
+    if harness == "pi" and token.startswith("-") and len(token) >= 2 and token[1] != "-":
+        return token, None
+    if harness != "opencode":
+        return _split_flag(token)
+    if _YARGS_NUMBER.fullmatch(token):
+        return None, None
+    if ((token.startswith("--") and len(token) > 2)
+            or (token.startswith("-") and len(token) >= 2 and token[1] != "-")):
+        flag, eq, rest = token.partition("=")
+        return flag, (rest if eq else None)
+    return None, None
+
+
+def _camel_key(name: str) -> str:
+    """A yargs key after camel-case expansion."""
+    if name in (name.lower(), name.upper()):
+        name = name.lower()
+    head, *rest = re.split(r"[-_]", name)
+    return head + "".join(part[:1].upper() + part[1:] for part in rest)
+
+
+def _kebab_key(name: str) -> str:
+    """A camelCase yargs key in its dashed form."""
+    return re.sub(r"(?<!^)([A-Z])", r"-\1", name).lower()
+
+
+def _flag_keys(harness: str, flag: str) -> tuple[str, ...]:
+    """Every key `harness` can set from `flag`, in parser order.
+
+    Other harnesses compare the flag as spelled. OpenCode's yargs strips the dashes and
+    an attached value, takes the part before a dot, applies boolean negation and
+    camel-case expansion, expands aliases, and treats each letter of a short group as a
+    key. An empty tuple means the OpenCode spelling is not one of the forms classified
+    here.
+    """
+    if harness != "opencode":
+        return (flag,)
+    if flag.startswith("---"):
+        return ()
+    if flag.startswith("--"):
+        names = [flag[2:].split("=", 1)[0].split(".", 1)[0]]
+    elif flag.startswith("-"):
+        name = flag[1:].split("=", 1)[0]
+        if "." in name:
+            head = name.split(".", 1)[0]
+            if len(head) != 1:
+                return ()
+            names = [head]
+        elif name.isalnum():
+            names = list(name)
+        else:
+            return ()
+    else:
+        return ()
+
+    found: list[str] = []
+
+    def add(key: str) -> None:
+        if key and key not in found:
+            found.append(key)
+
+    for name in names:
+        if name.startswith("no-"):
+            name = name[3:]
+        add(name)
+        if "-" in name:
+            camel = _camel_key(name)
+            add(camel)
+            add(_kebab_key(camel))
+        elif name != name.lower() and name != name.upper():
+            add(_kebab_key(name))
+    for key in tuple(found):
+        alias = OPENCODE_YARGS_ALIASES.get(key)
+        if alias is not None:
+            add(alias)
+        for short, long in OPENCODE_YARGS_ALIASES.items():
+            if key == long:
+                add(short)
+    return tuple(found)
+
+
+def _row_flag_class(row_: Row) -> str:
+    """How one occurrence of a catalog row's flag takes a value."""
+    if row_.type == "bool":
+        return "none"
+    if row_.optional_value:
+        return "optional"
+    if row_.type == "list" and row_.variadic:
+        return "several"
+    return "one"
+
+
+@cache
+def _passthrough_classes(harness: str) -> Mapping[str, str]:
+    """The pass-through flag classes by parser key, including catalog rows."""
+    found: dict[str, str] = {}
+
+    def add(flag: str, class_: str) -> None:
+        if not flag:
+            return
+        for key in _flag_keys(harness, flag):
+            found.setdefault(key, class_)
+
+    for flag, class_ in PASSTHROUGH_FLAG_CLASSES.get(harness, {}).items():
+        add(flag, class_)
+    for row_ in load(harness):
+        class_ = _row_flag_class(row_)
+        for spelling in row_.modes.values():
+            add(spelling.flag, class_)
+            if spelling.flag == row_.flag:
+                for alias in row_.aliases:
+                    add(alias, class_)
+    for mode in load(harness).modes.values():
+        if mode.prompt_flag:
+            add(mode.prompt_flag, "prompt")
+    return MappingProxyType(found)
+
+
+def _passthrough_flag_class(harness: str, flag: str) -> str | None:
+    """The class of `flag`, including OpenCode's aliases and negated forms."""
+    direct = PASSTHROUGH_FLAG_CLASSES.get(harness, {}).get(flag)
+    if direct is not None:
+        return direct
+    classes = _passthrough_classes(harness)
+    got = {classes[key] for key in _flag_keys(harness, flag) if key in classes}
+    return next(iter(got)) if len(got) == 1 else None
+
+
+def _short_group_class(harness: str, flag: str) -> tuple[str | None, bool]:
+    """The last class of an OpenCode short group and whether an earlier letter takes a
+    value. Other harnesses do not group short flags."""
+    if harness != "opencode" or not flag.startswith("-") or flag.startswith("--"):
+        return _passthrough_flag_class(harness, flag), False
+    body = flag[1:]
+    if not body.isalnum() or len(body) < 2:
+        return _passthrough_flag_class(harness, flag), False
+    last: str | None = None
+    for position, char in enumerate(body):
+        class_ = _passthrough_flag_class(harness, f"-{char}")
+        if class_ in {"one", "optional", "prompt", "several"}:
+            if position != len(body) - 1:
+                return class_, True
+            last = class_
+        elif position == len(body) - 1:
+            last = class_
+    return last, False
+
+
+def passthrough_issues(harness: str, tokens: Sequence[str],
+                       mode: str | None = None) -> tuple[PassthroughIssue, ...]:
+    """Walk passed-on `tokens` as the harness does and return every prompt position or
+    span whose place cannot be known. This does not apply the refusal; replays use the
+    same walk to leave complete spans out."""
+    tokens = tuple(str(token) for token in tokens)
+    positionals = HELD_POSITIONALS.get(harness, {}).get(mode or "")
+
+    def split(token: str) -> tuple[str | None, str | None]:
+        if token == "-":
+            return None, None
+        flag, attached = _split_passed_flag(harness, token)
+        if flag is None and token.startswith("-"):
+            return token, None
+        return flag, attached
+
+    states = (False, True) if positionals is not None else (False,)
+    memo: dict[tuple[int, bool], tuple[PassthroughIssue, ...]] = {
+        (len(tokens), seen): () for seen in states
+    }
+    for i in range(len(tokens) - 1, -1, -1):
+        token = tokens[i]
+        for first_position_seen in states:
+            next_issues = memo[(i + 1, first_position_seen)]
+            if token == "--":
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, len(tokens), "separator", token),)
+                continue
+            flag, attached = split(token)
+            if flag is None:
+                if positionals is not None and not first_position_seen:
+                    # The held-position refusal gives a command or folder its precise
+                    # words; this walk only remembers that the position was consumed.
+                    memo[(i, first_position_seen)] = memo[(i + 1, True)]
+                else:
+                    memo[(i, first_position_seen)] = (
+                        PassthroughIssue(i, i + 1, "prompt", token), *next_issues)
+                continue
+
+            class_, bad_group = _short_group_class(harness, flag)
+            if bad_group:
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, i + 1, "unclear", token, flag), *next_issues)
+                continue
+            if class_ == "prompt":
+                stop = i + 1
+                if attached is None and stop < len(tokens):
+                    next_flag, _ = split(tokens[stop])
+                    if next_flag is None and tokens[stop] != "--":
+                        stop += 1
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, stop, "prompt", token, flag),
+                    *memo[(stop, first_position_seen)])
+                continue
+            if class_ == "none":
+                memo[(i, first_position_seen)] = ((
+                    PassthroughIssue(i, i + 1, "unclear", token, flag), *next_issues)
+                    if attached is not None else next_issues)
+                continue
+            if class_ == "one":
+                if attached is not None or i + 1 == len(tokens):
+                    memo[(i, first_position_seen)] = next_issues
+                    continue
+                next_flag, _ = split(tokens[i + 1])
+                if next_flag is None and tokens[i + 1] != "--":
+                    memo[(i, first_position_seen)] = memo[(i + 2, first_position_seen)]
+                    continue
+                # The next word has two readings: this flag's value, or a flag of its
+                # own. Keep the answer for each start so later branches reuse it.
+                memo[(i, first_position_seen)] = (
+                    *memo[(i + 2, first_position_seen)], *next_issues)
+                continue
+            if class_ in {"optional", "several"} and attached is not None:
+                memo[(i, first_position_seen)] = next_issues
+                continue
+            if class_ in {"optional", "several"}:
+                stop = i + 1
+                while stop < len(tokens):
+                    next_flag, _ = split(tokens[stop])
+                    if next_flag is not None or tokens[stop] == "--":
+                        break
+                    stop += 1
+                if stop > i + 1:
+                    memo[(i, first_position_seen)] = (
+                        PassthroughIssue(i, stop, "unclear", tokens[i + 1], flag),
+                        *memo[(stop, first_position_seen)])
+                else:
+                    memo[(i, first_position_seen)] = next_issues
+                continue
+
+            # An unknown flag passes only by itself. An attached or following value has
+            # no safe boundary, so the whole contiguous span stays together.
+            if attached is not None:
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, i + 1, "unclear", token, flag), *next_issues)
+                continue
+            stop = i + 1
+            while stop < len(tokens):
+                next_flag, _ = split(tokens[stop])
+                if next_flag is not None or tokens[stop] == "--":
+                    break
+                stop += 1
+            if stop > i + 1:
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, stop, "unclear", tokens[i + 1], flag),
+                    *memo[(stop, first_position_seen)])
+            else:
+                memo[(i, first_position_seen)] = next_issues
+    return tuple(dict.fromkeys(memo.get((0, False), ())))
+
+
+def _flag_value_state(harness: str, flag: str,
+                      switches: frozenset[str]) -> tuple[bool, bool]:
+    """Whether yargs takes the next word as `flag`'s value, or takes an optional
+    `true` or `false` after a known boolean."""
+    if harness != "opencode":
+        is_switch = flag in switches or flag.startswith("--no-")
+        return not is_switch, is_switch
+    if flag.startswith("--no-"):
+        return False, False
+    if flag.startswith("--"):
+        is_switch = flag in switches
+    else:
+        body = flag[1:]
+        for position, char in enumerate(body):
+            if char.isdigit() and position and body[position - 1].isalpha():
+                return False, False
+        last = body if "." in body else body[-1:]
+        is_switch = f"-{last}" in switches
+    return not is_switch, is_switch
+
+
+def _spells(harness: str, row_: Row, flag: str, value: str | None) -> bool:
     for spelling in row_.modes.values():
         names_ = {spelling.flag}
         if spelling.flag == row_.flag:
             names_.update(row_.aliases)
-        if flag not in names_:
+        passed = set(_flag_keys(harness, flag))
+        known = {key for name in names_ for key in _flag_keys(harness, name)}
+        if passed.isdisjoint(known):
             continue
         pattern = spelling.key_pattern()
         if pattern is None:
@@ -2045,6 +3814,29 @@ def help_flags(text: str) -> frozenset[str]:
     return frozenset(found)
 
 
+def help_flag_shapes(text: str) -> dict[str, str]:
+    """The value shape a `--help` text shows for each flag it lists: `one` when a
+    required value follows, `optional` when a bracketed one does, else `none`."""
+    shapes: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        match = _FLAG.match(stripped)
+        if not match:
+            continue
+        head = re.split(r"\s{2,}", stripped, maxsplit=1)[0]
+        pieces = [piece.strip() for piece in head.split(",") if piece.strip()]
+        for piece in pieces:
+            parts = piece.split(None, 1)
+            word = re.split(r"[<\[=]", parts[0], maxsplit=1)[0]
+            if not _FLAG.fullmatch(word):
+                continue
+            rest = (parts[1] if len(parts) > 1 else "") + (
+                "=" if "=" in parts[0] else "")
+            shapes[word] = ("optional" if rest.lstrip().startswith("[")
+                            else "one" if rest.strip() else "none")
+    return shapes
+
+
 @dataclass(frozen=True)
 class HelpDiff:
     """One `--help` compared with the catalog. `missing` is set when the command is not
@@ -2055,6 +3847,7 @@ class HelpDiff:
     removed: tuple[str, ...] = ()
     added: tuple[str, ...] = ()
     gone: tuple[str, ...] = ()
+    mismatched: tuple[str, ...] = ()
     missing: bool = False
     error: str | None = None
 
@@ -2130,7 +3923,7 @@ def _diff_one(catalog: Catalog, help_: Help, read: Reader, versions: dict) -> He
     for row_ in catalog:
         for mode in help_.modes:
             spelling = row_.modes.get(mode)
-            if spelling is None:
+            if spelling is None or not spelling.flag:
                 continue
             known.add(spelling.flag)
             if spelling.flag == row_.flag:
@@ -2138,10 +3931,19 @@ def _diff_one(catalog: Catalog, help_: Help, read: Reader, versions: dict) -> He
             if row_.hidden or row_.retired is not None or _newer(row_.since, version):
                 continue
             expected.add(spelling.flag)
+    shapes = help_flag_shapes(text)
+    classes = PASSTHROUGH_FLAG_CLASSES.get(catalog.harness, {})
+    row_flags = {spelling.flag for row_ in catalog for spelling in row_.modes.values()}
+    mismatched = tuple(sorted(
+        flag for flag, shown in shapes.items()
+        if flag in classes and classes[flag] != shown and flag not in row_flags
+        and not (classes[flag] == "several" and shown in ("one", "optional"))
+        and not (classes[flag] == "prompt" and shown in ("one", "optional"))))
     return HelpDiff(help_, version=version,
                     removed=tuple(sorted(expected - found)),
                     added=tuple(sorted(found - known)),
-                    gone=tuple(sorted(help_.others - found)))
+                    gone=tuple(sorted(help_.others - found)),
+                    mismatched=mismatched)
 
 
 def _newer(since: str | None, version: str | None) -> bool:
@@ -2219,7 +4021,7 @@ def describe(row_: Row, available: Callable[[str], bool] | None = None,
         "values": list(row_.values) if row_.values else None,
         "flag": row_.flag,
         "modes": {mode: " ".join(filter(None, (s.flag, s.value)))
-                  for mode, s in row_.modes.items()},
+                  for mode, s in row_.modes.items() if s.flag},
         "repeatable": row_.repeatable,
         "optional_value": row_.optional_value,
         "owned": row_.owned,

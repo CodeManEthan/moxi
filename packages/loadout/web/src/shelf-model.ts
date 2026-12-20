@@ -1,0 +1,219 @@
+// The shelf's sections and rows, from `/api/view` and `/api/items`, and the kept lines from
+// `/api/kept`. No DOM.
+
+import type { ItemSummary, ItemsRead, KeptCopy, StraySummary, View, ViewItem } from "./feed.ts";
+import { keptLines, parseId } from "./job-model.ts";
+import { harnessWord, homeForm, joinAnd, kindWord } from "./words.ts";
+
+export type ShelfSort = "az" | "changed";
+export type ShelfOnly = "claude" | null;
+
+export interface ShelfRow {
+  key: string;
+  scope: string;
+  kind: string;
+  name: string;
+  kind_word: string | null;
+  description: string | null;
+  description_chars: number;
+  changed_at: string | null;
+  uncommitted: boolean;
+  gets: string[];
+  note: string | null;
+  dimmed: boolean;
+  project: string | null;
+  stray: StraySummary | null;
+}
+
+export interface ShelfSection {
+  key: string;
+  label: string;
+  sublabel: string | null;
+  rows: ShelfRow[];
+}
+
+export interface Shelf {
+  sections: ShelfSection[];
+  rows: ShelfRow[];
+  claude_only: number;
+  /** With a lens: how many of Your skills its harness gets, of how many; else null. */
+  lens: { given: number; of: number } | null;
+}
+
+export interface ShelfOptions {
+  find?: string;
+  show?: string | null;
+  only?: ShelfOnly;
+  sort?: ShelfSort;
+}
+
+const keyOf = (scope: string, kind: string, name: string): string => JSON.stringify([scope, kind, name]);
+
+/** The harnesses that list an item but can't read it: Codex while its agents switch is off,
+ * as the view's `agents-off` notes say. */
+function unread(item: ViewItem, view: View): string[] {
+  return view.item_notes.filter((note) => note.code === "agents-off" && note.kind === item.kind
+    && note.name === item.name).map((note) => note.harness);
+}
+
+function gets(item: ViewItem, view: View): string[] {
+  const listed = item.harnesses === null ? view.harnesses : item.harnesses;
+  if (item.disabled.includes("*")) return [];
+  const notRead = unread(item, view);
+  return listed.filter((harness) => !item.disabled.includes(harness) && !notRead.includes(harness));
+}
+
+/** The note on a row only where a shown harness doesn't get the item, by why: `Claude Code
+ * only` (listed for it alone), `Off for Codex` (turned off there), `not read by Codex`
+ * (listed and on, but the harness reads none of its kind). */
+function limitNote(item: ViewItem, given: string[], view: View): string | null {
+  const missing = view.shown.filter((harness) => !given.includes(harness));
+  if (missing.length === 0) return null;
+  if (item.disabled.includes("*")) return "Off for every harness";
+  const listed = item.harnesses === null ? view.harnesses : item.harnesses;
+  const notRead = unread(item, view);
+  const parts: string[] = [];
+  if (missing.some((harness) => !listed.includes(harness))) {
+    parts.push(`${joinAnd(listed.map(harnessWord))} only`);
+  }
+  const off = missing.filter((harness) => listed.includes(harness) && item.disabled.includes(harness));
+  if (off.length > 0) parts.push(`Off for ${joinAnd(off.map(harnessWord))}`);
+  const unreadShown = missing.filter((harness) => listed.includes(harness) && notRead.includes(harness));
+  if (unreadShown.length > 0) parts.push(`not read by ${joinAnd(unreadShown.map(harnessWord))}`);
+  if (parts.length === 0) return null;
+  const note = parts.join(" · ");
+  return note.charAt(0).toUpperCase() + note.slice(1);
+}
+
+function rowOf(item: ViewItem, summary: ItemSummary | undefined, view: View,
+               show: string | null): ShelfRow {
+  const given = gets(item, view);
+  const project = item.scope === "user" ? null : item.scope;
+  return {
+    key: keyOf(item.scope, item.kind, item.name), scope: item.scope, kind: item.kind,
+    name: item.name, kind_word: item.kind === "skill" ? null : kindWord(item.kind),
+    description: summary?.description ?? null,
+    description_chars: summary?.description_chars ?? 0,
+    changed_at: summary?.changed_at ?? null, uncommitted: summary?.uncommitted ?? false,
+    gets: given, note: limitNote(item, given, view),
+    dimmed: show !== null && !given.includes(show), project, stray: null,
+  };
+}
+
+function strayRow(stray: StraySummary, show: string | null): ShelfRow {
+  return {
+    key: JSON.stringify(["stray", stray.harness, stray.kind, stray.name]), scope: "stray",
+    kind: stray.kind, name: stray.name, kind_word: stray.kind === "skill" ? null : kindWord(stray.kind),
+    description: stray.description, description_chars: stray.description_chars,
+    changed_at: null, uncommitted: false, gets: [stray.harness],
+    note: `${harnessWord(stray.harness)} only`,
+    dimmed: show !== null && show !== stray.harness, project: null, stray,
+  };
+}
+
+function matches(row: ShelfRow, find: string): boolean {
+  if (!find) return true;
+  const text = [row.name, row.description ?? "", row.project ?? ""].join(" ").toLowerCase();
+  return text.includes(find);
+}
+
+// A stamp's instant in ms, or -Infinity for none, so a row with no stamp sorts last.
+// Stamps carry their committer's zone (Z or an offset), so they compare as instants.
+function instantOf(stamp: string | null): number {
+  const at = stamp === null ? Number.NaN : Date.parse(stamp);
+  return Number.isNaN(at) ? -Infinity : at;
+}
+
+function ordered(rows: ShelfRow[], sort: ShelfSort): ShelfRow[] {
+  const out = [...rows];
+  if (sort === "changed") {
+    out.sort((a, b) => {
+      const newer = instantOf(b.changed_at);
+      const older = instantOf(a.changed_at);
+      return (newer === older ? 0 : newer > older ? 1 : -1) || a.name.localeCompare(b.name);
+    });
+  } else {
+    out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  return out;
+}
+
+/** The shelf, including empty sections only when they contain the global item. */
+export function shelf(view: View, facts: ItemsRead | null, options: ShelfOptions = {}): Shelf {
+  const find = (options.find ?? "").trim().toLowerCase();
+  const show = options.show ?? null;
+  const only = options.only ?? null;
+  const sort = options.sort ?? "az";
+  const summaries = new Map((facts?.items ?? []).map((item) => [keyOf(item.scope, item.kind, item.name), item]));
+  let rows = view.items.map((item) => rowOf(item, summaries.get(keyOf(item.scope, item.kind, item.name)), view, show));
+  const claudeOnly = rows.filter((row) => row.gets.length === 1 && row.gets[0] === "claude").length;
+  if (only === "claude") rows = rows.filter((row) => row.gets.length === 1 && row.gets[0] === "claude");
+  rows = rows.filter((row) => matches(row, find));
+
+  const own = rows.filter((row) => row.scope === "user"
+    && !view.items.find((item) => item.scope === row.scope && item.kind === row.kind
+      && item.name === row.name)?.module);
+  const modules = new Map<string, ShelfRow[]>();
+  for (const row of rows.filter((candidate) => candidate.scope === "user")) {
+    const item = view.items.find((candidate) => candidate.scope === row.scope
+      && candidate.kind === row.kind && candidate.name === row.name);
+    if (item?.module) modules.set(item.module, [...(modules.get(item.module) ?? []), row]);
+  }
+  const projects = new Map<string, ShelfRow[]>();
+  for (const row of rows.filter((candidate) => candidate.scope !== "user")) {
+    projects.set(row.scope, [...(projects.get(row.scope) ?? []), row]);
+  }
+  const strays = (facts?.strays ?? []).map((stray) => strayRow(stray, show))
+    .filter((row) => only !== "claude" || row.gets[0] === "claude")
+    .filter((row) => matches(row, find));
+  const sections: ShelfSection[] = [{ key: "yours", label: "Yours", sublabel: null,
+    rows: ordered(own, sort) }];
+  for (const [module, moduleRows] of modules) sections.push({ key: `module:${module}`,
+    label: "From modules", sublabel: module, rows: ordered(moduleRows, sort) });
+  for (const [project, projectRows] of projects) sections.push({ key: `project:${project}`,
+    label: "Held by projects", sublabel: project, rows: ordered(projectRows, sort) });
+  if (strays.length > 0) sections.push({ key: "strays", label: "Loaded, but not in your loadout",
+    sublabel: null, rows: ordered(strays, sort) });
+  const skills = view.items.filter((item) => item.scope === "user" && item.kind === "skill");
+  const lens = show === null ? null
+    : { given: skills.filter((item) => gets(item, view).includes(show)).length, of: skills.length };
+  return { sections, rows: sections.flatMap((section) => section.rows), claude_only: claudeOnly, lens };
+}
+
+/** One kept line: `Your edit to <target> is kept at <copy>`, with the way back as a command
+ * to copy, and the item and harness its copy was kept for (null for a harness file, which
+ * holds several entries). */
+export interface KeptView {
+  text: string;
+  /** The copy's path, as `/api/kept-dismiss` names the line. */
+  copy: string;
+  /** How to put it back, dim, around `back`. */
+  before: string | null;
+  back: string;
+  after: string;
+  kind: string | null;
+  name: string | null;
+  harness: string | null;
+}
+
+/** Whether `path` is the loadout folder `folder` or lies in it. */
+function inFolder(path: string, folder: string | null): boolean {
+  if (folder === null || folder === "") return false;
+  const base = folder.replace(/[\\/]+$/, "");
+  return path === base || path.startsWith(`${base}/`) || path.startsWith(`${base}\\`);
+}
+
+/** Each kept copy's line. A copy of a file in the loadout folder `folder` is the folder's
+ * version that Copy your edit wrote over, so it reads `<file> as it was is kept at <copy>`;
+ * any other copy is the user's edit in a harness's file. */
+export function keptView(kept: readonly KeptCopy[], home: string | null, folder: string | null = null): KeptView[] {
+  const lines = keptLines(kept, home);
+  return kept.map((copy, at) => {
+    const id = parseId(copy.id);
+    const text = inFolder(copy.target, folder)
+      ? `${homeForm(copy.target, home)} as it was is kept at ${homeForm(copy.copy, home)}`
+      : `Your edit to ${homeForm(copy.target, home)} is kept at ${homeForm(copy.copy, home)}`;
+    return { ...lines[at], text,
+             kind: id?.kind ?? null, name: id?.name ?? null, harness: id?.harness ?? null };
+  });
+}

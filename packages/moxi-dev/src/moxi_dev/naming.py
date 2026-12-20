@@ -43,7 +43,7 @@ _METAVARS = frozenset({"SECONDS", "SECS", "MINUTES", "HOURS", "DAYS", "MS",
 _BAD_VERBS = frozenset({"delete", "rm", "on", "off", "state", "ls"})
 _SWITCH_KEYS = frozenset({"on", "off", "auto", "active", "enable", "disable",
                           "disabled"})
-_MARK_CODE = re.compile(r"\b(?:MX[1-4]|N\d{3}|A\d{3}|FBT\d{3})\b")
+_MARK_CODE = re.compile(r"\b(?:MX[1-4]|N\d{3}|A\d{3}|FBT\d{3}|F821)\b")
 _ENV_NAME = re.compile(r"MOXI_[A-Z0-9_]+\Z")
 _OPEN_NAMES = frozenset({"open", "fdopen", "NamedTemporaryFile", "TemporaryFile",
                          "SpooledTemporaryFile"})

@@ -1,8 +1,62 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
 
+## 0.1.0 (2026-12-18)
+
+- `ci siblings` installs an extra whose sibling is ready in the tagged tree at a
+  `project.version` the index lacks, where it used to leave it out: it builds that
+  sibling, and each member the sibling requires that meets the same test, from the
+  checkout into a temporary folder (never the artifact folder) and installs each by its
+  wheel at both resolutions. A sibling the index admits still comes from the index, a
+  sibling that is not ready still leaves its extra out, and a required sibling with no
+  published version still refuses. The siblings built are printed, added to the step
+  summary in GitHub Actions, and listed by `ci notes` under
+  `### Siblings tested from the tagged tree`; check 5's notes name them too. A
+  requirement in an extra on the package itself is met by its own wheel.
+- `[tool.moxi-publishing]` takes `excusable-systems`, the systems (`linux`, `macos`,
+  `windows`) on which a tag may excuse a `full-jobs` job that did not pass. It defaults
+  to none, which leaves the gate as it was; `check-job` is never excusable. Check 3
+  refuses a value that is not a list of those names.
+- Check 3 passes a `full-jobs` job that did not pass when the tag's message ends with an
+  `Excused: JOB (REASON)` line naming it and its runner labels in GitHub's jobs list name
+  exactly one system, one `excusable-systems` names. It never excuses `check-job`, a job
+  still running, a job missing from the run, or a job whose labels name no system or
+  more than one.
+- `moxi publishing tag` takes `--excuse JOB=REASON`, repeatable, and writes an
+  `Excused: JOB (REASON)` line for each after the CHANGELOG section of the tag's message.
+  It makes no tag when its gate run would not take every excuse given, including one for
+  a job that passed.
+- Each excused job and its reason show in the gate's notes, in the step summary when
+  `ci gate` runs in GitHub Actions, and under `### Excused jobs` after the CHANGELOG
+  section that `ci notes` prints for the GitHub Release. `ci notes` takes `--github` and
+  lists only the excuses the gate takes, so a job that went green on a rerun after
+  tagging is not listed; the release workflow's build job reads the run's jobs for it.
+- `bump` sets each released package's floors on the other packages it requires to the
+  versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when
+  that package is in the run or released. It refuses a run that leaves out a package its
+  `dependencies` need, directly or through others, with unreleased changes (no release tag
+  at its version, a line under `## Unreleased`, or a file changed since its tag), and
+  prints the command that takes them along; and a floor to set on a requirement written
+  with a clause other than `>=` and `<`.
+- `bump` takes the release version from the CHANGELOG: a version its newest dated
+  heading names is raised by `--part`, and an undated one is released as it stands
+  unless the raise is higher. It refuses a version below the newest dated one, a package
+  the gate's check 4 would refuse, an empty `## Unreleased` section and a cycle in the
+  run's `dependencies`, says when a dated version has no release tag here, and prints
+  the order to tag the run in. It keeps the files' line endings.
+- `tags` holds the readers a release and `moxi-dev check` share: `read_changelog`
+  (the `## Unreleased` headings, the section under the first, the version headings
+  above the newest dated one, and that dated heading), `requirement_floor` (a
+  requirement's floor, and whether it has a clause other than `>=` and `<`),
+  `release_commit` (the commit of a member's local release tag at a version) and
+  `why_not_ready`, which the gate's check 4 now calls.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- The content and push pieces and `scan --from` read what they judge through repo's
+  shared reader, `read_added`: a commit's or the index's added lines and new path names,
+  and a commit's headers and message. They judge, mask, allow and refuse as before. A
+  failed read is worded as before, naming the git command that failed. `content`'s
+  `FileChange` and `parse_patch` are repo's, and its `DIFF_FLAGS` is gone.
 The first version.
 
 - The public flag in a repo's git config, and `moxi publishing enable`, `disable` and
@@ -36,7 +90,18 @@ The first version.
   test fence its conftest loads is there.
 - `moxi publishing workflows write`: the public scan and release workflow files. The
   release workflow's upload job runs only pinned actions, never the repo's code; a
-  verify job before it runs the gate with the build's files.
+  verify job before it runs the gate with the build's files. A workflow file whose lines
+  end CRLF (a Windows checkout with `core.autocrlf`) reads as its template, in `workflows
+  write` and in the doctor, so it is not rewritten or warned on.
+- On Windows the doctor's push-log row judges the log's folder by a write
+  (`moxi.files.writable`): `os.access` there reads no access list, so a folder closed
+  to the account read as writable. Needs moxi 0.1.11.
+- The push piece shows no remote URL's secret in git's own words either: a git message
+  it relays has the push URL's userinfo taken out wherever it stands when it holds a
+  password or is an http(s) URL's token (Git for Windows names a file URL with a host as
+  a local path, `//user:token@host/...`), and any scheme-and-userinfo prefix in it
+  cleaned as a shown URL is, on every system. A bare login name such as ssh's `git` is
+  left in the line, which taking out every `git` garbled.
 - `moxi publishing github show` and `github apply`: the rulesets, secret scanning and
   `pypi` environment a public repo expects of GitHub, read with `gh` and printed field
   by field, or written. `moxi-main` requires the root `pyproject.toml`'s `check-job`
@@ -72,6 +137,8 @@ The first version.
   missing or empty `full-jobs` refuses, naming it; a job still running refuses with "wait
   for it"; each such job's conclusion goes in the gate's notes. `moxi publishing tag`,
   the push piece and `ci gate` all read it.
+- The main-push and release-tag gates read GitHub's workflow runs and jobs in pages of
+  at most 50, and refuse when any page cannot be read.
 - `moxi publishing ci siblings` runs the suite with `MOXI_TEST_TIMED=hold`, over any value
   the job had, so a release's test run holds every timed test as the land check does;
   they run only in `moxi-dev timed`.

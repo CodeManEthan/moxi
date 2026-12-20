@@ -1,12 +1,13 @@
 """usage's listeners on turns' session events, and its registration with turns.
 
 `LISTENERS` is what turns reads from the `moxi.turns.listeners` entry `usage`: the
-warn-at mark on `after-tool`, with its floor (`moxi_usage.mark`), which forgets its
-sessions at `gone`, and the two limits readings below.
+warn-at mark on `after-tool`, with its floor (`moxi_usage.mark`), which gives the lines
+still waiting at a `prompt` and forgets its sessions at `gone`, and the two limits
+readings below.
 
 Each is a plain function of one event object, the `SessionEvent` turns hands its listener
-rows. turns ignores what they return, and each one fails open: a problem is logged and
-the event goes on.
+rows. turns ignores what the two below return, and each one fails open: a problem is
+logged and the event goes on.
 
 * `usage(event)`: Claude's `usage` event, one `$.session.usage()` result (`event.usage`)
   with the time turns received it (`event.received_at`). Its `rateLimits` entries become
@@ -30,6 +31,7 @@ from typing import Any
 #: usage's rows for turns: (events, function[, options]).
 LISTENERS = (
     (("after-tool",), "moxi_usage.mark:on_tool", {"floor": "moxi_usage.mark:floor"}),
+    (("prompt",), "moxi_usage.mark:on_prompt"),
     (("gone",), "moxi_usage.mark:gone"),
     (("usage",), "moxi_usage.listeners:usage"),
     (("codex_limits",), "moxi_usage.listeners:codex_limits"),
@@ -57,10 +59,14 @@ def usage(event: Any) -> None:
     if not isinstance(rate_limits, list) or not rate_limits:
         return None                       # empty at session start and off a subscription
     try:
+        from moxi_sessions import api as sessions
+
         from . import readings
 
+        event_env = getattr(event, "env", None)
         readings.add_claude(rate_limits, observed_at=received,
-                            session_id=getattr(event, "session_id", None), now=received)
+                            session_id=getattr(event, "session_id", None), now=received,
+                            source_root=str(sessions.root("claude", event_env)))
     except Exception:  # noqa: BLE001 - a listener fails open
         _warn("usage: the Claude limits reading was not stored")
     return None
@@ -74,11 +80,14 @@ def codex_limits(event: Any) -> None:
         return None
     try:
         from moxi_sessions.api import codex
+        from moxi_sessions import api as sessions
 
         from . import readings
 
         records = codex.limits_from_app_server(payload, received)
-        readings.add_codex(records, now=received)
+        readings.add_codex(
+            records, now=received,
+            source_root=str(sessions.root("codex", getattr(event, "env", None))))
     except Exception:  # noqa: BLE001 - a listener fails open
         _warn("usage: the Codex app-server limits reading was not stored")
     return None

@@ -18,7 +18,7 @@ from moxi_launcher import api, first, page, pagehandlers, slots, store
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 CWD = "/srv/work/proj-a"
 #: The keys of every entry, in the order they are declared.
-ENTRY = ["request_id", "harness", "session_id", "name", "identity", "seat", "where", "started_at",
+ENTRY = ["request_id", "harness", "harness_name", "session_id", "name", "identity", "seat", "where", "started_at",
          "model", "effort", "cache", "waits", "covered", "activity",
          "next_keep_alive_at"]
 
@@ -72,6 +72,7 @@ def test_a_live_launch_is_sent_with_its_dir_and_nothing_joined(conn):
     [entry] = value["sessions"]
     assert list(entry) == ENTRY
     assert entry["request_id"] == "r1" and entry["harness"] == "claude"
+    assert entry["harness_name"] == "Claude Code"
     assert entry["session_id"] == SID and entry["identity"] == "planner"
     assert entry["name"] == api.running()[0].name
     assert entry["where"] == {"target": "slot", "slot": "3", "project_key": "proj-a",
@@ -82,6 +83,23 @@ def test_a_live_launch_is_sent_with_its_dir_and_nothing_joined(conn):
         None, None, False, None)
     assert entry["next_keep_alive_at"] is None
     assert entry["seat"] is None
+
+
+def test_the_harness_name_is_the_one_a_person_set_asked_once_per_harness(conn, monkeypatch):
+    from moxi import harnesses
+
+    asked = []
+
+    def shown(name, env=None):
+        asked.append(name)
+        return {"claude": "My Claude"}.get(name, name)
+
+    monkeypatch.setattr(harnesses, "display_name", shown)
+    launched(conn, "r1", at="2026-03-01T10:00:00.000000Z")
+    launched(conn, "r2", at="2026-03-01T09:00:00.000000Z")
+    sessions = pagehandlers.gather_running()["sessions"]
+    assert [entry["harness_name"] for entry in sessions] == ["My Claude", "My Claude"]
+    assert asked == ["claude"]
 
 
 def test_the_seat_is_the_seat_preset_the_launch_was_made_from_and_null_for_any_other(conn):

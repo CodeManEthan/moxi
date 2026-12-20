@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import dataclasses
 import os
-import signal
 import time
 import types
 
+import psutil
 import pytest
 
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, console_script, toml_string
 import moxi_turns as turns
 from fake_harness import FakeHarness
 import listener_targets
-from moxi_turns import listeners
+from moxi_turns import codex_hooks, listeners
 
 
 class Entry:
@@ -136,13 +136,14 @@ def _module(name, rows):
 
 
 def test_the_default_order_is_the_schemas_and_an_uninstalled_module_is_skipped():
-    assert listeners.default_order() == ("launcher", "comms", "notes", "memory", "machines",
-                                         "fleet")
+    assert listeners.default_order() == ("launcher", "comms", "notes", "directories",
+                                         "memory", "machines", "fleet")
     reg = listeners.load([Entry("comms", [("start", "listener_targets:comms")])], order=None,
                          limit=0)
     plan = listeners.plan(reg, present=lambda name: name == "comms")
     assert [e.entry for e in plan.entries] == ["comms"]
     assert dict(plan.skipped) == {"launcher": "not installed", "notes": "not installed",
+                                  "directories": "not installed",
                                   "memory": "not installed", "machines": "not installed",
                                   "fleet": "not installed"}
     assert listeners.ask(reg, event("ready", source="startup"), 2.0) == "comms at start"
@@ -157,6 +158,35 @@ def test_an_off_list_start_row_adds_nothing_and_ready_rows_are_still_told():
     assert ("comms", "ready", "s-1", "startup") in listener_targets.CALLS
     assert not any(c[0] == "cache" for c in listener_targets.CALLS)
     assert listeners.plan(reg).off_list == ("other",)
+
+
+def test_a_claude_fork_start_tells_ready_rows_and_asks_no_start_entry(tmp_path):
+    ran = tmp_path / "ran"
+    prog = _program(tmp_path, "entry", f"open({str(ran)!r}, 'w').write('ran')\nprint('run')")
+    text = tmp_path / "start.md"
+    text.write_text("file at start")
+    reg = registry(Entry("comms", [("start", "listener_targets:comms")]),
+                   Entry("watcher", [("ready", "listener_targets:comms")]),
+                   order=("comms", str(text), f"run:{prog}"))
+    fork = dataclasses.replace(event("ready", source="fork", cwd=str(tmp_path)),
+                               harness="claude")
+    assert listeners.is_claude_fork(fork)
+    assert listeners.ask(reg, fork, 5.0) is None
+    deadline = time.monotonic() + PROC_WAIT_S
+    while not listener_targets.CALLS and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert listener_targets.CALLS == [("comms", "ready", "s-1", "fork")]
+    assert not ran.exists()
+
+
+def test_every_other_start_asks_the_start_list():
+    reg = registry(Entry("comms", [("start", "listener_targets:comms")]), order=("comms",))
+    for harness, source in (("claude", "startup"), ("claude", "resume"),
+                            ("claude", "clear"), ("claude", "compact"),
+                            ("codex", "fork"), ("fake", "fork")):
+        got = dataclasses.replace(event("ready", source=source), harness=harness)
+        assert not listeners.is_claude_fork(got)
+        assert listeners.ask(reg, got, 2.0) == "comms at start", (harness, source)
 
 
 def test_a_module_with_several_start_rows_gets_one_share_joined_in_declared_order():
@@ -216,6 +246,109 @@ def test_a_silent_entry_takes_no_room_wherever_it_stands(caplog):
     assert held[-1] == "100)"
 
 
+# -- kept start text -----------------------------------------------------------------------
+
+
+def _lines(tag, count, width=30):
+    return "\n".join(f"{tag} {i:03d} " + "x" * width for i in range(count))
+
+
+def test_kept_text_is_whole_and_the_rest_is_shared_over_the_plain_texts():
+    long = _lines("p", 100)
+    instructions = _lines("k", 4)
+    out = listeners.share_out([("a", long), ("b", long), ("c", long)], 600,
+                              kept={"b": instructions})
+    assert len(out) <= 600
+    # b's kept text is whole, ahead of its plain text, and b keeps its place.
+    a, b_kept, b_plain, c = out.split("\n\n")
+    assert b_kept == instructions
+    assert a.startswith("p 000") and b_plain.startswith("p 000") and c.startswith("p 000")
+    assert out.count("[turns: ") == 3                    # every plain text is cut
+    # The rest is shared equally: kept text and the separator before it come off the
+    # total first, then each plain text holds a third less its own separator.
+    left = 600 - len(instructions) - 2
+    share = left // 3
+    held = [share + (left - share * 3), share - 2, share - 2]
+    for text, holds in zip((a, b_plain, c), held, strict=True):
+        assert len(text) <= holds
+        assert len(text) > holds - 40                     # cut on the last line that fits
+
+
+def test_the_separator_between_an_entrys_kept_and_plain_text_comes_from_the_plain_share():
+    instructions = "k" * 100
+    # Kept text first in the list: no separator before it, two before its plain text.
+    fits = 300 - 100 - 2
+    out = listeners.share_out([("a", "p" * fits)], 300, kept={"a": instructions})
+    assert out == instructions + "\n\n" + "p" * fits and len(out) == 300
+    out = listeners.share_out([("a", "p" * (fits + 1))], 300, kept={"a": instructions})
+    assert out.startswith(instructions + "\n\n") and "[turns: a cut at" in out
+    assert len(out) <= 300
+    # Kept text later in the list: the separator before it is counted with it. The 198
+    # left are shared, 99 each; a answers 50 and passes 49 on, so b's plain text holds
+    # 99 + 49 less the separator after its kept text.
+    first = "f" * 50
+    out = listeners.share_out([("a", first), ("b", "p" * 500)], 300,
+                              kept={"b": instructions})
+    head = first + "\n\n" + instructions + "\n\n"
+    assert out.startswith(head)
+    plain = out[len(head):]
+    assert "[turns: b cut at" in plain and 140 < len(plain) <= 146
+
+
+def test_an_entry_with_only_kept_text_takes_no_plain_share():
+    long = _lines("p", 100)
+    with_kept = listeners.share_out([("a", None), ("b", long)], 500, kept={"a": "kkk"})
+    alone = listeners.share_out([("b", long)], 500 - 3 - 2)
+    assert with_kept == "kkk\n\n" + alone
+    # A kept text with nothing else is the whole answer, and no answer at all is None.
+    assert listeners.share_out([("a", None)], 500, kept={"a": "kkk"}) == "kkk"
+    assert listeners.share_out([("a", None)], 500, kept={"a": ""}) is None
+    assert listeners.share_out([("a", None)], 500, kept={}) is None
+    # An entry the list doesn't hold has no place for its kept text.
+    assert listeners.share_out([("b", "plain")], 500, kept={"z": "kkk"}) == "plain"
+
+
+def test_kept_texts_are_cut_only_when_together_they_pass_the_total(caplog):
+    first = _lines("k", 5)
+    second = _lines("m", 20)
+    total = len(first) + 2 + len(second)
+    # Together they fit exactly: both whole, and the plain texts are dropped.
+    out = listeners.share_out([("a", "plain a"), ("b", "plain b")], total,
+                              kept={"a": first, "b": second})
+    assert out == first + "\n\n" + second
+    assert any("dropped" in r.message for r in caplog.records)
+    # One character short: the later kept text is cut on a line, in list order.
+    out = listeners.share_out([("a", None), ("b", None)], total - 1,
+                              kept={"a": first, "b": second})
+    assert out.startswith(first + "\n\nm 000") and len(out) <= total - 1
+    assert out.splitlines()[-1].startswith("[turns: b cut at ")
+    # The first kept text alone passes the total: it is cut, and the second has no room.
+    out = listeners.share_out([("a", None), ("b", None)], 100,
+                              kept={"a": second, "b": first})
+    assert out.startswith("m 000") and "[turns: a cut at " in out and len(out) <= 100
+    assert "k 000" not in out
+
+
+def test_a_start_row_may_answer_kept_text_or_a_list_of_kept_and_plain_text():
+    reg = registry(Entry("launcher", [("start", "listener_targets:kept"),
+                                      ("start", "listener_targets:cache")]),
+                   Entry("comms", [("start", "listener_targets:comms")]),
+                   order=("comms", "launcher"))
+    listener_targets.KEPT_ANSWER = turns.KeptText("keep me")
+    assert (listeners.ask(reg, event("start"), 2.0)
+            == "comms at start\n\nkeep me\n\ncache context")
+    listener_targets.KEPT_ANSWER = [turns.KeptText("one"), "plain", 42,
+                                    turns.KeptText("two"), turns.KeptText("")]
+    assert (listeners.ask(reg, event("start"), 2.0)
+            == "comms at start\n\none\n\ntwo\n\nplain\n\ncache context")
+    listener_targets.KEPT_ANSWER = [None, 42]
+    assert listeners.ask(reg, event("start"), 2.0) == "comms at start\n\ncache context"
+    # Kept text wins the room: the other entries are cut by what it leaves.
+    listener_targets.KEPT_ANSWER = turns.KeptText("k" * 8000)
+    out = listeners.ask(reg, event("start"), 2.0)
+    assert "k" * 8000 in out and len(out) <= 9000
+
+
 def test_the_limit_is_clamped_to_the_harness_ceiling():
     long = "y" * 20_000
     reg = registry(Entry("comms", [("start", "listener_targets:big")]), order=("comms",),
@@ -229,13 +362,23 @@ def test_the_limit_is_clamped_to_the_harness_ceiling():
     assert len(listeners.ask(reg, event("start"), 2.0)) <= 100
 
 
-def test_the_after_tool_usage_and_codex_limits_events_load():
-    reg = registry(Entry("usage", [(("after-tool", "usage", "codex_limits"),
+def test_the_after_tool_stop_usage_and_codex_limits_events_load():
+    reg = registry(Entry("usage", [(("after-tool", "stop", "usage", "codex_limits"),
                                     "listener_targets:silent")]))
     assert reg.broken == () and reg.notices == ()
     assert [ls.module for ls in reg.naming("after-tool")] == ["usage"]
     assert [ls.module for ls in reg.naming("codex_limits")] == ["usage"]
+    assert [ls.module for ls in reg.naming("stop")] == ["usage"]
     assert listeners.RESERVED == ("tool",)
+
+
+def test_stop_text_is_returned_in_module_order():
+    reg = registry(
+        Entry("zeta", [("stop", "listener_targets:comms")]),
+        Entry("alpha", [("stop", "listener_targets:cache")]),
+    )
+    assert listeners.ask(reg, event("stop", turn_id="t-1"), 2.0) == \
+        "cache context\n\ncomms at stop"
 
 
 def test_a_row_naming_load_registers_beside_ready_and_gone():
@@ -293,7 +436,9 @@ def test_a_listener_written_for_the_first_events_reads_the_longer_event():
     assert names[8:] == ["cwd", "agent_id", "tool", "tool_use_id", "is_error", "point",
                          "record_path", "text", "origin", "usage", "received_at",
                          "payload", "kind", "own", "delivery_by", "delivery_senders",
-                         "opens", "deadline", "invocation", "child", "end", "recent_turns"]
+                         "opens", "deadline", "invocation", "child", "end", "recent_turns",
+                         "tool_input", "tool_response", "tool_io_dropped", "api",
+                         "reply_text", "interaction", "report_held", "acp_initialize"]
     full = turns.SessionEvent("after-tool", "claude", "s-1", {}, None, None, None, None,
                               "/w", "a-1", "Bash", "tu-1", is_error=False, point="after", record_path="/r.jsonl")
     assert (full.cwd, full.agent_id, full.point, full.record_path) == (
@@ -382,6 +527,126 @@ def test_an_after_tool_event_carries_its_deadline_the_arrival_plus_the_bound():
     got = float(at.ask(ev))
     assert before + 0.3 <= got <= time.monotonic() + 0.3
     at.close()
+
+
+def test_a_row_names_its_tools_as_a_list_or_one_name():
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": ["RemoteTrigger", "Other"]}),
+                                     ("after-tool", "listener_targets:io",
+                                      {"tools": "RemoteTrigger"}),
+                                     ("after-tool", "listener_targets:after")]))
+    assert [ls.tools for ls in reg.listeners] == [
+        frozenset({"RemoteTrigger", "Other"}), frozenset({"RemoteTrigger"}), frozenset()]
+    assert reg.notices == () and reg.broken == ()
+    at = listeners.AfterTool(listeners.after_rows(reg), 0.3)
+    assert at.io_tools == ("Other", "RemoteTrigger")
+    at.close()
+
+
+@pytest.mark.parametrize("tools", [[""], [3], 7, {"a": 1}])
+def test_tools_that_are_not_tool_names_refuse_the_row(tools):
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": tools})]))
+    assert reg.listeners == ()
+    assert "tool names" in reg.broken[0].reason
+
+
+@pytest.mark.parametrize("char", sorted(codex_hooks.UNSAFE_CHARS) + ["\n", "\x00"])
+def test_a_tool_name_the_hook_command_cant_carry_refuses_only_its_row(char):
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": ["RemoteTrigger", f"Remote{char}Trigger"]})]),
+                     Entry("usage", [("after-tool", "listener_targets:io",
+                                      {"tools": "Bash"})]))
+    assert [ls.tools for ls in reg.listeners] == [frozenset({"Bash"})]
+    (broken,) = reg.broken
+    assert repr(char) in broken.reason and "hook command can't carry" in broken.reason
+    at = listeners.AfterTool(listeners.after_rows(reg), 0.3)
+    assert at.io_tools == ("Bash",)
+    codex_hooks.hook_command("ping", codex_hooks.POST_TOOL, "h", 1.0,
+                             io_tools=at.io_tools)
+    at.close()
+
+
+def test_tools_on_a_row_not_naming_after_tool_are_ignored_and_named():
+    reg = _after_reg(Entry("cloud", [("usage", "listener_targets:silent",
+                                      {"tools": ["RemoteTrigger"]})]))
+    assert [ls.tools for ls in reg.listeners] == [frozenset()]
+    assert "option 'tools' is for a row naming after-tool" in reg.notices[0].reason
+
+
+def _io_rows():
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": ["RemoteTrigger"]})]),
+                     Entry("usage", [("after-tool", "listener_targets:io")]))
+    return listeners.after_rows(reg)
+
+
+def _io_calls():
+    return sorted((c for c in listener_targets.CALLS if c[0] == "io"),
+                  key=lambda c: (c[1], c[2] is None, c[4] is None))
+
+
+def test_a_row_naming_a_tool_gets_its_input_and_response_and_no_other_row_does():
+    rows = _io_rows()
+    assert list(rows) == ["listener_targets:io", "listener_targets:io#2"]
+    at = listeners.AfterTool(rows, 2.0)
+    response = {"status": 200, "json": "x" * 200_000, "summary": "20 triggers"}
+    at.ask(event("after-tool", tool="RemoteTrigger", tool_input={"action": "list"},
+                 tool_response=response))
+    at.ask(event("after-tool", tool="Bash", tool_input={"command": "ls"},
+                 tool_response={"stdout": "a"}))
+    _until_calls(4)
+    # The row naming RemoteTrigger got it whole; the row naming nothing, and every
+    # row's Bash call, got today's event.
+    assert _io_calls() == [
+        ("io", "Bash", None, None, None), ("io", "Bash", None, None, None),
+        ("io", "RemoteTrigger", {"action": "list"}, response, None),
+        ("io", "RemoteTrigger", None, None, None)]
+    assert at.dropped() == {}
+    at.close()
+
+
+def test_a_dropped_pair_reaches_the_naming_row_flagged_logged_once_and_counted(caplog):
+    rows = _io_rows()
+    at = listeners.AfterTool(rows, 2.0)
+    for _ in range(3):
+        at.ask(event("after-tool", tool="RemoteTrigger", tool_io_dropped=True))
+    _until_calls(6)
+    assert _io_calls() == [("io", "RemoteTrigger", None, None, True)] * 3 \
+        + [("io", "RemoteTrigger", None, None, None)] * 3
+    assert sum("would not fit a message" in r.getMessage() for r in caplog.records) == 1
+    assert at.dropped() == {"listener_targets:io": 3}
+    at.close()
+
+
+def _until_calls(n: int) -> None:
+    deadline = time.monotonic() + PROC_WAIT_S
+    while sum(c[0] == "io" for c in listener_targets.CALLS) < n:
+        assert time.monotonic() < deadline, listener_targets.CALLS
+        time.sleep(0.01)
+
+
+def test_the_endpoint_forwards_a_named_tools_pair_and_counts_drops_in_session(
+        make_endpoint):
+    reg = _after_reg(Entry("cloud", [("after-tool", "listener_targets:io",
+                                      {"tools": ["RemoteTrigger"]})]))
+    ep, _ = make_endpoint(FakeHarness(), registry=reg)
+    assert ep.after_tool_io == ("RemoteTrigger",)
+    ep.after_tool("RemoteTrigger", tool_input={"action": "get"},
+                  tool_response={"status": 200})
+    ep.after_tool("RemoteTrigger", tool_input={"action": "get"},
+                  tool_response={"status": 200}, tool_io_dropped=True)
+    _until_calls(2)
+    assert _io_calls() == [("io", "RemoteTrigger", {"action": "get"}, {"status": 200}, None),
+                           ("io", "RemoteTrigger", None, None, True)]
+    assert ep.session()["after_tool_dropped"] == {"listener_targets:io": 1}
+
+
+def test_an_endpoint_with_no_drop_answers_session_without_the_count(make_endpoint):
+    ep, _ = make_endpoint(FakeHarness(), registry=_after_reg(
+        Entry("usage", [("after-tool", "listener_targets:io")])))
+    assert ep.after_tool_io == ()
+    assert "after_tool_dropped" not in ep.session()
 
 
 def test_four_hung_calls_then_a_new_call_skips_the_row_at_once():
@@ -574,6 +839,7 @@ def test_each_adapter_states_its_tool_points():
     assert Harness().after_tool_point() is None
     for cls in (ClaudeHarness, CodexHarness):
         assert cls.tool_points() == {"pre": True, "after": True}
+    # OpenCode's are read from the plugin placed for this environment: none in a test.
     assert OpenCodeHarness.tool_points() == {"pre": False, "after": False}
 
 
@@ -644,8 +910,9 @@ def test_the_start_plan_reads_the_list_shares_and_file_sizes_and_runs_nothing(
     installed["entries"] = [Entry("comms", [("start", "listener_targets:comms")]),
                             Entry("launcher", [("start", "listener_targets:cache")]),
                             Entry("cache", [("start", "listener_targets:cache")])]
-    write_config(turns_env, f'[start]\norder = ["launcher", "{brief}", "comms", "notes", '
-                            f'"comms", "{tmp_path / "gone.md"}"]\nlimit_chars = 0\n')
+    write_config(turns_env, f'[start]\norder = ["launcher", {toml_string(brief)}, "comms", '
+                            f'"notes", "comms", {toml_string(tmp_path / "gone.md")}]\n'
+                            'limit_chars = 0\n')
     got = turns.start_plan("claude")
     assert isinstance(got, turns.StartPlan)
     assert (got.harness, got.total, got.limit, got.ceiling) == ("claude", 9500, 0, 9500)
@@ -674,11 +941,11 @@ def test_the_start_plan_limits_to_the_harness_and_reads_a_file_up_to_the_total(
 
     brief = tmp_path / "brief.md"
     brief.write_text("x" * 20_000)
-    write_config(turns_env, f'[start]\norder = ["{brief}"]\nlimit_chars = 50000\n')
+    write_config(turns_env, f'[start]\norder = [{toml_string(brief)}]\nlimit_chars = 50000\n')
     got = turns.start_plan("codex")
     assert (got.total, got.limit, got.ceiling) == (9000, 50000, 9000)
     assert got.entries == (turns.StartEntry(str(brief), "file", 9000, 9000),)
-    write_config(turns_env, f'[start]\norder = ["{brief}"]\nlimit_chars = 100\n')
+    write_config(turns_env, f'[start]\norder = [{toml_string(brief)}]\nlimit_chars = 100\n')
     assert turns.start_plan("opencode").entries[0] == turns.StartEntry(str(brief), "file",
                                                                        100, 100)
 
@@ -698,6 +965,43 @@ def test_the_start_plan_reads_the_config_from_the_env_it_is_given(installed, tur
     assert dict(got.skipped) == {"comms": "registers a start row but is not on start.order"}
 
 
+def test_the_start_plan_takes_kept_lengths_from_its_caller(installed, turns_env, tmp_path):
+    from conftest import write_config
+
+    brief = tmp_path / "brief.md"
+    brief.write_text("b" * 10)
+    installed["entries"] = [Entry("comms", [("start", "listener_targets:comms")]),
+                            Entry("launcher", [("start", "listener_targets:cache")])]
+    write_config(turns_env, f'[start]\norder = ["comms", "launcher", {toml_string(brief)}]\n'
+                            'limit_chars = 3000\n')
+    got = turns.start_plan("claude", kept_chars={"launcher": 1000, str(brief): 500,
+                                                 "notes": 400})
+    # The launcher's kept 1000 and the separator before it come off first; the 1998 left
+    # is split over three plain texts, each later one, and the launcher's after its own
+    # kept text, less a separator. A file entry and an entry off the list keep nothing.
+    assert got.entries == (turns.StartEntry("comms", "listener", 666, kept_chars=0),
+                           turns.StartEntry("launcher", "listener", 664, kept_chars=1000),
+                           turns.StartEntry(str(brief), "file", 664, 10))
+    assert listener_targets.CALLS == []
+    # Filled to its plan, the start puts every entry in whole and fills the total.
+    plain = [(e.name, "z" * e.share) for e in got.entries]
+    kept = {"launcher": "k" * 1000}
+    out = listeners.share_out(plain, got.total, kept=kept)
+    assert len(out) == got.total and "[turns: " not in out
+    plain[1] = (plain[1][0], plain[1][1] + "z")
+    assert "[turns: launcher cut at" in listeners.share_out(plain, got.total, kept=kept)
+    # Kept lengths past the total: a kept text holds what is left, or none.
+    got = turns.start_plan("claude", kept_chars={"comms": 2990, "launcher": 500})
+    # The launcher's 8 left would hold no more than its cut line, so it holds none; the
+    # 10 left is shared over the plain texts.
+    assert [(e.share, e.kept_chars) for e in got.entries] == [(2, 2990), (1, 0), (1, 0)]
+    got = turns.start_plan("claude", kept_chars={"comms": 5000})
+    assert got.entries[0].kept_chars == 3000 and got.entries[0].share == 0
+    # No kept lengths: the shares are as before.
+    assert [e.share for e in turns.start_plan("claude").entries] == [1000, 998, 998]
+    assert turns.SMALLEST_START_CHARS == min(listeners.START_CEILINGS.values())
+
+
 def test_the_start_plan_refuses_a_harness_turns_does_not_know():
     with pytest.raises(ValueError, match="harness"):
         turns.start_plan("fake")
@@ -706,26 +1010,26 @@ def test_the_start_plan_refuses_a_harness_turns_does_not_know():
 # -- run entries ---------------------------------------------------------------------------
 
 def _program(tmp_path, name, body):
-    """An executable Python script at tmp_path/name; `body` is its code after the imports."""
-    import sys
-
-    path = tmp_path / name
-    path.write_text(f"#!{sys.executable}\nimport json, os, subprocess, sys, time\n{body}\n")
-    path.chmod(0o755)
-    return path
+    """A program in tmp_path that runs Python; `body` is its code after the imports. Its
+    path is the one returned (`name.exe` on Windows). It ends its lines with `\\n` on
+    every system, so what it prints reads the same everywhere."""
+    return console_script(tmp_path, name, (
+        "import json, os, subprocess, sys, time\n"
+        "sys.stdout.reconfigure(newline='\\n')\n"
+        # A child that outlives it: a session of its own, or on Windows out of its job.
+        "AWAY = ({'start_new_session': True} if os.name == 'posix' else\n"
+        "        {'creationflags': subprocess.DETACHED_PROCESS\n"
+        "         | subprocess.CREATE_BREAKAWAY_FROM_JOB})\n"
+        "SLEEP = [sys.executable, '-c', 'import time; time.sleep(30)']\n"
+        f"{body}\n"))
 
 
 def _alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
     # A killed child of the program is a zombie until init reaps it.
     try:
-        with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().split(") ", 1)[1][0] != "Z"
-    except OSError:
-        return True
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
 
 
 def test_the_run_test_comes_before_the_file_test():
@@ -739,7 +1043,9 @@ def test_a_run_entry_adds_its_output_on_exit_0_and_gets_the_starts_facts(tmp_pat
     prog = _program(tmp_path, "facts", (
         "facts = json.load(sys.stdin)\n"
         "print(sys.argv[1], facts['harness'], facts['session_id'], facts['source'],\n"
-        "      facts['cwd'] == os.getcwd(), os.environ.get('HOME'), os.getpgrp() == os.getpid())"))
+        "      facts['cwd'] == os.getcwd(), os.environ.get('HOME'),\n"
+        # Windows has no process group to read: turns starts it in a new one there too.
+        "      os.getpgrp() == os.getpid() if hasattr(os, 'getpgrp') else True)"))
     reg = registry(Entry("comms", [("start", "listener_targets:comms")]),
                    order=("comms", f"run:{prog}"))
     for source in ("startup", "resume", "clear", "compact"):
@@ -749,8 +1055,9 @@ def test_a_run_entry_adds_its_output_on_exit_0_and_gets_the_starts_facts(tmp_pat
 
 def test_a_run_entry_with_a_home_path_is_expanded(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    _program(tmp_path, "hello", "print('hello')")
-    reg = registry(order=("run:~/hello",))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))      # what `~` reads on Windows
+    hello = _program(tmp_path, "hello", "print('hello')")
+    reg = registry(order=(f"run:~/{hello.name}",))
     assert listeners.ask(reg, event("start", source="startup"), 5.0) == "hello\n"
 
 
@@ -776,15 +1083,23 @@ def test_a_failing_missing_unrunnable_or_non_utf8_run_entry_adds_nothing(tmp_pat
     assert len(logged) == 5                     # each bad entry once per endpoint
     assert any("exited with 3" in m for m in logged)
     assert any("not UTF-8" in m for m in logged)
-    assert dict(listeners.plan(reg).skipped) == {
-        f"run:{plain}": "is not executable", f"run:{missing}": "does not exist",
-        "run:relative/prog": "not an absolute path; write it from / or ~"}
+    skipped = {f"run:{missing}": "does not exist",
+               "run:relative/prog": "not an absolute path; write it from / or ~"}
+    if os.name == "posix":
+        skipped[f"run:{plain}"] = "is not executable"
+    else:
+        # Windows has no execute bit: the file is run, and can't start.
+        assert any(m.startswith(f"start list entry run:{plain} adds nothing: it cannot start")
+                   for m in logged)
+    assert dict(listeners.plan(reg).skipped) == skipped
 
 
+@pytest.mark.skipif(os.name != "posix", reason="a process group is killed on POSIX only; "
+                    "on Windows turns stops the program alone")
 def test_at_the_bound_turns_stops_waiting_and_kills_the_programs_group(tmp_path):
     pids = tmp_path / "pids"
     slow = _program(tmp_path, "slow", (
-        "child = subprocess.Popen(['sleep', '30'])\n"
+        "child = subprocess.Popen(SLEEP)\n"
         f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
         "time.sleep(30)\nprint('too late')"))
     reg = registry(Entry("comms", [("start", "listener_targets:comms")]),
@@ -806,8 +1121,8 @@ def test_a_detached_child_outlives_the_bound(tmp_path):
     starter = _program(tmp_path, "starter", (
         "subprocess.Popen([sys.executable, '-c', 'import time, sys; time.sleep(1.2); "
         "open(sys.argv[1], \"w\").write(\"ran\")', "
-        f"{str(done)!r}], start_new_session=True, stdout=subprocess.DEVNULL, "
-        "stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)\n"
+        f"{str(done)!r}], stdout=subprocess.DEVNULL, "
+        "stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, **AWAY)\n"
         "time.sleep(30)"))
     reg = registry(order=(f"run:{starter}",))
     assert listeners.ask(reg, event("start", source="startup"), 0.5) is None
@@ -822,10 +1137,11 @@ def test_a_program_that_exits_while_its_child_holds_stdout_is_logged_as_exited(
     pids = tmp_path / "pids"
 
     def holder(name, code):
-        # Prints, starts a detached child that inherits stdout, and exits with `code`.
+        # Prints, starts a detached child that holds its stdout, and exits with `code`.
         return _program(tmp_path, name, (
             "print('kept?', flush=True)\n"
-            "child = subprocess.Popen(['sleep', '30'], start_new_session=True)\n"
+            # Its stdout given by name: Windows hands a child no handle it isn't given.
+            "child = subprocess.Popen(SLEEP, stdout=sys.stdout, **AWAY)\n"
             f"open({str(pids)!r}, 'a').write(f'{{child.pid}}\\n')\n"
             f"sys.exit({code})"))
 
@@ -845,19 +1161,21 @@ def test_a_program_that_exits_while_its_child_holds_stdout_is_logged_as_exited(
         deadline = time.monotonic() + PROC_WAIT_S
         while len(logged()) < 3 and time.monotonic() < deadline:
             time.sleep(0.05)
+        # A Windows exit code after the stop can't tell an exit from the stop.
         assert logged() == {
             f"run:{clean}": "it exited, but its output stayed open past 600 ms "
                             "(a process it started still holds it)",
             f"run:{failed}": "it exited with 3, and its output stayed open past 600 ms "
-                             "(a process it started still holds it)",
+                             "(a process it started still holds it)"
+                             if os.name == "posix" else "it ran past 600 ms and was stopped",
             f"run:{running}": "it ran past 600 ms and was stopped"}
         children = [int(p) for p in pids.read_text().split()]
         assert len(children) == 2 and all(_alive(c) for c in children)  # left to live on
     finally:
         for c in (int(p) for p in pids.read_text().split()) if pids.exists() else ():
             try:
-                os.kill(c, signal.SIGKILL)
-            except ProcessLookupError:
+                psutil.Process(c).kill()
+            except psutil.Error:
                 pass
 
 
@@ -866,7 +1184,9 @@ def test_the_start_plan_lists_a_run_entry_and_runs_none(installed, turns_env, tm
 
     marker = tmp_path / "ran"
     prog = _program(tmp_path, "prog", f"open({str(marker)!r}, 'w').write('x')")
-    write_config(turns_env, f'[start]\norder = ["run:{prog}", "run:{tmp_path / "gone"}"]\n')
+    gone = tmp_path / "gone"
+    write_config(turns_env, f'[start]\norder = [{toml_string(f"run:{prog}")}, '
+                            f'{toml_string(f"run:{gone}")}]\n')
     got = turns.start_plan("claude")
     assert got.entries == (turns.StartEntry(f"run:{prog}", "run", 9500),)
     assert dict(got.skipped) == {f"run:{tmp_path / 'gone'}": "does not exist"}

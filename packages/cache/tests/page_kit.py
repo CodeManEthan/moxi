@@ -157,7 +157,13 @@ _PLACE = """async (sessions) => {
 
 def place_chips(page: Any, *sessions: str, placed: bool = True) -> list[bool]:
     """Place a chip for each session on the shell's document in `page`, and return whether
-    each was placed. Unless `placed` is false, fail when one wasn't."""
+    each was placed. Unless `placed` is false, fail when one wasn't. The chips go in once
+    the shell has drawn its panel, which would put their host out of it."""
+    import pytest
+
+    settled = pytest.importorskip("moxi_ui.testing.browser").settled
+
+    settled(page)
     found = page.evaluate(_PLACE, list(sessions))
     if placed:
         assert all(found), f"the shell placed no chip for some of {sessions}: {found}"

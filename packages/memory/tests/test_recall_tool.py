@@ -8,14 +8,13 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-import types
 
 import pytest
 from connector_kit import call as call_tool
 from memory_fake_launcher import FakeLauncher, install, needs_interface
 from moxi import modules
 
-from moxi_memory import connector, doctor, recall_chat, recalls, records
+from moxi_memory import connector, doctor, recall_chat, recalls
 from moxi_memory.connector import recall as recall_tool
 from moxi_memory.connector.redaction import Gate
 
@@ -25,7 +24,7 @@ pytestmark = needs_interface
 jsonschema = pytest.importorskip("jsonschema")
 CONV = "kiosk-approver-1530"
 KEY = recall_chat.KEY_PREFIX + CONV
-ON = "[subconscious.chat]\nenabled = true\n"
+ON = "[recall.chat]\nenabled = true\n"
 
 
 class Secrets:
@@ -149,7 +148,7 @@ def test_the_schema_and_the_tool_refuse_a_bad_label_long_text_and_unknown_input(
     _memory, prov = build(spawned)
     result, logged = call(prov, args)
     assert result.refusal == "bad-input" and logged["refusal"] == "bad-input"
-    assert spawned == [] and records.session_ids() == []
+    assert spawned == [] and recall_chat.read_state(CONV)["launches"] == {}
 
 
 def test_the_longest_inputs_fit():
@@ -198,7 +197,6 @@ def test_a_call_with_words_starts_one_recall_and_returns_at_once(spawned, can_st
     assert launched.text.endswith("talking about the kiosk")
     entry = recall_chat.read_state(CONV)["launches"][started]
     assert entry["call"] == 1 and entry["head"] == "the kiosk approver"
-    assert records.session_records(KEY) == []
     assert result.structured["running"] == 1 and result.structured["pieces"] == []
     assert result.structured["source"] == recall_tool.SOURCE_LINE
     assert result.structured["unscanned"] == 0
@@ -230,8 +228,8 @@ def test_off_the_tool_is_still_listed_still_collects_and_answers_skipped_off(spa
     result, _ = call(prov, {"conversation": CONV, "words": "the kiosk approver"})
     assert result.structured["skipped"] == "off" and spawned == []
     assert piece_ids(result) == ["a:1"]
-    assert "subconscious.chat.enabled true" in result.text
-    assert any("subconscious.chat.enabled true" in note
+    assert "recall.chat.enabled true" in result.text
+    assert any("recall.chat.enabled true" in note
                for note in result.structured["notes"])
 
 
@@ -446,21 +444,21 @@ def test_the_recall_row_says_off_on_and_why_not_with_recalls_today(spawned, monk
     assert rows(memory)["recall"].level == "fail"
 
 
-def _chat_part():
+def _recall_row():
     from moxi_memory import settings
 
-    return doctor._chat(settings.read())
+    (row,) = doctor._recall(settings.read())
+    return row
 
 
 def test_the_doctor_says_off_on_and_why_none_can_start(monkeypatch, fake):
-    monkeypatch.setattr(doctor, "live_subconscious", lambda: [])
-    text, warn = _chat_part()
-    assert text.startswith("the chat recall is off") and not warn
+    row = _recall_row()
+    assert row.detail.startswith("the chat recall is off") and row.state == "ok"
     write_config(ON)
-    text, warn = _chat_part()
-    assert not warn and "the launcher's chat-recall child preset" in text
+    row = _recall_row()
+    assert row.state == "ok" and "the launcher's chat-recall child preset" in row.detail
     _no_launcher(monkeypatch)
-    text, warn = _chat_part()
-    assert warn and "no-launcher" in text
-    row = {r.name: r for r in doctor.rows()}["subconscious"]
+    row = _recall_row()
+    assert row.state == "warn" and "no-launcher" in row.detail
+    row = {r.name: r for r in doctor.rows()}["recall"]
     assert row.state == "warn" and "no-launcher" in row.detail

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import link_dir
 
 from moxi import writes
 
@@ -249,3 +250,119 @@ def test_off_windows_a_long_form_path_is_a_name_like_any_other(monkeypatch):
     monkeypatch.setattr(writes, "WINDOWS", False)
     for long in WINDOWS_LONG:
         assert writes.plain(long) == long
+
+
+
+# --- Windows: a path resolved while its item is being deleted -------------------------------
+#
+# NTFS names an item deleted while a handle is open on it `\$Extend\$Deleted\<id>`, and
+# ntpath.realpath reads a path's name from such a handle. These rows answer realpath as a
+# race on Windows does, with Windows paths, so they run on every system.
+
+#: The volume's name for a deleted item, as realpath gives it.
+DELETED = "\\\\?\\C:\\$Extend\\$Deleted\\0001000000175341635A09D3"
+
+
+def deleted_while_resolved(monkeypatch, answers: dict[str, str],
+                           links: tuple[str, ...] = ()) -> None:
+    """Judge as Windows does, with realpath giving `answers` for those paths and any other
+    `C:\\` path as it is, and `links` the only names that are links, so no row reads this
+    machine's disk."""
+    import ntpath
+
+    monkeypatch.setattr(writes, "WINDOWS", True)
+    monkeypatch.setattr(writes, "_is_plain_name", lambda path: path not in links)
+    real_path = os.path.realpath
+
+    def realpath(path, *args, **kwargs):
+        text = os.fsdecode(path)
+        if text in answers:
+            return answers[text]
+        if text.startswith("C:\\"):
+            return ntpath.normpath(text)
+        return real_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+
+
+def test_a_removal_whose_parent_is_being_deleted_names_the_path_passed(monkeypatch):
+    deleted_while_resolved(monkeypatch, {"C:\\t\\base\\ep": DELETED})
+    found = writes.from_event("os.remove", ("C:\\t\\base\\ep\\hello.json", None))
+    assert found.paths == ("C:\\t\\base\\ep\\hello.json",)
+
+
+def test_an_open_of_a_file_being_deleted_names_the_path_passed(monkeypatch):
+    # The folder's name is matched in any case, as NTFS matches it.
+    deleted_while_resolved(monkeypatch, {
+        "C:\\t\\base\\hello.json": "\\\\?\\C:\\$EXTEND\\$deleted\\000200000016BB274ECDE5E4"})
+    found = writes.from_event("open", ("C:\\t\\base\\hello.json", "w", 0))
+    assert found.paths == ("C:\\t\\base\\hello.json",)
+
+
+def test_a_deleted_part_is_placed_by_the_names_after_its_id_and_walks_up(monkeypatch):
+    # `a` was deleted while `a\b` was resolved, so realpath joined the unresolved `b` on
+    # a's deleted name: one name after the id places the deleted part one name up. Its
+    # parent `base` is being deleted too, so the walk goes up once more.
+    deleted_while_resolved(monkeypatch, {
+        "C:\\t\\base\\a\\b": DELETED + "\\b",
+        "C:\\t\\base": "\\\\?\\C:\\$Extend\\$Deleted\\00010000001753416300000000"})
+    found = writes.from_event("os.remove", ("C:\\t\\base\\a\\b\\hello.json", None))
+    assert found.paths == ("C:\\t\\base\\a\\b\\hello.json",)
+
+
+def test_a_deleted_name_that_cannot_be_placed_stands(monkeypatch):
+    # The names after the id are not the passed path's, or there are as many as it has.
+    deleted_while_resolved(monkeypatch, {"C:\\t\\base\\a\\b": DELETED + "\\other",
+                                         "C:\\t\\x": DELETED + "\\t\\x"})
+    assert writes.from_event("os.remove", ("C:\\t\\base\\a\\b\\f", None)).paths \
+        == ("C:\\$Extend\\$Deleted\\0001000000175341635A09D3\\other\\f",)
+    assert writes.from_event("os.remove", ("C:\\t\\x\\f", None)).paths \
+        == ("C:\\$Extend\\$Deleted\\0001000000175341635A09D3\\t\\x\\f",)
+
+
+def test_a_link_whose_target_is_being_deleted_keeps_the_deleted_name(monkeypatch):
+    # `link` is a junction to a folder outside the tmp that is being deleted: judged by
+    # its own name it would pass, and a write through it lands outside.
+    deleted_while_resolved(monkeypatch, {"C:\\t\\base\\link": DELETED,
+                                         "C:\\t\\base\\link\\f": DELETED + "\\f"},
+                           links=("C:\\t\\base\\link",))
+    assert writes.from_event("open", ("C:\\t\\base\\link\\f", "w", 0)).paths \
+        == ("C:\\$Extend\\$Deleted\\0001000000175341635A09D3\\f",)
+    assert writes.from_event("os.remove", ("C:\\t\\base\\link\\f", None)).paths \
+        == ("C:\\$Extend\\$Deleted\\0001000000175341635A09D3\\f",)
+
+
+def test_a_link_in_the_names_after_the_deleted_part_keeps_the_deleted_name(monkeypatch):
+    # `L` is a dangling link whose target text is `C:\\$Extend\\$Deleted\\zz\\L`: realpath
+    # gives that text, so the one name after the id places `base` as the deleted part,
+    # and `base` is no link. `L` is, and a write through it lands where its target is.
+    deleted_while_resolved(monkeypatch, {"C:\\t\\base\\L": DELETED + "\\L",
+                                         "C:\\t\\base\\L\\f": DELETED + "\\L\\f"},
+                           links=("C:\\t\\base\\L",))
+    assert writes.from_event("open", ("C:\\t\\base\\L", "w", 0)).paths \
+        == (DELETED[4:] + "\\L",)
+    assert writes.from_event("open", ("C:\\t\\base\\L\\f", "w", 0)).paths \
+        == (DELETED[4:] + "\\L\\f",)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS's deleted-items folder is Windows'")
+def test_on_windows_a_symlink_spelling_a_deleted_name_keeps_it(tmp_path):
+    from moxi_dev.testing import need_symlinks
+
+    need_symlinks()
+    drive = os.path.splitdrive(str(tmp_path))[0]
+    link = tmp_path / "L"
+    os.symlink(drive + "\\$Extend\\$Deleted\\zz\\L", link)
+    for path in (link, link / "f"):
+        (judged,) = writes.from_event("open", (str(path), "w", 0)).paths
+        assert judged.lower().startswith(drive.lower() + "\\$extend\\$deleted\\"), judged
+
+
+def test_a_plain_name_is_one_gone_or_no_link(tmp_path):
+    (tmp_path / "target").mkdir()
+    (tmp_path / "file").write_text("x")
+    link_dir(tmp_path / "link", tmp_path / "target")
+    assert writes._is_plain_name(str(tmp_path / "target"))
+    assert writes._is_plain_name(str(tmp_path / "file"))
+    assert writes._is_plain_name(str(tmp_path / "gone"))
+    assert not writes._is_plain_name(str(tmp_path / "link"))

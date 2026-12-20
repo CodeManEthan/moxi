@@ -32,7 +32,8 @@ def prepare(ctx):
         common = judge.common_dir(ctx.git)
         allow, problem = judge.allowlist(ctx.root, common)
         entries = [(c.path, c.blob) for c in ctx.changes if c.blob]
-        found = judge.judge(entries, ctx.git, cap=judge.max_bytes(settings), allow=allow)
+        found = judge.judge(entries, ctx.git, cap=judge.max_bytes(settings), allow=allow,
+                            sets=judge.configured_sets(settings))
     except SetUnavailable as exc:
         return Prepared(refuse=f"a set notes judges with can't run: {exc}")
     except ConfigError as exc:

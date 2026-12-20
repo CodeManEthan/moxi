@@ -9,7 +9,6 @@ call. The kit (the local-backend rig, the pinned date, `post`, the strict app) i
 from __future__ import annotations
 
 import datetime as dt
-import sys
 import time
 import urllib.parse
 
@@ -24,8 +23,6 @@ from test_page import run
 from test_page_messages import (  # noqa: F401 -- fixtures, found by pytest by name
     MAIN, backend, drop_row, fresh_log, get_with_query, queued, set_row, today)
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 OTHER = "main@proj-b"
 KEYS = ["state", "detail", "today", "queued", "owed", "asks", "last", "operator_names"]

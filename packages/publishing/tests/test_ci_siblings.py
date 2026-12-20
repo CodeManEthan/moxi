@@ -45,17 +45,24 @@ source = { editable = "packages/a" }
 class Runner:
     """Answers uv and the venv's python as a test sets, recording every call."""
 
-    def __init__(self, installed=None, suite=0, install=0, fence=0):
+    def __init__(self, installed=None, suite=0, install=0, fence=0, build=0):
         self.calls = []
         self.installed = installed or {}
         self.suite = suite
         self.install = install
         self.fence = fence
+        self.build = build
 
     def __call__(self, argv, *, cwd=None, env=None, capture=True, timeout_s):
         self.calls.append({"argv": list(argv), "cwd": cwd, "env": env, "capture": capture})
         code, out = 0, b""
-        if argv[1:3] == ["pip", "install"]:
+        if argv[1] == "build":
+            code = self.build
+            if not code:  # the wheel of the member's version in the test's tree
+                dist = argv[argv.index("--package") + 1]
+                wheel(Path(argv[argv.index("--out-dir") + 1]), dist.replace("-", "_"),
+                      TREE_VERSIONS[dist])
+        elif argv[1:3] == ["pip", "install"]:
             code = self.fence if "--no-deps" in argv else self.install
         elif argv[1:3] == ["-I", "-c"]:
             out = json.dumps(self.installed).encode()
@@ -148,7 +155,8 @@ def test_the_fence_is_installed_alone_without_its_requirements_after_each_resolu
     assert steps == ["venv", "resolve", "-c", "fence", "pytest"] * 2
     for call in runner.fences():
         argv = call["argv"]
-        assert argv[argv.index("--no-deps"):] == ["--no-deps", str(repo / "packages/moxi-dev")]
+        flag, source = argv[argv.index("--no-deps"):]
+        assert (flag, Path(source)) == ("--no-deps", repo / "packages/moxi-dev")
         assert "--resolution" not in argv
     # The floor report reads the venv before the fence is in it.
     assert any(line.startswith("floor raised: proj-a 0.0.9") for line in result.lines)
@@ -306,6 +314,357 @@ def test_the_cli_wants_the_artifact(capsys):
     assert caught.value.code == 2
 
 
+# -- siblings built from the tagged tree ----------------------------------------------------
+
+#: The members the tree tests add, at versions the index lacks; proj-d is not ready.
+TREE_VERSIONS = {"proj-b": "0.3.0", "proj-c": "0.4.0", "proj-d": "0.5.0"}
+
+
+def tree(repo, extras, *, deps=(), b_deps=(), b_extras=None):
+    """Add proj-b, proj-c and proj-d (on `not-ready`) to the tagged workspace, give
+    proj-a-extra `extras` ({name: requirements}) and `deps` beside its own, and tag it
+    again."""
+    root = repo / "pyproject.toml"
+    root.write_text(root.read_text()
+                    .replace('"packages/moxi-dev"]', '"packages/moxi-dev", "packages/b", '
+                             '"packages/c", "packages/d"]')
+                    .replace("not-ready = []", 'not-ready = ["proj-d"]'))
+    write(repo, "packages/b/pyproject.toml",
+          member_toml("proj-b", TREE_VERSIONS["proj-b"], b_deps, b_extras))
+    write(repo, "packages/c/pyproject.toml", member_toml("proj-c", TREE_VERSIONS["proj-c"]))
+    write(repo, "packages/d/pyproject.toml", member_toml("proj-d", TREE_VERSIONS["proj-d"]))
+    toml = repo / "packages/a-extra/pyproject.toml"
+    text = toml.read_text().replace('dependencies = ["proj-a>=0.0.9"]',
+                                    f"dependencies = {json.dumps(['proj-a>=0.0.9', *deps])}")
+    toml.write_text(text.replace('more = ["proj-a>=0.9"]\n', 'more = ["proj-a>=0.9"]\n' + "".join(
+        f"{name} = {json.dumps(reqs)}\n" for name, reqs in extras.items())))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "Siblings in the tree")
+    git(repo, "tag", "-f", "-a", TAG, "-m", "again")
+
+
+def tree_wheel(call, dist: str) -> str:
+    """The argument of install `call` that names `dist` by a wheel, or None."""
+    return next((a for a in call["argv"] if a.split(" @ ")[0].split("[")[0] == dist
+                 and " @ " in a), None)
+
+
+def test_an_extra_whose_ready_sibling_the_index_lacks_is_built_from_the_tree(tagged, fake):
+    repo, artifact = tagged
+    tree(repo, {"bee": ["proj-b>=0.3,<0.4"]})
+    before = sorted(os.listdir(artifact))
+    runner = Runner({"proj-a": ["0.0.9", []], "proj-b": ["0.3.0", []]})
+    result = siblings(repo, artifact, fake, runner)
+    assert result.code == 0, result.lines
+    (build,) = runner.of("build")
+    out_dir = Path(build["argv"][build["argv"].index("--out-dir") + 1])
+    assert build["argv"][1:] == ["build", "--quiet", "--package", "proj-b",
+                                 "--out-dir", str(out_dir)]
+    assert Path(build["cwd"]) == repo
+    # Its own temporary folder, gone after the run, and nothing new in the artifact.
+    assert not out_dir.exists()
+    assert Path(artifact).resolve() not in out_dir.resolve().parents
+    assert sorted(os.listdir(artifact)) == before
+    uri = (out_dir / "proj_b-0.3.0-py3-none-any.whl").resolve().as_uri()
+    installs = runner.resolves()
+    assert len(installs) == 2
+    for call in installs:
+        assert tree_wheel(call, "proj-b") == f"proj-b @ {uri}"
+        assert not any(a.startswith("proj-b>") for a in call["argv"])
+        assert any(a.startswith("proj-a-extra[bee] @ file:") for a in call["argv"])
+    assert "extra bee: installed, with proj-b 0.3.0 from the tagged tree" in result.lines
+    assert "built from the tagged tree: proj-b 0.3.0" in result.lines
+    assert "highest: installed from the tagged tree: proj-b 0.3.0" in result.lines
+    assert "lowest-direct: installed from the tagged tree: proj-b 0.3.0" in result.lines
+    # The floor report reads only the siblings the index serves.
+    assert not any(line.startswith("floor raised: proj-b") for line in result.lines)
+
+
+def test_a_tree_siblings_required_member_the_index_lacks_is_built_too(tagged, fake):
+    repo, artifact = tagged
+    tree(repo, {"bee": ["proj-b>=0.3"]}, b_deps=["proj-c>=0.4", "proj-a>=0.0.9"])
+    runner = Runner({"proj-a": ["0.0.9", []]})
+    result = siblings(repo, artifact, fake, runner, resolution="highest")
+    assert result.code == 0, result.lines
+    assert [c["argv"][c["argv"].index("--package") + 1] for c in runner.of("build")] == [
+        "proj-b", "proj-c"]
+    (install,) = runner.resolves()
+    assert tree_wheel(install, "proj-b") and tree_wheel(install, "proj-c")
+    # proj-a, which the index admits, is left to the resolver, never built.
+    assert tree_wheel(install, "proj-a") is None
+    assert ("extra bee: installed, with proj-b 0.3.0, proj-c 0.4.0 from the tagged tree"
+            in result.lines)
+
+
+def test_an_extra_named_on_a_tree_sibling_takes_what_that_extra_requires(tagged, fake):
+    repo, artifact = tagged
+    tree(repo, {"bee": ["proj-b[x]>=0.3"]}, b_extras={"x": ["proj-c>=0.4"]})
+    runner = Runner({"proj-a": ["0.0.9", []]})
+    result = siblings(repo, artifact, fake, runner, resolution="lowest-direct")
+    assert result.code == 0, result.lines
+    (install,) = runner.resolves()
+    assert tree_wheel(install, "proj-b").startswith("proj-b[x] @ file:")
+    assert tree_wheel(install, "proj-c").startswith("proj-c @ file:")
+
+
+def test_a_tree_sibling_serves_its_own_extras_though_the_index_has_a_placeholder(
+        tagged, fake):
+    repo, artifact = tagged
+    tree(repo, {"bee": ["proj-b[x]>=0.3"]},
+         b_extras={"x": ["proj-b[y]"], "y": ["proj-c>=0.4"]})
+    fake.publish("proj-b", "0.0.0")
+    runner = Runner({"proj-a": ["0.0.9", []]})
+    result = siblings(repo, artifact, fake, runner, resolution="highest")
+    assert result.code == 0, result.lines
+    (install,) = runner.resolves()
+    assert tree_wheel(install, "proj-b").startswith("proj-b[x,y] @ file:")
+    assert tree_wheel(install, "proj-c").startswith("proj-c @ file:")
+
+
+def test_a_tree_siblings_member_that_is_not_ready_leaves_the_extra_out(tagged, fake):
+    repo, artifact = tagged
+    tree(repo, {"bee": ["proj-b>=0.3"]}, b_deps=["proj-d>=0.5"])
+    runner = Runner({"proj-a": ["0.0.9", []]})
+    result = siblings(repo, artifact, fake, runner, resolution="highest")
+    assert result.code == 0, result.lines
+    assert ("extra bee: left out, no published proj-d>=0.5, which proj-b from the tagged "
+            "tree requires") in result.lines
+    assert runner.of("build") == []
+    assert tree_wheel(runner.resolves()[0], "proj-b") is None
+
+
+def test_a_not_ready_extra_sibling_is_still_left_out_and_reported(tagged, fake):
+    repo, artifact = tagged
+    tree(repo, {"dee": ["proj-d>=0.5"]})
+    runner = Runner({"proj-a": ["0.0.9", []]})
+    result = siblings(repo, artifact, fake, runner, resolution="highest")
+    assert result.code == 0, result.lines
+    assert "extra dee: left out, no published proj-d>=0.5" in result.lines
+    assert runner.of("build") == []
+    assert not any("proj-d" in a for a in runner.resolves()[0]["argv"])
+
+
+def test_a_sibling_the_index_admits_comes_from_the_index_though_the_tree_is_newer(
+        tagged, fake):
+    repo, artifact = tagged
+    tree(repo, {"bee": ["proj-b>=0.2"]})
+    fake.publish("proj-b", "0.2.5")
+    runner = Runner({"proj-a": ["0.0.9", []], "proj-b": ["0.2.5", []]})
+    result = siblings(repo, artifact, fake, runner)
+    assert result.code == 0, result.lines
+    assert runner.of("build") == []
+    for call in runner.resolves():
+        assert "proj-b>=0.2" in call["argv"]
+        assert tree_wheel(call, "proj-b") is None
+    assert "extra bee: installed" in result.lines
+    assert not any("tagged tree" in line for line in result.lines)
+
+
+def test_a_required_member_the_index_lacks_still_refuses_though_ready(tagged, fake):
+    repo, artifact = tagged
+    tree(repo, {}, deps=["proj-b>=0.3"])
+    runner = Runner()
+    result = siblings(repo, artifact, fake, runner)
+    assert result.code == 3
+    assert result.lines[-1] == ("no published version admits proj-b>=0.3, which "
+                                "proj-a-extra requires; release those first")
+    assert runner.calls == []
+
+
+def test_an_extra_naming_the_package_itself_installs_its_wheel_with_those_extras(
+        tagged, fake):
+    repo, artifact = tagged
+    tree(repo, {"bee": ["proj-b>=0.3"], "every": ["proj-a-extra[bee]"]})
+    runner = Runner({"proj-a": ["0.0.9", []]})
+    result = siblings(repo, artifact, fake, runner, resolution="highest")
+    assert result.code == 0, result.lines
+    (install,) = runner.resolves()
+    assert any(a.startswith("proj-a-extra[bee,every] @ file:") for a in install["argv"])
+    assert "extra every: installed, with proj-b 0.3.0 from the tagged tree" in result.lines
+    assert len(runner.of("build")) == 1
+
+
+def test_a_failed_build_fails_the_run_before_any_venv(tagged, fake):
+    repo, artifact = tagged
+    tree(repo, {"bee": ["proj-b>=0.3"]})
+    runner = Runner(build=1)
+    result = siblings(repo, artifact, fake, runner)
+    assert result.code == 1
+    assert result.lines[-1] == "proj-b 0.3.0 can't be built from the tagged tree: it broke"
+    assert runner.of("venv") == []
+
+
+def test_the_siblings_built_go_in_the_step_summary(tagged, fake, monkeypatch, tmp_path):
+    repo, artifact = tagged
+    tree(repo, {"bee": ["proj-b>=0.3"]}, b_deps=["proj-c>=0.4"])
+    summary = tmp_path / "summary.md"
+    summary.write_text("before\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    result = siblings(repo, artifact, fake, Runner({"proj-a": ["0.0.9", []]}),
+                      resolution="highest")
+    assert result.code == 0, result.lines
+    assert summary.read_text(encoding="utf-8") == (
+        f"before\n{TAG}: 2 sibling(s) built from the tagged tree\n\n"
+        "### Siblings tested from the tagged tree\n\n- `proj-b` 0.3.0\n- `proj-c` 0.4.0\n")
+
+
+def test_no_summary_without_a_sibling_from_the_tree(tagged, fake, monkeypatch, tmp_path):
+    repo, artifact = tagged
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    result = siblings(repo, artifact, fake, Runner({"proj-a": ["0.0.9", []]}),
+                      resolution="highest")
+    assert result.code == 0, result.lines
+    assert not summary.exists()
+
+
+def test_ci_notes_lists_the_siblings_built_from_the_tree(tagged, fake):
+    repo, _ = tagged
+    tree(repo, {"bee": ["proj-b>=0.3"], "dee": ["proj-d>=0.5"]}, b_deps=["proj-c>=0.4"])
+    notes = release.ci_notes(str(repo), TAG, web=fake_web(fake))
+    assert notes.lines == ["- Extra.", "", "### Siblings tested from the tagged tree", "",
+                           "- `proj-b` 0.3.0", "- `proj-c` 0.4.0"]
+    assert not any(path.startswith("/repos/") for path in fake.asked)
+
+
+def test_the_gate_notes_an_extra_the_release_tests_build_from_the_tree(tagged, fake):
+    from moxi_publishing import tags
+
+    repo, _ = tagged
+    tree(repo, {"bee": ["proj-b>=0.3"], "dee": ["proj-d>=0.5"]})
+    run = tags.repo_git(str(repo))
+    ws = tags.workspace(run, git(repo, "rev-parse", "HEAD").stdout.strip())
+    verdict = tags.Verdict(TAG)
+    passed, _said = tags._siblings(ws=ws, member=ws.members["proj-a-extra"],
+                                   version="0.2.0", web=fake_web(fake), verdict=verdict)
+    assert passed
+    assert verdict.notes == [
+        "extra dee: no published proj-d>=0.5; it is left out of the release tests",
+        "extra more: no published proj-a>=0.9; it is left out of the release tests",
+        "extra bee: the release tests build proj-b 0.3.0 from the tagged tree"]
+
+
+# -- siblings built from the tree, with the real uv --------------------------------------
+
+#: A build backend each throwaway member carries in its own folder, so uv builds it
+#: offline: its sdist holds the member's two files, its wheel one empty package named
+#: after it, with the metadata its pyproject.toml gives.
+BACKEND = """import base64, hashlib, io, os, tarfile, tomllib, zipfile
+
+def _project():
+    with open("pyproject.toml", "rb") as fh:
+        return tomllib.load(fh)["project"]
+
+def _metadata(p):
+    lines = ["Metadata-Version: 2.1", "Name: " + p["name"], "Version: " + p["version"]]
+    lines += ["Requires-Dist: " + r for r in p.get("dependencies", [])]
+    for extra, reqs in p.get("optional-dependencies", {}).items():
+        lines.append("Provides-Extra: " + extra)
+        lines += ["Requires-Dist: %s; extra == '%s'" % (r, extra) for r in reqs]
+    return "\\n".join(lines) + "\\n"
+
+def _stem(p):
+    return p["name"].replace("-", "_") + "-" + p["version"]
+
+def build_sdist(sdist_directory, config_settings=None):
+    p = _project()
+    name = _stem(p) + ".tar.gz"
+    with tarfile.open(os.path.join(sdist_directory, name), "w:gz") as tar:
+        for each in ("pyproject.toml", "lone_backend.py"):
+            tar.add(each, arcname=_stem(p) + "/" + each)
+        data = _metadata(p).encode()
+        info = tarfile.TarInfo(_stem(p) + "/PKG-INFO")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return name
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    p = _project()
+    info = _stem(p) + ".dist-info/"
+    files = {p["name"].replace("-", "_") + "/__init__.py": b"",
+             info + "METADATA": _metadata(p).encode(),
+             info + "WHEEL": b"Wheel-Version: 1.0\\nGenerator: lone\\nRoot-Is-Purelib: true\\n"
+                             b"Tag: py3-none-any\\n"}
+    record = ""
+    for path, data in files.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=")
+        record += "%s,sha256=%s,%d\\n" % (path, digest.decode(), len(data))
+    files[info + "RECORD"] = (record + info + "RECORD,,\\n").encode()
+    name = _stem(p) + "-py3-none-any.whl"
+    with zipfile.ZipFile(os.path.join(wheel_directory, name), "w") as archive:
+        for path, data in files.items():
+            archive.writestr(path, data)
+    return name
+"""
+
+
+def lone_member(root: Path, member_dir: str, name: str, version: str, deps=(), extras=None):
+    text = member_toml(name, version, deps, extras) + (
+        '[build-system]\nrequires = []\nbuild-backend = "lone_backend"\n'
+        'backend-path = ["."]\n')
+    write(root, f"packages/{member_dir}/pyproject.toml", text)
+    write(root, f"packages/{member_dir}/lone_backend.py", BACKEND)
+
+
+@pytest.mark.parametrize("named", ["plain", "extras"])
+def test_real_uv_installs_siblings_built_from_the_tree_at_both_resolutions(
+        tmp_path, gitenv, fake, monkeypatch, uv_env, named):
+    # lone-top's extra names lone-side, which the index lacks; lone-side needs lone-base,
+    # in its dependencies (plain) or in the extra named on it (extras).
+    import shutil
+
+    if shutil.which("uv") is None:
+        pytest.skip("uv is not on PATH")
+    for key, value in uv_env.items():
+        if key.startswith("UV_"):
+            monkeypatch.setenv(key, value)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.delenv("MOXI_PUBLISHING_PYPI_URL", raising=False)
+    root = tmp_path / "lone"
+    write(root, "pyproject.toml", '[tool.uv.workspace]\nmembers = ["packages/*"]\n\n'
+                                  '[tool.moxi-publishing]\nnot-ready = []\n')
+    side = "lone-side>=0.2" if named == "plain" else "lone-side[more]>=0.2"
+    lone_member(root, "top", "lone-top", "0.1.0", extras={"side": [side]})
+    if named == "plain":
+        lone_member(root, "side", "lone-side", "0.2.0", deps=["lone-base>=0.3"])
+    else:
+        lone_member(root, "side", "lone-side", "0.2.0", extras={"more": ["lone-base>=0.3"]})
+    lone_member(root, "base", "lone-base", "0.3.0")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "Three members")
+    git(root, "tag", "-a", "lone-top-v0.1.0", "-m", "lone-top 0.1.0")
+    artifact = tmp_path / "dist"
+    done = subprocess.run(["uv", "build", "--quiet", "--package", "lone-top",
+                           "--out-dir", str(artifact)], cwd=root, capture_output=True,
+                          text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    before = sorted(os.listdir(artifact))
+
+    seen = {}
+
+    def run(argv, **kw):
+        if argv[1:3] == ["-m", "pytest"]:  # no test tools here: the install is the proof
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        done = release._default_run(argv, **kw)
+        if argv[1:3] == ["-I", "-c"]:
+            seen[len(seen)] = json.loads(done.stdout)
+        return done
+
+    result = release.ci_siblings(str(root), "lone-top-v0.1.0", artifact=str(artifact),
+                                 web=fake_web(fake), run=run)
+    assert result.code == 0, result.lines
+    assert "built from the tagged tree: lone-base 0.3.0, lone-side 0.2.0" in result.lines
+    for resolution in release.RESOLUTIONS:
+        assert (f"{resolution}: installed from the tagged tree: lone-base 0.3.0, "
+                "lone-side 0.2.0") in result.lines
+    assert len(seen) == 2
+    for installed in seen.values():
+        assert {k: v[0] for k, v in installed.items() if k.startswith("lone")} == {
+            "lone-top": "0.1.0", "lone-side": "0.2.0", "lone-base": "0.3.0"}
+    assert sorted(os.listdir(artifact)) == before
+
+
 # -- the site-packages check, for real ------------------------------------------------------
 
 def test_outside_names_a_module_imported_from_elsewhere(tmp_path, monkeypatch):
@@ -313,8 +672,8 @@ def test_outside_names_a_module_imported_from_elsewhere(tmp_path, monkeypatch):
     (tmp_path / "pkg_here" / "__init__.py").write_text("")
     monkeypatch.syspath_prepend(str(tmp_path))
     found = site_check.outside(["pkg_here", "pluggy", "no_such_pkg"], site_check.site_roots())
-    assert found[0] == (f"pkg_here imports from {os.path.realpath(tmp_path / 'pkg_here')}"
-                        f"/__init__.py, not the installed wheel")
+    where = os.path.realpath(tmp_path / "pkg_here" / "__init__.py")
+    assert found[0] == f"pkg_here imports from {where}, not the installed wheel"
     assert found[1].startswith("no_such_pkg can't be imported")
     assert len(found) == 2
 

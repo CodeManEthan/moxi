@@ -8,13 +8,16 @@ from types import SimpleNamespace
 
 from moxi_sessions import readguard
 
-CW_ROOT = "/home/alex/.config/Claude/local-agent-mode-sessions"
+CW_ROOT = ("C:/Users/alex/AppData/Roaming/Claude/local-agent-mode-sessions"
+           if os.name == "nt" else "/home/alex/.config/Claude/local-agent-mode-sessions")
 SESSION_DIR = f"{CW_ROOT}/org-1/user-1/local_0190abc"
 DITTO_DIR = f"{CW_ROOT}/org-1/user-1/agent/local_ditto_u1"
 
 
-def _call(tool: str, tool_input: dict, *, cwd: str = "/work/app",
-          home: str = "/home/alex", harness: str = "claude"):
+def _call(tool: str, tool_input: dict, *, cwd: str | None = None,
+          home: str | None = None, harness: str = "claude"):
+    cwd = cwd or ("C:/work/app" if os.name == "nt" else "/work/app")
+    home = home or ("C:/Users/alex" if os.name == "nt" else "/home/alex")
     return SimpleNamespace(
         tool=tool,
         input=tool_input,
@@ -130,11 +133,15 @@ def test_refusal_names_matched_harness_flag():
     assert "`moxi sessions read <session>`" in claude_msg
     assert "--harness claude" not in claude_msg
 
-    codex_msg = _decide("Read", {"file_path": "/home/alex/.codex/sessions/r.jsonl"},
-                        roots=(("codex", "/home/alex/.codex/sessions"),), cowork_roots=())
+    codex_root = ("C:/Users/alex/.codex/sessions" if os.name == "nt"
+                  else "/home/alex/.codex/sessions")
+    codex_msg = _decide("Read", {"file_path": f"{codex_root}/r.jsonl"},
+                        roots=(("codex", codex_root),), cowork_roots=())
     assert codex_msg is not None and "--harness codex" in codex_msg
 
-    chat_msg = _decide("Read", {"file_path": "/home/alex/.local/share/moxi/sessions/uploads/chat/c.jsonl"},
-                       roots=(("chat", "/home/alex/.local/share/moxi/sessions/uploads/chat"),),
+    chat_root = ("C:/Users/alex/AppData/Local/moxi/sessions/uploads/chat"
+                 if os.name == "nt" else "/home/alex/.local/share/moxi/sessions/uploads/chat")
+    chat_msg = _decide("Read", {"file_path": f"{chat_root}/c.jsonl"},
+                       roots=(("chat", chat_root),),
                        cowork_roots=())
     assert chat_msg is not None and "--harness chat" in chat_msg

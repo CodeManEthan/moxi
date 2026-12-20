@@ -22,8 +22,11 @@ session has no name. Nothing else reads every head. Every count an answer gives 
 for the sessions it stands for; where a part of a root could not be listed, the answer's
 `roots` says so.
 
-A folder is compared as written but for the slashes at its end, so `/work/proj-a/` asks
-for `/work/proj-a`; nothing else is folded, and no link is followed.
+A folder is an absolute path in POSIX's form (`/work/proj-a`) or Windows' (`C:\\work\\proj-a`,
+a drive and its root, or a share), as harnesses record it on each system. It is compared
+as written but for the slashes at its end (in Windows' form `\\` too, a drive's root kept
+whole), so `/work/proj-a/` asks for `/work/proj-a`; nothing else is folded, and no link is
+followed.
 
 `project`, a project's key, keeps the sessions whose folder the project holds. Which
 project holds a folder is projects' to say: the caller hands in `for_paths` (projects'
@@ -46,8 +49,8 @@ started, or whose head was not read, is listed with the ones started in a termin
 missing fact hides no session. A session is in exactly one group of an answer. The two
 kinds of rows are called `main` and `program`.
 
-Days are calendar days in the process's local time zone, so a day the clocks change on,
-of 23 or 25 hours, is one day. A session with no change time (an OpenCode row without
+Days are calendar days in the time settings' zone (`moxi.times`), so a day the clocks
+change on, of 23 or 25 hours, is one day. A session with no change time (an OpenCode row without
 one) has no day: it sorts last, is counted in `earlier`, and is listed under the key
 `undated` when the earlier days are asked for.
 
@@ -92,12 +95,15 @@ turn, the last (`Catalog.facts`).
 
 from __future__ import annotations
 
+import ntpath
 import os
 import time
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
+
+from moxi import times
 
 from . import catalog as catalog_module
 from .catalog import Catalog, Details, Entry, Gathered, Said
@@ -183,7 +189,7 @@ def _filters(harness: Any = None, since: Any = None, until: Any = None,
              for_paths: Any = None) -> _Filters:
     if harness is not None and harness not in HARNESSES:
         raise ValueError(f"harness is one of {', '.join(HARNESSES)}, not {harness!r}")
-    if work_dir is not None and not (isinstance(work_dir, str) and work_dir.startswith("/")):
+    if work_dir is not None and not (isinstance(work_dir, str) and _rooted(work_dir)):
         raise ValueError(f"folder is an absolute path, not {work_dir!r}")
     if find is not None:
         if not isinstance(find, str) or len(find.strip()) < FIND_MIN:
@@ -205,7 +211,25 @@ def _work_dir(path: str | None) -> str | None:
     no folder."""
     if not path:
         return None
-    return path.rstrip("/") or "/"
+    drive = _windows_drive(path)
+    if not drive:
+        return path.rstrip("/") or "/"
+    kept = path.rstrip("/\\")
+    return kept if len(kept) > len(drive) else path[:len(drive) + 1]
+
+
+def _windows_drive(path: str) -> str:
+    """The drive (`C:`) or share of a path in Windows' form, else an empty text; a path
+    that starts with `/` is in POSIX's form."""
+    return "" if path.startswith("/") else ntpath.splitdrive(path)[0]
+
+
+def _rooted(path: str) -> bool:
+    """Whether `path` is absolute in POSIX's form or Windows'."""
+    if path.startswith("/"):
+        return True
+    drive = _windows_drive(path)
+    return bool(drive) and (path[len(drive):].startswith(("/", "\\")) or drive[:2] == "\\\\")
 
 
 def _local_work_dir(where: str | None, held_in: str, checked: dict[str, bool]) -> str | None:
@@ -240,6 +264,8 @@ def _found(cat: Catalog, entry: Entry, work_dir: str | None, needle: str) -> boo
     Claude Code session, the one harness whose sessions have one."""
     if entry.session.lower().startswith(needle):
         return True
+    if work_dir and _windows_drive(work_dir):
+        work_dir = work_dir.replace("\\", "/")
     if work_dir and needle in work_dir.rstrip("/").rsplit("/", 1)[-1].lower():
         return True
     if entry.harness != CLAUDE:
@@ -310,16 +336,15 @@ def _after(entries: Iterable[Entry], before: Any) -> list[Entry]:
     return [e for e in entries if e.order > place]
 
 
-def local_day(seconds: float) -> str:
-    """The calendar date of a time in the process's local time zone, as `YYYY-MM-DD`."""
-    at = time.localtime(seconds)
-    return f"{at.tm_year:04d}-{at.tm_mon:02d}-{at.tm_mday:02d}"
+def shown_day(seconds: float) -> str:
+    """The calendar date of a time in the time settings' zone, as `YYYY-MM-DD`."""
+    return times.day(seconds)
 
 
 def _day(entry: Entry) -> str:
     if entry.changed_ns is None:
         return UNDATED
-    return local_day(entry.changed_ns // 1_000_000_000)
+    return shown_day(entry.changed_ns // 1_000_000_000)
 
 
 def _is_day(group: Any) -> bool:
@@ -442,7 +467,7 @@ def _counted(cat: Catalog, f: _Filters, now: float
     entries = _of(pool, f.harness)
     counts = Counter(e.harness for e in pool)
     return {
-        "now": now, "today": local_day(now), "all": len(gathered.entries),
+        "now": now, "today": shown_day(now), "all": len(gathered.entries),
         "total": len(entries), "unreadable": gathered.unreadable,
         "roots": [{"harness": r.harness, "root": r.root, "reason": r.reason,
                    "parts": r.parts} for r in gathered.roots],
@@ -460,7 +485,7 @@ def list_sessions(cat: Catalog | None = None, *, recent_s: float,
     `cat` is the catalog to read through (the process's own when None); `now` is the time
     the answer is cut at, in epoch seconds (the clock's when None). The answer:
 
-    * `now`; `today`, the local date of `now` as `YYYY-MM-DD`.
+    * `now`; `today`, the date of `now` in the time settings' zone, as `YYYY-MM-DD`.
     * `all`, the sessions before the filters, and `total`, the ones after them; both
       count sessions of both kinds.
     * `unreadable`, the compressed Codex rollouts left out, None when Codex's root was
@@ -974,7 +999,7 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
     else:
         row["subagents"] = None
         row["more"] = None
-    row["resume"] = (resume(entry.harness, entry.session, row["folder"])
+    row["resume"] = (resume(entry.harness, entry.session, details.work_dir, entry.path)
                      if entry.held_in == LIVE else None)
     return row
 
@@ -1128,7 +1153,7 @@ __all__ = ["RECENT_ROWS", "DAY_ROWS", "FOUND_ROWS", "MORE_ROWS", "EARLIER_SESSIO
            "NEWEST_ROWS", "DAYS", "WORK_DIRS_MAX", "WEEK_S", "LOOSE_DIRS_MAX",
            "SUBAGENTS_MAX", "FACTS_MAX", "FIND_MIN", "claim", "fold_projects",
            "RECENT", "FOUND", "EARLIER", "UNDATED", "MAIN", "PROGRAM", "position",
-           "parse_position", "local_day", "list_sessions", "newest_sessions",
+           "parse_position", "shown_day", "list_sessions", "newest_sessions",
            "more_sessions", "list_work_dirs", "list_projects", "projects_of",
            "open_session", "name_sessions",
            "sessions_list", "sessions_more", "sessions_newest", "session_dirs",

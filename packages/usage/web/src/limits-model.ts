@@ -51,7 +51,7 @@ export interface LimitRow {
 /** One harness's rows, those that fill early first. */
 export interface LimitGroup {
   harness: string;
-  /** `Claude`, `Codex`. */
+  /** `Claude`, `Codex`, `Grok`. */
   name: string;
   /** `read 19:08`: when the newest of its rows was read. */
   read: string | null;
@@ -80,8 +80,15 @@ export interface LimitsModel {
 const FIVE_HOUR = 300;
 const WEEK = 10_080;
 /** Each harness's main limit: its windows are labelled by their length alone. */
-const MAIN: Record<string, string> = { claude: "plan", codex: "codex" };
-const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
+const MAIN: Record<string, string> = { claude: "plan", codex: "codex", grok: "credits", antigravity: "gemini" };
+const NAMES: Record<string, string> = {
+  claude: "Claude", codex: "Codex", opencode: "OpenCode", grok: "Grok", antigravity: "Antigravity",
+};
+/** The page's name for a limit that is not its harness's main one, by `<harness>/<limit_id>`;
+ * any other is its id with a capital. */
+const LIMIT_NAMES: Record<string, string> = {
+  "antigravity/3p": "Claude and GPT",
+};
 /** The order of groups in which no row fills early; any other harness follows. */
 const ORDER = LIMIT_HARNESSES;
 const NOT_REPORTED = "not reported since the last reading: newer readings of this limit name no such window";
@@ -103,7 +110,8 @@ export function isMain(row: Pick<Window, "harness" | "limit_id">): boolean {
 export function limitLabel(row: Pick<Window, "harness" | "limit_id" | "window_minutes" | "label">): string {
   const length = row.window_minutes === FIVE_HOUR ? "5-hour" : row.window_minutes === WEEK ? "Weekly" : null;
   if (length === null) return row.label;
-  return row.limit_id === MAIN[row.harness] ? length : `${length} ${capital(row.limit_id)}`;
+  if (row.limit_id === MAIN[row.harness]) return length;
+  return `${length} ${LIMIT_NAMES[`${row.harness}/${row.limit_id}`] ?? capital(row.limit_id)}`;
 }
 
 /** The route that opens a row. */
@@ -228,7 +236,7 @@ function warning(early: Drawn[], today: string | null, clock: Clock): Warning | 
  * - A window that is `unavailable` has no row, and a harness with no row has no group.
  * - In a group the rows that fill early come first, the soonest first, then the others
  *   in the answer's order. The group that fills soonest is first; groups in which
- *   nothing fills early follow as Claude, then Codex.
+ *   nothing fills early follow as Claude, then Codex, then Grok, then Antigravity.
  * - Days are worded against the answer's `today`.
  */
 export function limitsModel(limits: Limits | null, now: number, clock: Clock ): LimitsModel {

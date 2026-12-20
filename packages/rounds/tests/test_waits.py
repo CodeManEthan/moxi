@@ -46,7 +46,7 @@ def built(git_repo, tmp_path, capsys):
 def report(round_dir, head, *listed, name="report.md", verdict="publishable"):
     """Write a report of B1 read at `head` listing the waiting items `listed`, each
     `(id, text)`, and return its path."""
-    keys = ['kind = "build"', f'verdict = "{verdict}"', 'pass = "full"',
+    keys = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', 'pass = "full"',
             'by = "critic"', 'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     more = "".join(f'\n\n[[wait]]\nid = "{id_}"\ntext = "{text}"' for id_, text in listed)
     path = round_dir / name

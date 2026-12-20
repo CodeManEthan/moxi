@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 8, the module other Moxi modules import
+"""sessions' interfaces 2 to 13, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -12,10 +12,28 @@ with (`writer`, `WRITERS`, `OPENING`, `opening`, `OUTPUT_WRAPPERS`, `opens_with_
 `opens_with_tag`) and the local-path cut (`cut_local`); interface 8 is interface 7 plus
 the ordered harness roots (`roots`, `HarnessRoot`, `LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
 `ARCHIVE`, `HELD_IN`), `cowork_dirs()`, `session_of(harness, root, path)`, `Listing.held_in`,
-a row's `held_in`, `find` and `sources` reading a root handed in by its kind, and the
-`SkillLoad` record and `SKILL_LOAD_VERSION`, which a caller that keeps loads uses to
-decide when to read every source again. Every call of interface 7 behaves as it did.
-A caller loads sessions with the newest interface whose names it uses.
+a row's `held_in`, `find` and `sources` reading a root handed in by its kind, Grok
+Build's reader (`grok`) and `testing.GrokSession`, Pi's session-file reader (`pi`), and
+the `SkillLoad` record and
+`SKILL_LOAD_VERSION`, which a caller that keeps loads uses to decide when to read every
+source again. Interface 9 is interface 8 plus `turn_end` and `TurnEnd`
+(`moxi_sessions.turnend`), whether an Antigravity session's last turn has ended.
+Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`), which an Antigravity
+read gives for every record it doesn't map, where interface 9 gave `other`: a caller
+whose `kinds` names `other` gets none of them, and one that names `unmapped` gets them.
+Interface 11 is interface 10 plus Muse Code's full record mapping (interface 10's
+`muse` mapper mapped only a model completion), `muse.CHECKED_VERSIONS`, and
+`testing.MuseSession`.
+Interface 12 is interface 11 plus the cut list (`make_cut_list`, `CutListMade`,
+`find_markers`, `MarkerHits`, `MarkerHit`) and the roots a tool call reaches
+(`named_under`).
+Interface 13 is interface 12 with no new name: the number says Grok's and Muse's readers
+are right. A `records_since` on a file that ends on a held prompt is `complete`, an
+assistant message's writer is `model`, `session_of` names a Muse session, and a Muse
+header with no recorded `cwd` gives its workspace root.
+Every call of interface 7 behaves as it did for the other harnesses.
+A caller loads sessions with the newest interface whose names it uses, or whose readers
+it relies on.
 
 The one shape (`moxi_sessions.shape`):
 
@@ -23,7 +41,10 @@ The one shape (`moxi_sessions.shape`):
 * The record kinds: `Record`, `Request`, `Message`, `ToolCall`, `ToolResult`, `Marker`
   (with `MARKERS`), `Limits` (with `LimitWindow`), `Malformed` and `Other`, by name in
   `KINDS`, which also holds `hook` (`shape.Hook`: what a hook added or refused, read
-  from Claude Code's transcript only) and `skill_load` (`SkillLoad`, interface 8);
+  from Claude Code's transcript only), `skill_load` (`SkillLoad`, interface 8) and
+  `unmapped` (`Unmapped`, interface 10: a record kept with its type, key names
+  (nested keys as names only) and top-level metadata values only, never its
+  content);
   `SKILL_LOAD_VERSION` (interface 8); `UNKNOWN` and `known`; `to_json`, `from_json` and
   `document`.
 
@@ -31,17 +52,18 @@ Finding sessions:
 
 * `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
   a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
-  With no root it asks the live root only; `include_archives=True` asks the archive
-  folders after it (interface 6), and `Found.unknown` says a folder didn't answer.
+  With no root it asks every non-archive root; for Claude that is the reading process's
+  account, then `claude.account_dirs`. `include_archives=True` asks the archive folders
+  afterwards (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).
 * `corpus(harness, *, since=None, heads=True)` (interface 6): every folder of a harness,
-  the live root and then its archive folders, one `Listing` each, a later folder leaving
+  its live roots and then its archive folders, one `Listing` each, a later folder leaving
   out the sessions an earlier one holds.
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
 * `Source`, `Header`, `Unreadable`; `root(harness, environ)` and `root_origin(harness)`,
-  each harness's live root and where it came from; `roots(harness, env)` and `HarnessRoot`
+  each harness's first live root and where it came from; `roots(harness, env)` and `HarnessRoot`
   (`path`, `held_in`), every root in shadowing order (`LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
   `ARCHIVE`, `HELD_IN`); `cowork_dirs(env)`, each existing Cowork root when
   `cowork.enabled` is true; `session_of(harness, root, path)`, the session a path under a
@@ -68,6 +90,29 @@ Archive folders (interface 6; `moxi_sessions.archives` says how a folder answers
   `archives.answer_wait_s`; `fresh` takes no answer this process kept.
 
 sessions never writes, moves, deletes or locks anything in an archive folder.
+
+The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
+
+* `make_cut_list(at, dest, *, exclude_sessions=(), session_cuts=None, harnesses=None)`:
+  write the list of the Claude Code, Codex and Pi transcript files as they stood at the
+  moment `at`, each with the byte it is read to and the hash of the bytes before it, to
+  `dest` (`CutListMade`: the counts, the harnesses left out and what could not be read).
+  `session_cuts` maps a session to an earlier moment it is cut at instead.
+* `find_markers(at, markers, *, harnesses=None)`: for each session, its earliest record
+  before `at` whose text holds one of the `markers` lines, read from every file such a
+  list would hold (`MarkerHits`, `MarkerHit`: the time, the marker, the file, and the
+  record's kind and writer).
+
+The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
+is read):
+
+* `named_under(call, roots, *, reach=False, escapes=())`: the roots of `roots` that
+  turns' tool call `call` reaches, read as the transcript-read guard reads a call's paths,
+  with every file a write call touches as turns' `touched_files` reads them: each root a
+  path it names is at or under; with `reach`, also each root at or under a path it
+  searches below or a shell command's working folder. A shell command running a `moxi`
+  verb named in `escapes` passes. Raises ValueError for a Pi path Pi's reader can't place,
+  and LookupError when a call needs turns' reader and turns can't be loaded.
 
 Each harness's transcript retention (interface 3):
 
@@ -109,8 +154,9 @@ process has read; a caller in another process pays its own cold reads on its fir
 Writing records for tests:
 
 * `testing`: the builders other modules' tests write harness records with
-  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`, `CoworkAudit`), and `archive_tests`
-  and `forget_archive_answers`, which hold how sessions tests archive folders for a test's
+  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`, `CoworkAudit`, and, in interface 8,
+  `GrokSession`, and, in interface 11, `MuseSession`), and `archive_tests` and
+  `forget_archive_answers`, which hold how sessions tests archive folders for a test's
   block (see `moxi_sessions.testing`). A test reaches them through this module, as it
   reaches every other name sessions offers.
 
@@ -145,6 +191,11 @@ Each harness's mapping, and the line reads under the records:
   (`MissingSession`, `UnknownSchema`, `QueryFailed`, each an `Unreadable`), the versions
   the mapping was checked against (`CHECKED_VERSIONS`) and the session row's totals
   (`TOTALS`).
+* `grok` (interface 8): Grok Build's JSONL mapper.
+* `muse` (interface 11): Muse Code's session-file mapper, with the versions the
+  mapping was checked against (`CHECKED_VERSIONS`).
+* `pi` (interface 8): Pi's session-file reader, which reads a file it is handed
+  (`conversation`, `head`, `Mapper`, `request_api`, `is_carried`) and lists nothing.
 * `read_back(path, *, block, limit, read_head=False)`: a record read backwards, its lines
   newest first with the unterminated flag, line 1 when asked, and how the read ended.
 * `projects_root(environ)`: Claude Code's projects root in an environment; with None, the
@@ -165,8 +216,10 @@ from typing import Any
 #: Each name's home module, under this package. A name whose home is itself a module
 #: (`claude`, `codex`, `opencode`, `testing`) is that module.
 _HOMES: dict[str, str] = {
-    **dict.fromkeys(("claude", "codex", "opencode", "testing"), ""),
+    **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
+                    "pi", "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
+    **dict.fromkeys(("turn_end", "TurnEnd"), "turnend"),
     **dict.fromkeys(("retention", "Retention"), "retention"),
     **dict.fromkeys(("sessions_list", "sessions_more", "sessions_newest",
                      "session_dirs", "session_opened", "session_facts"), "lists"),
@@ -174,6 +227,9 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
     **dict.fromkeys(("cut_local",), "pathcut"),
+    **dict.fromkeys(("named_under",), "readguard"),
+    **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
+                     "MarkerHit"), "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),
@@ -187,7 +243,7 @@ _HOMES: dict[str, str] = {
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),
     **dict.fromkeys(("SHAPE", "UNKNOWN", "known", "Record", "Request", "Message",
                      "ToolCall", "ToolResult", "Marker", "MARKERS", "LimitWindow",
-                     "Limits", "Malformed", "Other", "SkillLoad", "SKILL_LOAD_VERSION",
+                     "Limits", "Malformed", "Other", "SkillLoad", "SKILL_LOAD_VERSION", "Unmapped",
                      "KINDS", "to_json", "from_json", "document"), "shape"),
 }
 

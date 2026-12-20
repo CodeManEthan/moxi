@@ -16,6 +16,8 @@ The methods:
 - `probe_expect`: register a fresh nonce for `moxi connector check`, answered as
   `{"nonce": ...}`;
 - `probe_seen` `{"nonce": ...}`: `{"seen": bool}`, whether a request carried it;
+- `stop`: asks the process to take its normal stop path; Task Scheduler uses it before
+  its hard stop on Windows;
 - `mint_code` `{"label": ...}`, which the daemon passes in (`codes.mint_method`): a
   one-time sign-in code, minted only when a started provider declares a mint gate and no
   gate's `peer` check refuses this connection's peer.

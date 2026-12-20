@@ -3,7 +3,8 @@
 It offers interfaces 1 and 2 of the read API in `moxi_projects.api` (2 is 1 and
 `for_paths`), the verb `moxi projects`, and, with the `ui` extra, a page in the browser UI
 shell and three components other pages may place: a project picker, a project's card and
-the add form.
+the add form. With the `connector` extra it gives the chat apps three read-only tools over
+the projects its config names (`moxi_projects.connector`).
 """
 
 INTERFACES = frozenset({1, 2})
@@ -17,10 +18,18 @@ OPTIONAL = {
     "notes": "Promote: `moxi projects promote` makes one of notes' inbox one-offs a "
              "project, moving its folder to the project's notes folder. Without it "
              "promote is refused.",
+    "secrets": "The chat redaction, with its personal-data set, that the chat apps' file "
+               "tools run every text through.",
+    "connector": "The chat apps' list_files, read_file and search_files, read-only and "
+                 "redacted, over the projects chat.read names.",
 }
 GATED = {}
 INTERNAL_ENV = {}
-SETTINGS = None
+#: The config schema, governing CONFIG/projects/config.toml: which projects the chat apps
+#: may read, and what they may not read in each.
+SETTINGS = "settings.toml"
+#: The module's whole loader over a config text: the schema, then the chat keys' rules.
+CONFIG_CHECK = "moxi_projects.settings:check_text"
 #: Run again by `moxi install projects`, the upgrade path: it migrates an existing store
 #: and makes none.
 SETUP = "moxi_projects.store:setup"

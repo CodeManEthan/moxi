@@ -21,8 +21,9 @@ reads the endpoint's own copy of the session's environment and answers at once.
 `usage.codex_limits` and `mcp.reload` (a Codex host's) run on a thread of their own: the
 first waits on one app-server request, the second on the host's MCP settle, which its
 deadline bounds. `usage.codex_limits` with `cached` answers from the host's record at once.
-`shells` reads the Codex host's memory at once. `report`, `report.accepted`, `report.ended`
-and `launched` read and write the endpoint's record of its invocations and answer at once,
+`shells` reads the Codex host's memory at once. `report`, `report.accepted`, `report.ended`,
+`launched` and `invocation.renew_life` read and write the endpoint's record of its
+invocations and answer at once,
 and `invocation` reads one invocation's state. `facts`, `agents` and `watch` await the
 endpoint's bounded live read, which runs on its reader threads, so they answer within the
 harness's live bound. A `wait` with
@@ -84,29 +85,37 @@ class Rpc:
         #: stop lets them answer before it closes the server.
         self.answering = 0
         self._methods: dict[str, Callable[[ipc.Connection, dict], Any]] = {
-            "session": self._session,
-            "facts": self._facts,
+            "ack": self._ack,
             "agents": self._agents,
-            "shells": self._shells,
+            "cancel": self._cancel,
+            "chat": self._chat,
+            "command": self._command,
             "deliver": self._deliver,
-            "steer": self._steer,
+            "environ": self._env,
+            "facts": self._facts,
             "fork": self._fork,
             "fork.continue": self._fork_continue,
-            "wait": self._wait,
-            "ack": self._ack,
-            "command": self._command,
-            "watch": self._watch,
-            "stops.handle": self._stops_handle,
-            "stops.answer": self._stops_answer,
-            "environ": self._env,
-            "usage.codex_limits": self._codex_limits,
-            "mcp.reload": self._mcp_reload,
-            "report.accepted": self._report_accepted,
-            "report.ended": self._report_ended,
-            "launched": self._launched,
             "invocation": self._invocation_state,
             "invocation.register": self._invocation_register,
+            "invocation.renew_life": self._invocation_renew_life,
+            "interaction.answer": self._interaction_answer,
+            "interactions": self._interactions,
+            "launched": self._launched,
+            "mcp.reload": self._mcp_reload,
+            "options": self._options,
+            "options.set": self._options_set,
             "report": self._report,
+            "report.accepted": self._report_accepted,
+            "report.ended": self._report_ended,
+            "session": self._session,
+            "shells": self._shells,
+            "steer": self._steer,
+            "stops.answer": self._stops_answer,
+            "stops.handle": self._stops_handle,
+            "turn.end": self._turn_end,
+            "usage.codex_limits": self._codex_limits,
+            "wait": self._wait,
+            "watch": self._watch,
         }
 
     async def __call__(self, conn: ipc.Connection, method: str, params: object) -> Any:
@@ -129,6 +138,53 @@ class Rpc:
 
     async def _session(self, conn, params: dict) -> dict:
         return self.ep.session()
+
+    async def _interactions(self, conn, params: dict) -> dict:
+        self._needs("interactions")
+        return {"interactions": self.ep.interactions()}
+
+    async def _interaction_answer(self, conn, params: dict) -> dict:
+        self._needs("interactions")
+        interaction = params.get("interaction")
+        if not isinstance(interaction, str) or not interaction:
+            raise invalid("interaction is an interaction id, a non-empty string")
+        answer: dict[str, Any] = {}
+        for key in ("option", "action", "content"):
+            if key in params:
+                answer[key] = params[key]
+        return {"taken": self.ep.answer_interaction(interaction, answer)}
+
+    async def _chat(self, conn, params: dict) -> dict:
+        self._needs("chat")
+        since = params.get("since", 0)
+        if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+            raise invalid("since is a non-negative integer")
+        return await self._in_thread(self.ep.chat, since)
+
+    async def _options(self, conn, params: dict) -> dict:
+        self._needs("options")
+        return {"options": self.ep.options()}
+
+    async def _options_set(self, conn, params: dict) -> dict:
+        self._needs("options")
+        config_id = params.get("config_id")
+        if not isinstance(config_id, str) or not config_id:
+            raise invalid("config_id is a non-empty string")
+        if "value" not in params:
+            raise invalid("value is required")
+        taken = await self._in_thread(self.ep.option_set, config_id, params["value"])
+        return {"taken": taken}
+
+    async def _cancel(self, conn, params: dict) -> dict:
+        self._needs("cancel")
+        return {"result": await self._in_thread(self.ep.cancel)}
+
+    async def _turn_end(self, conn, params: dict) -> dict:
+        self._needs("turn-end")
+        turn_id = params.get("turn_id")
+        if not isinstance(turn_id, str) or not turn_id:
+            raise invalid("turn_id is a non-empty string")
+        return {"taken": self.ep.turn_end(turn_id)}
 
     async def _facts(self, conn, params: dict) -> dict:
         facts = await self.ep.facts_async()
@@ -162,12 +218,25 @@ class Rpc:
         placed = self._place(params, text, "deliver", ref)
         if placed is not None:
             return self._handed(placed)
+        invocation = params.get("invocation")
+        if invocation is not None:
+            try:
+                invocation = invocations.check_id(invocation)
+            except ValueError as exc:
+                raise invalid(f"invocation: {exc}") from None
         # Recorded, checked and handed to the worker before this handler's first await.
         with _kept_ref_invalid():
-            d = self.ep.deliver(text, ref=ref, only_if_idle=only_if_idle,
-                                if_turn_number=if_turn_number, refuse_draft=refuse_draft,
-                                refuse_agents=refuse_agents, by=_by(params),
-                                senders=_senders(params), keep=keep)
+            try:
+                d = self.ep.deliver(text, ref=ref, only_if_idle=only_if_idle,
+                                    if_turn_number=if_turn_number,
+                                    refuse_draft=refuse_draft,
+                                    refuse_agents=refuse_agents, by=_by(params),
+                                    senders=_senders(params), keep=keep,
+                                    invocation=invocation)
+            except ValueError as exc:
+                if invocation is None:
+                    raise
+                raise invalid(str(exc)) from None
         await self._hook("deliver", d)
         return self._handed(d)
 
@@ -175,11 +244,13 @@ class Rpc:
         text = _text(params)
         ref = _ref(params)
         by, senders = _by(params), _senders(params)
+        restart_limit = _bool(params, "restart_limit")
         self._needs("steer")
         placed = self._place(params, text, "steer", ref)
         if placed is not None:
             return self._handed(placed)
-        d = self.ep.steer(text, ref=ref, by=by, senders=senders)
+        d = self.ep.steer(text, ref=ref, by=by, senders=senders,
+                          restart_limit=restart_limit)
         await self._hook("steer", d)
         return self._handed(d)
 
@@ -339,8 +410,11 @@ class Rpc:
             invocation = invocations.check_id(params.get("report"))
         except ValueError as exc:
             raise invalid(f"report: {exc}") from None
-        return self.ep.place_report(invocation, text, kind=kind, ref=ref,
-                                    by=_by(params), senders=_senders(params))
+        report_kind = params.get("report_kind", "report")
+        if report_kind not in ("report", "finding"):
+            raise invalid("report_kind is report or finding")
+        return self.ep.place_report(invocation, text, kind=kind, report_kind=report_kind,
+                                    ref=ref, by=_by(params), senders=_senders(params))
 
     async def _report_accepted(self, conn, params: dict) -> dict:
         return self.ep.invocations.accepted(_invocation(params))
@@ -361,15 +435,24 @@ class Rpc:
         child = params.get("child")
         if not isinstance(child, str) or not child:
             raise invalid("child is the child's name, a non-empty string")
+        keep_open = params.get("keep_open", False)
+        if not isinstance(keep_open, bool):
+            raise invalid("keep_open is true or false")
+        lost_notice = params.get("lost_notice")
+        if lost_notice is not None and not isinstance(lost_notice, str):
+            raise invalid("lost_notice is a string")
         try:
             return self.ep.register_child(
                 invocation, child, hold=str(params.get("hold") or "none"),
                 wait_s=float(params.get("wait_s") or 0),
                 launch_s=(float(params["launch_s"]) if params.get("launch_s") is not None
                           else None),
+                life_s=(float(params["life_s"]) if params.get("life_s") is not None
+                        else None),
                 lifetime=str(params.get("lifetime") or "until-report"),
                 delivery=str(params.get("delivery") or "while-running"),
-                late_report=str(params.get("late_report") or "at-once"))
+                late_report=str(params.get("late_report") or "at-once"),
+                keep_open=keep_open, lost_notice=lost_notice or "")
         except (ValueError, TypeError) as exc:
             raise invalid(str(exc)) from None
 
@@ -378,18 +461,46 @@ class Rpc:
         return self.ep.invocations.launched(invocation, _opt_str(params, "launch"),
                                             session_id=_opt_str(params, "session_id"))
 
+    async def _invocation_renew_life(self, conn, params: dict) -> dict:
+        return self.ep.invocations.renew_life(_invocation(params),
+                                              check_only=_bool(params, "check_only"))
+
     async def _report(self, conn, params: dict) -> dict:
+        """A report, a finding (with its `topic`), the named `topics`, or a topic's
+        done line (`topic` with `done`); the last two take no `text`."""
+        topics = _opt_str(params, "topics")
+        topic = _opt_str(params, "topic")
+        finding, done = _bool(params, "finding"), _bool(params, "done")
         text = params.get("text")
-        if not isinstance(text, str) or not text.strip() or len(text) > report.TEXT_MAX:
-            raise invalid(f"text is a non-empty report of at most {report.TEXT_MAX} "
-                          "characters")
+        if topics is not None or done:
+            if text is not None or finding or (topics is not None) == done \
+                    or (topic is None) == done:
+                raise invalid("topics takes no text, topic or finding, and done takes "
+                              "a topic alone")
+        else:
+            if not isinstance(text, str) or not text.strip() \
+                    or len(text) > report.TEXT_MAX:
+                raise invalid(f"text is a non-empty report of at most {report.TEXT_MAX} "
+                              "characters")
+            if topic is not None and not finding:
+                raise invalid("topic names a finding's topic, so it needs finding")
         reporter = self.ep.reporter
         if reporter is None:
             return {"held": False, "reason": report.NO_REPORT_OWED, "invocation": None}
         try:
-            answer = reporter.hold(text)
+            if topics is not None:
+                answer = reporter.name_topics(topics)
+            elif done:
+                answer = reporter.topic_done(topic)
+            elif finding:
+                answer = reporter.finding(text, topic=topic)
+            else:
+                answer = self.ep.hold_report(text)
         except report.NoReportOwed:
             return {"held": False, "reason": report.NO_REPORT_OWED,
+                    "invocation": reporter.duty.invocation}
+        except ValueError as exc:
+            return {"held": False, "reason": str(exc),
                     "invocation": reporter.duty.invocation}
         return {"held": True, "reason": answer, "invocation": reporter.duty.invocation}
 
@@ -443,13 +554,16 @@ class Rpc:
 
     def _handed(self, d) -> dict:
         """A `deliver` or `steer` answer: the delivery's id, the caller's ref echoed, and
-        the refusal the endpoint decided from its own record, when it did."""
+        the refusal the endpoint decided from its own record, when it did. A steer asked
+        with `restart_limit` adds `limit_restarted`."""
         early = d.early
         if isinstance(early, Refused) and early.reason == REFUSED_GONE:
             raise gone(self.ep.gone_reason)
         answer: dict[str, Any] = {"delivery": d.id, "ref": d.ref}
         if early is not None:
             answer["result"] = d.stamp(early).to_wire()
+        if d.limit_restarted is not None:
+            answer["limit_restarted"] = d.limit_restarted
         return answer
 
 

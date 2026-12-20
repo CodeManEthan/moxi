@@ -5,6 +5,9 @@ import {
   addList, dateFormat, dateSample, draftOf, keepShown, nameNote, nameQuery, parseName, PIECES, saveBody, saveSaid, tokens,
   withDate, withoutPiece, withPiece,
 } from "../src/name-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
+
 
 /** A catalog field as the page server sends one. */
 const field = (name, extra = {}) => ({
@@ -127,11 +130,11 @@ test("the date's format is read and set on the first date piece, and shown as th
   assert.equal(dateFormat("<model>-<time:hh>"), null);
   assert.equal(withDate(OWN, "yyyy-mm-dd"), "<project>-<model>-<date:yyyy-mm-dd>");
   assert.equal(withDate("<date:yy>", ""), "<date>");
-  const at = new Date(2026, 10, 8, 9, 5, 7);
-  assert.equal(dateSample("mmm-dd hh:mm", at), "Nov-08 09:05");
-  assert.equal(dateSample("", at), "20261108");
-  assert.equal(dateSample("YY.MM.DD hh-mm-ss", at), "26.11.08 09-05-07");
-  assert.equal(dateSample("%Y", at), "%Y");
+  const at = Date.parse("2026-11-08T09:05:07Z") / 1000;
+  assert.equal(dateSample("mmm-dd hh:mm", TIMES, at), "Nov-08 09:05");
+  assert.equal(dateSample("", TIMES, at), "20261108");
+  assert.equal(dateSample("YY.MM.DD hh-mm-ss", TIMES, at), "26.11.08 09-05-07");
+  assert.equal(dateSample("%Y", TIMES, at), "%Y");
 });
 
 test("the save is sent to the shell's settings route for the launcher, and a refusal is said in its words", () => {

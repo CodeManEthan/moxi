@@ -113,7 +113,8 @@ def record(module: str, text: str, *, key: str, fix: str | None = None) -> None:
     import time
 
     _check(module, key)
-    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    at = time.strftime(  # noqa: MX7 -- a stored UTC stamp
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entry = {"text": str(text), "fix": fix, "at": at}
 
     def put(records: dict) -> dict:

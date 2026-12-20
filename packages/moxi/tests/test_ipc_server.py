@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import select
 import socket
 import stat
@@ -99,7 +100,7 @@ def mode(path) -> int:
 def test_serve_refuses_an_open_dir_of_the_users_and_leaves_it(serving, sock_dir):
     (sock_dir / "s").mkdir()
     os.chmod(sock_dir / "s", 0o775)
-    with pytest.raises(OSError, match=str(sock_dir / "s")):
+    with pytest.raises(OSError, match=re.escape(str(sock_dir / "s"))):
         serving(echo)
     assert mode(sock_dir / "s") == 0o775
     assert os.listdir(sock_dir / "s") == []
@@ -115,6 +116,7 @@ def test_serve_uses_a_closed_dir_of_the_users_as_it_is(serving, sock_dir):
     assert raw.json()["result"] == {"method": "go", "params": None}
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_serve_refuses_a_linked_dir_and_leaves_it(serving, sock_dir):
     (sock_dir / "real").mkdir(mode=0o700)
     os.symlink(sock_dir / "real", sock_dir / "s")

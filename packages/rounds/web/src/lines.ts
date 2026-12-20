@@ -14,10 +14,10 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 
 import type { Cell, Column, Line, Round } from "./feed.ts";
 import {
-  ageWord, foldKey, foldsOf, headingWorker, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode,
-  phraseParts, sessionRoute, stageOf, stateWords,
+  foldKey, foldsOf, headingWorker, lineAge, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode,
+  phraseParts, sessionRoute, stageOf, stateTimes,
 } from "./model.ts";
-import type { Motion, SessionLink } from "./model.ts";
+import type { Duration, Lengths, Motion, SessionLink } from "./model.ts";
 import type { PhrasePart } from "./feed.ts";
 
 /** Sets each attribute of a map on the element it is bound to, and removes each one whose
@@ -68,15 +68,19 @@ export interface LineHost {
   hasSessions: boolean;
   /** Whether the lines name their project beside the round. */
   many: boolean;
-  /** The server's time now, in epoch seconds, for the round's age; null before a read. */
+  /** The server's time now, in epoch seconds, for the lines' times; null before a read. */
   now: number | null;
+  /** ui's `duration`, which words every length the lines show. */
+  duration: Duration;
 }
 
-/** A rail of small marks, quiet, one per cell; a null cell draws an empty place. */
+/** A rail of small marks, quiet, one per cell, each named by its state and, with
+ * `lengths`, its times; a null cell draws an empty place. */
 export function smallRail(cells: readonly (Cell | null)[], label: string,
-                          { motion = null as Motion, position = -1 } = {}): TemplateResult {
+                          { lengths, motion = null as Motion, position = -1 }:
+                            { lengths?: Lengths; motion?: Motion; position?: number } = {}): TemplateResult {
   return html`<moxi-ui-rail size="small" aria-label=${label}>${cells.map((cell, index) => html`<moxi-ui-mark
-    ${attributes(cell ? { state: cell.state, settled: cell.settled ? "" : null, quiet: "", label: stateWords(cell),
+    ${attributes(cell ? { state: cell.state, settled: cell.settled ? "" : null, quiet: "", label: stateTimes(cell, lengths),
                           moving: motion === "moving" && index === position ? "" : null,
                           stalled: motion === "stalled" && index === position ? "" : null }
                       : { state: null, settled: null, quiet: "", label: null, moving: null, stalled: null })}></moxi-ui-mark>`)}</moxi-ui-rail>`;
@@ -122,7 +126,8 @@ function rail(round: Round, line: Line, at: number, columns: readonly Column[], 
     const key = markKey(column.id, stage);
     return html`<moxi-ui-mark ${attributes(
       markAttributes(column, stage, round.slug, cell, {
-        open: key === openKey, motion: stage !== null && cell?.here && cell.state === "owed" ? motion : null,
+        open: key === openKey, lengths: { now: host.now, duration: host.duration },
+        motion: stage !== null && cell?.here && cell.state === "owed" ? motion : null,
       }))}></moxi-ui-mark>`;
   })}</moxi-ui-rail>`;
 }
@@ -143,6 +148,7 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
   const drawn = (line: Line): TemplateResult => {
     const at = round.lines.indexOf(line);
     const first = at === 0;
+    const age = lineAge(round, line, columns, { now: host.now, duration: host.duration });
     const lead = first ? host.roundSession(round) : null;
     return html`<div class="line ${host.isOpenLine(round, line) ? "open" : ""}">
       <span class="name">${first ? html`${lead ? html`<a class="link" href=${`/m/sessions/${lead.route}`}
@@ -154,7 +160,7 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
           aria-label=${`Open ${round.slug}'s round card`} aria-expanded=${host.isCardOpen(round) ? "true" : "false"}
           @click=${() => host.onCard(round)}>${phraseView(round.phrase)}</button>`
         : phraseView(line.phrase, { roundLine: false })}</span>
-      <span class="age">${first ? ageWord(round.last_at, host.now) : ""}</span>
+      <span class="age" title=${age.title || nothing}>${age.text}</span>
     </div>`;
   };
   const folded = new Set(folds.map((fold) => fold.fold));
@@ -169,6 +175,60 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
   })}</div>`;
 }
 
+/** Keeps a drawn board's branches whole while it can: marks the board `squeezed`, which
+ * lets a branch wrap after its hyphens, only while the board's grid with every branch
+ * whole is wider than the board. It looks again on each `watch` (call it after every
+ * draw), whenever the board's width changes and whenever the page's fonts finish loading. */
+export class BoardFit {
+  #board: HTMLElement | null = null;
+  #observer: ResizeObserver | null = null;
+  #width = -1;
+
+  /** Fits `board`, or forgets the board when none is drawn. */
+  watch(board: HTMLElement | null): void {
+    if (board !== this.#board) {
+      this.stop();
+      this.#board = board;
+      if (board === null) return;
+      // A fit inside the observer's callback would resize the board it watches, so the
+      // fit waits for the next frame.
+      this.#observer = new ResizeObserver(([entry]) => {
+        if (entry.contentRect.width === this.#width) return;
+        this.#width = entry.contentRect.width;
+        requestAnimationFrame(() => this.#fit());
+      });
+      this.#observer.observe(board);
+      void document.fonts?.ready.then(() => this.#fit());
+      document.fonts?.addEventListener("loadingdone", this.#onFonts);
+    }
+    this.#fit();
+  }
+
+  stop(): void {
+    document.fonts?.removeEventListener("loadingdone", this.#onFonts);
+    this.#observer?.disconnect();
+    this.#observer = null;
+    this.#board = null;
+    this.#width = -1;
+  }
+
+  /** A font that loads after the draw can change the grid's width and leave the board's
+   * own alone, so the board fits again. */
+  #onFonts = (): void => this.#fit();
+
+  #fit(): void {
+    const board = this.#board;
+    const inner = board?.querySelector<HTMLElement>(".inner");
+    if (!board?.isConnected || !inner) return;
+    board.classList.remove("squeezed");
+    inner.style.width = "min-content";
+    const least = inner.getBoundingClientRect().width;
+    inner.style.width = "";
+    // A pixel's slack, as the board's shown width is a whole number of pixels.
+    board.classList.toggle("squeezed", least + 1 > board.clientWidth);
+  }
+}
+
 /** The styles of the lines, the labels over them and the board that holds them. The
  * board's grid has five columns: name, stage, rail, where it is and age. Every child of
  * the grid spans it as a `subgrid` row, so a line's cells sit in the board's columns.
@@ -177,9 +237,13 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
  * part, its longest entries then wrapping inside their lines. The board scrolls sideways
  * only when even that is wider than it. */
 export const LINE_STYLES = css`
-  /* The board's rail cells are 2 px narrower than a rail's own, so the full flow's board fits a
-     desk-width page; its widest column label, commission, still clears its neighbours. */
-  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 54px; }
+  /* The board's rail cells are 8 px narrower than a rail's own, so the full flow's twelve columns fit
+     a desk-width page and a busy board holds every branch whole there, on fonts a little wider than
+     the shell's own (DejaVu Sans for Adwaita Sans). The column labels are 10 px, a size under the
+     rest of the labels row, so they clear each other in those cells. A label wider than its cell,
+     commission, stays centred over it and spills evenly onto both neighbours (text-align would push
+     the whole spill to the right), so it clears both. */
+  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 48px; }
   .inner { min-width: min-content; display: grid;
            grid-template-columns: minmax(min-content, max-content) minmax(min-content, max-content) max-content
                                   minmax(min-content, max-content) minmax(max-content, 1fr); }
@@ -194,11 +258,16 @@ export const LINE_STYLES = css`
   .labels { position: sticky; top: 0; z-index: 2; background: var(--moxi-bg); font-size: 11px;
             color: var(--moxi-text-dim); border-bottom: 1px solid var(--moxi-border); height: 26px; }
   .labels .cols { display: flex; }
-  .labels .col { width: var(--moxi-rail-cell); text-align: center; flex: none; white-space: nowrap; }
+  .labels .col { width: var(--moxi-rail-cell); font-size: 10px; display: flex; justify-content: center; flex: none; white-space: nowrap; }
   /* A cell's parts wrap onto a second row, each whole, when its column is narrower than
-     its text: the project under the round's name, the branch under the stage id. */
+     its text: the project under the round's name, the branch under the stage id. A branch
+     stays whole while the board holds its grid with every branch whole. On a board too
+     narrow for that (\`BoardFit\` marks it squeezed) a branch wraps after its hyphens, so the
+     stage column, the board's widest text, doesn't hold the board's least width to its
+     longest branch: the board then fits whatever fonts set it, its age inside the board. */
   .stagecell { box-sizing: border-box; padding: 0 4px; display: flex; flex-wrap: wrap; gap: 0 6px;
                align-items: center; align-content: center; white-space: nowrap; }
+  .board.squeezed .stagecell .branch { white-space: normal; overflow-wrap: normal; }
   .name { position: sticky; left: 0; z-index: 1; background: inherit; white-space: nowrap; padding: 0 8px 0 4px;
           align-self: stretch; display: flex; flex-wrap: wrap; column-gap: 6px; align-items: center;
           align-content: center; }

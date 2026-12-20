@@ -1,0 +1,143 @@
+"""The launcher's optional client for usage accounts and passive job observations."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from moxi import files, modules
+from moxi.paths import Layout
+
+USAGE_INTERFACE = 12
+STORE_FILE = "usage-store.json"
+
+
+class UsageMissing(LookupError):
+    """usage is absent or lacks the account and job contract."""
+
+
+@dataclass(frozen=True, slots=True)
+class Selected:
+    """The account facts one queue run needs."""
+
+    id: str
+    harness: str
+    variable: str | None
+    value: str | None
+    source_root: str
+    stamp: str
+
+
+def api() -> Any | None:
+    """usage's launcher-facing API, or None when it is unavailable."""
+    found = modules.load("usage", interface=USAGE_INTERFACE)
+    if found.state != modules.PRESENT or found.api is None:
+        return None
+    return found.api
+
+
+def select(harness: str, usage_account: str | None, *, api: Any = ...,
+           env: Mapping[str, str] | None = None) -> Selected | None:
+    """Select an entry's account. None preserves an accountless launch without usage."""
+    if usage_account is None:
+        return None
+    if api is ...:
+        api = globals()["api"]()
+    call = getattr(api, "account_home", None) if api is not None else None
+    if call is None:
+        raise UsageMissing("usage is not installed or offers no account interface")
+    found = call(harness, usage_account, env=env)
+    get = (found.get if isinstance(found, Mapping)
+           else (lambda name, default=None: getattr(found, name, default)))
+    ident = str(get("usage_account_id") or "")
+    if not ident:
+        raise ValueError("usage returned an account with no id")
+    return Selected(ident, str(get("harness") or harness),
+                    str(get("variable")) if get("variable") else None,
+                    str(get("value")) if get("value") else None,
+                    str(get("source_root") or ""), str(api.ACCOUNT_ENV))
+
+
+def account_checker(api: Any = ..., *,
+                    env: Mapping[str, str] | None = None):
+    """A rotation checker for usage-account selection."""
+    if api is ...:
+        api = globals()["api"]()
+
+    def check(harness: str, usage_account: str | None) -> list[str]:
+        try:
+            select(harness, usage_account, api=api, env=env)
+        except UsageMissing:
+            if usage_account is None:
+                return []
+            raise
+        except (LookupError, ValueError) as exc:
+            return [str(exc)]
+        return []
+
+    return check
+
+
+def launch_env(selected: Selected | None, env: Mapping[str, str] | None = None
+               ) -> dict[str, str] | None:
+    """The queue process environment with only the selected harness-home change."""
+    if selected is None:
+        return None if env is None else dict(env)
+    child = dict(os.environ if env is None else env)
+    if selected.variable is not None:
+        if selected.value is None:
+            child.pop(selected.variable, None)
+        else:
+            child[selected.variable] = selected.value
+    return child
+
+
+def begin(api: Any, run_id: str, entry: str, selected: Selected, work: str,
+          model: str | None, started_at: float, *,
+          env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Begin a usage observation and return its JSON-safe handle."""
+    start = api.begin_job(run_id, entry, selected.harness, selected.id, work, model,
+                          started_at, env=env)
+    return dict(start.as_dict())
+
+
+def finish(api: Any, handle: Mapping[str, Any], ended_at: float, outcome: str,
+           session_id: str | None, *, env: Mapping[str, str] | None = None
+           ) -> dict[str, Any]:
+    """Finish a usage observation from the handle persisted on a queue run."""
+    start = api.JobStart(**dict(handle))
+    result = api.finish_job(start, ended_at, outcome, session_id, env=env)
+    return dict(result.as_dict())
+
+
+def record_path(env: Mapping[str, str] | None = None) -> Path:
+    return Layout("launcher").state_dir(env) / STORE_FILE
+
+
+def record_state_home(api: Any, *, env: Mapping[str, str] | None = None) -> str | None:
+    """Record the usage state home this launcher process sees."""
+    call = getattr(api, "state_home", None) if api is not None else None
+    if call is None:
+        return None
+    home = str(call(env=env))
+    files.atomic_write(record_path(env), json.dumps({"state_home": home}, sort_keys=True))
+    return home
+
+
+def recorded_state_home(env: Mapping[str, str] | None = None) -> str | None:
+    """The last usage state home a queue tick recorded, or None."""
+    try:
+        found = json.loads(record_path(env).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = found.get("state_home") if isinstance(found, dict) else None
+    return str(value) if value else None
+
+
+__all__ = ["STORE_FILE", "USAGE_INTERFACE", "Selected", "UsageMissing", "account_checker",
+           "api", "begin", "finish", "launch_env", "record_path", "record_state_home",
+           "recorded_state_home", "select"]

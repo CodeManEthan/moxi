@@ -16,7 +16,7 @@ from moxi_launcher import api, catalog, module, store, targets
 from moxi_launcher.api import LaunchRequest
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
-FORK_ENV = "MOXI_MEMORY_SUBCONSCIOUS_FORK"
+FORK_ENV = "MOXI_MEMORY_EXAMPLE"
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +41,7 @@ def memory_lists(monkeypatch):
     """A present memory module whose `SESSION_ENV` lists `FORK_ENV`."""
     real_installed, real_load = modules.installed, modules.load
     fake = SimpleNamespace(ok=True, state=modules.PRESENT,
-                           session_env={FORK_ENV: "a subconscious fork"})
+                           session_env={FORK_ENV: "an example stamp"})
     monkeypatch.setattr(modules, "installed", lambda: [
         *(e for e in real_installed() if e.name != "memory"),
         SimpleNamespace(name="memory")])

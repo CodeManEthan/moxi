@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+from pathlib import Path
 
 import pytest
 from moxi import modules
@@ -32,7 +34,7 @@ def cut(text: str, env=None) -> str:
 
 def question(holder=A, key="Q1", *, text="Which base should we use?", at=T1,
              blocks="none", options=(), lean=None, origin="comms:11", put=(),
-             since=(), replied=None, by="scout"):
+             since=(), replied=None, by="scout", see=()):
     prepared = None if lean is None else {"current": True, "recommend": lean}
     return {"project": holder.partition("/")[0], "round": holder if "/" in holder else None,
             "id": key, "text": text, "at": at, "blocks": blocks,
@@ -42,7 +44,8 @@ def question(holder=A, key="Q1", *, text="Which base should we use?", at=T1,
             "since": {"count": len(since), "newest": [
                 {"holder": ruling_holder, "id": ruling_id}
                 for ruling_holder, ruling_id in since]},
-            "replied": None if replied is None else {"record": replied}}
+            "replied": None if replied is None else {"record": replied},
+            "see": list(see)}
 
 
 def decision(holder=A, key="B1.M1", *, text="Keep the switch?", at=T1):
@@ -60,9 +63,10 @@ def found(open_=(), decisions=(), jobs=(), *, unreadable=0):
             "unreadable": unreadable}
 
 
-def built(items, *, now=NOW, redact=plain):
+def built(items, *, now=NOW, redact=plain, **more):
+    more.setdefault("notes", lambda: None)
     return connector.build(API, items=lambda: items, now=lambda: now,
-                           secrets=lambda: redact, sessions=lambda: cut)
+                           secrets=lambda: redact, sessions=lambda: cut, **more)
 
 
 def answer(items, args=None, **kw):
@@ -96,7 +100,8 @@ def test_renders_cover_exactly_the_tools_with_output_schemas():
 def test_with_nothing_the_counts_and_text_say_so():
     result = answer(found())
 
-    assert result.structured["counts"] == {"questions": 0, "decisions": 0, "jobs": 0}
+    assert result.structured["counts"] == {"questions": 0, "decisions": 0, "jobs": 0,
+                                           "switches": 0}
     assert result.structured["items"] == [] and result.structured["more"] == 0
     assert result.text.splitlines()[1] == "Nothing waits on you."
 
@@ -119,7 +124,8 @@ def test_each_kind_carries_its_fields_and_the_shown_zone_offset():
     assert question_item["asked_at_shown"] == moxi_times.moment(T1)
     assert decision_item["holder"] == A and decision_item["blocks"] is None
     assert job_item["holder"] == A and job_item["asked_by"] is None
-    assert result.structured["counts"] == {"questions": 1, "decisions": 1, "jobs": 1}
+    assert result.structured["counts"] == {"questions": 1, "decisions": 1, "jobs": 1,
+                                           "switches": 0}
 
 
 def test_questions_that_hold_more_stages_come_first_then_each_kind_oldest_first():
@@ -242,3 +248,199 @@ def test_the_tool_reads_the_operator_items_once_and_runs_no_process(monkeypatch)
     result, _fields = call(provider, connector.TOOL, {})
 
     assert not result.is_error and asked == [True]
+
+
+# -- references --------------------------------------------------------------------------
+
+def test_an_item_carries_its_references_and_the_text_shows_them_after_the_options():
+    q = question(options=(("a", "First"), ("b", "Second")),
+                 see=("file:design.md#rule", "comms:41"))
+    result = answer(found([q], [decision()], [job()]))
+
+    question_item, decision_item, job_item = result.structured["items"]
+    assert question_item["see"] == [{"pointer": "file:design.md#rule", "note": None},
+                                    {"pointer": "comms:41", "note": None}]
+    assert question_item["from_note"] is None
+    assert decision_item["see"] == job_item["see"] == []
+    assert decision_item["from_note"] is job_item["from_note"] is None
+    lines = result.text.splitlines()
+    at = lines.index("  a) First   b) Second")
+    assert lines[at + 1] == "  see: file:design.md#rule comms:41"
+    assert "  see:" not in "\n".join(lines[at + 2:])
+    assert set(connector._ITEM["required"]) >= {"see", "from_note"}
+
+
+def test_the_description_says_how_references_are_opened():
+    assert "An item's see lists references for the question" in connector.DESCRIPTION
+    assert "with read_note at that note" in connector.DESCRIPTION
+    assert "<session id>@<UTC time>, with read_session" in connector.DESCRIPTION
+
+
+@pytest.fixture
+def notes_tree(tmp_path):
+    """A notes root holding a project's rounds folder with the round `a-round`, and a
+    folder outside the root."""
+    root = tmp_path / "notes"
+    round_dir = root / "proj-a" / "rounds" / "a-round"
+    (round_dir / "versions").mkdir(parents=True)
+    (tmp_path / "elsewhere" / "a-round").mkdir(parents=True)
+    return root, round_dir, tmp_path / "elsewhere" / "a-round"
+
+
+def noted(item, *, root, round_dir, redact=plain):
+    asked = []
+
+    def rounds(holder):
+        asked.append(holder)
+        return round_dir
+
+    result = answer(found([item]), notes=lambda: str(root), rounds=rounds, redact=redact)
+    return result.structured["items"][0], asked
+
+
+def test_a_file_reference_of_a_round_question_notes_its_path_under_the_root(notes_tree):
+    root, round_dir, _elsewhere = notes_tree
+    q = question(origin="file:design.md#why",
+                 see=("file:versions/design-v1.md#rule", "comms:41",
+                      "0a1b2c3d@2026-01-02T03:04Z", "https://example.org/a"))
+
+    item, asked = noted(q, root=root, round_dir=round_dir)
+
+    assert item["from_note"] == "proj-a/rounds/a-round/design.md"
+    assert [one["note"] for one in item["see"]] == [
+        "proj-a/rounds/a-round/versions/design-v1.md", None, None, None]
+    assert asked == [A]
+
+
+def test_a_round_dir_outside_the_root_gives_no_note(notes_tree):
+    root, _round_dir, elsewhere = notes_tree
+    q = question(origin="file:design.md#why", see=("file:design.md#rule",))
+
+    item, _asked = noted(q, root=root, round_dir=elsewhere)
+
+    assert item["from_note"] is None and item["see"][0]["note"] is None
+
+
+def test_a_link_out_of_the_root_gives_no_note(notes_tree):
+    root, round_dir, elsewhere = notes_tree
+    (elsewhere / "secret.md").write_text("x")
+    try:
+        (round_dir / "linked.md").symlink_to(elsewhere / "secret.md")
+    except OSError:
+        pytest.skip("this system makes no symlink here")
+    q = question(see=("file:linked.md#x",))
+
+    item, _asked = noted(q, root=root, round_dir=round_dir)
+
+    assert item["see"][0]["note"] is None
+
+
+def test_without_notes_no_reference_has_a_note(notes_tree):
+    _root, round_dir, _elsewhere = notes_tree
+    q = question(origin="file:design.md#why", see=("file:design.md#rule",))
+
+    result = answer(found([q]), notes=lambda: None, rounds=lambda holder: round_dir)
+
+    [item] = result.structured["items"]
+    assert item["from_note"] is None and item["see"][0]["note"] is None
+
+
+def test_a_path_the_redaction_would_change_gives_no_note(notes_tree):
+    root, round_dir, _elsewhere = notes_tree
+    q = question(see=("file:design.md#rule", "file:secret-design.md#x"))
+
+    def redact(text, *, between=None):
+        text = text if between is None else between(text)
+        return text.replace("secret", "[REDACTED]")
+
+    item, _asked = noted(q, root=root, round_dir=round_dir, redact=redact)
+
+    assert [one["note"] for one in item["see"]] == [
+        "proj-a/rounds/a-round/design.md", None]
+    assert item["see"][1]["pointer"] == "file:[REDACTED]-design.md#x"
+
+
+def test_a_projects_question_has_no_note(notes_tree):
+    root, round_dir, _elsewhere = notes_tree
+    q = question(holder="proj-a", origin="file:design.md#why",
+                 see=("file:design.md#rule",))
+
+    item, asked = noted(q, root=root, round_dir=round_dir)
+
+    assert item["from_note"] is None and item["see"][0]["note"] is None
+    assert asked == []
+
+
+def test_the_root_is_read_once_per_call(notes_tree):
+    root, round_dir, _elsewhere = notes_tree
+    reads = []
+
+    def notes():
+        reads.append(True)
+        return str(root)
+
+    items = [question(key=f"Q{n}", see=("file:design.md#rule",)) for n in (1, 2, 3)]
+    answer(found(items), notes=notes, rounds=lambda holder: round_dir)
+
+    assert reads == [True]
+
+
+def test_note_of_writes_slashes_and_refuses_the_root_itself(tmp_path):
+    root = tmp_path / "notes"
+    (root / "r").mkdir(parents=True)
+
+    assert connector.note_of("file:a/b.md#x", root / "r", str(root)) == "r/a/b.md"
+    assert connector.note_of("comms:1", root / "r", str(root)) is None
+    assert connector.note_of("file:a.md#x", None, str(root)) is None
+    assert connector.note_of("file:a.md#x", root / "r", None) is None
+
+
+def test_a_reference_does_not_match_the_message_filter():
+    q = question(origin="comms:11", see=("comms:77",))
+
+    result = answer(found([q]), {"message": "77"})
+
+    assert result.structured["items"] == []
+
+
+def test_the_real_notes_root_and_round_lookup_give_each_note(
+        add_project, capsys, monkeypatch):
+    root = Path.home() / "notes"
+    add_project("proj-a", notes_root=root)
+    opening.open_round(A, description="a placeholder round", by="planner",
+                       flow="fix", at=T1)
+    asking.ask(A, "Which base should we use?", by="scout", origin="file:design.md#why",
+               blocks="none", see=["file:versions/design-v1.md#rule", "comms:41"], at=T1)
+    capsys.readouterr()
+    monkeypatch.setattr(connector.log, "stamp", lambda when_s=None: NOW)
+
+    _state, provider = connector.build(API, items=api.operator_items, now=lambda: NOW,
+                                       secrets=lambda: plain, sessions=lambda: cut)
+    result, _fields = call(provider, connector.TOOL, {})
+
+    assert connector.notes_root() == os.path.realpath(root)
+    [item] = result.structured["items"]
+    assert item["from_note"] == "rounds/a-round/design.md"
+    assert [one["note"] for one in item["see"]] == [
+        "rounds/a-round/versions/design-v1.md", None]
+
+
+def test_the_provider_acts_as_no_identity_only_where_the_host_reads_it(monkeypatch):
+    """Its tools and section are the same whatever the grant, so it says `identity="none"`
+    to a host offering interface 8, and says nothing to an older one."""
+    import importlib
+    from types import SimpleNamespace
+
+    from moxi import modules as moxi_modules
+
+    provider_module = importlib.import_module("moxi_rounds.connector")
+
+    def provider():
+        got = provider_module.build()
+        return got[1] if isinstance(got, tuple) else got
+
+    assert provider().identity == "none"
+    real = moxi_modules.load
+    monkeypatch.setattr(moxi_modules, "load", lambda name, interface=None: (
+        SimpleNamespace(ok=False) if interface == 8 else real(name, interface=interface)))
+    assert provider().identity is None

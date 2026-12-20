@@ -24,11 +24,14 @@ def test_show_json_gives_every_key_a_label(capsys):
     assert {name: key["label"] for name, key in keys.items()} == {
         "source": "Loadout folder", "reinstall_on_commit": "Reinstall on a commit",
         "backups.keep": "Keep backups of each harness file",
-        "project_folders": "Project folders"}
+        "project_folders": "Project folders", "push.remote": "Push to remote",
+        "push.sets": "Sets the push scans with"}
     assert keys["source"]["line"] == (
         "Holds loadout.toml. Not set: the folder in loadout's data directory.")
     assert {name: key["unit"] for name, key in keys.items() if key["unit"]} == {
         "backups.keep": "backups"}
-    for key in keys.values():
-        assert key["common"] is False and key["group"] is None and key["hurts"] is None
+    assert keys["push.sets"]["hurts"]["when"] == "remove"
+    for name, key in keys.items():
+        assert key["common"] is False and key["group"] is None
+        assert (key["hurts"] is None) == (name != "push.sets")
         assert key["choices"] is None and key["elsewhere"] is None

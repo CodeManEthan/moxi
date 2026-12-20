@@ -23,6 +23,8 @@ const spec = (name, type, extra = {}) => ({
 const DEFINITION = [
   spec("from", "string", { label: "Start from" }),
   spec("start", "enum", { default: "fork", values: ["fork", "fresh"] }),
+  spec("context", "enum", { default: "none", values: ["none", "prompt", "recent-turns"] }),
+  spec("context_turns", "int", { default: "3" }),
   spec("route", "enum", { default: "session", values: ["session", "subagent"] }),
   spec("target", "list", { value_items: ["headless"], values: ["slot", "headless"], items: "target" }),
   spec("brief_from", "string"),
@@ -41,16 +43,18 @@ const CHILD = {
   attachment_fields: DEFINITION.filter((field) => field.name !== "from"),
   report_fields: REPORT,
   rows_by_start: {
-    fork: [ROW("tool_limit_list", { type: "list", group: "tools" })],
+    fork: [ROW("tool_limit_list", { type: "list", group: "tools" }),
+           ...DEFINITION.filter((field) => field.name.startsWith("context"))
+             .map((field) => ({ ...field, needs_absent: true, note: "unused for a fork" }))],
     fresh: [ROW("model"), ROW("tool_limit_list", { type: "list", group: "tools" }), ROW("owned_row", { owned: true })],
   },
 };
 const CATALOG = parseCatalog({
   state: "up", detail: null, harness_names: {},
   harnesses: [
-    { name: "claude", person_only: false, fields: [], child: CHILD },
-    { name: "antigravity", person_only: true, fields: [], child: CHILD },
-    { name: "plain", person_only: false, fields: [] },
+    { name: "claude", fields: [], child: CHILD },
+    { name: "antigravity", fields: [], child: CHILD },
+    { name: "plain", fields: [] },
   ],
 });
 const child = CATALOG.harnesses[0].child;
@@ -90,6 +94,20 @@ test("the catalog's child block reads as the definition, attachment, report and 
   assert.equal(CATALOG.harnesses[2].child, null);
 });
 
+test("a fork's form shows the context keys off as unused; a fresh child's keeps them open", () => {
+  for (const kind of ["definition", "attachment"]) {
+    const fork = childForm(child, kind, "fork");
+    const marked = fork.filter((field) => field.name.startsWith("context"));
+    assert.deepEqual(marked.map((field) => [field.name, field.needs_absent, field.note]),
+                     [["context", true, "unused for a fork"], ["context_turns", true, "unused for a fork"]]);
+    assert.equal(fork.filter((field) => field.name === "context").length, 1);
+    const fresh = childForm(child, kind, "fresh").filter((field) => field.name.startsWith("context"));
+    assert.deepEqual(fresh.map((field) => [field.name, field.needs_absent ?? false]),
+                     [["context", false], ["context_turns", false]]);
+  }
+  assert.equal(child.definition.find((field) => field.name === "context").needs_absent, undefined);
+});
+
 test("a child's problem keeps the child it names; another problem has none", () => {
   const read = parsePresets({
     state: "up", detail: null, presets: [], children: [], default_children: [],
@@ -103,10 +121,10 @@ test("a child's problem keeps the child it names; another problem has none", () 
   assert.equal("child" in read.problems[1], false);
 });
 
-test("a harness only the person may start offers no child form, by its catalog's mark", () => {
+test("a harness offers the child form its catalog sends", () => {
   assert.equal(childOffered(CATALOG, "claude"), true);
-  assert.equal(childOffered(CATALOG, "antigravity"), false);
-  assert.equal(childFieldsFor(CATALOG, "antigravity"), null);
+  assert.equal(childOffered(CATALOG, "antigravity"), true);
+  assert.deepEqual(childFieldsFor(CATALOG, "antigravity"), child);
   assert.equal(childOffered(CATALOG, "plain"), false);
   assert.equal(childOffered(CATALOG, "nobody"), false);
 });
@@ -204,7 +222,7 @@ test("the user's own table sends its edits, its clears and its rows as read", ()
 test("removing a child types its table by the catalog's child keys, with no harness's child form", () => {
   const catalog = parseCatalog({
     state: "up", detail: null, harness_names: {},
-    harnesses: [{ name: "codex", person_only: false, fields: [], child: null }],
+    harnesses: [{ name: "codex", fields: [], child: null }],
     child_keys: { definition_fields: DEFINITION, report_fields: REPORT },
   });
   assert.equal(childFieldsFor(catalog, "codex"), null);
@@ -299,7 +317,7 @@ test("an inherited row overridden here shows both, each marked", () => {
 });
 
 test("the sheet's harness is the one set here, else the preset's own, not a refused form's stand-in", () => {
-  // A form for a harness only the person may start is refused and read for another one.
+  // The held harness remains distinct from the form's stand-in harness.
   const sheet = { ...seatSheet(), held: { ...PRESETS.presets[0], harness: "antigravity" }, form: { harness: "claude", rows: [] } };
   assert.equal(sheetHarness(sheet), "antigravity");
   assert.equal(sheetHarness({ ...sheet, edited: { harness: "codex" } }), "codex");

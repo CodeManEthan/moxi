@@ -6,17 +6,16 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 from moxi_dev.testing import PROC_WAIT_S
+import psutil
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "opencode-home-check.py"
-
-
 @pytest.fixture(scope="module")
 def check():
     spec = importlib.util.spec_from_file_location("opencode_home_check", SCRIPT)
@@ -54,7 +53,7 @@ def test_only_new_state_of_opencodes_own_written_during_the_run_is_removed(check
     kept_db.write_text("his, changed")
     after = check.snapshot(check.opencode_dirs(home))
     remove, new_left, changed = check.plan_cleanup(before, after, started, home)
-    names = {str(Path(p).relative_to(home)) for p in remove}
+    names = {Path(p).relative_to(home).as_posix() for p in remove}
     assert names == {".local/share/opencode/opencode.db",
                      ".local/share/opencode/opencode.db-wal",
                      ".local/share/opencode/log/2026-10-04T000000.log",
@@ -70,10 +69,13 @@ def test_only_new_state_of_opencodes_own_written_during_the_run_is_removed(check
 
 def test_it_refuses_while_another_opencode_runs(check, tmp_path, capsys):
     fake = tmp_path / "opencode"
-    # A shell ignores the name it runs under, and `read` is a builtin, so the stand-in
-    # waits on its stdin with no child until the kill.
-    shutil.copy("/bin/sh", fake)
-    proc = subprocess.Popen([str(fake), "-c", "read _"], stdin=subprocess.PIPE)
+    # Python started under the name `opencode`: it waits on its stdin with no child
+    # until the kill, and every system shows the name it was started under. It is the
+    # interpreter binary this process runs as, not `sys.executable`: a macOS framework
+    # build's `bin/python` (GitHub's hosted runner has one) re-executes the one in its
+    # app bundle, and that start drops the name.
+    proc = subprocess.Popen(["opencode", "-c", "import sys; sys.stdin.read()"],
+                            executable=psutil.Process().exe(), stdin=subprocess.PIPE)
     try:
         time_limit = time.monotonic() + PROC_WAIT_S
         while time.monotonic() < time_limit and not any(

@@ -39,8 +39,8 @@ test("addresses: the panel, a session's row, and a route the page does not hold"
 });
 
 test("every row of the reach line's table", () => {
-  const BY_HAND = "Codex and OpenCode sessions started by hand don't.";
-  const LAUNCHES = "Sessions Moxi launches in a terminal or a slot show here; other Codex and OpenCode sessions don't.";
+  const BY_HAND = "Codex, OpenCode and Pi sessions started by hand don't.";
+  const LAUNCHES = "Sessions Moxi launches in a terminal or a slot show here; other Codex, OpenCode and Pi sessions don't.";
   const line = (claude, launcher, codex = true) => reachLine({ claude, codex }, launcher);
   assert.deepEqual(line("start", false), { text: `Interactive Claude Code sessions show here from their start. ${BY_HAND}`,
                                            command: null, after: null });
@@ -51,7 +51,7 @@ test("every row of the reach line's table", () => {
   assert.deepEqual(reachLine(null, false), { text: BY_HAND, command: null, after: null });
   assert.deepEqual(line("start", true), {
     text: "Interactive Claude Code sessions show here from their start, and sessions Moxi launches in a terminal "
-      + "or a slot; other Codex and OpenCode sessions don't.", command: null, after: null });
+      + "or a slot; other Codex, OpenCode and Pi sessions don't.", command: null, after: null });
   assert.deepEqual(line("setup", true), {
     text: `${LAUNCHES} Interactive Claude Code sessions started by hand can't show yet: run `,
     command: INSTALL_COMMAND, after: null });
@@ -62,14 +62,14 @@ test("every row of the reach line's table", () => {
 
 test("the reach line with launcher and codex false leaves launched Codex sessions out", () => {
   const LAUNCHES = "Claude Code and OpenCode sessions Moxi launches in a terminal or a slot show here; "
-    + "Codex sessions and other OpenCode sessions don't.";
+    + "Codex sessions and other OpenCode and Pi sessions don't.";
   assert.equal(reachLine({ claude: null, codex: false }, true).text, LAUNCHES);
   assert.equal(reachLine({ claude: "absent", codex: false }, true).text, LAUNCHES);
   assert.equal(reachLine({ claude: "setup", codex: false }, true).text,
                `${LAUNCHES} Interactive Claude Code sessions started by hand can't show yet: run `);
   assert.equal(reachLine({ claude: "start", codex: false }, true).text,
                "Interactive Claude Code sessions show here from their start, and Claude Code and OpenCode sessions "
-               + "Moxi launches in a terminal or a slot; Codex sessions and other OpenCode sessions don't.");
+               + "Moxi launches in a terminal or a slot; Codex sessions and other OpenCode and Pi sessions don't.");
   // Without launcher no sentence names a launch, so codex changes nothing.
   assert.deepEqual(reachLine({ claude: "start", codex: false }, false), reachLine(START, false));
 });

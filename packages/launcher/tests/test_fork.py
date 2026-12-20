@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import launcher_starts as starts
 import launcher_fake_turns as fake_turns
 from moxi import modules as moxi_modules
 from launcher_fake_harness import Harness
@@ -42,13 +43,10 @@ def work(tmp_path) -> Path:
 
 @pytest.fixture
 def no_exec(monkeypatch):
-    """exec stood in for: records what it was handed."""
+    """The terminal's start stood in for: records what it was handed."""
     seen = []
-
-    def execve(command, argv, env):
-        seen.append({"command": command, "argv": argv, "env": env})
-
-    monkeypatch.setattr(targets, "_execve", execve)
+    starts.stand_in(monkeypatch, lambda command, argv, env, cwd: seen.append(
+        {"command": command, "argv": argv, "env": env}))
     here = os.getcwd()
     yield seen
     os.chdir(here)
@@ -193,6 +191,24 @@ def test_a_child_fork_takes_its_mark_rows_name_stamps_and_brief(work, harness, n
     assert new.values["name"] == "sub-lead" and "children" not in new.values
     assert new.env["MOXI_TURNS_REPORT"] == '{"child":"sub"}'
     assert fork.child_launch(new) and not fork.child_launch(row("r1"))
+
+
+def test_a_child_fork_keeps_the_children_its_own_preset_turns_on(work, harness, no_exec):
+    parent(work)
+    conn = store.connect()
+    try:
+        stored = {**row("r1").values, "children": [{"preset": "sub", "trigger": "x"}]}
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'",
+                     (json.dumps(stored),))
+        conn.commit()
+    finally:
+        conn.close()
+    own = [{"preset": "part", "trigger": "none", "report": {"to": "none"}}]
+    mark = api.ChildMark(of=SID, name="sub", lifetime="until-report",
+                         session_name="sub-lead", children=own)
+    result, _ = fork.start(SID, request_id="r2", child=mark, brief="Split it.")
+    assert result.exit_code == 0
+    assert row("r2").values["children"] == own
 
 
 def _with_children(children):
@@ -512,7 +528,7 @@ def test_a_resume_of_a_pinned_fork_runs_its_rows_own_model(work, harness, no_exe
 
 # -- stamps and interface 3 ----------------------------------------------------------------
 
-FORK_ENV = "MOXI_MEMORY_SUBCONSCIOUS_FORK"
+FORK_ENV = "MOXI_MEMORY_EXAMPLE"
 
 
 @pytest.fixture
@@ -525,7 +541,7 @@ def memory_lists(monkeypatch):
 
     real_installed, real_load = modules.installed, modules.load
     fake = SimpleNamespace(ok=True, state=modules.PRESENT,
-                           session_env={FORK_ENV: "a subconscious fork"})
+                           session_env={FORK_ENV: "an example stamp"})
     monkeypatch.setattr(modules, "installed", lambda: [
         *(e for e in real_installed() if e.name != "memory"),
         SimpleNamespace(name="memory")])
@@ -548,18 +564,6 @@ def test_the_api_forks_with_stamps(work, harness, no_exec, memory_lists):
     assert no_exec[-1]["env"][FORK_ENV] == "recall-1"
     assert (row("r2").fork_of, row("r2").kind) == (SID, "fork")
     assert row("r2").env[FORK_ENV] == "recall-1"
-
-
-def test_a_recalls_fork_is_known_by_memorys_stamp_in_its_recorded_env(work, harness,
-                                                                      no_exec, monkeypatch):
-    parent(work)
-    fork.fork(SID, request_id="r2", stamps={FORK_ENV: "recall-1"})
-    assert fork.recall_fork(row("r2")) and not fork.recall_fork(row("r1"))
-    assert not fork.recall_fork(None)
-    real = moxi_modules.load
-    monkeypatch.setattr(moxi_modules, "load", lambda name, **kw: (
-        SimpleNamespace(ok=False, api=None) if name == "memory" else real(name, **kw)))
-    assert not fork.recall_fork(row("r2"))
 
 
 @pytest.mark.parametrize("name, said", [
@@ -664,3 +668,15 @@ def test_the_api_says_whether_slots_run_here_as_the_launcher_reads_it(monkeypatc
         monkeypatch.setattr(catalog, "slots_here", lambda here=here: here)
         assert api.slots_here() is here
     assert "slots_here" in api.__all__
+
+
+def test_an_opencode_session_is_forkable_and_one_with_no_id_is_refused():
+    from moxi_launcher import catalog as _catalog, fork as _fork, store as _store
+
+    row = _store.LaunchRow(
+        **{**dict.fromkeys(_store.COLUMNS), "request_id": "r1",
+           "harness": "opencode", "target": "slot", "session_id": SID,
+           "values_json": "{}"})
+    assert _fork.refusal(row, SID) is None
+    assert _fork.refusal(row, None).code == "no-session-id"
+    assert _catalog.traits("opencode").fork is True

@@ -89,6 +89,32 @@ def test_missing_and_non_regular_targets_are_distinct(tmp_path):
         instructions.read(tmp_path / "folder")
 
 
+def test_a_target_under_a_file_refuses_rather_than_reading_as_missing(tmp_path):
+    not_a_dir = write(tmp_path / "instructions", b"a file\n")
+    with pytest.raises(instructions.InstructionError, match="open-failed"):
+        instructions.read(not_a_dir / instructions.GLOBAL_NAME)
+    root = tmp_path / "root"
+    root.mkdir()
+    write(root / instructions.IDENTIFIERS_DIR, b"a file\n")
+    with pytest.raises(instructions.InstructionError, match="open-failed"):
+        instructions.read(root / instructions.IDENTIFIERS_DIR / "id-alpha.md")
+    with pytest.raises(instructions.InstructionMissing):
+        instructions.read(tmp_path / "absent" / "deeper" / instructions.GLOBAL_NAME)
+
+
+def test_a_not_found_open_under_a_file_refuses_as_on_windows(monkeypatch, tmp_path):
+    def not_found(_path, **_kwargs):
+        raise FileNotFoundError(2, "The system cannot find the path specified")
+
+    monkeypatch.setattr(instructions.files, "read_checked", not_found)
+    not_a_dir = write(tmp_path / "instructions", b"a file\n")
+    with pytest.raises(instructions.InstructionError, match="open-failed") as raised:
+        instructions.read(not_a_dir / instructions.GLOBAL_NAME)
+    assert not isinstance(raised.value, instructions.InstructionMissing)
+    with pytest.raises(instructions.InstructionMissing):
+        instructions.read(tmp_path / instructions.GLOBAL_NAME)
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
 def test_a_fifo_is_refused_without_waiting_for_a_writer(tmp_path):
     path = tmp_path / "pipe.md"

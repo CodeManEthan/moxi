@@ -14,6 +14,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from moxi_dev.testing import toml_string
 
 from moxi_sessions import catalog as catalog_module, lists, pagehandlers
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
@@ -283,7 +284,7 @@ def test_a_configured_root_that_does_not_exist_is_an_error(roots, stand_in, tmp_
                                                             own_config):
     claude(roots, 1, time.time() - 60, cwd="/work/moxi")
     stand_in(Projects({"/work/moxi": "moxi"}))
-    write_config(own_config, f'[codex]\nsessions = "{tmp_path / "nowhere"}"\n')
+    write_config(own_config, f'[codex]\nsessions = {toml_string(tmp_path / "nowhere")}\n')
 
     answer = read(ROUTE)
 
@@ -304,8 +305,9 @@ def test_a_harness_that_is_not_on_the_machine_has_no_sessions(roots, stand_in, t
     assert "roots" not in answer
 
 
-not_root = pytest.mark.skipif(os.geteuid() == 0,
-                              reason="root reads a folder or file without permission")
+not_root = pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                              reason="Windows has no POSIX modes to take a read away with, "
+                                     "and root reads a folder or file without permission")
 TWO = {"/work/moxi": "moxi", "/work/notes": "notes"}
 
 
@@ -494,7 +496,7 @@ def test_the_project_filter_keeps_the_sessions_the_project_holds(roots, stand_in
     listed = read("/api/folders", "project=moxi")["folders"]
     assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]
 
-    day = lists.local_day(now - 3 * DAY)
+    day = lists.shown_day(now - 3 * DAY)
     more = read("/api/more", f"group={day}&project=notes&now={now}")
     assert [r["session"] for r in more["rows"]] == [sid(3)]
     assert read("/api/list", "project=nobody")["total"] == 0
@@ -539,7 +541,7 @@ def test_each_row_names_the_project_that_holds_its_work_dir_from_one_call(roots,
     assert projects.calls == [["/work/loose", "/work/moxi", "/work/moxi/packages/ui",
                                "/work/notes"]]
 
-    day = lists.local_day(now - 3 * DAY)
+    day = lists.shown_day(now - 3 * DAY)
     more = read("/api/more", f"group={day}&now={now}")
     assert [(r["session"], r["project"]) for r in more["rows"]] == [(sid(3), "notes")]
     assert projects.calls[-1] == ["/work/notes"]

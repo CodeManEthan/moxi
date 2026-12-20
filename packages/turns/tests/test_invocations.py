@@ -128,6 +128,84 @@ def test_word_before_the_launch_bound_keeps_it_open(made, word):
     assert invs.state("i1")["state"] in (OPEN, IN_FLIGHT)
 
 
+def test_the_life_bound_starts_at_launched_and_caps_only_an_open_invocation(made):
+    invs, told = made()
+    invs.register("i1", "sub", launch_s=1, life_s=0.2)
+    time.sleep(0.15)
+    assert invs.state("i1")["state"] == OPEN
+    invs.launched("i1", "launch-1")
+    time.sleep(0.1)
+    assert invs.state("i1")["state"] == OPEN
+    assert _until(lambda: told)
+    assert told[0].end == "capped" and "from launch" in told[0].reason
+
+    invs.register("i2", "sub", launch_s=1, life_s=0.1)
+    invs.launched("i2", "launch-2")
+    invs.accepted("i2")
+    time.sleep(0.2)
+    assert invs.state("i2")["state"] == IN_FLIGHT
+
+
+def test_a_renewed_life_bound_counts_its_whole_length_from_then(made):
+    now = [100.0]
+    invs, told = made(clock=lambda: now[0])
+    invs.register("i1", "sub", launch_s=30, life_s=240)
+    assert invs.renew_life("i1") == {"taken": False, "state": OPEN, "end": None}
+    assert invs.get("i1").life_by is None           # not launched yet
+    invs.launched("i1", "launch-1")
+    now[0] = 270.0
+    assert invs.renew_life("i1", check_only=True)["taken"] is False
+    assert invs.get("i1").life_by == 340.0
+    assert invs.renew_life("i1") == {"taken": True, "state": OPEN, "end": None}
+    assert invs.get("i1").life_by == 510.0
+    now[0] = 510.0
+    with invs._lock:
+        invs._cond.notify_all()
+    assert _until(lambda: told)
+    assert told[0].end == "capped" and "counted again" in told[0].reason
+
+
+def test_renewing_changes_nothing_for_an_invocation_with_no_bound_to_move(made):
+    invs, _ = made()
+    assert invs.renew_life("i0") == {"taken": False, "state": UNKNOWN, "end": None}
+    invs.register("i1", "sub", launch_s=30)
+    invs.launched("i1", "launch-1")
+    assert invs.renew_life("i1")["taken"] is False and invs.get("i1").life_by is None
+    invs.register("i2", "other", launch_s=30, life_s=240)
+    invs.launched("i2", "launch-2")
+    bound = invs.get("i2").life_by
+    invs.accepted("i2")
+    assert invs.renew_life("i2") == {"taken": False, "state": IN_FLIGHT, "end": None}
+    invs.ended("i2", "passed")
+    assert invs.renew_life("i2") == {"taken": False, "state": ENDED, "end": "passed"}
+    assert invs.get("i2").life_by == bound
+
+
+def test_renewing_takes_nothing_while_the_passed_bound_is_ending_the_invocation(made):
+    now = [100.0]
+    ending, go = threading.Event(), threading.Event()
+
+    def copy_step(invocation, end, reason, by):
+        ending.set()
+        go.wait(WAIT_S)
+        return invs.ended(invocation, end, reason, by=by, settling=True)
+
+    invs, told = made(clock=lambda: now[0], on_copy_end=copy_step)
+    invs.register("i1", "sub", launch_s=30, life_s=240)
+    invs.launched("i1", "launch-1")
+    now[0] = 340.0
+    with invs._lock:
+        invs._cond.notify_all()
+    assert ending.wait(WAIT_S)
+    try:
+        assert invs.renew_life("i1") == {"taken": False, "state": OPEN, "end": None}
+        assert invs.get("i1").life_by == 340.0
+    finally:
+        go.set()
+    assert _until(lambda: told)
+    assert told[0].end == "capped" and "from launch" in told[0].reason
+
+
 def test_a_newer_firing_supersedes_an_open_one_of_the_same_child(made):
     invs, told = made()
     invs.register("i1", "sub", launch_s=30)
@@ -153,6 +231,41 @@ def test_a_child_living_with_its_parent_is_not_superseded(made):
     invs, told = made()
     invs.register("i1", "sub", launch_s=30, lifetime="with-parent")
     invs.register("i2", "sub", launch_s=30, lifetime="with-parent")
+    assert told == []
+
+
+@pytest.mark.parametrize("accepted", [False, True], ids=["open", "in-flight"])
+def test_keep_open_registers_nothing_while_the_child_owes_its_report(made, accepted):
+    invs, told = made()
+    invs.register("i1", "sub", launch_s=30)
+    if accepted:
+        invs.accepted("i1")
+    assert invs.register("i2", "sub", launch_s=30, keep_open=True) == "i1"
+    assert told == [] and invs.get("i2") is None
+    assert invs.state("i1")["state"] == (IN_FLIGHT if accepted else OPEN)
+    assert invs.state("i2") == {"state": UNKNOWN, "end": None}
+
+
+def test_keep_open_answers_the_newest_owed_invocation_and_registers_once_none_is(made):
+    invs, told = made()
+    invs.register("i1", "sub", launch_s=30)
+    invs.accepted("i1")
+    invs.register("i2", "sub", launch_s=30)
+    invs.register("other", "checker", launch_s=30)
+    assert invs.register("i3", "sub", launch_s=30, keep_open=True) == "i2"
+    invs.ended("i1", "passed")
+    invs.ended("i2", "declined")
+    told.clear()
+    assert invs.register("i3", "sub", launch_s=30, keep_open=True) is True
+    assert told == [] and invs.state("i3")["state"] == OPEN
+    assert invs.state("other")["state"] == OPEN
+
+
+def test_keep_open_is_ignored_for_a_child_living_with_its_parent(made):
+    invs, told = made()
+    invs.register("i1", "sub", launch_s=30, lifetime="with-parent")
+    assert invs.register("i2", "sub", launch_s=30, lifetime="with-parent",
+                         keep_open=True) is True
     assert told == []
 
 
@@ -283,6 +396,17 @@ def test_a_child_endpoint_that_never_comes_up_ends_it_child_gone(made):
     assert told[0].end == "child-gone" and "never came up" in told[0].reason
 
 
+def test_a_life_bound_does_not_extend_the_search_for_the_childs_endpoint(made):
+    """A missing endpoint ends at the launch bound, even when a life bound is set."""
+    invs, told = made(find=lambda sid: None)
+    invs.register("i1", "sub", launch_s=0.3, life_s=30)
+    begun = time.monotonic()
+    invs.launched("i1", "launch-1", session_id="child-s")
+    assert _until(lambda: told)
+    assert told[0].end == "child-gone" and "never came up" in told[0].reason
+    assert time.monotonic() - begun < 2
+
+
 # -- through the endpoint ---------------------------------------------------------------
 
 _POSIX = pytest.mark.skipif(sys.platform == "win32",
@@ -318,6 +442,27 @@ def test_the_calls_on_the_wire_and_the_invocation_event(parent):
     assert session.invocation("unknown-id") == {"state": UNKNOWN, "end": None}
     assert _until(lambda: listener_targets.INVOCATIONS)
     assert listener_targets.INVOCATIONS == [("i1", "sub", "passed", "placed")]
+
+
+@_POSIX
+def test_a_registration_on_the_wire_keeps_an_owed_invocation_open(parent):
+    ep, session = parent
+    assert session.register_invocation("i1", "sub", launch_s=30)["state"] == OPEN
+    answer = session.register_invocation("i2", "sub", launch_s=30, keep_open=True)
+    assert answer == {"state": inv_mod.OWED, "invocation": "i1"}
+    assert session.invocation("i1") == {"state": OPEN, "end": None}
+    assert session.invocation("i2") == {"state": UNKNOWN, "end": None}
+    assert session.register_invocation("i3", "sub", launch_s=30)["state"] == OPEN
+    assert session.invocation("i1") == {"state": ENDED, "end": "superseded"}
+
+
+@_POSIX
+def test_the_wire_refuses_a_keep_open_that_is_not_true_or_false(parent):
+    _ep, session = parent
+    with pytest.raises(TurnsError) as caught:
+        session._invocation_call("invocation.register",
+                                 {"invocation": "i1", "child": "sub", "keep_open": "yes"})
+    assert caught.value.code == -32602
 
 
 @_POSIX

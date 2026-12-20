@@ -26,7 +26,6 @@ import contextlib
 import json
 import os
 import re
-import stat
 import sys
 import time
 from datetime import datetime
@@ -41,7 +40,7 @@ from moxi.paths import Layout
 
 from conftest import FAKE_CLAUDE
 from fake_harness import FakeHarness
-from moxi_dev.testing import short_dir
+from moxi_dev.testing import console_script, short_dir
 
 #: The modules the small install keeps: the core's own, ui and turns.
 SMALL = ("moxi", "ui", "turns")
@@ -85,14 +84,9 @@ class Stub:
         (self.state / "markets.json").write_text("[]")
         self.plugins([])
 
-    @property
-    def exe(self) -> Path:
-        return self.bin / "claude"
-
-    def put(self) -> None:
-        """Puts the stand-in on the shell's PATH."""
-        self.exe.write_text(FAKE_CLAUDE)
-        self.exe.chmod(self.exe.stat().st_mode | stat.S_IXUSR)
+    def put(self) -> Path:
+        """Puts the stand-in on the shell's PATH, and returns its path."""
+        return console_script(self.bin, "claude", FAKE_CLAUDE)
 
     def plugins(self, listed: list[dict]) -> None:
         """What `plugin list --json` prints from now on."""
@@ -212,7 +206,9 @@ def panel_shell(ui_shells, reach: str = "start", *, small: bool = False) -> Iter
         env = {"PATH": shell_path(stub), "FAKE_CLAUDE_DIR": str(stub.state),
                "FAKE_CLAUDE_VERSION": "2.1.296", "MOXI_TURNS_RUNTIME_DIR": str(runtime_root),
                "CLAUDE_CONFIG_DIR": str(claude_dir)}
-        shell = ui_shells(home=home, env=env, leave_out=others() if small else [])
+        without = ("claude",) if reach == "absent" else ()
+        shell = ui_shells(home=home, env=env, leave_out=others() if small else [],
+                          without=without)
         try:
             panel = Panel(shell, stub, runtime_root, is_small=small, claude_dir=claude_dir)
             if reach == "start":

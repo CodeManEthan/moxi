@@ -4,34 +4,57 @@ Standard library only, and it imports nothing else of memory: turns' endpoint re
 module when it starts, and imports each function from `moxi_memory.listener` in its own
 thread at the function's first ask.
 
-Six rows, in this order:
+Four rows, in this order:
 
 - `start` answers each session start, resume, clear and compaction with the start line,
   which says the search exists and names this session's project.
 - `lists` answers the same events with the two lists of recent sessions. turns joins a
   module's start answers in the order its rows are declared, so the lists follow the
   line.
-- `prompt` answers each main-loop prompt with the short reminder, or nothing when config
-  `reminder.enabled` is off.
-- `subconscious` answers each main-loop prompt with nothing: in a session whose launch
-  turned the subconscious on, it starts a recall's child, detached, or resets the
-  agent's count of recalls, and returns at once.
+- `prompt` answers each main-loop prompt with the prompt note when its switch covers the
+  session, otherwise the short reminder (or nothing when config `reminder.enabled` is
+  off). Its `wait_ms` option raises the session's prompt bound when either prompt-note
+  switch is set at the endpoint's start.
 - `fire` starts the ingest child, detached, when a main-loop turn ends and when the
   session's endpoint is ending.
-- `subconscious_gone`, when the endpoint of a session with the subconscious on is
-  ending and a recall's line of the session is still open or kept, starts a taker for
-  those lines, detached.
 
 memory is on turns' default start list, so installing it sets nothing.
 """
 
+import importlib
+
 LISTENERS = (
     (("start",), "moxi_memory.listener:start"),
     (("start",), "moxi_memory.listener:lists"),
-    (("prompt",), "moxi_memory.listener:prompt"),
-    (("prompt",), "moxi_memory.listener:subconscious"),
+    (("prompt",), "moxi_memory.listener:prompt",
+     {"wait_ms": "moxi_memory.listeners:prompt_wait_ms"}),
     (("turn", "gone"), "moxi_memory.listener:fire"),
-    (("gone",), "moxi_memory.listener:subconscious_gone"),
 )
 
-__all__ = ["LISTENERS"]
+_kept_prompt_wait_ms = None
+
+
+def prompt_wait_ms(env):
+    """The prompt bound memory asks turns to keep for this endpoint, or None when both
+    prompt-note switches are off. A config memory can't read leaves the note off."""
+    global _kept_prompt_wait_ms
+
+    try:
+        settings = importlib.import_module("moxi_memory.settings")
+
+        config = settings.read(env or None)
+        if not (config["prompt_note.enabled"] or config["prompt_note.identities"]):
+            _kept_prompt_wait_ms = None
+        else:
+            _kept_prompt_wait_ms = int(config["prompt_note.wait_ms"]) + 500
+    except Exception:  # noqa: BLE001 - a config memory can't read leaves the note off
+        _kept_prompt_wait_ms = None
+    return _kept_prompt_wait_ms
+
+
+def kept_prompt_wait_ms():
+    """The bound `prompt_wait_ms` kept at this endpoint's start, or None."""
+    return _kept_prompt_wait_ms
+
+
+__all__ = ["LISTENERS", "kept_prompt_wait_ms", "prompt_wait_ms"]

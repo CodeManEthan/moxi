@@ -86,9 +86,9 @@ def test_the_parameters_are_the_designed_ones():
     props = {name: set(schema["properties"]) for name, schema in got.items()}
     assert props == {
         "send": {"to", "text", "posture", "expires", "interrupt", "reply_to", "new",
-                 "new_name", "ask", "asks", "on"},
+                 "new_name", "ask", "asks", "see", "on"},
         "reply": {"message_id", "text", "posture", "expires", "interrupt", "ask", "asks",
-                  "on"},
+                  "see", "on"},
         "agents": set(), "whoami": set(), "history": {"identity", "limit", "skip"},
         "remove": {"message_id"}}
     assert got["send"]["required"] == ["to", "text", "posture"]

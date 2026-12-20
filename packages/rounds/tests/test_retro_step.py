@@ -8,7 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from moxi_rounds import checking, closing, log, opening, ruling, state, steps, verdicts
+from moxi_rounds import (checking, closing, decisions, log, opening, ruling, state,
+                         steps, verdicts)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 
@@ -100,6 +101,24 @@ def test_retro_is_ready_once_the_close_waits_for_nothing_else(round_dir):
     assert folded(round_dir).status == "open"
 
 
+def test_retro_s_nested_close_read_shares_the_decisions(round_dir, monkeypatch):
+    for number in range(1, 4):
+        built(round_dir, f"B{number}", decisions=[("M1", "minor")])
+    calls = 0
+    compute = decisions._of_round
+
+    def counted(found):
+        nonlocal calls
+        calls += 1
+        return compute(found)
+
+    monkeypatch.setattr(decisions, "_of_round", counted)
+
+    closing.waits(folded(round_dir))
+
+    assert calls == 1
+
+
 def test_the_round_closes_on_the_retro_report(round_dir, capsys):
     built(round_dir)
 
@@ -169,6 +188,8 @@ def test_next_gives_the_retro_its_reads_its_block_its_verdict_and_the_numbers(
     assert group["write"] == (f"a report in {round_dir} with the block from: moxi rounds "
                               "next --schema retro")
     assert group["then"] == [f"moxi rounds verdict {ROUND} <your report>"]
+    assert group["claim"] == f"moxi rounds claim {ROUND} --step retro --role helper"
+    assert f"\nclaim: moxi rounds claim {ROUND} --step retro --role helper, first\n" in text
     assert group["numbers"]["design_passes"] == 0
     assert "\nnumbers:\n  design: passes 0, " in text
     assert "\n  time in steps, overlapping (steps due side by side each count the same time): " in text

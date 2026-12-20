@@ -32,7 +32,7 @@ def checkout(origin: str):
 
 
 def test_notes_offers_interfaces_1_and_2():
-    assert module.INTERFACES == frozenset({1, 2})
+    assert {1, 2} <= module.INTERFACES
     for name in ("exports", "export_for", "export", "catalogue", "MARKER", "FORMAT",
                  "Export", "Exported"):
         assert hasattr(api, name), name

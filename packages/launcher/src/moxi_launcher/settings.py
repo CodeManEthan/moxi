@@ -11,7 +11,9 @@ launch's session name is made from, `names`). Seats and project presets are a fi
 
 from __future__ import annotations
 
-from moxi.config import Schema, Settings, load
+from collections.abc import Mapping
+
+from moxi.config import ConfigError, Schema, Settings, check_text, load
 
 MODULE = "launcher"
 SCHEMA_RESOURCE = "settings.toml"
@@ -27,6 +29,29 @@ def schema() -> Schema:
     return _schema
 
 
+FORBIDDEN_RELAUNCH_ENV = frozenset({
+    "MOXI_USAGE_STATE_HOME",  # noqa: MX2 -- usage is optional here
+})
+
+
+def _check_relaunch_env(found: Mapping[str, object], where: object) -> None:
+    for key in ("relaunch.pass_env", "relaunch.director_pass_env"):
+        for name in FORBIDDEN_RELAUNCH_ENV:
+            if name not in found[key]:
+                continue
+            raise ConfigError(where, key, f"contains {name}, which would split "
+                              "usage's canonical store",
+                              f"remove {name} from {key}")
+
+
+def check(text: str) -> None:
+    """Check the schema and the relaunch environment's canonical-store fence."""
+    found = check_text(MODULE, schema(), text)
+    _check_relaunch_env(found, found.file)
+
+
 def current() -> Settings:
     """The settings now. Raises `moxi.config.ConfigError` on a file that cannot be read."""
-    return load(MODULE, schema())
+    found = load(MODULE, schema())
+    _check_relaunch_env(found, found.file)
+    return found

@@ -54,7 +54,7 @@ def test_the_announcement_names_rows():
 def test_rules_ok_counts_the_pinned_sets():
     row = doctor.rules_row()
     assert row.state == "ok"
-    assert row.detail == ("credentials 234 rules (221 from gitleaks v8.30.1, 13 local), "
+    assert row.detail == ("credentials 237 rules (221 from gitleaks v8.30.1, 16 local), "
                           "broad 4, 0 dropped")
     assert row.fix is None
 
@@ -110,7 +110,7 @@ def test_rules_warn_when_a_rule_is_dropped(rules_copy):
     target.write_text(json.dumps(data))
     row = doctor.rules_row()
     assert row.state == "warn"
-    assert row.detail.startswith("credentials 234 rules (221 from gitleaks v8.30.1, 13 "
+    assert row.detail.startswith("credentials 237 rules (221 from gitleaks v8.30.1, 16 "
                                  "local), broad 3, 1 dropped: ")
     assert f"broad/{gone['id']}" in row.detail
 
@@ -321,9 +321,7 @@ def test_location_warn_inside_a_work_tree(config_home, tmp_path, git, depth):
     assert "MOXI_SECRETS_CONFIG_HOME" in row.fix and "MOXI_HOME" in row.fix
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="creating a directory link needs a privilege Windows runners "
-                           "may lack")
+@pytest.mark.usefixtures("needs_symlinks")
 def test_location_warn_when_the_config_dir_links_into_a_work_tree(config_home,
                                                                          tmp_path):
     repo = tmp_path / "repo"

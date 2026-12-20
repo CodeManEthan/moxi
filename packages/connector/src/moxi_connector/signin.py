@@ -41,11 +41,20 @@ GRANT = "moxi.connector.grant"
 
 @dataclass(frozen=True)
 class Grant:
-    """The sign-in a call came through: its 8-hex id, its label and its client's id."""
+    """The sign-in or key a call came through: its 8-hex id, its label, its client's id,
+    the identity it acts as (or None) and its kind (`sign-in` or `key`)."""
 
     id: str
     label: str | None = None
     client_id: str | None = None
+    identity: str | None = None
+    kind: str = "sign-in"
+
+    @property
+    def bound(self) -> bool:
+        """Whether it is a key or names an identity: served only by providers that
+        declare what they do with a grant's identity."""
+        return self.kind == "key" or self.identity is not None
 
 
 @dataclass(frozen=True)
@@ -63,7 +72,7 @@ class SignIn(Protocol):
 
 
 async def unauthorized(origin: Origin, send) -> None:
-    """Answer 401 with the challenge that points Claude at the metadata document."""
+    """Answer 401 with the challenge that points the app at the metadata document."""
     await send({"type": "http.response.start", "status": 401,
                 "headers": [(b"www-authenticate", origin.challenge().encode()),
                             (b"content-length", b"0"),

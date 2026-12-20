@@ -53,8 +53,9 @@ def test_the_day_file_is_private_and_holds_one_object_per_line(logdir):
               collapse=None)
     path = logdir / "day" / "2026-11-04.jsonl"
     assert [r["kind"] for r in rows_of(path)] == ["register", "request"]
-    assert stat.S_IMODE(os.stat(logdir / "day").st_mode) == 0o700
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert stat.S_IMODE(os.stat(logdir / "day").st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
 
 
 def test_the_writer_passes_the_refusal_and_durability_to_the_core(logdir, monkeypatch):
@@ -140,11 +141,121 @@ def test_no_token_or_code_the_door_saw_reaches_a_day_file(front, fake, logdir):
     for secret in secrets_used:
         assert secret.encode() not in data, secret
     rows = [json.loads(line) for line in data.splitlines()]
-    assert {"sent": ["m1"]}.items() <= rows[0].items()
-    assert rows[0]["grant"] and rows[1]["status"] == 401
-    assert rows[2]["forwarded_for_untrusted"] == "203.0.113.9"
+    requests = [row for row in rows if row["kind"] == "request"]
+    assert {"sent": ["m1"]}.items() <= requests[0].items()
+    assert requests[0]["grant"] and requests[1]["status"] == 401
+    assert requests[2]["forwarded_for_untrusted"] == "203.0.113.9"
     for row in rows:
         assert not FORBIDDEN.intersection(row)
+
+
+def test_the_call_shape_row_holds_names_only_once_and_no_header_or_meta_value(front):
+    marker = "value-" + "must-not-land"
+
+    async def main():
+        f = await front()
+        body = call("echo", {"say": "hi"})
+        body["params"]["_meta"] = {"shape-field": marker}
+        for _ in range(2):
+            await request(f, "POST", "/mcp", body,
+                          headers=[*bearer(), ("x-shape-field", marker)])
+        await f.close()
+        return f.host.calllog.rows
+
+    rows = asyncio.run(main())
+    [shape] = [row for row in rows if "header_names" in row]
+    assert "x-shape-field" in shape["header_names"]
+    assert "shape-field" in shape["meta_names"]
+    assert marker not in json.dumps(rows)
+
+
+def test_session_and_token_shaped_names_are_counted_and_never_written(front):
+    session_name = "session_" + "q" * 16
+    token_name = "z" * 24
+
+    async def main():
+        f = await front()
+        body = call("echo", {"say": "hi"})
+        body["params"]["_meta"] = {session_name: "meta marker"}
+        await request(f, "POST", "/mcp", body,
+                      headers=[*bearer(), (token_name, "header marker")])
+        await f.close()
+        return f.host.calllog.rows
+
+    rows = asyncio.run(main())
+    [shape] = [row for row in rows if "header_names" in row]
+    assert shape["names_hidden"] == 2
+    written = json.dumps(rows)
+    assert session_name not in written and token_name not in written
+    assert "meta marker" not in written and "header marker" not in written
+
+
+Q16, HEX = "q" * 16, "0123456789abcdef"
+
+
+@pytest.mark.parametrize(("name", "opaque"), [
+    *((name, True) for name in (
+        f"session_{Q16}", f"chat/session_{Q16}", f"session:cse_{Q16}", f"x.session_{Q16}",
+        "session_" + "q" * 15, "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl", f"id:{HEX}",
+        "tok=" + "Z9" * 16, HEX * 2, "01234567-0123-0123-0123-0123456789ab", "q" * 23,
+        "id-20250618123456", "x-a8f3kq92", "chat-deadbeefcafe", "key.QwErTyUiOpAsDf",
+        "x" * 78 + "-" + HEX)),
+    *((name, False) for name in (
+        "x-claude-code-session-id", "anthropic-conversation-id",
+        "x-anthropic-conversation-id", "strict-transport-security",
+        "upgrade-insecure-requests", "openai-conversation-id", "anthropic/conversation-id",
+        "mcp-protocol-version", "mcp-session-id", "session_id", "session_identifier",
+        "x-cloud-trace-context-value", "sec-websocket-extensions", "x-b3-traceid",
+        "progressToken", "io.modelcontextprotocol/clientCapabilities",
+        "access-control-allow-credentials", "x-base64url-protocol2")),
+])
+def test_a_name_is_hidden_for_an_id_or_token_in_it_and_written_when_made_of_words(
+        name, opaque):
+    from moxi_connector.app import _call_names
+
+    body = json.dumps({"params": {"_meta": {name: "value"}}}).encode()
+    assert _call_names(body, []) == ((), () if opaque else (name,), int(opaque))
+
+
+def test_calls_without_a_grant_use_up_no_name_set(front):
+    from moxi_connector.app import CALL_NAME_SETS_MAX
+
+    async def main():
+        f = await front()
+        for number in range(CALL_NAME_SETS_MAX + 5):
+            got = await request(f, "POST", "/mcp", call("echo", {"say": "hi"}),
+                                headers=[(f"x-scan-{number}", "value")])
+            assert got.status == 401
+        await request(f, "POST", "/mcp", call("echo", {"say": "hi"}),
+                      headers=[*bearer(), ("x-real-field", "value")])
+        await f.close()
+        return f.host.calllog.rows
+
+    rows = asyncio.run(main())
+    [named] = [row for row in rows if "header_names" in row]
+    assert named["grant"] and "x-real-field" in named["header_names"]
+
+
+def test_call_shape_rows_keep_sixty_four_names_and_twenty_shapes(front):
+    from moxi_connector.app import CALL_NAMES_MAX, CALL_NAME_SETS_MAX
+
+    async def main():
+        f = await front()
+        for number in range(CALL_NAME_SETS_MAX + 5):
+            body = call("echo", {"say": "hi"})
+            body["params"]["_meta"] = {
+                **{f"field-{index:02d}": "x" for index in range(CALL_NAMES_MAX + 10)},
+                f"a-shape-{number:02d}": "x",
+            }
+            await request(f, "POST", "/mcp", body, headers=bearer())
+        await f.close()
+        return [row for row in f.host.calllog.rows if "header_names" in row]
+
+    rows = asyncio.run(main())
+    assert len(rows) == CALL_NAME_SETS_MAX
+    assert all(len(row["header_names"]) + len(row["meta_names"]) == CALL_NAMES_MAX
+               for row in rows)
+    assert all(row["names_hidden"] >= 10 for row in rows)
 
 
 def test_rows_a_caller_without_a_token_causes_collapse_through_the_core(logdir):
@@ -263,7 +374,7 @@ def test_a_flood_of_metadata_fetches_without_a_token_stays_bounded(logdir):
         await registry.start({})
         log = CallLog(logdir, clock=clock)
         host = Host(registry, calllog=log, redirect_uris=CALLBACKS)
-        host.signin = OAuth(grants.Store(), log, redirect_uris=CALLBACKS, clock=clock)
+        host.signin = OAuth(grants.Store(), log, callbacks={"claude": CALLBACKS}, clock=clock)
         app = build_app(Origin("door.example.net"), host)
         await app.start()
         f = Front(app, host)

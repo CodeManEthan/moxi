@@ -10,8 +10,8 @@ itself. The child is the saved preset `name` (its `from` taken in) under
 reports to its caller passes the check only here (`child-no-caller` everywhere else). For
 such a child `[defaults.child.NAME]` is this layer alone: it turns the child on for no
 launch, so a user changes a shipped caller's child there without restating it.
-With no `parent`, a fork, and a child that reports to a parent, are refused
-(`child-no-parent`); a child that reports to a parent is refused with a parent too
+With no `parent`, a fork, a child that lives with its parent and a child that reports
+to a parent are refused (`child-no-parent`); a child that reports to a parent is refused with a parent too
 (`child-key`), since its report goes to the caller that launched it or nowhere. A
 subagent route is refused (`child-key`): it runs inside a parent's own process.
 
@@ -33,6 +33,8 @@ raises it, with nothing launched.
 
 **Its report** is read with `wait_report`, through turns' kept end of the invocation
 (`turns.kept_report`), until `timeout_s`: `passed` with the report's text,
+`unchecked` with the report's text headed by turns' line saying its check was not settled
+(the child's session or turn ended first, or its check refused it or had not finished),
 `nothing-found`, `failed`, `child-gone` (the launch ended with no kept end), or `pending`
 when the child still runs at the timeout. A kept end read is acked, so it is read once:
 a later `wait_report` of the same launch answers `child-gone`. A launch that is no
@@ -59,9 +61,9 @@ CALLER = "caller"
 #: How often `wait_report` reads for a kept end, in seconds.
 POLL_S = 0.2
 #: The outcomes `wait_report` answers.
-PASSED, NOTHING_FOUND, FAILED, CHILD_GONE, PENDING = (
-    "passed", "nothing-found", "failed", "child-gone", "pending")
-OUTCOMES = (PASSED, NOTHING_FOUND, FAILED, CHILD_GONE, PENDING)
+PASSED, NOTHING_FOUND, FAILED, CHILD_GONE, PENDING, UNCHECKED = (
+    "passed", "nothing-found", "failed", "child-gone", "pending", "unchecked")
+OUTCOMES = (PASSED, NOTHING_FOUND, FAILED, CHILD_GONE, PENDING, UNCHECKED)
 #: The ends `launch_child` answers at once.
 DECLINED, LAUNCH_FAILED = firing.DECLINED, firing.LAUNCH_FAILED
 
@@ -75,8 +77,9 @@ class NotACallerChild(catalog.Refused):
 @dataclass(frozen=True)
 class Report:
     """What `wait_report` read for a caller's child: `outcome` (one of `OUTCOMES`), the
-    report's `text` when it passed, the `reason` turns kept or the wait's, and the
-    launch's `invocation` and `request_id`."""
+    report's `text` when it passed or came `unchecked` (headed by turns' unchecked line),
+    the `reason` turns kept or the wait's, and the launch's `invocation` and
+    `request_id`."""
 
     outcome: str
     text: str | None = None
@@ -138,6 +141,10 @@ def resolve(name: str, *, parent_row: store.LaunchRow | None,
         raise _refuse("child-no-parent", name, f"child.{name} forks its parent, and "
                       "this launch has no parent session",
                       "launch it with a parent, or set start = \"fresh\"")
+    if settings["lifetime"] == firing.WITH_PARENT and parent_row is None:
+        raise _refuse("child-no-parent", name, f"child.{name} lives with its parent, "
+                      "and this launch has no parent session",
+                      "launch it with a parent, or set lifetime = \"until-report\"")
     return child, harness
 
 
@@ -154,9 +161,13 @@ def _duty(turns: Any, child: children.Child, invocation: str,
                       target=CALLER, grant=None,
                       fields=tuple(str(f) for f in report.get("fields") or ()),
                       references=tuple(str(r) for r in report.get("references") or ()),
+                      checklist=tuple(str(item) for item in report.get("checklist") or ()),
                       tries=int(report.get("tries") or 1),
                       nothing_found=str(report.get("nothing_found") or ""),
-                      deliver_nothing_found=bool(report.get("deliver_nothing_found")))
+                      deliver_nothing_found=bool(report.get("deliver_nothing_found")),
+                      stream_findings=bool(report.get("stream_findings")),
+                      group_by_topic=bool(report.get("group_by_topic")),
+                      at_limit=str(report.get("at_limit") or "checked"))
     return {str(turns.REPORT_ENV): duty.stamp()}
 
 
@@ -174,13 +185,16 @@ def launch_child(name: str, *, parent: str | None = None, text: str | None = Non
                  cwd: str | None = None, env: Mapping[str, str] | None = None,
                  turns: Any = None, launch: Callable[..., Any] | None = None,
                  start: Callable[..., Any] | None = None,
-                 available: Callable[[str], bool] | None = None) -> Any:
+                 available: Callable[[str], bool] | None = None,
+                 slots_api: Any = None) -> Any:
     """Launch the child preset `name` for a caller (see the module's text), with
     `parent` the session it is a child of, if any, and `text` its context. Runs in `cwd`,
-    else its parent's folder, else this process's. Returns its `api.LaunchResult` with
+    else its parent's folder, else this process's. A `slot` list takes its first free
+    slot, and is dropped headless (`firing.with_free_slot`); with none free the launch
+    ends `launch-failed` naming them. Returns its `api.LaunchResult` with
     `invocation` set, `end` set when it ended at once. Raises `ChildRefused`, or
     `target.NotLaunched` for a parent no launch holds. `launch` stands in for
-    `api.launch`, `start` for `fork.start`."""
+    `api.launch`, `start` for `fork.start`, `slots_api` for slots' API."""
     from . import api, fork
 
     parent_row = _parent_row(parent, env) if parent else None
@@ -207,8 +221,11 @@ def launch_child(name: str, *, parent: str | None = None, text: str | None = Non
     turns = firing._turns(turns)
     bound_s = int(settings.get("hold_cap_s") or 0) if place == "headless" else None
     try:
+        rows = firing.with_free_slot(dict(settings.get("rows") or {}), place,
+                                     slots_api=slots_api)
         stamps = _duty(turns, child, invocation, parent_sid)
-        rows = {**dict(settings.get("rows") or {}), **children.tool_rows(settings)}
+        rows = {**rows,
+                **children.tool_rows(settings, parent_row.values if parent_row else None)}
         parent_name = str(parent_row.values.get("name") or "") if parent_row else ""
         mark = api.ChildMark(
             of=parent_sid or "", name=child.name,
@@ -297,7 +314,7 @@ def wait_report(request_id: str, *, timeout_s: float, env: Mapping[str, str] | N
                 log.warning("caller.ack-failed invocation=%s: %s", invocation, exc)
             end = str(kept.get("end") or FAILED)
             return Report(end if end in OUTCOMES else FAILED,
-                          text=kept.get("text") if end == PASSED else None,
+                          text=kept.get("text") if end in (PASSED, UNCHECKED) else None,
                           reason=kept.get("reason"), invocation=invocation,
                           request_id=request_id)
         if row.state == "failed" or (row.pid and not live.alive(row)):
@@ -319,4 +336,4 @@ def wait_report(request_id: str, *, timeout_s: float, env: Mapping[str, str] | N
 
 __all__ = ["CALLER", "CHILD_GONE", "DECLINED", "FAILED", "LAUNCH_FAILED", "NOTHING_FOUND",
            "NotACallerChild", "OUTCOMES", "PASSED", "PENDING", "POLL_S", "Report",
-           "launch_child", "resolve", "wait_report"]
+           "UNCHECKED", "launch_child", "resolve", "wait_report"]

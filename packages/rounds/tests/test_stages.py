@@ -4,6 +4,7 @@ and what one waits for."""
 from __future__ import annotations
 
 import pytest
+from test_system_check import fake, systems_readable  # noqa: F401 -- fixtures
 
 from moxi_rounds import (asking, corrections, dropping, freezing, holds, index, log,
                          opening, questions, ruling, showing, stages, state, write)
@@ -145,6 +146,57 @@ def test_a_design_that_gives_a_recorded_stage_another_place_is_refused(
     assert problem.line == line_with(round_dir, where)
     assert raw(round_dir) == before
     assert not (round_dir / "versions" / "design-v2.md").exists()
+
+
+@pytest.mark.parametrize("flow", DESIGNED)
+@pytest.mark.parametrize(("again", "said"), [
+    ('render_pages = ["rounds", "page"]',
+     "B1 is recorded with render_pages ['rounds'], and the block gives it "
+     "['rounds', 'page']"),
+    (None, "B1 is recorded with render_pages ['rounds'], and the block gives it []")])
+def test_a_stages_pages_are_recorded_by_the_freezing_and_never_change(
+        opened, flow, again, said):
+    round_dir = opened(flow)
+    design(round_dir, stage("B1") + '\nrender_pages = ["rounds"]')
+    fold()
+    assert [one.render_pages for one in folded(round_dir).stages] == [("rounds",)]
+    assert fold().version == 2
+    design(round_dir, stage("B1") + (f"\n{again}" if again else ""))
+    before = raw(round_dir)
+
+    with pytest.raises(BadBlock) as refused:
+        fold()
+
+    [problem] = refused.value.problems
+    assert said in problem.what and "never change" in problem.what
+    assert problem.line == line_with(round_dir, "render_pages" if again else "[[stage]]")
+    assert raw(round_dir) == before
+
+
+@pytest.mark.parametrize("flow", DESIGNED)
+@pytest.mark.parametrize(("again", "said"), [
+    ('systems = ["macos", "windows"]',
+     "B1 is recorded with systems ['macos'], and the block gives it "
+     "['macos', 'windows']"),
+    (None, "B1 is recorded with systems ['macos'], and the block gives it []")])
+def test_a_stages_systems_are_recorded_by_the_freezing_and_never_change(
+        opened, systems_readable, flow, again, said):  # noqa: F811 -- a fixture
+    round_dir = opened(flow)
+    systems_readable("repo-b1")
+    design(round_dir, stage("B1") + '\nsystems = ["macos"]')
+    fold()
+    assert [one.systems for one in folded(round_dir).stages] == [("macos",)]
+    assert fold().version == 2
+    design(round_dir, stage("B1") + (f"\n{again}" if again else ""))
+    before = raw(round_dir)
+
+    with pytest.raises(BadBlock) as refused:
+        fold()
+
+    [problem] = refused.value.problems
+    assert said in problem.what and "never change" in problem.what
+    assert problem.line == line_with(round_dir, "systems" if again else "[[stage]]")
+    assert raw(round_dir) == before
 
 
 @pytest.mark.parametrize("flow", DESIGNED)

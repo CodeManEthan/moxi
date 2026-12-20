@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -67,7 +68,13 @@ def sessions() -> Path:
     return path
 
 
+def started(pid: int) -> float:
+    """A listed process's start time, as `moxi.proc.identity` would read it."""
+    return 1_700_000_000.0 + pid
+
+
 def make(fake, sessions, **kw) -> watch.Watcher:
+    kw.setdefault("started", started)
     return watch.Watcher(agents=fake.agents, read=fake.read, now=fake.now,
                          session_files_dir=sessions, **kw)
 
@@ -78,7 +85,7 @@ def poke(sessions: Path) -> None:
     poke.n = getattr(poke, "n", 0) + 1
     path = sessions / "1.json"
     path.write_text(json.dumps({"n": poke.n}))
-    os.utime(path, ns=(poke.n, poke.n))
+    os.utime(path, (poke.n, poke.n))   # whole seconds: Windows keeps 100 ns steps
 
 
 def rec(session) -> dict | None:
@@ -113,14 +120,74 @@ def test_sessions_dir_follows_claude_config_dir(tmp_path, monkeypatch):
     assert watch.sessions_dir({"HOME": "/h"}) == Path("/h/.claude/sessions")
 
 
+#: Claude Code's program as its installer names it on this system.
+CLAUDE = "claude.exe" if sys.platform == "win32" else "claude"
+
+
 def test_claude_binary_falls_back_to_the_installers_place(tmp_path):
-    exe = tmp_path / ".local" / "bin" / "claude"
+    exe = tmp_path / ".local" / "bin" / CLAUDE
     exe.parent.mkdir(parents=True)
     env = {"PATH": str(tmp_path / "empty"), "HOME": str(tmp_path)}
+    env["USERPROFILE"] = str(tmp_path)   # the home on Windows
     assert watch.claude_binary(env) is None
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
     assert watch.claude_binary(env) == str(exe)
+
+
+def test_claude_binary_takes_path_first(tmp_path):
+    on_path = tmp_path / "path" / CLAUDE
+    on_path.parent.mkdir()
+    on_path.write_text("#!/bin/sh\n")
+    on_path.chmod(0o755)
+    home = tmp_path / ".local" / "bin" / CLAUDE
+    home.parent.mkdir(parents=True)
+    home.write_text("#!/bin/sh\n")
+    home.chmod(0o755)
+    found = watch.claude_binary({"PATH": str(on_path.parent)})
+    assert os.path.normcase(found) == os.path.normcase(on_path)   # Windows: claude.EXE
+
+
+def test_on_windows_the_install_place_is_claude_exe_under_the_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(watch.sys, "platform", "win32")
+    env = {"USERPROFILE": str(tmp_path)}
+    assert watch.install_place(env) == tmp_path / ".local" / "bin" / "claude.exe"
+    monkeypatch.setattr(watch.sys, "platform", "linux")
+    assert watch.install_place(env) == Path.home() / ".local" / "bin" / "claude"
+
+
+def test_claude_receives_only_its_fixed_words():
+    assert watch.AGENTS_ARGS == ("agents", "--json")
+
+
+def test_a_process_whose_start_can_t_be_read_gets_a_null_start_and_no_asks(sessions):
+    fake = Fake([entry(11, A)])
+    w = make(fake, sessions, started=lambda pid: None,
+             asking=lambda session, pid: ("launcher.keep-warm",))
+    w.tick()
+    assert (rec(A)["process_started"], rec(A)["asks"]) == (None, [])
+
+
+def test_a_start_time_is_read_once_per_pid(sessions):
+    reads = []
+    fake = Fake([entry(11, A)])
+    w = make(fake, sessions, started=lambda pid: reads.append(pid) or 5.0)
+    w.tick()
+    poke(sessions)
+    w.tick()
+    assert reads == [11]
+    fake.doc = [entry(12, A)]
+    poke(sessions)
+    w.tick()
+    assert reads == [11, 12] and rec(A)["pid"] == 12
+
+
+def test_a_real_process_start_is_read_by_moxi_proc():
+    import os
+
+    from moxi import proc
+
+    assert watch.process_started(os.getpid()) == proc.identity(os.getpid()).started
 
 
 def test_run_agents_with_no_claude(monkeypatch):
@@ -129,17 +196,32 @@ def test_run_agents_with_no_claude(monkeypatch):
         watch.run_agents()
 
 
+#: A stand-in Claude in the shape this system installs one as: a shell script, or on
+#: Windows the `.cmd` npm writes. Each runs `body`, a dict of three scripts.
+FAKE_CLAUDE = {
+    "posix": ("claude", {
+        "ok": '#!/bin/sh\n[ "$1 $2" = "agents --json" ] || exit 9\necho \'{doc}\'\n',
+        "broken": "#!/bin/sh\necho broken >&2\nexit 3\n",
+        "junk": "#!/bin/sh\necho not json\n"}),
+    "nt": ("claude.cmd", {
+        "ok": '@echo off\r\nif not "%~1 %~2"=="agents --json" exit /b 9\r\n'
+              'if not "%~3"=="" exit /b 9\r\necho {doc}\r\n',
+        "broken": "@echo off\r\necho broken 1>&2\r\nexit /b 3\r\n",
+        "junk": "@echo off\r\necho not json\r\n"}),
+}
+
+
 def test_run_agents_runs_claude_agents_json(tmp_path, monkeypatch):
-    exe = tmp_path / "claude"
-    exe.write_text('#!/bin/sh\n[ "$1 $2" = "agents --json" ] || exit 9\n'
-                   f"echo '{json.dumps([entry(1, A)])}'\n")
+    name, scripts = FAKE_CLAUDE[os.name]
+    exe = tmp_path / name
+    exe.write_text(scripts["ok"].format(doc=json.dumps([entry(1, A)])), newline="")
     exe.chmod(0o755)
     monkeypatch.setattr(watch, "claude_binary", lambda: str(exe))
     assert watch.run_agents() == [entry(1, A)]
-    exe.write_text("#!/bin/sh\necho broken >&2\nexit 3\n")
+    exe.write_text(scripts["broken"], newline="")
     with pytest.raises(watch.AgentsUnreadable, match="exited 3: broken"):
         watch.run_agents()
-    exe.write_text("#!/bin/sh\necho not json\n")
+    exe.write_text(scripts["junk"], newline="")
     with pytest.raises(watch.AgentsUnreadable, match="printed no JSON"):
         watch.run_agents()
 
@@ -156,7 +238,8 @@ def test_a_tick_writes_a_record_for_each_live_session(root, sessions):
     assert a == {"v": 1, "session": A, "harness": "claude", "pid": 11, "kind": "warm",
                  "last_request": pytest.approx(1_800_000_000.0 - 120), "ttl": 3600,
                  "read_at": 1_800_000_000.0, "seen_at": 1_800_000_000.0, "code": None,
-                 "warn_before": 900, "stale_after": 30, "asks": None}
+                 "warn_before": 900, "stale_after": 30, "asks": None,
+                 "process_started": started(11)}
     b = rec(B)
     assert (b["kind"], b["code"], b["last_request"], b["ttl"]) == ("unknown", "no-record",
                                                                    None, None)
@@ -237,7 +320,8 @@ def test_a_fresh_session_with_no_transcript_is_read_once_a_transcript_appears(ro
     def read(harness, session, *, now):
         fake_read.append(session)
         return Clock("fresh")
-    w = watch.Watcher(agents=fake.agents, read=read, now=fake.now, session_files_dir=sessions)
+    w = watch.Watcher(agents=fake.agents, read=read, now=fake.now, session_files_dir=sessions,
+                      started=started)
     w.tick()
     w.tick()
     assert fake_read == [A]
@@ -428,7 +512,8 @@ def test_a_tick_that_raises_still_writes_its_reading(sessions):
         raise RuntimeError("the clock broke")
 
     fake = Fake([entry(11, A)])
-    w = watch.Watcher(agents=fake.agents, read=broken, now=fake.now, session_files_dir=sessions)
+    w = watch.Watcher(agents=fake.agents, read=broken, now=fake.now, session_files_dir=sessions,
+                      started=started)
     with pytest.raises(RuntimeError):
         w.tick()
     assert (reading_file()["tick_at"], reading_file()["listed_at"]) == (fake.t, None)
@@ -672,13 +757,17 @@ def first_tick_records(own_roots, sessions, t) -> dict:
             seen.update({s: rec(s) for s in (A, B)})
             return live
     write_cache_config(own_roots, "[watch]\ntick_s = 1\n")
-    w = Once(agents=lambda: [entry(11, A), entry(12, B)], session_files_dir=sessions)
+    w = Once(agents=lambda: [entry(11, A), entry(12, B)], session_files_dir=sessions,
+             started=started)
     assert watch.run(watcher=w, stop=stop, timer=t) == 0
     return seen
 
 
-def test_the_first_tick_after_run_starts_carries_asks(own_roots, sessions, tmp_path):
+def test_the_first_tick_after_run_starts_carries_asks(own_roots, sessions, tmp_path,
+                                                     monkeypatch):
     from moxi_cache import timer
+
+    monkeypatch.setattr(timer, "env_checkable", lambda: True)   # the stand-in reader below
 
     exe = tmp_path / "bin" / "verb"
     exe.parent.mkdir()
@@ -774,3 +863,271 @@ def test_a_tick_below_one_second_ticks_every_second(own_roots, sessions, caplog)
 def test_main_takes_no_arguments(capsys):
     assert watch.main(["--now"]) == 2
     assert watch.main(["--help"]) == 0
+
+
+# --- the sessions turns hosts -----------------------------------------------------------------
+
+class Hosted:
+    """A settable `turns.sessions()`, as the watcher reads it: its live Claude sessions."""
+
+    def __init__(self, live=()):
+        self.live = list(live)
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        if isinstance(self.live, Exception):
+            raise self.live
+        return self.live
+
+
+def test_a_session_only_turns_lists_gets_a_record_with_the_hosts_pid(root, sessions):
+    hosted = Hosted([watch.Live(77, B)])
+    live = make(Fake([entry(11, A)]), sessions, hosted=hosted).tick()
+    assert live == [watch.Live(11, A), watch.Live(77, B)]
+    assert rec(B)["pid"] == 77 and rec(A)["pid"] == 11
+
+
+def test_a_session_both_list_gets_one_record_by_claude_agents(root, sessions):
+    hosted = Hosted([watch.Live(77, A)])
+    live = make(Fake([entry(11, A)]), sessions, hosted=hosted).tick()
+    assert live == [watch.Live(11, A)]
+    assert rec(A)["pid"] == 11
+
+
+def test_turns_is_asked_only_at_a_tick_that_reads_the_list(root, sessions):
+    hosted = Hosted([watch.Live(77, B)])
+    fake = Fake([entry(11, A)])
+    w = make(fake, sessions, hosted=hosted)
+    for _ in range(watch.AGENTS_EVERY):
+        w.tick()
+    assert (fake.calls, hosted.calls) == (1, 1)
+    hosted.live = []
+    w.tick()
+    assert (fake.calls, hosted.calls) == (2, 2)
+    assert rec(B) is None, "a hosted session that ended loses its record"
+
+
+def test_a_raising_turns_keeps_claude_agents_list_and_logs_once(root, sessions, caplog):
+    hosted = Hosted()
+    hosted.live = RuntimeError("probe failed")
+    fake = Fake([entry(11, A)])
+    w = make(fake, sessions, hosted=hosted)
+    with caplog.at_level(logging.WARNING, logger="moxi.cache"):
+        assert w.tick() == [watch.Live(11, A)]
+        hosted.live = RuntimeError("probe failed again")
+        poke(sessions)
+        assert w.tick() == [watch.Live(11, A)]
+        hosted.live = [watch.Live(77, B)]
+        poke(sessions)
+        assert w.tick() == [watch.Live(11, A), watch.Live(77, B)]
+        hosted.live = RuntimeError("and again")
+        poke(sessions)
+        w.tick()
+    lines = [r.getMessage() for r in caplog.records if "turns' live sessions" in
+             r.getMessage()]
+    words = "; the tick keeps claude agents' list and writes no OpenCode record"
+    assert lines == [f"turns' live sessions could not be listed (probe failed){words}",
+                     f"turns' live sessions could not be listed (and again){words}"]
+
+
+@pytest.mark.parametrize("doc", [watch.AgentsUnreadable("no claude"), {"sessions": []}])
+def test_an_unreadable_list_writes_no_claude_record_turns_sessions_included(root, sessions,
+                                                                            doc):
+    hosted = Hosted([watch.Live(77, B)])
+    w = make(Fake(doc), sessions, hosted=hosted)
+    assert w.tick() == []
+    assert rec(B) is None and hosted.calls == 1 and w.current is None
+
+
+class _TurnsSession:
+    def __init__(self, harness, pid, session_id, info=None):
+        self.harness, self.pid, self.session_id = harness, pid, session_id
+        self.info = dict(info or {})
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def test_hosted_sessions_reads_turns_claude_sessions_and_closes_each(monkeypatch):
+    """Only a `claude` session is Claude's evidence: Codex's, and one of a harness name
+    cache has no note for, are passed over."""
+    from types import SimpleNamespace
+
+    listed = [_TurnsSession("claude", 77, B), _TurnsSession("codex", 78, C),
+              _TurnsSession("copilot", 80, C), _TurnsSession("claude", 79, None),
+              _TurnsSession("claude", None, A)]
+    api_ = SimpleNamespace(sessions=lambda: listed)
+    monkeypatch.setattr(watch.modules, "load",
+                        lambda name: SimpleNamespace(ok=name == "turns", api=api_))
+    assert watch.hosted_sessions() == [watch.Live(77, B)]
+    assert all(s.closed for s in listed)
+    monkeypatch.setattr(watch.modules, "load",
+                        lambda name: SimpleNamespace(ok=False, api=None))
+    assert watch.hosted_sessions() == [], "without turns, nothing"
+
+
+def test_hosted_sessions_lists_a_live_turns_endpoint():
+    """The real `turns.sessions()` in the test's own runtime folder: none to begin with."""
+    assert watch.hosted_sessions() == []
+
+
+def test_hosted_sessions_reads_opencode_sessions_with_the_hosts_report(monkeypatch):
+    from types import SimpleNamespace
+
+    model = {"agent": "build", "model": "openai/gpt-5.6"}
+    listed = [_TurnsSession("opencode", 81, "ses_1",
+                            {"cache_source": "/data/opencode.db", "agent_model": model}),
+              _TurnsSession("opencode", 82, "ses_2", {"cache_source": ""}),
+              _TurnsSession("opencode", None, "ses_3")]
+    api_ = SimpleNamespace(sessions=lambda: listed)
+    monkeypatch.setattr(watch.modules, "load",
+                        lambda name: SimpleNamespace(ok=name == "turns", api=api_))
+    found = watch.hosted_sessions()
+    assert found == [watch.Live(81, "ses_1", "opencode", cache_source="/data/opencode.db",
+                                agent_model=model),
+                     watch.Live(82, "ses_2", "opencode")]
+    assert found[1].agent_model is api.MISSING and found[1].cache_source is None
+    assert all(s.closed for s in listed)
+
+
+# --- OpenCode sessions turns hosts ------------------------------------------------------------
+
+OC = "ses_0123456789abcdefghijklmn"
+OC2 = "ses_zyxwvutsrqponmlkjihgfedc"
+MODEL = {"agent": "build", "model": "openai/gpt-5.6"}
+
+
+class Reader:
+    """A clock reader that counts its reads and the report each OpenCode read had."""
+
+    def __init__(self, clock=None):
+        self.clock = clock or Clock("warm", age_s=30.0, ttl_s=1800.0)
+        self.reads: list[tuple] = []
+
+    def __call__(self, harness, session, *, now, **report):
+        self.reads.append((harness, session, report))
+        return self.clock
+
+
+def opencode_live(tmp_path, session=OC, pid=77) -> watch.Live:
+    db = tmp_path / "opencode.db"
+    if not db.exists():
+        db.write_bytes(b"db")
+    return watch.Live(pid, session, "opencode", cache_source=str(db), agent_model=MODEL)
+
+
+def oc_watcher(fake, sessions, hosted, reader) -> watch.Watcher:
+    return watch.Watcher(agents=fake.agents, read=reader, now=fake.now,
+                         session_files_dir=sessions, started=started, hosted=hosted)
+
+
+def test_opencode_records_are_written_when_claude_agents_cannot_be_read(tmp_path, sessions):
+    live = opencode_live(tmp_path)
+    reader = Reader()
+    w = oc_watcher(Fake(watch.AgentsUnreadable("no claude")), sessions, Hosted([live]), reader)
+    assert w.tick() == [live]
+    record = rec(OC)
+    assert (record["harness"], record["pid"], record["ttl"]) == ("opencode", 77, 1800.0)
+    assert reader.reads == [("opencode", OC, {"cache_source": live.cache_source,
+                                              "agent_model": MODEL})]
+    assert w.listed_at is None, "listed_at stays Claude's"
+    assert set(w.current) == {OC}
+
+
+def test_an_opencode_session_with_no_report_reads_unknown_and_has_no_clock(tmp_path,
+                                                                          sessions):
+    w = make(Fake([]), sessions, hosted=Hosted([watch.Live(77, OC, "opencode")]))
+    w.read = api.read
+    w.tick()
+    record = rec(OC)
+    assert (record["kind"], record["code"], record["ttl"]) == ("unknown", "no-source", None)
+
+
+def test_records_leave_only_when_their_own_harness_list_was_read(root, tmp_path, sessions):
+    live = opencode_live(tmp_path)
+    hosted = Hosted([live])
+    fake = Fake([entry(11, A)])
+    w = oc_watcher(fake, sessions, hosted, Reader())
+    w.tick()
+    assert rec(A) and rec(OC)
+    # Claude's list can't be read and turns no longer lists the OpenCode session.
+    fake.doc = watch.AgentsUnreadable("exited 1")
+    hosted.live = []
+    poke(sessions)
+    w.tick()
+    assert rec(OC) is None and rec(A) is not None, "Claude's record stands still"
+    # turns raises and Claude's list lacks A: A's record leaves, OC2's stays.
+    hosted.live = [opencode_live(tmp_path, OC2)]
+    fake.doc = [entry(11, A)]
+    poke(sessions)
+    w.tick()
+    assert rec(OC2) is not None
+    hosted.live = RuntimeError("probe failed")
+    fake.doc = []
+    poke(sessions)
+    assert w.tick() == []
+    assert rec(A) is None and rec(OC2) is not None
+    assert w.held == {OC2}
+
+
+def test_a_tick_whose_claude_list_fails_holds_claude_sessions_for_the_timer(root, tmp_path,
+                                                                           sessions):
+    live = opencode_live(tmp_path)
+    fake = Fake([entry(11, A)])
+    w = oc_watcher(fake, sessions, Hosted([live]), Reader())
+    w.tick()
+    assert w.held == set()
+    fake.doc = watch.AgentsUnreadable("exited 1")
+    poke(sessions)
+    fake.t += 10
+    w.tick()
+    assert set(w.current) == {OC} and w.held == {A}
+
+
+def test_turns_is_asked_again_at_the_next_tick_after_it_raised(tmp_path, sessions):
+    live = opencode_live(tmp_path)
+    hosted = Hosted()
+    hosted.live = RuntimeError("probe failed")
+    fake = Fake([])
+    w = oc_watcher(fake, sessions, hosted, Reader())
+    w.tick()
+    assert rec(OC) is None
+    hosted.live = [live]
+    w.tick()
+    assert (fake.calls, hosted.calls) == (1, 2)
+    assert rec(OC) is not None
+
+
+def test_an_opencode_clock_is_read_on_a_change_or_every_third_tick(tmp_path, sessions):
+    live = opencode_live(tmp_path)
+    reader = Reader()
+    fake = Fake([])
+    w = oc_watcher(fake, sessions, Hosted([live]), reader)
+    for _ in range(7):
+        w.tick()
+        fake.t += 10
+    assert len(reader.reads) == 3, "ticks 0, 3 and 6"
+    wal = Path(live.cache_source + "-wal")
+    wal.write_bytes(b"w")
+    w.tick()
+    assert len(reader.reads) == 4, "a new -wal file is a change"
+    w.tick()
+    assert len(reader.reads) == 4
+    w.hosted = Hosted([watch.Live(77, OC, "opencode", cache_source=live.cache_source,
+                                  agent_model={"agent": "plan", "model": None})])
+    poke(sessions)
+    w.tick()
+    assert len(reader.reads) == 5, "a changed report is read at once"
+    reader.clock = Clock("unknown", code="no-pair")
+    for _ in range(3):
+        w.tick()
+    assert len(reader.reads) == 6, "the third tick reads, and reads unknown"
+    w.tick()
+    w.tick()
+    assert len(reader.reads) == 8, "an unknown read is read again at each tick"
+
+
+def test_a_real_turns_session_list_gives_no_opencode_session():
+    assert [live for live in watch.hosted_sessions() if live.harness == "opencode"] == []

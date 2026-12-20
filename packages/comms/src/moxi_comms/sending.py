@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from moxi import exit as moxi_exit
 from moxi import modules
 
-from . import (attribution, cache, claimfile, claimhold, config, constants, directory,
+from . import (attribution, cache, chat_address, claimfile, claimhold, config, constants, directory,
                machine_line, policy, wire)
 from . import asks as asks_mod
 from .membership import sessions_of
@@ -81,6 +81,12 @@ WAITING_NOTE = ("NOTE: {name} is bound, but its session has had no turns endpoin
 #: that the message is held.
 WAITING_NOTE_CONNECTOR = ("NOTE: {name}'s session can't be reached right now, so the "
                           "message is held until it is reachable.")
+
+#: The NOTE for the Claude apps' chat while no ring can wake it, in either vocabulary, and
+#: what its name holds in `SendPlan.waiting`.
+CHAT_ASLEEP = "chat-asleep"
+CHAT_ASLEEP_NOTE = ("NOTE: {name}'s chat can't be woken right now, so it reads the message "
+                    "when it next checks its messages.")
 
 #: `--held` to a bound `agent-N`: only its current session releases it.
 HELD_NOTE_SESSION_ONLY = ("NOTE: {name} reads this after its own next turn in this session "
@@ -144,7 +150,8 @@ _ENDS = {_REFUSED: (OUTCOME_REFUSED, moxi_exit.REFUSED),
 #:   held-cold  held for the recipient's next release point, its cache read cold;
 #:   held-flag  held because the send carried `[held]`;
 #:   waiting    the recipient is bound and its session has no endpoint, so its adapter
-#:              holds the mail until it finds one;
+#:              holds the mail until it finds one; or it is the Claude apps' chat, and no
+#:              ring can wake it, so it reads the mail when it next checks;
 #:   unbound    no session holds the name; the message waits for one that does;
 #:   operator   the operator, who has no session to hold for.
 DELIVERY_LIVE, DELIVERY_HELD_COLD, DELIVERY_HELD_FLAG = "live", "held-cold", "held-flag"
@@ -1316,9 +1323,26 @@ def _say_notes(ctx: Context, plan) -> None:
         ctx.note(note)
 
 
+def _asleep(ctx, targets) -> dict:
+    """The Claude apps' chat among `targets` while ringing is on and no ring can wake it,
+    by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else empty. Only the
+    connector's own binding of `[connector] identity` is that chat."""
+    bound = {t.label for t in targets if t.adapter == "connector"}
+    if not bound:
+        return {}
+    connector = config.load(env=ctx.env).connector
+    if not connector.ring_chat or connector.identity not in bound:
+        return {}
+    state = chat_address.wake_state(chat_address.read(ctx.env), connector.identity)
+    return {connector.identity: CHAT_ASLEEP} if state in chat_address.CANT_WAKE else {}
+
+
 def _waiting_note(qualified: str, seconds, ctx) -> str:
-    """The NOTE for a bound recipient with no endpoint: in the connector's words, that
-    the message is held; else with how long it has had none."""
+    """The NOTE for a bound recipient that can't be reached now: the Claude apps' chat
+    that can't be woken (`CHAT_ASLEEP`); else one with no endpoint, in the connector's
+    words, that the message is held, or with how long it has had none."""
+    if seconds == CHAT_ASLEEP:
+        return CHAT_ASLEEP_NOTE.format(name=qualified)
     if _connector(ctx):
         return WAITING_NOTE_CONNECTOR.format(name=qualified)
     age = (cache.spoken_span(seconds) if isinstance(seconds, (int, float))
@@ -1348,7 +1372,8 @@ class SendPlan:
     notes: list
     ask_notes: list
     #: Bound recipients whose session has no turns endpoint, each with how long it has
-    #: had none (seconds, None when the daemon did not say).
+    #: had none (seconds, None when the daemon did not say), and the Claude apps' chat
+    #: while it can't be woken (`CHAT_ASLEEP`).
     waiting: dict = field(default_factory=dict)
     #: Line zero carries `[interrupt]` (`--interrupt`, to a non-operator).
     interrupt: bool = False
@@ -1362,7 +1387,8 @@ class SendPlan:
     #: default); None: it never expires.
     expires_in: int | None = None
     #: What the questions step adds after the sender's text: the provider's block, or a
-    #: plain `Question:` line per `--ask` where no target keeps questions.
+    #: plain `Question:` line per `--ask`, and a `See:` line for `--see`, where no
+    #: target keeps questions.
     tail: str = ""
     #: The provider that records the send's questions after the post, and what its
     #: `prepare` handed back; None when nothing is recorded.
@@ -1395,10 +1421,11 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
          (its lines asked of each `moxi.comms.hold_lines` entry), and the send's cold-at
          for each recipient;
       6. the audience table, on the referent read in step 4;
-      7. the questions (`_question_checks`): `--ask` and `--asks` with nothing that
-         records them, a sentence that isn't one line, the provider's own checks, a
-         prepare failure (nothing is posted), and the gate on a message to a person
-         that wants an answer and names no question.
+      7. the questions (`_question_checks`): `--see` with no `--ask`, `--ask` and
+         `--asks` with nothing that records them, a sentence that isn't one line, the
+         provider's own checks, a prepare failure (nothing is posted), a provider that
+         doesn't read `--see`, and the gate on a message to a person that wants an
+         answer and names no question.
 
     A posture refusal never applies to the exempt sender (`_exempt`): the operator.
     """
@@ -1674,6 +1701,7 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
             _refuse(ctx, "audience-differs", refusal)
             return _REFUSED, None
     waiting = {t.label: t.endpoint_for for t in targets if t.endpoint is False}
+    waiting.update(_asleep(ctx, targets))
     unchecked = {state.target: state for state in states
                  if state.kind == cache.NO_CACHE and state.code in cache.NO_CLOCK_CODES}
     plan = SendPlan(resolved=resolved, deferred=deferred, tiers=tiers, held=held,
@@ -1708,6 +1736,13 @@ ASKS_REQUIRED_TOOL = (
     "posture is never checked. Nothing was sent.")
 ASKS_OFF = "{option}: {why}. Nothing was sent."
 ASK_SHAPE = ("{option} takes one sentence on one line; {what}. Nothing was sent.")
+#: `--see` on a send that asks no new question.
+SEE_WITHOUT_ASK = ("{see} gives references to the questions this message asks with "
+                   "{ask}, and it asks none. A question already recorded gains them "
+                   "with moxi rounds ask <round> Q<n> --see PTR. Nothing was sent.")
+#: `--see` where the module that records questions answers without reading it.
+SEE_UNREAD = ("{see}: the module that records questions doesn't take references yet; "
+              "update it, or leave {see} out. Nothing was sent.")
 #: A failure after the post.
 NOT_RECORDED = "NOT recorded: {why}"
 NOT_MARKED = "not marked: {why}"
@@ -1782,6 +1817,8 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
     `plan`'s `tail`, `asks_provider`, `asks_plan` and `replied_to`; answers an exit code
     once a refusal is said, else None.
 
+      * `--see` with no `--ask` is refused first: references go with the new questions
+        the message asks;
       * `--ask` or `--asks` with no provider (or `[asks] person_answers = "off"`) is
         refused, as is a sentence that is empty or runs over a line;
       * the gate: a message to a person other than the chat, whose typed posture wants
@@ -1789,13 +1826,19 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
         provider for its target; one that keeps questions refuses it;
       * a send that names questions asks the provider to check them; its refusal is the
         send's. With a target that keeps questions, its block goes after the text and
-        `record` runs after the post. With none, each sentence goes as a `Question:` line
+        `record` runs after the post; a send with `--see` whose answer doesn't say
+        `see: true` is refused, so no reference is dropped unseen. With none, each
+        sentence goes as a `Question:` line, then one `See:` line of the references,
         and the send carries the no-target note. A prepare failure refuses the send,
         whether it names questions or the gate asked for the check, and nothing is posted.
     A person's reply is marked for the provider's `replied` after the post.
     """
     tool = _tool(ctx)
-    ask, refs = _listed(args, "ask"), _refs(args)
+    ask, refs, see = _listed(args, "ask"), _refs(args), _listed(args, "see")
+    if see and not ask:
+        _refuse(ctx, "ask-shape", SEE_WITHOUT_ASK.format(
+            see="see" if tool else "--see", ask="ask" if tool else "--ask"))
+        return _USAGE
     naming = bool(ask or refs)
     provider = asks_mod.active(ctx.env)
     if naming and provider is None:
@@ -1829,6 +1872,8 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
         return None
     request = {"sender": sender.qualified, "ask": [a.strip() for a in ask], "asks": refs,
                "on": getattr(args, "on", None) or None, "folder": _work_dir_of(args)}
+    if see:
+        request["see"] = [one.strip() for one in see]
     try:
         answer = provider.prepare(request)
     except Exception as exc:  # noqa: BLE001 - a provider's failure is said, never raised
@@ -1845,10 +1890,15 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
         _refuse(ctx, "asks-required", (ASKS_REQUIRED_TOOL if tool else ASKS_REQUIRED)
                 .format(name=asked[0]))
         return _REFUSED
+    if see and uses_rounds and not asks_mod.reads_see(answer):
+        _refuse(ctx, "asks-refused", SEE_UNREAD.format(see="see" if tool else "--see"))
+        return _REFUSED
     plan.notes.extend(notes)
     if not uses_rounds:
         plan.tail = "".join(f"\n\nQuestion: {a.strip()}" if i == 0 else
                             f"\nQuestion: {a.strip()}" for i, a in enumerate(ask))
+        if see:
+            plan.tail += "\nSee: " + " ".join(request["see"])
         plan.notes.append(asks_mod.NO_TARGET_NOTE_TOOL if tool else
                           asks_mod.NO_TARGET_NOTE)
         return None
@@ -2515,7 +2565,8 @@ def _cure_flags(args, *, tool: bool = False) -> str:
     if tool:
         params = ["interrupt: true"] if getattr(args, "interrupt", False) else []
         if getattr(args, "expires", None) is not None:
-            params.append(f"expires: {args.expires}")
+            params.append(
+                f"expires: {args.expires}")  # noqa: MX7 -- a typed --expires echoed
         typed = getattr(args, "posture", None)
         if typed in (machine_line.POSTURE_NONE, machine_line.POSTURE_OPTIONAL,
                      machine_line.POSTURE_ONCE):
@@ -2525,7 +2576,7 @@ def _cure_flags(args, *, tool: bool = False) -> str:
     if getattr(args, "interrupt", False):
         flags.append("--interrupt")
     if getattr(args, "expires", None) is not None:
-        flags.append(f"--expires {args.expires}")
+        flags.append(f"--expires {args.expires}")  # noqa: MX7 -- a typed --expires echoed
     if getattr(args, "standing", False):
         flags.append("--standing")
     typed = getattr(args, "posture", None)
@@ -2961,7 +3012,8 @@ def _recipients(plan, ctx) -> tuple:
     the same.
 
     `waiting` is a bound recipient whose session has no turns endpoint, as the daemon
-    reports it for a binding whose adapter says so (a Claude session's); a held recipient
+    reports it for a binding whose adapter says so (a Claude session's), or the Claude
+    apps' chat while no ring can wake it (`_asleep`); a held recipient
     reads held, since its mail waits for a release point either way. A cold recipient's
     reason is its lines (`SendPlan.cold`), after the `--held` NOTE on a flagged send."""
     unbound = {q for q, _tier in plan.deferred}

@@ -23,6 +23,9 @@ const codex = (extra = {}) => row({ harness: "codex", limit_id: "codex", used_pe
   resets_at: "2026-11-08T21:10:00Z", observed_at: "2026-11-08T18:38:00Z", opened: "2026-11-08T16:10:00Z", ...extra });
 const codexWeek = (extra = {}) => codex({ window_minutes: 10080, label: "7d", used_percent: 41,
   resets_at: "2026-11-11T19:10:00Z", opened: "2026-11-04T19:10:00Z", ...extra });
+const grokWeek = (extra = {}) => row({ harness: "grok", limit_id: "credits", window_minutes: 10080,
+  label: "7d", used_percent: 22, source: "grok", resets_at: "2026-11-11T19:10:00Z",
+  observed_at: "2026-11-08T18:48:00Z", opened: "2026-11-04T19:10:00Z", ...extra });
 const limits = (rows, today = TODAY) => ({ today, rows, pull: null, notes: [] });
 const model = (rows, now = NOW, today = TODAY) => limitsModel(limits(rows, today), now, UTC);
 const labels = (group) => group.rows.map((item) => item.label);
@@ -44,6 +47,32 @@ test("an ordinary moment: Claude then Codex, each row in words, no warning", () 
   assert.equal(found.groups[1].rows[1].meter.title, "41% used, 57% of the window gone");
 });
 
+test("Grok's direct credit window is the third main limit", () => {
+  const found = model([grokWeek(), codexWeek(), claudeWeek()]);
+  assert.deepEqual(found.groups.map((group) => [group.name, labels(group)]),
+                   [["Claude", ["Weekly"]], ["Codex", ["Weekly"]], ["Grok", ["Weekly"]]]);
+  assert.equal(found.groups[2].rows[0].route, "limit/grok/credits/10080");
+});
+
+const agy = (extra = {}) => row({ harness: "antigravity", limit_id: "gemini", window_minutes: 10080,
+  label: "7d", used_percent: 40, source: "agy-usage", resets_at: "2026-11-11T19:10:00Z",
+  observed_at: "2026-11-08T18:58:00Z", opened: "2026-11-04T19:10:00Z", ...extra });
+
+test("Antigravity's Gemini group is its main limit, last, and its 3p group reads Claude and GPT", () => {
+  const found = model([agy({ window_minutes: 300, label: "5h", used_percent: 20,
+                             resets_at: "2026-11-08T21:00:00Z", opened: "2026-11-08T16:00:00Z" }),
+                       agy(), agy({ limit_id: "3p", label: "7d 3p", used_percent: 10 }),
+                       grokWeek(), codexWeek(), claudeWeek()]);
+  assert.deepEqual(found.groups.map((group) => group.name),
+                   ["Claude", "Codex", "Grok", "Antigravity"]);
+  assert.deepEqual(labels(found.groups[3]), ["5-hour", "Weekly", "Weekly Claude and GPT"]);
+  assert.equal(found.groups[3].rows[1].route, "limit/antigravity/gemini/10080");
+  assert.equal(limitLabel(agy({ limit_id: "3p", window_minutes: 300, label: "5h 3p" })),
+               "5-hour Claude and GPT");
+  assert.equal(limitLabel(agy({ limit_id: "newgroup", label: "7d newgroup" })), "Weekly Newgroup");
+  assert.equal(harnessName("antigravity"), "Antigravity");
+});
+
 test("a group's read time follows the last report", () => {
   const found = model([row({ seen_at: "2026-11-08T19:09:40Z" }),
                        claudeWeek({ observed_at: "2026-11-08T19:08:05Z" })]);
@@ -59,6 +88,7 @@ test("labels: the two plan windows by length, a scoped limit by name, any other 
   assert.equal(limitLabel(row({ window_minutes: 1440, label: "1440m" })), "1440m");
   assert.equal(limitLabel(row({ window_minutes: null, label: "primary" })), "primary");
   assert.equal(harnessName("opencode"), "OpenCode");
+  assert.equal(harnessName("grok"), "Grok");
   assert.equal(harnessName("other"), "Other");
   assert.equal(limitRoute("claude", "a/b c", 300), "limit/claude/a%2Fb%20c/300");
 });

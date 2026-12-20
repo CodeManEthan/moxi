@@ -15,9 +15,10 @@ folder into git, and keeps secrets out of what it commits.
    repo's committer commits the notes folder, so no turn waits for git. An optional timer
    covers edits made outside sessions.
 4. **It keeps secrets out of the history.** A pre-commit gate and a pre-push gate, both
-   registered with repo, judge every file a commit or a push would carry against secrets'
-   `credentials` and `private-names` sets. A file with a secret is left out of the commit,
-   or committed redacted, as you choose at install. A push that would carry one is refused.
+   registered with repo, judge every file a commit or a push would carry against the
+   secrets sets named by notes' `sets` setting (`credentials` and `private-names` by
+   default). A file with a secret is left out of the commit, or committed redacted, as
+   you choose at install. A push that would carry one is refused.
 5. **It checks the notes' frontmatter** against document types you declare, without
    writing anything, and can add the keys it can infer when you ask it to.
 6. **It exports one project's notes** to a private repo of that project's own, judged
@@ -179,14 +180,25 @@ paths left out for over an hour.
 ### What is judged
 
 Every judge reads whole files from git's object store, never a diff, and scans each with
-the `credentials` and `private-names` sets at its path. A file larger than `max_mib` is a
-finding of its own: raise `max_mib` to have it judged. Two allowlist files keep hits you
-have judged, each read where secrets accepts it:
+the sets named by notes' `sets` setting at its path. The default is `credentials` and
+`private-names`. The snapshot's prepare step, the pre-commit gate, the clean filter and
+setup's preview use those configured sets. The push gate uses them for files and commit
+identities; commit messages and the names of new files take `credentials` only.
+
+When the setting leaves out `private-names`, the push gate asks whether the push URL can
+be read anonymously over HTTPS. If it can, files and identities are also checked for
+private names, without private-name allowances. A refusal or not-found answer leaves the
+setting standing. So does an unknown answer: an SSH-only or offline host, a host that
+blocks anonymous HTTPS, and a local path are not treated as public.
+
+A file larger than `max_mib` is a finding of its own: raise `max_mib` to have it judged.
+Two allowlist files keep hits you have judged, each read where secrets accepts it:
 
 - `.secrets-allow` at the top of the notes folder: credentials lines only, and it may be
   committed;
 - `secrets-allow-private` in the notes repo's common git dir, where git never tracks it:
-  lines of any set, `@author` lines and `text:` matches for private names.
+  lines of any set, `@author`, `@message` and `@path` lines and `text:` matches for
+  private names.
 
 A `.secrets-allow-private` at the top of the folder is never read (and a snapshot would
 commit it); the doctor warns about one.
@@ -222,6 +234,19 @@ refuses it at push. Conclude such a step with `git commit` to have it judged the
 
 The push gate is the backstop: it judges every commit the remote lacks, each new file and
 each author and committer line, and refuses the push on any hit not kept by an allowlist.
+It also judges each pushed commit's message and the name of each file a commit adds, for
+credentials only: a private name there is not judged, since notes is your private repo.
+Neither text prints. A hit reads `message line <n> of <commit>` or `path <n> of <commit>`,
+the file's place among that commit's new files, and a file whose name holds a credential
+is named that way in its own lines too. An allowance for one takes the path `@message` or
+`@path` in either allowlist, matched by `sha256:` or `*` as for a file. A snapshot never
+judges a file's name, so a credential in one is caught here, and the commit that added it
+has to be rewritten before the push goes.
+It reads what a push carries through repo's shared reader (`moxi_repo.api.read_added`)
+and judges the objects git sends:
+a replacement ref (`git replace`) never stands in for a commit or a blob, and an author
+or committer is judged as `git log` prints it, with no signature check in it when
+`log.showSignature` is on.
 
 ### Redaction, and what it costs you
 
@@ -358,8 +383,11 @@ places left `quoted`. `error` names a refused run.
 ### The home-paths guard
 
 `notes.home-paths` is a guard turns runs before an agent's file write: Claude Code's
-`Write` and `Edit`, Codex's `apply_patch` and OpenCode's `write` and `edit` (turns reaches
-no OpenCode call before it runs yet), the main loop's and every subagent's. When the file
+`Write` and `Edit`, Codex's `apply_patch`, OpenCode's `write` and `edit` (turns reaches
+no OpenCode call before it runs yet) and Pi's `write` and `edit`, the main loop's and every
+subagent's, and on Pi each call a `codemode` script makes. A Pi path is read as Pi's tools
+read it (`moxi.paths.pi_path`); one that reader can't place counts as outside the notes
+root, and the write goes ahead unremarked. When the file
 is under the notes root and the text spells your home folder's path where `moxi notes
 home-paths` would write `~`, or your login as a word (any case, no letter or digit beside
 it), the write goes ahead and the agent reads one line after it:
@@ -557,6 +585,57 @@ files and otherwise gives the session the export as last pushed.
 Other modules reach the exports through notes' interface 2 (`exports()`, `export_for()`,
 `export()`, `catalogue()`, `MARKER`, `FORMAT`; see `moxi_notes.api`).
 
+## A notes folder as it stood at a moment
+
+Another module can ask notes for a read-only copy of a notes folder as it stood just
+before a moment, so a test can run against the notes that existed then and nothing
+written since. It is notes' interface 3, `tree_at(at, source_dir, dest, *, exclude=())`
+in `moxi_notes.api`, with no command of its own.
+
+Nothing changed at or after the moment reaches the copy, but by the three routes named
+below for a folder in no git work tree, and every file the folder holds that the copy
+lacks is listed with why.
+
+- **A folder in a git work tree** is copied from one commit of the work tree's `HEAD`: the
+  newest on its first-parent chain with no commit beneath it, itself included, whose
+  commit or author time is at or after the moment, so a commit dated before the moment
+  on top of a later one is passed over. Its files are written from git's own objects,
+  byte for byte: no attributes file (the repo's `.gitattributes`, `.git/info/attributes`
+  or your global one) drops or changes any. The copy holds no `.git` and nothing
+  committed later, and the work tree and its history are only read. Notes written after
+  that commit and before the moment are missing; the result says how long that gap is
+  (`lag_s`), and `in_commit` is false when the commit holds nothing at the folder's
+  place. Files git holds at the folder's place that the commit lacks are left out as
+  `committed-later` when `HEAD` holds them (committed after that commit), or
+  `uncommitted` when only the index does (staged, never committed). Files git doesn't
+  track are left out as `untracked`, or `ignored` when a git ignore rule covers them. A
+  work tree with no such commit is refused, and so is a folder in a work tree where git
+  can't be run or fails: it is never copied as a plain folder.
+- **A folder in no git work tree** is copied file by file. A file is copied only when every
+  time the system keeps for it is before the moment: its modification time, its last
+  change of any kind (which a copy into the folder sets, and a move too on the common
+  file systems, NTFS included) and its creation time where the system keeps one. Any
+  other file is left out as `changed`, since its earlier text is unknown, and so is one
+  that changes or is replaced while it is copied, or whose folder is replaced (a folder
+  replaced before its files are listed is itself listed, as `changed` or `symlink`). So a
+  file only renamed, or whose attributes changed, after the moment is left out as well.
+  Two routes still copy a file put in the folder after the moment, because all its times are older: a whole folder
+  moved in, on any system, which changes the moved folder's times but not its files', and
+  a file moved in on a file system where a move sets no time. Such a file's bytes date
+  from before the moment; only its place in the folder is later. By a third route the
+  bytes can be later than the moment: FAT and exFAT keep no time of last change of any
+  kind, so a file rewritten there after the moment can be copied with its new text when
+  its modification time is set back, and on FAT32, whose times go in steps of 2 seconds,
+  when it was rewritten less than 2 seconds after the moment. On Linux, a file another
+  program holds a lease on (a file server may) is waited for, up to 50 seconds; a lease
+  kept longer fails the copy with an error that names the file.
+
+`exclude` takes globs under the folder, as an export row's `exclude` does. Excluded files,
+symbolic links, anything that isn't a plain file (a submodule, a pipe) and names this
+system can't hold are left out too, and the result lists each with why (`excluded`,
+`symlink`, `special`, `unwritable-name`). The copy's files are made read-only, and its
+folders too but on Windows, which keeps no read-only bit on a folder.
+
 ## Doctor
 
 `moxi doctor notes` shows these rows:
@@ -584,6 +663,7 @@ at the next read.
 | `prefix` | `""` | a subfolder under the root for the computed folders, topics and inbox, such as `work` |
 | `exclude` | `[]` | folders whose sessions get no notes directory |
 | `action` | `leave-out` | what a commit does with a file that holds a secret: `leave-out` or `redact` |
+| `sets` | `["credentials", "private-names"]` | the secrets sets that judge a file and a commit author; a message and a new file name take credentials only; when private-names is left out, a push to a remote that reads without credentials is judged with private-names as well |
 | `max_mib` | `10` | the largest file a snapshot takes and a gate reads |
 | `types` | `doc-types.toml` | the document types file, relative to the root |
 | `snapshot.session_end` | `true` | snapshot when an agent turn or session ends |
@@ -624,8 +704,9 @@ one of notes' dependencies, so with `connector` alone the tools redact with ever
 set; the `secrets` extra names the personal-data set and adds nothing more. While secrets
 or one of its chat sets can't run (python-stdnum removed, say), every tool refuses
 `redaction-off` and the `notes redaction` row of `moxi doctor connector` says why. The
-provider needs connector 0.1.2 and provider interface 4, which the `connector` extra
-brings. An older connector cannot load notes' connector tools or keyed section.
+provider needs connector 0.1.2 and provider interface 5, whose file kit holds the path
+rules, the safe read and the search, which the `connector` extra brings. An older
+connector cannot load notes' connector tools or keyed section.
 
 The tools read only your notes root, the `root` setting, read at each call. Every path
 they take or give is relative to it.
@@ -826,7 +907,7 @@ read or filed.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.1/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.2/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -867,4 +948,4 @@ parses no module's printed output.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.1/packages/notes/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-notes-v0.1.2/packages/notes/LICENSE).

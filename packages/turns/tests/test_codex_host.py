@@ -26,6 +26,9 @@ from moxi_turns.results import Ended, Lost, Refused, Started, StopFacts
 from conftest import bare, end_endpoint, write_config
 from fake_codex import LIMITS
 
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
+
 
 class FakeAppServer:
     def __init__(self, socket_path, **kwargs):
@@ -160,7 +163,24 @@ def _turn_texts(app):
             if method == "turn/start"]
 
 
-def _host(turns_env):
+def _unsupervised(harness):
+    """`harness` with no supervisor, for a test that reconnects by hand: a supervisor that
+    looked while the connection was down would load the thread a second time."""
+    harness._supervise = lambda: None
+    return harness
+
+
+def _watching(session):
+    """Subscribe to `session`'s events, then gather them on a thread; returns the list and
+    the thread. Every event from here on is gathered, however late the thread runs."""
+    events = []
+    watch = session.watch()
+    watcher = threading.Thread(target=lambda: events.extend(watch), daemon=True)
+    watcher.start()
+    return events, watcher
+
+
+def _host(turns_env, *, supervised=True):
     harness = None
 
     def clients(**kwargs):
@@ -173,6 +193,8 @@ def _host(turns_env):
         turns_env, window=False, ping=["/env/bin/moxi-turns-ping"],
         client_factory=clients, app_server_factory=FakeAppServer,
     )
+    if not supervised:
+        _unsupervised(harness)
     endpoint = Endpoint(harness, session_id=None).open()
     harness.start()
     return endpoint, harness, made[0]
@@ -184,9 +206,9 @@ def test_a_submitted_delivery_is_tied_to_the_app_servers_turn(turns_env):
     try:
         assert session.session_id == "thread-1"
         delivery = session.deliver("hello", only_if_idle=True)
-        assert delivery.wait_started(2).turn_id == "turn-1"
+        assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         app.complete()
-        ended = delivery.wait_ended(2)
+        ended = delivery.wait_ended(PROC_WAIT_S)
         assert (ended.turn_id, ended.outcome) == ("turn-1", "answer")
     finally:
         end_endpoint(endpoint)
@@ -203,21 +225,21 @@ def test_a_deliverys_end_carries_its_turns_last_agent_message(turns_env):
 
     try:
         first = session.deliver("hello", only_if_idle=True)
-        assert first.wait_started(2).turn_id == "turn-1"
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         message("turn-1", "looking")
         message("turn-1", "found it")
         message("turn-1", "a subagent's words", thread="thread-sub")
         app.complete()
-        assert first.wait_ended(2).answer == "found it"
+        assert first.wait_ended(PROC_WAIT_S).answer == "found it"
         second = session.deliver("again", only_if_idle=True)
-        second.wait_started(2)
+        second.wait_started(PROC_WAIT_S)
         app.complete()                        # no agent message in this turn
-        assert second.wait_ended(2).answer is None
+        assert second.wait_ended(PROC_WAIT_S).answer is None
         third = session.deliver("once more", only_if_idle=True)
-        third.wait_started(2)
-        message(third.wait_started(2).turn_id, "")
+        third.wait_started(PROC_WAIT_S)
+        message(third.wait_started(PROC_WAIT_S).turn_id, "")
         app.complete()                        # an empty one is no answer either
-        assert third.wait_ended(2).answer is None
+        assert third.wait_ended(PROC_WAIT_S).answer is None
     finally:
         end_endpoint(endpoint)
 
@@ -227,12 +249,12 @@ def test_a_steer_uses_turn_steer_and_ends_with_that_turn(turns_env):
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         first = session.deliver("first", only_if_idle=True)
-        assert first.wait_started(2).turn_id == "turn-1"
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         steered = session.steer("now")
-        assert steered.wait_started(2).turn_id == "turn-1"
+        assert steered.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         assert any(method == "turn/steer" for method, _ in app.calls)
         app.complete("interrupted")
-        assert steered.wait_ended(2).outcome == "aborted"
+        assert steered.wait_ended(PROC_WAIT_S).outcome == "aborted"
     finally:
         end_endpoint(endpoint)
 
@@ -250,11 +272,11 @@ def test_a_plain_steer_that_races_the_turn_end_refuses_idle(turns_env):
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         first = session.deliver("first", only_if_idle=True)
-        assert first.wait_started(2).turn_id == "turn-1"
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         app.miss_steer = True
         delivery = session.steer("too late")
-        assert delivery.wait_started(2).reason == "idle"
-        assert delivery.wait_ended(2).reason == "idle"
+        assert delivery.wait_started(PROC_WAIT_S).reason == "idle"
+        assert delivery.wait_ended(PROC_WAIT_S).reason == "idle"
         assert _turn_texts(app) == ["first"]
     finally:
         end_endpoint(endpoint)
@@ -265,10 +287,9 @@ def test_supervision_reconnects_and_resumes_the_same_thread(turns_env):
     try:
         harness.app_server.alive = False
         first.connected = False
-        deadline = time.monotonic() + PROC_WAIT_S
-        while harness.ws is first and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert harness.ws is not first
+        # No connection at all comes between the two.
+        wait_for(lambda: harness.ws not in (None, first), PROC_WAIT_S,
+                 what="the supervisor's new connection")
         assert ("thread/resume", {"threadId": "thread-1", "excludeTurns": True,
                                   "approvalPolicy": "never"}) \
             in harness.ws.calls
@@ -336,27 +357,28 @@ def test_unaccepted_resume_gates_input_and_publishes_its_reason(turns_env):
         calls += 1
         if calls == 2:
             resume_entered.set()
-            assert accept_resume.wait(2)
+            assert accept_resume.wait(PROC_WAIT_S)
         return None
 
-    endpoint, harness, first = _host(turns_env)
+    endpoint, harness, first = _host(turns_env, supervised=False)
     harness.verify = verify
     # The helper's first load happened before the verifier was installed.
     calls = 1
     first.close()
     thread = threading.Thread(target=harness._connect)
     thread.start()
-    assert resume_entered.wait(2)
+    assert resume_entered.wait(PROC_WAIT_S)
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
-    assert session.deliver("too early", only_if_idle=True).wait_started(1).reason == "loading"
-    assert session.steer("too early").wait_started(1).reason == "loading"
+    early = session.deliver("too early", only_if_idle=True)
+    assert early.wait_started(PROC_WAIT_S).reason == "loading"
+    assert session.steer("too early").wait_started(PROC_WAIT_S).reason == "loading"
     queued = session.deliver("after acceptance")
     try:
         with pytest.raises(TimeoutError):
             queued.wait_started(0.05)
         accept_resume.set()
-        thread.join(2)
-        assert queued.wait_started(2).turn_id == "turn-1"
+        thread.join(PROC_WAIT_S)
+        assert queued.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         assert "trouble" not in endpoint.session()
     finally:
         accept_resume.set()
@@ -377,7 +399,7 @@ def test_fresh_window_injects_before_releasing_a_gated_delivery(turns_env):
         def call(self, method, params=None, timeout=None):
             if method == "thread/inject_items":
                 in_inject.set()
-                assert release.wait(5)
+                assert release.wait(PROC_WAIT_S)
             return super().call(method, params, timeout)
 
     def clients(**kwargs):
@@ -396,14 +418,14 @@ def test_fresh_window_injects_before_releasing_a_gated_delivery(turns_env):
     try:
         harness.hook_server.start()
         loader.start()
-        assert in_inject.wait(2)
+        assert in_inject.wait(PROC_WAIT_S)
         assert harness.loading() and not harness.generation.ready.is_set()
         with pytest.raises(TimeoutError):
             queued.wait_started(0.05)
         release.set()
-        loader.join(2)
+        loader.join(PROC_WAIT_S)
         assert harness.generation.ready.is_set()
-        assert queued.wait_started(2).turn_id == "turn-1"
+        assert queued.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         assert _turn_texts(made[0]) == ["real work"]
     finally:
         release.set()
@@ -413,7 +435,7 @@ def test_fresh_window_injects_before_releasing_a_gated_delivery(turns_env):
 def test_a_headless_start_injects_one_item_and_sends_no_turn(turns_env):
     # A fresh thread has no rollout until something enters its history, and
     # `thread/resume` refuses it, so a thread launched without a window gets the item too.
-    endpoint, harness, first = _host(turns_env)
+    endpoint, harness, first = _host(turns_env, supervised=False)
     try:
         assert _injects(first) == [proto.inject_params("thread-1", codex_module.READY_ITEM)]
         assert _turn_texts(first) == []
@@ -498,10 +520,7 @@ def test_a_retry_that_meets_a_codex_without_inject_gives_up(turns_env):
     endpoint = Endpoint(harness, session_id=None).open()
     try:
         harness.start()
-        deadline = time.monotonic() + 2
-        while not endpoint.is_gone and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert endpoint.is_gone
+        wait_for(lambda: endpoint.is_gone, PROC_WAIT_S, what="the host to end")
         time.sleep(0.1)
         assert len(made) == 2
         assert harness.give_up_reason() == codex_module.INJECT_MISSING
@@ -549,7 +568,7 @@ def test_real_host_builds_stop_facts_through_its_hook_server(monkeypatch, turns_
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     hold = session.handle_stops(lambda facts: "wait" if facts.task_types else None)
     delivery = session.deliver("work", only_if_idle=True)
-    assert delivery.wait_started(2).turn_id == "turn-1"
+    assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"
     try:
         import io
         import json
@@ -590,9 +609,9 @@ def test_phantom_turn_start_id_is_never_reported(monkeypatch, turns_env):
         # The request went out and Codex answered it, so the text may be in: not a
         # refusal. Nothing names a turn to tie it to, so it reads lost at once.
         delivery = session.deliver("hello", only_if_idle=True)
-        started = delivery.wait_started(1)
+        started = delivery.wait_started(PROC_WAIT_S)
         assert isinstance(started, Lost) and started.untied
-        assert delivery.wait_ended(1) == started
+        assert delivery.wait_ended(PROC_WAIT_S) == started
         assert not endpoint.facts().turn_open
     finally:
         end_endpoint(endpoint)
@@ -602,7 +621,7 @@ def test_exhausted_steer_mismatches_refuse_instead_of_claiming_delivery(turns_en
     endpoint, harness, app = _host(turns_env)
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     first = session.deliver("first", only_if_idle=True)
-    assert first.wait_started(2).turn_id == "turn-1"
+    assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
     original = app.call
     count = itertools.count(2)
 
@@ -616,8 +635,8 @@ def test_exhausted_steer_mismatches_refuse_instead_of_claiming_delivery(turns_en
     app.call = call
     try:
         delivery = session.steer("follow-up")
-        assert delivery.wait_started(2).reason == "unsupported"
-        assert delivery.wait_ended(2).reason == "unsupported"
+        assert delivery.wait_started(PROC_WAIT_S).reason == "unsupported"
+        assert delivery.wait_ended(PROC_WAIT_S).reason == "unsupported"
         assert _turn_texts(app) == ["first"]
     finally:
         end_endpoint(endpoint)
@@ -625,10 +644,12 @@ def test_exhausted_steer_mismatches_refuse_instead_of_claiming_delivery(turns_en
 
 @pytest.mark.parametrize("mode", ["raise", "timeout"])
 def test_verifier_fault_fails_load_without_publishing(mode, turns_env):
+    release = threading.Event()
+
     def verify(answer):
         if mode == "raise":
             raise LookupError("bad verifier")
-        time.sleep(0.2)
+        release.wait(PROC_WAIT_S)      # past `verify_wait`, until the test is done
 
     harness = None
     made = []
@@ -654,19 +675,20 @@ def test_verifier_fault_fails_load_without_publishing(mode, turns_env):
         assert not harness.app_server.alive
         assert not made[0].connected
     finally:
+        release.set()
         end_endpoint(endpoint)
 
 
 def test_dead_process_open_turn_settles_error_before_resume(turns_env):
-    endpoint, harness, app = _host(turns_env)
+    endpoint, harness, app = _host(turns_env, supervised=False)
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     delivery = session.deliver("work", only_if_idle=True)
-    assert delivery.wait_started(2).turn_id == "turn-1"
+    assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"
     harness.app_server.alive = False
     app.close()
     harness._connect()
     try:
-        assert delivery.wait_ended(2).outcome == "error"
+        assert delivery.wait_ended(PROC_WAIT_S).outcome == "error"
         assert not endpoint.facts().turn_open
     finally:
         end_endpoint(endpoint)
@@ -710,15 +732,13 @@ def test_headless_first_failure_returns_and_retries_until_accepted(turns_env):
     endpoint = Endpoint(harness).open()
     try:
         harness.start()
-        assert harness._accepted.wait(2)
+        assert harness._accepted.wait(PROC_WAIT_S)
         assert harness.session_id == "thread-1"
         assert not endpoint.is_gone
         assert "trouble" not in endpoint.session()
         assert attempts >= 2
-        deadline = time.monotonic() + 1
-        while backoff_starts < 2 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert backoff_starts >= 2  # initial retry sequence, then reset on acceptance
+        # The initial retry sequence, then its reset on acceptance.
+        wait_for(lambda: backoff_starts >= 2, PROC_WAIT_S, what="the backoff's reset")
     finally:
         end_endpoint(endpoint)
 
@@ -737,7 +757,7 @@ def test_headless_first_accepted_load_after_a_failure_names_the_thread_in_ready(
         if attempts == 1:
             client.connect = lambda: (_ for _ in ()).throw(OSError("offline"))
         else:
-            assert retry.wait(5)
+            assert retry.wait(PROC_WAIT_S)
         return client
 
     harness = CodexHarness(
@@ -746,23 +766,13 @@ def test_headless_first_accepted_load_after_a_failure_names_the_thread_in_ready(
         backoff_factory=lambda: itertools.repeat(0.001),
     )
     endpoint = Endpoint(harness, session_id=None).open()
-    events = []
     try:
         harness.start()
         session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
         assert session.session_id is None
-        watcher = threading.Thread(target=lambda: events.extend(session.watch()),
-                                   daemon=True)
-        watcher.start()
-        time.sleep(0.2)
+        events, _watcher = _watching(session)
         retry.set()
-        deadline = time.monotonic() + 2
-        while (not any(type(e).__name__ == "Ready" for e in events)
-               and time.monotonic() < deadline):
-            time.sleep(0.02)
-        readies = [(e.source, e.session_id) for e in events
-                   if type(e).__name__ == "Ready"]
-        assert readies == [("startup", "thread-1")]
+        assert _readies(events, 1) == [("startup", "thread-1")]
     finally:
         retry.set()
         end_endpoint(endpoint)
@@ -914,12 +924,12 @@ def test_a_hook_listed_wrong_at_a_reload_ends_the_host_with_its_reason(turns_env
         window=window)
     try:
         harness.start()
-        assert harness._accepted.wait(2)
+        assert harness._accepted.wait(PROC_WAIT_S)
         assert _thread_calls(made[0])[0] == "thread/start"
         # The app-server goes away; the reload asks hooks/list again.
         harness.app_server.alive = False
         made[0].connected = False
-        wait_for(lambda: endpoint.is_gone, what="the host to end")
+        wait_for(lambda: endpoint.is_gone, PROC_WAIT_S, what="the host to end")
         assert words in (harness.trouble or "")
         assert len(made) == 2 and ("hooks/list", {"cwds": [harness.cwd]}) in made[1].calls
         assert _thread_calls(made[1]) == []
@@ -941,7 +951,7 @@ def test_a_hooks_list_that_fails_loads_nothing_and_is_asked_again(turns_env, fai
                                           window=window)
     try:
         harness.start()
-        assert harness._accepted.wait(2)
+        assert harness._accepted.wait(PROC_WAIT_S)
         assert harness.session_id == "thread-1" and not endpoint.is_gone
         assert len(made) == 3
         for client in made[:2]:
@@ -955,7 +965,7 @@ def test_a_ready_asks_no_hooks_list(monkeypatch, turns_env):
     endpoint, harness, made = _trust_host(turns_env, [_trusted], window=False)
     try:
         harness.start()
-        assert harness._accepted.wait(2)
+        assert harness._accepted.wait(PROC_WAIT_S)
         asked = [m for m, _ in made[0].calls].count("hooks/list")
         assert asked == 1
         harness.guards_ready()
@@ -982,7 +992,7 @@ def test_close_cleans_a_candidate_started_during_shutdown(turns_env):
             self.alive = True
             self.starts += 1
             start_entered.set()
-            assert release_start.wait(2)
+            assert release_start.wait(PROC_WAIT_S)
             return self
 
     def clients(**kwargs):
@@ -1001,13 +1011,13 @@ def test_close_cleans_a_candidate_started_during_shutdown(turns_env):
         target=lambda: _capture_error(harness._connect, connect_errors)
     )
     connecting.start()
-    assert start_entered.wait(2)
+    assert start_entered.wait(PROC_WAIT_S)
     stopping = threading.Thread(target=harness.close)
     stopping.start()
-    assert harness._stop.wait(2)
+    assert harness._stop.wait(PROC_WAIT_S)
     release_start.set()
-    connecting.join(2)
-    stopping.join(2)
+    connecting.join(PROC_WAIT_S)
+    stopping.join(PROC_WAIT_S)
     endpoint.stop("shutdown race")
     assert connect_errors
     assert not harness.app_server.alive
@@ -1080,7 +1090,7 @@ def test_a_delivery_made_during_the_inject_waits_at_the_gate(turns_env):
             if method == "thread/inject_items":
                 self.calls.append((method, params))
                 in_inject.set()
-                assert release.wait(5)
+                assert release.wait(PROC_WAIT_S)
                 raise proto.CodexError(-32603, "inject refused")
             return super().call(method, params, timeout)
 
@@ -1097,18 +1107,18 @@ def test_a_delivery_made_during_the_inject_waits_at_the_gate(turns_env):
     starter = threading.Thread(target=harness.start, daemon=True)
     try:
         starter.start()
-        assert in_inject.wait(2)
+        assert in_inject.wait(PROC_WAIT_S)
         assert harness.loading()
         queued = session.deliver("mid-load")
         time.sleep(0.1)
         release.set()
-        assert queued.wait_started(2).turn_id == "turn-1"
+        assert queued.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         assert _turn_texts(made[0]) == []
         assert _turn_texts(made[1]) == ["mid-load"]
     finally:
         release.set()
         end_endpoint(endpoint)
-        starter.join(2)
+        starter.join(PROC_WAIT_S)
 
 
 def _watched_host(turns_env, registry=None):
@@ -1123,12 +1133,10 @@ def _watched_host(turns_env, registry=None):
 
     harness = CodexHarness(turns_env, window=False, ping=["/env/bin/moxi-turns-ping"],
                            client_factory=clients, app_server_factory=FakeAppServer)
+    _unsupervised(harness)
     endpoint = Endpoint(harness, session_id=None, registry=registry).open()
-    events = []
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
-    watcher = threading.Thread(target=lambda: events.extend(session.watch()), daemon=True)
-    watcher.start()
-    time.sleep(0.2)
+    events, watcher = _watching(session)
     return endpoint, harness, made, events, session, watcher
 
 
@@ -1136,10 +1144,9 @@ def _readies(events, count):
     def readies():
         return [(e.source, e.session_id) for e in events if type(e).__name__ == "Ready"]
 
-    deadline = time.monotonic() + 2
-    while len(readies()) < count and time.monotonic() < deadline:
-        time.sleep(0.02)
-    time.sleep(0.1)
+    wait_for(lambda: len(readies()) >= count, PROC_WAIT_S, what=lambda: (
+        f"{count} Ready events, with {readies()} so far"))
+    time.sleep(0.1)               # for one too many
     return readies()
 
 
@@ -1149,9 +1156,9 @@ def test_accepted_start_and_resume_each_raise_one_ready(turns_env):
         harness.start()
         # A turn runs, so the thread is no longer unturned and the reload is a resume.
         delivery = session.deliver("work", only_if_idle=True)
-        assert delivery.wait_started(2).turn_id == "turn-1"
+        assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         made[-1].complete()
-        delivery.wait_ended(2)
+        delivery.wait_ended(PROC_WAIT_S)
         made[-1].close()
         harness._connect()
         # The resume's own SessionStart hook asks the listeners but raises no second Ready.
@@ -1165,7 +1172,7 @@ def test_accepted_start_and_resume_each_raise_one_ready(turns_env):
             < [m for m, _ in made[0].calls].index("turn/start")
     finally:
         end_endpoint(endpoint)
-        watcher.join(2)
+        watcher.join(PROC_WAIT_S)
 
 
 def test_an_unturned_resume_raises_ready_startup(turns_env):
@@ -1182,7 +1189,7 @@ def test_an_unturned_resume_raises_ready_startup(turns_env):
         assert harness._unturned
     finally:
         end_endpoint(endpoint)
-        watcher.join(2)
+        watcher.join(PROC_WAIT_S)
 
 
 def test_a_launch_that_resumes_an_unturned_thread_raises_ready_startup(turns_env):
@@ -1198,18 +1205,15 @@ def test_a_launch_that_resumes_an_unturned_thread_raises_ready_startup(turns_env
                            client_factory=clients, app_server_factory=FakeAppServer,
                            resume="thread-1")
     endpoint = Endpoint(harness, session_id="thread-1").open()
-    events = []
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
-    watcher = threading.Thread(target=lambda: events.extend(session.watch()), daemon=True)
-    watcher.start()
-    time.sleep(0.2)
+    events, watcher = _watching(session)
     try:
         harness.start()
         assert _injects(made[0]) == [] and _turn_texts(made[0]) == []
         assert _readies(events, 1) == [("startup", "thread-1")]
     finally:
         end_endpoint(endpoint)
-        watcher.join(2)
+        watcher.join(PROC_WAIT_S)
 
 
 def test_the_first_turns_end_clears_the_unturned_mark(turns_env):
@@ -1218,15 +1222,15 @@ def test_the_first_turns_end_clears_the_unturned_mark(turns_env):
         harness.start()
         assert harness._unturned
         delivery = session.deliver("work", only_if_idle=True)
-        assert delivery.wait_started(2).turn_id == "turn-1"
+        assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         # turn/started never clears it: the turn's SessionStart may still be to come.
         assert harness._unturned
         made[-1].complete()
-        delivery.wait_ended(2)
+        delivery.wait_ended(PROC_WAIT_S)
         assert not harness._unturned
     finally:
         end_endpoint(endpoint)
-        watcher.join(2)
+        watcher.join(PROC_WAIT_S)
 
 
 def _start_listener():
@@ -1265,18 +1269,19 @@ def test_an_unturned_threads_session_start_resume_reads_startup_once(
         harness._connect()                      # the reload before any turn
         assert harness._unturned
         delivery = session.deliver("first", only_if_idle=True)
-        assert delivery.wait_started(2).turn_id == "turn-1"   # turn/started came first
+        assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"   # turn/started came first
         assert _session_start(monkeypatch, harness, "resume") == "context at startup"
         assert asked == ["startup"]
         # Cleared once the answer was out, on the hook server's thread, after the reply
         # this test's call returned on.
-        wait_for(lambda: not harness._unturned, what="the unturned mark to clear")
+        wait_for(lambda: not harness._unturned, PROC_WAIT_S,
+                 what="the unturned mark to clear")
         # A later SessionStart of the same thread is what Codex says it is.
         assert _session_start(monkeypatch, harness, "resume") == "context at resume"
         assert asked == ["startup", "resume"]
     finally:
         end_endpoint(endpoint)
-        watcher.join(2)
+        watcher.join(PROC_WAIT_S)
 
 
 def test_a_turned_threads_session_start_resume_stays_resume(monkeypatch, turns_env):
@@ -1285,10 +1290,10 @@ def test_a_turned_threads_session_start_resume_stays_resume(monkeypatch, turns_e
     try:
         harness.start()
         delivery = session.deliver("work", only_if_idle=True)
-        assert delivery.wait_started(2).turn_id == "turn-1"
+        assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         assert _session_start(monkeypatch, harness, "startup") == "context at startup"
         made[-1].complete()
-        delivery.wait_ended(2)
+        delivery.wait_ended(PROC_WAIT_S)
         made[-1].close()
         harness._connect()                      # the reload after a turn
         assert not harness._unturned
@@ -1296,7 +1301,7 @@ def test_a_turned_threads_session_start_resume_stays_resume(monkeypatch, turns_e
         assert asked == ["startup", "resume"]
     finally:
         end_endpoint(endpoint)
-        watcher.join(2)
+        watcher.join(PROC_WAIT_S)
 
 
 def test_a_refused_inject_raises_no_ready(turns_env):
@@ -1333,32 +1338,27 @@ def test_a_refused_inject_raises_no_ready(turns_env):
                            client_factory=clients, app_server_factory=FakeAppServer,
                            backoff_factory=lambda: iter(lambda: 0.01, None))
     endpoint = Endpoint(harness, session_id=None).open()
-    events = []
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
-    watcher = threading.Thread(target=lambda: events.extend(session.watch()), daemon=True)
-    watcher.start()
-    time.sleep(0.2)
+    events, watcher = _watching(session)
     try:
         harness.start()
-        assert harness._accepted.wait(2)
-        time.sleep(0.2)
+        assert harness._accepted.wait(PROC_WAIT_S)
+        assert _readies(events, 1) == [("startup", "thread-2")]
         assert len(made) == 2
         assert [m for m, _ in made[1].calls if m.startswith("thread/")] == [
             "thread/start", "thread/inject_items"]
         assert harness.session_id == "thread-2"
-        assert [(e.source, e.session_id) for e in events
-                if type(e).__name__ == "Ready"] == [("startup", "thread-2")]
         hello = endpoint.session()
         assert hello["session_id"] == "thread-2" and hello["earlier"] == ["thread-1"]
         assert endpoint.facts().session_id == "thread-2"
     finally:
         end_endpoint(endpoint)
-        watcher.join(2)
+        watcher.join(PROC_WAIT_S)
 
 
 @pytest.mark.parametrize("answer", [True, {"sandbox": "differs"}, ["differs"]])
 def test_a_non_string_verify_answer_fails_the_load(turns_env, answer):
-    endpoint, harness, first = _host(turns_env)
+    endpoint, harness, first = _host(turns_env, supervised=False)
     try:
         harness.verify = lambda result: answer
         first.close()
@@ -1392,14 +1392,15 @@ def test_a_plain_steer_after_an_unblocked_stop_reads_idle(monkeypatch, turns_env
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         first = session.deliver("first", only_if_idle=True)
-        assert first.wait_started(2).turn_id == "turn-1"
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         assert _hook(monkeypatch, harness, "Stop", "turn-1") == ""
         delivery = session.steer("too late")
-        assert bare(delivery.wait_started(2)) == bare(delivery.wait_ended(2)) == Refused("idle")
+        assert bare(delivery.wait_started(PROC_WAIT_S)) == Refused("idle")
+        assert bare(delivery.wait_ended(PROC_WAIT_S)) == Refused("idle")
         assert endpoint.facts().turn_open
         assert not [m for m, _ in app.calls if m == "turn/steer"]
         app.complete()
-        assert bare(first.wait_ended(2)) == Ended("turn-1", "answer")
+        assert bare(first.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "answer")
     finally:
         end_endpoint(endpoint)
 
@@ -1410,13 +1411,13 @@ def test_a_blocked_stop_leaves_the_turn_open_to_steers(monkeypatch, turns_env):
     hold = session.handle_stops(lambda facts: "reply first")
     try:
         first = session.deliver("first", only_if_idle=True)
-        assert first.wait_started(2).turn_id == "turn-1"
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         assert "reply first" in _hook(monkeypatch, harness, "Stop", "turn-1")
         delivery = session.steer("x")
-        assert bare(delivery.wait_started(2)) == Started("turn-1")
+        assert bare(delivery.wait_started(PROC_WAIT_S)) == Started("turn-1")
         assert [p["input"][0]["text"] for m, p in app.calls if m == "turn/steer"] == ["x"]
         app.complete()
-        assert bare(delivery.wait_ended(2)) == Ended("turn-1", "answer")
+        assert bare(delivery.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "answer")
     finally:
         hold.close()
         end_endpoint(endpoint)
@@ -1427,10 +1428,11 @@ def test_the_stop_answer_waits_for_a_steer_codex_has_not_yet_answered(
     # A turn/steer already on its way when the hold answers Stop must reach Codex
     # before the Stop answer does: Codex then takes it inside the hook, before its end
     # check, and answers it. None may land in the gap after.
+    monkeypatch.setattr(codex_module, "STEER_DRAIN_WAIT", PROC_WAIT_S)
     endpoint, harness, app = _host(turns_env)
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     first = session.deliver("first", only_if_idle=True)
-    assert first.wait_started(2).turn_id == "turn-1"
+    assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
     steering, gate = threading.Event(), threading.Event()
     original = app.call
     order = []
@@ -1438,22 +1440,27 @@ def test_the_stop_answer_waits_for_a_steer_codex_has_not_yet_answered(
     def call(method, params=None, timeout=None):
         if method == "turn/steer":
             steering.set()
-            assert gate.wait(5)
+            assert gate.wait(PROC_WAIT_S)
             order.append("steer answered")
         return original(method, params, timeout)
 
     app.call = call
     try:
         delivery = session.steer("x")            # answered at once; turn/steer on the worker
-        assert steering.wait(2)
-        timer = threading.Timer(0.3, gate.set)    # Codex answers the steer later
-        timer.start()
+        assert steering.wait(PROC_WAIT_S)
+
+        def answer_late():
+            wait_for(lambda: harness._ending == "turn-1", PROC_WAIT_S, what="the Stop")
+            time.sleep(0.3)                      # a Stop answer that didn't wait is out
+            gate.set()
+
+        threading.Thread(target=answer_late, daemon=True).start()
         assert _hook(monkeypatch, harness, "Stop", "turn-1") == ""   # the ping runs here
         order.append("stop answered")
         assert order == ["steer answered", "stop answered"]
-        assert bare(delivery.wait_started(2)) == Started("turn-1")
+        assert bare(delivery.wait_started(PROC_WAIT_S)) == Started("turn-1")
         app.complete()
-        assert bare(delivery.wait_ended(2)) == Ended("turn-1", "answer")
+        assert bare(delivery.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "answer")
     finally:
         gate.set()
         end_endpoint(endpoint)
@@ -1467,26 +1474,27 @@ def test_a_steer_the_endpoint_tied_before_the_stop_and_sent_after_it_waits(
     endpoint, harness, app = _host(turns_env)
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     first = session.deliver("first", only_if_idle=True)
-    assert first.wait_started(2).turn_id == "turn-1"
+    assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
     entered, gate = threading.Event(), threading.Event()
     original = harness._inject
 
     def inject(text):
         entered.set()
-        assert gate.wait(5)
+        assert gate.wait(PROC_WAIT_S)
         return original(text)
 
     harness._inject = inject
     try:
         delivery = session.steer("x")
-        assert entered.wait(2)
+        assert entered.wait(PROC_WAIT_S)
         assert _hook(monkeypatch, harness, "Stop", "turn-1") == ""
         gate.set()
-        assert bare(delivery.wait_started(2)) == bare(delivery.wait_ended(2)) == Refused("idle")
+        assert bare(delivery.wait_started(PROC_WAIT_S)) == Refused("idle")
+        assert bare(delivery.wait_ended(PROC_WAIT_S)) == Refused("idle")
         assert not [m for m, _ in app.calls if m == "turn/steer"]
         assert endpoint.facts().turn_open
         app.complete()
-        assert bare(first.wait_ended(2)) == Ended("turn-1", "answer")
+        assert bare(first.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "answer")
         assert _turn_texts(app) == ["first"] and app.absorbed == []
     finally:
         gate.set()
@@ -1503,14 +1511,14 @@ def test_a_start_absorbed_into_a_turn_already_reported_reads_lost_at_once(
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         first = session.deliver("first", only_if_idle=True)
-        assert first.wait_started(2).turn_id == "turn-1"
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         harness.settle_turn("turn-1", "error")      # the ledger closes; Codex runs on
-        assert bare(first.wait_ended(2)) == Ended("turn-1", "error")
+        assert bare(first.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "error")
         epoch = endpoint.facts().turn_number
         delivery = session.deliver("y")
-        started = delivery.wait_started(2)
+        started = delivery.wait_started(PROC_WAIT_S)
         assert isinstance(started, Lost) and started.untied
-        assert delivery.wait_ended(1) == started
+        assert delivery.wait_ended(PROC_WAIT_S) == started
         assert app.absorbed == ["y"]
         facts = endpoint.facts()
         assert not facts.turn_open and facts.turn_number == epoch
@@ -1524,13 +1532,13 @@ def test_an_interrupt_ends_the_turn_at_its_completion_not_at_the_ping(
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         first = session.deliver("first", only_if_idle=True)
-        assert first.wait_started(2).turn_id == "turn-1"
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         assert _hook(monkeypatch, harness, "Interrupt", "turn-1") == ""
         assert endpoint.facts().turn_open
         with pytest.raises(TimeoutError):
             first.wait_ended(0.05)
         app.complete("interrupted")
-        assert bare(first.wait_ended(2)) == Ended("turn-1", "aborted")
+        assert bare(first.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "aborted")
         assert not endpoint.facts().turn_open
     finally:
         end_endpoint(endpoint)
@@ -1539,66 +1547,88 @@ def test_an_interrupt_ends_the_turn_at_its_completion_not_at_the_ping(
 def test_a_failed_turn_reports_the_codex_error(turns_env):
     endpoint, _harness, app = _host(turns_env)
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
-    events = []
-    watcher = threading.Thread(target=lambda: events.extend(session.watch()), daemon=True)
-    watcher.start()
+    events, watcher = _watching(session)
     try:
         delivery = session.deliver("first", only_if_idle=True)
-        assert delivery.wait_started(2).turn_id == "turn-1"
+        assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         app.complete("failed", error="Selected model is at capacity.",
                      error_info="server_overloaded")
-        ended_delivery = delivery.wait_ended(2)
+        ended_delivery = delivery.wait_ended(PROC_WAIT_S)
         assert ended_delivery.error == \
             "Selected model is at capacity. (server_overloaded)"
         wait_for(lambda: any(type(event).__name__ == "TurnEnded" for event in events),
-                 timeout=2)
+                 PROC_WAIT_S, what="the watch's TurnEnded")
         ended = next(event for event in events if type(event).__name__ == "TurnEnded")
         assert (ended.outcome, ended.error) == (
             "error", "Selected model is at capacity. (server_overloaded)")
     finally:
         end_endpoint(endpoint)
-        watcher.join(2)
+        watcher.join(PROC_WAIT_S)
 
 
 def test_codex_going_idle_without_completing_ends_the_turn_after_the_grace(
         monkeypatch, turns_env):
     monkeypatch.setattr(codex_module, "TURN_COMPLETED_GRACE", 0.05)
     endpoint, harness, app = _host(turns_env)
+    looked, run_out = threading.Event(), harness._grace_expired
+
+    def expire(turn_id):
+        looked.wait(PROC_WAIT_S)        # the grace runs out once the test has looked
+        run_out(turn_id)
+
+    harness._grace_expired = expire
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         first = session.deliver("first", only_if_idle=True)
-        assert first.wait_started(2).turn_id == "turn-1"
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         assert _hook(monkeypatch, harness, "Interrupt", "turn-1") == ""
         app.status("idle")                  # and no turn/completed ever comes
         assert endpoint.facts().turn_open
-        assert bare(first.wait_ended(2)) == Ended("turn-1", "error")
+        looked.set()
+        assert bare(first.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "error")
         assert not endpoint.facts().turn_open
     finally:
+        looked.set()
         end_endpoint(endpoint)
+
+
+def _grace_timer(monkeypatch, harness, app):
+    """Codex goes idle with a turn open: the grace's running timer, which no slow test
+    can let run out, so one that ends was stopped."""
+    monkeypatch.setattr(codex_module, "TURN_COMPLETED_GRACE", 10 * PROC_WAIT_S)
+    app.status("idle")
+    _turn, timer = harness._grace
+    assert timer.is_alive()
+    return timer
+
+
+def _stopped(timer):
+    timer.join(PROC_WAIT_S)
+    return not timer.is_alive()
 
 
 def test_a_completion_or_a_return_to_active_inside_the_grace_stops_its_timer(
         monkeypatch, turns_env):
-    monkeypatch.setattr(codex_module, "TURN_COMPLETED_GRACE", 0.2)
     endpoint, harness, app = _host(turns_env)
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         first = session.deliver("first", only_if_idle=True)
-        assert first.wait_started(2).turn_id == "turn-1"
+        assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         assert _hook(monkeypatch, harness, "Interrupt", "turn-1") == ""
-        app.status("idle")
+        timer = _grace_timer(monkeypatch, harness, app)
         app.complete("interrupted")
-        assert bare(first.wait_ended(2)) == Ended("turn-1", "aborted")
+        assert _stopped(timer)
+        assert bare(first.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "aborted")
         second = session.deliver("second", only_if_idle=True)
-        assert second.wait_started(2).turn_id == "turn-2"
-        app.status("idle")
+        assert second.wait_started(PROC_WAIT_S).turn_id == "turn-2"
+        timer = _grace_timer(monkeypatch, harness, app)
         app.status("active")
-        time.sleep(0.4)                     # both timers would have run out by now
+        assert _stopped(timer)
         assert endpoint.facts().turn_open
         with pytest.raises(TimeoutError):
             second.wait_ended(0.01)
         app.complete()
-        assert bare(second.wait_ended(2)) == Ended("turn-2", "answer")
+        assert bare(second.wait_ended(PROC_WAIT_S)) == Ended("turn-2", "answer")
     finally:
         end_endpoint(endpoint)
 
@@ -1619,7 +1649,7 @@ _RAISES = [
 
 
 def _check(delivery, reading):
-    started, ended = delivery.wait_started(2), delivery.wait_ended(2)
+    started, ended = delivery.wait_started(PROC_WAIT_S), delivery.wait_ended(PROC_WAIT_S)
     if reading == "refused":
         assert bare(started) == bare(ended) == Refused("unsupported")
     else:
@@ -1652,7 +1682,7 @@ def test_a_raising_turn_steer_reads_refused_only_when_codex_did_not_take_it(
     endpoint, harness, app = _host(turns_env)
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     first = session.deliver("first", only_if_idle=True)
-    assert first.wait_started(2).turn_id == "turn-1"
+    assert first.wait_started(PROC_WAIT_S).turn_id == "turn-1"
     original = app.call
 
     def call(method, params=None, timeout=None):
@@ -1665,7 +1695,7 @@ def test_a_raising_turn_steer_reads_refused_only_when_codex_did_not_take_it(
         _check(session.steer("now"), reading)
         assert endpoint.facts().turn_open
         app.complete()
-        assert bare(first.wait_ended(2)) == Ended("turn-1", "answer")
+        assert bare(first.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "answer")
     finally:
         end_endpoint(endpoint)
 
@@ -1689,7 +1719,7 @@ def test_a_raising_turns_list_after_an_absorbed_start_reads_lost(monkeypatch, tu
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         delivery = session.deliver("hello", only_if_idle=True)
-        started = delivery.wait_started(2)
+        started = delivery.wait_started(PROC_WAIT_S)
         assert isinstance(started, Lost) and started.untied
         assert not endpoint.facts().turn_open
     finally:
@@ -1699,7 +1729,6 @@ def test_a_raising_turns_list_after_an_absorbed_start_reads_lost(monkeypatch, tu
 def test_a_load_that_shows_the_turn_running_stops_the_grace(monkeypatch, turns_env):
     # The status backstop is Codex's word read late; a reconnect whose load shows the
     # turn still in progress is a later word, and the timer set before it stops.
-    monkeypatch.setattr(codex_module, "TURN_COMPLETED_GRACE", 0.2)
     harness = None
     made = []
 
@@ -1719,19 +1748,20 @@ def test_a_load_that_shows_the_turn_running_stops_the_grace(monkeypatch, turns_e
 
     harness = CodexHarness(turns_env, window=False, ping=["/env/bin/moxi-turns-ping"],
                            client_factory=clients, app_server_factory=FakeAppServer)
+    _unsupervised(harness)
     endpoint = Endpoint(harness, session_id=None).open()
     harness.start()
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         running = session.deliver("running", only_if_idle=True)
-        assert running.wait_started(2).turn_id == "turn-1"
-        made[0].status("idle")
+        assert running.wait_started(PROC_WAIT_S).turn_id == "turn-1"
+        timer = _grace_timer(monkeypatch, harness, made[0])
         made[0].close()
         harness._connect()
-        time.sleep(0.4)
+        assert _stopped(timer)
         assert endpoint.facts().turn_open
         made[1].complete()
-        assert bare(running.wait_ended(2)) == Ended("turn-1", "answer")
+        assert bare(running.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "answer")
     finally:
         end_endpoint(endpoint)
 
@@ -1756,12 +1786,12 @@ def test_noreply_after_turn_started_claimed_the_delivery_leaves_it_on_that_turn(
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         delivery = session.deliver("hello", only_if_idle=True)
-        assert bare(delivery.wait_started(2)) == Started("turn-1")
+        assert bare(delivery.wait_started(PROC_WAIT_S)) == Started("turn-1")
         with pytest.raises(TimeoutError):
             delivery.wait_ended(0.2)
         assert endpoint.facts().turn_open
         app.complete()
-        assert bare(delivery.wait_ended(2)) == Ended("turn-1", "answer")
+        assert bare(delivery.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "answer")
     finally:
         end_endpoint(endpoint)
 
@@ -1791,6 +1821,7 @@ def _reconnecting_host(turns_env, first_client):
 
     harness = CodexHarness(turns_env, window=False, ping=["/env/bin/moxi-turns-ping"],
                            client_factory=clients, app_server_factory=FakeAppServer)
+    _unsupervised(harness)
     endpoint = Endpoint(harness, session_id=None).open()
     harness.start()
     return endpoint, harness, made
@@ -1802,7 +1833,7 @@ def test_a_reconnect_inside_the_started_wait_ties_the_delivery_to_the_turn_it_sh
     # lost with the connection, and the reconnect's load shows the turn that took the
     # text running. That load is a list naming an in-progress turn the host has not
     # reported, so it ties the delivery; nothing waits for PENDING_TTL_S.
-    monkeypatch.setattr(codex_module, "TURN_STARTED_WAIT", 3.0)
+    monkeypatch.setattr(codex_module, "TURN_STARTED_WAIT", 10 * PROC_WAIT_S)
     sent = threading.Event()
 
     class DropNotify(FakeClient):
@@ -1818,14 +1849,15 @@ def test_a_reconnect_inside_the_started_wait_ties_the_delivery_to_the_turn_it_sh
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         delivery = session.deliver("hello", only_if_idle=True)
-        assert sent.wait(2)
-        time.sleep(0.05)                      # turn/start has answered; the host waits
+        assert sent.wait(PROC_WAIT_S)
+        wait_for(lambda: harness._pending_answered, PROC_WAIT_S,
+                 what="turn/start's answer")  # the host waits for turn/started
         made[0].close()
         harness._connect()
-        assert bare(delivery.wait_started(1)) == Started("turn-1")
+        assert bare(delivery.wait_started(PROC_WAIT_S)) == Started("turn-1")
         assert endpoint._inflight is None and endpoint.facts().turn_open
         made[1].complete()
-        assert bare(delivery.wait_ended(2)) == Ended("turn-1", "answer")
+        assert bare(delivery.wait_ended(PROC_WAIT_S)) == Ended("turn-1", "answer")
     finally:
         end_endpoint(endpoint)
 
@@ -1836,7 +1868,7 @@ def test_a_turn_a_load_reports_before_turn_start_answers_does_not_count_as_its_s
     # turn/start has answered, so it cannot claim the delivery, and its report wakes the
     # wait. _start_turn checks the claim and takes the list path: the turn is already
     # reported, so the delivery reads lost at once instead of waiting in flight.
-    monkeypatch.setattr(codex_module, "TURN_STARTED_WAIT", 3.0)
+    monkeypatch.setattr(codex_module, "TURN_STARTED_WAIT", 10 * PROC_WAIT_S)
     harness_box = []
 
     class ReconnectMidStart(FakeClient):
@@ -1853,16 +1885,13 @@ def test_a_turn_a_load_reports_before_turn_start_answers_does_not_count_as_its_s
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
     try:
         delivery = session.deliver("hello", only_if_idle=True)
-        started = delivery.wait_started(1)
+        started = delivery.wait_started(PROC_WAIT_S)
         assert isinstance(started, Lost) and started.untied
         assert endpoint._inflight is None
         facts = endpoint.facts()
         assert facts.turn_open                # turn-1 is the person's, and runs on
         made[1].complete()
-        deadline = time.monotonic() + 2
-        while endpoint.facts().turn_open and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert not endpoint.facts().turn_open
+        wait_for(lambda: not endpoint.facts().turn_open, PROC_WAIT_S, what="turn-1's end")
     finally:
         end_endpoint(endpoint)
 
@@ -1906,9 +1935,9 @@ def test_a_long_runtime_root_puts_the_codex_sockets_on_the_short_path(
         assert stat.S_ISSOCK(os.lstat(harness.hook_server.socket_path).st_mode)
         session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
         delivery = session.deliver("hello", only_if_idle=True)
-        assert delivery.wait_started(2).turn_id == "turn-1"
+        assert delivery.wait_started(PROC_WAIT_S).turn_id == "turn-1"
         app.complete()
-        assert delivery.wait_ended(2).outcome == "answer"
+        assert delivery.wait_ended(PROC_WAIT_S).outcome == "answer"
     finally:
         end_endpoint(endpoint)
     assert not os.path.lexists(harness.hook_server.socket_path)
@@ -1976,14 +2005,12 @@ def test_a_load_that_fails_after_the_fork_resumes_the_fork_and_never_forks_again
         turns_env, client=_FirstListFails, backoff_factory=lambda: iter(lambda: 0.01, None))
     try:
         harness.start()
-        deadline = time.monotonic() + 3
-        while endpoint.facts().ready is None and time.monotonic() < deadline:
-            time.sleep(0.02)
+        wait_for(lambda: endpoint.facts().ready, PROC_WAIT_S, what="the fork's Ready")
         calls = [call for client in made for call in client.calls]
         assert [m for m, _ in calls].count("thread/fork") == 1
         assert ("thread/resume", {"threadId": "thread-1", "excludeTurns": True,
                                   "approvalPolicy": "never"}) in calls
-        assert endpoint.facts().ready is not None and harness.session_id == "thread-1"
+        assert harness.session_id == "thread-1"
     finally:
         end_endpoint(endpoint)
 

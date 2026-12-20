@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from moxi.paths import link_target
 from moxi_notes import home_paths as hp
 
 from notes_kit import configure, git, git_env, home, moxi_cmd, repo
@@ -149,6 +150,7 @@ def test_bytes_outside_the_changes_stay_byte_equal(tmp_path):
 
 # -- Rules L and B -----------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_inside_the_root_is_made_relative_and_one_outside_is_listed(tmp_path):
     path = notes({"target/a.md": "a\n"}, commit=False)
     (path / "in.md").symlink_to(str(path / "target" / "a.md"))
@@ -160,15 +162,40 @@ def test_a_link_inside_the_root_is_made_relative_and_one_outside_is_listed(tmp_p
     git("commit", "-q", "-m", "links", cwd=path)
     code, found = as_json()
     links = {f["path"]: f["changes"][0] for f in found["files"]}
-    assert links["in.md"]["kind"] == "link" and links["in.md"]["after"] == "target/a.md"
-    assert links["sub/deep.md"]["after"] == "../target/a.md"
+    assert links["in.md"]["kind"] == "link"
+    assert links["in.md"]["after"] == os.path.join("target", "a.md")
+    assert links["sub/deep.md"]["after"] == os.path.join("..", "target", "a.md")
     assert ("out.md", "link-outside") in left(found)
     code, out, err = run("--apply")
     assert code == 0, out + err
-    assert os.readlink(path / "in.md") == "target/a.md"
-    assert os.readlink(path / "sub" / "deep.md") == "../target/a.md"
+    assert link_target(path / "in.md") == os.path.join("target", "a.md")
+    assert link_target(path / "sub" / "deep.md") == os.path.join("..", "target", "a.md")
     assert (path / "sub" / "deep.md").read_text() == "a\n"
-    assert os.readlink(path / "out.md") == str(home() / "outside.md")
+    assert link_target(path / "out.md") == str(home() / "outside.md")
+
+
+@pytest.mark.usefixtures("needs_symlinks")
+def test_a_link_is_rewritten_through_the_cores_replace(monkeypatch):
+    """A rename onto an existing link fails on Windows; the core's replace takes its
+    place there and waits out a moment's refusal."""
+    import moxi.files
+
+    path = notes({"target/a.md": "a\n"}, commit=False)
+    (path / "in.md").symlink_to(str(path / "target" / "a.md"))
+    git("add", "-A", cwd=path)
+    git("commit", "-q", "-m", "a link", cwd=path)
+    moves = []
+    real = moxi.files.replace
+
+    def spy(src, dst):
+        moves.append(os.path.relpath(dst, path))
+        real(src, dst)
+
+    monkeypatch.setattr(moxi.files, "replace", spy)
+    code, out, err = run("--apply")
+    assert code == 0, out + err
+    assert moves == ["in.md"]
+    assert link_target(path / "in.md") == os.path.join("target", "a.md")
 
 
 def test_a_binary_file_and_one_over_max_mib_are_listed_not_read():
@@ -259,6 +286,26 @@ def test_the_project_name_follows_home():
     assert one(f"-home-a-b-x/{ID}", home_dir="/home/a_c") == f"-home-a-b-x/{ID}"
 
 
+def test_a_windows_session_path_is_taken_by_windows_rules():
+    home_dir = "C:\\Users\\ann"
+    f = "C--Users-ann"
+    rules = hp.Rules(home_dir, windows=True)
+    for written in (f"{home_dir}\\.claude\\projects\\{f}-x\\{ID}.jsonl",
+                    f"{home_dir}/.claude/projects/{f}-x/{ID}.jsonl",
+                    f"~\\.claude\\projects\\{f}-x\\{ID}.jsonl",
+                    f"{f}-x\\{ID}"):
+        assert hp.rewrite(f"see {written} here".encode(), rules,
+                          is_json=False).data.decode() == f"see {ID} here"
+    posix = hp.Rules(home_dir, windows=False)
+    text = f"{f}-x\\{ID}"
+    assert hp.rewrite(text.encode(), posix, is_json=False).data.decode() == text
+
+
+def test_a_home_spelled_whole_is_a_root():
+    assert one(f"/home/First Last/.claude/projects/-home-First-Last-x/{ID}.jsonl",
+               home_dir="/home/First Last") == ID
+
+
 def test_si_runs_before_hp():
     out = one(f"{hh()}/.claude/projects/{ff()}-x/{ID}.jsonl")
     assert out == ID
@@ -337,7 +384,8 @@ def test_apply_keeps_the_mode_and_prints_the_commit_and_commits_nothing():
     head = git("rev-parse", "HEAD", cwd=root())
     code, out, err = run("--apply")
     assert code == 0, out + err
-    assert (root() / "a.md").stat().st_mode & 0o777 == 0o640
+    if os.name == "posix":
+        assert (root() / "a.md").stat().st_mode & 0o777 == 0o640
     assert out.rstrip().splitlines()[-1] == (
         'Commit the rewrite: git -C ~/notes commit -am "notes: home paths written as ~, '
         'session paths as ids"')

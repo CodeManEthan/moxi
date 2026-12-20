@@ -25,11 +25,14 @@ The gates, in order:
    straight from a browser.
 4. The credential: the session callable on the `browser` and `gateway` profiles, or
    `X-Moxi-Token` on the `upstream` profile. `GET /api/prove` alone is exempt.
-5. The table: a path or method it does not hold is an empty 404, and an act without
-   `Content-Type: application/json` is a 403.
+5. The table: a path or method it does not hold is an empty 404, an act without
+   `Content-Type: application/json` is a 403, and so is an upload without
+   `Content-Type: application/octet-stream`. A browser sends neither type across sites
+   without a preflight, which gate 2 refuses.
 
 The request is looked up once, before gate 3, and gates 3 to 5 and the session callable
-all read that one entry. A refusal at gates 1 to 4, and an act without JSON, is a 403;
+all read that one entry. A refusal at gates 1 to 4, and an act or upload of the wrong
+content type, is a 403;
 a path outside the table is a 404 after the credential, so a caller without one learns
 nothing about which paths exist. A 405 is never sent.
 
@@ -390,11 +393,15 @@ def _origin_rules(view: RequestView, entry: Entry | None, origin: bytes) -> bool
     return bool(origins) and origin_ok and site in (None, b"same-origin")
 
 
-def _json_content(view: RequestView) -> bool:
+#: The one content type each kind with a body takes.
+_CONTENT_TYPES = {"act": b"application/json", "upload": b"application/octet-stream"}
+
+
+def _content_is(view: RequestView, wanted: bytes) -> bool:
     value = _single(view, b"content-type")
     if value is None:
         return False
-    return value.split(b";", 1)[0].strip().lower() == b"application/json"
+    return value.split(b";", 1)[0].strip().lower() == wanted
 
 
 def check(view: RequestView, profile: Profile) -> Refusal | None:
@@ -444,6 +451,7 @@ def check(view: RequestView, profile: Profile) -> Refusal | None:
 
     if entry is None:
         return Refusal(404, 5)
-    if entry.kind == "act" and not _json_content(view):
+    wanted = _CONTENT_TYPES.get(entry.kind)
+    if wanted is not None and not _content_is(view, wanted):
         return Refusal(403, 5)
     return None

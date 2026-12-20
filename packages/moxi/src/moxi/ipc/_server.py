@@ -173,8 +173,9 @@ class _LoopState:
         line = (f"accept failed on {address}: {why} (errno {name}); retrying every "
                 f"{asyncio.constants.ACCEPT_RETRY_DELAY:g} s")
         if held:
-            since = time.strftime("%H:%M:%S", time.localtime(last[1]))
-            line += f"; {held} more since {since}"
+            since = time.strftime(  # noqa: MX7 -- a log line
+                "%H:%M:%S", time.localtime(last[1]))  # noqa: MX7 -- a log line
+            line += f"; {held} more since {since}"  # noqa: MX7 -- a log line
         _log.warning("%s", line)
         return True
 

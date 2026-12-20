@@ -71,11 +71,21 @@ def source_of(values: Mapping[str, Any], name: str = RECYCLE_AT_LIMIT) -> str | 
     return str(found) if found else None
 
 
-def missing(*, harness: str, target: str | None, in_slot: bool, cwd: str | None,
-            values: Mapping[str, Any], source: str | None,
-            slots_here: Callable[[], bool] | None = None,
-            env: Mapping[str, str] | None = None, told: bool = False,
-            unplaced: bool = False) -> Missing | None:
+def missing(
+    *,
+    # keep-sorted start
+    cwd: str | None,
+    env: Mapping[str, str] | None = None,
+    harness: str,
+    in_slot: bool,
+    slots_here: Callable[[], bool] | None = None,
+    source: str | None,
+    target: str | None,
+    told: bool = False,
+    unplaced: bool = False,
+    values: Mapping[str, Any],
+    # keep-sorted end
+) -> Missing | None:
     """The first item a launch fails, or None when its session can recycle itself (with
     `told`, and is told it may at its warn-at mark: items 1 to 6, else 1 to 5).
     `in_slot` says the launch runs in a slot (a launch not yet placed: that its target is
@@ -87,13 +97,33 @@ def missing(*, harness: str, target: str | None, in_slot: bool, cwd: str | None,
     check made before any launch has one."""
     value = values.get(RECYCLE_AT_LIMIT)
     if value == RELAUNCH:
-        return _cannot(harness=harness, target=target, in_slot=in_slot, cwd=cwd,
-                       values=values, slots_here=slots_here, env=env, told=told,
-                       unplaced=unplaced)
+        return _cannot(
+            # keep-sorted start
+            cwd=cwd,
+            env=env,
+            harness=harness,
+            in_slot=in_slot,
+            slots_here=slots_here,
+            target=target,
+            told=told,
+            unplaced=unplaced,
+            values=values,
+            # keep-sorted end
+        )
     if value == "off" and source == LEFT_OUT:
-        found = _cannot(harness=harness, target=target, in_slot=in_slot, cwd=cwd,
-                        values=values, slots_here=slots_here, env=env, told=told,
-                        unplaced=unplaced)
+        found = _cannot(
+            # keep-sorted start
+            cwd=cwd,
+            env=env,
+            harness=harness,
+            in_slot=in_slot,
+            slots_here=slots_here,
+            target=target,
+            told=told,
+            unplaced=unplaced,
+            values=values,
+            # keep-sorted end
+        )
         if found is not None:
             return found
         said = "holds recycle_at_limit off"
@@ -107,10 +137,20 @@ def missing(*, harness: str, target: str | None, in_slot: bool, cwd: str | None,
                    "a launch with recycle_at_limit relaunch can recycle itself")
 
 
-def _cannot(*, harness: str, target: str | None, in_slot: bool, cwd: str | None,
-            values: Mapping[str, Any], slots_here: Callable[[], bool] | None,
-            env: Mapping[str, str] | None, told: bool,
-            unplaced: bool = False) -> Missing | None:
+def _cannot(
+    *,
+    # keep-sorted start
+    cwd: str | None,
+    env: Mapping[str, str] | None,
+    harness: str,
+    in_slot: bool,
+    slots_here: Callable[[], bool] | None,
+    target: str | None,
+    told: bool,
+    unplaced: bool = False,
+    values: Mapping[str, Any],
+    # keep-sorted end
+) -> Missing | None:
     """The first of items 2 to 5 the launch fails, and with `told` item 6, or None; with
     `unplaced`, of items 2 to 4 alone."""
     if harness != "claude":
@@ -121,7 +161,7 @@ def _cannot(*, harness: str, target: str | None, in_slot: bool, cwd: str | None,
                              "is relaunched", "launch it in a slot (--target slot)")
     if not (slots_here or catalog.slots_here)():
         return Missing(SLOTS, "runs here, and slots does not run here",
-                       "relaunch runs where tmux slots run: Linux, macOS and WSL2")
+                       "relaunch runs where slots run")
     if values.get("scratch"):
         problem, hint = catalog.SCRATCH_RECYCLE
         return Missing(SCRATCH, f"works in a scratch folder, and {problem}", hint)
@@ -150,6 +190,23 @@ def missing_of_row(row: Any, *, slots_here: Callable[[], bool] | None = None,
                    env=env, told=told)
 
 
-__all__ = ["HANDOFFS", "HARNESS", "LEFT_OUT", "MARKS", "Missing", "NO_MARK", "OPTED_OUT",
-           "RECYCLE_AT_LIMIT", "RELAUNCH", "SCRATCH", "SLOT", "SLOTS", "WARN_AT", "missing",
-           "missing_of_row", "source_of"]
+__all__ = [
+    # keep-sorted start
+    "HANDOFFS",
+    "HARNESS",
+    "LEFT_OUT",
+    "MARKS",
+    "Missing",
+    "NO_MARK",
+    "OPTED_OUT",
+    "RECYCLE_AT_LIMIT",
+    "RELAUNCH",
+    "SCRATCH",
+    "SLOT",
+    "SLOTS",
+    "WARN_AT",
+    "missing",
+    "missing_of_row",
+    "source_of",
+    # keep-sorted end
+]
