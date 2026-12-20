@@ -179,6 +179,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         text = brief_text.prepare(
             text, HARNESS, cwd,
             passed_words=tuple(str(token) for token in values.get(catalog.EXTRA) or ()),
+            settings=ctx.user_settings,
         )
     prompt, first = (text, None) if on_argv else (None, text)
     if mode_ == "print" and prompt is None:

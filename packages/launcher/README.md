@@ -531,11 +531,15 @@ launch log keeps the brief as given; `preview` shows the prepared first turn. To
 agent to read a file, name its path without `@` and ask it to read the file.
 
 The lookup happens in the launch folder on the machine that runs the session. For a
-launch that passes `--worktree`, a path tracked at `HEAD` also counts, because it can be
-present in the new checkout. If git cannot be read, only the launch folder decides. A
-file made after composition but before the harness reads the first turn can still be
-attached; changing every possible `@` path would also change ordinary names that do not
-name files.
+launch that passes `--worktree` (or `-w`), paths tracked in the commit the worktree will
+start from also count: for Claude Code, `origin`'s default branch (unless its worktree
+`baseRef` setting says `head`), read from the worktree's top even when launched from a
+subfolder; for Grok, the ref given to `--worktree-ref` or its ref alias (or `HEAD` when
+omitted), read from the same subfolder in the worktree. When the launcher cannot tell
+which commit the harness will pick, every candidate commit is checked. If git cannot be
+read, only the launch folder decides. A file made after composition but before the
+harness reads the first turn can still be attached; changing every possible `@` path
+would also change ordinary names that do not name files.
 
 **The start posture.** The `posture` row tells the agent how its session begins. The
 launcher writes it as one line, `start posture: <value>`, in the identity lines the
