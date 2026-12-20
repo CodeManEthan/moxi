@@ -52,6 +52,7 @@ DEFAULTS = {
     "queue.keep_days": 90,
     "queue.commands_max": 4,
     "queue.command_wall_clock_s": 14400,
+    "queue.held_screen_end_s": 1800,
     "queue.wall_clock_cutoffs": 3,
     "queue.context_handoffs": 3,
     "queue.notify_default": "",
@@ -89,6 +90,12 @@ def test_the_schema_declares_exactly_these_keys():
         assert len(current[key]) == count and all(isinstance(t, str) for t in current[key])
 
 
+def test_relaunch_stuck_includes_restart_but_still_ships_off():
+    key = settings.schema().keys["relaunch.stuck"]
+    assert key.values == ("off", "tell", "restart")
+    assert key.default == "off"
+
+
 def test_the_startup_keys_need_slots():
     schema = settings.schema()
     for key in ("startup.wait_s", "startup.trust_dialog", "startup.dev_channels_dialog",
@@ -109,7 +116,7 @@ def test_a_key_set_in_the_file_wins():
 
 
 @pytest.mark.parametrize("key", ["pass_env", "director_pass_env"])
-def test_relaunch_cannot_pass_the_usage_store_locator(key):
+def test_relaunch_cannot_pass_the_usage_state_home(key):
     text = f'[relaunch]\n{key} = ["MOXI_USAGE_STATE_HOME"]\n'
     with pytest.raises(ConfigError, match="canonical store"):
         settings.check(text)
@@ -118,6 +125,16 @@ def test_relaunch_cannot_pass_the_usage_store_locator(key):
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ConfigError, match="canonical store"):
         settings.current()
+
+
+@pytest.mark.parametrize("key", ["pass_env", "director_pass_env"])
+def test_a_relaunch_pass_env_may_list_the_harness_home_and_still_loads(key):
+    text = f'[relaunch]\n{key} = ["CLAUDE_CONFIG_DIR"]\n'
+    settings.check(text)
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    assert settings.current()[f"relaunch.{key}"] == ["CLAUDE_CONFIG_DIR"]
 
 
 # -- page fields: how the settings page shows each key --------------------------------------
@@ -141,6 +158,7 @@ GROUPS = {
     "Memory cap": ["scope_guard.enabled"],
     "Queue": ["queue.enabled", "queue.on_switch_off", "queue.stall_notice_minutes",
               "queue.keep_days", "queue.commands_max", "queue.command_wall_clock_s",
+              "queue.held_screen_end_s",
               "queue.wall_clock_cutoffs", "queue.context_handoffs",
               "queue.notify_default", "foreground_guard.enabled", "watch.enabled",
               "watch.queue_stop_minutes", "watch.queue_failed_runs", "watch.cold_notice_minutes",

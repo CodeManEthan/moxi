@@ -450,9 +450,11 @@ def test_two_finishes_racing_open_one(rounds, repo, tmp_path, monkeypatch):
             item = render_step.owed_item(state, other, Git(repo.root), tip=tip,
                                          target_before=None)
             where = write.Where("proj-a", tmp_path / "notes" / "rounds", "b-round")
-            raced.append(real(where, OTHER, "B1", tip, {"B1": tip}, settings=own.load(),
-                              by="coder", wait_s=write.WAIT_S, at=None, env=None,
-                              item=item))
+            raced_written, _ = real(
+                where, OTHER, "B1", tip, {"B1": tip}, settings=own.load(), by="coder",
+                wait_s=write.WAIT_S, at=None, env=None, build=other, root=repo.root,
+                landed=None, source_prefix=None, item=item)
+            raced.append(raced_written)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(finishing, "_record_done", after_the_other)

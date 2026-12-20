@@ -25,16 +25,20 @@ tip as read (its head, once the branch is gone), in this order:
 5. Under the round's lock, read the log again and append `finish.done` when the log
    holds none for the build and the gates read on the log (`AFTER`: verification,
    findings, the check, questions, steps of the user's own) still hold at `T`; else
-   refuse with what is owed. The build is read at `T` here, not at its branch's tip
-   now: `T` is what the merge took, and a commit made on the branch while the actions
-   ran is not part of this finish. The record holds when the build's first commit
+   refuse with what is owed. Before that write, the install step is decided from the
+   finishing environment's source record and `git diff --name-only` of the landing. It
+   is appended in the same write when one is owed, and a record or a diff that fails
+   records the step with the fault instead of refusing `finish.done`. The build is
+   read at `T` here, not at its branch's tip now: `T` is what the merge took, and a
+   commit made on the branch while the actions ran is not part of this finish. The
+   record holds when the build's first commit
    past its base was committed (`first_commit_at`), where git gives it.
    The write takes the project's log's lock too, for the render step's owed item
    (`render_step.owed_item`): the web files are read before it, from the merge
    action's `target_before` and `T`, and when the build's commission recorded a render
    judge with no command and the project's log holds no question about its repo key,
-   the write appends one `question.asked` there, before `finish.done`, so
-   `finish.done` stays the last event and the one `Finished.event` gives.
+   the write appends one `question.asked` there, before `finish.done`, and
+   `Finished.event` still gives `finish.done`.
    With the finish lock released, when a merge action is `ok` or `found`, the Landed
    line goes to every name the project's `landed_to` lists (`landed`), once per
    finish, saying what of the stage's switches is still off.
@@ -225,9 +229,11 @@ class Finished:
     `landed_unsent`, why a Landed line owed was not sent, None when it was or none was
     owed; `started`, what the self-start did after this finish's `finish.done`
     (`starting.after_finish`), one `starting.Start` per stage, empty where it is off or
-    did nothing; and `owed`, what the finish says of the render step's owed item
+    did nothing; `owed`, what the finish says of the render step's owed item
     (`render_step.owed_said`): the question it opened, the one already asking for the
-    repo key, why its web files could not be read, or None."""
+    repo key, why its web files could not be read, or None; and `install`, the line
+    naming the install step or why there is none, None when this call wrote no
+    `finish.done`."""
 
     name: str
     stage: str
@@ -247,6 +253,7 @@ class Finished:
     landed_unsent: str | None = None
     started: tuple = ()
     owed: str | None = None
+    install: str | None = None
 
 
 def _start_next(name: str, stage: str, written: write.Written, *, by: str, settings,
@@ -270,13 +277,14 @@ def _start_next(name: str, stage: str, written: write.Written, *, by: str, setti
 def finish(name: str, stage: str, *, by: str, settings=None,
            wait_s: float = write.WAIT_S, at: str | None = None, env=None,
            on_action: Callable[[Action], None] | None = None,
-           again: str | None = None) -> Finished:
+           again: str | None = None, source_prefix: str | None = None) -> Finished:
     """Finish the open build of `stage` in the round `name`. `settings` is what
     `settings.load()` gives, read now when left out. `on_action` is called with each
     action this finish records, a command's `started` included, as soon as its record
     is on the log, so a caller can say what was done even when the finish is refused
     later. `again` is the id of a command that started at the tip and has no result,
-    to be run once more; any other id is refused.
+    to be run once more; any other id is refused. `source_prefix` is the environment
+    whose source record is read for the install step, this process's when left out.
 
     Raises what `folders.home` raises for a round that can't be found; `Refused` with
     every unmet gate, a held finish lock, a branch that moved, a checkout of the target
@@ -391,8 +399,10 @@ def finish(name: str, stage: str, *, by: str, settings=None,
                                    done=_acts(recorded[:-1], done, build, stage))
 
         item = _owed_item(view.state, build, tip, done, root)
-        written = _record_done(where, name, stage, tip, at_tip, settings=settings,
-                               by=by, wait_s=wait_s, at=at, env=env, item=item)
+        written, install = _record_done(
+            where, name, stage, tip, at_tip, settings=settings, by=by, wait_s=wait_s,
+            at=at, env=env, build=build, root=root, landed=_landed(done),
+            source_prefix=source_prefix, item=item)
     except Refused as exc:
         said = _acts(recorded, done, build, stage)
         if not said or exc.done:
@@ -408,7 +418,7 @@ def finish(name: str, stage: str, *, by: str, settings=None,
     refs = ci_refs.remove(written.view.state, build, settings)
     return Finished(name=name, stage=stage, tip=tip, actions=tuple(done),
                     cleared=None if taken.cleared is None else taken.cleared.shown,
-                    event=written.events[-1] if written.events else None,
+                    event=_done_event(written),
                     released=released, failed=written.failed + left.failed,
                     removed=cleaned.removed, kept=cleaned.kept, branch=cleaned.branch,
                     refs=refs,
@@ -416,7 +426,7 @@ def finish(name: str, stage: str, *, by: str, settings=None,
                     unrecorded=left.unrecorded, landed=told, landed_unsent=unsent,
                     started=_start_next(name, stage, written, by=by, settings=settings,
                                         env=env),
-                    owed=_owed_said(item, written))
+                    owed=_owed_said(item, written), install=install)
 
 
 def _tell_landed(name: str, build: builds.Build, tip: str, done: list[Action],
@@ -495,16 +505,42 @@ def _record_kept(where: write.Where, build: builds.Build, tip: str, cleaned: _Cl
     return _Left(failed=written.failed)
 
 
+def _landed(done: list[Action]) -> tuple[str, str] | None:
+    """The target before the merge and the landing, from the first merge action that
+    put the build on its target. None when this finish recorded no such merge."""
+    found = next((one for one in done if one.kind == own.MERGE and one.state in (OK, FOUND)
+                  and one.landing and one.target_before), None)
+    if found is None:
+        return None
+    return str(found.target_before), str(found.landing)
+
+
+def _done_event(written: write.Written) -> dict | None:
+    """The `finish.done` this write appended, not a switch appended after it."""
+    return next((event for event in written.events if event.get("type") == DONE), None)
+
+
 def _record_done(where: write.Where, name: str, stage: str, tip: str,
                  at_tip: Mapping[str, str] | None, *, settings, by: str, wait_s: float,
-                 at: str | None, env,
-                 item: render_step.OwedItem | None = None) -> write.Written:
+                 at: str | None, env, build: builds.Build, root: Path,
+                 landed: tuple[str, str] | None,
+                 source_prefix: str | None,
+                 item: render_step.OwedItem | None = None
+                 ) -> tuple[write.Written, str | None]:
     """Step 5: under the round's lock and the project's, append `finish.done` at `tip`
     when the log holds none for the build and the gates read on the log (`AFTER`) still
     hold there; else refuse with what is owed. `at_tip` is the tip to read the build at,
     by stage (None to read it at its branch's tip). With the owed `item`, the question
     `render_step.owed_question` gives on the project's log as this write reads it is
-    appended there first, so `finish.done` is the write's last event."""
+    appended there before `finish.done`. The install step, decided before the lock from
+    `landed` (`target_before`, `landing`) and the record at `source_prefix`, is appended
+    after `finish.done` in that same write when one is owed. The check never refuses the
+    write. Returns the write and the line naming the step or why there is none."""
+    from . import install_steps, switches
+
+    before, landing = (None, None) if landed is None else landed
+    outcome = install_steps.check(build.repo, build.target, landing, before, root,
+                                  prefix=source_prefix)
 
     def after(view) -> list[Unmet]:
         if _ended(view.state, stage):
@@ -520,15 +556,25 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
             return None
         done = write.Entry(DONE, {"stage": stage, "tip": tip,
                                   **_first_at(view.state, stage, tip)})
+        entries: list[write.Entry] = []
         asked = (None if item is None else render_step.owed_question(
             view.state, view.project_state, item, name=name, by=by,
             at=log.stamp() if at is None else at))
-        if asked is None:
-            return done
-        return [write.Entry(QUESTION, asked, log=write.PROJECT), done]
+        if asked is not None:
+            entries.append(write.Entry(QUESTION, asked, log=write.PROJECT))
+        entries.append(done)
+        if outcome.record:
+            extra = switches.install_entry(
+                view.state, stage=stage, landing=outcome.landing, repo=build.repo,
+                prefix=outcome.prefix, host=outcome.host, what=outcome.what,
+                how=outcome.how)
+            if extra is not None:
+                entries.append(extra)
+        return entries
 
-    return write.record(where, by=by, gates=[after], event=event, wait_s=wait_s, at=at,
-                        env=env, with_project=True)
+    written = write.record(where, by=by, gates=[after], event=event, wait_s=wait_s,
+                           at=at, env=env, with_project=True)
+    return written, install_steps.finish_line(written.events, outcome, done=DONE)
 
 
 def _owed_item(state: states.State, build: builds.Build, tip: str, done: list[Action],
@@ -547,10 +593,10 @@ def _owed_said(item: render_step.OwedItem | None, written: write.Written) -> str
     """What the finish whose write was `written` says of its owed `item`."""
     if not written.events:
         return None
-    first = written.events[0]
+    asked = next((event for event in written.events if event.get("type") == QUESTION),
+                 None)
     return render_step.owed_said(
-        item, project=written.where.project,
-        asked=first if first.get("type") == QUESTION else None,
+        item, project=written.where.project, asked=asked,
         project_state=written.view.project_state)
 
 
@@ -558,11 +604,12 @@ def _owed_said(item: render_step.OwedItem | None, written: write.Written) -> str
 
 def finish_member(name: str, stage: str, *, tip: str, by: str, settings,
                   wait_s: float = write.WAIT_S, at: str | None = None,
-                  env=None) -> Finished | None:
+                  env=None, source_prefix: str | None = None) -> Finished | None:
     """Finish a queue member whose merge the lander put on its target, reading the build
     at its joined tip `tip` and not at its branch's tip now. It runs under the finish
     lock the lander already holds, so it takes none: a take here would be refused by
-    the lander, the live holder.
+    the lander, the live holder. `source_prefix` is the environment whose source record
+    is read for the install step, this process's when left out.
 
     The merge is not made but found (`_found`): the member's own `--no-ff` merge in the
     candidate is its landing, with the target before it as `target_before`, and is
@@ -612,20 +659,22 @@ def finish_member(name: str, stage: str, *, tip: str, by: str, settings,
         _record_action(where, stage, tip, result, by=by, wait_s=wait_s, at=at, env=env)
         done.append(result)
     item = _owed_item(view.state, build, tip, done, root)
-    written = _record_done(where, name, stage, tip, at_tip, settings=settings, by=by,
-                           wait_s=wait_s, at=at, env=env, item=item)
+    written, install = _record_done(
+        where, name, stage, tip, at_tip, settings=settings, by=by, wait_s=wait_s, at=at,
+        env=env, build=build, root=root, landed=_landed(done),
+        source_prefix=source_prefix, item=item)
     cleaned = _clean_up(view.state, name, build, tip, done, root, settings=settings,
                         env=env)
     left = _record_kept(where, build, tip, cleaned, by=by, wait_s=wait_s, at=at, env=env)
     refs = ci_refs.remove(written.view.state, build, settings)
     return Finished(name=name, stage=stage, tip=tip, actions=tuple(done),
-                    event=written.events[-1] if written.events else None,
+                    event=_done_event(written),
                     failed=written.failed + left.failed, removed=cleaned.removed,
                     kept=cleaned.kept, branch=cleaned.branch, refs=refs,
                     unscanned=cleaned.unscanned, unrecorded=left.unrecorded,
                     started=_start_next(name, stage, written, by=by, settings=settings,
                                         env=env),
-                    owed=_owed_said(item, written))
+                    owed=_owed_said(item, written), install=install)
 
 
 def _acts(recorded: list[str], done: list[Action], build: builds.Build,

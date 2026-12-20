@@ -33,6 +33,8 @@ raises it, with nothing launched.
 
 **Its report** is read with `wait_report`, through turns' kept end of the invocation
 (`turns.kept_report`), until `timeout_s`: `passed` with the report's text,
+`unchecked` with the report's text headed by turns' line saying its check was not settled
+(the child's session or turn ended first, or its check refused it or had not finished),
 `nothing-found`, `failed`, `child-gone` (the launch ended with no kept end), or `pending`
 when the child still runs at the timeout. A kept end read is acked, so it is read once:
 a later `wait_report` of the same launch answers `child-gone`. A launch that is no
@@ -59,9 +61,9 @@ CALLER = "caller"
 #: How often `wait_report` reads for a kept end, in seconds.
 POLL_S = 0.2
 #: The outcomes `wait_report` answers.
-PASSED, NOTHING_FOUND, FAILED, CHILD_GONE, PENDING = (
-    "passed", "nothing-found", "failed", "child-gone", "pending")
-OUTCOMES = (PASSED, NOTHING_FOUND, FAILED, CHILD_GONE, PENDING)
+PASSED, NOTHING_FOUND, FAILED, CHILD_GONE, PENDING, UNCHECKED = (
+    "passed", "nothing-found", "failed", "child-gone", "pending", "unchecked")
+OUTCOMES = (PASSED, NOTHING_FOUND, FAILED, CHILD_GONE, PENDING, UNCHECKED)
 #: The ends `launch_child` answers at once.
 DECLINED, LAUNCH_FAILED = firing.DECLINED, firing.LAUNCH_FAILED
 
@@ -75,8 +77,9 @@ class NotACallerChild(catalog.Refused):
 @dataclass(frozen=True)
 class Report:
     """What `wait_report` read for a caller's child: `outcome` (one of `OUTCOMES`), the
-    report's `text` when it passed, the `reason` turns kept or the wait's, and the
-    launch's `invocation` and `request_id`."""
+    report's `text` when it passed or came `unchecked` (headed by turns' unchecked line),
+    the `reason` turns kept or the wait's, and the launch's `invocation` and
+    `request_id`."""
 
     outcome: str
     text: str | None = None
@@ -163,6 +166,7 @@ def _duty(turns: Any, child: children.Child, invocation: str,
                       nothing_found=str(report.get("nothing_found") or ""),
                       deliver_nothing_found=bool(report.get("deliver_nothing_found")),
                       stream_findings=bool(report.get("stream_findings")),
+                      group_by_topic=bool(report.get("group_by_topic")),
                       at_limit=str(report.get("at_limit") or "checked"))
     return {str(turns.REPORT_ENV): duty.stamp()}
 
@@ -310,7 +314,7 @@ def wait_report(request_id: str, *, timeout_s: float, env: Mapping[str, str] | N
                 log.warning("caller.ack-failed invocation=%s: %s", invocation, exc)
             end = str(kept.get("end") or FAILED)
             return Report(end if end in OUTCOMES else FAILED,
-                          text=kept.get("text") if end == PASSED else None,
+                          text=kept.get("text") if end in (PASSED, UNCHECKED) else None,
                           reason=kept.get("reason"), invocation=invocation,
                           request_id=request_id)
         if row.state == "failed" or (row.pid and not live.alive(row)):
@@ -332,4 +336,4 @@ def wait_report(request_id: str, *, timeout_s: float, env: Mapping[str, str] | N
 
 __all__ = ["CALLER", "CHILD_GONE", "DECLINED", "FAILED", "LAUNCH_FAILED", "NOTHING_FOUND",
            "NotACallerChild", "OUTCOMES", "PASSED", "PENDING", "POLL_S", "Report",
-           "launch_child", "resolve", "wait_report"]
+           "UNCHECKED", "launch_child", "resolve", "wait_report"]

@@ -35,6 +35,13 @@ could not be listed has `subagents` None, not 0. Of the folders and files, `lost
 those that may hold a main session, with why each could not be listed: all but the ones
 under a Claude Code session's subagents folder, which holds no main session.
 
+**Through a cut list.** While sessions' config names a cut list (`cut_list`), the roots
+a gather lists are its folders, so the entries are its entries alone, each with its byte
+as `size` and a change time no later than the list's moment; an entry that no longer
+checks out is one of the parts a root could not list, with why. Every read here (the
+head, the last turn, the prompt, the start hooks, the subagents' ends and times) stops at
+the entry's byte (`_bounded`), and one whose entry no longer checks out reads nothing.
+
 **The details.** `Catalog.details(entry)` reads what a row shows of one session, a
 `Details`. A fact that was not read is None; nothing is filled in for it.
 
@@ -159,8 +166,9 @@ from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
                     UNKNOWN, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
-from .source import (ARCHIVE, LIVE, claude_header, claude_named_head, codex_head,
-                     codex_header, file_header, root_origin, roots as harness_roots)
+from .source import (ARCHIVE, LIVE, Source, claude_header, claude_named_head, codex_head,
+                     codex_header, configured_cut, file_header, plain_unpack, root_origin,
+                     roots as harness_roots, unpack)
 
 #: How long a gather's result is reused, in seconds.
 REUSE_S = 2.0
@@ -223,7 +231,8 @@ class Entry:
     * `path`: the transcript, the rollout, or OpenCode's database.
     * `changed_ns`: its last change in epoch nanoseconds: the file's mtime, or an OpenCode
       row's `time_updated`; None where the row has none. `changed` is the same in seconds.
-    * `size`: the file's size when it was listed; None for an OpenCode session.
+    * `size`: the file's size when it was listed, a cut-list entry's byte; None for an
+      OpenCode session.
     * `subagents`: how many subagent files, child rows or spawned threads it has; None
       for a Claude Code session whose subagents folder could not be listed.
     * `listed`: the listing entry itself, which `window` and the other reads take.
@@ -394,6 +403,26 @@ def cut(text: str, limit: int = ACTIVITY_BYTES) -> str:
     return data[:limit].decode("utf-8", "ignore")
 
 
+def _bounded(item: Any) -> tuple[Source, int | None]:
+    """The source a read of a listing entry, a `Source` or a subagent opens, and the byte
+    it stops at. While sessions' config names a cut list that is the entry's byte, and the
+    source is the file the entry checks out at (`source.unpack`); otherwise None, the
+    file's size when it is opened. Raises Unreadable when the item is not in the list,
+    its entry no longer checks out, or the list can't be read."""
+    try:
+        cut_list = configured_cut()
+    except ConfigError as exc:
+        raise Unreadable(str(exc)) from None
+    if cut_list is None:
+        return plain_unpack(item)[0], None
+    return unpack(item)
+
+
+def _end(st: os.stat_result, bound: int | None) -> int:
+    """The byte a read of an open file stops at: its size, or `bound` when smaller."""
+    return st.st_size if bound is None else min(st.st_size, bound)
+
+
 def row_head(listed: Listed) -> Head:
     """An OpenCode session's head facts, from the row its listing read."""
     header = listed.header
@@ -429,12 +458,13 @@ def read_name(listed: Listed) -> tuple[bool, str | None]:
 def read_head(listed: Listed, imports: Any = None) -> Head | None:
     """The head facts of a Claude transcript or a Codex rollout, from one open of the
     file; None when it cannot be opened or read. `imports` is the Codex imports file as a
-    listing read it; without it a rollout's read looks for the file itself."""
-    source = listed.source
+    listing read it; without it a rollout's read looks for the file itself. A cut-list
+    entry is read up to its byte (`_bounded`), and None when it doesn't check out."""
     try:
+        source, bound = _bounded(listed)
         with open(source.path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            end = st.st_size
+            end = _end(st, bound)
             if source.harness == CLAUDE:
                 if cowork.is_audit_source(source):
                     header = cowork.audit_header(source, fh, end)
@@ -455,7 +485,7 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
                 name, spawn, settled = None, None, True
             else:
                 raise ValueError(f"{source.harness!r} is not a harness sessions reads")
-    except OSError:
+    except (OSError, Unreadable):
         return None
     return Head(work_dir=_str(header.cwd), started=_time(header.started),
                 by_program=(header.by_program if header.by_program is not UNKNOWN
@@ -647,14 +677,15 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
     every other case the file is read from its start.
 
     The file's identity, its length and its bytes all come from the one handle opened
-    here, and the read stops at the length that handle gave, not at the listing's.
-    Raises Unreadable when the file cannot be opened or read, or ends before that
-    length; nothing is returned of a read that failed part-way."""
-    source = listed.source
+    here, and the read stops at the length that handle gave, not at the listing's; a
+    cut-list entry's read stops at its byte (`_bounded`). Raises Unreadable when the file
+    cannot be opened or read, or ends before that length, and when a cut-list entry no
+    longer checks out; nothing is returned of a read that failed part-way."""
+    source, bound = _bounded(listed)
     try:
         with open(source.path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            end = st.st_size
+            end = _end(st, bound)
             if kept is not None and kept.stamp == (st.st_dev, st.st_ino, end,
                                                    st.st_mtime_ns):
                 return PromptRead(kept, whole=False, taken=0)
@@ -758,9 +789,10 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
     no smaller, and whose bytes before the kept offset still have the kept digest is the
     kept file grown: it is not read further when the kept read was settled, and is read
     on from the kept offset when it was not. Anything else is read from the start: a file
-    written again in place or replaced, so that those bytes differ. Raises Unreadable when
-    the file cannot be opened or read."""
-    source = listed.source
+    written again in place or replaced, so that those bytes differ. A cut-list entry is
+    read up to its byte (`_bounded`). Raises Unreadable when the file cannot be opened or
+    read, or a cut-list entry no longer checks out."""
+    source, bound = _bounded(listed)
     if cowork.is_audit_source(source):
         try:
             with open(source.path, "rb") as fh:
@@ -768,12 +800,12 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
         except OSError as exc:
             raise Unreadable(
                 f"{source.path} cannot be read ({exc.strerror or exc})") from exc
-        return Start(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, 0,
+        return Start(st.st_dev, st.st_ino, _end(st, bound), st.st_mtime_ns, 0,
                      _digest(b""), settled=True, hooks=())
     try:
         with open(source.path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            end = st.st_size
+            end = _end(st, bound)
             stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
             if kept is not None and kept.stamp == stamp:
                 return kept
@@ -1046,14 +1078,16 @@ def read_ends(source: Any, kept: Ends | None = None) -> Ends:
     device, inode, size and mtime are the kept ones is not read, and one that is the
     same device and inode, no smaller, and whose bytes before the kept offset still have
     the kept digest is read on from the kept offset, as `read_start` reads on; anything
-    else is read from the start. Raises Unreadable when the file cannot be opened or
-    read."""
+    else is read from the start. A cut-list entry is read up to its byte (`_bounded`).
+    Raises Unreadable when the file cannot be opened or read, or a cut-list entry no
+    longer checks out."""
+    source, bound = _bounded(source)
     audit = cowork.is_audit_source(source)
     marks = _AUDIT_END_BYTES if audit else _END_BYTES[source.harness]
     try:
         with open(source.path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            end = st.st_size
+            end = _end(st, bound)
             stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
             if kept is not None and kept.stamp == stamp:
                 return kept
@@ -1541,7 +1575,7 @@ class Catalog:
                         self._names.popitem(last=False)
             return (name,)
 
-        return self._single(f"name {stamp[0]} {stamp[1]} {path}", read, kept)[0]
+        return self._single(f"name {stamp[0]} {stamp[1]} {path}", read, kept)[0]  # noqa: MX7 -- a key of a file's size and change time
 
     def facts(self, entry: Entry) -> Facts:
         """What names `entry`: its head's folder and start and its name, each read now
@@ -1701,13 +1735,19 @@ class Catalog:
           gives the end, with `toolUseResult.status`; a background launch's
           acknowledgement is never an end. Where all this leaves the subagent running
           and the newest line is not a resume, its sidecar's `finished: true` ends it,
-          at its `last_at`, with no status.
+          at its `last_at`, with no status. While sessions' config names a cut list the
+          sidecar is not read for this: it is no part of the list, and its `finished`
+          may have been written after the list's moment.
         * Codex: the newest spawn item naming the child thread in the parent rollout,
           when its kind is `completed` or `interrupted`, which is the `status`.
         * OpenCode records no end: None.
         """
         source = listing.source
         by_id = {sub.agent_id: sub for sub in listing.entries}
+        try:
+            sidecars = configured_cut() is None
+        except ConfigError:
+            sidecars = False
         ends: dict[str, Ends | None] = {}
         out: dict[str, dict[str, Any]] = {}
         for sub in listing.entries:
@@ -1729,7 +1769,7 @@ class Catalog:
                 held = (_newest(*(read.found.get(key) for key in keys))
                         if read is not None else None)
                 ended = _ended(held)
-            if (ended is None and source.harness == CLAUDE
+            if (ended is None and source.harness == CLAUDE and sidecars
                     and (held is None or held[0] != "resume") and _finished(sub.source.path)):
                 ended = {"at": last_at, "status": None}
             out[sub.agent_id] = {"started": started, "last_at": last_at, "ended": ended}

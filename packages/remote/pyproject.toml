@@ -21,14 +21,14 @@ classifiers = [
     "Topic :: Software Development",
 ]
 dependencies = [
-    "moxi>=0.1.13,<0.2",
+    "moxi>=0.1.14,<0.2",
     "moxi-machines>=0.1.0,<0.2",
 ]
 
 [project.optional-dependencies]
 # The start line every session reads while remote is on turns' start list. remote reaches
 # turns only through the moxi.turns.listeners group.
-turns = ["moxi-turns>=0.2.10,<0.3"]
+turns = ["moxi-turns>=0.2.11,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

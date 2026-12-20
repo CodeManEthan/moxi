@@ -273,3 +273,41 @@ def test_guards_only_needs_a_harness_and_a_wall_past_the_margin():
         codex_hooks.main(["--guards-only"])
     with pytest.raises(SystemExit):
         codex_hooks.main(["--guards-only", "--harness", "codex", "--wait-s", "1"])
+
+
+# -- OpenCode's plugin under turns' host ---------------------------------------------------
+
+def test_the_host_ping_command_with_no_host_named_is_the_guards_only_ping(turns_env,
+                                                                         monkeypatch):
+    from moxi_turns.opencode_plugin import HOST_ENV
+
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    env = {k: v for k, v in os.environ.items() if k != HOST_ENV}
+    code = ("import sys; from moxi_turns.codex_hooks import main; "
+            "raise SystemExit(main(sys.argv[1:]))")
+    done = subprocess.run(
+        [sys.executable, "-c", code, "--harness", "opencode", "--point", "pre"],
+        input=json.dumps(payload("bash", {"command": RM})), capture_output=True,
+        text=True, timeout=60, env=env)
+    assert done.returncode == 0, done.stderr
+    assert refusal("opencode", json.loads(done.stdout)) == \
+        removal.HARNESS_REASONS["opencode"]["T"]
+
+
+def test_an_after_call_with_no_host_answering_passes_and_is_never_judged(turns_env):
+    from moxi_turns.opencode_plugin import HOST_ENV
+
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    env = {**os.environ, HOST_ENV: "no-such-host"}
+    assert ping("opencode", payload("bash", {"command": RM}), env=env, point="after",
+                host=True) == {}
+    # Before the call, a host that doesn't answer leaves it to the guards-only judging.
+    assert refusal("opencode", ping("opencode", payload("bash", {"command": RM}), env=env,
+                                    host=True)) == removal.HARNESS_REASONS["opencode"]["T"]
+
+
+def test_only_opencode_asks_a_host_or_has_an_after_point():
+    with pytest.raises(SystemExit):
+        codex_hooks.main(["--harness", "codex"])
+    with pytest.raises(SystemExit):
+        codex_hooks.main(["--guards-only", "--harness", "codex", "--point", "after"])

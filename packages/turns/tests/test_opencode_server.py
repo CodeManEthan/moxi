@@ -74,3 +74,18 @@ def test_the_parent_death_ask_resolves_prctl_in_the_parent(monkeypatch):
     pre()
     assert len(opened) == 1
     assert asked == [(procs.PR_SET_PDEATHSIG, int(signal.SIGTERM), 0, 0, 0)]
+
+
+def test_a_select_session_ask_names_the_session_in_its_body():
+    from fake_opencode import FakeOpenCode
+
+    fake = FakeOpenCode(password="pw").start()
+    try:
+        http = Http(fake.url, "pw")
+        assert http.request("POST", "/tui/select-session", {"sessionID": "ses_x"})[0] == 200
+        assert fake.selected == ["ses_x"]
+        fake.select_answers.append((400, {"name": "BadRequest"}))
+        assert http.request("POST", "/tui/select-session", {"sessionID": "ses_y"})[0] == 400
+        assert fake.selected == ["ses_x"]
+    finally:
+        fake.stop()

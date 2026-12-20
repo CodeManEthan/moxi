@@ -153,6 +153,9 @@ class Run:
     #: The notes on one item for one harness, for the page: `{kind, name, harness,
     #: code}`, `code` one of `NOTE_CODES`. Each stands beside a sentence in `notes`.
     item_notes: list = field(default_factory=list)
+    #: Pi server names registered through turns, read at most once per plan. None means
+    #: turns has not been asked yet; an empty dict means turns is not installed.
+    pi_mcp_names: dict[str, str] | None = None
 
     def note_item(self, item: str, harness: str, code: str) -> None:
         kind, _, name = item.partition(":")
@@ -198,8 +201,9 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=()) -> tuple[lis
                     continue
                 try:
                     out += _build(kind, name, table, h, loadout_dir, run)
-                except _Carry as exc:
-                    carried.add((item, h))
+                except (_Carry, _Reject) as exc:
+                    if isinstance(exc, _Carry):
+                        carried.add((item, h))
                     run.rows.append(Row(USER, kind, name, h, "blocked", str(exc), None,
                                         REFUSED))
     rules = [e for e in out if e.kind == "rule-line"]
@@ -232,8 +236,16 @@ class _Carry(Exception):
     pass
 
 
+class _Reject(Exception):
+    """A refused wanted entry whose loadout-written record is no longer wanted."""
+
+
 def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
     item = f"{kind}:{name}"
+    if h == "pi" and kind != "mcp":
+        run.notes.append(f"{kind} {name}: loadout writes no {kind} entry for pi")
+        run.note_item(item, h, "writes-nothing")
+        return []
     if kind == "hook":
         if h == "opencode":
             run.notes.append(f"hook {name}: not for opencode, which extends by plugins")
@@ -252,7 +264,7 @@ def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
                       [table["event"], matcher or "", handler["command"]], group)]
     if kind == "permissions":
         return _permissions(item, name, table, h)
-    return [_mcp(item, name, table, h, loadout_dir)]
+    return [_mcp(item, name, table, h, loadout_dir, run)]
 
 
 def _permissions(item, name, table, h) -> list[Entry]:
@@ -290,7 +302,7 @@ def _permissions(item, name, table, h) -> list[Entry]:
     return out
 
 
-def _mcp(item, name, table, h, loadout_dir) -> Entry:
+def _mcp(item, name, table, h, loadout_dir, run: Run) -> Entry:
     args = [expand(a, loadout_dir) for a in table.get("args", ())]
     env = {k: expand(v, loadout_dir) for k, v in (table.get("env") or {}).items()}
     url, headers = table.get("url"), dict(table.get("headers") or {})
@@ -308,11 +320,42 @@ def _mcp(item, name, table, h, loadout_dir) -> Entry:
                                          "env": env}
         return Entry(item, h, str(hz.codex_home() / "config.toml"), "mcp",
                      ["mcp_servers", name], None, sent)
+    if h == "pi":
+        if run.pi_mcp_names is None:
+            run.pi_mcp_names = _pi_mcp_names()
+        if (module := run.pi_mcp_names.get(name)) is not None:
+            raise _Reject(f"mcp {name}: Pi server {name!r} belongs to module {module!r} "
+                          "through turns; choose another name")
+        value = ({"url": url} | ({"headers": headers} if headers else {})
+                 if url else {"command": table["command"], "args": args, "env": env})
+        return Entry(item, h, str(hz.settings_file("pi")), "pi-mcp",
+                     ["mcpServers", name], value)
     value = ({"type": "remote", "url": url} | ({"headers": headers} if headers else {})
              if url else {"type": "local", "command": [table["command"], *args]}
              | ({"environment": env} if env else {}))
     return Entry(item, h, str(hz.settings_file("opencode")), "opencode-mcp", ["mcp", name],
                  value)
+
+
+def _pi_mcp_names() -> dict[str, str]:
+    """Names a Pi launch registers through turns, or none without turns.
+
+    turns is an optional dependency and is loaded only at this use. A broken turns
+    installation registers no launch servers, as an absent one does.
+    """
+    from moxi import modules
+
+    found = modules.load("turns")
+    if not found.ok or found.api is None:
+        return {}
+    reader = getattr(found.api, "mcp_server_names", None)
+    if reader is None:
+        return {}
+    try:
+        return dict(reader("pi", cwd=os.getcwd(), env=os.environ))
+    except (LookupError, OSError, TypeError, ValueError) as exc:
+        raise _Carry(f"Pi's registered MCP server names can't be read from turns ({exc})") \
+            from None
 
 
 def _global(manifest, rows, run, carried, records=()) -> list[Entry]:
@@ -635,6 +678,8 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None) -> Run:
         run.notes.append("the global file is off: the manifest sets no [global] mode; "
                          "moxi loadout global mode MODE sets one")
     table, _ = place.harnesses()
+    table = dict(table)
+    table.setdefault("pi", None)
     records = [r for r in data.get("entries", []) if isinstance(r, dict)
                and r.get("kind") not in KEPT_ELSEWHERE]
     want, carried = wanted(manifest, loadout_dir, table, run, records)
@@ -712,7 +757,7 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
         path, last = ["hooks", key[0]] if key else [], list
     elif kind in MEMBERS:
         path, last = key[:-1], list
-    elif kind in ("opencode-permission", "opencode-mcp"):
+    elif kind in ("opencode-permission", "opencode-mcp", "pi-mcp"):
         path, last = key[:-1], dict
     else:
         return

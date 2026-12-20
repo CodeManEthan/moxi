@@ -106,6 +106,14 @@ def extension_path() -> Path:
     return Path(__file__).resolve().parent / EXTENSION_DIR / EXTENSION_FILE
 
 
+def pi_leg_available() -> bool:
+    """Whether turns can serve a Pi run's endpoint here: this Python has a Unix socket
+    server for the leg's `mod.sock` (`claude_leg.serves`). Where it has none (Windows),
+    the endpoint refuses at start, so a launcher asks this before a launch that would
+    run unguarded without it."""
+    return leg.serves()
+
+
 @dataclass
 class _Window:
     """One submit's window."""
@@ -123,6 +131,7 @@ class PiHarness(Harness):
                      "reply-text",
                      "environ", "keep"})
     live_wait_s = LIVE_WAIT_S
+    guards_read_restarts = True
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
@@ -188,7 +197,7 @@ class PiHarness(Harness):
         return self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "harness": NAME,
             "mod_sock": str(self.server.path),
-            "stop_wait_ms": int(ep.stop_wait_s * 1000),
+            "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(), "guards": table,
@@ -218,7 +227,8 @@ class PiHarness(Harness):
             tc, ids, step = guard_ask(body, session_id=ep.ledger.session_id,
                                       record_path=self.record_path, env=ep.env,
                                       launch_cwd=self.cwd,
-                                      turn_started_at=ep.turn_started_at(), harness=NAME)
+                                      turn_started_at=ep.turn_started_at(),
+                                      limit_start=ep.limit_started_at, harness=NAME)
             return self.guards.ask(tc, ids, step).to_leg()
         if path == leg.PATH_AFTER_TOOL:
             return {"context": after_tool_ask(ep, body)}
@@ -635,4 +645,5 @@ def run(*, headless: bool = False) -> int:
 
 
 __all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "RELEASE_REASONS",
-           "NO_LEG_SERVER", "SETTINGS_FILE", "PiHarness", "extension_path", "rows", "run"]
+           "NO_LEG_SERVER", "SETTINGS_FILE", "PiHarness", "extension_path", "pi_leg_available",
+           "rows", "run"]
