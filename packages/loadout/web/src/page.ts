@@ -10,17 +10,19 @@
 //   the way back as a command with `Copy`, and Dismiss. No act clears them.
 // - Folder: the loadout folder, its files git hasn't committed, and each skill or agent
 //   file in it that no section lists, with `List it…`.
-// - The tool row: Find, Show (the lens of one harness), Claude only, the sort and Add…,
-//   then the lens's legend.
+// - The tool row: Find, Show (the lens of one harness), Unused (with usage, while its count
+//   can say so), Claude only, the sort and Add…, then the lens's legend and, with usage,
+//   what the counts cover and what they did not read.
 // - The shelf: Yours (the global instructions first, `Settings › loadout` on its heading),
 //   From modules, Held by projects by project, and Loaded, but not in your loadout (the
 //   strays). One row per item: its name and kind, the description's first sentence, and a
-//   note only where a harness doesn't get it.
+//   note only where a harness doesn't get it; with usage, a skill's loads over the last 30
+//   days at the right. With usage, the skills loaded from outside the loadout come last.
 // - The dim foot lines: the view's notes, why a read failed, and the line for an address
 //   whose item is gone; then the keys' line.
 //
 // Selecting a row opens it in the pane beside the shelf: the facts line, when agents load
-// it, a lane per harness with its act and any kept line for that harness, Remove, Read it as
+// it, with usage a skill's use over the last 30 days, a lane per harness with its act and any kept line for that harness, Remove, Read it as
 // (the kit's tabs), Files, Changes and the document. A hook, permission rule or MCP server
 // shows what it writes where the document would go. Add opens in the pane too: the folder's
 // unlisted files first, then Add by name. Replace, Remove, Move in and Turn off the global
@@ -36,7 +38,9 @@
 // a problem rises by its order and weight 600.
 //
 // It reads `/api/view`, `/api/folder`, `/api/items` and `/api/kept` when it opens, when its
-// tab is shown again, every 60 seconds while shown, and after a job ends. An act runs as a
+// tab is shown again, every 60 seconds while shown, and after a job ends. At the desk, with
+// usage installed, it reads usage's `/api/skill-loads` and `/api/status` beside them, and
+// asks usage's `/api/pass` once for each count that is old while no pass runs. An act runs as a
 // page job: the page sends it, follows the job's status path, and keeps every act's control
 // off while one runs. A toast names the command and how it ended, with Undo for Turn off and
 // Turn on, else `Show` for the job's lines; a dim line under the act says the same until the
@@ -48,15 +52,16 @@
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import {
-  api, confirmRun, gateway, inWindow, listKeys, navigate, popOut, times, toast, WaitClock,
+  api, confirmRun, gateway, installed, inWindow, listKeys, navigate, popOut, times, toast, WaitClock,
 } from "/m/ui/client.js";
 import type { FrameElement, ListKeys, SheetLine, TabEvent } from "/m/ui/client.js";
 
 import {
-  CHANGED, Feed, parseItem, parseItems, parseJob, parseKeptLines, parseProjects, parseReplacePreview, parseSourceDir,
+  CHANGED, Feed, parseItem, parseItems, parseJob, parseKeptLines, parseLanes, parseLoads, parseProjects,
+  parseReplacePreview, parseSourceDir,
 } from "./feed.ts";
 import type {
-  ItemDetail, ItemsRead, Job, KeptLines, Projects, ReplacePreview, SourceDir, View, ViewRow,
+  ItemDetail, ItemsRead, Job, KeptLines, LanesRead, LoadsRead, Projects, ReplacePreview, SourceDir, View, ViewRow,
 } from "./feed.ts";
 import { addAct, commandOf, copyBackAct, globalOffAct, installAct, jobId, replaceAct, sectionOf } from "./acts-model.ts";
 import { ADD_KINDS, ADD_NOTE, BY_NAME, harnessPicker, notListed, pickerOf, UNLISTED } from "./add-model.ts";
@@ -66,7 +71,7 @@ import type { PageAct } from "./acts-model.ts";
 import {
   ALL_OF_LOADOUT, filteredView, goneLine, goneLineOf, itemAddress, NOTHING_OPEN, parseRoute,
   narrowed, pathToWrite, PROJECT_LABEL, projectChoices, routeOf, sameAddress, sectionsFor,
-  unfilteredLine,
+  unfilteredLine, withOptions,
 } from "./address-model.ts";
 import type { Address, FilteredView } from "./address-model.ts";
 import {
@@ -85,6 +90,11 @@ import { jobRefusal, parseKept, startedOf } from "./views.ts";
 import type { Kept } from "./views.ts";
 import { keptView, shelf } from "./shelf-model.ts";
 import type { KeptView, ShelfRow, ShelfSort } from "./shelf-model.ts";
+import {
+  countedFrom, gapsLine, hasIndex, itemUseKey, OUTSIDE_LABEL, PassAsk, strayUseKey, unusedLine, UNUSED, USE_LEGEND,
+  useLine, usesOf, ZERO_LEGEND,
+} from "./use-model.ts";
+import type { SkillUse, Uses, UseTimes } from "./use-model.ts";
 
 const TAG = "moxi-loadout-page";
 
@@ -135,6 +145,12 @@ interface Sent {
  * place. The shell may place the page again for that address, as a new element; the line
  * stays on it until the user opens something or an act ends. */
 let goneHeld: { at: Address; line: string } | null = null;
+
+/** The use lines' days and moments, in the shown zone and clock. */
+const USE_TIMES: UseTimes = {
+  date: (at) => times.date(at),
+  near: (at) => times.near(at, { words: true, sayToday: true }),
+};
 
 /** A fresh job id for one press. */
 const freshJob = (): string => jobId(crypto.getRandomValues(new Uint8Array(16)));
@@ -282,14 +298,14 @@ const STYLES = css`
      document it reads. */
   :host { max-width: none; margin: 0; }
   .shelf-list { min-width: 0; padding: 2px 0 24px; }
-  .tools { display: flex; align-items: center; gap: 9px; margin: 8px 0 14px; min-width: 0; }
+  .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin: 8px 0 14px; min-width: 0; }
   .find { flex: 1 1 220px; min-width: 90px; max-width: 360px; font: inherit; color: var(--moxi-text);
           background: var(--moxi-bg); border: 1px solid var(--moxi-border); border-radius: 7px; padding: 5px 9px; }
   .tool { flex: none; font-size: 13px; color: var(--moxi-text-dim); border: 1px solid var(--moxi-border);
           border-radius: 7px; padding: 5px 9px; background: var(--moxi-bg); }
   button.tool { color: var(--moxi-text); }
   .tools .add { margin-left: auto; }
-  .legend { margin: -7px 0 15px; font-size: 13px; color: var(--moxi-text-dim); }
+  .legend, .use-line { margin: -7px 0 15px; font-size: 13px; color: var(--moxi-text-dim); }
   .needs { margin: 0 0 18px; padding-bottom: 13px; border-bottom: 1px solid var(--moxi-border); }
   .section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
                   margin: 18px 0 7px; }
@@ -310,6 +326,19 @@ const STYLES = css`
               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row-meta { display: block; margin-top: 2px; font-size: 12px; line-height: 17px; color: var(--moxi-text-dim); }
   .row-meta span + span::before { content: " · "; }
+  .row-use { display: inline-flex; flex: none; align-items: center; gap: 7px; font-size: 12px; line-height: 20px; }
+  .row-use.none { color: var(--moxi-text-dim); }
+  .row-use moxi-ui-spark { --moxi-spark-width: 60px; --moxi-spark-height: 16px; }
+  .shelf-row[aria-current="true"] .row-use.none { color: inherit; }
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .outside { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0 8px; list-style: none;
+             font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
+  .outside li { min-width: 0; overflow-wrap: anywhere; }
+  .outside b { font-weight: 400; color: var(--moxi-text); }
+  .use-fig { display: inline-block; max-width: 100%; margin-top: 8px; }
+  .use-fig moxi-ui-spark { display: block; --moxi-spark-width: 190px; --moxi-spark-height: 36px; }
+  .use-fig .ends { display: flex; justify-content: space-between; }
+  .cap { font-size: 12px; line-height: 17px; color: var(--moxi-text-dim); }
   .kept-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; margin-top: 8px;
                font-size: 13px; }
   .kept-line .back { display: block; }
@@ -334,7 +363,6 @@ const STYLES = css`
   .empty-shelf { padding: 18px 8px; color: var(--moxi-text-dim); }
   @media (max-width: 720px) {
     .shelf-grid { grid-template-columns: minmax(0, 1fr); }
-    .tools { flex-wrap: wrap; }
     .tools .sort { display: none; }
     .pane-head { margin-top: 4px; }
   }
@@ -353,6 +381,11 @@ export class LoadoutPage extends LitElement {
   #dir: Feed<SourceDir> | null = null;
   #facts: Feed<ItemsRead> | null = null;
   #keptLines: Feed<KeptLines> | null = null;
+  /** usage's count of skill loads and the lanes it reads: null without usage, and on the
+   * phone, which usage's reads don't reach. */
+  #loads: Feed<LoadsRead> | null = null;
+  #lanes: Feed<LanesRead> | null = null;
+  #passAsk = new PassAsk();
   #detail: { key: string; feed: Feed<ItemDetail> } | null = null;
   #keys: ListKeys | null = null;
   #find = "";
@@ -431,6 +464,13 @@ export class LoadoutPage extends LitElement {
     this.#dir = new Feed<SourceDir>(() => api("loadout", "api/folder"), parseSourceDir, changed);
     this.#facts = new Feed<ItemsRead>(() => api("loadout", "api/items"), parseItems, changed);
     this.#keptLines = new Feed<KeptLines>(() => api("loadout", "api/kept"), parseKeptLines, changed);
+    if (installed("usage") && !gateway()) {
+      this.#loads = new Feed<LoadsRead>(() => api("usage", "api/skill-loads"), parseLoads, () => {
+        changed();
+        void this.#askPass();
+      });
+      this.#lanes = new Feed<LanesRead>(() => api("usage", "api/status"), parseLanes, changed);
+    }
     this.#keys = listKeys({
       next: () => this.#moveRow(1), previous: () => this.#moveRow(-1),
       read: () => this.#pressRow(), popOut: () => this.#popCurrent(),
@@ -453,12 +493,13 @@ export class LoadoutPage extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    for (const feed of [this.#view, this.#dir, this.#facts, this.#keptLines, this.#detail?.feed,
+    for (const feed of [this.#view, this.#dir, this.#facts, this.#keptLines, this.#loads, this.#lanes, this.#detail?.feed,
       this.#job, this.#projects, this.#preview?.feed]) feed?.close();
     this.#preview = null;
     this.#projects = null;
     this.#view = this.#dir = null;
     this.#facts = this.#keptLines = null;
+    this.#loads = this.#lanes = null;
     this.#detail = null;
     this.#keys?.stop();
     this.#keys = null;
@@ -520,11 +561,12 @@ export class LoadoutPage extends LitElement {
       const invalidShow = this.#at.show !== undefined && !view.harnesses.includes(this.#at.show);
       const invalidAs = this.#at.as !== undefined && (!view.harnesses.includes(this.#at.as)
         || (this.#at.piece !== "item" && this.#at.piece !== "global"));
-      if (invalidShow || invalidAs || this.#at.only === "unused") {
+      const invalidOnly = this.#at.only === "unused" && this.#neverCounts();
+      if (invalidShow || invalidAs || invalidOnly) {
         const clean = { ...this.#at };
-        if (invalidShow) delete clean.show;
+        if (invalidShow) clean.show = undefined;
         if (invalidAs) delete clean.as;
-        if (clean.only === "unused") delete clean.only;
+        if (invalidOnly) clean.only = undefined;
         this.#setAt(clean);
       }
     }
@@ -564,8 +606,33 @@ export class LoadoutPage extends LitElement {
     void this.#dir?.refresh();
     void this.#facts?.refresh();
     void this.#keptLines?.refresh();
+    void this.#loads?.refresh();
+    void this.#lanes?.refresh();
     void this.#detail?.feed.refresh();
     if (this.#filter !== null) void this.#projects?.refresh();
+  }
+
+  /** Nothing here can say a skill went unused: no usage, or no index of its own to count
+   * from. A count that isn't whole now may be at the next read. */
+  #neverCounts(): boolean {
+    const loads = this.#loads;
+    return loads === null || loads.gone || (loads.value !== null && !hasIndex(loads.value));
+  }
+
+  /** Each skill's use, joined over the whole view, or null while it isn't known. */
+  #uses(view: View): Uses | null {
+    const loads = this.#loads;
+    if (loads === null || loads.gone) return null;
+    return usesOf(view, this.#facts?.value ?? null, loads.value, this.#lanes?.value?.lanes ?? null);
+  }
+
+  /** Asks usage for a pass over the transcripts when its count is old, then reads the count
+   * again, which says the pass runs. */
+  async #askPass(): Promise<void> {
+    const loads = this.#loads;
+    if (loads === null || loads.failure !== null || loads.value === null || !this.#passAsk.due(loads.value)) return;
+    await api("usage", "api/pass", {});
+    if (this.#loads === loads) void loads.refresh();
   }
 
   /** The projects `/api/projects` lists, once it has said which there are (none when
@@ -591,15 +658,12 @@ export class LoadoutPage extends LitElement {
 
   // -- what is open ----------------------------------------------------------------------
 
-  /** With the page filtered, nothing open is the filtered view's address. */
+  /** With the page filtered, nothing open is the filtered view's address. The lens and the
+   * filter stay as they are unless `address` sets or ends them. */
   #rest(address: Address): Address {
-    const options = {
-      ...(address.show === undefined && this.#at.show !== undefined ? { show: this.#at.show } : {}),
-      ...(address.only === undefined && this.#at.only !== undefined ? { only: this.#at.only } : {}),
-    };
     const opened = address.piece === "page" && this.#filter !== null
-      ? { piece: "project" as const, key: this.#filter } : address;
-    return { ...opened, ...options };
+      ? { ...address, piece: "project" as const, key: this.#filter } : address;
+    return withOptions(opened, this.#at);
   }
 
   /** Opens `address`, closing what was open, and writes it as the browser's address. */
@@ -875,11 +939,12 @@ export class LoadoutPage extends LitElement {
     for (const sent of [this.#last, this.#running]) {
       if (sent !== null) places.set(jobPlace(sent.place, drawn, { placed: placed !== null }), sent);
     }
-    const ctx: Ctx = { view, typed, opened, openAt, confirm, places };
+    const uses = this.#uses(view);
+    if (uses === null && this.#sort === "used") this.#sort = "az";
+    const ctx: Ctx = { view, typed, opened, openAt, confirm, places, uses };
     const shelfView = filtered === null ? view : narrowed(view, sectionsFor(filtered.project, view));
     const shown = shelf(shelfView, this.#facts?.value ?? null, {
-      find: this.#find, show: this.#at.show ?? null,
-      only: this.#at.only === "claude" ? "claude" : null, sort: this.#sort,
+      find: this.#find, show: this.#at.show ?? null, only: this.#at.only ?? null, sort: this.#sort, uses,
     });
     const label = this.#paneLabel();
     return html`<moxi-ui-frame back="Loadout" label=${label} @moxi-pane-close=${() => this.#open(NOTHING_OPEN)}>
@@ -919,22 +984,25 @@ export class LoadoutPage extends LitElement {
         <select class="tool" aria-label="Show" .value=${this.#at.show ?? ""} @change=${(event: Event) => {
           const show = (event.target as HTMLSelectElement).value;
           const next = { ...this.#at };
-          if (show === "") delete next.show;
-          else next.show = show;
+          next.show = show === "" ? undefined : show;
           this.#open(next);
         }}><option value="">Show: all</option>${view.shown.map((harness) => html`<option value=${harness}>Show: what ${
           harnessWord(harness)} gets</option>`)}</select>
+        ${shown.unused !== null && (shown.unused.count > 0 || this.#at.only === "unused") ? html`<button class="tool"
+          type="button" data-action="only-unused" aria-pressed=${this.#at.only === "unused" ? "true" : "false"}
+          @click=${() => this.#filterTo("unused")}>Unused ${shown.unused.count}</button>` : nothing}
         <button class="tool" type="button" aria-pressed=${this.#at.only === "claude" ? "true" : "false"}
-          @click=${() => { const next = { ...this.#at }; if (next.only === "claude") delete next.only;
-            else next.only = "claude"; this.#open(next); }}>Claude only ${shown.claude_only}</button>
+          @click=${() => this.#filterTo("claude")}>Claude only ${shown.claude_only}</button>
         <select class="tool sort" aria-label="Sort" .value=${this.#sort} @change=${(event: Event) => {
           this.#sort = (event.target as HTMLSelectElement).value as ShelfSort; this.requestUpdate();
-        }}><option value="az">A to Z</option><option value="changed">Recently changed</option></select>
+        }}><option value="az">A to Z</option><option value="changed">Recently changed</option>${
+          ctx.uses !== null ? html`<option value="used">Most used</option>` : nothing}</select>
         ${canAct ? html`<button class="tool add" type="button" @click=${(event: Event) => this.#openPane(
           { piece: "add", kind: null, name: null }, event.currentTarget as Element)}>Add…</button>` : nothing}
       </div>
       ${shownHarness !== undefined && shown.lens !== null ? html`<p class="legend">${harnessWord(shownHarness)} gets ${
         shown.lens.given} of your ${shown.lens.of} skills. Dimmed items are not given to it.</p>` : nothing}
+      ${state === "up" ? this.#useLegend(shown.unused, ctx.uses) : nothing}
       ${state === "empty" && empty !== null ? html`<div class="empty-shelf"><p>${empty.line}</p><p>${empty.parts.map(
         (part) => part.code ? html`<code>${part.text}</code>` : part.text)}</p></div>` : nothing}
       ${state === "up" ? html`
@@ -952,6 +1020,7 @@ export class LoadoutPage extends LitElement {
             ? html`<span class="sub">${section.sublabel}</span>` : nothing}</h2></div>
           <div class="shelf-grid">${section.rows.map((row) => this.#shelfRow(row))}</div></section>`)}
         ${shown.rows.length === 0 ? html`<p class="empty-shelf">No items match.</p>` : nothing}
+        ${this.#outsideUse(ctx.uses)}
       ` : nothing}`;
   }
 
@@ -966,11 +1035,63 @@ export class LoadoutPage extends LitElement {
     return html`<button type="button" class="shelf-row ${row.dimmed ? "dimmed" : ""}" data-shelf-row=${row.key}
       aria-current=${open ? "true" : "false"} @click=${(event: Event) => this.#openPane(address,
         event.currentTarget as Element)}><span class="row-top"><span class="row-name">${row.name}${
-        row.kind_word !== null ? html`<span class="row-kind">${row.kind_word}</span>` : nothing}</span></span>
+        row.kind_word !== null ? html`<span class="row-kind">${row.kind_word}</span>` : nothing}</span> ${this.#rowUse(row.use)}</span>
       ${row.description !== null ? html`<span class="row-desc">${row.description}</span>` : nothing}
       <span class="row-meta">${row.note !== null ? html`<span>${row.note}</span>` : nothing}${
         row.uncommitted ? html`<span>Not committed yet</span>` : nothing}${row.changed_at !== null
           ? html`<span>${this.#changed(row.changed_at)}</span>` : nothing}</span></button>`;
+  }
+
+  /** Turns the filter `only` on, or off when it is on. */
+  #filterTo(only: "unused" | "claude"): void {
+    this.#open({ ...this.#at, only: this.#at.only === only ? undefined : only });
+  }
+
+  #rowUse(use: SkillUse | null) {
+    if (use === null) return nothing;
+    if (use.unused) return html`<span class="row-use none" data-part="use">${UNUSED}</span>`;
+    return html`<span class="row-use" data-part="use"><moxi-ui-spark min="0" values=${use.counts.join(",")}></moxi-ui-spark>
+      <span>${use.loads}<span class="vh"> loads in 30 days</span></span></span>`;
+  }
+
+  /** What the counts cover, the unused skills' line while the shelf holds only them, and
+   * what the count did not read. */
+  #useLegend(unused: { count: number; description_chars: number } | null, uses: Uses | null) {
+    const read = this.#loads === null || this.#loads.gone ? null : this.#loads.value;
+    if (read === null) return nothing;
+    const gaps = gapsLine(read, USE_TIMES, uses?.uncounted ?? []);
+    return html`${uses !== null ? html`<p class="use-line" data-line="use-legend">${
+      uses.complete ? `${USE_LEGEND} ${ZERO_LEGEND}` : USE_LEGEND}</p>` : nothing}
+      ${this.#at.only === "unused" && unused !== null ? html`<p class="use-line" data-line="unused">${
+        unusedLine(unused.count, unused.description_chars.toLocaleString())  /* noqa: MX7 -- a count, not a time */}</p>` : nothing}
+      ${gaps !== null ? html`<p class="use-line" data-line="use-gaps">${gaps.split("`").map((part, at) =>
+        at % 2 === 1 ? html`<code>${part}</code>` : part)}</p>` : nothing}`;
+  }
+
+  /** The skills harnesses loaded that nothing on the shelf or Codex's own holds, on the whole
+   * shelf only: a filter or a project leaves them out, and Find keeps the names it matches. */
+  #outsideUse(uses: Uses | null) {
+    if (uses === null || this.#at.only !== undefined || this.#filter !== null) return nothing;
+    const find = this.#find.trim().toLowerCase();
+    const rows = uses.outside.filter((row) => row.name.toLowerCase().includes(find));
+    return rows.length === 0 ? nothing : html`<section data-shelf-section="outside"><div class="section-head"><h2>${
+      OUTSIDE_LABEL}</h2></div><ul class="outside">${rows.map((row) => html`<li><b>${row.name}</b> ${row.loads}</li>`)}</ul>
+      </section>`;
+  }
+
+  /** A skill's use in the pane: the line, the figure with its first and last day, and the
+   * harnesses usage reads. */
+  #paneUse(uses: Uses | null, at: Extract<Address, { piece: "item" | "global" | "stray" }>, kind: string) {
+    const use = uses === null || at.piece === "global" ? null : uses.skills.get(at.piece === "item"
+      ? itemUseKey(at.section, at.kind, at.name) : strayUseKey(at.harness, kind, at.name)) ?? null;
+    if (uses === null || use === null) return nothing;
+    const from = countedFrom(this.#lanes?.value?.lanes ?? []);
+    const line = useLine(use, USE_TIMES);
+    return html`<section data-part="pane-use"><h3>Use, last 30 days</h3><p>${line}</p>
+      ${use.loads > 0 ? html`<div class="use-fig"><moxi-ui-spark min="0" values=${use.counts.join(",")}
+        label="Loads a day, last 30 days"></moxi-ui-spark><div class="ends cap"><span>${
+        USE_TIMES.date(uses.days[0])}</span><span>${USE_TIMES.date(uses.days[uses.days.length - 1])}</span></div></div>` : nothing}
+      ${from !== null ? html`<p class="cap">${from}</p>` : nothing}</section>`;
   }
 
   #changed(at: string): string {
@@ -1055,6 +1176,7 @@ export class LoadoutPage extends LitElement {
       .filter((line) => line.kind === at.kind && line.name === at.name);
     return html`${this.#paneHeader(detail.name)}<p class="facts" data-line="facts">${summary}.</p>
       ${detail.description !== null ? html`<h3>When agents load it</h3><p>${detail.description}</p>` : nothing}
+      ${this.#paneUse(ctx.uses, at, detail.kind)}
       ${detail.forms.length > 0 ? html`<h3>Harnesses</h3>${detail.forms.map((form) => html`<div class="lane"
         data-lane=${form.harness}>
         <span class="harness">${harnessWord(form.harness)}</span><span class="lane-main"><b>${form.form ?? "not given"}</b>${
@@ -1590,6 +1712,8 @@ interface Ctx {
   confirm: ConfirmAt | null;
   /** The line under an act, by the place it goes (null: the foot). */
   places: Map<string | null, Sent>;
+  /** Each skill's loads over the last 30 days, or null while they aren't known. */
+  uses: Uses | null;
 }
 
 if (!customElements.get(TAG)) customElements.define(TAG, LoadoutPage);
