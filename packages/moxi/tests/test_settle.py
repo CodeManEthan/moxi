@@ -1003,6 +1003,23 @@ def test_the_setup_only_child_argv_and_its_parse():
     assert _settle.setup_command("demo") == "moxi install demo --setup-only"
 
 
+def test_only_a_setup_child_gets_the_store_upgrade_answer(monkeypatch):
+    from moxi import CHECKOUT_STORE_UPGRADE_ENV
+
+    monkeypatch.setattr(moxi, "_checkout_store_upgrade", True)
+    base = {CHECKOUT_STORE_UPGRADE_ENV: "stale", "KEPT": "yes"}
+    setup = _settle.child_argv("/py", "demo", setup_only=True)
+    settle = _settle.child_argv("/py", "demo")
+    units = _settle.child_argv("/py", "demo", units_only=True)
+    teardown = _settle.child_argv("/py", "demo", teardown=True)
+
+    assert _settle._child_env(setup, base)[CHECKOUT_STORE_UPGRADE_ENV] == "1"
+    assert _settle._child_env(settle, base)[CHECKOUT_STORE_UPGRADE_ENV] == "1"
+    assert CHECKOUT_STORE_UPGRADE_ENV not in _settle._child_env(units, base)
+    assert CHECKOUT_STORE_UPGRADE_ENV not in _settle._child_env(teardown, base)
+    assert _settle._child_env(setup, base)["KEPT"] == "yes"
+
+
 # -- the timer switches ------------------------------------------------------------------------
 
 def test_a_new_switched_timer_is_off_with_nobody_at_the_keyboard(w, capsys, monkeypatch):

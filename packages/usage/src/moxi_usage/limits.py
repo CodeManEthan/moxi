@@ -1034,6 +1034,12 @@ def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: f
             claimed = store.claim_command_read(
                 conn, usage_account_id=account.id, harness=account.harness,
                 now=now, after_s=after)
+            if claimed and reader.terminal is not None:
+                # a screen read can outlast this process, which must leave an outcome
+                store.note_command_read(
+                    conn, usage_account_id=account.id, harness=account.harness,
+                    tried_at=now, outcome=limit_commands.NOT_FINISHED, exit_code=None,
+                    version=None, version_ok=None)
         except Exception:  # noqa: BLE001 - limits() never raises for a reader
             outcomes[key] = store_failed(reader)
             continue

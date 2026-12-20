@@ -345,6 +345,101 @@ def test_the_pick_passes_over_an_entry_the_tier_has_no_model_for(rounds, brief, 
     assert kept.settings["round_tier"]["models"] == {"codex": "sol"}
 
 
+def two_steps(rounds, brief, tmp_path, harness: str) -> None:
+    """Two jobs of one round step, `j1` and `j2`, each in a folder of its own."""
+    for job_id in ("j1", "j2"):
+        step_dir = tmp_path / job_id
+        step_dir.mkdir()
+        rounds.step_dir = str(step_dir)
+        add(brief, tmp_path, job_id=job_id, round="p/r", stage="B2", step="build",
+            harness=harness)
+    rounds.asked.clear()
+
+
+def test_rounds_is_asked_only_for_a_job_a_lane_could_take(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1))
+    two_steps(rounds, brief, tmp_path, "claude")
+    launcher = Launcher()
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude"]
+    assert rounds.asked == [("p/r", "build", "B2")], "once, for the job that started"
+    rounds.asked.clear()
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude"] and rounds.asked == []
+
+
+def test_a_lane_with_a_place_and_no_usage_room_asks_rounds_nothing(
+        rounds, brief, tmp_path, monkeypatch):
+    write_rotation(("c1", "claude", 1))
+    two_steps(rounds, brief, tmp_path, "claude")
+    monkeypatch.setattr(tick._Tick, "_room", lambda _self, _item, _job: tick.room.Answer(
+        has_room=False, wrap=False, reason="limit", why="the week is used up"))
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == [] and rounds.asked == []
+    assert [one["reasons"] for one in done.data["waiting"]] == [
+        ["no-room c1: the week is used up"]] * 2
+
+
+def test_a_launch_that_changes_the_tier_counts_for_the_next_job_of_the_same_tick(
+        rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 2), ("x1", "codex", 2))
+    two_steps(rounds, brief, tmp_path, "claude,codex")
+
+    class Changing(Launcher):
+        def __call__(self, request, *, env=None):
+            rounds.models = {"codex": "sol"}
+            return super().__call__(request, env=env)
+
+    launcher = Changing()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude", "codex"], done.lines
+    assert [one.typed["model"] for one in launcher.requests] == ["opus", "sol"]
+
+
+def test_a_job_whose_new_tier_refuses_the_only_free_lane_waits(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1))
+    job = add(brief, tmp_path, job_id="j", round="p/r", stage="B2", step="build",
+              harness="claude")
+    rounds.models = {"codex": "sol"}
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == []
+    assert done.data["waiting"] == [{"job": job.job_id, "reasons": ["no-tier-model c1"]}]
+
+
+def test_a_kept_model_the_launch_cant_resolve_doesnt_hold_the_job_for_good(
+        rounds, brief, tmp_path, monkeypatch):
+    write_rotation(("c1", "claude", 1))
+    add(brief, tmp_path, job_id="j", round="p/r", stage="B2", step="build",
+        harness="claude")
+    real = tick.presets.resolve
+
+    def resolve(request, **kw):
+        if request.typed.get("model") == "opus":
+            raise ValueError("opus is gone")
+        return real(request, **kw)
+
+    monkeypatch.setattr(tick.presets, "resolve", resolve)
+    rounds.models = {"claude": "sonnet"}
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert [one.typed["model"] for one in launcher.requests] == ["sonnet"], done.lines
+
+
+def test_a_tier_that_comes_to_name_a_model_lets_the_job_start(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1))
+    add(brief, tmp_path, job_id="j", round="p/r", stage="B2", step="build",
+        harness="claude")
+    rounds.models = {}
+    launcher = Launcher()
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == []
+    rounds.models = {"claude": "opus"}
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude"]
+
+
 def test_a_rounds_own_step_on_antigravity_reaches_its_step_scratch_dir(
         rounds, brief, tmp_path, monkeypatch):
     round_dir = tmp_path / "round"

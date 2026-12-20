@@ -4,6 +4,22 @@
 
 - memory receives every configured account root from sessions' `corpus()`, which reads
   the core `accounts` list. memory keeps no account list or harness layout of its own.
+- memory indexes Grok Build and Muse Code sessions: config `harnesses` may name `grok` and
+  `muse` and names both by default, and `moxi memory search --harness` and the chat's
+  `search_memory` take them. The next ordinary walk reads the sessions already on the
+  machine, with no reindex. A config that sets `harnesses` keeps its list; add the two with
+  `moxi config set memory harnesses --add grok` and `--add muse`.
+- A Grok or Muse file is read from its start to its end each time it changes, and one
+  transaction leaves the index holding exactly what that read gave, so turns that left the
+  file leave search. A read that fails, is killed or makes no progress changes nothing and
+  is done again.
+- memory reads the two only through a sessions that offers interface 13. With an older one
+  it reads and records nothing of them, and the doctor's `ingest` row says to update
+  sessions where their store is there.
+- Where Grok or Muse has no store on the machine and nothing in the index, setup, the
+  doctor and the text of `moxi memory status` don't mention it.
+- The doctor's `start` row asks only about harnesses turns has a start for.
+
 ## 0.1.1 (2026-12-18)
 
 - `moxi memory snapshot add NAME --at TIME` cuts a memory snapshot: a named, read-only

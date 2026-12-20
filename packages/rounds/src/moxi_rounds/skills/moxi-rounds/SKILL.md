@@ -79,8 +79,8 @@ raise it to major rather than settle it.
 
 ## Cutting slices
 
-A slice is one worker's piece of a build: one mechanism or one group of files, well under
-an hour. The project's `slice_minutes` is the limit.
+A builder works the slices in order, and a slice is one mechanism or one group of files,
+well under an hour. The project's `slice_minutes` is the limit.
 
 - Its `what` names one thing. A `what` that needs "and" between two mechanisms is two
   slices.

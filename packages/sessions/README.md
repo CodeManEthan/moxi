@@ -40,16 +40,20 @@ folders instead, of kind `cut` (see
 [Reading through the list](#reading-through-the-list)).
 
 It finds a session's records, asking each root in turn and saying for each whether it held
-the session, held none, could not be read, or was not asked because the id is not one; only
-a root that was read and held none counts as a miss. It lists every source under a root with
-the keys a caller needs to tell what changed, and lists a session's subagents: Claude Code's
-subagent files, the Codex threads a thread spawned (named in the parent's rollout, each
-found by its thread id), and OpenCode's child sessions. Claude Code's listing of a session
-holds every agent of the session, nested ones included. A Codex listing, like OpenCode's,
+the session, held none, could not be read, or was not asked because the id is not one;
+only a root that was read and held none counts as a miss. It lists every source under a
+root with the keys a caller needs to tell what changed, and lists a session's subagents:
+Claude Code's subagent files, the Codex threads a thread spawned (named in the parent's
+rollout, each found by its thread id), OpenCode's child sessions, and the conversations an
+Antigravity conversation's tracking files name (each file's name, never its content; each
+child found beside its parent). Claude Code's listing of a session holds every agent of
+the session, nested ones included. A Codex listing, like OpenCode's and Antigravity's,
 holds the direct children only: a nested spawn is listed by calling `subagents()` on the
-child's entry. A spawned Codex thread's header names its parent thread, its depth and its
-task. Grok Build subagents are reported as unsupported until a stored child has been read
-and its mapping tested.
+child's entry. An Antigravity child whose transcript isn't there, and an entry in the
+tracking folder that names no child, is named among the parts that could not be read. A
+spawned Codex thread's header names its parent thread, its depth and its task. Grok Build
+subagents are reported as unsupported until a stored child has been read and its mapping
+tested.
 
 ## The records
 
@@ -80,7 +84,8 @@ Every harness's lines and rows map into the same eleven kinds of record:
   mapping knows.
 - `skill_load`, one skill that one of the harness's own skill mechanisms loaded, given
   only to a read that names the kind in `kinds`.
-- `unmapped`, an Antigravity record no other kind maps, kept without its content: its
+- `unmapped`, an Antigravity record of a type sessions doesn't recognise (its
+  `SYSTEM_MESSAGE` and `CHECKPOINT` among them), kept without its content: its
   `type` (as `raw_kind`), its key names (`keys`, an object's names one level down as
   `key.name`, an object that reads as a map, such as environment names or paths, giving
   none), the values of its top-level metadata keys (`meta`: `status`, `step_index`,
@@ -133,8 +138,8 @@ harness wrote the message itself: a Claude Code assistant message whose model is
 `<synthetic>`, a Codex `developer` or `system` message, and an OpenCode `summary`
 message. A message's text never makes it false.
 So a prompt sent through Claude Code's SDK, a command line typed at the prompt, and most
-user messages in Codex, OpenCode and Grok Build read as unknown: the harness does not say
-who wrote them.
+user messages in Codex, OpenCode, Grok Build and Antigravity read as unknown: the harness
+does not say who wrote them.
 
 Grok Build's `updates.jsonl` is an append-only stream of session updates. Sessions maps
 each message or thought chunk to one `message`, a tool start to `tool_call`, a completed
@@ -154,6 +159,18 @@ the cache-read count). An answer or a thought is the model's own message; a prom
 submitter is unknown. A session name Muse made itself is the header's title. Its folder is
 the `cwd` its route facts record, or else the workspace root in its metadata. The
 mapping was checked against Muse Code 1.4.25 (`muse.CHECKED_VERSIONS`).
+
+Antigravity's `transcript.jsonl` is one record per step. A `USER_INPUT` is a user
+`message` whose text is what its `<USER_REQUEST>` block holds, without the blocks
+Antigravity adds after it: a block left open runs to the end of the record, several are
+joined with an empty line between, and a record with no such block gives its whole text. A
+`PLANNER_RESPONSE` is the model's thought and its answer as `message`s, then each tool
+call, then one `request` with the token counts Antigravity wrote; where those can't be
+read, a `malformed` record stands in the request's place. A `GENERIC` is a `tool_result`.
+The file names no call in an output, but the output of a response's first call is the
+record one step after the response, the next call's two steps after, and so on: the
+`call_id` of both is `step:<the output's step>`. Whether a tool failed is unknown. A
+record's `turn_id` is its step number. Every other record is `unmapped`.
 
 Pi keeps one JSONL file per session, `<time>_<session id>.jsonl`, in one of two layouts:
 with no session folder set, in its agent dir's `sessions` folder under a folder named for
@@ -276,8 +293,9 @@ way), and it adds four commands:
   unless `--limit` asks for another number. Each line is a session: when it started, when
   it last changed (both in the time settings' zone and clock), its harness, the name typed for it in the harness or
   else its folder, and its id. `-` stands for a fact the record did not give. A subagent
-  is not a line of its own. `--since` takes the times `read --around` takes, and
-  `--folder` an absolute path. Nothing a person or a model said is printed unless
+  is not a line of its own: an Antigravity conversation that another listed one's tracking
+  files name is a subagent, and one whose parent isn't there is a line. `--since` takes
+  the times `read --around` takes, and `--folder` an absolute path. Nothing a person or a model said is printed unless
   `--text` is given; then the newest thing said in each session follows its line, cut at
   300 bytes. A root that can't be listed is named on stderr and the others are listed.
 - `moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all] [--results]
@@ -293,9 +311,11 @@ way), and it adds four commands:
   its `Result:` line, redacted as the messages are and then cut to its first and last
   4,000 characters, with a line saying how many were cut between them. A result whose
   call names a secret path (secrets' `secret_path`), or whose call is not among the turns
-  read, says its output is withheld instead. `--results` needs the secrets module and
-  refuses without it (exit 3), naming why and `moxi install secrets`; without the flag
-  no tool output is printed. Without `--harness` it reads
+  read, says its output is withheld instead. Antigravity's record ties an output to a
+  call by place alone, so there every output of a response that made such a call is
+  withheld, and so is one the response just before it made no call for. `--results`
+  needs the secrets module and refuses without it (exit 3), naming why and
+  `moxi install secrets`; without the flag no tool output is printed. Without `--harness` it reads
   the session from whichever harness's non-archive roots hold it, and asks the archive folders
   only when none does; when more than one harness holds it, it names them and exits 2 for
   `--harness` to choose. With `--harness` it asks that harness's non-archive roots, then its
@@ -340,9 +360,10 @@ and listed when asked for (`kind` `program`; the others are `main`). A session w
 record does not say how it started is listed with the ones started in a terminal.
 
 A row holds the session's harness, id, path, last change and size, how many subagents it
-has, its folder and start, the name typed for it in the harness (never a title the
-harness made up), its model, the newest thing said in it and the newest prompt a person
-typed. A fact that was not read is None, never zero or an empty text.
+has (for an Antigravity conversation, how many listed ones its tracking files name), its
+folder and start, the name typed for it in the harness (never a title the harness made
+up), its model, the newest thing said in it and the newest prompt a person typed. A fact
+that was not read is None, never zero or an empty text.
 
 A row's `prompt` is the newest message in the whole session that the record marks as
 typed by a person, and nothing else. Claude Code writes that mark (`origin.kind` is
@@ -400,7 +421,8 @@ still lists the others. When a root was listed but a folder or a file under it c
 be, its sessions are missing
 from every count; the answer names that harness under `roots` with no reason and with
 `parts`, how many such folders and files there were, and `moxi sessions list` says so on
-stderr. A session whose subagents folder could not be listed has no subagent count.
+stderr. A session whose subagents folder could not be listed, or whose entries could
+not be looked at, has no subagent count, and the rest still answers.
 
 Filters: `harness`, `since` and `until` on the last change, `folder` (the folder the
 session's own record names, with or without a slash at its end) and `find` (the start of an id, or part of the folder's last
@@ -1458,7 +1480,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 13. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 13 and 15. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1486,7 +1508,7 @@ child under the same `brain` folder and read by this same rule) has ended its ow
 last turn no later than the parent's last record. `TurnEnd.links` gives the set of
 parent-child tracking links read in an ended tree, so a caller can require two reads
 to agree on it as well as the last record. A tracking entry that isn't a
-link, a child whose record can't be read, a link that names a record already read
+link, a tracking folder that cannot be listed, a child whose record can't be read, a link that names a record already read
 and a last record with no time on either side each hold the turn; a module that
 calls it loads sessions with `interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an
 Antigravity record interface 9 gave as `other` now comes as `unmapped`, so a caller whose
@@ -1503,8 +1525,12 @@ Interface 13 is interface 12 with no new name: the number says Grok Build's and 
 Code's readers are right, so a module that keeps what they give loads sessions with
 `interface=13`. With it, a `records_since` on a file that ends on a held prompt is
 `complete`, an assistant message's `writer` is `model`, `session_of` names a Muse
-session's id, and a Muse header with no recorded `cwd` gives the workspace root. Every
-call of interface 7 behaves as it did for the other harnesses.
+session's id, and a Muse header with no recorded `cwd` gives the workspace root.
+Interface 15 is interface 13 with no new name: Antigravity's prompts, thoughts, answers,
+tool calls and tool outputs come as `message`, `tool_call` and `tool_result` records,
+where they came as `unmapped` or not at all, so a module that keeps what Antigravity's
+sessions say loads sessions with `interface=15`. Antigravity's requests are what they
+were. Every call of interface 7 behaves as it did for the other harnesses.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

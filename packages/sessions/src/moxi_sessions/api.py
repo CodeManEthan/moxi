@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 13, the module other Moxi modules import
+"""sessions' interfaces 2 to 13 and 15, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -31,6 +31,10 @@ Interface 13 is interface 12 with no new name: the number says Grok's and Muse's
 are right. A `records_since` on a file that ends on a held prompt is `complete`, an
 assistant message's writer is `model`, `session_of` names a Muse session, and a Muse
 header with no recorded `cwd` gives its workspace root.
+Interface 15 is interface 13 with no new name: an Antigravity prompt, answer, thought,
+tool call and tool output, which interface 13 gave as `unmapped` or not at all, come as
+`message`, `tool_call` and `tool_result` records, and a caller whose `kinds` names
+`unmapped` no longer gets them. Its requests are what they were.
 Every call of interface 7 behaves as it did for the other harnesses.
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
