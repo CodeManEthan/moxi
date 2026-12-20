@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- GitHub Copilot CLI launches on the `acp` target. It takes `model`, `effort` and the new
+  posture row `session_mode` (agent, plan, allow-all or autopilot). On a harness with an `acp`
+  mode in its catalog, a row that mode doesn't take is refused when you chose it.
 - Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
   workspace-write, agent or full-access mode through turns' shared ACP host.
 - `moxi launcher queue add` now refuses `fixer-in-queue` when a rounds fix job for the
@@ -20,6 +23,9 @@
   carries `cloud_notes_offered`, and `/api/cloud-start` takes `notes` and `own_notes`,
   refused `no-cloud-notes` where cloud can't take them.
 - A queue tick's reads of rounds share one read of each round for the whole pass.
+- A Claude launch whose settings name an `apiKeyHelper` is refused before anything is
+  written when its environment holds a credential that takes precedence over the helper.
+  A relaunch checks it before it ends its session, and the previews say it.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may
