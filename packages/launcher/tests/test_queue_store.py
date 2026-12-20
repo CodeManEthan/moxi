@@ -81,6 +81,29 @@ def test_a_notice_is_kept_once_and_marked_told(conn):
     assert queue_store.has_once(conn, "k1")
 
 
+def test_stage_jobs_reads_every_open_state_and_only_lately_ended_jobs(conn):
+    step = {"round_step": {"round": "site/fix", "stage": "B2", "step": "build",
+                           "role": "builder"}}
+    made = []
+    for state in (one for one in queue_store.STATES if one not in queue_store.ENDED):
+        job = add(conn, job_id=state, settings=step if state == "waiting" else {})
+        if state != "waiting":
+            job = queue_store.update(conn, job.seq, state=state)
+        made.append(job)
+    old = add(conn, job_id="old")
+    queue_store.update(conn, old.seq, state="done", at=at(1))
+    recent = add(conn, job_id="recent", settings=step)
+    queue_store.update(conn, recent.seq, state="failed", at=at(3))
+
+    rows = queue_store.stage_jobs(conn, at(2))
+
+    assert [row["job_id"] for row in rows] == [job.job_id for job in made] + ["recent"]
+    assert rows[0] == {"job_id": "waiting", "state": "waiting",
+                       "folder": "/work/site", "round": "site/fix", "stage": "B2",
+                       "step": "build", "ended_at": None}
+    assert rows[-1]["ended_at"] == at(3)
+
+
 def test_the_sweep_deletes_old_ended_jobs_and_keeps_their_end_on_a_binding(conn):
     old = add(conn, job_id="old")
     queue_store.update(conn, old.seq, state="failed", at=at(0))

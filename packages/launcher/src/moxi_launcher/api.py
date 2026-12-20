@@ -23,6 +23,7 @@
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
     usage_state_home() -> str | None        # interface 5: queue-observed usage store
     fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
+    stage_jobs(ended_since) -> tuple[dict, ...]  # interface 7: open and recent queue jobs
     stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
@@ -231,6 +232,7 @@ from . import live
 from . import names
 from . import parks
 from . import presets
+from . import queue_store
 from . import recycle
 from . import signin as signin_mod
 from . import slots
@@ -2153,6 +2155,48 @@ def _fork_point(conn: sqlite3.Connection, session_id: str) -> ForkPoint | None:
     return ForkPoint(row.fork_of, row.created_at)
 
 
+def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
+               env: Mapping[str, str] | None = None) -> tuple[dict[str, Any], ...]:
+    """Interface 7: every queue job that is open or ended after `ended_since`.
+
+    Each dictionary holds `job_id`, `state`, `folder`, `round`, `stage`, `step` and
+    `ended_at`. The last four are None where the job records no round step or has not
+    ended. Times are UTC ISO 8601 text as the queue stores them. Jobs stay in added
+    order.
+
+    This opens an existing launch log read-only, without migrating it or taking a lock
+    a queue writer waits for. It returns an empty tuple when there is no launch log or
+    its schema predates the queue. Raises `Busy` when the store is held past `timeout_s`,
+    `moxi.store.StoreTooNew` when a newer launcher wrote it, and other read errors as
+    they come.
+    """
+    db = store.path(env)
+    if not db.exists():
+        return ()
+    try:
+        conn = core_store.connect_read_only(db, timeout_s=timeout_s)
+    except core_store.StoreError:
+        if not db.exists():
+            return ()
+        raise
+    try:
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if version > len(store.STEPS):
+            raise core_store.StoreTooNew(str(db), version, len(store.STEPS))
+        has_queue = conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'queue_jobs'"
+        ).fetchone()
+        if has_queue is None:
+            return ()
+        return tuple(queue_store.stage_jobs(conn, ended_since))
+    except sqlite3.OperationalError as exc:
+        if store._busy(exc):
+            raise Busy(f"the launch log is busy: {exc}") from exc
+        raise
+    finally:
+        conn.close()
+
+
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
          stamps: Mapping[str, str] | None = None, request_id: str | None = None,
          brief: str | None = None, brief_file: str | None = None,
@@ -2390,6 +2434,7 @@ __all__ = [
     "session_roots",
     "settable_rows",
     "slots_here",
+    "stage_jobs",
     "stuck",
     "turn_result_path",
     "usage_state_home",
