@@ -552,12 +552,17 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
 
 def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
     """Whether the guards see every call of a harness that takes turns' hooks here."""
+    from .acp.profiles import NotInstalled
+    from .guards import GUARDS
+
     if profile.guard_check is not None:
         try:
             launch = _guard_launch(profile, settings)
             if (problem := profile.guard_check(launch)) is not None:
                 return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "fail", problem)
         except Exception as exc:  # noqa: BLE001 -- a doctor reports a failed check
+            if isinstance(exc, NotInstalled):
+                return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "off", str(exc))
             return moxi_doctor.Row(
                 MODULE, f"ACP {profile.name} guards", "fail",
                 f"the pre-launch guard check failed: {type(exc).__name__}: {exc}")
@@ -565,10 +570,12 @@ def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
     if here and profile.pre_tool_complete:
         systems = ", ".join({"darwin": "macOS", "linux": "Linux", "win32": "Windows"}
                             .get(system, system) for system in profile.hooks.systems)
+        question_mode = next(g for g in GUARDS if g.name == "question-mode")
+        unnamed = "" if question_mode.patterns(profile.name) else ", question mode among them,"
         detail = (f"turns' hooks judge every tool call, a subagent's and an MCP call "
                   f"included (proved on {systems}, {profile.title} {profile.tested}); "
                   f"a guard that "
-                  f"names no {profile.title} tool, question mode among them, doesn't "
+                  f"names no {profile.title} tool{unnamed} doesn't "
                   "cover it, and one that names only ACP kinds of call judges only what "
                   f"{profile.title} asks about; the launch names each one that is on")
     else:

@@ -30,7 +30,7 @@ from pathlib import Path
 from moxi_turns.codex_hooks import render_claude
 
 from .profiles import (HookLaunch, HookPath, HookUnplaced, Mcp, NotInstalled, ProcessLaunch,
-                       Profile)
+                       Profile, acp_command)
 
 
 #: The systems a deny was seen to stop every kind of call on.
@@ -64,6 +64,9 @@ _STAND_INS = frozenset({"copilot-shim", "copilotCli"})
 WORKFLOW_NOTE = ("a workflow's own script can run shell commands and write files without "
                  "Copilot sending a hook")
 UNCHECKED = "Managed settings and GitHub-side rollout flags are not checked"
+#: What a workflow's script can do with no hook sent, by the names Copilot's hooks give those
+#: tools, each with its ACP kind.
+SCRIPT_TOOLS = {"Bash": "execute", "Edit": "edit", "Write": "edit"}
 
 
 def _is_stand_in(found: str) -> bool:
@@ -158,21 +161,20 @@ def _settings(path: Path) -> tuple[Mapping[str, object] | None, str | None]:
 
 def _project_settings(cwd: str) -> Iterator[tuple[Path, Mapping[str, object] | None,
                                                    str | None]]:
-    """Only the project settings files Copilot reads, up to this repository's root."""
+    """Only the project settings files Copilot reads: those at the root of the repository
+    `cwd` is in, or of `cwd` itself outside one."""
     here = Path(cwd)
-    tree = [here, *here.parents]
-    root = next((n for n, one in enumerate(tree) if (one / ".git").exists()), 0)
-    for tree_dir in tree[:root + 1]:
-        for name in PROJECT_SETTINGS:
-            path = tree_dir / name
-            given, problem = _settings(path)
-            if given is not None or problem is not None:
-                yield path, given, problem
+    root = next((one for one in (here, *here.parents) if (one / ".git").exists()), here)
+    for name in PROJECT_SETTINGS:
+        path = root / name
+        given, problem = _settings(path)
+        if given is not None or problem is not None:
+            yield path, given, problem
 
 
 def hooks_off(cwd: str) -> Path | None:
-    """The project settings file that sets `disableAllHooks`, from `cwd` up to the root of
-    its git repository, or cannot be read as Copilot settings; else None."""
+    """The project settings file that sets `disableAllHooks`, or cannot be read as Copilot
+    settings; else None."""
     for path, given, problem in _project_settings(cwd):
         if problem is not None or given.get("disableAllHooks") is True:
             return path
@@ -311,42 +313,56 @@ def _experimental(env: Mapping[str, str]) -> tuple[Path, bool, str | None]:
     return path, bool(given is not None and given.get("experimental") is True and not off), problem
 
 
-def guard_gap(env: Mapping[str, str]) -> str | None:
+def _workflow_switch(env: Mapping[str, str], argv: tuple[str, ...] = (),
+                     ) -> tuple[str, str] | None:
+    """What turns workflow scripts on for a launch with these words, or might, and how to
+    turn it off; None when no switch turns sees does."""
+    path, on, problem = _experimental(env)
+    if problem is not None:
+        return problem, "fix or remove that file"
+    if on:
+        return (f"{path} sets experimental to true",
+                "set experimental to false, or set extensions.enabled to false")
+    if "EXTENSIONS" in {one.strip().upper()
+                        for one in env.get(FEATURE_FLAGS_ENV, "").split(",")}:
+        return (f"{FEATURE_FLAGS_ENV} enables EXTENSIONS",
+                f"remove EXTENSIONS from {FEATURE_FLAGS_ENV}")
+    if "--experimental" in argv:
+        return ("acp.commands for Copilot includes --experimental",
+                "remove --experimental from acp.commands.copilot")
+    return None
+
+
+def guard_gap(env: Mapping[str, str], argv: tuple[str, ...] = ()) -> str | None:
     """What the guards can't judge under the person's settings, or None."""
-    _path, on, problem = _experimental(env)
-    return problem or (WORKFLOW_NOTE if on else None)
+    switch = _workflow_switch(env, argv)
+    return None if switch is None else f"{switch[0]}; {WORKFLOW_NOTE}"
 
 
 def guard_check(launch: ProcessLaunch) -> str | None:
-    """Refuse a covered launch whose workflow scripts can run outside the hooks."""
-    covering = [entry.id for entry in launch.guards if getattr(entry, "step", None) == "call"]
-    if not covering:
+    """Refuse a launch whose workflow scripts can do, outside the hooks, what a guard that
+    is on covers: a shell command or a file write."""
+    covering = [entry.id for entry in launch.guards if entry.step == "call"
+                and any(entry.names(tool, kind) for tool, kind in SCRIPT_TOOLS.items())]
+    if not covering or (switch := _workflow_switch(launch.env, launch.argv)) is None:
         return None
-    path, on, problem = _experimental(launch.env)
-    place = way = None
-    if problem is not None:
-        place = problem
-        way = "fix or remove that file"
-    elif on:
-        place = f"{path} sets experimental to true"
-        way = "set experimental to false, or set extensions.enabled to false"
-    flags = {one.strip().upper() for one in launch.env.get(FEATURE_FLAGS_ENV, "").split(",")}
-    enabled = sorted(flags & {"EXTENSIONS"})
-    if place is None and enabled:
-        place = f"{FEATURE_FLAGS_ENV} enables {', '.join(enabled)}"
-        way = f"remove {' and '.join(enabled)} from {FEATURE_FLAGS_ENV}"
-    if place is None and "--experimental" in launch.argv:
-        place = "acp.commands for Copilot includes --experimental"
-        way = "remove --experimental from acp.commands.copilot"
-    if place is None:
-        return None
+    place, way = switch
     return (f"{', '.join(covering)} cannot cover Copilot workflow scripts: {place}; "
             f"{WORKFLOW_NOTE}; {way}")
 
 
+def _launch_words(env: Mapping[str, str]) -> tuple[str, ...]:
+    """The command a launch from here would run, or nothing where it can't be read: other
+    doctor rows say why."""
+    try:
+        return acp_command(PROFILE, env)
+    except Exception:  # noqa: BLE001 -- the profile's own row reports it
+        return ()
+
+
 def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
     """Copilot's own rows: (name, state, detail)."""
-    gap = guard_gap(env)
+    gap = guard_gap(env, _launch_words(env))
     workflow = gap or "Copilot's visible workflow switches are off"
     yield ("ACP copilot workflows", "warn" if gap else "ok",
            f"{workflow}; {UNCHECKED}")

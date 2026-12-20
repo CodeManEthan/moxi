@@ -91,10 +91,6 @@ class _HookServer(codex_hooks.IpcHookServer):
     def answer(self, params) -> dict:
         params = params if isinstance(params, dict) else {}
         given = params.get("input")
-        if params.get("event") == "PostToolUse" and isinstance(given, dict) \
-                and "tool_result" in given and "tool_response" not in given:
-            given = {**given, "tool_response": given["tool_result"]}
-            params = {**params, "input": given}
         sid = given.get("session_id") if isinstance(given, dict) else None
         mine = sid == self.harness.session_id or (
             isinstance(self.harness.profile.hooks, HookPath)
@@ -1275,8 +1271,7 @@ class AcpHost(Harness):
         if not isinstance(tool, str) or not tool:
             return {}
         given = frame.get("tool_input")
-        result = frame.get("tool_response") if "tool_response" in frame \
-            else frame.get("tool_result")
+        result = frame.get("tool_response")
         agent_id = frame.get("agent_id")
         text = self.endpoint.after_tool(
             tool,

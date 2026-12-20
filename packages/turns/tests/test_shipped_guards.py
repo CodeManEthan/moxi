@@ -84,7 +84,8 @@ def test_the_declarations_match_the_design():
     assert nested.deny == guards.NO_NESTED_AGENTS_DENY
     q = BY_NAME["question-mode"]
     assert (q.calls, q.who, q.wants, q.on_error, q.switch) == (
-        {"claude": ("AskUserQuestion",)}, "any", ("prompts",), "deny", "guards.question_mode")
+        {"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)}, "any",
+        ("prompts",), "deny", "guards.question_mode")
     assert q.judge == "moxi_turns.guards.question:judge"
     assert q.deadline_ms == 3000
     assert guards.LISTENERS == ((("prompt",), "moxi_turns.guards.question:on_prompt"),

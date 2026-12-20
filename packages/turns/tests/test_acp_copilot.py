@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -169,10 +170,18 @@ def test_project_settings_that_do_not_turn_hooks_off_are_ignored(tmp_path, text)
     (project / ".git").mkdir()
     settings.write_text(text)
     assert copilot.hooks_off(str(project)) is None
-    nested = project / "nested"
-    nested.mkdir()
-    (nested / "settings.json").write_text('{"disableAllHooks": true}')
-    assert copilot.hooks_off(str(nested)) is None
+
+
+def test_a_settings_file_below_the_repository_root_is_not_read(tmp_path):
+    (tmp_path / ".git").mkdir()
+    deep = tmp_path / "sub" / "deep"
+    for folder in (deep, deep.parent):
+        for name in copilot.PROJECT_SETTINGS:
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text('{"disableAllHooks": true}')
+    assert copilot.hooks_off(str(deep)) is None
+    (tmp_path / ".git").rmdir()
+    assert copilot.hooks_off(str(deep)) == deep / copilot.PROJECT_SETTINGS[0]
 
 
 def test_an_unreadable_project_settings_file_refuses_a_covered_launch(start, tmp_path):
@@ -218,6 +227,17 @@ def test_disabling_extensions_keeps_a_covered_launch(start, tmp_path):
     start(guard=DENY)
 
 
+def test_a_guard_on_no_shell_or_file_write_starts_beside_workflow_scripts(
+        start, tmp_path, capfd):
+    settings = tmp_path / "copilot" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text('{"experimental": true}')
+    start(guard=Guard(name="nested", calls={"copilot": ("Agent",)}, deny="no"))
+    assert copilot.WORKFLOW_NOTE in capfd.readouterr().err
+    with pytest.raises(ValueError, match="cannot cover Copilot workflow scripts"):
+        start(guard=Guard(name="shell", calls={"copilot": ("Bash",)}, deny="no"))
+
+
 def test_only_the_feature_flag_that_enables_workflows_refuses(start):
     with pytest.raises(ValueError, match=f"{copilot.FEATURE_FLAGS_ENV} enables EXTENSIONS"):
         start(guard=DENY, env={copilot.FEATURE_FLAGS_ENV: "EXTENSIONS"})
@@ -225,7 +245,8 @@ def test_only_the_feature_flag_that_enables_workflows_refuses(start):
 
 
 def test_the_acp_command_and_bad_settings_refuse_only_when_a_guard_covers(tmp_path):
-    entry = SimpleNamespace(id="t.writes", step="call")
+    entry = SimpleNamespace(id="t.writes", step="call",
+                            names=lambda tool, _kind=None: tool == "Write")
     launch = ProcessLaunch(argv=("copilot", "--acp", "--experimental"), cwd=str(tmp_path),
                            env={"COPILOT_HOME": str(tmp_path)}, guards=(entry,))
     assert "acp.commands" in copilot.guard_check(launch)
@@ -235,7 +256,8 @@ def test_the_acp_command_and_bad_settings_refuse_only_when_a_guard_covers(tmp_pa
 
 
 def test_the_doctor_uses_the_launch_refusals_words(tmp_path, monkeypatch):
-    entry = SimpleNamespace(id="t.writes", step="call")
+    entry = SimpleNamespace(id="t.writes", step="call",
+                            names=lambda tool, _kind=None: tool == "Write")
     launch = ProcessLaunch(argv=("copilot", "--acp", "--experimental"), cwd=str(tmp_path),
                            env={}, guards=(entry,))
     monkeypatch.setattr(doctor, "_guard_launch", lambda *_a, **_k: launch)
@@ -275,6 +297,25 @@ def test_post_tool_maps_copilots_result_and_subagent(start, monkeypatch):
                                 "tool_input": {"path": "w.txt"},
                                 "tool_response": {"ok": True}})]
     assert json.loads(reply["line"])["additionalContext"] == "remember this"
+
+
+def test_the_ping_carries_copilots_result_to_the_after_tool_rows(start, monkeypatch):
+    host, endpoint = start()
+    [one] = json.loads((host.endpoint.dir / copilot.PLUGIN / "hooks.json").read_text()
+                       )["hooks"]["PostToolUse"]
+    seen = []
+    monkeypatch.setattr(endpoint, "after_tool",
+                        lambda tool, **kw: seen.append((tool, kw)) or "remember this")
+    said = subprocess.run(
+        [one["exec"], *one["args"], "--io-tool", "Write"], capture_output=True, text=True,
+        timeout=30, check=True, input=json.dumps({
+            "hook_event_name": "PostToolUse", "session_id": host.session_id,
+            "tool_name": "Write", "tool_use_id": "u1", "tool_input": {"path": "w.txt"},
+            "tool_result": {"ok": True}}))
+    [(tool, given)] = seen
+    assert (tool, given["tool_input"], given["tool_response"]) == (
+        "Write", {"path": "w.txt"}, {"ok": True})
+    assert "remember this" in said.stdout
 
 
 def test_a_stop_follow_up_is_not_sent_after_the_hook_is_lost(start, monkeypatch):
@@ -409,6 +450,8 @@ def test_vs_codes_stand_in_is_passed_over_and_never_run(tmp_path, monkeypatch):
     monkeypatch.setattr(proc, "run", lambda *_a, **_k: pytest.fail("the stand-in was run"))
     row = next(r for r in doctor._acp_rows({}, []) if r.name == "ACP copilot")  # noqa: SLF001
     assert row.state == "off" and "stand-in" in row.detail
+    guards_row = doctor._acp_hook_guard_row(copilot.PROFILE, {})  # noqa: SLF001
+    assert guards_row.state == "off" and "stand-in" in guards_row.detail
 
 
 def test_a_token_goes_by_reference():
@@ -426,6 +469,26 @@ def test_the_doctor_rows_name_the_workflow_gap_and_the_variable(tmp_path):
     assert copilot.WORKFLOW_NOTE in rows["ACP copilot workflows"][1]
     assert copilot.UNCHECKED in rows["ACP copilot workflows"][1]
     assert "COPILOT_ALLOW_ALL" in rows["ACP copilot asking"][1]
+
+
+def test_the_workflow_row_reads_every_switch_the_launch_check_reads(tmp_path, monkeypatch):
+    def row(env=None):
+        return next(copilot.doctor_rows({"COPILOT_HOME": str(tmp_path), **(env or {})}))
+
+    assert row()[1] == "ok"
+    _, state, said = row({copilot.FEATURE_FLAGS_ENV: "extensions"})
+    assert state == "warn" and f"{copilot.FEATURE_FLAGS_ENV} enables EXTENSIONS" in said
+    monkeypatch.setattr(copilot, "acp_command",
+                        lambda _profile, _env: ("copilot", "--acp", "--experimental"))
+    _, state, said = row()
+    assert state == "warn" and "acp.commands for Copilot includes --experimental" in said
+
+
+def test_the_doctor_says_question_mode_covers_copilot(tmp_path, monkeypatch):
+    launch = ProcessLaunch(argv=("copilot", "--acp"), cwd=str(tmp_path), env={}, guards=())
+    monkeypatch.setattr(doctor, "_guard_launch", lambda *_a, **_k: launch)
+    row = doctor._acp_hook_guard_row(copilot.PROFILE)  # noqa: SLF001
+    assert row.state == "ok" and "question mode" not in row.detail
 
 
 def test_the_removal_guard_speaks_for_copilot():
