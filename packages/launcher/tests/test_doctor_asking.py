@@ -84,10 +84,13 @@ def test_every_value_the_doctor_knows_is_tested_here():
         ("claude", ("permissions", "defaultMode"), "dontAsk"),
         ("claude", ("permissions", "defaultMode"), "manual"),
         ("claude", ("permissions", "defaultMode"), "plan"),
+        ("codex", ("approvals_reviewer",), "user"),
         ("codex", ("default_permissions",), ":read-only"),
         ("codex", ("sandbox_mode",), "read-only"),
+        ("grok", ("ui", "approval_mode"), "ask"),
         ("grok", ("ui", "permission_mode"), "ask"),
         ("grok", ("ui", "permission_mode"), "default"),
+        ("grok", ("ui", "yolo"), False),
         ("muse", ("permissions", "default_profile"), ":ask-me"),
         ("muse", ("permissions", "default_profile"), ":auto-review"),
         ("muse", ("permissions", "default_profile"), ":read-only"),
@@ -220,6 +223,26 @@ def test_grok_legacy_modes_that_turn_asking_off_warn(tmp_path, text, key):
     saved_file(tmp_path, "grok", text)
     row = row_of(tmp_path, "grok")
     assert row.state == "warn" and key in row.detail
+
+
+@pytest.mark.parametrize(("harness", "text", "key"), [
+    ("codex", 'approvals_reviewer = "user"\n', "approvals_reviewer"),
+    ("grok", "[ui]\nyolo = false\n", "ui.yolo"),
+    ("grok", '[ui]\napproval_mode = "ask"\n', "ui.approval_mode"),
+    ("grok", '[ui]\nyolo = false\napproval_mode = "ask"\n', "ui.yolo"),
+])
+def test_a_second_key_that_keeps_asking_is_ok(tmp_path, harness, text, key):
+    saved_file(tmp_path, harness, text)
+    row = row_of(tmp_path, harness)
+    assert row.state == "ok" and key in row.detail
+
+
+@pytest.mark.parametrize(("value", "state"), [("always-approve", "warn"),
+                                              ("sometimes", "off")])
+def test_grok_yolo_off_does_not_hide_the_other_legacy_key(tmp_path, value, state):
+    saved_file(tmp_path, "grok", f'[ui]\nyolo = false\napproval_mode = "{value}"\n')
+    row = row_of(tmp_path, "grok")
+    assert row.state == state and f'ui.approval_mode = "{value}"' in row.detail
 
 
 def test_grok_permission_mode_precedes_legacy_modes(tmp_path):

@@ -260,7 +260,8 @@ in a folder you haven't trusted (in a trusted one it is Codex's own default). Co
 `approvals_reviewer = "auto_review"` lets a model answer an approval in your place.
 `approval_policy = "never"` gets no warning: it refuses what Codex would have asked about.
 Grok's `permission_mode` takes precedence over its older `yolo` and `approval_mode` keys,
-and Grok also reads Claude Code's saved default mode. Grok's `auto` is already its default
+and Grok also reads Claude Code's saved default mode. Which of the two older keys wins
+isn't confirmed, so `approval_mode = "always-approve"` warns beside `yolo = false` too. Grok's `auto` is already its default
 in a terminal window; it lets calls run unasked in `grok -p` and `grok agent`.
 A file that doesn't read warns too, and a value nobody has tried says so. The doctor reads
 only the folder its own environment names, writes nothing, and opens no sign-in file. It

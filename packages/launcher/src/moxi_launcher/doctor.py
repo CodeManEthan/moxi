@@ -132,7 +132,9 @@ def _muse_settings(env: Mapping[str, str]) -> Path:
 @dataclass(frozen=True)
 class SavedSetting:
     """One saved setting. Settings in the same `group` are fallbacks in their listed
-    order; a setting in another group has an independent effect on asking."""
+    order; a setting in another group has an independent effect on asking. A value in
+    `reads_on` leaves its group open, so the next fallback is read beside it: whether
+    that value wins over the fallback isn't confirmed."""
 
     key: tuple[str, ...]
     unasked: tuple[object, ...]
@@ -143,6 +145,7 @@ class SavedSetting:
     load: Callable[[str], object] | None = None
     still_asks: Mapping[str, tuple[object, ...]] | None = None
     effects: Mapping[object, str] | None = None
+    reads_on: tuple[object, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -189,8 +192,8 @@ SAVED = (
                 before=(SavedSetting(("default_permissions",),
                                      (":danger-full-access", ":workspace"),
                                      (":read-only",), None),),
-                after=(SavedSetting(("approvals_reviewer",), ("auto_review",), (), None,
-                                    group="reviewer"),)),
+                after=(SavedSetting(("approvals_reviewer",), ("auto_review",), ("user",),
+                                    None, group="reviewer"),)),
     SavedAsking("grok", ("ui", "permission_mode"), _in_own_dir("grok", "config.toml"),
                 tomllib.loads,
                 unasked=("always-approve", "auto", "bypassPermissions"),
@@ -200,9 +203,10 @@ SAVED = (
                 effects={"auto": "which lets calls run unasked in grok -p and grok "
                                   "agent; auto is already Grok Build's default in a "
                                   "terminal window"},
-                after=(SavedSetting(("ui", "yolo"), (True,), (), put_back=False),
+                after=(SavedSetting(("ui", "yolo"), (True,), (False,), put_back=False,
+                                    reads_on=(False,)),
                        SavedSetting(("ui", "approval_mode"), ("always-approve",),
-                                    (), "ask"),
+                                    ("ask",), "ask"),
                        SavedSetting(("permissions", "defaultMode"),
                                     ("bypassPermissions",),
                                     (), "default",
@@ -274,7 +278,8 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
                 break
             value = value[part]
         else:
-            claimed.add(setting.group)
+            if value not in setting.reads_on:
+                claimed.add(setting.group)
             key = ".".join(setting.key)
             holds = f"{file} sets {key} = {json.dumps(value, default=str)}"
             still_asks = () if setting.still_asks is None else setting.still_asks.get(system, ())
