@@ -1,0 +1,82 @@
+{
+ "tip": "8862db5c1b889d3b634faaf517be06dd82629f3c",
+ "base": "2c7af1fe2d726e522c03b4cb5e2c558415111c86",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 2c7af1fe2d726e522c03b4cb5e2c558415111c86",
+ "exit": 1,
+ "packages": {
+  "repo": "failed",
+  "rounds": "passed"
+ },
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in fallback mode, page shows 'hooks run from scripts in its hooks folder' / hooks-folder shims instead of git-config hook entries",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_committer_index.py::test_the_pieces_run_on_a_committer_commit",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in shim fallback mode, post-commit piece demo/watch not run beside the user's own post-commit hook",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in fallback mode, page shows 'hooks run from scripts in its hooks folder' / hooks-folder shims instead of git-config hook entries",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in shim fallback mode, so no hook.moxi-repo-commit-msg.command config entry exists to unset",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in shim fallback mode, so no hook.moxi-repo-commit-msg.command config entry exists to unset",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in fallback mode, page shows 'hooks run from scripts in its hooks folder' / hooks-folder shims instead of git-config hook entries",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in fallback mode, page shows 'hooks run from scripts in its hooks folder' / hooks-folder shims instead of git-config hook entries",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in fallback mode, page shows 'hooks run from scripts in its hooks folder' / hooks-folder shims instead of git-config hook entries",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in fallback mode, page shows 'hooks run from scripts in its hooks folder' / hooks-folder shims instead of git-config hook entries",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in fallback mode, page shows 'hooks run from scripts in its hooks folder' / hooks-folder shims instead of git-config hook entries",
+   "rerun": "not run"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54: repo in fallback mode, page shows 'hooks run from scripts in its hooks folder' / hooks-folder shims instead of git-config hook entries",
+   "rerun": "not run"
+  }
+ ],
+ "duration_s": 1140,
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy, 403 api.launchpad.net); all 11 repo failures are old-git fallback mode, not rerun per instructions, so repo reads failed. All static steps passed; browser tests ran (preinstalled Chromium 1243 symlinked as 1248); npm ci ok; rounds 7798 passed."
+}
