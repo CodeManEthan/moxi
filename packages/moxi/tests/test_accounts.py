@@ -117,8 +117,8 @@ def test_default_home_is_the_shipped_dir_whatever_this_process_s_variable_says(
      "row 1 has harness opencode: its home variable does not separate transcripts and "
      "sign-in"),
     ([row("one", "default", harness="grok")], "its home variable does not separate"),
-    ([row("one", "default", harness="copilot")],
-     "row 1 has harness 'copilot', which Moxi does not ship"),
+    ([row("one", "default", harness="kilo")],
+     "row 1 has harness 'kilo', which Moxi does not ship"),
     ([row("one", "default", default=True), row("two", "~/x", default=True)],
      "row 2 sets a second default for claude"),
     ([row("one", "default"), row("two", "~/x")],

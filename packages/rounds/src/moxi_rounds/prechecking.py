@@ -13,9 +13,10 @@ read and to append:
    `precheck_run` and `settings`; the build's merge-base with its target holds the
    commit `precheck_from` names, where the table names one (`applies`); the worktree
    was made on this machine, is there, has the build's branch checked out and holds
-   nothing uncommitted; its scratch folder is there. The tip `T` and the merge-base `B`
-   of `T` and the target's head are read then, with every `precheck.ran` of the stage's
-   current build at `T` under `B`.
+   nothing uncommitted; its recorded scratch folder is there or, when absent, is
+   recreated empty with its marker. The tip `T` and the merge-base `B` of `T` and the
+   target's head are read then, with every `precheck.ran` of the stage's current build
+   at `T` under `B`.
 2. With the lock released: the `settings` command runs in the worktree, stdin closed,
    under the table's `precheck_timeout_s`, else `SETTINGS_TIMEOUT_S`, and its last
    line, a JSON object, makes the settings and their fingerprint with this machine's
@@ -281,6 +282,7 @@ class _Look:
     recorded: list[dict] = field(default_factory=list)
     passing: tuple[dict, ...] | None = None
     root: Path | None = None
+    scratch_line: str = ""
 
 
 @dataclass(frozen=True)
@@ -398,6 +400,11 @@ def _look(view, *, name: str, stage: str, settings, again: str) -> _Look:
     if not commissioned.get("worktree") or not worktree.is_dir():
         found.unmet.append(Unmet(f"the worktree {worktree} of {stage} is not there", show))
         return found
+    from . import commissioning
+
+    found.scratch_line = commissioning._restore_scratch(
+        commissioned, scratch, name=name, stage=stage, repo=build.repo,
+        branch=build.branch, again=again)
     if not commissioned.get("scratch") or not scratch.is_dir():
         found.unmet.append(Unmet(
             f"the scratch folder {scratch} of {stage}, where a part's output goes, is not "
@@ -561,7 +568,9 @@ def _event(view, before: _Look, result: _Result, *, name: str, stage: str, asked
         made = Ran(name=name, stage=stage, commit=before.tip, exit_code=code,
                    part=found.get("part") if found else None,
                    owed=_owed(found),
-                   detached=bool(found and found.get("detached")), lines=tuple(lines),
+                   detached=bool(found and found.get("detached")),
+                   lines=tuple(([before.scratch_line] if before.scratch_line else [])
+                               + lines),
                    said=last_line(result.stderr), output=result.output,
                    entry=found.get("entry") if found and isinstance(
                        found.get("entry"), dict) else {}, **more)

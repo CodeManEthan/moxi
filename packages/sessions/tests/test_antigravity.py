@@ -114,64 +114,102 @@ def test_a_conversation_with_no_tracking_file_says_so_and_the_read_goes_on(tmp_p
     assert got[-1].raw_kind == antigravity.TRACKING_NONE and got[-1].linked is None
 
 
-def test_tracking_files_give_their_records_as_linked(tmp_path):
+def _subagents_dir(conversation_dir):
+    subagents_dir = conversation_dir / ".system_generated" / "subagents"
+    subagents_dir.mkdir(parents=True, exist_ok=True)
+    return subagents_dir
+
+
+def test_tracking_links_name_each_child_by_its_file_and_read_no_content(tmp_path):
     conversation_dir, _path = _conversation(tmp_path, ENTRIES)
-    (conversation_dir / "subagents").mkdir()
-    (conversation_dir / "subagents" / "Subagent-Tracking.jsonl").write_text(
-        json.dumps({"type": "SUBAGENT", "childConversationId": "child-1",
-                    "status": "RUNNING", "prompt": SECRET}) + "\n"
-        + "not json\n")
-    (conversation_dir / "subagents.jsonl").write_text(
-        json.dumps({"conversation_id": "child-2", "created_at": "2026-12-01T01:02:06Z"})
-        + "\n")
-    (conversation_dir / "notes.jsonl").write_text(json.dumps({"type": "OTHER"}) + "\n")
-    (conversation_dir / "subagent.txt").write_text(json.dumps({"type": "OTHER"}) + "\n")
+    subagents_dir = _subagents_dir(conversation_dir)
+    (subagents_dir / "child-1.json").write_text(SECRET)
+    (subagents_dir / "Child-2.JSON").write_text(SECRET)
+    found = antigravity.tracking_links(conversation_dir)
+    assert [entry.child_id for entry in found.links] == ["Child-2", "child-1"]
+    assert found.files == [".system_generated/subagents/Child-2.JSON",
+                           ".system_generated/subagents/child-1.json"]
+    assert found.holds == []
     with records(_source(tmp_path)) as read:
         linked = [r for r in read if r.kind == "unmapped" and r.linked]
-    assert [(r.linked, r.raw_kind, r.at["line"]) for r in linked] == [
-        ("subagents.jsonl", "", 1),
-        ("subagents/Subagent-Tracking.jsonl", "SUBAGENT", 1),
-        ("subagents/Subagent-Tracking.jsonl", "", 2)]
-    assert linked[0].meta == {"conversation_id": "child-2",
-                              "created_at": "2026-12-01T01:02:06Z"}
-    assert linked[1].meta == {"childConversationId": "child-1", "status": "RUNNING"}
-    assert "prompt" in linked[1].keys and linked[2].keys == ()
+    assert [(r.linked, dict(r.meta)) for r in linked] == [
+        (".system_generated/subagents/Child-2.JSON", {"childConversationId": "Child-2"}),
+        (".system_generated/subagents/child-1.json", {"childConversationId": "child-1"})]
+    assert all(r.keys == () for r in linked)
     assert SECRET not in json.dumps([to_json(r) for r in linked])
 
 
-def test_tracking_files_two_levels_down_or_through_a_symlink_are_not_read(tmp_path):
+def test_tracking_entries_that_arent_links_are_records_with_no_id(tmp_path):
     conversation_dir, _path = _conversation(tmp_path, ENTRIES)
-    deep = conversation_dir / "a" / "b"
-    deep.mkdir(parents=True)
-    (deep / "subagent.jsonl").write_text(json.dumps({"type": "X"}) + "\n")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "subagent.jsonl").write_text(json.dumps({"type": "X"}) + "\n")
+    subagents_dir = _subagents_dir(conversation_dir)
+    (subagents_dir / "...json").write_text("")
+    (subagents_dir / "x.json").mkdir()
+    (subagents_dir / "child-1.json.tmp").write_text("")
+    (subagents_dir / "notes.json-old").write_text("")
+    (subagents_dir / "x.json5").write_text("")
+    (subagents_dir / "x.jsonl").write_text("")
+    (subagents_dir / "x.json~").write_text("")
+    (subagents_dir / ".DS_Store").write_text("")
+    (subagents_dir / "notes.txt").write_text("")
+    found = antigravity.tracking_links(conversation_dir)
+    assert [entry.name for entry in found.holds] == ["...json", "child-1.json.tmp", "x.json"]
+    assert found.links == []
+    with records(_source(tmp_path)) as read:
+        linked = [r for r in read if r.kind == "unmapped" and r.linked]
+    assert [r.linked for r in linked] == [entry.linked for entry in found.holds]
+    assert all(dict(r.meta) == {} for r in linked)
+
+
+def test_tracking_a_symlink_named_json_is_not_a_link(tmp_path):
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+    subagents_dir = _subagents_dir(conversation_dir)
+    outside = tmp_path / "outside.json"
+    outside.write_text("")
     try:
-        os.symlink(outside, conversation_dir / "linked", target_is_directory=True)
-        os.symlink(outside / "subagent.jsonl", conversation_dir / "subagent-link.jsonl")
+        os.symlink(outside, subagents_dir / "child-9.json")
     except (OSError, NotImplementedError):
         pytest.skip("this system makes no symlink here")
-    found = antigravity.tracking_files(conversation_dir)
-    assert (found.files, found.skipped) == ([], 0)
+    found = antigravity.tracking_links(conversation_dir)
+    assert found.links == []
+    assert [entry.name for entry in found.holds] == ["child-9.json"]
 
 
-def test_tracking_files_past_the_caps_are_counted_not_read(tmp_path, monkeypatch):
+def test_tracking_files_elsewhere_or_with_old_names_are_ignored(tmp_path):
     conversation_dir, _path = _conversation(tmp_path, ENTRIES)
-    for n in range(3):
-        line = json.dumps({"type": "X"}) + "\n"
-        (conversation_dir / f"subagent-{n}.jsonl").write_text(line)
-    monkeypatch.setattr(antigravity, "TRACKING_FILES_MAX", 2)
+    (conversation_dir / "subagents.jsonl").write_text(json.dumps({"type": "X"}) + "\n")
+    deep = _subagents_dir(conversation_dir) / "deeper"
+    deep.mkdir()
+    (deep / "child-1.json").write_text("")
+    found = antigravity.tracking_links(conversation_dir)
+    assert found.entries == []
+
+
+def test_tracking_links_have_no_cap_but_the_reads_display_does(tmp_path):
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+    subagents_dir = _subagents_dir(conversation_dir)
+    for n in range(70):
+        (subagents_dir / f"child-{n:02}.json").write_text("")
+    found = antigravity.tracking_links(conversation_dir)
+    assert len(found.links) == 70
     with records(_source(tmp_path)) as read:
         got = [r for r in read if r.kind == "unmapped"]
-    assert [r.linked for r in got if r.linked] == ["subagent-0.jsonl", "subagent-1.jsonl"]
+    linked = [r for r in got if r.linked]
+    assert len(linked) == antigravity.TRACKING_FILES_MAX
     assert got[-1].raw_kind == antigravity.TRACKING_SKIPPED
-    assert got[-1].meta == {"files": 1}
+    assert got[-1].meta == {"files": 6}
+
+
+def test_an_empty_subagents_dir_says_none(tmp_path):
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+    _subagents_dir(conversation_dir)
+    with records(_source(tmp_path)) as read:
+        got = list(read)
+    assert got[-1].raw_kind == antigravity.TRACKING_NONE
 
 
 def test_only_a_whole_forward_read_reads_the_tracking_files(tmp_path):
     conversation_dir, _path = _conversation(tmp_path, ENTRIES)
-    (conversation_dir / "subagent.jsonl").write_text(json.dumps({"type": "X"}) + "\n")
+    _subagents_dir(conversation_dir).joinpath("child-1.json").write_text("")
     source = _source(tmp_path)
     with records(source, kinds={"request"}) as read:
         assert [r.kind for r in read] == ["request"]
@@ -184,14 +222,12 @@ def test_only_a_whole_forward_read_reads_the_tracking_files(tmp_path):
 
 def test_the_json_read_carries_the_rows_and_no_text(tmp_path):
     conversation_dir, _path = _conversation(tmp_path, ENTRIES)
-    (conversation_dir / "subagent.jsonl").write_text(
-        json.dumps({"type": "SUBAGENT", "conversationId": "child-1", "task": SECRET})
-        + "\n")
+    _subagents_dir(conversation_dir).joinpath("child-1.json").write_text(SECRET)
     shown = whole(_source(tmp_path))
     rows = list(shown.rows)
     unmapped = [row for row in rows if row["kind"] == "unmapped"]
     assert unmapped[0]["raw_kind"] == "USER_INPUT" and "content" in unmapped[0]["keys"]
-    assert unmapped[-1]["linked"] == "subagent.jsonl"
-    assert unmapped[-1]["meta"] == {"conversationId": "child-1"}
+    assert unmapped[-1]["linked"] == ".system_generated/subagents/child-1.json"
+    assert unmapped[-1]["meta"] == {"childConversationId": "child-1"}
     assert SECRET not in json.dumps(rows)
     assert view_row(Unmapped(harness=ANTIGRAVITY))["linked"] is None

@@ -88,12 +88,17 @@ Every harness's lines and rows map into the same eleven kinds of record:
   gives its key name in `keys` only), and
   `linked`, the subagent tracking file it came from. No content, tool input or tool
   output reaches it. A whole forward read (`records`, `moxi sessions read --all`) also
-  reads the conversation's subagent tracking files: the `.jsonl` files in its own
-  `brain/<id>` folder or one folder below whose name holds `subagent`, the transcript
-  aside, no symlink followed, at most 64 files and 8 MiB in all (a record of type
-  `subagent_tracking_skipped` counts the rest); with none, one record of type
-  `subagent_tracking_none` says so. A reverse read, a window and `records_since` read no
-  tracking file.
+  lists the conversation's subagent tracking files: the regular files directly in
+  `brain/<id>/.system_generated/subagents/` whose name ends in `.json`, in name order,
+  no file's content read. Each is one `unmapped` record whose `linked` names the file
+  and whose `meta` holds the child's conversation id as `childConversationId`, when
+  its stem is 1 to 64 ASCII letters, digits, `-` or `_`; an entry that isn't such a
+  link (a symlink or non-file named `*.json`, a stem outside that form, or a
+  regular `*.json.*` atomic-write temp) is one record with its name and no id, and
+  any other name is ignored. At most 64 of these records are
+  given (a record of type `subagent_tracking_skipped` counts the rest, a cap on
+  this read only); with none, one record of type `subagent_tracking_none` says so.
+  A reverse read, a window and `records_since` read no tracking file.
 
 A `skill_load` is one harness skill mechanism firing for one skill. Sessions gives each
 mechanism's own name, folder, id, turn, agent, time and outcome. It gives a failed load
@@ -134,7 +139,8 @@ each message or thought chunk to one `message`, a tool start to `tool_call`, a c
 or failed tool update to `tool_result`, compaction updates to `marker`, and each
 `turn_completed` to a turn-end `marker` carrying the input, cache-read, cache-write,
 output and reasoning token counts Grok wrote. It holds a prompt and any lines after it
-until the next update names the prompt's turn. `summary.json` supplies the session's
+until the next update names the prompt's turn. An answer or a thought is the model's own
+message; a prompt's submitter is unknown. `summary.json` supplies the session's
 title, folder, start and whether Grok says it was headless.
 
 Muse Code's `session.jsonl` is a stream of envelopes. A user intent becomes the
@@ -142,7 +148,9 @@ prompt of its turn, held until the run's started line names that turn; run event
 assistant and reasoning `message`s, `tool_call`s, `tool_result`s, turn markers and one
 `request` per model completion, carrying the input, cache-read, cache-write, output and
 reasoning token counts Muse wrote (its `cached_tokens` is not mapped: it duplicates
-the cache-read count). A session name Muse made itself is the header's title. The
+the cache-read count). An answer or a thought is the model's own message; a prompt's
+submitter is unknown. A session name Muse made itself is the header's title. Its folder is
+the `cwd` its route facts record, or else the workspace root in its metadata. The
 mapping was checked against Muse Code 1.4.25 (`muse.CHECKED_VERSIONS`).
 
 Pi keeps one JSONL file per session, `<time>_<session id>.jsonl`, in one of two layouts:
@@ -236,7 +244,10 @@ from one snapshot of the source:
   sessions stores nothing; the caller keeps the cursor. A cursor it cannot trust starts
   the read over, and says so. A Claude batch also names the prompt ids its lines moved
   the turn to (`prompt_ids`), a prompt that drew no request included, whatever kinds it
-  keeps.
+  keeps. `complete` says the call read every complete line the file holds. A Grok Build or
+  Muse Code prompt whose turn hasn't started is left out of a complete batch, and the
+  cursor points at it, so it comes with its turn from a later call; `max_bytes` doesn't
+  stop a call while a prompt is held.
 - `window` reads the last few turns, and pages back from there.
 
 A read that cannot open or read its source raises `Unreadable`, never an empty read. A
@@ -985,6 +996,34 @@ subagent thread each open at their own id; on its page the head names its parent
 as a link to the parent's page, and the header's `Parent session` is a link there too. A
 session the list holds opens its own page, one thread of what happened in it and around it.
 
+**Live chat and requests.** With turns installed, `Waiting on you` stands above the list
+and each session page. It shows every open permission request and question from turns.
+Where turns can match the request's session id to a live row, the id links to that
+session; a child interaction with no row keeps its id as plain text. Permission requests
+show every option the agent supplied, including an `always` option. Questions use the
+agent's flat object schema for string, number, boolean and enum fields, with Answer,
+Decline and Cancel request.
+
+A main session's page puts turns' live chat before sessions' stored transcript. Chat
+items stay in creation order when a later update changes a tool call or interaction.
+The composer has Send. While a turn is open, it also has Next turn, Interrupt and Cancel;
+Send steers when the session offers `steer`, Next turn queues the message, and Interrupt
+cancels before it queues. A session that offers `turn-end` also has Release for its
+current turn. Cancel comes first. The note under them says that Release ends Moxi's wait
+but does not stop the agent's work. Mode, model and thought pickers show the options the
+agent supplied and set them through turns.
+
+The page draws only the acts the live row's capabilities offer. Without turns it draws
+no waiting list or live chat. On the phone, the Sessions page shows only `Waiting on
+you` and, at a session's address, that session's live chat; the session list and the
+stored transcript are not shown there, and no sessions read reaches the phone (its one
+gateway read, `/api/phone`, returns only the shape version). turns' gateway supplies
+the chat and open requests. Where the gateway has confirmed acts mounted, answers go
+through its confirmed answer route and the page then reads the answer's status back.
+Otherwise the page says that requests can be shown but answered only at the desk, and
+it shows no answer controls. turns has already applied the gateway's redaction marks
+to tool input; sessions does not redact it again.
+
 With launcher installed, the page lists the sessions launcher runs now beside it, in the
 running group's order: at 900 px and wider as a `Running` column at the left, narrower as
 a `Session` picker above the head. Each names the launch and where it runs (`builder-1
@@ -1259,9 +1298,10 @@ sends.
   `projects_detail`, projects' own sentence when `projects` is null. Neither refuses the
   read.
 
-Sessions' page server only reads. A session's page also holds two other modules' blocks
-that act, comms' message box and rounds' answers, which send through their own modules;
-without them nothing on the page writes. It sends no tool call's input and no tool's
+Sessions' own page server only reads harness records. The live chat, option and interaction
+controls call turns' page server, which owns those acts. A session's page also holds
+comms' message box and rounds' answers; those blocks send through their own modules.
+It sends no stored tool call's input and no stored tool's
 output, and sends at most 64 KiB of any one message, saying when it cut one. It reads a session when it is shown and
 when you ask it to, and the list as said above; the page server runs nothing in the
 background. Without the extra, nothing of
@@ -1279,15 +1319,11 @@ read is not drawn: no empty place, no zero and no greyed control stands in for i
   session.
 - The template a running session was started from: it needs more of launcher's read of
   what it launched than `/api/running` gives.
-- A session that waits for an answer: it needs turns to say when a session asks you
-  something.
 - Cost, the number of prompts and the context's size on a row of the list (a session's
   page has them): they need usage's figures read for every row, and the count of prompts
   on `/api/list`'s rows.
 - A time zone and a clock of your choice for the page's times: it needs a setting in the
   core. Times are written as the shell writes them.
-- The phone: the shell's phone view does not offer this page. It needs sessions' reads
-  opened to the phone.
 
 ## In the Claude apps
 
@@ -1388,7 +1424,7 @@ id or text read.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
-[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.11/packages/connector/docs/security.md).
+[docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.12/packages/connector/docs/security.md).
 Read it before you turn the tools on.
 
 ## Install
@@ -1421,7 +1457,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 12. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 13. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1442,8 +1478,16 @@ by its kind, Grok Build's `grok` mapper module and `testing.GrokSession`, and
 decide when it must read every source again. A module that calls them loads sessions
 with `interface=8`. Interface 9 is interface 8 plus `turn_end(harness, *, opening,
 since, root=None)` and `TurnEnd`, which say whether an Antigravity session's last turn
-has ended from its own transcript; a module that calls it loads sessions with
-`interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an
+has ended from its own transcript; a turn counts as ended only when its last record
+is a final answer, no background command it started is still to come back, and every
+subagent its tracking files name (the listing above, read fresh with no cap, each
+child under the same `brain` folder and read by this same rule) has ended its own
+last turn no later than the parent's last record. `TurnEnd.links` gives the set of
+parent-child tracking links read in an ended tree, so a caller can require two reads
+to agree on it as well as the last record. A tracking entry that isn't a
+link, a child whose record can't be read, a link that names a record already read
+and a last record with no time on either side each hold the turn; a module that
+calls it loads sessions with `interface=9`. Interface 10 is interface 9 plus the `unmapped` kind (`Unmapped`): an
 Antigravity record interface 9 gave as `other` now comes as `unmapped`, so a caller whose
 `kinds` names `other` no longer gets it, and one that names `unmapped` does; a module that
 reads it loads sessions with `interface=10`. Interface 11 is interface 10 plus Muse
@@ -1453,8 +1497,13 @@ cut list, `make_cut_list`, `CutListMade`, `find_markers`, `MarkerHits` and `Mark
 (see [The cut list](#the-cut-list)), and `named_under` (see [The roots a call
 reaches](#the-roots-a-call-reaches)); a module that calls them loads sessions with
 `interface=12`. `HELD_IN` has a sixth kind, `cut`, which a root has only while
-`cut_list` is set (see [Reading through the list](#reading-through-the-list)). Every call
-of interface 7 behaves as it did.
+`cut_list` is set (see [Reading through the list](#reading-through-the-list)).
+Interface 13 is interface 12 with no new name: the number says Grok Build's and Muse
+Code's readers are right, so a module that keeps what they give loads sessions with
+`interface=13`. With it, a `records_since` on a file that ends on a held prompt is
+`complete`, an assistant message's `writer` is `model`, `session_of` names a Muse
+session's id, and a Muse header with no recorded `cwd` gives the workspace root. Every
+call of interface 7 behaves as it did for the other harnesses.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
@@ -1476,4 +1525,4 @@ counts as part of it. It changes text, so a caller that redacts runs it as
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.11/packages/sessions/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-sessions-v0.2.12/packages/sessions/LICENSE).

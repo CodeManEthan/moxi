@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-18)
+
 - credentials gains `moxi-connector-key`: a Moxi connector bearer key, `moxi_ck_` and 43
   URL-safe characters, as `moxi connector key` prints it. Callers that judge with
   credentials now refuse one, and memory and chat redact it. This changes rule data

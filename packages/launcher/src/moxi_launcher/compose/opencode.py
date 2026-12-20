@@ -78,6 +78,14 @@ posture line), which turns names in OpenCode's `instructions`. `interactive`
 and `run` can't carry them: a seat with instructions there is refused
 (`NotCarried`), naming the host as the way.
 
+**Keep-warm and recycle on expiry.** `keep_warm` on and `recycle_on_expiry` set
+need turns' host and no window (`refuse_cache_rows`): outside host mode nothing
+asks about the session, and in a window turns can't see a half-typed prompt, so
+it holds every act; both are refused (`NotCarried`) there. A host launch grants
+turns `clear` or `compact` as `recycle_on_expiry` names (`common.commands`).
+Where the launch names a model that a row it sets can never act on, by cache's
+lifetime for it, one warning line says so and the launch goes on (`lifetime_line`).
+
 **What no mode carries yet.** A `skills` keep-list maps to
 `permission.skill`, denying every name and allowing each kept name. A resume
 (`Context.resume`) or a fork (`Context.fork_of`) goes through the host's
@@ -94,6 +102,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+
+from moxi import modules
 
 from .. import catalog, skills
 from . import common
@@ -130,6 +140,77 @@ class NeedsAgent(catalog.Refused):
         super().__init__(row, f"{row} sets a setting of the launch's agent, and no "
                               "agent row names one",
                          "set agent too, or leave " + row + " out")
+
+
+def cache_rows_set(values: Mapping[str, object]) -> tuple[str, ...]:
+    """The cache-timer rows `values` turns on: `keep_warm` on, `recycle_on_expiry` other
+    than off."""
+    rows = []
+    if values.get("keep_warm") == "on":
+        rows.append("keep_warm")
+    if values.get("recycle_on_expiry") not in (None, "", "off"):
+        rows.append("recycle_on_expiry")
+    return tuple(rows)
+
+
+def refuse_cache_rows(values: Mapping[str, object], mode: str, target: str) -> None:
+    """Refuse (`NotCarried`) `keep_warm` on or `recycle_on_expiry` set where neither can
+    act: outside host mode no turns session exists to ask about, and in a window (a
+    terminal or slot target) turns holds every clear, compact and nudge, since OpenCode's
+    window can't show what is typed in its prompt."""
+    rows = cache_rows_set(values)
+    if not rows:
+        return
+    row = rows[0]
+    if mode != "host":
+        raise NotCarried(row, f"an OpenCode launch in {mode} mode can't take {row}: "
+                         "only turns' OpenCode host gives the launcher a session to "
+                         "keep warm or recycle",
+                         f"install moxi-turns with its OpenCode host, or leave {row} out")
+    if target != "headless":
+        raise NotCarried(row, f"an OpenCode launch with a window can't take {row}: "
+                         "OpenCode's window doesn't show Moxi a half-typed prompt, so "
+                         "turns would hold every clear, compact and nudge there",
+                         f"launch it headless, or leave {row} out")
+
+
+def lifetime_line(values: Mapping[str, object]) -> str | None:
+    """One warning line for a launch whose `model` a cache-timer row it sets can never act
+    on, by cache's lifetime for that model (`lifetime_s`), or None. With no lifetime, or on
+    a free model, no row acts; on a lifetime that leaves keep-warm no window, `keep_warm`
+    and `recycle_on_expiry` compact don't, and clear does. None too when the launch names
+    no model, or cache can't say."""
+    rows = cache_rows_set(values)
+    model = str(values.get("model") or "")
+    provider, _, name = model.partition("/")
+    if not rows or not provider or not name:
+        return None
+    try:
+        found = modules.load("cache", interface=1)
+        if not found.ok:
+            return None
+        seconds = found.api.lifetime_s(HARNESS, provider, name)
+    except Exception:  # noqa: BLE001  (a cache that can't say warns of nothing)
+        return None
+    if seconds is None:
+        why = ("cache has no lifetime for that model (a [[lifetime]] row in cache's "
+               "config adds one)")
+    elif seconds == 0:
+        why = "the model is free, so cache counts no lifetime for it"
+    else:
+        from .. import keepwarm
+
+        if not keepwarm.no_window(seconds):
+            return None
+        if values.get("recycle_on_expiry") == "clear":
+            rows = tuple(row for row in rows if row != "recycle_on_expiry")
+        if not rows:
+            return None
+        why = (f"its cache lasts {seconds} s, and acting before it expires needs more "
+               f"than {keepwarm.SHUT_S:g} s")
+    named = " and ".join("recycle_on_expiry compact"
+                         if row == "recycle_on_expiry" and seconds else row for row in rows)
+    return f"{named} can't act on {model}: {why}"
 
 
 def comms_identity(values: Mapping[str, object], ctx: Context) -> str | None:
@@ -293,6 +374,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     has_instructions = bool(ctx.instructions and ctx.instructions.strip()) \
         or catalog.is_set(values.get("instructions")) \
         or catalog.is_set(values.get("instructions_file"))
+    refuse_cache_rows(values, mode, target)
+    line = lifetime_line(values)
+    if line is not None:
+        warnings.append(line)
     if has_instructions and not host:
         raise NotCarried("instructions", "an OpenCode launch in this mode takes no "
                          "standing instructions", "launch under turns' OpenCode "
@@ -311,7 +396,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     fit = catalog.fit(HARNESS, mode, {**values, "cwd": cwd}, ctx.chosen)
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_wrapper_flags(HARNESS, identity, extra)
-    catalog.refuse_passthrough(HARNESS, extra, mode)
+    catalog.refuse_passthrough(HARNESS, extra, mode,
+                               off_posture=bool(values.get("off_posture")))
     if host and extra and not identity:
         raise NotCarried(catalog.EXTRA,
                          "an OpenCode launch under turns' host takes no flags "
@@ -384,7 +470,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         prompt, first = text, None
     if not host and "turns" in ctx.modules:
         warnings.append(HOST_WARNING)
-    env = common.stamps(ctx.request_id, turns=host, options=ctx.options(values))
+    env = common.stamps(ctx.request_id, turns=host, granted=common.commands(values),
+                        options=ctx.options(values))
     if control is not None:
         env.update(control.env)
     if not host:
@@ -416,8 +503,11 @@ __all__ = [
     "ORDER",
     "NeedsAgent",
     "NotCarried",
+    "cache_rows_set",
     "comms_identity",
     "compose",
     "config_object",
+    "lifetime_line",
     "mode_of",
+    "refuse_cache_rows",
 ]

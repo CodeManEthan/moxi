@@ -18,7 +18,7 @@ WEB = Path(__file__).parents[1] / "web" / "src" / "harnesses.ts"
 def test_the_lists_name_the_harnesses_usage_has_readers_for():
     assert harnesses.SESSIONS == ("claude", "codex", "opencode", "muse", "grok",
                                   "antigravity", "pi")
-    assert harnesses.LIMITS == ("claude", "codex", "muse", "grok")
+    assert harnesses.LIMITS == ("claude", "codex", "muse", "grok", "antigravity")
 
 
 def test_every_list_in_usage_is_one_of_the_two():

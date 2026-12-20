@@ -46,22 +46,49 @@ each with why. `--name` is the
 launcher's own row, the session's name (below); it used to be passed on to the harness
 with a warning, which for Claude Code set its display name. Claude Code still shows the
 name you give, and Codex, which has no name flag, is no longer handed it. A flag the
-catalog does not know is passed on to the harness, last on its argv, after one warning
-line; the words after `--` are passed on as given. A passed-on flag that would set a row
+catalog does not know is refused as one Moxi does not know, unless the launch adds
+`--off-posture`; then it is passed on, last on its argv, and the launch prints and
+records it as one Moxi does not know. Every passed-on word must be a flag, or a value whose place the harness documents;
+a bare word is refused before the launch is recorded or started. Use `--brief` for a
+prompt. Moxi applies the same rule to words typed in a terminal, supplied by Home, or
+stored in `[defaults]` and presets because it cannot reliably tell who typed a terminal
+command; a brief always reaches the agent as text. For a command-line prompt, the
+refusal prints the launch again with the text moved to `--brief` when that rewrite is
+unambiguous. A passed-on flag that would set a row
 the launcher owns (the session id, a resume) or a permission row is refused, so the
 permission check always sees it. So is one that sets what a permission row sets another
 way: Claude's `--dangerously-skip-permissions` and a `--settings` JSON string with a
 `permissions` mode, allow or deny list; Codex's
 `--dangerously-bypass-approvals-and-sandbox` and `--approve-for-me` (and their hidden
 aliases `--yolo` and `--not-so-yolo`), and a config override (passed on, or a `--config`
-item) keyed `sandbox_mode` or `approval_policy`. An inline `settings` row is checked the
-same way as a passed-on `--settings` JSON object. A settings file, or a Codex profile, is
-not checked: what it sets is up to you. (A Claude launch that writes a settings file of
-its own reads yours and merges it in: every launch while compaction is off, the default,
-and a bypass slot launch always; see below.)
+item) keyed `sandbox_mode` or `approval_policy`. Settings are judged key by key, in a
+text as in a file, given in the `settings` row or passed on: a key that sets what a
+permission row sets is refused always, a key Moxi knows passes, and a key Moxi cannot
+judge passes only with `--off-posture` and is printed and recorded as such. A passed-on
+`--settings` is judged the same way; it is not a separate way to give settings. The
+`settings` row follows that key-by-key judgment: known harmless content needs no extra
+consent, while unknown or unreadable content needs `--off-posture`, from `[defaults]` as
+from anywhere else. Codex's `profile` and `search`
+rows are posture rows, so setting one off its default needs `--off-posture` unless
+it is your own `[defaults]` value. A launch reads its settings file once, a relative name
+from the launch's own folder, and what it read is what is judged and what Claude is
+given, in the launcher's own run file. Claude never gets the file you
+named, so a later change to that file changes nothing for the launch.
+Where there is no launch yet (`presets check`, saving a preset, a rotation entry, `queue
+add`), a settings text is judged, and so is a file named by its whole path or under `~`
+that is there to read. Any other file is judged at the launch, and the check says so.
+A relaunch, resume or fork reads the file again from the launch's folder: settings with a
+key Moxi cannot judge are kept, and named, and settings that now set what a permission row
+sets are left out, with a warning.
+
+Each flag Moxi passes on without `--off-posture` has its reason on record: it was tried
+with a scripted model and calls were still asked about, its help says that it only denies,
+narrows, names or logs something, or its help says nothing of asking. A flag with no such
+reason is one Moxi cannot judge.
 
 Claude presets can set `settings` to a settings file or inline JSON and
-`strict_mcp_config = true` to load only the servers named by their `mcp_config` row. A
+`strict_mcp_config = true` to load only the servers named by their `mcp_config` row;
+the launch applies the same key-by-key judgment to that value. A
 `~` in a settings file's name is expanded for Claude. A launch gives its settings once: a
 `settings` row together with a passed-on `--settings` (in `extra_flags` or after `--`) is
 refused, since Claude reads only one of them. Antigravity's `settings` row has the same
@@ -265,11 +292,14 @@ refused. On Windows, where `muse` is the batch file
 `muse.cmd`, a terminal launch with a brief is refused (`batch-prompt`): launch it
 headless, or in the terminal without a brief. Muse has no folder flag: it works in the
 folder it starts in. `META_API_KEY` is taken out of every Muse launch's environment and
-of the doctor's help runs, so a run bills your Muse subscription. A passed-on
+of the doctor's help runs, so a run bills your Muse subscription. A person with only a
+Meta API key cannot use Muse over ACP through Moxi; Muse must also have an account sign-in.
+A passed-on
 `--contributor-mode off`, or a `-c`/`--config` key that starts with `contributor`, is
 refused: contributor mode stays as you set it in Muse, and `--contributor-mode on`
 passes on. Muse's approval and sandbox are posture rows (`approval_mode`,
-`permission_profile`, `disable_approval`, `disable_sandbox`, `sandbox_network`), so a
+`approval_judge`, `permission_profile`, `disable_approval`, `disable_sandbox`,
+`sandbox_network`), so a
 launch that sets one off its default needs `--off-posture`; `--yolo` and a `-c` key that
 starts with `permissions.`, `approval` or `sandbox` are refused when passed on, as the
 posture rows they stand in for. The `config` row (`--config KEY=VALUE`, repeatable; a
@@ -366,7 +396,10 @@ under turns' Codex host, with no window, wherever the host can start (turns' `co
 extra installed), so turns reaches it and a steer can go into its turn: the host takes no
 prompt, so the launch's deliverer sends the brief as its first turn, waits for that turn
 to end, records how it ended, and ends the host. Where the host can't start it is
-`codex exec`, and the launch says so in a warning line; `presets check` warns of a
+`codex exec`, and the launch says so in a warning line. On Windows the host can't start
+yet, so with turns' `codex` extra installed a Codex launch in this terminal, or one with a
+comms identity, fails there; a headless one with an identity can still say it started, and
+the error is in its run log. `presets check` warns of a
 rotation entry whose `limit.wrap_marks` can't reach its runs (`wrap-unreachable`). With a
 comms identity it runs comms' wrapper instead (below). `--target slot` starts the session in a tmux slot, and needs
 the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a launch with
@@ -380,6 +413,33 @@ then fails included, records a
 `fork --json` and in the page server's answer for that launch (`/api/launches?request=`). Where
 slots' `max_slots` cap is reached, slots refuses the new slot and the launch ends
 `failed`, `no-free-slot`, exit 3, with slots' words naming the setting.
+
+**The ACP target.** `--target acp` is one more way in, beside the terminal, headless and
+slot launches, which stay as they are. It starts turns' ACP host
+(`moxi-turns-acp-host`) detached, under a waiter as a headless launch is, and the host
+runs the agent turns' ACP profile names for the harness and serves the session's
+endpoint. It needs turns, and a turns that has an ACP profile for the harness; a profile
+with no command, or a harness turns' settings move to ACP v2, is refused before the
+launch's row is written. The seat's identity block, its instructions and its start
+posture go in the host's instructions file; the brief or handoff is sent as the first
+turn once the session is ready, and a launch that is not ready in time is ended and its
+row fails. The agent names the session id, so the launch learns it at ready (source
+`acp`) rather than minting one, and turns finds the session by the host's process for
+any harness. Resume, exit, steer and the wrap-up reach such a launch whatever the
+harness's own traits say; a resume passes the stored id to the host, and is refused
+only when the profile offers neither resume nor load. A model, flags passed on, a fork
+and a comms name are refused on this target for now, never dropped: the host takes no
+flag for them yet. A harness with an `acp` mode in its catalog (OpenCode, Copilot and
+Muse) has its other rows checked against it: one you chose that the mode doesn't take is
+refused, and one that is only a default is left out and recorded on the launch.
+OpenCode's takes none of its rows but the directory; with `compaction.enabled` off, it
+also turns OpenCode's automatic compaction off. turns refuses an OpenCode ACP
+launch before anything starts when a call-step guard that is on covers one of OpenCode's own
+tools and turns' OpenCode plugin won't load in it; turns' README has the rule. The first
+launch after the plugin is placed can take a minute or more. Muse's takes `trust_cwd`,
+`disable_request_user_input` and `session_mode`, a posture row that says when Muse asks
+before a tool runs; left at its default, Muse
+asks on request, or keeps a stricter mode you set in Muse yourself.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in
@@ -475,11 +535,9 @@ default, there is no line.
   session reads it and then waits.
 - `go`: nobody is waiting at this session to direct it. The agent starts on its brief at
   once and carries it through. A `go` launch with no brief, brief file or handoff would
-  sit idle, so `preview` and `run` refuse it (`posture-brief`). On a launch that binds no
-  comms identity, words typed after `--` on the command line count too, whatever they
-  are: they go last on the harness's argv. Nothing else passed on counts: not an unknown
-  flag typed before `--`, not `extra_flags` from a preset or `[defaults]`, so a `go` launch from Home's box needs
-  a brief, a brief file or a handoff. A relaunch launches its row again and is not checked. A resumed session does
+  sit idle, so `preview` and `run` refuse it (`posture-brief`). Passed-on words never
+  count as its first turn; give a brief, a brief file or a handoff. A relaunch launches
+  its row again. A resumed session does
   not wake itself either, so a resume of a `go` launch needs a brief (`--brief` or
   `--brief-file`), and is refused without one (`posture-brief`). That holds for the
   session a `go` launch was relaunched into too: a resume reads the posture the launch was
@@ -937,8 +995,16 @@ the reason changes.
 immediately when there is no running or queued firing; otherwise it queues the prompt,
 then steers it into the running child's turn under its own heading. A prompt that waits
 past the earlier child's end starts a new child; a reply never starts one. The child's
-first turn says that later prompts, replies and asks may arrive this way. A child harness
-turns cannot steer is refused `not-yet`. `refire` has no effect with
+first turn says that later prompts, replies and asks may arrive this way. A prompt
+you typed, steered in, ends with a line saying it is a new question to search for and
+cover in the final report, and the feeder asks turns to start the child's `run_limit_s`
+again from that moment. turns does so for a Claude Code or Pi child in a session of its
+own that reports to its parent, and not for a Codex child, a child run headless on a
+Claude host, or one whose parent session still runs an older turns; its README lists the
+cases. Replies, asks and the deliveries `own-and-deliveries` admits get neither. With an
+installed turns older than interface 8 the prompt is steered in without the line, the
+limit runs on, and the feeder's log says so.
+A child harness turns cannot steer is refused `not-yet`. `refire` has no effect with
 `lifetime = "with-parent"`, whose later firings already become later turns;
 `presets check` warns about that pairing.
 
@@ -1226,8 +1292,9 @@ endpoint as `unchecked`, or `passed` if its check passed first. A `with-parent` 
 default lifetime) lives until its parent's session ends: a later firing finds it running
 and hands it the brief through turns as its next turn. A child that reports to its
 parent gets it carrying the new invocation, so its report duty moves to that invocation
-when the turn starts and the earlier one runs to its own end; a child that reports to no
-one owes no report and takes the brief as a plain turn. A child whose endpoint can't be reached is ended and launched anew,
+when the turn starts and the earlier one runs to its own end; a fork child that reports
+to no one owes no report and takes the brief under the same launcher header as its first
+turn. A child whose endpoint can't be reached is ended and launched anew,
 and a hand-in turns refuses ends the firing `launch-failed`. A caller's child with no
 parent can't live with one and is refused `child-no-parent`. Each end runs `moxi
 launcher end-child`: the child's granted sender is revoked, then the session exits
@@ -1545,6 +1612,24 @@ A relaunch that can't go ahead (the session never goes quiet within
 `relaunch.wait_s`, the slot can't be held) leaves the session alone and tells it so in
 one turn.
 
+A person who opened the last turn has `relaunch.person_s` (2 minutes) from its end to read
+the answer, however long the turn ran. turns can't tell a person's turn from one the
+harness opened itself, so a turn no delivery opened counts as a person's. Any turn after
+the one the agent asked in calls the relaunch off: a message, a person's prompt, or the
+completion notice of a background shell or a subagent. The handoff doesn't know of it, so
+the run ends `changed` (`later-turn`) with the session left as it was, and the session is
+told to bring its handoff up to date and run the command again. That note waits until no
+turn is open, for up to `relaunch.wait_s`, and isn't sent once the agent has asked again, so
+it never calls off the next relaunch. The note of a relaunch that gave up waiting goes at
+once: it can call off one that the agent asked for in the turn still open then, once. An
+agent that gets one message after another may have to ask more than once.
+
+Two gaps are left, both when the session's turns endpoint is replaced while the turn the
+agent asked in is still open. If that turn ends before the new endpoint is up, the next turn
+is taken for the one the agent asked in and doesn't call the relaunch off. If the new
+endpoint is read before it has taken the open turn over, the relaunch is called off without
+need, and the agent asks again.
+
 Before it touches the session, a relaunch checks that its own launch, on the model it
 comes back on, would be accepted now: at the arm, at a director's call, again in the job
 just before the exit, and in a repair before it launches. The session's own comms name
@@ -1858,7 +1943,11 @@ launcher never clears or compacts a session at a context limit.
   context passes the launch's `warn_at` mark, the agent is told it may relaunch itself
   with a handoff. The line opens "This launch lets you recycle yourself", rides on
   usage's notice as one line, and comes at every rise past the mark: after a compaction,
-  the next rise past it is told again. A launch's self relaunch is accepted only where
+  the next rise past it is told again. When the launch log is busy, or the answer comes
+  too late for that tool call, the line comes on its own with a later tool call or the
+  next prompt, and usage's log says so if it is lost. An endpoint that runs an
+  older launcher than the one that last moved the launch log on still tells its session: it
+  reads the log without writing it, and logs both schema versions once. A launch's self relaunch is accepted only where
   it is set to `relaunch` and its session can recycle itself: a Claude launch in a slot,
   where slots run, not in a scratch folder, with a handoff folder (with notes installed,
   a notes directory for its folder). It is told only where it is also warned at a mark,
@@ -1944,10 +2033,22 @@ makes. `--dry-run` takes its reads and writes nothing, and prints each session's
 the quiet ends as a run would end them, `blocked` with its word, or `would-clear`,
 `would-compact` or `would-nudge` where a run would act. Each exits 1 when a verdict is
 `blocked`, `failed` or `unconfirmed`.
-Keep-warm and recycle on expiry are offered for Claude Code sessions wherever turns and
-cache are installed.
+Keep-warm and recycle on expiry are offered wherever turns and cache are installed, on
+each harness whose sessions cache's timer asks about: cache's `TIMED_HARNESSES`, or
+Claude Code alone with a cache that names none. On OpenCode the launcher reads each
+session's cache with the database and default agent model turns' live OpenCode host
+reports, and grants the host `clear` or `compact` as `recycle_on_expiry` names. An
+OpenCode launch outside turns' host refuses both rows, as nothing asks about its session
+there, and so does one with a window (a terminal or slot target): OpenCode's window
+doesn't show Moxi a half-typed prompt, so turns would hold every clear, compact and
+nudge. A clear never acts on an OpenCode read whose code is `changed` (the next request
+runs on a model picked in the window, whose cache is the session's own); it ends quietly
+`changed`. An OpenCode launch that names its `model` gets one warning line, and goes on,
+when a row it sets can never act on that model: cache has no lifetime for it (a
+`[[lifetime]]` row in cache's config adds one), it is free, or its cache lasts 360 s or
+less, which leaves `keep_warm` and `compact` no window.
 
-**What a timer ask writes.** cache's timer asks about every Claude session it times,
+**What a timer ask writes.** cache's timer asks about every session it times,
 launched or not, and the launcher decides from its launch log whether the session is one
 of its launches and whether that launch wants the act. Each ask writes its verdict line,
 `session <id>: <line>`, into its own output file, whose tail cache copies into its
@@ -1973,7 +2074,7 @@ quiet ones included, for a proof or a diagnosis:
 **What keep-warm costs.** Each nudge is a turn: the session reads its whole cached
 context and writes a short reply. It comes about once per cache lifetime while the
 session waits (every 45 to 54 minutes on an hour lifetime), up to the cap in a row.
-cache's timer asks about every Claude session it times, launched or not, shortly before
+cache's timer asks about every session it times, launched or not, shortly before
 its cache would go cold: at most 5 short `moxi-launcher-job keep-warm` runs per idle
 stretch on an hour lifetime, each ending at its read of the launch log, quietly, when no
 launch holds the session or its launch is off.
@@ -2451,8 +2552,9 @@ first turn has ended, turns counts no agent it started still running (a subagent
 Codex a background terminal; an unread count holds it too), and the session reads quiet;
 a held exit is tried again every 30 seconds. A plain harness's run is read from the harness's own record through sessions
 instead: the waiter exits it only when two reads 30 seconds apart both show its last
-turn ended, with no background command still to come back and the same last record. A
-plain run whose record can't be read that way, and a row with no start time, are read
+turn ended, with no background command still to come back and the same last record and
+tracking links. A plain run whose record can't be read that way, and a row with no start
+time, are read
 not at all and run to their wall clock. With `--keep-open` it stays open until someone ends it (the person or the agent
 in it, `moxi launcher exit-session`, or `queue remove --end`), and so does a slot run
 turns can't reach. Its wall-clock bound ends it either way, and a kept-open run that wrote
@@ -2482,11 +2584,18 @@ the folders of the jobs it deletes. A folder that can't be made fails that job
 `handoff-folder`. The first line is read as UTF-8, with or without a byte-order mark. The
 first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
+It also says what done means: `state: done` once this job's own brief is carried out (a
+check is done once its report is written, whatever it found; what it leaves open is for
+whoever asked for it), and `state: left` only for work the job's own brief still asks of
+it, which a fresh run could pick up. A run that carries the last run's hand-off is also
+told that if the last run already finished the job's brief, whatever its hand-off says, it
+writes `state: done` and returns.
 For Antigravity, the destination's folder is also passed once as `--add-dir`, so agy can
 write the file without asking about a path outside its worktree.
 `blocked` fails and is told before any exit-status outcome; `left` continues after a
 completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
-from runs that made no commit fail `hand-off-loop`. A run's commits are those on the
+from runs that made no commit fail `hand-off-loop`, and the notice names the three
+hand-off files, so a lead reads them first. A run's commits are those on the
 first-parent line from the HEAD it started on to the HEAD it ended on in the job's
 folder, read when it ends. A run that made one or more breaks the row, as a hand-off the
 queue asked for does, so a sliced build that commits a slice per run never loops; a run
@@ -2524,8 +2633,9 @@ commit it; for a build slice the unit is the whole slice, so if it can't be fini
 before the queue stop, commit nothing. Commit once means once in that run: when an earlier
 run of the job already committed, it makes a new commit on top and never amends or rebases
 the earlier run's commit, because rewriting the job's history fails it. The run writes
-`state: done` when the work is finished, or `state: left` with done, left and where when
-the stop ends it with work left. Its stop is the queue's: the launch stamps the mark
+`state: done` when the job's own brief is carried out (a check once its report is
+written), or `state: left` with done, left and where when the stop ends it with work its
+own brief still asks of it. Its stop is the queue's: the launch stamps the mark
 (`MOXI_USAGE_STOP_AT`), the way out `queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own
 absolute hand-off file (`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no
 `recycle_at_limit = relaunch`. When the marked job belongs to a round, the launch also
@@ -3591,7 +3701,7 @@ Set with `moxi config set launcher <key> <value>`:
   exit is asked again within the grace (a headless child is left to end on its own); once
   the grace is over, its recorded process tree is ended. A newer firing launches nothing beside an earlier child that still runs.
 - `relaunch.person_s` (120): how recently a person's use of the pane, or a turn no
-  delivery opened, holds an act.
+  delivery opened, holds an act. A self relaunch counts such a turn from its end.
 - `relaunch.dialog_s` (60): how long a relaunch or an exit waits at the exit dialog.
 - `relaunch.name_wait_s` (15): how long a relaunch waits for the old session's comms name
   to be let go.

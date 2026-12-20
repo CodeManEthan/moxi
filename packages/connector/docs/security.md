@@ -15,6 +15,12 @@ key, none in the config file, and none written to disk or to the log. A process 
 user can also go around the sign-in by writing the grants file; "Processes of your own
 user" below says what that means.
 
+To learn whether an app names the chat making a call, the call log adds bounded fields to
+one request row for each new set of request header names and top-level `_meta` field
+names of a signed-in request. It records no value. Names get the log's cleaning and length
+cap; one with a part that looks like a session id or token is counted and left out. At most
+20 sets are written in one connector run.
+
 A code is 8 characters (40 bits), works once, and lives 5 minutes. At most 3 live at once.
 A sign-in in progress takes 5 wrong codes before it is dropped. After 20 wrong codes across
 every sign-in in 10 minutes, every live code is dropped and the call log gets a
@@ -350,7 +356,10 @@ Alongside the identifier, `startup` may take the calling chat's Claude Code sess
 connector checks its form (`session_` or `cse_` and 16 to 64 letters and digits, from at
 most 200 characters), stores nothing itself, and hands an id that passes to each module
 that takes one; comms keeps it as the chat's address, so agents' mail can start a turn
-there. The id never reaches the call log, the answer or any page. The tool stays marked
+there. `startup` then says, in a fixed line, what comms' file already shows of that id:
+that it works, was refused before, can't be rung without the `claude` command or isn't
+tested yet. It starts no turn to find out. The
+id never reaches the call log, the answer or any page. The tool stays marked
 read-only: a tool the app asks about before every call can't start a session that runs
 unattended, and the write is the caller's own address, the same id writing the same
 address. "What a chat can write, and what reaches later chats unasked" below names the write and what

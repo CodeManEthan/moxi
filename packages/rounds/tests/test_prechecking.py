@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shlex
+import shutil
 import sys
 import textwrap
 from pathlib import Path
@@ -192,6 +193,33 @@ def test_a_part_runs_in_the_worktree_and_its_result_is_recorded(build, kit, repo
     assert "the part's own line" in output.read_text()
     assert done.recorded == event and done.owed == 1
     assert done.lines == ("moxi-dev precheck: the part's own line",)
+
+
+def test_a_missing_scratch_dir_is_recreated_and_the_part_runs(build, kit, capsys):
+    _path, _tree, made = build
+    marker = places.read_marker(made.scratch / places.SCRATCH_MARKER)
+    shutil.rmtree(made.scratch)
+
+    assert main(["precheck", ROUND, "B1"]) == 0
+
+    restored = places.read_marker(made.scratch / places.SCRATCH_MARKER)
+    assert restored is not None and marker is not None and restored.build == marker.build
+    assert restored.names(round=ROUND, stage="B1", repo="proj-a", branch="work")
+    assert sorted(one.name for one in made.scratch.iterdir()) == [
+        places.SCRATCH_MARKER, "precheck-1.log"]
+    assert (f"the scratch folder {made.scratch} of B1 was missing; made it again, empty. "
+            "rounds removes it when the build ends; never remove it yourself"
+            in capsys.readouterr().out)
+
+
+def test_a_missing_worktree_still_refuses(build, kit):
+    path, _tree, made = build
+    shutil.rmtree(made.worktree)
+
+    said = refused(path)
+
+    assert f"the worktree {made.worktree} of B1 is not there" in said
+    assert kit.calls() == []
 
 
 def test_a_part_asked_for_fills_part_and_each_run_writes_a_new_output_file(build, kit):

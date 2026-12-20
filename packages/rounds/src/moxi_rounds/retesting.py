@@ -27,6 +27,9 @@ PASSED = "passed"
 FAILED = "failed"
 SKIPPED = "skipped"
 
+#: What `read_report` says of a report no run wrote.
+MISSING = "missing"
+
 FAILS_MAIN = "fails at main"
 FLAKY_MAIN = "flaky at main"
 PASSES_MAIN = "passes at main"
@@ -116,7 +119,7 @@ def read_report(path: Path, tests: Sequence[str]) -> tuple[dict[str, str | None]
     try:
         root = ET.parse(path).getroot()
     except FileNotFoundError:
-        return empty, "missing"
+        return empty, MISSING
     except (OSError, ET.ParseError, ValueError):
         return empty, "unreadable"
     by_key: dict[tuple[str, str], list[str]] = {}
@@ -226,6 +229,7 @@ __all__ = [
     "FAILED",
     "FAILS_MAIN",
     "FLAKY_MAIN",
+    "MISSING",
     "NOT_AT_MAIN",
     "NOT_REPRODUCED",
     "PASSED",

@@ -281,7 +281,7 @@ def test_rows_needing_a_module_outside_links_are_left_out(work):
 
 def test_passed_on_flags_follow_the_rows(work):
     got = compose.compose(values(work, target="terminal",
-                                 extra_flags=["--verbose"]), ctx())
+                                 extra_flags=["--verbose"], off_posture=True), ctx())
     assert got.argv[-1] == "--verbose"
 
 
@@ -628,7 +628,7 @@ def test_compaction_off_composes_a_modes_control_and_drops_the_warning(
         monkeypatch, work, toy):
     with_control(monkeypatch, toy, interactive=TOY_CONTROL)
     got = compose.compose(values(work, target="terminal",
-                                 **{catalog.EXTRA: ["--verbose"]}),
+                                 off_posture=True, **{catalog.EXTRA: ["--verbose"]}),
                           ctx(compaction_enabled=False))
     # The control's words follow the rows and come before the flags passed on.
     assert list(got.argv) == ["toy", "--permission-mode", "default", "--cwd", str(work),

@@ -188,7 +188,16 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode", "pi")
+HARNESSES = (
+    "antigravity",
+    "claude",
+    "codex",
+    "copilot",
+    "grok",
+    "muse",
+    "opencode",
+    "pi",
+)
 
 
 class _FromFiles(Mapping):
@@ -255,6 +264,26 @@ POSTURE_FLAGS = {
     "muse": {"--yolo": "disable_approval"},
     "opencode": {"--dangerously-skip-permissions": "auto_approve",
                  "--yolo": "auto_approve"},
+}
+#: Passed-on flags the launcher cannot judge: what one does depends on content supplied
+#: with it, on what the person's own configuration holds, or on something its help speaks
+#: of and nobody has tried. Such a flag passes only where the launch allows words the
+#: launcher cannot judge, and each one it lets through is named with that reason.
+UNJUDGED_FLAGS = {
+    "claude": {
+        "--agents", "--plugin-url", "--print", "--restricted", "--safe-mode",
+        "--setting-sources", "-p",
+    },
+    "codex": {
+        "--dangerously-bypass-hook-trust", "--disable", "--enable", "--ignore-rules",
+        "--ignore-user-config", "--search", "--trust",
+    },
+    "grok": {
+        "--agents", "--tools",
+    },
+    "muse": {
+        "--agents", "--enable-shell-tool",
+    },
 }
 #: Flags a launch never passes on, though the harness's command takes them, per harness,
 #: each with what to do instead; `HELD_OWNERS` names whose flags they are. Of turns'
@@ -341,6 +370,330 @@ OPENCODE_YARGS_ALIASES = {
     "v": "version",
 }
 
+#: How a flag with no catalog row takes values when it is passed on. Each entry was
+#: read from the installed command's help and checked against its parser. An absent flag
+#: stays unknown: the pass-through walk never guesses that it takes a value. Copilot and
+#: Pi have no entries because neither command was installed for the check.
+PASSTHROUGH_FLAG_CLASSES = {
+    "claude": {
+        "--agents": "one",
+        "--allow-account-switch": "none",
+        "--allow-dangerously-skip-permissions": "none",
+        "--append-system-prompt": "one",
+        "--autocompact": "one",
+        "--ax-screen-reader": "none",
+        "--background": "none",
+        "--bare": "none",
+        "--betas": "several",
+        "--bg": "none",
+        "--brief": "none",
+        "--chrome": "none",
+        "--cloud": "optional",
+        "--continue": "none",
+        "--dangerously-skip-permissions": "none",
+        "--debug": "optional",
+        "--debug-file": "one",
+        "--desktop": "none",
+        "--disable-slash-commands": "none",
+        "--environment": "one",
+        "--exclude-dynamic-system-prompt-sections": "none",
+        "--fallback-model": "one",
+        "--file": "several",
+        "--fork-session": "none",
+        "--forward-subagent-text": "none",
+        "--from-pr": "optional",
+        "--help": "none",
+        "--ide": "none",
+        "--include-hook-events": "none",
+        "--include-partial-messages": "none",
+        "--input-format": "one",
+        "--json-schema": "one",
+        "--no-chrome": "none",
+        "--no-session-persistence": "none",
+        "--output-format": "one",
+        "--permission-prompts": "one",
+        "--plugin-url": "one",
+        "--print": "none",
+        "--prompt-suggestions": "optional",
+        "--remote-control-session-name-prefix": "one",
+        "--replay-user-messages": "none",
+        "--restricted": "none",
+        "--safe-mode": "none",
+        "--setting-sources": "one",
+        "--system-prompt": "one",
+        "--system-prompt-snapshot": "one",
+        "--teleport": "optional",
+        "--tmux": "none",
+        "--verbose": "none",
+        "--version": "none",
+        "--worktree": "optional",
+        "-c": "none",
+        "-d": "optional",
+        "-h": "none",
+        "-p": "none",
+        "-v": "none",
+        "-w": "optional",
+    },
+    "codex": {
+        "--approve-for-me": "none",
+        "--color": "one",
+        "--dangerously-bypass-approvals-and-sandbox": "none",
+        "--dangerously-bypass-hook-trust": "none",
+        "--disable": "one",
+        "--enable": "one",
+        "--ephemeral": "none",
+        "--help": "none",
+        "--ignore-rules": "none",
+        "--ignore-user-config": "none",
+        "--image": "several",
+        "--json": "none",
+        "--local-provider": "one",
+        "--no-alt-screen": "none",
+        "--oss": "none",
+        "--output-last-message": "one",
+        "--output-schema": "one",
+        "--remote": "one",
+        "--remote-auth-token-env": "one",
+        "--strict-config": "none",
+        "--thread-source": "one",
+        "--trust": "none",
+        "--version": "none",
+        "-V": "none",
+        "-h": "none",
+        "-i": "several",
+        "-o": "one",
+    },
+    "copilot": {},
+    "grok": {
+        "--agent": "one",
+        "--agents": "one",
+        "--allow": "one",
+        "--allowed-tools": "one",
+        "--allowedTools": "one",
+        "--always-approve": "none",
+        "--continue": "none",
+        "--debug": "none",
+        "--debug-file": "one",
+        "--deny": "one",
+        "--disable-web-search": "none",
+        "--disallowedTools": "one",
+        "--fork-session": "none",
+        "--fullscreen": "none",
+        "--help": "none",
+        "--include-partial-messages": "none",
+        "--json-schema": "one",
+        "--leader-socket": "one",
+        "--memory-flush": "none",
+        "--no-alt-screen": "none",
+        "--no-plan": "none",
+        "--oauth": "none",
+        "--prompt-file": "prompt",
+        "--prompt-json": "prompt",
+        "--ref": "one",
+        "--restore-code": "none",
+        "--resume": "optional",
+        "--rules": "one",
+        "--session-id": "one",
+        "--single": "prompt",
+        "--system-prompt": "one",
+        "--system-prompt-file": "one",
+        "--system-prompt-override": "one",
+        "--tools": "one",
+        "--verbatim": "none",
+        "--version": "none",
+        "--worktree": "optional",
+        "--worktree-ref": "one",
+        "--yolo": "none",
+        "-c": "none",
+        "-h": "none",
+        "-p": "prompt",
+        "-r": "optional",
+        "-s": "one",
+        "-v": "none",
+        "-w": "optional",
+    },
+    "muse": {
+        "--agents": "one",
+        "--allow-workspace-switch": "none",
+        "--api-key-stdin": "none",
+        "--base-url": "one",
+        "--context-compaction-hard-threshold": "one",
+        "--context-compaction-soft-threshold": "one",
+        "--context-compaction-strategy": "one",
+        "--contributor-mode": "one",
+        "--disable-reminders": "none",
+        "--disable-shell": "none",
+        "--disable-web-tools": "none",
+        "--disable-write": "none",
+        "--echo-delay-ms": "one",
+        "--enable-shell-tool": "none",
+        "--help": "none",
+        "--image": "one",
+        "--list-models": "none",
+        "--max-tool-output-bytes": "one",
+        "--no-foreign-personal-context": "none",
+        "--no-parallel-tool-calls": "none",
+        "--no-session-log": "none",
+        "--output-schema": "one",
+        "--parallel-tool-calls": "none",
+        "--preset": "one",
+        "--prompt-file": "prompt",
+        "--provider": "one",
+        "--session-id": "one",
+        "--subagent-worktree-isolation": "none",
+        "--user-input-auto-resolve": "none",
+        "--version": "none",
+        "--workspace": "one",
+        "--worktree": "optional",
+        "--worktree-base": "one",
+        "--worktree-existing": "one",
+        "--yolo": "none",
+        "-V": "none",
+        "-h": "none",
+        "-w": "optional",
+    },
+    "opencode": {
+        "--attach": "one",
+        "--command": "prompt",
+        "--continue": "none",
+        "--cors": "several",
+        "--dangerously-skip-permissions": "none",
+        "--dir": "one",
+        "--file": "several",
+        "--fork": "none",
+        "--help": "none",
+        "--hostname": "one",
+        "--interactive": "none",
+        "--log-level": "one",
+        "--mdns": "none",
+        "--mdns-domain": "one",
+        "--mini": "none",
+        "--no-replay": "none",
+        "--password": "one",
+        "--port": "one",
+        "--print-logs": "none",
+        "--prompt": "prompt",
+        "--pure": "none",
+        "--replay-limit": "one",
+        "--session": "one",
+        "--thinking": "none",
+        "--username": "one",
+        "--version": "none",
+        "--yolo": "none",
+        "-c": "none",
+        "-f": "several",
+        "-h": "none",
+        "-i": "none",
+        "-p": "one",
+        "-s": "one",
+        "-u": "one",
+        "-v": "none",
+    },
+    "pi": {},
+}
+
+#: Why each flag of `PASSTHROUGH_FLAG_CLASSES` passes on, per harness, by one of three
+#: reasons. `tried`: the installed harness was run with it against a scripted model, and
+#: a call it asks about was still asked about. `narrows`: its help says that it only
+#: denies, narrows, names or logs something. `silent`: its help says nothing of asking.
+#: A flag of the table in none of them, in no row and in no table of refused flags is one
+#: the launcher cannot judge (`_unreasoned`).
+PASSTHROUGH_REASONS = {
+    "claude": {
+        "tried": frozenset({
+            "--bare", "--permission-prompts",
+        }),
+        "narrows": frozenset({
+            "--background", "--bg", "--brief", "--debug", "--forward-subagent-text",
+            "--include-hook-events", "--verbose", "-d",
+        }),
+        "silent": frozenset({
+            "--allow-account-switch", "--append-system-prompt", "--autocompact",
+            "--ax-screen-reader", "--betas", "--chrome", "--cloud", "--continue",
+            "--debug-file", "--desktop", "--disable-slash-commands", "--environment",
+            "--exclude-dynamic-system-prompt-sections", "--fallback-model", "--file",
+            "--fork-session", "--from-pr", "--help", "--ide",
+            "--include-partial-messages", "--input-format", "--json-schema",
+            "--no-chrome", "--no-session-persistence", "--output-format",
+            "--prompt-suggestions", "--remote-control-session-name-prefix",
+            "--replay-user-messages", "--system-prompt", "--system-prompt-snapshot",
+            "--teleport", "--tmux", "--version", "--worktree", "-c", "-h", "-v", "-w",
+        }),
+    },
+    "codex": {
+        "tried": frozenset(),
+        "narrows": frozenset({
+            "--color", "--local-provider", "--output-last-message", "--strict-config",
+            "-o",
+        }),
+        "silent": frozenset({
+            "--ephemeral", "--help", "--image", "--json", "--no-alt-screen", "--oss",
+            "--output-schema", "--remote", "--remote-auth-token-env", "--thread-source",
+            "--version", "-V", "-h", "-i",
+        }),
+    },
+    "grok": {
+        "tried": frozenset({
+            "--agent", "--rules", "--system-prompt", "--system-prompt-file",
+            "--system-prompt-override",
+        }),
+        "narrows": frozenset({
+            "--deny", "--disable-web-search", "--disallowedTools",
+        }),
+        "silent": frozenset({
+            "--continue", "--debug", "--debug-file", "--fork-session", "--fullscreen",
+            "--help", "--include-partial-messages", "--json-schema", "--leader-socket",
+            "--memory-flush", "--no-alt-screen", "--no-plan", "--oauth", "--ref",
+            "--restore-code", "--resume", "--session-id", "--verbatim", "--version",
+            "--worktree", "--worktree-ref", "-c", "-h", "-r", "-s", "-v", "-w",
+        }),
+    },
+    "muse": {
+        "tried": frozenset({
+            "--user-input-auto-resolve", "--workspace",
+        }),
+        "narrows": frozenset({
+            "--disable-reminders", "--disable-shell", "--disable-web-tools",
+            "--disable-write", "--max-tool-output-bytes",
+            "--no-foreign-personal-context", "--no-parallel-tool-calls",
+            "--parallel-tool-calls", "--subagent-worktree-isolation",
+        }),
+        "silent": frozenset({
+            "--allow-workspace-switch", "--api-key-stdin", "--base-url",
+            "--context-compaction-hard-threshold",
+            "--context-compaction-soft-threshold", "--context-compaction-strategy",
+            "--contributor-mode", "--echo-delay-ms", "--help", "--image",
+            "--list-models", "--no-session-log", "--output-schema", "--preset",
+            "--provider", "--session-id", "--version", "--worktree", "--worktree-base",
+            "--worktree-existing", "-V", "-h", "-w",
+        }),
+    },
+    "opencode": {
+        "tried": frozenset(),
+        "narrows": frozenset(),
+        "silent": frozenset({
+            "--file", "--help", "--interactive", "--log-level", "--mini", "--no-replay",
+            "--print-logs", "--replay-limit", "--thinking", "--version", "-f", "-h",
+            "-i", "-v",
+        }),
+    },
+}
+
+PASSTHROUGH_CLASSES = frozenset({"none", "one", "optional", "prompt", "several"})
+
+
+@dataclass(frozen=True)
+class PassthroughIssue:
+    """One span the pass-through walk cannot hand to a harness: `prompt` when the
+    harness reads it as the first turn, `unclear` when its place cannot be known, or
+    `separator` for a second `--`. `start` and `stop` index the original words."""
+
+    start: int
+    stop: int
+    reason: str
+    word: str
+    flag: str | None = None
+
 
 @dataclass(frozen=True)
 class Positionals:
@@ -374,11 +727,12 @@ HELD_POSITIONALS = {
             }),
             commands=frozenset({
                 "acp", "agent", "auth", "completion", "db", "debug", "export", "github",
-                "import", "mcp", "models", "plug", "plugin", "pr", "providers", "run",
+                "import", "mcp", "models", "plug", "plugin", "pr", "providers",
                 "session", "stats", "uninstall", "upgrade",
             }),
             held={
                 "attach": "a launch starts its own OpenCode; leave attach out",
+                "run": "a launch chooses OpenCode's command from its target; leave run out",
                 "serve": "where OpenCode's server listens is turns' host's; leave serve "
                          "out",
                 "web": "where OpenCode's server listens is turns' host's; leave web out",
@@ -446,11 +800,26 @@ CONFIG_OWNED_KEYS = {
                  "server": "turns' host's server"},
 }
 #: Claude's `--settings` (a file or a JSON string) takes a `permissions` table whose
-#: entries set what these posture rows set. A JSON string holding one is refused like the
-#: row; a file is not read here.
+#: entries set what these posture rows set. Settings holding one are refused like the
+#: row, in a text as in a file (`read_settings`).
 SETTINGS_FLAG = "--settings"
 POSTURE_SETTINGS = {"claude": {"defaultMode": "permission_mode", "allow": "allowed_tools",
                                "deny": "disallowed_tools"}}
+#: Settings keys the launcher knows and knows nothing in that turns asking off, judged
+#: key by key wherever settings are given, as a text or in a file. A key in neither
+#: this set nor `SETTINGS_UNJUDGED` is one the launcher cannot judge either, so a
+#: newer key is treated the same way until the table knows it.
+SETTINGS_KNOWN = frozenset({
+    "alwaysThinkingEnabled", "apiKeyHelper", "cleanupPeriodDays", "editorMode",
+    "env", "includeCoAuthoredBy", "language", "model", "outputStyle",
+    "respectGitignore", "theme", "verbose",
+})
+#: Settings keys whose value is supplied content of its own, so what it does depends
+#: on that content and the launcher cannot judge it from the key alone.
+SETTINGS_UNJUDGED = frozenset({"hooks", "sandbox"})
+#: Keys under a settings `permissions` table the launcher knows and knows nothing in
+#: that turns asking off.
+SETTINGS_PERMISSIONS_KNOWN = frozenset({"additionalDirectories"})
 
 TYPES = ("bool", "int", "float", "string", "enum", "path", "list")
 KEY_FIELDS = ("type", "default", "doc", "values", "env", "retired")
@@ -468,8 +837,9 @@ GROUPS = ("model", "access", "tools", "seat", "runs-in", "lifecycle", "config")
 FORK_CLASSES = ("copy", "drop", "own")
 #: The fields of one value's table under `when`.
 WHEN_FIELDS = ("requires", "condition", "target", "refused", "hint")
-#: The harnesses whose sessions cache's timer asks about: it keeps clock records for
-#: Claude sessions only, so a row that rides its asks is offered for Claude alone.
+#: The harnesses whose sessions cache's timer asks about when cache does not say
+#: (`cache_timed`): a cache that publishes no `TIMED_HARNESSES` keeps clock records for
+#: Claude sessions only.
 CACHE_TIMED = ("claude",)
 SPELLING_FIELDS = ("flag", "value", "join")
 PLACEHOLDERS = ("{value}", "{toml}", "{cwd_toml}")
@@ -583,6 +953,29 @@ class UnclassifiedFlag(Owned):
                          "spell the option as a long flag or one short letter")
 
 
+class UnjudgedFlag(Refused):
+    """A passed-on word the launcher cannot judge from what it knows of it."""
+
+    code = "passed-prompt"
+
+    def __init__(self, token: str, source: str = "the API", *,
+                 allow_off_posture: bool = True, unread: "Settings | None" = None):
+        self.token = token
+        if unread is not None:
+            # `--off-posture` opens nothing here: the launch has no settings to write.
+            Refused.__init__(self, EXTRA, f"{unread.problem} (from {source})",
+                             unread_hint(unread.value))
+            return
+        hint = ("leave it out, or add --off-posture to pass a word Moxi does not know"
+                if allow_off_posture else
+                "leave it out of [defaults]; set it on the launches that need it instead")
+        Refused.__init__(
+            self, EXTRA,
+            f"the word {_shown_passed_word(token)} from {source} is one Moxi "
+            "does not know",
+            hint)
+
+
 class HeldPositional(Owned):
     """A word passed on that a mode's command would read as a subcommand a launch never
     passes on, or as the project folder it starts in (`HELD_POSITIONALS`)."""
@@ -599,6 +992,62 @@ class HeldPositional(Owned):
                        "launch does not pass on")
             hint = words.project
         Refused.__init__(self, None, problem, hint)
+
+
+def _shown_passed_word(word: str) -> str:
+    """A passed word for a refusal: control characters removed and at most 80
+    characters, quoted so an empty word is visible."""
+    clean = "".join(char for char in word if char.isprintable())[:80]
+    return repr(clean)
+
+
+class PassedPrompt(Refused):
+    """A passed word the harness reads as its prompt, or whose place is unclear."""
+
+    code = "passed-prompt"
+
+    def __init__(self, harness: str, issue: PassthroughIssue, source: str,
+                 rewritten: str | None = None,
+                 issues: Sequence[PassthroughIssue] = ()):
+        self.harness = harness
+        self.issue = issue
+        self.issues = tuple(issues) or (issue,)
+        self.source = source
+        self.rewritten = rewritten
+        shown = _shown_passed_word(issue.word)
+        if len(self.issues) > 1:
+            named = "; ".join(
+                f"the word {_shown_passed_word(one.word)} from {source}"
+                + (f" follows {one.flag}" if one.reason == "unclear" else "")
+                for one in self.issues)
+            problem = f"{named}: each would be a prompt to {harness} or cannot be placed"
+            hint = ("move prompt text to the launch's brief, and write each other "
+                    "value attached, as FLAG=VALUE")
+            super().__init__(EXTRA, problem, hint)
+            return
+        if issue.reason == "unclear":
+            problem = (f"the word {shown} from {source} follows {issue.flag}, and Moxi "
+                       "does not know whether the harness reads it as that flag's value "
+                       "or as a prompt")
+            hint = (f"write the value attached, as {issue.flag}=VALUE, or move prompt "
+                    "text to the launch's brief")
+        elif issue.reason == "separator":
+            problem = (f"the second -- from {source} and the words after it cannot be "
+                       f"passed to {harness}")
+            hint = "leave the second -- out, and move prompt text to the launch's brief"
+        else:
+            problem = f"the word {shown} from {source} would be a prompt to {harness}"
+            if rewritten is not None:
+                hint = f"run this command instead:\n{rewritten}"
+            elif source == "the page":
+                hint = "move the text from Extra flags to Brief"
+            elif source == "[defaults]":
+                hint = "move the text from [defaults] extra_flags to brief or brief_file"
+            elif source.startswith("preset "):
+                hint = f"move the text from {source}'s extra_flags to brief or brief_file"
+            else:
+                hint = "give the text with --brief, --brief-file or a handoff instead"
+        super().__init__(EXTRA, problem, hint)
 
 
 class HeldValue(Owned):
@@ -1193,6 +1642,17 @@ def traits(harness: object) -> Traits:
     (a turns session that names no harness, or one the launcher never launched) gets
     `UNSHIPPED_TRAITS`."""
     return load(str(harness)).traits if harness in HARNESSES else UNSHIPPED_TRAITS
+
+
+#: The target whose launches run under turns' shared ACP host, whatever their harness.
+ACP_TARGET = "acp"
+
+
+def turns_by(harness: object, target: object = None) -> str:
+    """How turns finds a launch's session: `host` for any launch on the `acp` target,
+    whose session turns' ACP host serves and is found by that host's process whatever
+    the harness's traits say; otherwise the harness's `traits().turns`."""
+    return "host" if target == ACP_TARGET else traits(harness).turns
 
 
 def linked(harness: object) -> tuple[str, ...] | None:
@@ -2274,14 +2734,33 @@ def slots_here() -> bool:
         return False
 
 
+def cache_timed() -> tuple[str, ...]:
+    """The harnesses whose sessions cache's timer asks about: cache's own
+    `TIMED_HARNESSES`, else `CACHE_TIMED` when cache is absent, does not load or does
+    not publish it."""
+    from moxi import modules
+
+    try:
+        found = modules.load("cache", interface=1)
+    except Exception:  # noqa: BLE001  (a cache that can't say times what an older one does)
+        return CACHE_TIMED
+    named = getattr(found.api, "TIMED_HARNESSES", None) if found.ok else None
+    if not isinstance(named, (tuple, list)) or not all(isinstance(h, str) for h in named):
+        return CACHE_TIMED
+    return tuple(named)
+
+
 def _cache_timer(harness: str | None) -> str | None:
     """Words for why cache's timer can't ask about a launch's session, or None when it
-    can: it times only `CACHE_TIMED` harnesses' sessions. Its asks read no session's
+    can: it times only the harnesses `cache_timed` names. Its asks read no session's
     environment (the job decides from the launch log), so the condition is the same on
     every system."""
-    if harness is not None and harness not in CACHE_TIMED:
+    if harness is None:
+        return None
+    timed = cache_timed()
+    if harness not in timed:
         return (f"needs cache to time {harness} sessions, and cache times only "
-                f"{', '.join(CACHE_TIMED)} sessions")
+                f"{', '.join(timed)} sessions")
     return None
 
 
@@ -2425,7 +2904,9 @@ class Parsed:
 
 
 def parse(argv: Sequence[str], harness: str, *,
-          available: Callable[[str], bool] | None = None) -> Parsed:
+          available: Callable[[str], bool] | None = None,
+          off_posture: bool = False,
+          source: str = "the API") -> Parsed:
     """Read a launch's flags for `harness`. Words after the first `--` are passed on as
     given; unknown flags before it are passed on too, after one warning. A passed-on flag
     that spells an owned or a posture row raises `Owned`; a flag of a row this install
@@ -2446,10 +2927,13 @@ def parse(argv: Sequence[str], harness: str, *,
             continue
         found = row(harness, name)
         values[name] = found.check(value) if found is not None else value
-        if harness == "claude" and name == "settings":
-            refuse_posture_settings(harness, str(values[name]))
+        if name == "settings" and settings_text(str(values[name])):
+            typed = read_settings(harness, {name: values[name]}, cwd=None)
+            if typed is not None:
+                typed.refuse(harness, off_posture=True, source=source)
     extra = [*unknown, *tail]
-    refuse_passthrough(harness, extra)
+    refuse_passthrough(harness, extra, prompt_words=False, off_posture=off_posture,
+                       source=source)
     return Parsed(harness, MappingProxyType(values), tuple(unknown), tuple(extra),
                   tuple(tail))
 
@@ -2466,8 +2950,63 @@ def typed_harness(argv: Sequence[str]) -> str | None:
     return namespace.harness
 
 
-def refuse_passthrough(harness: str, tokens: Sequence[str],
-                       mode: str | None = None) -> None:
+def _unreasoned(harness: str) -> set[str]:
+    """The flags of `PASSTHROUGH_FLAG_CLASSES` with no reason on record to pass on: in no
+    set of `PASSTHROUGH_REASONS`, in no row, and not refused or classed elsewhere."""
+    table = PASSTHROUGH_FLAG_CLASSES.get(harness, {})
+    placed = set().union(*PASSTHROUGH_REASONS.get(harness, {}).values(),
+                         POSTURE_FLAGS.get(harness, ()), HELD_FLAGS.get(harness, ()),
+                         UNJUDGED_FLAGS.get(harness, ()))
+    left = {flag for flag, class_ in table.items()
+            if class_ != "prompt" and flag not in placed}
+    if left:
+        for row_ in load(harness):
+            left -= {row_.flag, *row_.aliases, *(one.flag for one in row_.modes.values())}
+    return left
+
+
+def unjudged_passed_words(harness: str, tokens: Sequence[str], *,
+                          settings: Settings | None = None) -> tuple[tuple[str, str], ...]:
+    """Every passed-on word of `tokens` the launcher cannot judge, as (word,
+    reason) pairs in the order they stand: a flag in `UNJUDGED_FLAGS`, a flag the
+    table does not hold standing alone, and each settings key it cannot judge
+    (`settings` as in `refuse_passthrough`).
+    A word known to set what a posture row sets is not one of these."""
+    tokens = [str(token) for token in tokens]
+    unjudged_flags = UNJUDGED_FLAGS.get(harness, set()) | _unreasoned(harness)
+    found: list[tuple[str, str]] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token == "--":
+            break
+        flag, attached = _split_passed_flag(harness, token)
+        if flag is None:
+            i += 1
+            continue
+        value = attached if attached is not None else (
+            tokens[i + 1] if i + 1 < len(tokens) else None)
+        if flag == SETTINGS_FLAG and value is not None:
+            passed = _passed_settings(harness, value, settings)
+            found += passed.pairs if passed is not None else ()
+        elif flag in unjudged_flags:
+            found.append((flag, "unknown to Moxi"))
+        elif _passthrough_flag_class(harness, flag) is None:
+            # Standing alone only: with a value the walk refuses it as unclear.
+            following = tokens[i + 1] if i + 1 < len(tokens) else None
+            if attached is None and (following is None or following == "--"
+                                     or _split_passed_flag(harness, following)[0]
+                                     is not None):
+                found.append((flag, "unknown to Moxi"))
+        i += 1
+    return tuple(found)
+
+
+def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = None, *,
+                       source: str = "the API", rewritten: str | None = None,
+                       prompt_words: bool = True, off_posture: bool = False,
+                       unjudged: list | None = None,
+                       settings: Settings | None = None) -> None:
     """Raise `Owned` when a token of `tokens`, flags passed on to `harness`, spells an
     owned or a posture row in any of its modes, `PostureFlag` when it is a flag with
     no row that sets what a posture row sets (`POSTURE_FLAGS`), `HeldFlag` when it is a
@@ -2482,7 +3021,8 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     when it is known, for the refusal's hint; a mode that reads its first word as a
     subcommand or a folder (`HELD_POSITIONALS`) raises `HeldPositional` when that word is
     a held subcommand or no subcommand. A harness that passes nothing on (`passes_on`)
-    refuses any token, `NoPassthrough`."""
+    refuses any token, `NoPassthrough`. `settings` is what the launch read of a passed-on
+    `--settings` (`read_settings`); without it a text is judged and a file is not."""
     tokens = list(tokens)
     if tokens and not passes_on(harness):
         raise NoPassthrough(harness, [str(token) for token in tokens])
@@ -2533,16 +3073,31 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
             refuse_held_keys(harness, [value])
         for row_ in rows:
             if _spells(harness, row_, flag, value):
+                if (flag == SETTINGS_FLAG and row_.name == "settings"
+                        or flag in UNJUDGED_FLAGS.get(harness, ())):
+                    continue
                 raise Owned(row_, flag, mode)
         if value is not None and any(key in key_flags for key in keys):
             refuse_posture_keys(harness, [value], mode)
         if value is not None and flag == SETTINGS_FLAG:
-            refuse_posture_settings(harness, value, mode)
+            passed = _passed_settings(harness, value, settings)
+            if passed is not None:
+                passed.refuse(harness, mode, off_posture=off_posture, source=source)
     words = HELD_POSITIONALS.get(harness, {}).get(mode or "")
     if words is not None:
         word = _first_word(harness, tokens, words.switches)
         if word is not None and word not in words.commands:
             raise HeldPositional(word, harness, str(mode))
+    # A launch that does not allow such words has no settings key left to name here.
+    found = unjudged_passed_words(harness, tokens, settings=settings)
+    if found and not off_posture:
+        raise UnjudgedFlag(found[0][0], source)
+    if unjudged is not None:
+        unjudged += [pair for pair in found if pair not in unjudged]
+    if prompt_words:
+        issues = passthrough_issues(harness, tokens, mode)
+        if issues:
+            raise PassedPrompt(harness, issues[0], source, rewritten, issues)
 
 
 def _first_word(harness: str, tokens: Sequence[str],
@@ -2747,24 +3302,168 @@ def refuse_held_keys(harness: str, items: Iterable[object]) -> None:
                 raise HeldValue(harness, key)
 
 
-def refuse_posture_settings(harness: str, value: str, mode: str | None = None) -> None:
-    """Raise `PostureKey` when `value`, given to Claude's `--settings`, is a JSON string
-    whose `permissions` table has an entry that sets what a posture row sets
-    (`POSTURE_SETTINGS`). A value that is not a JSON object is a settings file, which is
-    not read here."""
-    entries = POSTURE_SETTINGS.get(harness, {})
-    if not entries:
-        return
+#: How a settings value that could not be read is named among the keys the launcher
+#: cannot judge.
+COULDNT_BE_READ = "couldn't be read"
+
+
+@dataclass(frozen=True)
+class Settings:
+    """The settings a launch gives its harness, as they were read once
+    (`read_settings`), with what the launcher knows of each key. Every later step takes
+    this value: the posture check, the composer, the run file and the lines a launch
+    prints. None of them opens the file again.
+
+    `row` is where the launch gives them: the `settings` row, or `extra_flags` for a
+    passed-on `--settings`. `value` is what was given, a JSON text or a file's name.
+    `content` is the object read, None when there is none, with `problem` saying why.
+    `judged` is False for a file that is judged at the launch instead. `posture` holds
+    each key that sets what a posture row sets, with that row, and `unjudged` each key
+    the launcher cannot judge."""
+
+    row: str
+    value: str
+    content: Mapping[str, object] | None = None
+    problem: str | None = None
+    judged: bool = True
+    posture: tuple[tuple[str, str], ...] = ()
+    unjudged: tuple[str, ...] = ()
+
+    @property
+    def off_posture(self) -> bool:
+        """Whether a launch with these settings needs more than its default posture."""
+        return bool(self.posture or self.unjudged)
+
+    @property
+    def pairs(self) -> tuple[tuple[str, str], ...]:
+        """Each (word, reason) a launch that lets these settings through names."""
+        return tuple((SETTINGS_FLAG if key == COULDNT_BE_READ else key, key)
+                     for key in self.unjudged)
+
+    def refuse(self, harness: str, mode: str | None = None, *, off_posture: bool = False,
+               source: str = "the API", allow_off_posture: bool = True) -> None:
+        """Raise `PostureKey` for a key that sets what a posture row sets, and
+        `UnjudgedFlag` for one the launcher cannot judge unless `off_posture`."""
+        for key, row_name in self.posture:
+            raise PostureKey(row_name, key, harness, mode)
+        if not off_posture:
+            for word, why in self.pairs:
+                raise UnjudgedFlag(word, source, allow_off_posture=allow_off_posture,
+                                   unread=self if why == COULDNT_BE_READ else None)
+
+
+#: Settings a check leaves to the launch that follows it.
+SETTINGS_AT_LAUNCH = Settings("", "", judged=False)
+
+
+def given_settings(values: Mapping[str, object]) -> tuple[str, str] | None:
+    """Where a launch's values give its settings, and what they give: the `settings` row,
+    or the `--settings` its passed-on flags carry; None when they give neither. `Refused`
+    when they give both, since Claude reads only one of them."""
+    row = str(values.get("settings") or "") or None
+    passed = None
+    extra = values.get(EXTRA)
+    tokens = [str(token) for token in extra] if isinstance(extra, (list, tuple)) else []
+    for i, token in enumerate(tokens):
+        if token.startswith(SETTINGS_FLAG + "="):
+            passed = token.split("=", 1)[1]
+            break
+        if token == SETTINGS_FLAG and i + 1 < len(tokens):
+            passed = tokens[i + 1]
+            break
+    if row is not None and passed is not None:
+        raise Refused("settings", f"the settings row {row} and the passed-on "
+                      f"--settings {passed} both give this launch's settings, "
+                      "and Claude reads only one",
+                      "give the settings once: in the settings row, or as a "
+                      "passed-on --settings")
+    if row is not None:
+        return "settings", row
+    return None if passed is None else (EXTRA, passed)
+
+
+def settings_text(value: str) -> bool:
+    """Whether a `--settings` value is a JSON text, not a file's name."""
+    return value.lstrip().startswith("{")
+
+
+def unread_hint(value: str) -> str:
+    """What to do about a `--settings` value that could not be read."""
+    return ("pass a JSON object or a settings file, or leave --settings out"
+            if settings_text(value) else "fix the file, or leave --settings out")
+
+
+def read_settings(harness: str, values: Mapping[str, object], *,
+                  cwd: str | None) -> Settings | None:
+    """The settings `values` give a `harness` launch, read and judged: the one place a
+    settings file is opened. `cwd` is the launch's working folder, which a relative name
+    is read against. None says that there is no launch yet: a text is judged, and a file
+    whose name is absolute or under `~` and that is there to read; any other file is left
+    to the launch (`judged` False). None when `values` give no settings."""
+    given = given_settings(values)
+    if given is None:
+        return None
+    row_name, value = given
+    if settings_text(value):
+        try:
+            content = json.loads(value)
+        except ValueError as exc:
+            return _unread(row_name, value, f"--settings {value} is not JSON: {exc}")
+        return _judged(harness, row_name, value, content)
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        if cwd is None:
+            return Settings(row_name, value, judged=False)
+        path = Path(cwd) / path
     try:
-        settings = json.loads(value)
-    except ValueError:
-        return
-    permissions = settings.get("permissions") if isinstance(settings, dict) else None
-    if not isinstance(permissions, dict):
-        return
-    for entry, row_name in entries.items():
-        if entry in permissions:
-            raise PostureKey(row_name, f"permissions.{entry}", harness, mode)
+        content = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        if cwd is None and isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+            return Settings(row_name, value, judged=False)
+        return _unread(row_name, value,
+                       f"the --settings file {path} can't be read as JSON: {exc}")
+    if not isinstance(content, dict):
+        return _unread(row_name, value, f"the --settings file {path} is not a JSON object")
+    return _judged(harness, row_name, value, content)
+
+
+def _unread(row_name: str, value: str, problem: str) -> Settings:
+    return Settings(row_name, value, problem=problem, unjudged=(COULDNT_BE_READ,))
+
+
+def _judged(harness: str, row_name: str, value: str,
+            content: Mapping[str, object]) -> Settings:
+    """`content` judged key by key: each top-level key, and each under `permissions`."""
+    entries = POSTURE_SETTINGS.get(harness)
+    if entries is None:
+        return Settings(row_name, value, content)
+    posture: list[tuple[str, str]] = []
+    unjudged: list[str] = []
+    for key, inner in content.items():
+        if key != "permissions":
+            if key not in SETTINGS_KNOWN:
+                unjudged.append(str(key))
+        elif isinstance(inner, dict):
+            posture += [(f"permissions.{sub}", entries[sub]) for sub in inner
+                        if sub in entries]
+            unjudged += [f"permissions.{sub}" for sub in inner
+                         if sub not in entries and sub not in SETTINGS_PERMISSIONS_KNOWN]
+    return Settings(row_name, value, content, posture=tuple(posture),
+                    unjudged=tuple(unjudged))
+
+
+def _passed_settings(harness: str, value: str, settings: Settings | None
+                     ) -> Settings | None:
+    """What is known of one passed-on `--settings` value: the launch's own `settings`
+    when it is theirs, else a text judged here. A file is never opened here, so one that
+    `settings` does not hold is None: the launch that reads it judges it."""
+    if harness not in POSTURE_SETTINGS:
+        return None
+    if settings is not None and (not settings.judged or settings.value == value):
+        return settings if settings.judged else None
+    if settings_text(value):
+        return read_settings(harness, {EXTRA: [f"{SETTINGS_FLAG}={value}"]}, cwd=None)
+    return None
 
 
 _YARGS_NUMBER = re.compile(r"-(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?", re.IGNORECASE)
@@ -2865,6 +3564,184 @@ def _flag_keys(harness: str, flag: str) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _row_flag_class(row_: Row) -> str:
+    """How one occurrence of a catalog row's flag takes a value."""
+    if row_.type == "bool":
+        return "none"
+    if row_.optional_value:
+        return "optional"
+    if row_.type == "list" and row_.variadic:
+        return "several"
+    return "one"
+
+
+@cache
+def _passthrough_classes(harness: str) -> Mapping[str, str]:
+    """The pass-through flag classes by parser key, including catalog rows."""
+    found: dict[str, str] = {}
+
+    def add(flag: str, class_: str) -> None:
+        if not flag:
+            return
+        for key in _flag_keys(harness, flag):
+            found.setdefault(key, class_)
+
+    for flag, class_ in PASSTHROUGH_FLAG_CLASSES.get(harness, {}).items():
+        add(flag, class_)
+    for row_ in load(harness):
+        class_ = _row_flag_class(row_)
+        for spelling in row_.modes.values():
+            add(spelling.flag, class_)
+            if spelling.flag == row_.flag:
+                for alias in row_.aliases:
+                    add(alias, class_)
+    for mode in load(harness).modes.values():
+        if mode.prompt_flag:
+            add(mode.prompt_flag, "prompt")
+    return MappingProxyType(found)
+
+
+def _passthrough_flag_class(harness: str, flag: str) -> str | None:
+    """The class of `flag`, including OpenCode's aliases and negated forms."""
+    direct = PASSTHROUGH_FLAG_CLASSES.get(harness, {}).get(flag)
+    if direct is not None:
+        return direct
+    classes = _passthrough_classes(harness)
+    got = {classes[key] for key in _flag_keys(harness, flag) if key in classes}
+    return next(iter(got)) if len(got) == 1 else None
+
+
+def _short_group_class(harness: str, flag: str) -> tuple[str | None, bool]:
+    """The last class of an OpenCode short group and whether an earlier letter takes a
+    value. Other harnesses do not group short flags."""
+    if harness != "opencode" or not flag.startswith("-") or flag.startswith("--"):
+        return _passthrough_flag_class(harness, flag), False
+    body = flag[1:]
+    if not body.isalnum() or len(body) < 2:
+        return _passthrough_flag_class(harness, flag), False
+    last: str | None = None
+    for position, char in enumerate(body):
+        class_ = _passthrough_flag_class(harness, f"-{char}")
+        if class_ in {"one", "optional", "prompt", "several"}:
+            if position != len(body) - 1:
+                return class_, True
+            last = class_
+        elif position == len(body) - 1:
+            last = class_
+    return last, False
+
+
+def passthrough_issues(harness: str, tokens: Sequence[str],
+                       mode: str | None = None) -> tuple[PassthroughIssue, ...]:
+    """Walk passed-on `tokens` as the harness does and return every prompt position or
+    span whose place cannot be known. This does not apply the refusal; replays use the
+    same walk to leave complete spans out."""
+    tokens = tuple(str(token) for token in tokens)
+    positionals = HELD_POSITIONALS.get(harness, {}).get(mode or "")
+
+    def split(token: str) -> tuple[str | None, str | None]:
+        if token == "-":
+            return None, None
+        flag, attached = _split_passed_flag(harness, token)
+        if flag is None and token.startswith("-"):
+            return token, None
+        return flag, attached
+
+    states = (False, True) if positionals is not None else (False,)
+    memo: dict[tuple[int, bool], tuple[PassthroughIssue, ...]] = {
+        (len(tokens), seen): () for seen in states
+    }
+    for i in range(len(tokens) - 1, -1, -1):
+        token = tokens[i]
+        for first_position_seen in states:
+            next_issues = memo[(i + 1, first_position_seen)]
+            if token == "--":
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, len(tokens), "separator", token),)
+                continue
+            flag, attached = split(token)
+            if flag is None:
+                if positionals is not None and not first_position_seen:
+                    # The held-position refusal gives a command or folder its precise
+                    # words; this walk only remembers that the position was consumed.
+                    memo[(i, first_position_seen)] = memo[(i + 1, True)]
+                else:
+                    memo[(i, first_position_seen)] = (
+                        PassthroughIssue(i, i + 1, "prompt", token), *next_issues)
+                continue
+
+            class_, bad_group = _short_group_class(harness, flag)
+            if bad_group:
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, i + 1, "unclear", token, flag), *next_issues)
+                continue
+            if class_ == "prompt":
+                stop = i + 1
+                if attached is None and stop < len(tokens):
+                    next_flag, _ = split(tokens[stop])
+                    if next_flag is None and tokens[stop] != "--":
+                        stop += 1
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, stop, "prompt", token, flag),
+                    *memo[(stop, first_position_seen)])
+                continue
+            if class_ == "none":
+                memo[(i, first_position_seen)] = ((
+                    PassthroughIssue(i, i + 1, "unclear", token, flag), *next_issues)
+                    if attached is not None else next_issues)
+                continue
+            if class_ == "one":
+                if attached is not None or i + 1 == len(tokens):
+                    memo[(i, first_position_seen)] = next_issues
+                    continue
+                next_flag, _ = split(tokens[i + 1])
+                if next_flag is None and tokens[i + 1] != "--":
+                    memo[(i, first_position_seen)] = memo[(i + 2, first_position_seen)]
+                    continue
+                # The next word has two readings: this flag's value, or a flag of its
+                # own. Keep the answer for each start so later branches reuse it.
+                memo[(i, first_position_seen)] = (
+                    *memo[(i + 2, first_position_seen)], *next_issues)
+                continue
+            if class_ in {"optional", "several"} and attached is not None:
+                memo[(i, first_position_seen)] = next_issues
+                continue
+            if class_ in {"optional", "several"}:
+                stop = i + 1
+                while stop < len(tokens):
+                    next_flag, _ = split(tokens[stop])
+                    if next_flag is not None or tokens[stop] == "--":
+                        break
+                    stop += 1
+                if stop > i + 1:
+                    memo[(i, first_position_seen)] = (
+                        PassthroughIssue(i, stop, "unclear", tokens[i + 1], flag),
+                        *memo[(stop, first_position_seen)])
+                else:
+                    memo[(i, first_position_seen)] = next_issues
+                continue
+
+            # An unknown flag passes only by itself. An attached or following value has
+            # no safe boundary, so the whole contiguous span stays together.
+            if attached is not None:
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, i + 1, "unclear", token, flag), *next_issues)
+                continue
+            stop = i + 1
+            while stop < len(tokens):
+                next_flag, _ = split(tokens[stop])
+                if next_flag is not None or tokens[stop] == "--":
+                    break
+                stop += 1
+            if stop > i + 1:
+                memo[(i, first_position_seen)] = (
+                    PassthroughIssue(i, stop, "unclear", tokens[i + 1], flag),
+                    *memo[(stop, first_position_seen)])
+            else:
+                memo[(i, first_position_seen)] = next_issues
+    return tuple(dict.fromkeys(memo.get((0, False), ())))
+
+
 def _flag_value_state(harness: str, flag: str,
                       switches: frozenset[str]) -> tuple[bool, bool]:
     """Whether yargs takes the next word as `flag`'s value, or takes an optional
@@ -2937,6 +3814,29 @@ def help_flags(text: str) -> frozenset[str]:
     return frozenset(found)
 
 
+def help_flag_shapes(text: str) -> dict[str, str]:
+    """The value shape a `--help` text shows for each flag it lists: `one` when a
+    required value follows, `optional` when a bracketed one does, else `none`."""
+    shapes: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        match = _FLAG.match(stripped)
+        if not match:
+            continue
+        head = re.split(r"\s{2,}", stripped, maxsplit=1)[0]
+        pieces = [piece.strip() for piece in head.split(",") if piece.strip()]
+        for piece in pieces:
+            parts = piece.split(None, 1)
+            word = re.split(r"[<\[=]", parts[0], maxsplit=1)[0]
+            if not _FLAG.fullmatch(word):
+                continue
+            rest = (parts[1] if len(parts) > 1 else "") + (
+                "=" if "=" in parts[0] else "")
+            shapes[word] = ("optional" if rest.lstrip().startswith("[")
+                            else "one" if rest.strip() else "none")
+    return shapes
+
+
 @dataclass(frozen=True)
 class HelpDiff:
     """One `--help` compared with the catalog. `missing` is set when the command is not
@@ -2947,6 +3847,7 @@ class HelpDiff:
     removed: tuple[str, ...] = ()
     added: tuple[str, ...] = ()
     gone: tuple[str, ...] = ()
+    mismatched: tuple[str, ...] = ()
     missing: bool = False
     error: str | None = None
 
@@ -3030,10 +3931,19 @@ def _diff_one(catalog: Catalog, help_: Help, read: Reader, versions: dict) -> He
             if row_.hidden or row_.retired is not None or _newer(row_.since, version):
                 continue
             expected.add(spelling.flag)
+    shapes = help_flag_shapes(text)
+    classes = PASSTHROUGH_FLAG_CLASSES.get(catalog.harness, {})
+    row_flags = {spelling.flag for row_ in catalog for spelling in row_.modes.values()}
+    mismatched = tuple(sorted(
+        flag for flag, shown in shapes.items()
+        if flag in classes and classes[flag] != shown and flag not in row_flags
+        and not (classes[flag] == "several" and shown in ("one", "optional"))
+        and not (classes[flag] == "prompt" and shown in ("one", "optional"))))
     return HelpDiff(help_, version=version,
                     removed=tuple(sorted(expected - found)),
                     added=tuple(sorted(found - known)),
-                    gone=tuple(sorted(help_.others - found)))
+                    gone=tuple(sorted(help_.others - found)),
+                    mismatched=mismatched)
 
 
 def _newer(since: str | None, version: str | None) -> bool:

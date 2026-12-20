@@ -124,7 +124,8 @@ cut-off that makes `queue.wall_clock_cutoffs` (default 3) in a row `failed`
 queue stop fired inside the run, spending one of `queue.context_handoffs`, and the one
 that reaches it `failed` `context-handoff-loop`), and the third such hand-off in a row
 that no wrap-up asked for, each from a run with no known commit, `failed` `hand-off-loop`
-(a run that committed breaks the row; a run its run limit stopped counts too); a
+(a run that committed breaks the row; a run its run limit stopped counts too; the notice
+names the three hand-off files); a
 hand-off that reads `state: done`, `done`, whatever mark fired, told that the run limit
 stopped it after it said it was done when the run had a run-limit refusal; no hand-off from a run whose queue stop fired inside
 it, `continuing` `context-stop`, spending `queue.context_handoffs` the same way (a run
@@ -354,8 +355,10 @@ CONTEXT_HANDOFF = (
     "finished before the queue stop, commit nothing. Commit once means once in this run: "
     "when an earlier run of this job has already committed, make a new commit on top of "
     "it, and never amend or rebase a commit an earlier run made, since the queue fails a "
-    "job whose history was rewritten. If the job's work is finished, write `state: done` "
-    "and return. If the queue stop ends the run with work left, write `state: left` to this "
+    "job whose history was rewritten. If this job's own brief is carried out, write "
+    "`state: done` and return: a check is done once its report is written, whatever it "
+    "found, and what it leaves open is not this job's work. If the queue stop ends the "
+    "run with work this job's own brief still asks of it left, write `state: left` to this "
     "run's hand-off with done, left, and where, then return. The queue starts a fresh run "
     "only for work that remains."
 )
@@ -2648,8 +2651,10 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             row_of = 1 + _self_handoffs(runs[:-1])
             if row_of >= 3:
                 state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
+                paths = ", ".join(str(handoff_path(job, one, env)) for one in runs[-3:])
                 tell, behind = ("failed (hand-off-loop: 3 runs in a row handed off "
-                                "without being asked, none with a known commit).", True)
+                                "without being asked, none with a known commit). "
+                                f"Read their hand-offs first: {paths}.", True)
     elif handoff.state == "done" and not job.is_command:
         state, reason, outcome = "done", None, "done"
     elif handoff.state is None and fired.stop is not None:

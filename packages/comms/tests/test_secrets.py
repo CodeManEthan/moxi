@@ -518,6 +518,24 @@ def test_a_locked_keychain_says_how_to_unlock_it(profile, monkeypatch, platform,
     assert hint in str(raised.value)
 
 
+@pytest.mark.parametrize(("platform", "hinted"), [("darwin", True), ("linux", False)])
+def test_a_write_macos_refuses_over_ssh_says_how_to_unlock_the_keychain(
+        monkeypatch, platform, hinted):
+    """macOS answers a write to a locked login keychain in an SSH session with -25308,
+    which keyring raises as a `PasswordSetError`, not as `KeyringLocked`."""
+    import keyring.errors
+
+    class OverSsh(LockedKeychain):
+        def set_password(self, service, user, value):
+            raise keyring.errors.PasswordSetError(
+                "Can't store password on keychain: (-25308, 'Unknown Error')")
+
+    monkeypatch.setattr(secrets.sys, "platform", platform)
+    with pytest.raises(secrets.SecretStepFailed) as raised:
+        secrets.KeychainResolver(OverSsh()).put(SECRET_ID, "x", owner=OWNER)
+    assert ("run `security unlock-keychain`" in str(raised.value)) is hinted
+
+
 def test_only_a_locked_keychain_gets_the_unlock_line(profile, monkeypatch):
     monkeypatch.setattr(secrets.sys, "platform", "darwin")
     chain = secrets.build(secrets.DEFAULT_CHAIN, env={}, store=TokenStore(profile / "tokens"),

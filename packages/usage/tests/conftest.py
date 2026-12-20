@@ -160,8 +160,12 @@ def usage_guard(fence, tmp_path):
 
 @pytest.fixture(autouse=True)
 def no_real_harness(monkeypatch, tmp_path_factory):
-    """No test starts a real harness's usage command: a program found outside the
-    tests' tmp reads as not installed, so a fake program in a test's tmp still runs."""
+    """No test in this process starts a real harness's usage command: a program found
+    outside the tests' tmp reads as not installed, so a fake in the tmp still runs.
+
+    Browser shells are child processes and have their own harness-program stand-ins from
+    `moxi_ui.testing`.
+    """
     from moxi_usage import limit_commands
 
     real = limit_commands._resolve

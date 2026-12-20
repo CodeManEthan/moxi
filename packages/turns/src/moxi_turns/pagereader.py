@@ -296,6 +296,7 @@ class _Held:
         self.chat: dict[str, dict[str, Any]] = {}
         self.chat_cursor = 0
         self.chat_open = False
+        self.chat_self_started = False
         #: Each read that failed, by name, and why it failed (`client.WHYS`, or None).
         self.failed: dict[str, str | None] = {}
         #: The name the person typed for the session, or None.
@@ -612,17 +613,22 @@ class Reader:
             held = next((one for one in self._held.values()
                          if one.info.get("session_id") == session_id), None)
             if held is None:
-                return {"session": session_id, "items": [], "cursor": 0}
+                return {"session": session_id, "items": [], "cursor": 0,
+                        "turn_self_started": False}
             held.chat_open = True
             read_since = 0 if not held.chat else since
         answer = held.session.chat(read_since)
+        with self._lock:
+            held.chat_self_started = answer.get("turn_self_started") is True
         self._on_chat(held, tuple(answer["items"]), answer["cursor"])
         with self._lock:
             items = [dict(item) for item in held.chat.values()
                      if int(item.get("cursor") or 0) > since]
             cursor = held.chat_cursor
+            self_started = held.chat_self_started
         items.sort(key=lambda item: int(item.get("cursor") or 0))
-        return {"session": session_id, "items": items, "cursor": cursor}
+        return {"session": session_id, "items": items, "cursor": cursor,
+                "turn_self_started": self_started}
 
     def chats(self) -> list[dict[str, Any]]:
         """The latest state of each chat a page has opened."""
@@ -633,7 +639,8 @@ class Reader:
                     continue
                 items = [dict(item) for item in held.chat.values()]
                 rows.append({"session": held.info.get("session_id"), "items": items,
-                             "cursor": held.chat_cursor})
+                             "cursor": held.chat_cursor,
+                             "turn_self_started": held.chat_self_started})
         return rows
 
     # -- the reach -----------------------------------------------------------------------

@@ -41,9 +41,10 @@ from typing import Any
 
 from moxi import proc
 
+from . import antigravity_limits
 from . import muse_limits
 from . import readings as store
-from .harnesses import MUSE
+from .harnesses import ANTIGRAVITY, MUSE
 from .readings import Reading
 
 log = logging.getLogger("moxi.usage")
@@ -122,6 +123,11 @@ READERS: tuple[Reader, ...] = (
            source=muse_limits.SOURCE, decode=muse_limits.decode,
            extra_env={"MUSE_NO_AUTO_UPDATE": "1"}, drop_env=("META_API_KEY",),
            refusal_reasons={muse_limits.NO_DATA: muse_limits.NO_DATA_REASON}),
+    Reader(harness=ANTIGRAVITY, args=("usage", "--json"), min_version=(1, 5, 22),
+           pull_after_key="limits.antigravity_pull_after_s",
+           switch_key="limits.pull_antigravity",
+           source=antigravity_limits.SOURCE, decode=antigravity_limits.decode,
+           extra_env={"AGY_CLI_DISABLE_AUTO_UPDATE": "true"}),
 )
 
 
