@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The queue asks rounds for a step's tier only when a lane could take the job, right before
+  it starts. It asked for every waiting step at every tick, and each answer reads the
+  round's builds in git. A waiting job shows the tier it was added with until then.
+- A running fork base is no longer ended for a round step whose tier names no model for the
+  base's lane.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
