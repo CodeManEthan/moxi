@@ -320,7 +320,7 @@ def run_child(argv: list[str], *, env: dict[str, str] | None = None) -> Outcome:
     from . import files, paths
 
     fd = files._descriptor(paths.core_lock())
-    child_env = dict(os.environ if env is None else env)
+    child_env = _child_env(argv, os.environ if env is None else env)
     seen: list[int] = []
     box: list[subprocess.Popen] = []
 
@@ -357,6 +357,22 @@ def run_child(argv: list[str], *, env: dict[str, str] | None = None) -> Outcome:
         for signum, handler in replaced.items():
             signal.signal(signum, handler if handler is not None else signal.SIG_DFL)
     return Outcome(code, tuple(seen))
+
+
+def _child_env(argv: list[str], env) -> dict[str, str]:
+    """The settle child's environment, including the install command's store answer."""
+    child_env = dict(env)
+    from . import CHECKOUT_STORE_UPGRADE_ENV, _checkout_store_upgrade
+    from .units import UNITS_ONLY
+
+    # A settle child that runs SETUP is part of the install command that received the
+    # answer. Teardown and units-only children start no setup and inherit no answer.
+    if (_checkout_store_upgrade and "--teardown" not in argv
+            and UNITS_ONLY not in argv):
+        child_env[CHECKOUT_STORE_UPGRADE_ENV] = "1"
+    else:
+        child_env.pop(CHECKOUT_STORE_UPGRADE_ENV, None)
+    return child_env
 
 
 def _start(argv: list[str], env: dict[str, str], fd: int) -> subprocess.Popen:

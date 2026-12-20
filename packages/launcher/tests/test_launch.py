@@ -179,6 +179,9 @@ def test_the_rewritten_command_round_trips_the_request_and_puts_the_brief_first(
     with pytest.raises(catalog.PassedPrompt) as caught:
         api.launch(asked)
     command = caught.value.rewritten
+    if sys.platform == "win32":
+        assert command is None   # no command is offered there for a text with a double quote
+        return
     assert command is not None
     words = shlex.split(command)
     assert words[:3] == ["moxi", "launcher", "run"]
