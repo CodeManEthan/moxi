@@ -25,10 +25,12 @@ def read(module: str, name: str) -> Written | None:
         return None
     text = entry.get("text")
     digest = entry.get("digest")
+    kind = entry.get("kind")
     program = entry.get("program")
     at = entry.get("at")
     files = entry.get("files")
-    if (not isinstance(text, str) or not isinstance(digest, str)
+    if (kind not in ("daemon", "timer") or not isinstance(text, str)
+            or not isinstance(digest, str)
             or not isinstance(program, list) or not all(isinstance(v, str) for v in program)
             or not isinstance(at, str) or not isinstance(files, list)):
         return None
@@ -38,7 +40,7 @@ def read(module: str, name: str) -> Written | None:
                 or not isinstance(item.get("text"), str)):
             return None
         saved.append((Path(item["path"]), item["text"]))
-    return Written(module, name, text, digest, tuple(program), at,
+    return Written(module, name, kind, text, digest, tuple(program), at,
                    person=entry.get("person") is True, files=tuple(saved))
 
 
@@ -62,6 +64,7 @@ def record(change: UnitChange) -> None:
             "digest": stamp,
             "files": [{"path": str(file), "text": text}
                       for file, text in zip(change.paths, change.texts)],
+            "kind": change.kind,
             "program": list(change.program),
             "text": change.text or "",
         }
@@ -87,6 +90,33 @@ def mark_person(module: str, name: str, digest: str) -> None:
         entry["person"] = True
 
     _change(mark)
+
+
+def for_ref(impl, ref: str) -> Written | None:
+    """The complete write record whose backend ids include ``ref``, or None."""
+    for key in _read():
+        module, sep, name = key.partition("/")
+        if not sep:
+            continue
+        record = read(module, name)
+        if record is not None and ref in impl.ids(module, name, record.kind):
+            return record
+    return None
+
+
+def past_gate(argv: tuple[str, ...], recorded: tuple[str, ...] | None) -> tuple[str, ...]:
+    """Read past Moxi's recorded run gate when ``argv`` still uses that exact gate."""
+    if not recorded:
+        return argv
+    try:
+        divider = recorded.index("--")
+    except ValueError:
+        return argv
+    direct = len(recorded) > 1 and recorded[1] == "run"
+    module = len(recorded) > 3 and recorded[1:4] == ("-m", "moxi", "run")
+    if not (direct or module) or argv[:divider + 1] != recorded[:divider + 1]:
+        return argv
+    return argv[divider + 1:]
 
 
 def forget(module: str) -> None:

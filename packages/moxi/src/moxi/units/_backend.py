@@ -70,7 +70,8 @@ from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
 from ._types import (
-    Acted, Applied, Definition, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
+    Acted, Applied, Definition, PathSource, Program, SearchPath, UnitChange, UnitState,
+    Wrapped, Written)
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -683,6 +684,14 @@ class Backend(Protocol):
         systemd what the manager has loaded, with a pending reload kept and a wrap's
         gate left out; on launchd the plist; on Task Scheduler the task's XML. A unit it
         can't read gives a `Definition` with `problem` set, never an error."""
+        ...
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The program and arguments ``ref`` would start now.
+
+        A Moxi run gate is removed only when it is byte-for-word the gate in ``written``.
+        A failed or missing read gives a ``Program`` with ``problem`` set.
+        """
         ...
 
     def log(self, unit: UnitRef) -> str | None:

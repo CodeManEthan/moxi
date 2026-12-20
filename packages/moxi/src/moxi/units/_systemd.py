@@ -69,7 +69,8 @@ from ._backend import (
 from ._fence import Fence, Ran
 from ._home import unit_env, home_tag
 from ._types import (
-    Acted, Definition, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
+    Acted, Definition, PathSource, Program, SearchPath, UnitChange, UnitState, Wrapped,
+    Written)
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
@@ -587,6 +588,24 @@ def shown_env_value(text: str, name: str) -> str | None:
 def command_line(argv: Sequence[str]) -> str:
     """An argv as the value of an `Exec*=` line."""
     return " ".join(quote(a) for a in argv)
+
+
+def _unit_argv(value: str) -> tuple[str, ...] | None:
+    """An ``ExecStart=`` value from a unit file, split as the writer quoted it."""
+    import shlex
+
+    try:
+        return tuple(word.replace("$$", "$").replace("%%", "%")
+                     for word in shlex.split(value))
+    except ValueError:
+        return None
+
+
+def _exec_argv(value: str) -> tuple[str, ...] | None:
+    """The ``argv[]=`` part of one ``systemctl show ExecStart`` value."""
+    found = re.search(r"(?:^|[;{]\s*)argv\[\]=(.*?)(?:\s+;\s+[A-Za-z_]+\s*=|\s*})",
+                      value)
+    return _unit_argv(found.group(1)) if found else None
 
 
 def _value(text: str) -> str:
@@ -1378,6 +1397,49 @@ class SystemdBackend:
                     if not (wrapped and _wrap_form(name, value, wrapped)):
                         fields.append((service, name, value))
         return Definition(ref, self.name, tuple(fields))
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The loaded service's one ``ExecStart``, with Moxi's recorded gate removed."""
+        from ._written import past_gate
+
+        def no(problem: str) -> Program:
+            return Program(ref, self.name, problem=problem)
+
+        service = ref
+        if ref.endswith(".timer"):
+            ran = fence.run("show", "--property=Id,LoadState,Triggers", ref)
+            if not ran.ok:
+                return no(ran.failure())
+            timer = _by_id(ran, [ref]).get(ref, {})
+            if _one(timer, "LoadState") != "loaded":
+                return no(f"{ref} is not loaded ({_one(timer, 'LoadState') or 'not found'})")
+            services = [unit for unit in _one(timer, "Triggers").split()
+                        if unit.endswith(".service")]
+            if len(services) != 1:
+                return no(f"{ref} triggers {len(services)} services, not one")
+            service = services[0]
+        elif not ref.endswith(".service"):
+            return no(f"{ref} is not a .timer or a .service")
+        ran = fence.run("show", "--property=Id,LoadState,ExecStart", service)
+        if not ran.ok:
+            return no(ran.failure())
+        block = _by_id(ran, [service]).get(service, {})
+        if _one(block, "LoadState") != "loaded":
+            return no(f"{service} is not loaded ({_one(block, 'LoadState') or 'not found'})")
+        starts = [value for value in block.get("ExecStart", ()) if value.strip()]
+        if len(starts) != 1:
+            return no(f"{service} has {len(starts)} ExecStart lines, not one")
+        argv = _exec_argv(starts[0])
+        if argv is None:
+            return no(f"{service}'s ExecStart could not be read")
+        recorded = None
+        if written is not None:
+            for path, text in written.files:
+                if path.suffix == ".service":
+                    line = re.search(r"(?m)^ExecStart=(.*)$", text)
+                    recorded = _unit_argv(line.group(1)) if line else None
+                    break
+        return Program(ref, self.name, past_gate(argv, recorded))
 
     def _dropin(self, service: str, module: str) -> Path:
         return self.root / f"{service}.d" / dropin_name(module)

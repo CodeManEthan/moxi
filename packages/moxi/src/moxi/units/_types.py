@@ -111,12 +111,27 @@ class Written:
 
     module: str
     name: str
+    kind: str
     text: str
     digest: str
     program: tuple[str, ...]
     at: str
     person: bool = False
     files: tuple[tuple[Path, str], ...] = field(default=(), repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class Program:
+    """The program and arguments a supervisor unit would start now."""
+
+    ref: str
+    backend: str | None
+    argv: tuple[str, ...] = ()
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
 
 
 @dataclass(frozen=True)

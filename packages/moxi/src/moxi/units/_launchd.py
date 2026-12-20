@@ -74,7 +74,8 @@ from ._backend import (
 from ._fence import Fence, Ran
 from ._fence import argv as _argv
 from ._home import home_tag
-from ._types import Acted, Definition, SearchPath, UnitChange, UnitState, Wrapped
+from ._types import (Acted, Definition, Program, SearchPath, UnitChange, UnitState, Wrapped,
+                     Written)
 
 #: The mark's comment, around `<module>/<name>`.
 MARK = "<!-- moxi unit: {} -->"
@@ -595,6 +596,37 @@ class LaunchdBackend:
             (ref, key, json.dumps(body[key], sort_keys=True, ensure_ascii=False,
                                   separators=(",", ":"), default=_plain))
             for key in sorted(body)))
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The plist's ``ProgramArguments``, with Moxi's recorded gate removed."""
+        from ._written import past_gate
+
+        path = self.plist(ref)
+        if not path.is_file():
+            return Program(ref, self.name, problem=f"{ref} has no plist at {path}")
+        body = _load(path)
+        if body is None:
+            return Program(ref, self.name,
+                           problem=f"the plist at {path} can't be read as a plist")
+        argv = body.get("ProgramArguments")
+        if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
+            return Program(ref, self.name, problem=f"{ref} has no readable ProgramArguments")
+        recorded = None
+        if written is not None:
+            import plistlib
+
+            for saved, text in written.files:
+                if saved.suffix != ".plist":
+                    continue
+                try:
+                    old = plistlib.loads(text.encode("utf-8"))
+                except (ValueError, TypeError):
+                    break
+                value = old.get("ProgramArguments") if isinstance(old, dict) else None
+                if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                    recorded = tuple(value)
+                break
+        return Program(ref, self.name, past_gate(tuple(argv), recorded))
 
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 

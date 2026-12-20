@@ -98,7 +98,7 @@ from ._status import last_runs, status
 from ._task import Registered, register_task, remove_task
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, DeclarationError, Declarations, Definition, Stopped,
-    UnitChange, PathSource, SearchPath, TakenPath, UnitState, Wrapped, Written)
+    UnitChange, PathSource, Program, SearchPath, TakenPath, UnitState, Wrapped, Written)
 from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
                        start_in_session)
 from ._wrap import unwrap, wrap, wraps
@@ -163,6 +163,28 @@ def written(module: str, name: str) -> Written | None:
     from . import _written
 
     return _written.read(module, name)
+
+
+def program(ref: str, *, runner=None) -> Program:
+    """The program and arguments ``ref`` would start now, past Moxi's recorded gate.
+
+    The gate is removed only when the current command still uses the exact prefix Moxi
+    wrote. A unit that cannot be read returns a ``Program`` with ``problem`` set.
+    """
+    if not isinstance(ref, str) or not ref.strip() or ref != ref.strip():
+        raise ValueError(f"a unit's ref is a name with no blank space around it, not {ref!r}")
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError as exc:
+        return Program(ref, _backend.backend(), problem=str(exc))
+    if impl is None:
+        return Program(ref, None, problem=NO_SUPERVISOR)
+    from . import _written
+
+    try:
+        return impl.program(ref, _apply.fence(impl, runner), _written.for_ref(impl, ref))
+    except FenceError as exc:
+        return Program(ref, impl.name, problem=f"{ref}: {exc}; not read")
 
 
 def path_source() -> PathSource | None:
@@ -379,13 +401,13 @@ def apply_switch(module: str, key: str, *, runner=None,
 
 __all__ = [
     "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "Definition", "PathSource", "Registered",
-    "SearchPath", "SessionJob", "SessionStartFailed", "SessionUnavailable", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
+    "Program", "SearchPath", "SessionJob", "SessionStartFailed", "SessionUnavailable", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
     "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped", "Written",
     "apply", "apply_switch", "backend", "core_lock", "declarations", "definition", "digest",
     "disable",
     "enable", "has_session", "unit_env", "home_tag", "ids",
     "is_listener",
-    "last_runs", "path_source", "plan", "recorded_path",
+    "last_runs", "path_source", "plan", "program", "recorded_path",
     "register_task", "remove", "remove_task", "restart", "search_path",
     "resume", "start", "start_in_session", "starts", "status", "stop", "switch_problem", "switched_daemons",
     "switched_timers", "timer_turned_on", "unwrap", "unwritten_timers", "wrap", "wraps",

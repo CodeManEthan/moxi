@@ -610,6 +610,11 @@ class FakeBackend:
 
         return Definition(ref, self.name, problem="the fake backend reads no definition")
 
+    def program(self, ref: str, fence: Fence, written):
+        from moxi.units import Program
+
+        return Program(ref, self.name, problem="the fake backend reads no program")
+
     def log(self, unit: UnitRef) -> str | None:
         if unit.kind == "socket":
             return "journalctl --user " + " ".join(f"-u {i}" for i in unit.ids)

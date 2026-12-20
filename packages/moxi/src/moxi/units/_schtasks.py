@@ -64,8 +64,8 @@ from ._backend import ApplyIO, ReadError, Rendered, RenderError, Schedule, Spec,
 from ._fence import Fence, Ran, default_runner, task_refs_env
 from ._home import home_tag
 from ._types import (
-    TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, SearchPath,
-    UnitChange, UnitState, Wrapped)
+    TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, Program, SearchPath,
+    UnitChange, UnitState, Wrapped, Written)
 
 #: The task folder that is moxi's namespace on this backend.
 TASK_DIR = "\\Moxi\\"
@@ -123,6 +123,60 @@ def _definition_xml(text: str) -> str:
 def _xml_name(tag) -> str:
     """An ElementTree tag's local name, or empty for a comment or instruction."""
     return tag.rpartition("}")[2] if isinstance(tag, str) else ""
+
+
+def _task_argv(text: str) -> tuple[str, ...] | None:
+    """The first Exec action's command and Windows-split arguments."""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    action = next((node for node in root.iter() if _xml_name(node.tag) == "Exec"), None)
+    if action is None:
+        return None
+    fields = {_xml_name(node.tag): node.text or "" for node in action}
+    command = fields.get("Command")
+    if not command:
+        return None
+    return (command, *_windows_argv(fields.get("Arguments", "")))
+
+
+def _windows_argv(line: str) -> tuple[str, ...]:
+    """Split the command line form emitted by ``subprocess.list2cmdline``."""
+    out: list[str] = []
+    word: list[str] = []
+    have = quoted = False
+    place = 0
+    while place < len(line):
+        char = line[place]
+        if char == "\\":
+            end = place
+            while end < len(line) and line[end] == "\\":
+                end += 1
+            count = end - place
+            if end < len(line) and line[end] == '"':
+                word.append("\\" * (count // 2))
+                if count % 2:
+                    word.append('"')
+                    end += 1
+                place, have = end, True
+                continue
+            word.append("\\" * count)
+            place, have = end, True
+            continue
+        if char == '"':
+            quoted, have = not quoted, True
+        elif char in " \t" and not quoted:
+            if have:
+                out.append("".join(word))
+            word, have = [], False
+        else:
+            word.append(char)
+            have = True
+        place += 1
+    if have:
+        out.append("".join(word))
+    return tuple(out)
 
 
 class SchtasksBackend:
@@ -690,6 +744,25 @@ class SchtasksBackend:
         if not text:
             return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
         return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The task action, split by Windows' command-line rules, past the recorded gate."""
+        from ._written import past_gate
+
+        task = _path(ref)
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return Program(ref, self.name, problem=ran.failure())
+        argv = _task_argv(ran.stdout)
+        if argv is None:
+            return Program(ref, self.name, problem=f"{task} has no readable Exec action")
+        recorded = None
+        if written is not None:
+            for path, text in written.files:
+                if path.suffix == ".xml":
+                    recorded = _task_argv(text)
+                    break
+        return Program(ref, self.name, past_gate(argv, recorded))
 
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 

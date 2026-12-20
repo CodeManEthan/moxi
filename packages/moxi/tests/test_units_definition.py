@@ -9,13 +9,15 @@ import subprocess
 import pytest
 
 from moxi import units
-from moxi.units import _backend
+from moxi.units import _backend, _written
 from moxi.units._fence import Fence
 from moxi.units._launchd import LaunchdBackend
 from moxi.units._schtasks import SchtasksBackend
 from moxi.units._systemd import SystemdBackend
 
 GATE = "/opt/moxi/bin/moxi"
+
+pytestmark = pytest.mark.usefixtures("default_home")
 
 
 def _ran(cmd, out="", code=0, err=""):
@@ -326,3 +328,85 @@ def test_the_public_call_with_no_supervisor(monkeypatch):
 def test_the_public_call_refuses_a_ref_that_is_no_name(ref):
     with pytest.raises(ValueError):
         units.definition(ref)
+
+
+# -- the program a unit starts ---------------------------------------------------------------
+
+def _record(module, name, kind, files, program):
+    change = units.UnitChange(
+        module, name, kind, "add", None, tuple(path for path, _ in files),
+        "".join(text for _, text in files), "test", texts=tuple(text for _, text in files),
+        entry={"argv": list(program), "every": "5m"} if kind == "timer"
+        else {"argv": list(program)}, program=tuple(program))
+    _written.record(change)
+
+
+def test_systemd_program_reads_past_the_recorded_gate_and_keeps_program_dashes(tmp_path):
+    ref = "moxi-demo-backup.timer"
+    service = tmp_path / "moxi-demo-backup.service"
+    timer = tmp_path / ref
+    raw = f'{GATE} run --record demo/backup -- /opt/backup "a b" --'
+    _record("demo", "backup", "timer",
+            ((service, f"[Service]\nExecStart={raw}\n"), (timer, "[Timer]\n")),
+            ("/opt/backup", "a b", "--"))
+    backend = SystemdBackend(root=tmp_path)
+    with _backend.use(backend):
+        read = units.program(ref, runner=Manager(command=raw))
+    assert read.ok and read.argv == ("/opt/backup", "a b", "--")
+
+
+@pytest.mark.parametrize("current, expected", [
+    (f"{GATE} run --record demo/backup -- /opt/new", ("/opt/new",)),
+    ("/other/gate run --record demo/backup -- /opt/new",
+     ("/other/gate", "run", "--record", "demo/backup", "--", "/opt/new")),
+])
+def test_systemd_program_reads_a_change_from_the_loaded_unit_or_drop_in(
+        tmp_path, current, expected):
+    ref = "moxi-demo-backup.timer"
+    service = tmp_path / "moxi-demo-backup.service"
+    timer = tmp_path / ref
+    old = f"{GATE} run --record demo/backup -- /opt/backup"
+    _record("demo", "backup", "timer",
+            ((service, f"[Service]\nExecStart={old}\n"), (timer, "[Timer]\n")),
+            ("/opt/backup",))
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        read = units.program(ref, runner=Manager(command=current))
+    assert read.ok and read.argv == expected
+
+
+def test_launchd_program_reads_past_the_recorded_gate(tmp_path):
+    ref = "moxi.demo.backup"
+    path = tmp_path / f"{ref}.plist"
+    argv = [GATE, "run", "--record", "demo/backup", "--", "/opt/backup", "a b", "--"]
+    text = plistlib.dumps({"Label": ref, "ProgramArguments": argv}).decode()
+    path.write_text(text)
+    _record("demo", "backup", "timer", ((path, text),), ("/opt/backup", "a b", "--"))
+    with _backend.use(LaunchdBackend(agents=tmp_path, uid=501)):
+        read = units.program(ref, runner=_never)
+    assert read.ok and read.argv == ("/opt/backup", "a b", "--")
+
+
+@pytest.mark.parametrize("kind", ["timer", "daemon"])
+def test_task_program_splits_windows_arguments_and_reads_past_the_recorded_gate(
+        tmp_path, kind):
+    import xml.etree.ElementTree as ET
+
+    from moxi.units._schtasks import NS, task_xml
+
+    ref = r"\Moxi\demo-backup"
+    argv = (r"C:\Python\pythonw.exe", "-m", "moxi", "run", "--record", "demo/backup",
+            "--", r"C:\Program Files\backup.exe", "a b", "--")
+    text = task_xml(source="moxi unit: demo/backup", description=None, user=r"PC\ana",
+                    triggers=("    <CalendarTrigger />",), settings=(), command=argv,
+                    cwd=None)
+    path = tmp_path / "demo-backup.xml"
+    _record("demo", "backup", kind, ((path, text),), argv[7:])
+    current = ET.fromstring(text).find(f"{{{NS}}}Actions/{{{NS}}}Exec")
+    assert current is not None
+
+    def run(cmd, **kwargs):
+        return _ran(cmd, text)
+
+    with _backend.use(SchtasksBackend(user=r"PC\ana")):
+        read = units.program(ref, runner=run)
+    assert read.ok and read.argv == argv[7:]
