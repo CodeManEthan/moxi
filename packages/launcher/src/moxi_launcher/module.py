@@ -71,6 +71,9 @@ OPTIONAL = {
              "still launch without observations.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
+    "cloud": "The Cloud choice on Home's launch box: a Claude Code session started on "
+             "claude.ai from a link, through cloud's start. Without it the box offers no "
+             "Cloud choice.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
                  "Claude apps is told which agent sessions run now, in which projects, "
                  "each line through secrets' chat redaction; it brings the secrets "
@@ -124,6 +127,8 @@ INTERNAL_ENV = {
                            "slots' API in the slot target",
 }
 SETTINGS = "settings.toml"
+#: Holds the relaunch environment lists away from usage's store, and each
+#: `declare.names` pattern to the shape `declare` reads.
 CONFIG_CHECK = "moxi_launcher.settings:check"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
