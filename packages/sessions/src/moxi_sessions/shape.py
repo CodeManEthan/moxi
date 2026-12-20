@@ -378,7 +378,8 @@ class Other(Record):
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Unmapped(Record):
     """A record no other kind maps, kept with what it may show: no content, tool input or
-    tool output. Antigravity's reader gives it (`moxi_sessions.antigravity` holds the
+    tool output. Antigravity's reader gives it for a record of a type it doesn't
+    recognise and for a subagent tracking file (`moxi_sessions.antigravity` holds the
     rule).
 
     * `raw_kind`: the record's own `type`, or empty where it has none.
