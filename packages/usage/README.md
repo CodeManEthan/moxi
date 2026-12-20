@@ -171,6 +171,24 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   read, as every other agy run does. The read starts agy in usage's own empty
   `commands/` folder, which agy may list among the folders it has run in. Set
   `limits.pull_antigravity = false` to start no `agy` process for limits.
+- **Grok** shows its weekly percent and reset only on the `/usage` screen of its own
+  dashboard, so its reader is not a quiet usage command. Once every
+  `limits.grok_pull_after_s` seconds (3600, at least 900), usage starts Grok's whole
+  interactive dashboard (`grok dashboard`) in the background, off-screen, on a private
+  terminal, with Grok's self-update turned off. It types `/usage`, reads the weekly
+  percent and reset, closes the window and quits Grok. It sends no prompt and starts no
+  session. A Grok that was never signed in opens a sign-in page when it starts, so usage
+  starts no Grok process until it finds a sign-in: Grok's sign-in file (`auth.json` in
+  `GROK_HOME`, else `~/.grok`), or `XAI_API_KEY` or `GROK_CODE_XAI_API_KEY` set. It looks
+  only at whether the file is there and never opens it, so a sign-in that has run out
+  still counts as one. With none, the row keeps its stored figures and says Grok isn't
+  signed in. Usage then runs `grok leader list` and skips the read while any Grok
+  background service runs. The read needs Grok 1.0.92 or later, and a pseudo-terminal (on
+  Windows, Windows 10 1809 or later). Only the percent and reset are kept; nothing else on
+  the screen is stored or logged. A Grok update that redraws the screen can stop the read
+  until Moxi is changed, and the row then says why instead of showing a number. To turn it
+  off, switch off "Read Grok's limits" on the Settings page, or set
+  `limits.pull_grok = false`. Grok's log reader stays on either way.
 
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
