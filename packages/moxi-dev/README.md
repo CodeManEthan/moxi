@@ -11,7 +11,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   at a bound (see "The bound on each package's run" below). A root file touches the
   packages whose tests read it, and one no table lists touches every package; no
   dependent is added. `--with-dependents` picks as CI does: the touched packages, every
-  package that depends on one, and every package when the lock or another root file
+  package that depends on one (through a dependency group, only the package that
+  declares it), and every package when the lock or another root file
   changes. Outside `--full`, the lock and the static steps run first, and a failed static
   step stops the check before the packages' steps; a failed import rule stops it before
   any test runs. A test in the `slow`, `browser` or `build` tier runs when a path its

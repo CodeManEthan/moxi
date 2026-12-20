@@ -265,9 +265,9 @@ class Context:
     texts the launch read: the brief (inline or from its file), the handoff file's text and
     the seat's instructions (inline or from their file). `handoff_dir` is the folder the
     identity block names, None without a handoff key; `role_found` is False when the
-    `agent` role was asked for and did not resolve. `user_settings` are the settings the
-    launch's own `--settings` gives, read when the launcher needs to merge its own
-    per-run settings into that layer. `plain_trust` records how a plain harness slot
+    `agent` role was asked for and did not resolve. `settings` are the settings the
+    launch's own `--settings` gives, as they were read and judged (`catalog.Settings`),
+    and `user_settings` their content, which the run file is built from. `plain_trust` records how a plain harness slot
     launch settled its folder trust, `trusted_workspaces` are the directory forms its
     inline settings object carries, and `saved_settings` is the saved object read without
     writing it. `git_dirs` holds a linked worktree's mutually tied paths, and
@@ -325,6 +325,7 @@ class Context:
     handoff_dir: str | None = None
     role_found: bool | None = None
     additions: Additions | None = None
+    settings: catalog.Settings | None = None
     user_settings: Mapping[str, object] | None = None
     plain_trust: Trust | None = None
     trusted_workspaces: tuple[str, ...] = ()
@@ -596,17 +597,6 @@ def skip_key_owed(harness: str, values: Mapping[str, object]) -> bool:
             and values.get("permission_mode") == BYPASS)
 
 
-def settings_value(extra: Iterable[object]) -> str | None:
-    """The value of the `--settings` the launch's extra flags pass, or None."""
-    tokens = [str(token) for token in extra]
-    for i, token in enumerate(tokens):
-        if token.startswith(catalog.SETTINGS_FLAG + "="):
-            return token.split("=", 1)[1]
-        if token == catalog.SETTINGS_FLAG and i + 1 < len(tokens):
-            return tokens[i + 1]
-    return None
-
-
 def without_settings(extra: Sequence[str]) -> list[str]:
     """`extra` with its `--settings` and that flag's value taken out."""
     kept: list[str] = []
@@ -621,21 +611,6 @@ def without_settings(extra: Sequence[str]) -> list[str]:
     return kept
 
 
-def given_settings(values: Mapping[str, object]) -> str | None:
-    """The `--settings` value a launch gives: its `settings` row, or the `--settings` its
-    passed-on flags carry; None when it gives neither. `Refused` when it gives both, since
-    Claude reads only one of them."""
-    row = str(values.get("settings") or "") or None
-    passed = settings_value(values.get(catalog.EXTRA) or ())
-    if row is not None and passed is not None:
-        raise catalog.Refused("settings", f"the settings row {row} and the passed-on "
-                              f"--settings {passed} both give this launch's settings, "
-                              "and Claude reads only one",
-                              "give the settings once: in the settings row, or as a "
-                              "passed-on --settings")
-    return row if row is not None else passed
-
-
 def settings_arg(value: str) -> str:
     """A `--settings` value as Claude is given it: a JSON object (a value starting with
     `{`) as it is, a settings file's name with `~` expanded, which Claude does not do."""
@@ -644,29 +619,12 @@ def settings_arg(value: str) -> str:
     return str(Path(value).expanduser())
 
 
-def read_settings(value: str, cwd: str) -> dict[str, object]:
-    """The settings a `--settings` value gives: the JSON object it spells (a value starting
-    with `{`), or the one in the file it names (relative to `cwd`), which is read and never
-    changed. `Unreadable` when the string or the file is not a JSON object."""
-    if value.lstrip().startswith("{"):
-        try:
-            given = json.loads(value)
-        except ValueError as exc:
-            raise Unreadable(catalog.EXTRA, f"--settings {value} is not JSON: {exc}",
-                             "pass a JSON object or a settings file") from exc
-        return given
-    path = Path(settings_arg(value))
-    if not path.is_absolute():
-        path = Path(cwd) / path
-    try:
-        given = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        raise Unreadable(catalog.EXTRA, f"the --settings file {path} can't be read as "
-                         f"JSON: {exc}", "fix the file, or leave --settings out") from exc
-    if not isinstance(given, dict):
-        raise Unreadable(catalog.EXTRA, f"the --settings file {path} is not a JSON object",
-                         "fix the file, or leave --settings out")
-    return given
+def settings_content(given: catalog.Settings) -> dict[str, object]:
+    """The settings object `given` holds. `Unreadable` when it could not be read."""
+    if given.content is None:
+        raise Unreadable(catalog.EXTRA, given.problem or f"--settings {given.value} was "
+                         "not read", catalog.unread_hint(given.value))
+    return dict(given.content)
 
 
 def settings_file(runs_dir: str, request_id: str,
@@ -1212,14 +1170,13 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
            "director_words", "encode",
            "env_class", "child_env", "first_turn", "forked_from",
-           "given_settings",
            "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
            "instructions_path", "limit_mark", "locator", "no_credentials", "option_stamps",
-           "options_path", "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
+           "options_path", "prompt_path", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
            "scratch_root_problem", "scrub", "seat_text",
            "settings_arg",
-           "settings_file", "settings_path",
-           "settings_value", "short_env",
+           "settings_content", "settings_file", "settings_path",
+           "short_env",
            "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]

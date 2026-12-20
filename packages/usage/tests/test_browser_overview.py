@@ -132,7 +132,7 @@ def test_the_head_names_the_leading_window_and_says_when_it_fills_and_resets(tim
     expect(head.locator(".ov-of")).to_have_text("of Claude's week")
     expect(head.locator("[data-part=sub]")).to_have_text(re.compile(
         rf"^Resets {WHEN}, in \d+ d \d+ h\. Fills {WHEN} at the last hour's pace\. "
-        rf"Read today {TIME} from .+\.how this is worked out$"))
+        rf"Read (?:today|yesterday) {TIME} from .+\.how this is worked out$"))
     # The curve and the pace say when it fills too.
     expect(head.locator("[data-part=curve]")).to_be_visible()
     expect(head.locator("[data-part=curve] [data-part=newest]")).to_have_text("60% used now")
@@ -180,7 +180,8 @@ def test_with_no_fill_time_on_its_row_the_head_says_none(times_page, ui_times):
     page.route(re.compile(r"/m/ui/api/push(\?|$)"), lambda route: route.abort())
     panel = overview(page)
     head = view_of(panel).locator("[data-part=head]")
-    expect(head.locator("[data-part=sub]")).to_have_text(re.compile(rf"^Resets {WHEN}, in \d+ d \d+ h\. Read today"))
+    expect(head.locator("[data-part=sub]")).to_have_text(
+        re.compile(rf"^Resets {WHEN}, in \d+ d \d+ h\. Read (?:today|yesterday)"))
     expect(head.locator("[data-part=sub]")).not_to_contain_text("Fills")
     expect(view_of(panel).locator("[data-part=others]")).not_to_contain_text("fills")
     ui_times.check(page.locator("#moxi-panel"))

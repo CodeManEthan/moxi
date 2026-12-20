@@ -64,7 +64,7 @@ read = "use"
 
 SETUP = """
 import os, time
-from settle_procs import note
+from settle_procs import hold, note
 
 def run():
     how = os.environ.get("MOXITEST_SETUP", "ok")
@@ -80,8 +80,8 @@ def run():
         note("setup", begin=how)
         if how == "sleep":
             time.sleep(30)
-        elif how == "nap":
-            time.sleep(2)
+        elif how == "hold":
+            hold()
         elif how == "switch":
             from moxi import config
             applied = config.set_value("demo", "relay.enabled", True, by="setup")
@@ -200,12 +200,16 @@ class Box:
         self.sup.save()
 
     def supervisor(self, **fields):
-        """Change the shared supervisor: `sleep`, `fail` (a list of `[verb, unit, text]`),
+        """Change the shared supervisor: `held`, `fail` (a list of `[verb, unit, text]`),
         `probe`."""
         data = json.loads((self.tmp / "supervisor.json").read_text())
         data.update(fields)
         (self.tmp / "supervisor.json").write_text(json.dumps(data))
         self.sup.load()
+
+    def let_go(self) -> None:
+        """End every `settle_procs.hold` of the real processes, now and later."""
+        settle_procs.gate(self.log).touch()
 
     def legacy(self) -> Path:
         old = self.home / "state" / "oldbox" / "demo"
@@ -259,6 +263,15 @@ def wait_for(check, timeout: float = WAIT, between=None):
             between()
         time.sleep(0.02)
     return check()
+
+
+def has_ended(pid: int) -> bool:
+    """Whether process `pid` has exited, reaped or not. It may go at any moment, also
+    between two looks, so the one read that finds it missing is the answer."""
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
 
 
 def held_elsewhere() -> int | None:
@@ -421,11 +434,12 @@ def test_a_standalone_core_call_waits_for_a_running_install(box, install_running
     end = install_running()
     thread, done = in_thread(fn)
     thread.join(0.5)
-    assert thread.is_alive() and box.sup.calls == []
     if standalone == "config set":
         # The setting is written first; only its units wait, and not under the file's
         # own lock.
-        assert "relay" in moxi.paths._layout("demo").config_file().read_text()
+        file = moxi.paths._layout("demo").config_file()
+        assert wait_for(lambda: file.exists() and "relay" in file.read_text())
+    assert thread.is_alive() and box.sup.calls == []
     end()
     thread.join(WAIT)
     assert not thread.is_alive()
@@ -488,10 +502,12 @@ def test_moxi_install_units_only_writes_the_units_alone_in_a_child_under_the_cla
 def test_ctrl_c_during_the_units_alone_lets_apply_finish_then_exits_1(box, job):
     box.installed(DAEMONS=ONE)
     box.module(DAEMONS=TWO)
-    box.supervisor(sleep={f"enable --now {AUX}": 2})
+    box.supervisor(held=[f"enable --now {AUX}"])
     j = job("demo", "--units-only")
     j.wait("sup", "begin", ["enable", "--now", AUX])
     j.type(b"\x03")
+    j.wait("child", "got")
+    box.let_go()
     assert j.ended() == 1, j.screen
     assert box.value("child", "exit") == _settle.INTERRUPTED
     assert box.value("child", "ignored") == [int(s) for s in _settle.signals()]
@@ -696,7 +712,7 @@ def test_a_parent_started_with_hang_up_ignored_leaves_it_ignored(box):
     """Run as `nohup` runs it, the install's parent never catches a hang-up: the wait
     goes on, nothing is sent to the child, and the step ends as if none came."""
     box.module(DAEMONS=ONE)
-    box.env["MOXITEST_SETUP"] = "nap"
+    box.env["MOXITEST_SETUP"] = "hold"
 
     def ignore_hang_up():
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
@@ -708,6 +724,7 @@ def test_a_parent_started_with_hang_up_ignored_leaves_it_ignored(box):
     try:
         assert wait_for(lambda: box.events("setup", "begin")), box.events()
         os.kill(proc.pid, signal.SIGHUP)
+        box.let_go()
         out, err = proc.communicate(timeout=WAIT)
     finally:
         try:
@@ -721,33 +738,39 @@ def test_a_parent_started_with_hang_up_ignored_leaves_it_ignored(box):
     assert box.value("parent", "signals") == []
     assert box.events("parent", "sent") == []
     assert box.events("child", "got") == []
-    assert box.value("setup", "end") == "nap"
+    assert box.value("setup", "end") == "hold"
 
 
 def test_a_second_ctrl_c_during_resume_still_starts_every_recorded_unit(box, job):
     box.installed(DAEMONS=TWO)
     box.legacy()
-    box.supervisor(sleep={"start": 2})
+    box.supervisor(held=[f"start {SERVICE}"])
     box.env["MOXITEST_SETUP"] = "sleep"
     j = job("demo", "later")
     j.wait("setup", "begin")
     j.type(b"\x03")
     j.wait("sup", "begin", ["start", SERVICE])
+    # Two SIGINTs pending at once are one signal, so the second is typed only once the
+    # parent has caught the first.
+    j.wait("parent", "sent")
     j.type(b"\x03")
+    assert wait_for(lambda: len(box.events("parent", "sent")) == 2, between=j.drain)
+    j.wait("child", "phase", _settle.RESTART)
+    box.let_go()
     ended_interrupted(j, box, [SERVICE, AUX])
     assert box.value("parent", "signals") == [signal.SIGINT, signal.SIGINT]
-    phases = [e["phase"] for e in box.events("child", "got")]
-    assert _settle.RESTART in phases
     assert b"started again 2 of the 2 units the move stopped" in j.screen
 
 
 def test_ctrl_c_during_the_moves_stop_lets_the_stop_and_rename_finish(box, job):
     box.installed(DAEMONS=TWO)
     old = box.legacy()
-    box.supervisor(sleep={f"stop {SERVICE}": 2})
+    box.supervisor(held=[f"stop {SERVICE}"])
     j = job("demo", "later")
     j.wait("sup", "begin", ["stop", SERVICE])
     j.type(b"\x03")
+    j.wait("child", "got")
+    box.let_go()
     ended_interrupted(j, box, [SERVICE, AUX])
     assert box.calls("stop", "start") == [("stop", SERVICE), ("stop", AUX),
                                           ("start", SERVICE), ("start", AUX)]
@@ -787,7 +810,7 @@ def test_a_setup_that_catches_the_interrupt_stops_when_it_returns(box, job):
 def test_a_parent_killed_outright_leaves_the_child_to_finish_holding_the_lock(box, job):
     box.installed(DAEMONS=ONE)
     box.legacy()
-    box.env["MOXITEST_SETUP"] = "nap"
+    box.env["MOXITEST_SETUP"] = "hold"
     j = job("demo", "later")
     j.wait("setup", "begin")
     parent, child = j.parent(), j.child()
@@ -795,9 +818,9 @@ def test_a_parent_killed_outright_leaves_the_child_to_finish_holding_the_lock(bo
     assert j.ended() == -signal.SIGKILL
     assert box.events("child", "exit") == []
     assert held_elsewhere() == parent                # the child's descriptor keeps it
+    box.let_go()
     assert j.wait("child", "exit")["exit"] == 0
-    assert wait_for(lambda: not psutil.pid_exists(child)
-                    or psutil.Process(child).status() == psutil.STATUS_ZOMBIE)
+    assert wait_for(lambda: has_ended(child))
     assert box.events("setup", "end") != []
     assert box.calls("stop", "start") == [("stop", SERVICE), ("start", SERVICE)]
     assert box.events(key="sent") == []

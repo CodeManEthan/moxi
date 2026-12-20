@@ -169,6 +169,7 @@ METHODS = {
     "launched": (None, {"taken", "state", "end"}),
     "invocation": (None, {"state", "end"}),
     "invocation.register": (None, {"state", "end"}),
+    "invocation.renew_life": (None, {"taken", "state", "end"}),
     "report": (None, {"held", "reason", "invocation"}),
     "interactions": ("interactions", {"interactions"}),
     "interaction.answer": ("interactions", {"taken"}),
