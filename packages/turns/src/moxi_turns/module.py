@@ -52,6 +52,8 @@ INTERNAL_ENV = {
     "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
+    "MOXI_TURNS_CODEX_ACP_HOST": "the hook server's name the ACP host sets for a Codex "
+                                 "launch, where the same hook asks the same",
     "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
                               "environment, so the endpoint turns' runner spawns in the "
                               "run serves the guards alone",
@@ -67,6 +69,8 @@ INTERNAL_ENV = {
 #: Per-launch stamps turns' launch additions render, so a launcher scrubs them from what
 #: it inherits and stamps its own. turns also reads them, so they stay in INTERNAL_ENV.
 SESSION_ENV = {
+    "MOXI_TURNS_CODEX_ACP_HOST": "the hook server of one Codex launch over ACP, stamped per "
+                                 "launch",
     "MOXI_TURNS_COMMANDS": "the session commands one launch grants, stamped per launch "
                            "and bound to its session id when it names one",
     "MOXI_TURNS_ENDPOINT": "the endpoint command one Claude or Pi launch names, stamped "

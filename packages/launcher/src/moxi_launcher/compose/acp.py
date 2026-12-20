@@ -12,7 +12,7 @@ the session is ready (`Composition.first`), as a Codex or OpenCode host launch's
 
 The ACP adapter mints the session id, so a fresh launch carries none; a resume
 (`Context.resume`) passes the stored one on `--resume`. What the host takes no flag
-for is refused, never dropped: a `model` row, flags passed on, a fork, and a comms
+for is refused, never dropped: a `model` row the harness's ACP mode doesn't take, flags passed on, a fork, and a comms
 name. Where the harness's catalog has an `acp` mode, its other rows are checked against
 it: a row the mode takes goes to the host (`--mode`) or, by `--agent-arg`, to the agent's
 own command line; one it does not take is refused when it was chosen for this launch, and
@@ -46,7 +46,7 @@ OPENCODE_CONFIG_ENV = frozenset({
     "OPENCODE_PERMISSION",
 })
 #: The flags that are the host's own; any other goes to the agent.
-HOST_FLAGS = frozenset({"--mode"})
+HOST_FLAGS = frozenset({"--mode", "--model"})
 
 
 class NotCarried(catalog.Refused):
@@ -73,9 +73,6 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         why = plain.not_carried(harness, name)
         if why is not None and catalog.is_set(values.get(name)):
             raise NotCarried(name, *why)
-    if catalog.is_set(values.get("model")):
-        raise NotCarried("model", "turns' ACP host takes no model yet",
-                         "leave model out, or launch with another target")
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     if extra:
         raise NotCarried(catalog.EXTRA, "turns' ACP host takes no flags passed on",
@@ -83,6 +80,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     cwd = common.cwd_of(values)
     cat = catalog.load(harness)
     mode = cat.modes.get(MODE)
+    if catalog.is_set(values.get("model")) and (
+            "model" not in cat or MODE not in cat["model"].modes):
+        raise NotCarried("model", f"{harness}'s ACP profile takes no model yet",
+                         "leave model out, or launch with another target")
     fit = None if mode is None else catalog.fit(harness, MODE, values, ctx.chosen)
     not_applied = () if fit is None else fit.not_applied
     off = None if mode is None or ctx.compaction_enabled else mode.compaction_off
@@ -114,7 +115,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             continue                          # the directory, on the host's own --cwd
         words = cat[name].tokens(MODE, value, cwd=cwd)
         own = bool(words) and words[0] in HOST_FLAGS
-        if own and name not in ctx.chosen:
+        if own and words[0] == "--mode" and name not in ctx.chosen:
             words = [*words, "--keep-stricter"]
         argv += words if own else [f"--agent-arg={word}" for word in words]
     argv += [f"--agent-arg={word}" for word in (() if off is None else off.args)]

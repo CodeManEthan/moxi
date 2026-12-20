@@ -427,11 +427,12 @@ row fails. The agent names the session id, so the launch learns it at ready (sou
 `acp`) rather than minting one, and turns finds the session by the host's process for
 any harness. Resume, exit, steer and the wrap-up reach such a launch whatever the
 harness's own traits say; a resume passes the stored id to the host, and is refused
-only when the profile offers neither resume nor load. A model, flags passed on, a fork
-and a comms name are refused on this target for now, never dropped: the host takes no
-flag for them yet. A harness with an `acp` mode in its catalog has its other rows checked
-against it: one you chose that the mode doesn't take is refused, and one that is only a
-default is left out and recorded on the launch. Grok's `acp` mode takes the folder alone, and
+only when the profile offers neither resume nor load. A model the harness's ACP mode
+doesn't take, flags passed on, a fork and a comms name are refused on this target for
+now, never dropped. A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot,
+Grok and Muse) has its other rows checked against it: one you chose that the mode doesn't take is
+refused, and one that is only a default is left out and recorded on the launch.
+Grok's `acp` mode takes the folder alone, and
 keeps a `GROK_SANDBOX` you export. A launch is also refused, without `--off-posture`, when a
 file the harness reads would give it another permission mode, as a `defaultMode` in a
 `.claude/settings.json` or a `permission_mode` in Grok's own `config.toml` does for Grok, or
@@ -449,6 +450,15 @@ launch after the plugin is placed can take a minute or more. Muse's takes `trust
 `disable_request_user_input` and `session_mode`, a posture row that says when Muse asks
 before a tool runs; left at its default, Muse
 asks on request, or keeps a stricter mode you set in Muse yourself.
+GitHub Copilot CLI runs on this target alone. Its mode takes `model`, `effort` and
+`session_mode`, a posture row that says when Copilot asks before a tool runs;
+`allow-all` and `autopilot` ask nobody, so they need `--off-posture` unless your defaults
+set them. A launch that should ask is refused while `COPILOT_ALLOW_ALL` is set, which
+would turn the asking off unseen. While a guard covers a shell command or a file write, a
+launch is refused before Copilot starts when workflow scripts are enabled through Copilot's
+visible settings, feature-flags variable or `acp.commands` words.
+Codex's takes `access_mode`, a posture row with `agent` as its default; its adapter uses
+your installed Codex unless turns' `acp.bundled_cli` names `codex`.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in
@@ -2662,24 +2672,31 @@ fired continues (`context-stop`), and a `state: left` after either mark fired co
 as `left`. Each such continuation records `context_handoff` (`notice_at`, `stop_at`) and
 spends one of `queue.context_handoffs` (1 to 20, default 3), a total across the job that
 other outcomes in between don't reset; the one that reaches it fails the job
-`context-handoff-loop`. A fix job, read from the rounds fixed line with role fix in its
-brief, spends one only for a run with no known commit. A run that committed records
+`context-handoff-loop`. A fix or build job, read from the role in the rounds fixed line of
+its brief, spends one only for a run with no known commit. A run that committed records
 `spent: false` on that `context_handoff` and the count leaves it out; the job is told
 that it was not spent. A record with no `spent` key counts, and every other job spends
-on each such continuation. A `state: done` hand-off is `done` whatever fired. Off-branch,
-removal, a turn's failure or rate limit, a lost run, the wall-clock bound and `blocked`
-settle as before the marks are read. An unverified `state: left` keeps the
-three-in-a-row `hand-off-loop` behavior, where a run that committed breaks the row. The next run is a fresh session, or a fresh fork
-of its clean fork base, with the last hand-off when one was written, and gets its own
-marks from its own restart point; a stopped session is never resumed. A fork base whose
-run would continue fails `base-not-done`, as before.
+on each such continuation. A fix job also runs at most 10 sessions in total: a run that
+would continue it after its 10th, whatever that run ended with, fails the job
+`session-cap`, told with the run's reason and its hand-off file when it wrote one, and
+jobs bound `--after` it are held as after any failure. A 10th run that ends the job ends
+it as any run does. A build job has no session cap. A `state: done` hand-off is `done`
+whatever fired. Off-branch, removal, a turn's failure or rate limit, a lost run, the
+wall-clock bound and `blocked` settle as before the marks are read. An unverified
+`state: left` keeps the three-in-a-row `hand-off-loop` behavior, where a run that
+committed breaks the row. The next run is a fresh session, or a fresh fork of its clean
+fork base, with the last hand-off when one was written, and gets its own marks from its
+own restart point; a stopped session is never resumed. A fork base whose run would
+continue fails `base-not-done`, as before.
 
 In a git repository each run records the HEAD it ended on and its commits: the
 first-parent line from the HEAD it started on, so a merge it made counts once and a
 commit made before a hand-off is not counted again by the next run. `queue show` prints
 `commits: N` with the short ids. One job is meant to make one commit: when a job first
 settles `done` with none or more than one, its notify name is told once, with the count
-and the ids. The count is only reported; it never refuses, holds or changes a job.
+and the ids. A job whose brief carries rounds' fixed line with role build or fix commits
+once for each slice, so it is told only when it made none. The count is only reported; it
+never refuses, holds or changes a job.
 
 What a job leaves uncommitted is read the same way. At a job's first run, before any
 `--pre-merge`, the queue reads `git --no-optional-locks status --porcelain` in the run's
