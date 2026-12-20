@@ -17,8 +17,8 @@ any other (`skips.action_live`). While it stands, `finish` does not run the acti
 that stage and treats it as done; the ruling is the record, and no `ok` is written.
 
 **What a finish left** (`kept_of`): each thing a finish left behind is on the log, a
-`finish.kept` event apiece for the build's worktree, scratch folder and branch, and the
-checkout of the target a merge added and could not remove in that merge's own record,
+`finish.kept` event apiece for the build's worktree, scratch folder, shots (`what` is
+`shots`, the build's folder in rounds' `shots` store) and branch, and the checkout of the target a merge added and could not remove in that merge's own record,
 under `kept`. `show` lists them under the build and the board counts them.
 
 `blocked` is the one answer to "may this finish run its commands", read by `finish`
@@ -42,7 +42,7 @@ ACTION = "finish.action"
 #: The event of one thing a finish left behind.
 KEPT = "finish.kept"
 #: What a finish leaves behind: the build's worktree, its scratch folder or its branch,
-#: each a `finish.kept` of its own; or the checkout of the target a merge added, which
+#: each a `finish.kept` of its own (as are its shots, `render_step.SHOTS`); or the checkout of the target a merge added, which
 #: that merge's record holds as its `kept`.
 WORKTREE, SCRATCH, BRANCH, CHECKOUT = "worktree", "scratch", "branch", "checkout"
 #: The states of a finish action's record: run and passed, run and failed, or a merge

@@ -336,7 +336,8 @@ def test_a_child_launch_notes_its_own_prompt_firings_only_when_its_parent_shows_
 
 
 def test_the_after_tool_row_is_registered_with_its_floor():
-    [row] = [r for r in listeners.LISTENERS if r[0] == ("after-tool",)]
+    [row] = [r for r in listeners.LISTENERS
+             if r[1] == "moxi_launcher.listen_status:after_tool"]
     assert row[2] == {"floor": "moxi_launcher.listen_status:floor"}
 
 

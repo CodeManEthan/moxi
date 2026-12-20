@@ -50,10 +50,15 @@ def stage(id_, *, after="[]") -> str:
                       f'branch = "branch-{id_.lower()}"', f"after = {after}"])
 
 
+#: A ruling search by words that no ruling of these tests matches, which a round
+#: held to the ruling search declares.
+SEARCH = '[[search]]\nwords = "zebrafinch"'
+
+
 def fold(round_dir, *entries, prose="What the round builds."):
     """Write `design.md` with a block of `entries` and freeze it."""
-    text = (f"# A design\n\n{prose}\n\n```toml rounds\n" + "\n\n".join(entries)
-            + "\n```\n")
+    text = (f"# A design\n\n{prose}\n\n```toml rounds\n"
+            + "\n\n".join([*entries, SEARCH]) + "\n```\n")
     (round_dir / "design.md").write_text(text, encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 

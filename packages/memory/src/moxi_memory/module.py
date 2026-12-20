@@ -17,10 +17,10 @@ SUMMARY = ("Search past sessions: a stemmed keyword index of every harness's tra
 OPTIONAL = {
     "comms": "Each session's comms identity at start, so the start lists show an agent "
              "its own recent sessions and name the agent behind each project session.",
-    "launcher": "The subconscious and chat recall: the child presets memory ships run "
-                "through the launcher, the subconscious at each prompt of a session that "
-                "turns it on, chat recall from the recall tool. Without it neither runs; "
-                "search still works. It also gives each session's launch kind, so "
+    "launcher": "Chat recall: the child preset memory ships runs through the launcher "
+                "from the recall tool. A child preset of your own can use memory's recall "
+                "brief. Without the launcher no recall child runs; search still works. "
+                "It also gives each session's launch kind, so "
                 "scratch and fork launches stay out of default search and out of the "
                 "start lists, and where each fork began, so an export holds a fork's own "
                 "turns; without it an export leaves every fork out.",
@@ -59,7 +59,10 @@ TIMERS = {"ingest": {"command": "moxi-memory-ingest", "args": ["--walk"], "every
 #: their locks and the pointer, and is rebuilt with `moxi memory reindex`; and the
 #: recall folder: the chat recall's state and locks, and the log earlier recalls wrote,
 #: which keeps their forks' transcripts out of the index. The folder keeps the name
-#: earlier versions gave it, `subconscious`, so nothing in it moves.
+#: earlier versions gave it, `subconscious`, so nothing in it moves. The snapshots folder
+#: holds each memory snapshot (`moxi memory snapshot add`): a frozen copy of the index,
+#: the session table, a list of the transcript files and the notes as they stood at a
+#: moment, which can't be cut again once its sources are gone.
 STORES = {
     "sessions": {"root": "state", "path": "state.db", "kind": "sqlite", "private": True,
                  "retention": "keep", "rebuildable": False, "lazy": True},
@@ -67,5 +70,7 @@ STORES = {
               "retention": "keep", "rebuildable": True, "lazy": True},
     "recall": {"root": "state", "path": "subconscious", "kind": "dir", "private": True,
                "retention": "keep", "rebuildable": False, "lazy": True},
+    "snapshots": {"root": "data", "path": "snapshots", "kind": "dir", "private": True,
+                  "retention": "keep", "rebuildable": False, "lazy": True},
 }
 SEGMENT = None

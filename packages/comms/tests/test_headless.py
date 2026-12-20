@@ -54,17 +54,26 @@ def test_parse_exit_refuses_with_one_line_naming_the_fix(values, words):
     assert words in str(caught.value) and "\n" not in str(caught.value)
 
 
-@pytest.mark.parametrize("harness", ["opencode", "gemini"])
+@pytest.mark.parametrize("harness", ["gemini"])
 def test_parse_exit_refuses_a_harness_with_no_headless_launch(harness):
     """Only a harness whose wrapper takes the headless flags, the ones comms' API names
     in `HEADLESS`, has a rule to parse."""
     with pytest.raises(ValueError, match=f"{harness} has no headless launch; one of "
-                                         "claude, codex has"):
+                                         "claude, codex, opencode, pi has"):
         parse_exit(["done"], harness=harness)
-    assert headless.HEADLESS == frozenset({"claude", "codex"})
+    assert headless.HEADLESS == frozenset({
+        "claude",
+        "codex",
+        "opencode",
+        "pi",
+    })
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("harness", [
+    "claude",
+    "codex",
+    "opencode",
+])
 def test_parse_exit_reads_a_rule_for_each_headless_harness(harness):
     assert parse_exit(["done"], harness=harness).done
 

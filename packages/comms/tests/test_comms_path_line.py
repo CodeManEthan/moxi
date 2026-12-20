@@ -22,7 +22,7 @@ from conftest import LAUNCHES, wait_until
 import moxi_turns
 from moxi_comms import context, listener
 from moxi_comms.adapters import codex, codex_wrapper, session, shim_roster
-from moxi_comms.adapters import opencode as oc
+from moxi_comms.adapters import opencode_wrapper
 from moxi_comms.context import CONTEXT_BLOCK
 from moxi_dev.testing import PROC_WAIT_S
 
@@ -136,8 +136,7 @@ def test_prompt_deltas_carry_no_path_line(rig):
 
 def test_the_line_and_own_comms_are_held_once_in_context():
     assert codex.MOXI_COMMS_PATH_LINE is context.MOXI_COMMS_PATH_LINE
-    assert oc.MOXI_COMMS_PATH_LINE is context.MOXI_COMMS_PATH_LINE
-    assert codex.BARE_COMMS == oc.BARE_COMMS == context.BARE_COMMS == "moxi comms"
+    assert codex.BARE_COMMS == opencode_wrapper.BARE_COMMS == context.BARE_COMMS == "moxi comms"
     assert context.MOXI_COMMS_PATH_LINE.format(comms=COMMAND) == LINE
 
 
@@ -165,9 +164,8 @@ def test_only_a_positive_same_script_identity_uses_the_bare_command(tmp_path):
 def test_codex_and_opencode_layer_one_and_its_hash_are_unchanged():
     """Pinned: neither harness's text, nor the hash a Codex thread records of it, changes
     unless layer one's own wording does."""
-    for module in (codex, oc):
-        assert module.layer_one_text(None, COMMAND) == \
-            f"{CONTEXT_BLOCK}\n\n{LINE}\n\n{shim_roster.OFFLINE}"
+    assert codex.layer_one_text(None, COMMAND) == \
+        f"{CONTEXT_BLOCK}\n\n{LINE}\n\n{shim_roster.OFFLINE}"
     assert codex.layer_one_hash(COMMAND) == "319f1a95f485b686"
     assert codex.layer_one_hash(COMMAND, directors=("lead",)) == "4b863e2e4da4a3a4"
     assert codex.layer_one_hash() == "bb342b5eafd885af"
@@ -215,7 +213,10 @@ def test_the_claude_wrapper_stamps_its_own_comms_command(rig, fake_claude):
     script, out = fake_claude
     code = ("from moxi_comms.adapters import session; raise SystemExit(session.main("
             f"['--name', 'stamped', '--claude', {str(script)!r}]))")
-    env = dict(os.environ, MOXI_COMMS_COMMAND="/inherited/bin/moxi comms")
+    # The suite may start with another install's moxi first on PATH, or with none.
+    scripts_dir = os.path.dirname(context.own_script())
+    path = f"{scripts_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = dict(os.environ, PATH=path, MOXI_COMMS_COMMAND="/inherited/bin/moxi comms")
     proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
                           text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
@@ -245,13 +246,14 @@ def test_the_claude_wrapper_classifies_a_different_or_unavailable_moxi(
     ("/other/moxi", context.DIFFERENT),
     (None, context.UNAVAILABLE),
 ])
-def test_each_wrapper_uses_the_shared_classifier(found, path_class):
+def test_each_wrapper_uses_the_shared_classifier(found, path_class, monkeypatch):
     own = "/this/moxi"
     result = SimpleNamespace(shell=SimpleNamespace(kind=context.POSIX), path=found)
+    monkeypatch.setattr(opencode_wrapper, "_binary", lambda _env: "opencode")
     agent = SimpleNamespace(env=lambda: {"PATH": "/bin"})
     codex_choice = codex_wrapper._codex_comms(
         agent, find_script=lambda _name: own, lookup=lambda _env: result)
-    opencode_choice = oc._opencode_comms(
-        "opencode", "1.18.34", {}, find_script=lambda _name: own,
-        lookup=lambda _binary, _version, _env: result)
+    agent = SimpleNamespace(env=lambda: {"PATH": "/bin"})
+    opencode_choice = opencode_wrapper._opencode_comms(
+        agent, find_script=lambda _name: own, lookup=lambda _binary, _version, _env: result)
     assert codex_choice.path_class == opencode_choice.path_class == path_class

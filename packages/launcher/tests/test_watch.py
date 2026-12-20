@@ -18,7 +18,7 @@ import pytest
 from moxi import config, files, modules, proc, units
 from moxi.paths import Layout
 
-from moxi_launcher import catalog, doctor, module, store, tick, waits, watch
+from moxi_launcher import catalog, doctor, module, outside, store, tick, tick_stamp, waits, watch
 
 #: The time every pass here runs at.
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc).timestamp()
@@ -145,6 +145,80 @@ def test_the_settings_ship_off_with_their_defaults():
     assert found == watch.Settings(enabled=False, queue_stop_minutes=10,
                                    queue_failed_runs=3, cold_notice_minutes=10,
                                    queue_stop_to=())
+
+
+def test_restart_runs_the_outside_check_with_watch_enabled_off(monkeypatch):
+    launch()
+    config.set_value("launcher", "relaunch.stuck", value="restart", by="test")
+    seen = []
+    monkeypatch.setattr(outside, "watch_runs",
+                        lambda conn, **options: seen.append(options) or ())
+    found = watch.run(now=NOW, comms=None, cache=None, rounds_api=None)
+    assert not found.enabled and len(seen) == 1
+    assert seen[0]["current"]["relaunch.stuck"] == "restart"
+
+
+@pytest.mark.parametrize("gone, word", [(True, "job-gone"), (False, "overdue")])
+def test_the_restart_check_ends_and_tells_a_dead_or_overdue_outside_run(gone, word):
+    launch()
+    conn = store.connect()
+    try:
+        run = store.insert_run(
+            conn, kind="relaunch", mode="outside", request_id="r1", session_id=SID,
+            by=store.LAUNCHER, handoff_path="/work/h.md", slot="3", job="slots:outside",
+            at=at(20))
+        comms = teller(watch.OPERATOR_INTERFACE)
+        slots_api = SimpleNamespace(job=lambda name: None if gone else object())
+        changed = outside.watch_runs(
+            conn, cache=None, comms=comms.api, slots_api=slots_api, sessions=None,
+            current={"relaunch.stuck": "restart", "relaunch.fallback": ""}, now=NOW)
+        ended = store.get_run(conn, run.run_id)
+    finally:
+        conn.close()
+    assert changed == (run.run_id,)
+    assert (ended.outcome, ended.word) == ("error", word)
+    assert [item.key for item in comms.api.operators] == [("error", run.run_id)]
+
+
+def test_the_job_and_watch_cannot_both_tell_one_outside_run():
+    launch()
+    conn = store.connect()
+    try:
+        run = store.insert_run(
+            conn, kind="relaunch", mode="outside", request_id="r1", session_id=SID,
+            by=store.LAUNCHER, slot="3", job="slots:outside", at=at(20))
+        store.end_run(conn, run.run_id, "error", word="job-gone", at=at(19))
+        comms = teller(watch.OPERATOR_INTERFACE)
+        assert outside.watch_runs(
+            conn, cache=None, comms=comms.api,
+            slots_api=SimpleNamespace(job=lambda name: None), sessions=None,
+            current={"relaunch.stuck": "restart", "relaunch.fallback": ""},
+            now=NOW) == ()
+    finally:
+        conn.close()
+    assert comms.api.operators == []
+
+
+def test_the_restart_check_evaluates_a_held_outside_run(monkeypatch):
+    launch()
+    conn = store.connect()
+    try:
+        run = store.insert_run(
+            conn, kind="relaunch", mode="outside", request_id="r1", session_id=SID,
+            by=store.LAUNCHER, slot="3", job="slots:outside", at=at(20))
+        store.end_run(conn, run.run_id, "held", word="person", at=at(19))
+        seen = []
+        monkeypatch.setattr(outside, "restart",
+                            lambda opened, row, session_id, **options:
+                            seen.append((row.request_id, session_id)) or None)
+        outside.watch_runs(
+            conn, cache=None, comms=None,
+            slots_api=SimpleNamespace(job=lambda name: object()), sessions=None,
+            current={"relaunch.stuck": "restart", "relaunch.fallback": ""},
+            now=NOW)
+    finally:
+        conn.close()
+    assert seen == [("r1", SID)]
 
 
 def test_a_number_outside_its_bounds_is_read_as_the_nearer_end():
@@ -845,3 +919,51 @@ def test_a_lead_named_with_its_scope_answers_to_its_scoped_name():
     assert watch.is_lead("rounds-lead", "moxi", {"rounds-lead@moxi"}) == "rounds-lead@moxi"
     assert watch.is_lead("rounds-lead", None, {"rounds-lead"}) == "rounds-lead"
     assert watch.is_lead(None, None, {"rounds-lead"}) is None
+
+
+def test_a_live_holder_reads_tick_running_then_hung_and_a_gone_one_is_said():
+    """The watch names a running, hung, or gone holder of the queue lock."""
+    turn_on()
+    write_runs(*every_minute(60, 20))
+    comms = teller()
+    with held_lock(tick.lock_path()):
+        pid = tick_stamp.lock_holder()
+        assert pid is not None and pid != os.getpid()
+        first = queue_pass(comms)
+        assert first.reading.code == watch.TICK_RUNNING
+        assert f"pid {pid}, alive" in first.reading.words
+        assert watch.read_record().holder.pid == pid
+        second = queue_pass(comms, now=NOW + 300)
+    assert second.reading.code == watch.LOCK_HELD
+    assert f"pid {pid} has held the queue's lock" in second.reading.words
+    assert "looks hung" in second.reading.words
+    assert [tell.key[:2] for tell in comms.api.tells] == [
+        (watch.STOP_KEY, watch.TICK_RUNNING), (watch.STOP_KEY, watch.LOCK_HELD)]
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                          capture_output=True, text=True, check=True)
+    dead = int(gone.stdout)
+    files.atomic_write(tick.lock_path(), f"{dead}\n")
+    third = queue_pass(teller(), now=NOW + 600)
+    assert third.reading.code == watch.NO_TICK
+    assert f"the lock's last holder, pid {dead}, is gone" in third.reading.words
+    assert watch.read_record().holder is None
+
+
+def test_a_reused_pid_left_in_the_lock_file_does_not_read_tick_running():
+    """A pid a dead holder left, reused by a process started after the lock file was
+    written, reads as gone, not as a running tick."""
+    turn_on()
+    write_runs(*every_minute(60, 20))
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        started = proc.identity(sleeper.pid).started
+        files.atomic_write(tick.lock_path(), f"{sleeper.pid}\n")
+        written = started - 60
+        os.utime(tick.lock_path(), (written, written))
+        result = queue_pass(teller())
+    finally:
+        sleeper.kill()
+        sleeper.wait(timeout=30)
+    assert result.reading.code == watch.NO_TICK
+    assert f"the lock's last holder, pid {sleeper.pid}, is gone" in result.reading.words
+    assert watch.read_record().holder is None

@@ -4,6 +4,7 @@ that answers `/api/prove` through `proof()`, and against stand-ins on a freed po
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import secrets
 import socket
@@ -54,12 +55,15 @@ class _Handler(BaseHTTPRequestHandler):
         return "client"
 
     def _answer(self, status, headers=(), body=b""):
-        self.send_response_only(status)
-        for name, value in headers:
-            self.send_header(name, value)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        # A client that gave up (the slow-answer row's, by design) has gone: its answer
+        # ends quietly rather than printing into the next row's stderr.
+        with contextlib.suppress(ConnectionError):
+            self.send_response_only(status)
+            for name, value in headers:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
     def _handle(self):
         stub = self.server.stub
@@ -86,13 +90,14 @@ class _Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = _handle  # noqa: N815 -- HTTP handler method names are fixed
 
 
+# Not daemon threads: server_close() joins each request's thread, so none outlives its row.
 class _TCP(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    daemon_threads = True
+    daemon_threads = False
 
 
 #: Windows' socketserver has no Unix server; the tests that use one skip there.
 class _Unix(socketserver.ThreadingMixIn, getattr(socketserver, "UnixStreamServer", object)):
-    daemon_threads = True
+    daemon_threads = False
 
 
 def _table() -> Table:

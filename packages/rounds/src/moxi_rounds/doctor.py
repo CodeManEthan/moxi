@@ -161,6 +161,12 @@ def _queues() -> Iterator[Row]:
     except config.ConfigError:
         return
     for repo in repos:
+        if queue_file.ends_partly(repo):
+            yield Row(MODULE, f"queue {repo}", "warn",
+                      "the queue file ends in a line with no line end, so nothing joins "
+                      "or lands",
+                      f"mend or remove the last line of {queue_file.queue_file(repo)}")
+            continue
         queue = queue_file.read(repo)
         waiting = queue.queued()
         name = f"queue {repo}"

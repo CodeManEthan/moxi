@@ -75,6 +75,7 @@ def test_a_refused_turns_delivery_is_not_requeued(rig, tmp_path, frames):
         assert len(fake.delivered) == 1 and not adapter.queue
         fake.answer = "start"
         fake.start_turn()
+        rig.clock.advance(5)
         fake.end_turn("answer")
         assert wait_until(lambda: len(fake.delivered) >= 2)
         fake.end_turn("answer")

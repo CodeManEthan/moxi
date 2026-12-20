@@ -22,10 +22,10 @@ def fresh_counts(monkeypatch, tmp_path):
 
 
 def call(tool="Read", tool_input=None, *, started_at=100.0, session_id="s1",
-         seconds=0, calls=0, env=None):
+         seconds=0, calls=0, env=None, **kw):
     stamped = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(seconds, calls), **dict(env or {})}
     return ToolCall(harness="claude", session_id=session_id, agent_id=None, tool=tool,
-                    input=tool_input or {}, env=stamped, turn_started_at=started_at)
+                    input=tool_input or {}, env=stamped, turn_started_at=started_at, **kw)
 
 
 def denied(the_call) -> str | None:
@@ -329,6 +329,39 @@ def test_the_seconds_bound_warns_at_its_percent(monkeypatch):
     assert admitted(call(seconds=100)) is None
 
 
+def test_a_restart_gives_the_seconds_again_and_keeps_the_call_count(monkeypatch):
+    now = [110.0]
+    monkeypatch.setattr(rl, "_clock", lambda: now[0])
+    monkeypatch.setattr(rl, "_warn_settings", lambda env: None)
+    assert denied(call(seconds=60, calls=3)) is None
+    now[0] = 170.0
+    assert denied(call(seconds=60, calls=3, limit_started_at=150.0)) is None
+    now[0] = 210.0
+    assert denied(call(seconds=60, calls=3, limit_started_at=150.0)) == \
+        "run limit reached (2 calls, 60 s): finish now"
+    now[0] = 205.0
+    assert denied(call(seconds=60, calls=3, limit_started_at=150.0)) is None
+    assert denied(call(seconds=60, calls=3, limit_started_at=204.0)) == \
+        "run limit reached (3 calls, 1 s): finish now"
+
+
+def test_the_warning_comes_again_for_each_restart_by_the_seconds_only(monkeypatch):
+    now = [148.0]
+    monkeypatch.setattr(rl, "_clock", lambda: now[0])
+
+    def line(**kw):
+        return getattr(admitted(call(seconds=60, calls=10, **kw)), "line", None)
+
+    assert "60 seconds" in line()                   # 48 s of 60
+    assert line() is None
+    assert line(limit_started_at=147.0) is None
+    now[0] = 195.0
+    assert "60 seconds" in line(limit_started_at=147.0)
+    assert line(limit_started_at=147.0) is None
+    for _ in range(4):                              # past 80% of the calls too
+        assert line(limit_started_at=194.0) is None
+
+
 def test_warn_percent_zero_gives_no_warning(monkeypatch):
     monkeypatch.setattr(rl, "_clock", lambda: 100.75)
     monkeypatch.setattr(rl, "_warn_settings", lambda env: None)
@@ -526,13 +559,13 @@ def test_the_claude_endpoints_refusal_path_marks_its_session():
     from moxi_turns import claude_leg as leg
     from moxi_turns.claude_endpoint import ClaudeHarness
 
-    known = SimpleNamespace(endpoint=SimpleNamespace(
+    known = SimpleNamespace(_carry=None, endpoint=SimpleNamespace(
         ledger=SimpleNamespace(session_id="s-known"), env={}))
     assert ClaudeHarness.handle(known, leg.PATH_RUN_LIMIT_REFUSED,
                                 {"session_id": "s-body"}) == {}
     assert rl.run_limit_reached("claude", "s-known") is True
     assert rl.run_limit_reached("claude", "s-body") is False
-    unknown = SimpleNamespace(endpoint=SimpleNamespace(
+    unknown = SimpleNamespace(_carry=None, endpoint=SimpleNamespace(
         ledger=SimpleNamespace(session_id=None), env={}))
     assert ClaudeHarness.handle(unknown, leg.PATH_RUN_LIMIT_REFUSED,
                                 {"session_id": "s-body"}) == {}

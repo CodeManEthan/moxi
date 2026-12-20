@@ -19,8 +19,8 @@ from moxi import modules, proc
 from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_launcher import (handoffs, listen_codex, listen_handoff, listen_ready, listeners,
-                           store)
+from moxi_launcher import (handoffs, listen_acp, listen_codex, listen_handoff, listen_ready,
+                           listeners, store)
 from moxi_launcher.compose import common
 
 CLAUDE_ID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -47,6 +47,9 @@ class Event:
     env: dict[str, str] = field(default_factory=dict)
     source: str | None = None
     reason: str | None = None
+    record_path: str | None = None
+    acp_initialize: dict | None = None
+    interaction: dict | None = None
 
 
 @pytest.fixture(autouse=True)
@@ -215,11 +218,17 @@ def test_the_registration_names_its_rows_in_answer_order():
         (("prompt",), "moxi_launcher.listen_children:prompt",
          {"wait_ms": "moxi_launcher.listen_children:wait_ms",
           "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),
-        (("turn",), "moxi_launcher.listen_children:turn"),
+        (("after-tool",), "moxi_launcher.listen_children:after_tool",
+         {"reply_text": "moxi_launcher.listen_children:reply_text_wanted"}),
+        (("after-tool",), "moxi_launcher.listen_children:remind_after_tool",
+         {"floor": "moxi_launcher.listen_children:remind_floor"}),
+        (("turn",), "moxi_launcher.listen_children:turn",
+         {"reply_text": "moxi_launcher.listen_children:reply_text_wanted"}),
         (("invocation",), "moxi_launcher.listen_children:invocation"),
         (("after-tool",), "moxi_launcher.listen_status:after_tool",
          {"floor": "moxi_launcher.listen_status:floor"}),
         (("gone",), "moxi_launcher.listen_children:gone"),
+        (("ready", "interaction"), "moxi_launcher.listen_acp:observe"),
     )
     for _, target, *options in listeners.LISTENERS:
         for named in (target, *(options[0].values() if options else ())):
@@ -278,6 +287,22 @@ def test_a_clear_and_a_compaction_add_their_ids_to_the_launch(conn, endpoint):
     found = store.resolve(conn, CLEARED_ID)
     assert found.request_id == "r1" and found.newest_session_id == "c0mpact-id"
     assert store.get(conn, "r1").session_id == CLAUDE_ID
+
+
+def test_a_ready_keeps_its_record_path_with_its_session_id(conn, endpoint):
+    launch_claude(conn)
+    first = Event("ready", "claude", CLAUDE_ID, stamp("r1"), source="startup",
+                  record_path="/sessions/one.jsonl")
+    listen_ready.observe(first)
+    listen_ready.observe(first)
+    listen_ready.observe(Event("ready", "claude", CLEARED_ID, stamp("r1"), source="clear",
+                               record_path="/sessions/two.jsonl"))
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear"))
+    assert listen_ready.recorded_path(conn, "r1", CLAUDE_ID) == "/sessions/one.jsonl"
+    assert listen_ready.recorded_path(conn, "r1", CLEARED_ID) == "/sessions/two.jsonl"
+    assert listen_ready.recorded_path(conn, "r1", "never-seen") is None
+    kept = [e for e in store.events(conn, "r1") if e.kind == listen_ready.RECORD_EVENT]
+    assert len(kept) == 2
 
 
 def test_a_nested_claude_session_gets_no_claim_no_ids_and_no_state(conn, endpoint):
@@ -815,6 +840,120 @@ def test_a_claude_session_gets_no_codex_instructions(conn, endpoint):
     launch_claude(conn, values={"mode": "interactive", "instructions": "x"})
     assert listen_codex.answer(start("claude", CLAUDE_ID, "r1")) is None
 
+
+
+ACP_ID = "acp-session-0001"
+
+
+def launch_acp(conn, harness="claude", request_id="a1", values=None, **overrides):
+    args = {"request_id": request_id, "by": "someone", "harness": harness,
+            "target": "acp", "cwd": "/work", "values": {"mode": "acp", **(values or {})},
+            "argv": ["moxi-turns-acp-host", "--harness", harness], "env": stamp(request_id),
+            "posture": "go", "preset_kind": "seat", "preset_name": "builder"}
+    args.update(overrides)
+    return store.insert(conn, **args).row
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_an_acp_startup_ready_learns_its_id_with_source_acp(conn, endpoint, harness):
+    launch_acp(conn, harness)
+    listen_ready.observe(ready(harness, ACP_ID, "a1"))
+    row = store.get(conn, "a1")
+    assert (row.endpoint, row.state, row.session_id) == (PARENT, "ready", ACP_ID)
+    assert store.session_ids(conn, "a1") == [(ACP_ID, "acp")]
+
+
+def test_an_acp_clear_keeps_its_own_source(conn, endpoint):
+    launch_acp(conn)
+    listen_ready.observe(ready("claude", ACP_ID, "a1"))
+    listen_ready.observe(ready("claude", CLEARED_ID, "a1", source="clear"))
+    assert store.session_ids(conn, "a1") == [(ACP_ID, "acp"), (CLEARED_ID, "clear")]
+
+
+def test_an_acp_startup_ready_without_an_id_only_moves_the_state(conn, endpoint):
+    launch_acp(conn)
+    listen_ready.observe(ready("claude", None, "a1"))
+    row = store.get(conn, "a1")
+    assert (row.endpoint, row.state, row.session_id) == (PARENT, "ready", None)
+    assert store.session_ids(conn, "a1") == []
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_an_acp_seat_gets_only_its_session_id_at_start(conn, endpoint, harness):
+    launch_acp(conn, harness, values={"instructions": "Build what the brief says."},
+               project_key="moxi")
+    text = listen_codex.answer(start(harness, ACP_ID, "a1"))
+    # The identity block, the instructions and the posture are in the host's
+    # instructions file already.
+    assert text == "\n".join(["--- THIS LAUNCH (new at each launch) ---",
+                              f"session id:    {ACP_ID}"])
+
+
+def test_an_acp_seat_before_its_id_gets_no_start_text(conn, endpoint):
+    launch_acp(conn)
+    assert listen_codex.answer(start("claude", None, "a1")) is None
+    assert store.get(conn, "a1").endpoint == PARENT
+
+
+def test_a_nested_session_under_an_acp_launch_gets_no_start_text(conn, endpoint):
+    launch_acp(conn)
+    listen_ready.observe(ready("claude", ACP_ID, "a1"))
+    endpoint(NESTED)
+    assert listen_codex.answer(start("claude", NESTED_ID, "a1")) is None
+
+def test_an_acp_ready_records_one_redacted_initialize_event(conn, endpoint):
+    launch_acp(conn)
+    raw = {"protocolVersion": 1,
+           "agentInfo": {"name": "agent", "title": "Agent", "version": "2.0",
+                         "token": "secret-token"},
+           "capabilities": ["loadSession", "sessionCapabilities"],
+           "authMethods": ["oauth"], "signIn": None, "extra": "secret-extra"}
+    event = ready("claude", ACP_ID, "a1")
+    event.acp_initialize = raw
+    listen_acp.observe(event)
+    listen_acp.observe(event)
+    found = [seen for seen in store.events(conn, "a1") if seen.kind == listen_acp.INITIALIZE]
+    assert len(found) == 1
+    assert found[0].detail == {"protocolVersion": 1,
+                                "agentInfo": {"name": "agent", "title": "Agent",
+                                              "version": "2.0"},
+                                "capabilities": ["loadSession", "sessionCapabilities"],
+                                "authMethods": ["oauth"], "signIn": None, "posture": "go"}
+    assert "secret" not in str(found[0].detail)
+
+
+def test_an_acp_answered_interaction_records_a_redacted_event(conn, endpoint):
+    launch_acp(conn)
+    record = {"interaction": "i1", "kind": "permission", "title": "Run a command",
+              "detail": {"rawInput": {"command": "rm -rf /secret"}},
+              "options": [{"option": "once", "name": "Allow once", "kind": "allow_once"}],
+              "chosen_kind": "allow_once", "closed_at": 1.0, "how": "answered",
+              "by": "socket"}
+    event = Event("interaction", "claude", ACP_ID, stamp("a1"), interaction=record)
+    listen_acp.observe(event)
+    found = [seen for seen in store.events(conn, "a1") if seen.kind == listen_acp.INTERACTION]
+    assert len(found) == 1
+    assert found[0].detail == {"kind": "permission", "optionKind": "allow_once",
+                                "by": "socket", "how": "answered"}
+    assert "secret" not in str(found[0].detail) and "Run a command" not in str(found[0].detail)
+
+
+def test_an_open_interaction_and_a_non_acp_launch_record_nothing(conn, endpoint):
+    launch_acp(conn)
+    opened = Event("interaction", "claude", ACP_ID, stamp("a1"),
+                   interaction={"kind": "permission", "closed_at": None})
+    listen_acp.observe(opened)
+    assert store.events(conn, "a1") == []
+
+
+def test_the_initialize_detail_is_trimmed_to_the_cap():
+    raw = {"protocolVersion": 1, "agentInfo": {"name": "a"},
+           "capabilities": [f"capability-{index:04d}" for index in range(1000)],
+           "authMethods": [], "signIn": None}
+    detail = listen_acp.initialize_detail(raw, posture="go")
+    import json as _json
+    assert len(_json.dumps(detail).encode()) <= store.DETAIL_CAP
+    assert detail["capabilities"] == sorted(detail["capabilities"])
 
 # -- the handoff pointer -------------------------------------------------------------------
 

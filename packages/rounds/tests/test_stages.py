@@ -4,6 +4,7 @@ and what one waits for."""
 from __future__ import annotations
 
 import pytest
+from test_system_check import fake, systems_readable  # noqa: F401 -- fixtures
 
 from moxi_rounds import (asking, corrections, dropping, freezing, holds, index, log,
                          opening, questions, ruling, showing, stages, state, write)
@@ -179,8 +180,9 @@ def test_a_stages_pages_are_recorded_by_the_freezing_and_never_change(
      "['macos', 'windows']"),
     (None, "B1 is recorded with systems ['macos'], and the block gives it []")])
 def test_a_stages_systems_are_recorded_by_the_freezing_and_never_change(
-        opened, flow, again, said):
+        opened, systems_readable, flow, again, said):  # noqa: F811 -- a fixture
     round_dir = opened(flow)
+    systems_readable("repo-b1")
     design(round_dir, stage("B1") + '\nsystems = ["macos"]')
     fold()
     assert [one.systems for one in folded(round_dir).stages] == [("macos",)]

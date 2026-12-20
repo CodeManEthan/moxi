@@ -111,7 +111,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 36
+DERIVED = 37
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -139,7 +139,8 @@ BUILD = "build"
 WAIT = "wait"
 DECISION = "decision"
 #: And each ruling that stands, one replaced or taken back aside: the rulings an open
-#: question shows as made since it was asked (`since`).
+#: question shows as made since it was asked (`since`), and the rulings the ruling
+#: search reads (`searching`).
 STANDING = "standing"
 #: And each open switch, due or not: what it is, how it is turned on, who it needs,
 #: its stage, the operator's answer that stands, the log fields that determine its

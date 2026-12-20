@@ -166,7 +166,7 @@ def today_route(page, answer) -> str:
     return pattern
 
 
-def test_a_project_shows_its_cost_today_and_opened_its_cost_row_linking_to_usage(full, ui_contexts):
+def test_a_project_shows_its_cost_today_and_opened_its_cost_row_linking_to_usage(full, ui_contexts, ui_press):
     page = page_on(ui_contexts, full)
     page.goto("/m/projects/")
     expect(row(page, "atlas-api")).to_contain_text(re.compile(rf"{COST} today"))
@@ -181,7 +181,7 @@ def test_a_project_shows_its_cost_today_and_opened_its_cost_row_linking_to_usage
     # Of usage's, the page reads only the component's script and /api/projects.
     assert set(usage_reads(page)) <= {"/m/usage/project-facts.js", "/m/usage/api/projects"}, page.asked
 
-    link.click()
+    ui_press(link)
     panel = page.locator("#moxi-panel > moxi-usage-page")
     # Usage opens Sessions over 30 days with the project chosen.
     expect(panel.locator("select[data-filter=place] option:checked")).to_have_text("atlas-api")
@@ -226,7 +226,7 @@ def test_a_read_failing_after_a_good_one_drops_what_it_fed_and_comes_back(full, 
     expect(words).to_have_text(re.compile(rf"^{COST} today · {COST} in 7 days · {COST} in 30 days · an estimate$"))
 
 
-def test_usage_at_a_key_it_holds_nothing_under_opens_overview_with_the_foot_line(full, ui_contexts):
+def test_usage_at_a_key_it_holds_nothing_under_opens_overview_with_the_foot_line(full, ui_contexts, ui_press):
     page = page_on(ui_contexts, full)
     page.goto("/m/usage/project/no-such-key")
     panel = page.locator("#moxi-panel > moxi-usage-page")
@@ -234,7 +234,7 @@ def test_usage_at_a_key_it_holds_nothing_under_opens_overview_with_the_foot_line
     expect(panel.locator("[data-part=view]")).to_have_attribute("data-tab", "overview")
     expect(page).to_have_url(f"{full.url}/m/usage/project/no-such-key")
     # Sessions then lists every project.
-    panel.get_by_role("tab", name="Sessions").click()
+    ui_press(panel.get_by_role("tab", name="Sessions"))
     expect(panel.locator("select[data-filter=place] option:checked")).to_have_text("Every project")
 
 

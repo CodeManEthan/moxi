@@ -291,6 +291,13 @@ def follow(conn, request_id: str, pid: int, *,
     elif not cut and jobcap.job_limit_ended(row, detail.get("status")):
         detail["cause"] = jobcap.MEMORY
     detail.update(cut)
+    if watch is not None:
+        at_end = getattr(watch, "at_end", None)
+        if callable(at_end):
+            try:
+                at_end()
+            except Exception:  # noqa: BLE001 -- a watch never ends its waiter
+                pass
     detail["at"] = store.now()
     store.add_event(conn, ENDED, detail, request_id=request_id)
     return detail

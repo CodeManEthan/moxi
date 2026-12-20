@@ -106,14 +106,16 @@ def test_an_ignore_file_whose_header_is_gone_becomes_the_users(tmp_path):
 def test_the_ignore_file_is_written_before_the_placement(app):
     out = install.install()
     assert out.code == 0, out.text()
-    for skills_dir in (app / ".claude" / "skills", app / ".codex" / "skills"):
+    for skills_dir in (app / ".claude" / "skills", app / ".codex" / "skills",
+                       app / ".pi" / "skills"):
         assert kit.placed(skills_dir / "review")
         assert ignores.state(skills_dir / ".gitignore") == "ours"
         assert ignores.listed(skills_dir / ".gitignore") == {"review"}
     assert untracked(app) == []
     files = set(ignores.records(ledger.read()))
     assert files == {str(app / ".claude" / "skills" / ".gitignore"),
-                     str(app / ".codex" / "skills" / ".gitignore")}
+                     str(app / ".codex" / "skills" / ".gitignore"),
+                     str(app / ".pi" / "skills" / ".gitignore")}
     assert install.status().code == 0
     # The folder the ignore file needed is made with an ordinary mode, not a private one.
     assert (app / ".claude").stat().st_mode & 0o077
@@ -339,5 +341,8 @@ def test_moving_codex_skills_out_of_agents_moves_the_ignore_file_too(app):
     assert not os.path.lexists(old / "review")
     assert not os.path.lexists(old / ".gitignore")
     assert set(ignores.records(ledger.read())) == {
-        str(app / ".claude" / "skills" / ".gitignore"), str(new / ".gitignore")}
+        str(app / ".claude" / "skills" / ".gitignore"),
+        str(app / ".pi" / "skills" / ".gitignore"),
+        str(new / ".gitignore"),
+    }
     assert untracked(app) == []

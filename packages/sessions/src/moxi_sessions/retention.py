@@ -12,6 +12,10 @@ shell's kept output tail, every reader of sessions loses what a harness deletes.
   lists those but reads none), and archiving a thread, which moves its rollout under
   `archived_sessions/` beside the sessions root, where sessions doesn't read.
 * OpenCode: sessions reads no retention setting for it.
+* Muse Code: `session_retention_days` in `${XDG_CONFIG_HOME:-~/.config}/muse/settings.json`
+  on Unix; unset keeps sessions, and a positive value keeps them that many days. On
+  Windows Muse Code does not apply the setting (its session retention runs on Unix
+  only), so sessions are kept there whatever it says.
 * Grok Build: `storage.cleanup_ttl_days` in `${GROK_HOME:-~/.grok}/config.toml`; unset
   or zero keeps idle sessions, and a positive value deletes them after that many days.
 
@@ -30,6 +34,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -47,6 +52,8 @@ CLAUDE_DEFAULT_DAYS = 30
 CODEX_KEY = "features.local_thread_store_compression"
 #: Where Codex moves an archived thread's rollout, under its home.
 CODEX_ARCHIVE = "archived_sessions"
+#: Muse Code's session retention setting.
+MUSE_KEY = "session_retention_days"
 #: Grok Build's idle-session cleanup setting.
 GROK_KEY = "storage.cleanup_ttl_days"
 #: The line that comes before the harnesses' lines.
@@ -254,6 +261,48 @@ def _grok(env: Mapping[str, str]) -> Retention:
                      brief=f"Grok Build: cleanup after {value} days")
 
 
+def muse_settings(env: Mapping[str, str]) -> Path:
+    """Muse Code's user settings file: `${XDG_CONFIG_HOME:-~/.config}/muse/settings.json`."""
+    config = env.get("XDG_CONFIG_HOME")
+    home = env.get("HOME") or str(Path.home())
+    base = Path(config) if config else Path(home) / ".config"
+    return base / "muse" / "settings.json"
+
+
+def _muse(env: Mapping[str, str], *, system: str | None = None) -> Retention:
+    if (sys.platform if system is None else system) == "win32":
+        return Retention(MUSE, None, None, None, None, warn=False,
+                         lines=("Muse Code: session retention runs on Unix only, so "
+                                "on Windows Muse Code does not apply "
+                                f"{MUSE_KEY}; sessions are kept.",),
+                         brief="Muse Code: no retention on Windows")
+    path = muse_settings(env)
+    file = str(path)
+    data, reason = _read(path, lambda b: json.loads(b.decode("utf-8")))
+    if reason is None and data is not None and not isinstance(data, dict):
+        reason = "does not hold a JSON object"
+    if reason is not None:
+        return Retention(MUSE, file, MUSE_KEY, None, f"{file} {reason}", warn=True,
+                         lines=(f"Muse Code: {file} {reason}, so {MUSE_KEY} is "
+                                "not known.",),
+                         brief=f"Muse Code: {file} {reason}")
+    value = data.get(MUSE_KEY) if isinstance(data, dict) else None
+    if value is None:
+        return Retention(MUSE, file, MUSE_KEY, None, None, warn=False,
+                         lines=(f"Muse Code: {MUSE_KEY} is not set; sessions are "
+                                "kept.",),
+                         brief="Muse Code: retention not set, sessions kept")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return Retention(MUSE, file, MUSE_KEY, value, None, warn=True,
+                         lines=(f"Muse Code: {MUSE_KEY} is {value!r} in {file}, "
+                                "which is not a whole number of days, 1 or more.",),
+                         brief=f"Muse Code: {MUSE_KEY} is invalid")
+    return Retention(MUSE, file, MUSE_KEY, value, None, warn=False,
+                     lines=(f"Muse Code: {MUSE_KEY} is {value} in {file}; Muse Code "
+                            f"keeps sessions {value} days.",),
+                     brief=f"Muse Code: retention {value} days")
+
+
 def _with_archives(item: Retention, env: Mapping[str, str] | None = None) -> Retention:
     """`item` with the archive folders sessions' config names for its harness, named and
     never opened."""
@@ -288,7 +337,7 @@ def retention(env: Mapping[str, str] | None = None) -> tuple[Retention, ...]:
     nothing."""
     env = os.environ if env is None else env
     return (_with_archives(_claude(env), env), _with_archives(_codex(env), env),
-            _opencode(), _no_setting(MUSE), _grok(env), _no_setting(ANTIGRAVITY))
+            _opencode(), _muse(env), _grok(env), _no_setting(ANTIGRAVITY))
 
 
 def lines(env: Mapping[str, str] | None = None) -> list[str]:
@@ -300,4 +349,5 @@ def lines(env: Mapping[str, str] | None = None) -> list[str]:
 
 
 __all__ = ["CLAUDE_DEFAULT_DAYS", "CLAUDE_KEY", "CODEX_ARCHIVE", "CODEX_KEY", "GROK_KEY",
-           "HEAD", "Retention", "claude_settings", "codex_home", "lines", "retention"]
+           "HEAD", "MUSE_KEY", "Retention", "claude_settings", "codex_home", "lines",
+           "muse_settings", "retention"]

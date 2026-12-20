@@ -81,6 +81,9 @@ jobs:
     needs: scan
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -94,10 +97,14 @@ jobs:
       # workspace member.
       - name: build the sdist and the wheel, once
         run: uv build --package "${TAG%-v*}" --out-dir dist
+      # The notes list each job the tag excuses that is still not green on main's run,
+      # and each sibling the test below builds from this checkout.
       - name: the release notes, the CHANGELOG section of the version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir notes
-          uv run --locked moxi publishing ci notes "$TAG" > notes/notes.md
+          uv run --locked moxi publishing ci notes "$TAG" --github "$GITHUB_REPOSITORY" > notes/notes.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: dist
@@ -108,11 +115,12 @@ jobs:
           name: notes
           path: notes
           if-no-files-found: error
-      # A fresh venv holding the wheel, the extras whose siblings are published, the
-      # newest published siblings, and the test tools uv.lock pins. The one workspace
-      # member in it is moxi-dev, installed from this checkout without its requirements,
-      # whose pytest plugin each package's conftest loads. It first checks the package
-      # imports from site-packages.
+      # A fresh venv holding the wheel, the newest published siblings, the test tools
+      # uv.lock pins, and the extras whose siblings are published or ready here at a
+      # version the index lacks; each such sibling is built from this checkout into a
+      # temporary folder, never dist. moxi-dev, whose pytest plugin each package's
+      # conftest loads, is installed from this checkout without its requirements. It
+      # first checks the package imports from site-packages.
       - name: the whole test suite against the installed wheel
         run: uv run --locked moxi publishing ci siblings "$TAG" --artifact dist --resolution highest
 
