@@ -113,6 +113,14 @@ ssh sessions: which shell answers (cmd, PowerShell or a POSIX shell), which syst
 ControlPath=none <host> <command>`, ended at `connect_timeout_s` plus 15 s, so a check
 never waits on a prompt or a stuck connection.
 
+When ssh ends, it tells the far machine, which then closes its session. On Linux and macOS
+ssh is started with SIGHUP ignored, so a `ProxyCommand` or `ProxyJump` on the way stays up
+long enough to pass that on, and a session past its bound has ssh alone asked to end first,
+with 3 s before anything stronger. An ssh that is killed outright tells the far machine
+nothing. A machine reached through a proxy that doesn't pass a closed connection on needs
+`ClientAliveInterval` set in its sshd's configuration, or the sessions of killed clients
+stay open there.
+
 ```
 build-box: answers in 1.4 s: Linux, posix shell, moxi 0.1.12
 win-test: answers in 2.6 s: Windows, PowerShell, no Moxi at 'moxi': ...
@@ -247,12 +255,14 @@ moxi config set turns start.order --add machines
 
 ## The library
 
-`moxi_machines.api`, interface 1, reads the record and never writes:
+`moxi_machines.api`, interfaces 1 and 2, reads the record and never writes:
 `machines(env=None)`, `machine(name, env=None)`, `Machine`, `ssh_argv(machine, command,
 options=())`, `unreached(machine, stderr=, error=)`, `client_found(machine)`,
 `check(machine)` and `start_line(env=None)`, with `RecordError` for a record that can't be
-read. Another module reaches it through `moxi.modules.load("machines",
-interface=1).api` while machines is optional for it.
+read. Interface 2 adds `SSH_END_GRACE_S`, how long, in seconds, Moxi lets an ssh it must
+stop end by itself before anything stronger. Another module reaches it through
+`moxi.modules.load("machines", interface=1).api` while machines is optional for it, with
+`interface=2` when it reads `SSH_END_GRACE_S`.
 
 ## Install
 

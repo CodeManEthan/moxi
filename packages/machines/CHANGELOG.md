@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On Linux and macOS a session from `ssh_argv` starts ssh with SIGHUP ignored, so a
+  session through a ProxyCommand jump closes on the far machine when ssh ends; a timed-out
+  check signals ssh alone first.
+- `moxi_machines.api`, interface 2: interface 1 plus `SSH_END_GRACE_S`, how long, in
+  seconds, Moxi lets an ssh it must stop end by itself before anything stronger.
+
 ## 0.1.0 (2026-12-18)
 
 The first version.

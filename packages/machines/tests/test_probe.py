@@ -3,8 +3,11 @@ answer read, the bound, and machines asked in parallel. A stand-in ssh answers."
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,13 +21,46 @@ def machine(name="box-a", **table) -> record.Machine:
 
 # --- ssh_argv, unreached, client_found ----------------------------------------------------
 
-def test_ssh_argv_is_the_session_words_with_options_before_the_host():
+def near(monkeypatch, platform: str, *, client: bool = True) -> None:
+    """Make `probe` read this machine as `platform`, its ssh client one it can run or
+    not."""
+    monkeypatch.setattr(probe, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(probe, "shutil",
+                        SimpleNamespace(which=lambda word: word if client else None))
+
+
+#: The words of a session running `uname -s` on `box_a()`, from its `ssh` words on.
+WORDS = ["ssh", "-p", "2222", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
+         "-o", "ControlMaster=no", "-o", "ControlPath=none", "tester@box-a.example",
+         "uname -s"]
+
+
+def box_a() -> record.Machine:
+    return machine(host="tester@box-a.example", ssh=["ssh", "-p", "2222"],
+                   connect_timeout_s=2.5)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_ssh_argv_starts_ssh_with_sighup_ignored_on_linux_and_macos(monkeypatch, platform):
+    near(monkeypatch, platform)
+    argv = api.ssh_argv(box_a(), "uname -s")
+    assert argv == ["/bin/sh", "-c", 'trap "" HUP; exec "$@"', "ssh", *WORDS]
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_a_client_that_cannot_be_run_is_the_first_word_itself(monkeypatch, platform):
+    near(monkeypatch, platform, client=False)
+    assert api.ssh_argv(box_a(), "uname -s") == WORDS
+
+
+def test_on_windows_ssh_argv_starts_ssh_itself(monkeypatch):
+    near(monkeypatch, "win32")
+    assert api.ssh_argv(box_a(), "uname -s") == WORDS
+
+
+def test_ssh_argv_puts_the_options_before_the_host():
     box = machine(host="tester@box-a.example", ssh=["ssh", "-p", "2222"],
                   connect_timeout_s=2.5)
-    assert api.ssh_argv(box, "uname -s") == [
-        "ssh", "-p", "2222", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
-        "-o", "ControlMaster=no", "-o", "ControlPath=none", "tester@box-a.example",
-        "uname -s"]
     with_options = api.ssh_argv(box, "x", options=("ServerAliveInterval=15",
                                                     "ServerAliveCountMax=4"))
     assert with_options[-6:] == ["-o", "ServerAliveInterval=15", "-o",
@@ -35,7 +71,8 @@ def test_ssh_argv_takes_a_connect_timeout_below_a_second_as_one():
     assert "ConnectTimeout=1" in api.ssh_argv(machine(connect_timeout_s=0.2), "x")
 
 
-def test_a_windows_client_path_is_kept_whole():
+def test_a_windows_client_path_is_kept_whole(monkeypatch):
+    near(monkeypatch, "win32")
     client = "C:\\Program Files\\OpenSSH\\ssh.exe"
     assert api.ssh_argv(machine(ssh=[client]), "x")[0] == client
 
@@ -72,6 +109,25 @@ def test_unreached_reads_each_failure():
                             "ssh: connect to host box-a port 22: Connection refused")
     assert other.fix == ("check that ssh tester@box-a.example works here with no prompt, "
                          "or moxi machines set box-a --host <host>")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
+def test_ssh_and_the_jump_it_starts_ignore_sighup(tmp_path):
+    seen = tmp_path / "hup.log"
+    fake = FakeSsh(tmp_path, {"box-a": {**linux(), "hup": str(seen)}})
+    box = machine(ssh=fake.words)
+    done = subprocess.run(api.ssh_argv(box, "uname -s"), capture_output=True, text=True,
+                          timeout=60)
+    assert (done.returncode, done.stdout) == (0, "Linux\n")
+    assert json.loads(seen.read_text()) == {"ssh": True, "proxy": True}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX execute permission")
+def test_a_client_file_that_cannot_be_run_does_not_answer(tmp_path):
+    client = tmp_path / "ssh"
+    client.write_text("#!/bin/sh\nexit 0\n")
+    found = api.check(machine(ssh=[str(client)]))
+    assert not found.answered and found.reason.startswith("no ssh client here")
 
 
 # --- check -----------------------------------------------------------------------------
@@ -165,6 +221,21 @@ def test_the_bound_ends_a_hung_session(tmp_path, monkeypatch):
     assert time.monotonic() - started < 20
     assert not found.answered and found.reason == "no answer in 0.7 s"
     assert "moxi machines set box-a --host" in found.fix
+
+
+def test_a_session_past_its_bound_has_its_ssh_asked_to_end_alone_first(tmp_path,
+                                                                        monkeypatch):
+    asked = []
+
+    def run(argv, **options):
+        asked.append(options)
+        raise subprocess.TimeoutExpired(argv, options["timeout_s"])
+
+    monkeypatch.setattr(probe.proc, "run", run)
+    _, found, _ = checked(tmp_path, linux(), connect_timeout_s=2)
+    assert found.reason == "no answer in 17 s"
+    assert asked == [{"timeout_s": 17.0, "leader_grace_s": api.SSH_END_GRACE_S}]
+    assert api.SSH_END_GRACE_S == 3
 
 
 def test_a_machine_not_reached_from_here_is_not_asked_and_passes():

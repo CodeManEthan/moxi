@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi.proc.run` takes `leader_grace_s`: on a timeout it signals the first child alone and
+  gives it and the rest of its group up to that long to end by themselves before it signals
+  the group (Linux and macOS; on Windows it changes nothing). It is refused with
+  `terminal=True`, `leave_tree=True` or `end_leftovers=True`.
+
 ## 0.1.15 (2026-12-19)
 
 - On Windows, Moxi commands started together on a new machine no longer fail with
