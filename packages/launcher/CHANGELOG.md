@@ -3,11 +3,20 @@
 ## Unreleased
 
 - `queue add --base FILE` names the fork base a job uses: the base built from that base
-  brief, shared by every job of its work that names the same file and forked again for each
-  continuation. It needs the entry's `fork_base` table for that work; without one the job
-  starts fresh with `no-fork-base-table`. No commit puts such a base out of date. The
-  launch log moves to schema version 12, so an older launcher refuses the log once this one
-  has opened it: update every launcher that shares it.
+  brief, shared by every job of its work and model that names the same file and forked
+  again for each continuation. It needs the entry's `fork_base` table for that work and
+  model; without a table for that work the job starts fresh with `no-fork-base-table`. No
+  commit puts such a base out of date. The launch log moves to schema version 13, so an
+  older launcher refuses the log once this one has opened it: update every launcher that
+  shares it.
+- The queue asks rounds for a step's tier only when a lane could take the job, right before
+  it starts. It asked for every waiting step at every tick, and each answer reads the
+  round's builds in git. Until then a waiting job shows the tier it was last given, and may
+  give `no-tier-model` as its reason for a full lane that a newer tier would allow.
+- A running fork base is no longer ended for a round step whose tier names no model for the
+  base's lane.
+- The queue reads a round's folder once a tick, not several times for each job. With many
+  queued jobs of long rounds a tick took minutes, and nothing started until it ended.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
@@ -15,6 +24,9 @@
 - Muse launches on the `acp` target. `trust_cwd` and `disable_request_user_input` reach it
   there, and the new posture row `session_mode` sets when Muse asks before a tool runs. A
   row a harness's `acp` mode doesn't take is refused when you chose it.
+- A rotation entry's `fork_base` table may name a `model`. Jobs use only a base that
+  resolves to their model, and tables for different models keep separate base records,
+  demand, build budgets and failure latches.
 - OpenCode has an `acp` mode for turns' shared ACP host. It takes the launch directory and
   compaction control, preserves the person's OpenCode config environment for the host to
   resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags

@@ -3,17 +3,17 @@ one kind of work in one repository shares, which those jobs fork instead of star
 fresh.
 
 A base is configured by a rotation entry's `fork_base` table (`rotation.ForkBase`) and is
-off without one; Moxi ships none. A job uses only a base of its own rotation entry, work
-and repository: the registry (`queue_store.Base`) is keyed by entry, work and the
-repository's canonical Git common directory (`common_dir`), so sibling worktrees of one
-repository share a base. Paths compare by file identity where the system gives one, else
+off without one; Moxi ships none. A job uses only a base of its own rotation entry, work,
+repository and model: the registry (`queue_store.Base`) is keyed by entry, work, the
+repository's canonical Git common directory (`common_dir`) and the model written in the
+table, empty when absent. Sibling worktrees of one repository share a base. Paths compare
+by file identity where the system gives one, else
 by their real path, without case on Windows and macOS.
 
 **A base is a queue job.** The tick makes a base job, settings `base`, with the table's
-work, `repo` as its folder, the materialized base brief (`base_brief`) and nothing else:
-no preset, model, effort, folders, budget, declaration or bound of its own, so it
-resolves exactly as a job of that work with no settings of its own resolves on the
-entry. It passes every gate a job passes, walks only its own entry, never continues, and
+work, `repo` as its folder, the materialized base brief (`base_brief`) and its table's
+model when named. It has no preset, effort, folders, budget, declaration or bound of its
+own. It passes every gate a job passes, walks only its own entry, never continues, and
 ends one build: `ready` when it ended `done` and the readings below find it eligible,
 else `failed`.
 
@@ -28,7 +28,8 @@ new one. On an entry with no table for the job's work, the job starts fresh
 (`NO_TABLE`). Below, "a base" is either kind.
 
 **Which jobs use it.** After the walk gives job J an entry with a table for J's work
-(`Bases.decide`), J forks or starts fresh, at once; no job waits for a base. A job with
+(`Bases.decide`), J uses the first table in file order whose resolved model is J's, then
+forks or starts fresh at once; no job waits for a base. A job with
 reuse off (`queue add --no-reuse`) starts fresh and asks for no base; so does every job
 while reuse can't work here (`reuse_unavailable`: no stable-layout flag in the installed
 Claude Code, no usage interface 8, turns or cache), or one in another repository or whose
@@ -76,7 +77,7 @@ build, so the failure waits and the latch apply, while one already out of date t
 `expired`.
 
 **Budget and failures.** Every build, for any cause (`first`, `expiry`, `generation`,
-`retry`), spends one of the table's `builds_per_day`, a displaced one and one of a base
+`retry`), spends one of that table's `builds_per_day`, a displaced one and one of a base
 its jobs name too; the first job sent fresh by a spent budget is told once per window. Three failed builds of one
 generation in a row latch it, told once to the job that asked for the last: its jobs
 start fresh until the commit, inputs or rows change. An expired build ends a run of
@@ -296,6 +297,11 @@ def newest(base: Reading | None, forks: Sequence[Reading | None]) -> Reading | N
     return min(clocks, key=lambda r: r.age_s) if clocks else base
 
 
+def base_name(entry: str, work: str, model: str | None) -> str:
+    """A table or base's short displayed name, including its model when it has one."""
+    return f"{entry}/{work}" + (f" model {model}" if model else "")
+
+
 # -- one tick's decisions --------------------------------------------------------------------
 
 
@@ -317,7 +323,8 @@ class Table:
 
     @property
     def key(self) -> queue_store.BaseKey:
-        return (self.item.name, self.table.work, self.common, self.base_file)
+        return (self.item.name, self.table.work, self.common, self.table.model or "",
+                self.base_file)
 
     @property
     def generation(self) -> str:
@@ -378,18 +385,37 @@ class Bases:
         if mark not in self._tables:
             now = self._tables[mark] = self._read_table(item, table, named)
             if isinstance(now, str):
-                self.tick.lines.append(f"fork base {item.name}/{table.work} in "
-                                       f"{table.repo}: {now}; its jobs start fresh")
+                name = base_name(item.name, table.work, table.model)
+                self.tick.lines.append(f"fork base {name} in {table.repo}: {now}; its jobs "
+                                       "start fresh")
         return self._tables[mark]
 
     def table_for(self, item: rotation.Entry, work: str, common: str | None,
-                  named: NamedBrief | None = None) -> Table | str | None:
+                  model: object, named: NamedBrief | None = None
+                  ) -> Table | str | None:
         """The table of `item` for `work` whose repository is `common` (a canonical Git
-        common directory) as it reads now, for the base `named` when given; else why a
-        table for `work` can't be read, or None when `item` has none for `work` or none in
-        that repository."""
+        common directory) and whose resolved model is `model`, as it reads now, for the
+        base `named` when given; else why such a table can't be read, or None when none
+        fits."""
         broken = None
         for table in item.fork_bases_for(work):
+            now = self.table_now(item, table, named)
+            if isinstance(now, str):
+                broken = broken or now
+            elif common is not None and same_dir(common, now.common) \
+                    and now.rows.get("model") == model:
+                return now
+        return broken
+
+    def table_for_key(self, item: rotation.Entry, work: str, common: str | None,
+                      model: str, named: NamedBrief | None = None
+                      ) -> Table | str | None:
+        """The table whose stored key is `work`, `common` and `model` (an empty model
+        names a table with none), for the base `named` when given."""
+        broken = None
+        for table in item.fork_bases_for(work):
+            if (table.model or "") != model:
+                continue
             now = self.table_now(item, table, named)
             if isinstance(now, str):
                 broken = broken or now
@@ -408,8 +434,8 @@ class Bases:
         base_id = built.get("id")
         base = queue_store.get_base(self.conn, int(base_id)) if base_id else None
         if item is None or not item.takes(job.work) or base is not None \
-                and self.table_for(item, base.work, base.common_dir,
-                                   _built_from(base, job)) is None:
+                and self.table_for_key(item, base.work, base.common_dir, base.model,
+                                       _built_from(base, job)) is None:
             return f"no-entry-accepts {job.work}"
         if self.pair_refusal(item) is not None:
             return f"row-refused {item.name}: run_limit_s"
@@ -571,11 +597,18 @@ class Bases:
             return Decision("fresh", (named,))
         mine = self.view(job, item)
         now = self.table_for(item, job.work, mine.common if mine is not None else None,
-                             named)
+                             mine.rows.get("model") if mine is not None else None, named)
         if isinstance(now, str):
             return Decision("fresh", (now,))
-        if now is None or mine is None:
+        if mine is None:
             return Decision("fresh", ("another repository",))
+        if now is None:
+            same_repository = any(
+                isinstance(table_now := self.table_now(item, table, named), Table)
+                and same_dir(mine.common or "", table_now.common)
+                for table in item.fork_bases_for(job.work))
+            return Decision("fresh", ("model" if same_repository
+                                      else "another repository",))
         if mine.digest != now.rows_digest:
             names = sorted(k for k in set(now.rows) | set(mine.rows)
                            if now.rows.get(k) != mine.rows.get(k))
@@ -598,7 +631,8 @@ class Bases:
 
     def _expire(self, base: queue_store.Base, why: str) -> queue_store.Base:
         """Record ready build `base` expired, with why, said on the tick's lines."""
-        self.tick.lines.append(f"fork base {base.entry}/{base.work} build {base.id} "
+        self.tick.lines.append(f"fork base {base_name(base.entry, base.work, base.model)} "
+                               f"build {base.id} "
                                f"expired: {why}")
         return queue_store.expire_base(self.conn, base.id, why=why,
                                        at=store.stamp(self.at)) or base
@@ -656,7 +690,7 @@ class Bases:
         for asked in queue_store.demands(self.conn):
             item = next((e for e in self.tick.entries if e.name == asked.entry), None)
             named = self._asked_brief(asked)
-            now = (self.table_for(item, asked.work, asked.common_dir, named)
+            now = (self.table_for_key(item, asked.work, asked.common_dir, asked.model, named)
                    if item is not None and item.takes(asked.work)
                    and (named is not None or not asked.base_file) else None)
             if isinstance(now, str):
@@ -696,12 +730,14 @@ class Bases:
         for base in window:
             causes[base.cause] = causes.get(base.cause, 0) + 1
         said = ", ".join(f"{n} {cause}" for cause, n in sorted(causes.items()))
-        text = (f"queue: fork base {now.item.name}/{now.table.work} in {now.table.repo}: "
+        text = (f"queue: fork base "
+                f"{base_name(now.item.name, now.table.work, now.table.model)} "
+                f"in {now.table.repo}: "
                 f"{len(window)} builds in 24 hours ({said}) spent builds_per_day "
                 f"{now.table.builds_per_day}; its jobs start fresh until "
                 f"{times.moment(store.stamp(frees), show_seconds=True)}, when the oldest build leaves the window.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
-                          f"base-budget:{':'.join(now.key[:3])}:{oldest.started_at}")  # noqa: MX7 -- a notice key
+                          f"base-budget:{':'.join(now.key[:4])}:{oldest.started_at}")  # noqa: MX7 -- a notice key
 
     # -- ended builds -----------------------------------------------------------------------
 
@@ -742,7 +778,8 @@ class Bases:
             why = "its launch did not record the stable layout"
         else:
             item = next((e for e in self.tick.entries if e.name == base.entry), None)
-            now = self.table_for(item, base.work, base.common_dir, _built_from(base, job)) \
+            now = self.table_for_key(item, base.work, base.common_dir, base.model,
+                                     _built_from(base, job)) \
                 if item is not None else None
             if now is None:
                 why = "its fork-base table is gone"
@@ -773,11 +810,12 @@ class Bases:
         changes = ("the base brief the jobs name or the resolved rows change"
                    if base.base_file else
                    "the ref's commit, the brief, the inputs or the resolved rows change")
-        text = (f"queue: fork base {base.entry}/{base.work}: {len(streak)} builds of one "
+        text = (f"queue: fork base {base_name(base.entry, base.work, base.model)}: "
+                f"{len(streak)} builds of one "
                 f"generation failed in a row, the last because {base.why}; reuse is off for "
                 f"that generation, and its jobs start fresh until {changes}.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
-                          f"base-latched:{':'.join(filter(None, base.key))}:{base.generation}")
+                          f"base-latched:{':'.join(base.key)}:{base.generation}")
 
 
 def compared_rows(request: api.LaunchRequest, item: rotation.Entry, *,
@@ -790,10 +828,13 @@ def compared_rows(request: api.LaunchRequest, item: rotation.Entry, *,
 
 
 def base_settings(item: rotation.Entry, table: rotation.ForkBase) -> dict[str, Any]:
-    """A base job's queue settings: its entry's harness, its table's folder, and nothing
-    of its own."""
-    return {"harness": [item.harness], "target": None, "one_per": "repo",
-            "cwd": table.repo, "caller_cwd": table.repo, "after": []}
+    """A base job's queue settings: its entry's harness, its table's folder and model,
+    and nothing else of its own."""
+    settings = {"harness": [item.harness], "target": None, "one_per": "repo",
+                "cwd": table.repo, "caller_cwd": table.repo, "after": []}
+    if table.model is not None:
+        settings["model"] = table.model
+    return settings
 
 
 def _built_from(base: queue_store.Base, job: queue_store.Job) -> NamedBrief | None:
@@ -955,7 +996,8 @@ def gate(runs: Sequence[GateRun], *, generations: Sequence[str] = ()) -> dict[st
 __all__ = ["BASE_BRIEF_FILE", "BUDGET_WINDOW_S", "CACHE_INTERFACE", "FAILURE_WAITS_S",
            "GATE_SHARE", "GATE_WEIGHTS", "GIT_WAIT_S", "NO_TABLE", "TURNS_INTERFACE",
            "USAGE_ACCOUNT_ROW", "USAGE_INTERFACE", "Bases", "Decision", "GateRun",
-           "NamedBrief", "Reading", "Table", "base_brief", "base_settings", "cache_clock",
-           "canonical", "cause_of", "common_dir", "compared_rows", "fresh_words", "gate",
-           "generation_of", "inputs_digest", "newest", "read_named", "reuse_off",
+           "NamedBrief", "Reading", "Table", "base_brief", "base_name", "base_settings",
+           "cache_clock", "canonical", "cause_of", "common_dir", "compared_rows",
+           "fresh_words", "gate", "generation_of", "inputs_digest", "newest",
+           "read_named", "reuse_off",
            "reuse_unavailable", "rows_digest", "same_dir", "weighted_cost"]

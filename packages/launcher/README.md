@@ -2391,7 +2391,7 @@ The settings, each a flag of `queue add`:
 | `--declaration ID` | none | accepted for older callers with a warning, but not checked or kept; it stays unused, and the queue declares each run for the entry that takes it |
 | `--urgent` | off | mark the job urgent: the pick takes it ahead of every job in its group that is not urgent; an `--again` copy keeps the mark |
 | `--no-reuse` | off | launch every run fresh: the job never forks a fork base or asks for one, and is never made to wait or end for one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
-| `--base FILE` | none | fork the base built from this base brief, shared with every job of its work naming the same file (see "A base a job names"). A queue setting too, shown by `queue show`. Refused: a file that is missing, empty, not UTF-8 or too big for a brief (`no-base-brief`), beside `--no-reuse` (`base-without-reuse`), and on a command job (`command-takes-no-base-brief`). An `--again` copy keeps it; `--no-reuse` over the copy drops it |
+| `--base FILE` | none | fork the base built from this base brief, shared with every job of its work and model naming the same file (see "A base a job names"). A queue setting too, shown by `queue show`. Refused: a file that is missing, empty, not UTF-8 or too big for a brief (`no-base-brief`), beside `--no-reuse` (`base-without-reuse`), and on a command job (`command-takes-no-base-brief`). An `--again` copy keeps it; `--no-reuse` over the copy drops it |
 
 ### A round's step
 
@@ -2732,13 +2732,14 @@ reads the shared part from the prompt cache. It is off unless a rotation entry h
     ref = "refs/heads/main"
     brief_file = "/home/you/briefs/check-base.md"
     inputs = ["/home/you/work/site/AGENTS.md", "/home/you/briefs/check-rule.md"]
+    model = "opus"
     builds_per_day = 8
 
 Only an in-rotation Claude entry with the `headless` target takes a table
-(`fork-base-entry`), with one table per repository and work (`fork-base-twice`). `work`
-must be one the entry accepts; `repo` a readable folder, the base's own place; `brief_file`
-and each input readable files; `ref` a ref that names a commit in `repo`
-(`fork-base-ref`); `builds_per_day` 1 to 96 (default 8). A table has no count of jobs and
+(`fork-base-entry`). `work` must be one the entry accepts; `repo` a readable folder, the
+base's own place; `brief_file` and each input readable files; `ref` a ref that names a
+commit in `repo` (`fork-base-ref`); `builds_per_day` 1 to 96 (default 8). A table has no
+count of jobs and
 no age: `min_jobs` and `max_age_s`, which older launchers took, are each warned as ignored
 (`fork-base-ignored`), whatever their value, and neither is kept or used. A table written
 wrong refuses its entry. A
@@ -2748,8 +2749,21 @@ table's jobs start fresh naming why, and the tick's output says so. The brief ho
 common to every job of that work; the queue appends the inputs to read and the ask to
 write `state: done`.
 
-A job uses a base only of its own entry, work and repository: sibling worktrees share one,
-matched by their Git common directory (by file identity where the system gives one, else
+`model` is optional. When present, it is checked as a launch's model and the base job
+runs on it. Write the value exactly as the jobs write it. An alias such as `opus` and a
+full model id are different values on purpose. An entry may have several tables for one
+repository and work when their `model` values differ. Repeating one model, or repeating a
+table with no model, is refused (`fork-base-twice`). A missing model counts as its own
+value.
+
+A job uses a base only of its own entry, work, repository and resolved model. Of the
+tables in file order, the first whose base resolves to the job's model serves it. If none
+fits, the job starts fresh and names `model`. A table with no model resolves as it did
+before this key existed. If that table and a later model table both resolve to the same
+model, the first serves every matching job, so the second base is never built.
+
+Sibling worktrees count as one repository, matched by their Git common directory (by file
+identity where the system gives one, else
 by real path, without case on Windows and macOS). No job ever waits for a base: when the
 walk gives a job such an entry, the job launches in that tick, and:
 
@@ -2781,8 +2795,9 @@ continuation forks the base again, with the prior hand-off; it never resumes the
 it ran in. No count of waiting jobs decides anything.
 
 A base is built only in a lane no job needs. The queue keeps one ask per entry, work,
-repository and named base file: the first asking job and its notify name, and the latest
-cause (`first`, `expiry`, `generation`, `retry`). A base job counts against its entry while it launches
+repository, table model and named base file: the first asking job and its notify name,
+and the latest cause (`first`, `expiry`, `generation`, `retry`). A base job counts
+against its entry while it launches
 or runs, or while it waits and the tick's read of presets.toml shows that entry accepts it
 (the entry is there, takes its work and keeps its table); at most one base counts per
 entry, for any of its tables. After every other job has been tried, the tick's base-only
@@ -2800,9 +2815,9 @@ base, and reads no ended build: base jobs wait as ordinary jobs wait. A second b
 waiting on an entry where another counts (one released by hand) waits
 `entry-has-base <entry>`. The base job is an
 ordinary queue job: `work` the table's, folder `repo`, the base brief, actor `queue`, its
-notices to the asking job's notify name, and no preset, model, effort, folders, budget,
-declaration or bound of its own, so it resolves as a job of that work with no settings of
-its own. It walks only its own entry, after every ordinary job, in added order, and passes
+notices to the asking job's notify name, the table's model when present, and no preset,
+effort, folders, budget, declaration or bound of its own. It walks only its own entry,
+after every ordinary job, in added order, and passes
 room, lane backoff, `max_running` and the folder gate (a job in `repo` itself makes it
 wait `folder-busy`; point `repo` at a worktree of its own to avoid that). Wrap marks and
 a switch-off never ask it to wrap up; it finishes its short run without a wrap steer. It
@@ -2850,17 +2865,17 @@ failures; a displaced build neither adds to one nor ends it.
 
 **A base a job names.** `queue add --base FILE` gives a job a base of its own choosing:
 a brief holding what a set of jobs all read first, and no task, such as the base brief
-`moxi rounds brief` writes for a stage's slices. Every job of one work that names the
-file forks one base, and so does each continuation; jobs naming different files never
-share one. All the rules above hold, with these differences:
+`moxi rounds brief` writes for a stage's slices. Every job of one work and model that
+names the file forks one base, and so does each continuation; jobs naming different files
+never share one. All the rules above hold, with these differences:
 
 - the file's bytes (their SHA-256) decide which base it is, wherever the file lies. The
   queue reads it at each tick, so editing it gives its jobs a new base. While it can't be
   used, its jobs start fresh, naming why;
-- the entry still needs a `fork_base` table for the job's work and repository, which
-  gives the base its folder and its `builds_per_day`, spent together by the table's own
-  base and every named one. On an entry with no table for the job's work, the job starts
-  fresh with `no-fork-base-table`;
+- the entry still needs a `fork_base` table for the job's work, repository and resolved
+  model, which gives the base its folder and its `builds_per_day`, spent together by that
+  table's own base and every named one using it. On an entry with no table for the job's
+  work, the job starts fresh with `no-fork-base-table`;
 - the base's brief is the file and the ask to write `state: done`. The table's
   `brief_file`, `inputs` and `ref` are not read for it, so no commit puts it out of date;
   only a change in its resolved rows does;

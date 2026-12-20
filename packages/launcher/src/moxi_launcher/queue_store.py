@@ -28,10 +28,11 @@ Its `told` holds, as JSON, how it was told: the teller's key and its state as la
 has none. A send the teller ended without a post is its own `notice-refused` event.
 
 `queue_bases` is the fork-base registry: one row per base build, keyed by rotation entry,
-work, the repository's canonical Git common directory and `base_file`, the SHA-256 of the
-base brief file its jobs name (empty for a table's own base), with the generation it was
-built for (the configured ref's commit, empty for a named base, the inputs' digest and
-the resolved rows' digest), the cause of the build (`first`, `expiry`, `generation`, `retry`), its state
+work, the repository's canonical Git common directory, the table's model (empty when the
+table names none) and `base_file`, the SHA-256 of the base brief file its jobs name (empty
+for a table's own base), with the generation it was built for (the configured ref's commit,
+empty for a named base, the inputs' digest and the resolved rows' digest), the cause of the
+build (`first`, `expiry`, `generation`, `retry`), its state
 (`building` until its base job ends, then `ready` or `failed`, with why; a ready build
 later `expired`, or a building one `displaced`, also when no entry accepts its waiting
 base job any more), and its base job, launch and session.
@@ -83,9 +84,9 @@ BASE_STATES = ("building", "ready", "failed", "expired", "displaced")
 LATCH_FAILURES = 3
 
 #: A fork base's key: its rotation entry, work, the repository's canonical Git common
-#: directory, and the SHA-256 of the base brief file its jobs name (empty for a table's
-#: own base).
-BaseKey = tuple[str, str, str, str]
+#: directory, the table's model (empty when absent), and the SHA-256 of the base brief
+#: file its jobs name (empty for a table's own base).
+BaseKey = tuple[str, str, str, str, str]
 
 _COLUMNS = ("seq", "job_id", "created_at", "actor", "work", "harness", "chain", "notify",
             "cwd", "state", "reason", "brief", "settings_json", "runs_json", "entry",
@@ -242,6 +243,7 @@ class Base:
     entry: str
     work: str
     common_dir: str
+    model: str
     generation: str
     oid: str
     inputs_digest: str
@@ -259,15 +261,16 @@ class Base:
 
     @property
     def key(self) -> BaseKey:
-        return (self.entry, self.work, self.common_dir, self.base_file)
+        return (self.entry, self.work, self.common_dir, self.model, self.base_file)
 
     def as_json(self) -> dict[str, Any]:
         return dict(self.__dict__)
 
 
-_BASE_COLUMNS = ("id", "entry", "work", "common_dir", "generation", "oid", "inputs_digest",
-                 "rows_digest", "cause", "state", "why", "job_seq", "job_id", "request_id",
-                 "session_id", "started_at", "ended_at", "base_file")
+_BASE_COLUMNS = ("id", "entry", "work", "common_dir", "model", "generation", "oid",
+                 "inputs_digest", "rows_digest", "cause", "state", "why", "job_seq",
+                 "job_id", "request_id", "session_id", "started_at", "ended_at",
+                 "base_file")
 _BASE_SELECT = "SELECT " + ", ".join(_BASE_COLUMNS) + " FROM queue_bases"
 
 
@@ -282,6 +285,7 @@ class Demand:
     entry: str
     work: str
     common_dir: str
+    model: str
     base_file: str
     cause: str
     job_id: str | None
@@ -290,11 +294,11 @@ class Demand:
 
     @property
     def key(self) -> BaseKey:
-        return (self.entry, self.work, self.common_dir, self.base_file)
+        return (self.entry, self.work, self.common_dir, self.model, self.base_file)
 
 
-_DEMAND_SELECT = ("SELECT entry, work, common_dir, base_file, cause, job_id, notify, at "
-                  "FROM queue_base_demand")
+_DEMAND_SELECT = ("SELECT entry, work, common_dir, model, base_file, cause, job_id, "
+                  "notify, at FROM queue_base_demand")
 
 
 # -- reading ----------------------------------------------------------------------------
@@ -303,16 +307,16 @@ _DEMAND_SELECT = ("SELECT entry, work, common_dir, base_file, cause, job_id, not
 def bases(conn: sqlite3.Connection, key: BaseKey) -> list[Base]:
     """The base builds of `key`, newest first."""
     return [_base(v) for v in conn.execute(
-        _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? "
+        _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? AND model = ? "
         "AND base_file = ? ORDER BY id DESC", key)]
 
 
 def table_bases(conn: sqlite3.Connection, key: BaseKey) -> list[Base]:
-    """Every base build of the fork-base table `key` belongs to, its own and those its
-    jobs name, newest first."""
+    """Every base build of the fork-base table `key` belongs to (entry, work, common
+    directory, model), its own and those its jobs name, newest first."""
     return [_base(v) for v in conn.execute(
-        _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? ORDER BY id DESC",
-        key[:3])]
+        _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? AND model = ? "
+        "ORDER BY id DESC", key[:4])]
 
 
 def building(conn: sqlite3.Connection) -> list[Base]:
@@ -337,8 +341,8 @@ def fork_requests(conn: sqlite3.Connection, base_id: int) -> list[str]:
 
 def demands(conn: sqlite3.Connection) -> list[Demand]:
     """Every key a base is asked for, oldest ask first."""
-    return [Demand(*v) for v in conn.execute(_DEMAND_SELECT + " ORDER BY at, entry, work, "
-                                             "common_dir, base_file")]
+    return [Demand(*v) for v in conn.execute(
+        _DEMAND_SELECT + " ORDER BY at, entry, work, common_dir, model, base_file")]
 
 
 def demand(conn: sqlite3.Connection, key: BaseKey, cause: str, *,
@@ -352,9 +356,9 @@ def demand(conn: sqlite3.Connection, key: BaseKey, cause: str, *,
 
 def _demand(conn: sqlite3.Connection, key: BaseKey, cause: str,
             job_id: str | None, notify: str | None, at: str) -> None:
-    conn.execute("INSERT INTO queue_base_demand (entry, work, common_dir, base_file, "
-                 "cause, job_id, notify, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-                 "ON CONFLICT (entry, work, common_dir, base_file) "
+    conn.execute("INSERT INTO queue_base_demand (entry, work, common_dir, model, "
+                 "base_file, cause, job_id, notify, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                 "ON CONFLICT (entry, work, common_dir, model, base_file) "
                  "DO UPDATE SET cause = excluded.cause",
                  (*key, cause, job_id, notify, at))
 
@@ -366,7 +370,7 @@ def drop_demand(conn: sqlite3.Connection, key: BaseKey) -> None:
 
 def _clear_demand(conn: sqlite3.Connection, key: BaseKey) -> None:
     conn.execute("DELETE FROM queue_base_demand WHERE entry = ? AND work = ? "
-                 "AND common_dir = ? AND base_file = ?", key)
+                 "AND common_dir = ? AND model = ? AND base_file = ?", key)
 
 
 def failures_in_a_row(found: Sequence[Base], generation: str) -> list[Base]:
@@ -582,7 +586,7 @@ def add_base(conn: sqlite3.Connection, *, key: BaseKey, generation: str,
     as `add` does."""
     store._check_size("brief", brief)
     when = at or store.now()
-    entry, work, common_dir, base_file = key
+    entry, work, common_dir, model, base_file = key
     with store._writing(conn):
         held = conn.execute(
             "SELECT job_id FROM queue_jobs WHERE state NOT IN ('done','failed','removed') "
@@ -590,11 +594,11 @@ def add_base(conn: sqlite3.Connection, *, key: BaseKey, generation: str,
         if held is not None:
             raise IdInUse(held[0])
         cursor = conn.execute(
-            "INSERT INTO queue_bases (entry, work, common_dir, generation, oid, "
+            "INSERT INTO queue_bases (entry, work, common_dir, model, generation, oid, "
             "inputs_digest, rows_digest, cause, state, job_id, started_at, base_file) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'building', ?, ?, ?)",
-            (entry, work, common_dir, generation, oid, inputs_digest, rows_digest, cause,
-             job_id, when, base_file))
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'building', ?, ?, ?)",
+            (entry, work, common_dir, model, generation, oid, inputs_digest, rows_digest,
+             cause, job_id, when, base_file))
         base_id = int(cursor.lastrowid)
         made = {"id": base_id, "entry": entry}
         kept = {**{k: v for k, v in settings.items() if k != FIRST_RANK}, "base": made}
