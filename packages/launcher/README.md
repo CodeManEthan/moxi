@@ -3426,6 +3426,22 @@ headless, `Launch` under the preview starts it with the preview's ticket, and th
 the preset, an option or where it runs changes, the preview says so in place of `Launch`.
 A press of the button, or another preview, takes it away.
 
+**Cloud.** With cloud installed, the caret offers `Cloud` after headless: a Claude Code
+session on claude.ai, started from a link. The button then reads `Launch in the cloud`,
+and a press sends only the place on the line and the text in the box to cloud's start,
+always for a link, never waiting on a session it starts itself. The row is dim, with the
+reason, while `Scratch` is on the line (a cloud session needs a project or a folder in a
+git checkout) or a brief file is set (it starts from the box's text); picked before
+either, the button falls back to the default and comes back to `Cloud` once it's gone. Any
+other place is sent, and cloud refuses one it can't take. While `Cloud` is picked the
+chip, `Options`, `Preset` and the `+` are off, and the lines under the box about the
+launch form and `Run again` are hidden, all kept for the next launch; a dim line says what
+a cloud session gets, since its permission mode is picked on claude.ai. Under the box
+come every line cloud gives, in its order, then `Open the session`, a link you click (the
+page never opens it), with its address under it, or cloud's refusal. The box keeps its
+text, and nothing goes in the launch log, `Run again` or `Sessions`: the session runs on
+claude.ai once you open the link and send the task.
+
 `Options` beside the chip opens a panel with the form's other rows, in groups, with a
 find field. Each row you change there is named on a `Changed` line under the box, with
 `Reset`. A value that can do harm (skipping permission checks, no sandbox) is drawn in
@@ -3707,6 +3723,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
+| cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start | no `Cloud` choice |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
 | rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); a marked job gets its confirmed round folder as a usage stop root; the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | no round stop root is stamped; the watch tells no lead, though it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |
