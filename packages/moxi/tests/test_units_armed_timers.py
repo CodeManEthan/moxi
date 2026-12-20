@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import plistlib
 import subprocess
+import sys
 
-from moxi import units
+import pytest
+
+from moxi import _win, units
 from moxi.units import _backend
 from moxi.units._fence import Fence
 from moxi.units._launchd import LaunchdBackend
@@ -135,8 +138,71 @@ def test_task_scheduler_lists_this_users_time_tasks_outside_microsoft():
     user = "PC\\ana"
     scheduler = Scheduler(user)
 
-    found = SchtasksBackend(user=user).armed_timers(Fence("schtasks", scheduler))
+    backend = _backend_of({"pc\\ana": MINE, "pc\\other": OTHERS})
+    found = backend.armed_timers(Fence("schtasks", scheduler))
 
     assert found == units.ArmedTimers(
         "schtasks", ("\\Mine", "\\SystemUserTurnedOn"))
     assert not any("\\Microsoft\\Windows\\System" in call for call in scheduler.calls[1:])
+
+
+MINE = "S-1-5-21-1111111111-2222222222-3333333333-1001"
+OTHERS = "S-1-5-21-1111111111-2222222222-3333333333-1002"
+
+
+def _backend_of(names, *, asked=None):
+    """The backend of the account `MINE`, where `names` maps the account names Windows
+    can resolve to their SIDs."""
+    def lookup(name):
+        if asked is not None:
+            asked.append(name)
+        return names.get(name.casefold())
+
+    return SchtasksBackend(user="PC\\ana", sid=MINE, lookup_sid=lookup)
+
+
+def _scheduler(**principals):
+    scheduler = Scheduler("PC\\ana")
+    scheduler.xml = {f"\\{name}": _task_xml(user) for name, user in principals.items()}
+    return scheduler
+
+
+def test_a_task_whose_principal_is_this_accounts_sid_is_counted():
+    asked = []
+    scheduler = _scheduler(Mine=MINE, MineLower=MINE.lower(), Other=OTHERS,
+                           System="S-1-5-18")
+
+    found = _backend_of({}, asked=asked).armed_timers(Fence("schtasks", scheduler))
+
+    assert found == units.ArmedTimers("schtasks", ("\\Mine", "\\MineLower"))
+    assert asked == []
+
+
+def test_a_principal_written_as_a_name_is_compared_by_its_sid():
+    asked = []
+    scheduler = _scheduler(Again="PC\\ana", Bare="ana", Full="PC\\ana", Gone="PC\\gone",
+                           Other="PC\\bob")
+    backend = _backend_of({"pc\\ana": MINE, "ana": MINE, "pc\\bob": OTHERS}, asked=asked)
+
+    found = backend.armed_timers(Fence("schtasks", scheduler))
+
+    assert found == units.ArmedTimers("schtasks", ("\\Again", "\\Bare", "\\Full"))
+    assert sorted(asked) == ["PC\\ana", "PC\\bob", "PC\\gone", "ana"]
+
+
+def test_an_account_whose_own_sid_cannot_be_read_is_a_failed_inventory(monkeypatch):
+    def refused():
+        raise OSError("OpenProcessToken failed")
+
+    monkeypatch.setattr(_win, "user_sid", refused)
+    found = SchtasksBackend(user="PC\\ana").armed_timers(
+        Fence("schtasks", _scheduler(Mine=MINE)))
+    assert found.refs == () and "OpenProcessToken failed" in found.problem
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="asks Windows for real accounts")
+def test_windows_resolves_this_accounts_name_to_its_token_sid():
+    from moxi.units._schtasks import _account
+
+    assert _win.account_sid(_account()) == _win.user_sid()
+    assert _win.account_sid("no-such-account-here") is None
