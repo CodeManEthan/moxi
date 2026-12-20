@@ -50,6 +50,8 @@ def opened(value: dict, kind: str | None = None) -> dict:
     return value
 
 
+# ACP is UTF-8 on every system; Windows would read it in its own code page.
+sys.stdin.reconfigure(encoding="utf-8")
 for line in sys.stdin:
     frame = json.loads(line)
     if log_path := os.environ.get("FAKE_ACP_LOG"):

@@ -10,6 +10,8 @@
   mode guards cover Copilot. `moxi-turns-acp-host` takes `--mode`, `--keep-stricter`,
   `--model` and `--agent-arg`, and reads back what it set. A covered launch is refused when
   workflow scripts can bypass the hooks. Copilot's post-tool hook runs after-tool rows.
+- A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
+  weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
   of turns' own for the launch, beside yours, and judge every tool call; a launch whose
   calls a guard covers is refused where they can't be placed, and a turn ends when none
