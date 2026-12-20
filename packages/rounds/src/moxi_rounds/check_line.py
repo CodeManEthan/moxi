@@ -1894,6 +1894,16 @@ def growth_mib(one: Held, need_mib: int) -> int:
     return max(0, expect - use)
 
 
+def _need_mib(own_mib: int, held: Iterable[Held], *, need_mib: int,
+              own_need: Need | None) -> int:
+    """The memory a run needs free to start beside the places `held`, each of which
+    declares its own: with `need_mib` above 0 its own need by its pick (`own_need`), else
+    `need_mib`; with 0, its own `own_mib` and theirs together."""
+    if need_mib <= 0:
+        return own_mib + sum(one.memory_mib for one in held)
+    return need_mib if own_need is None else own_need.mib
+
+
 def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: int,
            need_mib: int, available: Callable[[], int],
            reserve_growth: bool = False, own_need: Need | None = None,
@@ -1960,9 +1970,7 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
             pressure_problem = str(exc) or type(exc).__name__
     disk_mib = disk() if disk_need_mib > 0 and disk is not None else None
     gated, gate_figures = gate.why_not(load or load_now, found)
-    need = need_mib if need_mib > 0 else own_mib + sum(one.memory_mib for one in held)
-    if own_need is not None and need_mib > 0:
-        need = own_need.mib
+    need = _need_mib(own_mib, held, need_mib=need_mib, own_need=own_need)
     kept = (sum(growth_mib(one, need_mib) for one in held)
             if (reserve_growth or by_memory) and need_mib > 0 else None)
     figures = {**gate_figures, "held": held_t, "available_mib": found, "need_mib": need,
@@ -2152,6 +2160,57 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapp
                                         held=(*decision.held, Held(decision.k, holder(path))),
                                         own_need=decision.own_need)
     return decision
+
+
+def _window_run_held(held: Iterable[Held]) -> bool:
+    """Whether one of the runs the window after a whole check is for holds one of the
+    places `held`, an orphan's aside. A place held with no record that can be read may
+    be such a run's, so it counts."""
+    return any(one.record is None or (_fills_window(one.record) and not one.orphan)
+               for one in held)
+
+
+def _end_unused_window(lock_path: Path, record: Mapping, decision: Decision,
+                       limits: Limits) -> None:
+    """Under the line's lock, once the first in line, the run `record` names, was refused
+    by `decision`: end the window after a whole check when that run is one it is for,
+    none of them holds a place, so nothing of theirs that ends can let it start, and what
+    refused it would not hold the first whole check waiting (`_passes_where_refused`)."""
+    if (limits.between_checks_s <= 0 or not _fills_window(record)
+            or _window_run_held(decision.held)):
+        return
+    check = _first_whole_check(lock_path)
+    if check is not None and _passes_where_refused(lock_path, check.fields, record,
+                                                   decision, limits):
+        _end_window(lock_path, limits.between_checks_s)
+
+
+def _passes_where_refused(lock_path: Path, check: Mapping, record: Mapping,
+                          decision: Decision, limits: Limits) -> bool:
+    """Whether the whole check whose ticket holds `check` passes the one test that
+    refused the run `record` names, by the figures `decision` read and the ticket's own.
+    What holds every run alike (every place held, a held place that must run alone or
+    declares no memory, the pressure, the gate) it doesn't pass, nor a test a figure of
+    the ticket is missing for. No place is tried for it."""
+    own_mib, workers, root = (check.get(key) for key in ("memory_mib", "workers", "cwd"))
+    declares = isinstance(own_mib, int) and not isinstance(own_mib, bool)
+    if decision.reason == "alone":
+        return (not any(one.alone for one in decision.held)
+                and check.get("alone") is not True)
+    if decision.reason == "own":
+        return declares
+    if decision.reason == "memory":
+        return declares and _need_mib(
+            own_mib, decision.held, need_mib=limits.need_mib,
+            own_need=own_need(lock_path, check, limits)
+        ) <= decision.available_mib - (decision.reserved_mib or 0)
+    if decision.reason == "workers":
+        return (isinstance(workers, int) and not isinstance(workers, bool)
+                and workers + decision.workers_held <= decision.workers_max)
+    if decision.reason == "disk":
+        return (isinstance(root, str) and root != record.get("cwd")
+                and disk_reader(lock_path, check)() >= decision.disk_need_mib)
+    return False
 
 
 def gib(mib: int | None) -> str:
@@ -2449,6 +2508,37 @@ def _shared_state(lock_path: Path, live_tickets: frozenset[int],
     return live_tickets, tuple(held)
 
 
+@dataclass(frozen=True)
+class LineState:
+    """The line's shared state (`_shared_state`) as a waiting whole check read it, and
+    when it first read it so (`since_s`, by `_monotonic`)."""
+
+    shared: tuple
+    since_s: float
+
+
+def _end_idle_window(lock_path: Path, before: LineState | None,
+                     limits: Limits) -> LineState:
+    """Under the line's lock, at a poll of a whole check the window after another holds:
+    end the window when none of the runs it is for waits or holds a place and the line
+    has stood unchanged for at least `LINE_POLL_S` since `before`, what this returned at
+    the poll before (None at the first, which ends nothing). That time covers the moment
+    between two parts of one run, with no place held and the next ticket not yet taken."""
+    live = [one for one in tickets(lock_path) if not one.dead]
+    shared = _shared_state(lock_path, frozenset(one.n for one in live),
+                           limits.fixed_places)
+    now = _monotonic()
+    if before is None or before.shared != shared:
+        return LineState(shared, now)
+    if (now - before.since_s >= LINE_POLL_S
+            and not any(_fills_window(one.fields) for one in live)):
+        with ExitStack() as probe:
+            held, _free = _look(lock_path, probe, at_once=None)
+        if not _window_run_held(held):
+            _end_window(lock_path, limits.between_checks_s)
+    return before
+
+
 @contextmanager
 def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
                       memory_mib: int | None = None, workers: int | None = None,
@@ -2644,6 +2734,7 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
     started = _monotonic()
     last_progress = started
     previous_state: tuple | None = None
+    in_window: LineState | None = None
     said: tuple | None = None
     figures = FiguresSaid()
     orphans: set = set()
@@ -2668,6 +2759,9 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                                       tag, first=first)
                         remove(ticket)
                         break
+                    _end_unused_window(lock_path, record, decision, read)
+                in_window = None if window is None else _end_idle_window(
+                    lock_path, in_window, read)
             now = _monotonic()
             state = _shared_state(lock_path, live_tickets, at_once)
             if previous_state is not None and state != previous_state:

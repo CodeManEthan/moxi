@@ -1790,6 +1790,231 @@ def test_the_waiting_line_names_the_window_once_and_again_for_the_next_one(
                     "600 s more; 1 ahead of you"] * 2
 
 
+#: What each way the line refuses a part says of the waiting whole check, the reason the
+#: first word or two of its name: the limits, the holder's own fields, the part's and the
+#: whole check's, and whether the window ends.
+REFUSALS = {
+    "held": ({"at_once": 1}, {}, {}, {}, False),
+    "alone, the holder": ({}, {"alone": True}, {}, {}, False),
+    "unknown": ({}, {"memory_mib": None}, {}, {}, False),
+    "alone": ({}, {}, {"alone": True}, {}, True),
+    "alone, both": ({}, {}, {"alone": True}, {"alone": True}, False),
+    "own": ({}, {}, {"memory_mib": None}, {}, True),
+    "own, both": ({}, {}, {"memory_mib": None}, {"memory_mib": None}, False),
+    "memory": ({}, {}, {"memory_mib": 600}, {"memory_mib": 400}, True),
+    "memory, the check needs too much": ({}, {}, {"memory_mib": 600},
+                                         {"memory_mib": 401}, False),
+    "memory, need_mib": ({"need_mib": 600}, {}, {}, {}, False),
+    "memory, no figure": ({"need_mib": 600}, {}, {}, {"memory_mib": None}, False),
+    "workers": ({"workers_max": 8}, {"workers": 4}, {"workers": 5}, {"workers": 4}, True),
+    "workers, the check uses too many": ({"workers_max": 8}, {"workers": 4},
+                                         {"workers": 5}, {"workers": 5}, False),
+    "workers, no figure": ({"workers_max": 999}, {"workers": 4}, {"workers": 996}, {},
+                           False),
+    "disk": ({"disk_need_mib": 50}, {}, {"root": "short"}, {"cwd": "wide"}, True),
+    "disk, the check's is short too": ({"disk_need_mib": 50}, {}, {"root": "short"},
+                                       {"cwd": "short-too"}, False),
+    "disk, the same root": ({"disk_need_mib": 50}, {}, {"root": "short"},
+                            {"cwd": "short"}, False),
+    "disk, no figure": ({"disk_need_mib": 50}, {}, {"root": "short"}, {}, False),
+    "pressure": ({"need_mib": 100, "by_memory": True, "pressure_max": 10.0},
+                 {"expect_mib": 0}, {}, {}, False),
+    "floor": ({"start_free_mib": 501}, {}, {}, {}, False),
+    "load": ({"start_spacing_s": ((10.0, 15.0),)}, {}, {}, {}, False),
+    "spacing": ({"start_spacing_s": ((99.0, 15.0),)}, {"run_tag": TAG}, {}, {}, False),
+}
+
+
+@pytest.mark.parametrize("name", REFUSALS)
+def test_a_refused_part_ends_the_window_only_for_what_would_not_hold_the_whole_check(
+        fenced, holder, wall, monkeypatch, name):
+    """Beside a lander that holds the memory, with 500 MiB available."""
+    limits, holds, mine, check, ends = REFUSALS[name]
+    decisions = []
+    decide = check_line.decide
+    monkeypatch.setattr(check_line, "decide", lambda *args, **how: decisions.append(
+        decide(*args, **how)) or decisions[-1])
+    started_ago(1)
+    at_load(monkeypatch, 40.0)
+    monkeypatch.setattr(check_line, "pressure_now", lambda: 11.0)
+    monkeypatch.setattr(check_line, "disk_free_mib",
+                        lambda path: 100 if Path(path).name == "wide" else 10)
+    hold_as(holder, 1, "merge", run="proj-a/lander", **{"memory_mib": 100, **holds})
+    opened()
+    check_line.take(lock(), {**fields("proj-a/whole"), "memory_mib": 100, **check}
+                    if check.get("memory_mib", 1) is not None else fields("proj-a/whole"))
+    given = {**mine, **({"root": Path(mine["root"])} if "root" in mine else {})}
+    said = poll_once(part(), limits=check_line.Limits(**{
+        **{"at_once": 3, "need_mib": 0, "between_checks_s": 600}, **limits}),
+        available=lambda: 500, **given)
+    assert isinstance(said, str)
+    assert [one.reason for one in decisions] == [name.partition(",")[0]]
+    assert ("ended_at_s" in window()) is ends
+
+
+def test_a_part_refused_beside_a_part_or_with_no_whole_check_leaves_the_window_open(
+        fenced, holder, wall):
+    running = hold_as(holder, 1, "precheck", memory_mib=100)
+    opened()
+    small = whole(memory_mib=10)
+    big = {"memory_mib": 600, "available": lambda: 500}
+    assert "waiting for memory" in poll_once(part(), **big)
+    assert window() == {"at_s": wall[0]}
+    running.stdin.close()
+    running.wait(timeout=PROC_WAIT_S)
+
+    hold_as(holder, 1, "merge", run="proj-a/lander", memory_mib=100)
+    check_line.remove(small)
+    assert "waiting for memory" in poll_once(part(), **big)
+    assert window() == {"at_s": wall[0]}
+    small = whole(memory_mib=10)
+    assert "waiting for memory" in poll_once(part(), **big)
+    assert window()["ended_at_s"] == wall[0]
+    assert rounds_in_line()[0] == "proj-a/whole"
+
+
+def test_a_part_by_its_own_estimate_weighs_the_whole_checks_estimate(fenced, holder, wall):
+    """A part with no peaks of its own needs `need_mib`; the check's own peaks say less."""
+    measure = check_line.system_measure()
+    hold_as(holder, 1, "merge", run="proj-a/lander", memory_mib=100, expect_mib=0)
+    on = check_line.Limits(at_once=3, need_mib=600, by_package=True, reserve_mib=10,
+                           growth_mib=5, between_checks_s=600)
+    opened()
+    whole()
+    refused_part = {"limits": on, "available": lambda: 500}
+    assert "waiting for memory" in poll_once(part(), **refused_part)
+    assert "ended_at_s" not in window()
+    for _ in range(5):
+        check_line.remember_peak(lock(), "proj-a", "check", 486, measure=measure)
+    assert "waiting for memory" in poll_once(part(), **refused_part)
+    assert "ended_at_s" not in window()
+    for _ in range(20):
+        check_line.remember_peak(lock(), "proj-a", "check", 485, measure=measure)
+    assert "waiting for memory" in poll_once(part(), **refused_part)
+    assert "ended_at_s" in window()
+
+
+@pytest.mark.parametrize("gate", ["load", "floor"])
+def test_the_gate_holds_the_parts_without_ending_the_window_and_then_they_start(
+        fenced, wall, monkeypatch, gate):
+    on = check_line.Limits(at_once=3, need_mib=0, between_checks_s=600,
+                           start_spacing_s=SPACING, start_free_mib=1000)
+    have = [999 if gate == "floor" else 10**6]
+    at_load(monkeypatch, 40.0 if gate == "load" else 5.0)
+    opened()
+    whole()
+    for _ in range(4):
+        assert "waiting for" in poll_once(part(), limits=on, available=lambda: have[0])
+        wall[0] += 100
+    assert set(window()) == {"at_s"}
+    at_load(monkeypatch, 5.0)
+    have[0] = 1000
+    assert WINDOW_LINE in poll_once(fields(), limits=on, available=lambda: have[0])
+    assert poll_once(part(), limits=on, available=lambda: have[0]).k == 1
+
+
+def test_past_the_wait_cap_a_part_starts_in_the_window_not_the_whole_check(
+        fenced, wall, monkeypatch):
+    on = check_line.Limits(at_once=3, need_mib=0, between_checks_s=600,
+                           start_spacing_s=SPACING, load_wait_max_s=600)
+    at_load(monkeypatch, 50.0)
+    whole()
+    opened()
+    assert "machine's load" in poll_once(part(), limits=on)
+    waiting_since(fields("proj-a/whole"), 700)
+    assert WINDOW_LINE in poll_once(fields("proj-a/second"), limits=on)
+    assert poll_once(part(), limits=on).k == 1
+    assert set(window()) == {"at_s"}
+
+
+def polls_of_a_whole_check(between=None, *, polls: int = 2) -> list[bool]:
+    """Let a whole check wait in the window for `polls` polls, half a second apart, with
+    `between` called after each but the last: whether the window was over after each."""
+    over: list[bool] = []
+
+    def on_poll(_ticket):
+        over.append("ended_at_s" in window())
+        if between is not None:
+            between(len(over))
+    with pytest.raises(check_line.NotFree), \
+            check_line.slot(lock(), fields("proj-a/waits"), memory_mib=100,
+                            limits=lambda: WINDOW, available=lambda: 0, on_poll=on_poll,
+                            limit_s=(polls - 1) * check_line.LINE_POLL_S):
+        pass
+    return [*over, "ended_at_s" in window()]
+
+
+def test_a_whole_check_ends_an_idle_window_at_its_second_poll_with_the_line_unchanged(
+        fenced, wall, clock):
+    opened()
+    whole()
+    assert polls_of_a_whole_check() == [False, True]
+
+
+def test_the_moment_between_two_parts_of_a_run_ends_no_window(
+        fenced, holder, wall, clock):
+    """The run lets a place go before its next ticket is taken; each changes the line."""
+    running = [hold_as(holder, 1, "precheck", memory_mib=100)]
+    taken = []
+
+    def between(poll: int) -> None:
+        if poll == 1:
+            running[0].stdin.close()
+            running[0].wait(timeout=PROC_WAIT_S)
+            check_line.remove(check_line.holder_file(lock()))
+        elif poll == 2:
+            taken.append(check_line.take(lock(), part(line_n=1)))
+        elif poll == 4:
+            check_line.remove(taken[0])
+    opened()
+    assert polls_of_a_whole_check(between, polls=6) == [False] * 5 + [True]
+
+
+@pytest.mark.parametrize("waits, holds, over", [
+    (None, None, True), (part(), None, False), (command(), None, False),
+    (None, "precheck", False), (None, "hold", False), (None, "merge", True),
+    (None, "no record", False)])
+def test_only_a_run_the_window_is_for_keeps_it_open(
+        fenced, holder, wall, clock, waits, holds, over):
+    opened()
+    if waits is not None:
+        check_line.take(lock(), waits)
+    if holds == "no record":
+        place = hold(holder, 1, record=False)
+    elif holds is not None:
+        hold_as(holder, 1, holds, memory_mib=100)
+    assert polls_of_a_whole_check() == [False, over]
+    if holds == "no record":
+        place.stdin.close()
+        place.wait(timeout=PROC_WAIT_S)
+        assert polls_of_a_whole_check() == [False, True]
+
+
+def test_a_place_held_with_no_record_keeps_a_refused_part_from_ending_the_window(
+        fenced, holder, wall):
+    hold(holder, 1, record=False)
+    opened()
+    whole()
+    assert "no memory_mib" in poll_once(part("proj-a/a"))
+    assert "runs only alone" in poll_once(part("proj-a/a"), memory_mib=None)
+    assert "ended_at_s" not in window()
+
+
+@POSIX
+def test_an_orphans_place_keeps_no_window_open(fenced, started, wall, clock):
+    tag = a_tag()
+    run = started([PY, "-c", SLEEP], tag=tag, setsid=True)
+    check_line.write_holder(lock(), {**part(), "pid": -1, "created": 1.0,
+                                     "memory_mib": 100, **record(run, tag=tag)})
+    opened()
+    assert polls_of_a_whole_check() == [False, True]
+    opened()
+    whole(memory_mib=10)
+    assert "waiting for memory" in poll_once(part(), memory_mib=600,
+                                             available=lambda: 500)
+    assert "ended_at_s" in window()
+
+
 # -- a lander beside pre-check parts and held commands -------------------------------------
 
 BY_MEMORY = pytest.mark.parametrize("by_memory", [False, True], ids=["places", "by-memory"])
