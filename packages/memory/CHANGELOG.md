@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Recall's session and start locks no longer give up a few ms before their timeout on
+  Windows under Python 3.13 and later.
+
 ## 0.1.1 (2026-12-18)
 
 - `moxi memory snapshot add NAME --at TIME` cuts a memory snapshot: a named, read-only
