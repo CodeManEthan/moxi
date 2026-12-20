@@ -131,6 +131,7 @@ CORE_MODULES = frozenset({
     "archives",
     "catalogue",
     "cli",
+    "code",
     "config",
     "doctor",
     "exit",
