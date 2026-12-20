@@ -67,6 +67,10 @@ that asked and its notify name, and when.
 Schema version 11 rebuilds `launches` so its target may also be `acp`, the detached turns
 ACP host. Every row and every foreign-key reference to it is kept.
 
+Schema version 12 rebuilds `queue_bases` and `queue_base_demand` so the model written in
+a fork-base table, empty when absent, joins each table's key. Existing rows get the empty
+model and keep their ids, jobs and state.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -575,16 +579,67 @@ CREATE INDEX launches_fork_of ON launches(fork_of);
 CREATE INDEX launches_child_of ON launches(child_of);
 """
 
+SCHEMA_12 = """
+CREATE TABLE queue_bases_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  model TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed','expired','displaced')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+INSERT INTO queue_bases_new (id, entry, work, common_dir, model, generation, oid,
+  inputs_digest, rows_digest, cause, state, why, job_seq, job_id, request_id, session_id,
+  started_at, ended_at)
+  SELECT id, entry, work, common_dir, '', generation, oid, inputs_digest, rows_digest,
+  cause, state, why, job_seq, job_id, request_id, session_id, started_at, ended_at
+  FROM queue_bases ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'queue_bases_new';
+INSERT INTO sqlite_sequence (name, seq)
+  SELECT 'queue_bases_new', seq FROM sqlite_sequence WHERE name = 'queue_bases';
+DROP TABLE queue_bases;
+ALTER TABLE queue_bases_new RENAME TO queue_bases;
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, model, id);
+CREATE TABLE queue_base_demand_new (
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  model TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  job_id TEXT,
+  notify TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (entry, work, common_dir, model)
+);
+INSERT INTO queue_base_demand_new (entry, work, common_dir, model, cause, job_id, notify,
+  at)
+  SELECT entry, work, common_dir, '', cause, job_id, notify, at
+  FROM queue_base_demand;
+DROP TABLE queue_base_demand;
+ALTER TABLE queue_base_demand_new RENAME TO queue_base_demand;
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """Run `STEPS` with foreign keys off, as a table rebuild needs (`SCHEMA_11` drops and
-    renames `launches`, which other tables reference), then restore them and check that no
-    reference broke on the way. A reference an older launcher left broken stays as it was.
-    A store already at the last step is left alone."""
+    """Run `STEPS` with foreign keys off, as table rebuilds need, then restore them and
+    check that no reference broke on the way. A reference an older launcher left broken
+    stays as it was. A store already at the last step is left alone."""
     if conn.execute("PRAGMA user_version").fetchone()[0] == len(STEPS):
         return
     foreign_keys = bool(conn.execute("PRAGMA foreign_keys").fetchone()[0])
