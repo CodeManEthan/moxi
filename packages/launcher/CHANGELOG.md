@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A queued build job that made no commit, and whose harness stopped its background work
+  still running at the run's end, now fails `background-stopped` instead of ending
+  `done`, so the jobs after it wait. A harness's catalog names the line it logs then
+  (`background_stop_line`); Muse's does.
+- A queued job that amends or rebases commits it made itself is no longer failed
+  `off-branch`. Only losing a commit that was there when the job began is.
 - A queued round job on Antigravity adds its round stage's scratch folder to agy's
   workspace through `--add-dir`, after its hand-off folder, when the job runs in the
   open build's worktree. When no folder is passed, the launch's reach line says why.

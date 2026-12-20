@@ -2127,6 +2127,121 @@ def test_a_run_that_leaves_its_branch_fails_off_branch(usage, brief, tmp_path):
     assert (job.state, job.reason) == ("failed", "off-branch")
 
 
+def head_of(repo_dir) -> str:
+    return subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def commit_empty(repo_dir, message: str) -> str:
+    git(repo_dir, "commit", "-q", "--allow-empty", "-m", message)
+    return head_of(repo_dir)
+
+
+def began_in_git(usage, brief, tmp_path) -> tuple[Path, str]:
+    """Job `j` running in a repository that held `zero` and `one` when it began: the
+    repository and `one`'s id."""
+    write_rotation(("a1", HARNESS_A, 1))
+    repo = tmp_path / "work" / "j"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    commit_empty(repo, "zero")
+    one = commit_empty(repo, "one")
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    run_tick(usage)
+    return repo, one
+
+
+def second_run(usage) -> queue_store.Job:
+    """End `j`'s run lost, so the same tick launches its second."""
+    end_row(find("j").request_id, lost=True)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, len(job.runs)) == ("running", 2)
+    return job
+
+
+@pytest.mark.parametrize("rewrite", ["amend", "squash"])
+def test_a_job_that_rewrites_its_own_commits_in_a_later_run_settles_on_its_end(
+        usage, brief, tmp_path, rewrite):
+    repo, _ = began_in_git(usage, brief, tmp_path)
+    started_at = commit_empty(repo, "two")
+    if rewrite == "squash":
+        started_at = commit_empty(repo, "three")
+    job = second_run(usage)
+    assert job.runs[1]["head"] == started_at
+    if rewrite == "amend":
+        git(repo, "commit", "-q", "--allow-empty", "--amend", "-m", "two, again")
+    else:
+        git(repo, "reset", "-q", "--soft", "HEAD~2")
+        commit_empty(repo, "two and three")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason) == ("done", None)
+    assert job.runs[1]["rewrote"] is True and "rewrote" not in job.runs[0]
+    assert tick.job_commits(job.runs) == [head_of(repo)]
+    assert not any("where one is expected" in text for _, _, text in comms.sent)
+
+
+@pytest.mark.parametrize("when", ["first-run", "later-run"])
+def test_a_job_that_loses_a_commit_from_before_it_began_fails_off_branch(
+        usage, brief, tmp_path, when):
+    repo, one = began_in_git(usage, brief, tmp_path)
+    if when == "first-run":
+        git(repo, "commit", "-q", "--allow-empty", "--amend", "-m", "one, again")
+    else:
+        commit_empty(repo, "two")
+        second_run(usage)
+        git(repo, "reset", "-q", "--hard", "HEAD~2")
+        commit_empty(repo, "instead")
+    end_row(find("j").request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason) == ("failed", "off-branch")
+    assert any(f"main's history lost {one[:12]}, the HEAD the job began on" in text
+               for _, _, text in comms.sent)
+
+
+@pytest.mark.parametrize(("case", "said"), [
+    ("branch", "its folder moved from main to elsewhere"),
+    ("no-git", "its folder is no longer in a git repository"),
+])
+def test_a_later_run_that_leaves_its_branch_or_repository_fails_off_branch(
+        usage, brief, tmp_path, case, said):
+    repo, _ = began_in_git(usage, brief, tmp_path)
+    commit_empty(repo, "two")
+    job = second_run(usage)
+    if case == "branch":
+        git(repo, "checkout", "-q", "-b", "elsewhere")
+    else:
+        (repo / ".git").rename(tmp_path / "moved.git")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason) == ("failed", "off-branch")
+    assert any(f"failed (off-branch: {said})" in text for _, _, text in comms.sent)
+
+
+def test_an_again_copy_that_amends_its_source_jobs_commit_fails_off_branch(
+        usage, brief, tmp_path):
+    repo, _ = began_in_git(usage, brief, tmp_path)
+    two = commit_empty(repo, "two")
+    end_row(find("j").request_id, 0)
+    run_tick(usage)
+    assert find("j").state == "done"
+    copied = queue.add(queue.Asked(again="j", caller_cwd=str(tmp_path)))
+    copy_id = copied.data["job"]["job_id"]
+    run_tick(usage)
+    assert find(copy_id).runs[0]["head"] == two
+    git(repo, "commit", "-q", "--allow-empty", "--amend", "-m", "two, again")
+    end_row(find(copy_id).request_id, 0)
+    run_tick(usage)
+    assert (find(copy_id).state, find(copy_id).reason) == ("failed", "off-branch")
+
+
 def test_a_run_that_commits_on_its_branch_is_done(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
     repo = tmp_path / "work" / "j"

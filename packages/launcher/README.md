@@ -2179,8 +2179,9 @@ does any Claude run on an install without usage or turns. A Codex run whose work
 A marked run's first turn says: when the 1x notice arrives, finish the current unit and
 commit it; for a build slice the unit is the whole slice, so if it can't be finished
 before the 1.5x stop, commit nothing. Commit once means once in that run: when an earlier
-run of the job already committed, it makes a new commit on top and never amends or rebases
-the earlier run's commit, because rewriting the job's history fails it. The run writes
+run of the job already committed, it makes a new commit on top or amends that commit. It
+never amends, rebases or drops a commit that was on the branch before the job began,
+because a job that loses one fails. The run writes
 `state: done` when the work is finished, or `state: left` with done, left and where when
 the stop ends it with work left. Its stop is the queue's: the launch stamps the mark
 (`MOXI_USAGE_STOP_AT`), the way out `queue` (`MOXI_USAGE_STOP_WAY_OUT`) and the run's own
@@ -2214,10 +2215,17 @@ run would continue fails `base-not-done`, as before.
 
 In a git repository each run records the HEAD it ended on and its commits: the
 first-parent line from the HEAD it started on, so a merge it made counts once and a
-commit made before a hand-off is not counted again by the next run. `queue show` prints
+commit made before a hand-off is not counted again by the next run. A run that rewrote
+commits an earlier run of the job made (`rewrote`) records the job's commits as the branch
+now holds them, and the job's count starts again there. `queue show` prints
 `commits: N` with the short ids. One job is meant to make one commit: when a job first
 settles `done` with none or more than one, its notify name is told once, with the count
-and the ids. The count is only reported; it never refuses, holds or changes a job.
+and the ids. The count is only reported, with one exception: a `--work build` job (a fork
+base's build included) that would end `done` with no commit fails `background-stopped`
+when its last run's log says the harness stopped background work still running at the
+run's end. Its notice quotes the line and counts the uncommitted paths, and jobs waiting
+with `--after` stay waiting. Only a harness whose catalog names that line
+(`background_stop_line`) is read so; today that is Muse.
 
 What a job leaves uncommitted is read the same way. At a job's first run, before any
 `--pre-merge`, the queue reads `git --no-optional-locks status --porcelain` in the run's
@@ -2505,8 +2513,9 @@ nothing and running jobs run to their end. Either way the switch-off launches no
 more, and a wrapped-up job continues once the switch is on again.
 
 A queued run's waiter settles its own job when the run ends (a slot run gets a waiter of
-its own too), under the lock. The outcomes, first match wins: off its branch, or its
-history rewritten, `failed` `off-branch`; ended by `queue remove --end`, `removed`; ended
+its own too), under the lock. The outcomes, first match wins: off its branch, or
+with a commit that was there when the job began gone from its history (a job may amend or
+rebase its own commits), `failed` `off-branch`; ended by `queue remove --end`, `removed`; ended
 with no end written, `continuing` the first time and `failed` `lost` the second; ended at
 its wall-clock bound, by its hand-off as above; status 0, `done`; non-zero while usage
 reads a window of its harness at its limit, `continuing` as a cut-off; any other non-zero,

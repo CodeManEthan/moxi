@@ -107,9 +107,9 @@ folder, so a job given an ended or swept job's id never reads that job's files),
 sweep removes the folders of the jobs it deletes. Only the file's first line is read:
 `state: done`, `state: left` or `state: blocked: <why>`.
 
-For an agent job the outcomes, first match wins: off its branch or with its history
-rewritten, `failed`
-`off-branch`; ended by `queue remove --end`, `removed`; ended with no end written, the
+For an agent job the outcomes, first match wins: off its branch, or with a commit that was
+there when the job began gone from its history (a job may amend or rebase its own
+commits), `failed` `off-branch`; ended by `queue remove --end`, `removed`; ended with no end written, the
 first time `continuing` `lost`, the second `failed` `lost`; a hand-off that reads
 `state: blocked`, `failed` `blocked`; ended at its wall-clock bound, `done` when its
 hand-off reads `state: done`, else `continuing` as a cut-off, reason
@@ -156,7 +156,11 @@ marked round job also gets its confirmed round directory as a stop root where us
 offers it.
 Each agent run in a git repository records the HEAD it ended on and its commits
 (`run_commits`); a job that first settles `done` with other than one commit across its
-runs tells its notify name once, and the count changes nothing else. A job's first run
+runs tells its notify name once. The count changes nothing else but this: a job whose work
+is `build` (a fork base's included) that would end `done` with no commit, and whose last
+run's log holds the line its harness writes when it stops background work still running
+at the run's end (`background_stopped`), ends `failed` `background-stopped`, so the jobs
+after it don't start on a half-built tree. A job's first run
 reads how many paths its folder holds uncommitted (`worktree_baseline`, before any
 pre-merge), which its later runs carry; where that was 0, each run's end records what is
 uncommitted (`uncommitted`), and a job that ends `done` with any tells its notify name
@@ -244,6 +248,9 @@ SPAWN_GRACE_S = 120.0
 #: scope still holds a process.
 MEMORY_GATE = "memory-gate"
 SCOPE_LIVES = "scope-lives"
+#: The reason and outcome of a build job that made no commit and whose harness stopped
+#: background work still running at its last run's end.
+BACKGROUND_STOPPED = "background-stopped"
 #: The bounds of `queue.stall_notice_minutes` and `queue.keep_days`.
 STALL_MINUTES = (10, 1440)
 KEEP_DAYS = (1, 365)
@@ -337,11 +344,11 @@ CONTEXT_HANDOFF = (
     "that runs a build slice, the current unit is the whole slice: if the slice cannot be "
     "finished before the 1.5x stop, commit nothing. Commit once means once in this run: "
     "when an earlier run of this job has already committed, make a new commit on top of "
-    "it, and never amend or rebase a commit an earlier run made, since the queue fails a "
-    "job whose history was rewritten. If the job's work is finished, write `state: done` "
-    "and return. If the 1.5x stop ends the run with work left, write `state: left` to this "
-    "run's hand-off with done, left, and where, then return. The queue starts a fresh run "
-    "only for work that remains."
+    "it or amend that commit. Never amend, rebase or drop a commit that was on the branch "
+    "before the job began, since the queue fails a job that loses one. If the job's work "
+    "is finished, write `state: done` and return. If the 1.5x stop ends the run with work "
+    "left, write `state: left` to this run's hand-off with done, left, and where, then "
+    "return. The queue starts a fresh run only for work that remains."
 )
 #: The marks a marked queue run is given: the notice at 1x of its own restart point and
 #: the queue stop at 1.5x. No preset or row shifts them.
@@ -2100,9 +2107,21 @@ def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S) -> str | None:
     return found.stdout.strip() if found.returncode == 0 else None
 
 
-def off_branch(run: Mapping[str, Any]) -> str | None:
-    """Why a run left its branch, or None: the folder's branch changed, or the HEAD it
-    started on is not an ancestor of its HEAD now."""
+def began_on(runs: Sequence[Mapping[str, Any]]) -> str | None:
+    """The HEAD a job began on: the starting HEAD of its earliest run in the same folder
+    and on the same branch as its last run, or None when the last run recorded none."""
+    if not runs or not runs[-1].get("head"):
+        return None
+    last = runs[-1]
+    return next(str(run["head"]) for run in runs
+                if run.get("head") and run.get("cwd") == last.get("cwd")
+                and run.get("branch") == last.get("branch"))
+
+
+def off_branch(run: Mapping[str, Any], began: str | None = None) -> str | None:
+    """Why a run left its branch, or None: the folder's branch changed, or `began`, the
+    HEAD its job began on (the run's own starting HEAD when None), is not an ancestor of
+    its HEAD now. A run may rewrite the commits its own job made."""
     if not run.get("branch") or not run.get("head") or not run.get("cwd"):
         return None
     now = git_at(str(run["cwd"]))
@@ -2110,11 +2129,33 @@ def off_branch(run: Mapping[str, Any]) -> str | None:
         return "its folder is no longer in a git repository"
     if now["branch"] != run["branch"]:
         return f"its folder moved from {run['branch']} to {now['branch']}"
-    if now["head"] != run["head"] and _git(str(run["cwd"]), "merge-base", "--is-ancestor",
-                                           str(run["head"]), now["head"]) is None:
-        return f"{run['branch']}'s history was rewritten: {run['head'][:12]} is no " \
-               "longer an ancestor of its HEAD"
+    start = began or str(run["head"])
+    if not _is_ancestor(str(run["cwd"]), start, now["head"]):
+        return f"{run['branch']}'s history lost {start[:12]}, the HEAD the job began " \
+               "on: it is no longer an ancestor of its HEAD"
     return None
+
+
+def _is_ancestor(work_dir: str, oid: str, head: str) -> bool:
+    """Whether `oid` is `head` or one of its ancestors; False when git can't say."""
+    return oid == head or _git(work_dir, "merge-base", "--is-ancestor", oid,
+                               head) is not None
+
+
+def background_stopped(harness: object, request_id: object,
+                       env: Mapping[str, str] | None = None) -> str | None:
+    """The last line in the tail of a run's log that says `harness` stopped background
+    work still running at the run's end (its catalog's `background_stop_line`). None when
+    the log holds none, or the catalog names no such line."""
+    if harness not in catalog.HARNESSES or not request_id:
+        return None
+    pattern = catalog.load(str(harness)).background_stop_line
+    if pattern is None:
+        return None
+    from . import brief
+
+    lines = brief._log_lines(str(request_id), env)  # noqa: SLF001 -- the one tail read
+    return next((line for line in reversed(lines) if pattern.search(line)), None)
 
 
 def end_of(conn, row: store.LaunchRow) -> dict[str, Any] | None:
@@ -2196,9 +2237,10 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     log_words = f" Run log: {_run_log(request_id, env)}." if request_id else ""
     tell, behind = None, False
     cut: dict[str, Any] | None = None
-    moved = None if job.is_command else off_branch(run)
+    began = began_on(runs)
+    moved = None if job.is_command else off_branch(run, began)
     # Read once, before the outcome: a hand-off from a run that committed is no loop.
-    commits = run_commits(run) if run and not job.is_command and not moved else {}
+    commits = run_commits(run, began) if run and not job.is_command and not moved else {}
     handoff = HandoffResult(None) if job.is_command else handoff_result(job, run, env)
     fired = (marks_fired(row, end)
              if not job.is_command and handoff.state in ("left", None) else MarksFired())
@@ -2342,6 +2384,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = (f"failed (base-not-done: a base never continues, and its run "
                         f"ended {reason}).", True)
         state, reason = "failed", "base-not-done"
+    if state == "done" and job.work == rotation.WORKS[0] \
+            and all("commits" in one for one in runs) and not job_commits(runs) \
+            and (stop_line := background_stopped(harness, request_id, env)) is not None:
+        state, reason, outcome = "failed", BACKGROUND_STOPPED, BACKGROUND_STOPPED
+        count = (run.get("uncommitted") or {}).get("count")
+        left_words = (f"; {count} uncommitted paths left in {run['cwd']}" if count else "")
+        tell, behind = (f"failed ({BACKGROUND_STOPPED}: its run ended with background work "
+                        f"still running, which {harness} stopped (\"{stop_line}\"), and "
+                        f"the job made no commit{left_words}).", True)
     if state in ("done", "removed"):
         tell = f"ended {state}."
     if run:
@@ -2598,29 +2649,42 @@ def _spend_context_handoff(runs: Sequence[Mapping[str, Any]], words: str
     return False, f"{words}; context_handoffs {used} used, {cap - used} left."
 
 
-def run_commits(run: Mapping[str, Any]) -> dict[str, Any]:
+def run_commits(run: Mapping[str, Any], began: str | None = None) -> dict[str, Any]:
     """A run's ending HEAD (`end_head`) and the commits it made (`commits`): those on the
     first-parent line from the HEAD it started on to its ending HEAD, oldest first. A
-    merge it made counts once, not the commits it brought in. Nothing outside a git
-    repository or for a run with no starting HEAD."""
+    merge it made counts once, not the commits it brought in. A run that rewrote its
+    job's commits (its starting HEAD is gone from its history, and `began`, the HEAD the
+    job began on, is not) reads them from `began`, the job's commits as the branch now
+    holds them, and records `rewrote`. Nothing outside a git repository or for a run with
+    no starting HEAD."""
     if not run.get("head") or not run.get("cwd"):
         return {}
     now = git_at(str(run["cwd"]))
     if not now:
         return {}
-    start, end_head = str(run["head"]), now["head"]
+    work_dir, start, end_head = str(run["cwd"]), str(run["head"]), now["head"]
     if start == end_head:
         return {"end_head": end_head, "commits": []}
-    listed = _git(str(run["cwd"]), "rev-list", "--first-parent", "--reverse",
+    rewrote = {}
+    if began and began != start and not _is_ancestor(work_dir, start, end_head) \
+            and _is_ancestor(work_dir, began, end_head):
+        start, rewrote = began, {"rewrote": True}
+    listed = _git(work_dir, "rev-list", "--first-parent", "--reverse",
                   f"{start}..{end_head}")
     if listed is None:
         return {"end_head": end_head}
-    return {"end_head": end_head, "commits": listed.split()}
+    return {"end_head": end_head, "commits": listed.split(), **rewrote}
 
 
 def job_commits(runs: Sequence[Mapping[str, Any]]) -> list[str]:
-    """A job's commits: each run's in run order, every commit once."""
-    return list(dict.fromkeys(oid for run in runs for oid in run.get("commits") or ()))
+    """A job's commits: each run's in run order, every commit once. The list starts again
+    at a run that rewrote the job's commits (`rewrote`), which holds them all."""
+    made: list[str] = []
+    for run in runs:
+        if run.get("rewrote"):
+            made = []
+        made += run.get("commits") or ()
+    return list(dict.fromkeys(made))
 
 
 def _wall_clock_row(runs: Sequence[Mapping[str, Any]]) -> int:
@@ -3445,7 +3509,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     return done.exit_code
 
 
-__all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
+__all__ = ["BACKGROUND_STOPPED",
+           "CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "CONTEXT_HANDOFFS_DEFAULT", "ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME",
            "NOT_STALLS",
            "NO_ENTRY",
@@ -3467,7 +3532,10 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "QUEUE_STOP_AT",
            "QUEUE_STOP_PURPOSE",
            "QUEUE_WARN_AT",
-           "Ticked", "bound_for", "cause",
+           "Ticked",
+           "background_stopped",
+           "began_on",
+           "bound_for", "cause",
            "clear_handoff", "context_handoffs", "end_at_bound",
            "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
            "job_commits",

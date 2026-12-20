@@ -88,6 +88,10 @@ and `COMMANDS` are read from them. Its other fields, each optional:
     search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
                  the harness's own installers use, tried in order after `PATH` for a
                  launch or a sign-in read asked from another machine (`targets.locate`)
+    background_stop_line
+                 a regular expression for the line the harness writes to its run log when
+                 it stops background work still running at its run's end; left out where
+                 it writes none (`tick.background_stopped`)
     signin       `[catalog.signin]`: how its sign-in is read (`signin`): `status`, the
                  status command's arguments after the found command; `login`, what the
                  user runs to sign in; `env`, the harness's own sign-in names in the
@@ -985,8 +989,10 @@ class Catalog:
     `passthrough`, whether unknown flags pass on; `reach`, the path-list row that takes
     folders the launcher tells a plain harness it may write;
     `env_remove`, the names taken out of the child's environment; `search`, per system,
-    the folders its installers use; `signin`, how its sign-in is read; and `trust`, how
-    a plain harness settles folder trust (each None when its file says nothing of it)."""
+    the folders its installers use; `background_stop_line`, the compiled pattern of the
+    line it logs when it stops background work at its run's end; `signin`, how its
+    sign-in is read; and `trust`, how a plain harness settles folder trust (each None
+    when its file says nothing of it)."""
 
     harness: str
     rows: Mapping[str, Row]
@@ -1002,6 +1008,7 @@ class Catalog:
     env_remove: tuple[str, ...] = ()
     search: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({}))
+    background_stop_line: re.Pattern[str] | None = None
     signin: Signin | None = None
     trust: Trust | None = None
 
@@ -1183,8 +1190,8 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 
 #: The `[catalog]` table's fields.
 META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
-               "passthrough", "reach", "env_remove", "modes", "search", "signin",
-               "trust")
+               "passthrough", "reach", "env_remove", "background_stop_line", "modes",
+               "search", "signin", "trust")
 #: The systems `[catalog.search]` and `[catalog.signin.keychain]` name.
 SYSTEMS = ("linux", "macos", "windows")
 #: The fields of `[catalog.signin]`.
@@ -1410,6 +1417,15 @@ def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, R
     env_remove = meta.get("env_remove", [])
     if not _str_list(env_remove) or not all(_ENV_NAME.fullmatch(n) for n in env_remove):
         raise bad("[catalog] env_remove is not a list of environment names")
+    stop_line = meta.get("background_stop_line")
+    if stop_line is not None:
+        if not isinstance(stop_line, str) or not stop_line.strip():
+            raise bad("[catalog] background_stop_line is not a regular expression")
+        try:
+            stop_line = re.compile(stop_line)
+        except re.error as exc:
+            raise bad("[catalog] background_stop_line is not a regular expression "
+                      f"({exc})") from None
     checked = meta.get("checked")
     if checked is not None and not (isinstance(checked, str)
                                     and _VERSION.fullmatch(checked)):
@@ -1436,6 +1452,7 @@ def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, R
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
             "links": None if links is None else tuple(links),
             "passthrough": passthrough, "reach": reach, "env_remove": tuple(env_remove),
+            "background_stop_line": stop_line,
             "search": _search(meta.get("search"), bad),
             "signin": _signin(meta.get("signin"), bad), "trust": trust}
 
