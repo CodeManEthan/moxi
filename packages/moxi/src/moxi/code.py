@@ -164,24 +164,45 @@ def _package(dist: importlib.metadata.Distribution) -> _Package | None:
                     os.stat(record_path).st_mtime, _editable(dist))
 
 
-def _module_files() -> list[str]:
+def _module_files(*, moxi_only: bool = False, grouped: bool = False,
+                  include_missing: bool = False):
+    """The loaded modules' files, normalized without resolving them.
+
+    With ``moxi_only``, only top-level packages named ``moxi`` or ``moxi_*`` count.
+    With ``grouped``, return one tuple per top-level package instead of one flat list.
+    ``include_missing`` gives such a package one ``None`` entry when a loaded module has
+    no file. The store-upgrade gate uses the grouped form, so this stays the one walk of
+    loaded Moxi files in the process.
+    """
     try:
         modules = tuple(sys.modules.values())
     except RuntimeError:
         modules = tuple(sys.modules.copy().values())
-    found: list[str] = []
+    found: list[str | None] = []
+    packages: dict[str, list[str | None]] = {}
     for module in modules:
         if not isinstance(module, ModuleType):
             continue
+        name = getattr(module, "__name__", "")
+        if not isinstance(name, str):
+            continue
+        package = name.partition(".")[0]
+        if moxi_only and not _moxi_import(package):
+            continue
         path = getattr(module, "__file__", None)
         if not isinstance(path, str):
+            if include_missing:
+                (packages.setdefault(package, []) if grouped else found).append(None)
             continue
-        found.append(_listed_path(path))
+        target = packages.setdefault(package, []) if grouped else found
+        target.append(_listed_path(path))
         if path.endswith((".pyc", ".pyo")):
             try:
-                found.append(_listed_path(importlib.util.source_from_cache(path)))
+                target.append(_listed_path(importlib.util.source_from_cache(path)))
             except (NotImplementedError, ValueError):
                 pass
+    if grouped:
+        return {name: tuple(paths) for name, paths in packages.items()}
     return found
 
 

@@ -34,6 +34,17 @@ repository's tracker: [CodeManEthan/moxi/issues](https://github.com/CodeManEthan
 - One third-party package, psutil. The core also carries copies of two released
   libraries, tomlkit 0.15.2 and packaging 26.3, so it doesn't depend on them.
 
+## Store upgrades from a checkout
+
+An installed Moxi may upgrade its stores. Code loaded from a checkout may upgrade stores
+that checkout made, but it refuses a pending schema upgrade of an installed Moxi's store,
+another checkout's store, or an older store with no owner claim. The refusal changes
+nothing and names both ways forward: use or upgrade the Moxi that owns the store, or run
+the one command again with `MOXI_CHECKOUT_STORE_UPGRADE=1` to let this code upgrade it.
+That answer applies only to the command; Moxi removes it before starting agents, hosts or
+other children. A module's setup child during `moxi install` is part of the same command
+and receives the answer.
+
 ## The `moxi` command
 
 Every module runs as `moxi <module> <verb>`, for example `moxi comms send`. The core's own

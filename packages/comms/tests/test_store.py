@@ -18,6 +18,7 @@ from moxi_comms.local_record import LocalRecord
 from moxi_comms.store import schema
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "moxi_comms"
+OWNER_TABLE = "_moxi_store_owner"
 
 #: Each table of the store and its columns, in order.
 COLUMNS = {
@@ -82,7 +83,7 @@ def test_a_new_store_has_every_table_at_the_current_version():
     try:
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
-        assert tables == set(COLUMNS) == set(schema.TABLES)
+        assert tables - {OWNER_TABLE} == set(COLUMNS) == set(schema.TABLES)
         for table, columns in COLUMNS.items():
             assert [r[1] for r in conn.execute(f"PRAGMA table_info({table})")] == columns
         assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.STEPS) == 9

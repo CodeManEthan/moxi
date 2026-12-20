@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A checkout no longer upgrades an installed Moxi's SQLite store without an explicit
+  one-command answer. Stores carry an owner claim outside their numbered schema;
+  installed Moxi claims stores it opens for writing, and a checkout claims stores it
+  creates. A refused upgrade changes nothing and can be allowed for one command with
+  `MOXI_CHECKOUT_STORE_UPGRADE=1`, which is removed before children start except for the
+  setup child of that same `moxi install` command.
 - New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
   Moxi file it already loaded differs from the installed copy. The fail-open import
   observer notices updates before later Moxi imports. Installed files are compared on one
