@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi launcher queue add` now refuses `fixer-in-queue` when a rounds fix job for the
+  same round and stage has not ended. `--handoff-of JOB` atomically replaces a
+  continuing fixer, or one held after a run, from its `state: left` hand-off and moves
+  jobs waiting after it to the replacement. Deliberately split fix groups therefore
+  enter the queue one at a time.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and

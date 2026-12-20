@@ -4106,6 +4106,46 @@ def test_a_hand_end_never_overwrites_an_end_settled_meanwhile(usage, brief, tmp_
 # -- a run's own hand-off ------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("handoff_exists", [True, False])
+def test_a_replacement_fix_jobs_first_run_inherits_the_old_jobs_hand_off(
+        usage, tmp_path, handoff_exists):
+    write_rotation(("a1", HARNESS_A, 1))
+    fixed = tmp_path / "fix.md"
+    round_name = "site/fix"
+    fixed.write_text(
+        f"Brief for round {round_name}, stage B2, role fix; lead site-lead; round folder "
+        f"{tmp_path / 'round'}.\n\nFix it.\n")
+    old = add(fixed, tmp_path, "--id", "old-fix")
+    conn = store.connect()
+    try:
+        old = queue_store.update(conn, old.seq, state="continuing", runs=[{"n": 1}])
+    finally:
+        conn.close()
+    assert old is not None
+    inherited = tick.handoff_path(old, old.last_run or {"n": 1})
+    inherited.parent.mkdir(parents=True, exist_ok=True)
+    inherited.write_text("state: left\n\nContinue.\n")
+    new = add(fixed, tmp_path, "--id", "new-fix", "--handoff-of", "old-fix")
+    if not handoff_exists:
+        inherited.unlink()
+
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    [request] = launcher.requests
+    if handoff_exists:
+        assert request.typed["handoff"] == str(inherited)
+    else:
+        assert "handoff" not in request.typed
+    conn = store.connect()
+    try:
+        launch = next(event for event in queue_store.events(conn, new.seq)
+                      if event.kind == "launch")
+    finally:
+        conn.close()
+    assert launch.detail["handoff"] == str(inherited)
+    assert bool(launch.detail.get("handoff_missing")) == (not handoff_exists)
+
+
 def _end_job(job_id: str, status: int = 0) -> queue_store.Job:
     job = find(job_id)
     end_row(job.request_id, status)

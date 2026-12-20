@@ -8,6 +8,8 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -59,6 +61,42 @@ def write_presets(text: str = PRESETS) -> None:
     file = presets.path()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(text)
+
+
+def rounds_brief(tmp_path: Path, name: str, *, round_name: str = "moxi/site",
+                 stage: str = "B2", role: str = "fix") -> Path:
+    """Write a brief with rounds' fixed line."""
+    path = tmp_path / f"{name}.md"
+    path.write_text(
+        f"Brief for round {round_name}, stage {stage}, role {role}; lead site-lead; "
+        f"round folder {tmp_path / 'round'}.\n\nDo the work.\n")
+    return path
+
+
+def job_state(job_id: str, state: str, *, runs=(), held_from: str | None = None
+              ) -> queue_store.Job:
+    """Put a test job in `state`, with its optional runs, and return it."""
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, job_id)
+        assert job is not None
+        settings = dict(job.settings)
+        if held_from is not None:
+            settings["held_from"] = held_from
+        changed = queue_store.update(conn, job.seq, state=state, runs=list(runs),
+                                     settings=settings)
+        assert changed is not None
+        return changed
+    finally:
+        conn.close()
+
+
+def left_handoff(job: queue_store.Job) -> Path:
+    """Write `state: left` for a test job's newest run."""
+    path = tick.handoff_path(job, job.last_run or {"n": 1})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: left\n\nContinue the fix.\n")
+    return path
 
 
 def run(*argv: str) -> int:
@@ -207,6 +245,200 @@ def test_an_id_held_by_a_job_not_yet_ended_is_refused(brief, capsys):
     assert run("remove", "one") == codes.OK
     capsys.readouterr()
     assert added(capsys, "--brief-file", str(brief), "--id", "one")["job_id"] == "one"
+
+
+@pytest.mark.parametrize(("state", "runs", "held_from", "hint"), [
+    ("waiting", (), None, "write one brief with every open finding"),
+    ("held", (), "waiting", "write one brief with every open finding"),
+    ("launching", ({"n": 1},), None, "once it has ended"),
+    ("running", ({"n": 1},), None, "once it has ended"),
+    ("continuing", ({"n": 1},), None, "hold it first"),
+    ("held", ({"n": 1},), "continuing", "held after a run"),
+])
+def test_a_second_fix_job_for_one_build_is_refused_in_every_unended_state(
+        tmp_path, capsys, state, runs, held_from, hint):
+    first = rounds_brief(tmp_path, "first")
+    second = rounds_brief(tmp_path, "second")
+    added(capsys, "--brief-file", str(first), "--id", "fix-1")
+    job_state("fix-1", state, runs=runs, held_from=held_from)
+    err = refused(capsys, "add", "--brief-file", str(second), "--id", "fix-2",
+                  code="fixer-in-queue")
+    assert f"fix-1 ({state})" in err
+    assert hint in err
+
+
+@pytest.mark.parametrize("ended", ["done", "failed", "removed"])
+def test_an_ended_fix_job_does_not_block_the_next_one(tmp_path, capsys, ended):
+    first = rounds_brief(tmp_path, "first")
+    second = rounds_brief(tmp_path, "second")
+    added(capsys, "--brief-file", str(first), "--id", "fix-1")
+    job_state("fix-1", ended)
+    assert added(capsys, "--brief-file", str(second), "--id", "fix-2")["state"] == \
+        "waiting"
+
+
+def test_only_a_fix_brief_of_the_same_round_and_stage_is_guarded(tmp_path, capsys):
+    first = rounds_brief(tmp_path, "first")
+    added(capsys, "--brief-file", str(first), "--id", "fix-1")
+    candidates = [
+        rounds_brief(tmp_path, "other-stage", stage="B3"),
+        rounds_brief(tmp_path, "other-round", round_name="moxi/other"),
+        rounds_brief(tmp_path, "build", role="build"),
+        rounds_brief(tmp_path, "merge", role="merge"),
+        rounds_brief(tmp_path, "check", role="check"),
+    ]
+    plain = tmp_path / "plain.md"
+    plain.write_text("Fix this without a rounds line.\n")
+    candidates.append(plain)
+    for n, candidate in enumerate(candidates, start=2):
+        assert added(capsys, "--brief-file", str(candidate), "--id", f"job-{n}")[
+            "state"] == "waiting"
+
+
+def test_a_split_fixs_next_group_waits_until_the_first_has_ended(tmp_path, capsys):
+    group_1 = rounds_brief(tmp_path, "group-1")
+    group_2 = rounds_brief(tmp_path, "group-2")
+    added(capsys, "--brief-file", str(group_1), "--id", "group-1")
+    err = refused(capsys, "add", "--brief-file", str(group_2), "--id", "group-2",
+                  "--after", "group-1", code="fixer-in-queue")
+    assert "for a split on purpose" in err
+    job_state("group-1", "failed")
+    assert added(capsys, "--brief-file", str(group_2), "--id", "group-2",
+                 "--after", "group-1")["state"] == "waiting"
+
+
+@pytest.mark.parametrize("source_state", ["continuing", "held"])
+def test_handoff_of_replaces_a_fix_job_and_moves_its_waiters(
+        tmp_path, capsys, source_state):
+    plain = tmp_path / "plain.md"
+    plain.write_text("Wait for the fix.\n")
+    fixed = rounds_brief(tmp_path, "fix")
+    added(capsys, "--brief-file", str(plain), "--id", "wait-by-id",
+          "--after", "old-fix")
+    added(capsys, "--brief-file", str(fixed), "--id", "old-fix", "--chain",
+          "fix-chain", "--notify", "site-lead")
+    added(capsys, "--brief-file", str(plain), "--id", "wait-by-seq",
+          "--after", "old-fix")
+    old = job_state("old-fix", source_state, runs=({"n": 1},),
+                    held_from="continuing" if source_state == "held" else None)
+    handoff = left_handoff(old)
+
+    assert run("add", "--brief-file", str(fixed), "--id", "new-fix", "--handoff-of",
+               "old-fix") == codes.OK
+    out = capsys.readouterr().out
+    assert f"handed off from old-fix: {handoff}" in out
+    assert "moved after old-fix to new-fix: wait-by-id, wait-by-seq" in out
+    found = {job.job_id: job for job in jobs()}
+    new = found["new-fix"]
+    assert (new.chain, new.settings[queue.HANDOFF_OF]) == (
+        "fix-chain", {"id": "old-fix", "seq": old.seq, "handoff": str(handoff)})
+    shown = queue.show("new-fix")
+    assert shown.data["job"]["settings"][queue.HANDOFF_OF] == \
+        new.settings[queue.HANDOFF_OF]
+    assert any(item["name"] == queue.HANDOFF_OF for item in shown.data["shown_settings"])
+    assert (found["old-fix"].state, found["old-fix"].reason) == (
+        "removed", "handed-off")
+    for job_id in ("wait-by-id", "wait-by-seq"):
+        assert found[job_id].settings["after"] == [
+            {"id": "new-fix", "seq": new.seq, "end": None}]
+    conn = store.connect()
+    try:
+        old_events = queue_store.events(conn, old.seq)
+    finally:
+        conn.close()
+    assert any(event.kind == "removed" and event.detail["job"] == "new-fix"
+               for event in old_events)
+    assert any(event.kind == "notice" and event.detail["to"] == ["site-lead"]
+               and "handed off to new-fix" in event.detail["text"]
+               for event in old_events)
+
+    job_state("new-fix", "done")
+    copied = added(capsys, "--again", "new-fix", "--id", "copy")
+    assert queue.HANDOFF_OF not in copied["settings"]
+
+
+def test_a_failed_handoff_add_leaves_the_source_and_waiters_unchanged(tmp_path, capsys):
+    fixed = rounds_brief(tmp_path, "fix")
+    plain = tmp_path / "plain.md"
+    plain.write_text("Wait.\n")
+    added(capsys, "--brief-file", str(fixed), "--id", "old-fix")
+    added(capsys, "--brief-file", str(plain), "--id", "waiter", "--after", "old-fix")
+    added(capsys, "--brief-file", str(plain), "--id", "taken")
+    old = job_state("old-fix", "continuing", runs=({"n": 1},))
+    left_handoff(old)
+    refused(capsys, "add", "--brief-file", str(fixed), "--id", "taken",
+            "--handoff-of", "old-fix", code="id-in-use")
+    found = {job.job_id: job for job in jobs()}
+    assert found["old-fix"].state == "continuing"
+    assert found["waiter"].settings["after"] == [
+        {"id": "old-fix", "seq": old.seq, "end": None}]
+
+
+def test_again_is_guarded_against_another_unended_fix_job(tmp_path, capsys):
+    fixed = rounds_brief(tmp_path, "fix")
+    added(capsys, "--brief-file", str(fixed), "--id", "ended")
+    job_state("ended", "done")
+    added(capsys, "--brief-file", str(fixed), "--id", "active")
+    refused(capsys, "add", "--again", "ended", "--id", "copy",
+            code="fixer-in-queue")
+
+
+def test_handoff_of_refuses_each_condition_that_is_not_a_handoff(tmp_path, capsys):
+    fixed = rounds_brief(tmp_path, "fix")
+    other_stage = rounds_brief(tmp_path, "other-stage", stage="B3")
+    plain = tmp_path / "plain.md"
+    plain.write_text("Plain work.\n")
+    refused(capsys, "add", "--brief-file", str(fixed), "--id", "new",
+            "--handoff-of", "missing", code="not-a-handoff")
+
+    added(capsys, "--brief-file", str(fixed), "--id", "old")
+    refused(capsys, "add", "--brief-file", str(fixed), "--id", "new",
+            "--handoff-of", "old", code="not-a-handoff")
+    old = job_state("old", "running", runs=({"n": 1},))
+    refused(capsys, "add", "--brief-file", str(fixed), "--id", "new",
+            "--handoff-of", "old", code="not-a-handoff")
+    old = job_state("old", "continuing", runs=({"n": 1},))
+    refused(capsys, "add", "--brief-file", str(fixed), "--id", "new",
+            "--handoff-of", "old", code="not-a-handoff")
+    left_handoff(old)
+    refused(capsys, "add", "--brief-file", str(other_stage), "--id", "other-new",
+            "--handoff-of", "old", code="not-a-handoff")
+    refused(capsys, "add", "--brief-file", str(plain), "--id", "new",
+            "--handoff-of", "old", code="not-a-handoff")
+    refused(capsys, "add", "--brief-file", str(fixed), "--id", "old",
+            "--handoff-of", "old", code="not-a-handoff")
+    refused(capsys, "add", "--command", "--id", "cmd", "--handoff-of", "old", "--",
+            "true", code="command-takes-no-handoff-of", exit_code=codes.USAGE)
+
+
+def test_an_ended_source_is_not_a_handoff(tmp_path, capsys):
+    fixed = rounds_brief(tmp_path, "fix")
+    added(capsys, "--brief-file", str(fixed), "--id", "old")
+    job_state("old", "done")
+    refused(capsys, "add", "--brief-file", str(fixed), "--id", "new",
+            "--handoff-of", "old", code="not-a-handoff")
+
+
+def test_two_fix_adds_racing_for_one_build_leave_one_waiting(tmp_path):
+    first = rounds_brief(tmp_path, "first")
+    second = rounds_brief(tmp_path, "second")
+    gate = Barrier(2)
+
+    def attempt(path: Path, job_id: str) -> str:
+        gate.wait()
+        try:
+            queue.add(queue.Asked(brief_file=str(path), job_id=job_id,
+                                  caller_cwd=str(tmp_path)))
+        except queue.QueueRefused as exc:
+            return exc.code
+        return "queued"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = (pool.submit(attempt, first, "first"),
+                   pool.submit(attempt, second, "second"))
+        outcomes = sorted(future.result() for future in futures)
+    assert outcomes == ["fixer-in-queue", "queued"]
+    assert len([job for job in jobs() if not job.ended]) == 1
 
 
 def test_an_antigravity_job_in_a_slot_is_queued(brief, capsys):

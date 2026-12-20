@@ -39,6 +39,33 @@ def test_a_job_is_added_waiting_with_its_event(conn):
     assert (event.kind, event.detail["by"]) == ("added", "ana")
 
 
+def test_an_add_decision_changes_jobs_atomically_and_rolls_back_on_refusal(conn):
+    old = add(conn, job_id="old")
+    waiter = add(conn, job_id="waiter", settings={"after": old.seq})
+
+    def change(new, open_jobs):
+        assert [job.job_id for job in open_jobs] == ["old", "waiter"]
+        return [
+            queue_store.AddChange(new.seq, {"chain": old.chain}),
+            queue_store.AddChange(old.seq, {"state": "removed", "reason": "replaced"},
+                                  (queue_store.NewEvent("removed", {"job": new.job_id}),)),
+            queue_store.AddChange(waiter.seq, {"settings": {"after": new.seq}}),
+        ]
+
+    new = add(conn, job_id="new", chain="new", decide=change)
+    assert (new.chain, queue_store.get(conn, old.seq).state,
+            queue_store.get(conn, waiter.seq).settings) == (
+                "old", "removed", {"after": new.seq})
+
+    def refuse(_new, _open_jobs):
+        raise ValueError("no")
+
+    with pytest.raises(ValueError, match="no"):
+        add(conn, job_id="rolled-back", decide=refuse)
+    assert queue_store.find(conn, "rolled-back") is None
+    assert queue_store.get(conn, old.seq).state == "removed"
+
+
 def test_an_id_held_by_a_job_not_yet_ended_is_refused_and_an_ended_ones_is_free(conn):
     first = add(conn)
     with pytest.raises(queue_store.IdInUse) as caught:

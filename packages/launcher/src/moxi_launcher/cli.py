@@ -56,7 +56,8 @@ launched.
                       [--notify NAME] [--notify-on failed] [--preset P]
                       [--max-budget-usd N] [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
-                      [--again JOB] [--declaration ID] [--no-reuse] [--urgent] [--json]
+                      [--again JOB] [--handoff-of JOB] [--declaration ID] [--no-reuse]
+                      [--urgent] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -1318,7 +1319,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
-            declaration=args.declaration, command=args.command, argv=command_argv,
+            handoff_of=args.handoff_of, declaration=args.declaration,
+            command=args.command, argv=command_argv,
             reuse=False if args.no_reuse else None, caller_cwd=os.getcwd(),
             urgent=args.urgent, round=args.round, step=args.step, stage=args.stage)
         return _said(queue.add(asked), args)
@@ -2019,6 +2021,8 @@ def _queue_parsers(verbs) -> None:
     _round_flags(add)
     add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
                      "settings, then lay the flags given over them")
+    add.add_argument("--handoff-of", metavar="JOB",
+                     help="replace this unended fix job from its state: left hand-off")
     add.add_argument("--declaration", metavar="ID",
                      help="accepted for compatibility but not used; the queue declares "
                           "each run for the lane that takes it")
