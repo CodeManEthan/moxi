@@ -361,6 +361,15 @@ def test_a_value_its_row_refuses_is_not_written(name, value, problem, conditions
     assert text() == OPERATOR
 
 
+def test_the_settings_save_refuses_prompt_words_without_changing_the_file():
+    write(OPERATOR)
+    with pytest.raises(ConfigError) as caught:
+        change("extra_flags", "set", '["build it"]', ALL)
+    assert caught.value.key == "extra_flags"
+    assert caught.value.problem.startswith("the word 'build it' from [defaults]")
+    assert text() == OPERATOR
+
+
 def test_a_key_that_can_only_be_cleared_is_refused_a_value():
     write('[defaults]\nsession_id = "x"\n')
     with pytest.raises(ConfigError) as caught:

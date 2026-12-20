@@ -107,9 +107,10 @@ def test_the_users_settings_string_is_merged_into_the_run_file_in_its_place():
 
 
 def test_an_attached_settings_flag_is_replaced_too():
-    got = claude.compose(values(**BYPASS, extra_flags=["--settings=/u/s.json"]),
+    own = '{"model": "opus"}'
+    got = claude.compose(values(**BYPASS, extra_flags=[f"--settings={own}"]),
                          ctx(user_settings={"model": "opus"}))
-    assert "--settings=/u/s.json" not in got.argv
+    assert f"--settings={own}" not in got.argv
     assert settings_args(got.argv) == [got.settings_file.path]
 
 
@@ -134,20 +135,22 @@ def test_the_settings_row_is_merged_into_the_run_file(tmp_path):
     {"target": "slot"},
 ], ids=["terminal", "headless", "slot-default", "slot-accept-edits", "slot-no-mode"])
 def test_no_other_launch_passes_the_key(more):
-    got = claude.compose(values(**more, extra_flags=["--settings", "/u/s.json"]),
-                         ctx(brief="fix the build"))
-    assert got.settings_file is None
-    assert settings_args(got.argv) == ["/u/s.json"]
+    own = '{"env": {"A": "1"}}'
+    got = claude.compose(values(**more, extra_flags=["--settings", own]),
+                         ctx(brief="fix the build", user_settings={"env": {"A": "1"}}))
+    assert got.settings_file is not None
+    assert settings_args(got.argv) == [got.settings_file.path]
+    assert KEY not in json.loads(got.settings_file.text)
 
 
-def test_the_users_settings_are_read_only_when_the_launcher_needs_to_merge_them(tmp_path):
+def test_passed_on_settings_are_read_before_the_launch_is_composed(tmp_path):
     config = Layout("launcher").config_file()
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
     missing = str(tmp_path / "nowhere.json")
-    plain = compose.context(values(extra_flags=["--settings", missing], cwd=str(tmp_path)),
-                            request_id="r1", session_id=SID, modules=frozenset())
-    assert plain.user_settings is None
+    with pytest.raises(common.Unreadable, match="nowhere.json"):
+        compose.context(values(extra_flags=["--settings", missing], cwd=str(tmp_path)),
+                        request_id="r1", session_id=SID, modules=frozenset())
     with pytest.raises(common.Unreadable, match="nowhere.json"):
         compose.context(values(**BYPASS, extra_flags=["--settings", missing],
                                cwd=str(tmp_path)),
@@ -198,16 +201,16 @@ def test_a_bypass_slot_launch_is_refused_both_settings_before_either_is_read(tmp
 def test_settings_that_are_not_a_json_object_are_refused(tmp_path, given):
     path = tmp_path / "s.json"
     path.write_text(given)
-    with pytest.raises(common.Unreadable):
-        common.read_settings(str(path), str(tmp_path))
-    if given.startswith("{"):
+    for value in (str(path), *([given] if given.startswith("{") else [])):
+        found = catalog.read_settings("claude", {"settings": value}, cwd=str(tmp_path))
         with pytest.raises(common.Unreadable):
-            common.read_settings(given, str(tmp_path))
+            common.settings_content(found)
 
 
 def test_a_relative_settings_file_is_read_from_the_launch_cwd(tmp_path):
     (tmp_path / "s.json").write_text('{"model": "opus"}')
-    assert common.read_settings("s.json", str(tmp_path)) == {"model": "opus"}
+    found = catalog.read_settings("claude", {"settings": "s.json"}, cwd=str(tmp_path))
+    assert common.settings_content(found) == {"model": "opus"}
 
 
 # -- launched -----------------------------------------------------------------------------------
