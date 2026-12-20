@@ -590,6 +590,11 @@ class Daemon:
         self.sent_by_id: dict[str, SentEntry] = {}
         self.sent_floor: float | None = None
         self._sent_feeds = 0
+        #: Messages whose author read failed in `_route` and still need derived index
+        #: feeds at a release: `(qualified, message_id)` for `asks`, `message_id` for
+        #: `sent`. Both under `_lock`.
+        self._unindexed_asks: set[tuple[str, str]] = set()
+        self._unindexed_sent: set[str] = set()
         #: (owing qualified name, message id) -> {"owing", "author", "message_id", "at",
         #: "operator"}: debts a shim dropped with their reminder ignored. `operator`
         #: says the author is one of the operator's addresses.
@@ -2600,8 +2605,19 @@ class Daemon:
         routed = through is not None and _as_id(msg.id) <= through
         for position, tag in enumerate(ml.recipients):
             r = self.resolve(tag)
-            if author is not None and (opens or ml.reply_to is not None):
-                opening = self._index_ask(msg, ml, author, r, opens=opens, opening=opening)
+            if author is not None:
+                with self._lock:
+                    unindexed = (r.qualified, str(msg.id)) in self._unindexed_asks
+                    if unindexed:
+                        self._unindexed_asks.discard((r.qualified, str(msg.id)))
+                if opens or ml.reply_to is not None:
+                    opening = self._index_ask(
+                        msg, ml, author, r, opens=opens, opening=opening,
+                        recipient_only=unindexed)
+            elif (r.resolvable and not r.send_only
+                  and (ml.posture == POSTURE_ONCE or ml.reply_to is not None)):
+                with self._lock:
+                    self._unindexed_asks.add((r.qualified, str(msg.id)))
             if routed:
                 # Routed before this pass: its rows are in the books, or it was acked.
                 continue
@@ -2656,53 +2672,61 @@ class Daemon:
                 if msg.id in self.queue.get(q, {}) or msg.id in r.binding.delivered:
                     # A row waits for a release point; a handed id is not handed again.
                     continue
-            with self._name_lock(q):
-                outcome = "had"
-                for binding_attempt in range(2):
-                    with self._lock:
-                        current = self.bindings.get(q)
-                    if current is None:
-                        outcome = "ended"
-                        break
-                    r.binding = current
-                    flagged = _flagged(ml, q)
-                    clock = now = begun = None
-                    for attempt in range(2):
-                        if not flagged:
-                            clock, now, begun = self._gate_read(
-                                r.binding, memo, fresh=attempt > 0)
+            flagged = _flagged(ml, q)
+            outcome = "had"
+            for binding_attempt in range(2):
+                with self._lock:
+                    current = self.bindings.get(q)
+                if current is None:
+                    outcome = "ended"
+                    break
+                r.binding = current
+                clock = now = begun = None
+                for attempt in range(2):
+                    if not flagged:
+                        clock, now, begun = self._gate_read(
+                            r.binding, memo, fresh=attempt > 0)
+                    retry_gate = False
+                    with self._name_lock(q):
                         with self._lock:
-                            passes = not flagged and _passes(ml, position, clock, now)
-                            if (not passes and not flagged and attempt == 0
-                                    and r.binding.releases_begun != begun):
-                                # A release of the name began after this read did, and the
-                                # row would be queued behind it: the read may have met the
-                                # record's lag that release read past. One more read
-                                # decides.
-                                continue
-                            if not passes:
-                                if not flagged:
-                                    log.info("queued msg=%s for %s: cache %s at delivery",
-                                             msg.id, q, self._describe(clock))
-                                if backlog or not self._past_cursor(q, msg.id, memo):
-                                    self._queue_add(q, msg.id, _epoch(msg.timestamp))
-                                outcome = "queued"
+                            if self.bindings.get(q) is not r.binding:
+                                outcome = "ended"
                             else:
-                                outcome = self._claim(r.binding, payload)
-                        break
-                    if outcome != "ended":
-                        break
-                    log.info("binding for %s ended before msg=%s was claimed; looking "
-                             "for its replacement", q, msg.id)
-                if outcome == "push":
-                    # Live delivery: no queued mail goes with it. A queued message goes
-                    # out only at a release point of its own name, never because this one
-                    # went.
-                    self._push(r.binding, payload)
-                elif outcome == "ended" and r.tier in (TIER_CHOSEN, TIER_STANDING):
-                    with self._lock:
-                        if backlog or not self._past_cursor(q, msg.id, memo):
-                            self._queue_add(q, msg.id, _epoch(msg.timestamp))
+                                passes = not flagged and _passes(
+                                    ml, position, clock, now)
+                                if (not passes and not flagged and attempt == 0
+                                        and r.binding.releases_begun != begun):
+                                    # A release of the name began after this read did,
+                                    # and the row would be queued behind it: the read
+                                    # may have met the record's lag that release read
+                                    # past. One more read decides.
+                                    retry_gate = True
+                                elif not passes:
+                                    if not flagged:
+                                        log.info(
+                                            "queued msg=%s for %s: cache %s at delivery",
+                                            msg.id, q, self._describe(clock))
+                                    if backlog or not self._past_cursor(q, msg.id, memo):
+                                        self._queue_add(q, msg.id, _epoch(msg.timestamp))
+                                    outcome = "queued"
+                                else:
+                                    outcome = self._claim(r.binding, payload)
+                        if not retry_gate and outcome == "push":
+                            # Live delivery: no queued mail goes with it. A queued
+                            # message goes out only at a release point of its own name,
+                            # never because this one went.
+                            self._push(r.binding, payload)
+                    if retry_gate:
+                        continue
+                    break
+                if outcome != "ended":
+                    break
+                log.info("binding for %s ended before msg=%s was claimed; looking "
+                         "for its replacement", q, msg.id)
+            if outcome == "ended" and r.tier in (TIER_CHOSEN, TIER_STANDING):
+                with self._lock:
+                    if backlog or not self._past_cursor(q, msg.id, memo):
+                        self._queue_add(q, msg.id, _epoch(msg.timestamp))
 
     # ------------------------------------------------------------------ routing
     def _cursor(self, qualified: str) -> str | None:
@@ -2771,6 +2795,8 @@ class Daemon:
             log.exception("reading the author of msg=%s failed; its recipients wait for "
                           "the next release point", msg.id)
             author = None
+            with self._lock:
+                self._unindexed_sent.add(str(msg.id))
         memo = {} if cursor_memo is None else cursor_memo
         # The ask index: whether this message can open an ask is a per-message fact; the
         # index is fed per resolved recipient, right after the resolve and before any of
@@ -2789,6 +2815,8 @@ class Daemon:
             # raised costs that recipient, never the index's view of the record.
             if author is not None:
                 self._index_sent(msg, ml, author)
+                with self._lock:
+                    self._unindexed_sent.discard(str(msg.id))
             if cursor_memo is None:
                 # A live message is a pass of its own; a rescan ends its pass itself.
                 self._end_pass(memo)
@@ -3902,16 +3930,25 @@ class Daemon:
                     break
                 if outcome not in ("push", "stored"):
                     continue
-                # A live author read that failed could not feed these derived indexes.
-                # A release adds only its own recipient to an ask; another recipient's
-                # later release adds that recipient in turn. Feed them only after the
-                # whole claim succeeds, as live routing does.
-                r = Resolution(q, binding.name, binding.scope, q, binding.tier, binding)
-                opens = (ml.posture == POSTURE_ONCE
-                         and author.attribution == attribution.VERIFIED)
-                self._index_ask(msg, ml, author, r, opens=opens, opening=None,
-                                recipient_only=True)
-                self._index_sent(msg, ml, author)
+                with self._lock:
+                    feed_ask = (q, mid) in self._unindexed_asks
+                    feed_sent = mid in self._unindexed_sent
+                    if feed_ask:
+                        self._unindexed_asks.discard((q, mid))
+                    if feed_sent:
+                        self._unindexed_sent.discard(mid)
+                if feed_ask:
+                    # A live author read that failed could not feed the ask index.
+                    # This release adds only its own recipient; another recipient's
+                    # later release adds that recipient in turn.
+                    r = Resolution(q, binding.name, binding.scope, q, binding.tier,
+                                   binding)
+                    opens = (ml.posture == POSTURE_ONCE
+                             and author.attribution == attribution.VERIFIED)
+                    self._index_ask(msg, ml, author, r, opens=opens, opening=None,
+                                    recipient_only=True)
+                if feed_sent:
+                    self._index_sent(msg, ml, author)
                 if outcome == "push":
                     self._push(binding, payload)
                 handed += 1

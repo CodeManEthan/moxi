@@ -361,6 +361,114 @@ def test_check_offers_no_clear_when_every_unshown_message_is_unlisted(
     assert got.structured["clear_upto"] is None
 
 
+def test_check_offers_no_clear_when_only_old_urgent_or_reply_mail_waits(
+        rig, tools, link):
+    first_urgent = post(rig, "old urgent one", interrupt=True)
+    second_urgent = post(rig, "old urgent two", interrupt=True)
+    assert wait_until(lambda: len(link.pending()) == 2)
+    rig.clock.advance(25 * 3600)
+
+    got, _ = call(tools, "check_messages", {"limit": 1})
+
+    assert got.structured["front"] == []
+    assert [message["id"] for message in got.structured["messages"]] == [second_urgent]
+    assert got.structured["more_waiting"] == 1
+    assert got.structured["clear_upto"] is None
+    assert "clear up to" not in got.text
+
+    # Drain the remaining urgent message, then verify the same for old replies.
+    rest, _ = call(tools, "check_messages", {"limit": 1})
+    assert [message["id"] for message in rest.structured["messages"]] == [first_urgent]
+
+    ask_one = ask(rig, "first question?")
+    ask_two = ask(rig, "second question?")
+    reply_one = post(rig, "old reply one", reply_to=ask_one)
+    reply_two = post(rig, "old reply two", reply_to=ask_two)
+    assert wait_until(lambda: len(link.pending()) == 2)
+    rig.clock.advance(25 * 3600)
+
+    got_reply, _ = call(tools, "check_messages", {"limit": 1})
+
+    assert got_reply.structured["front"] == []
+    assert [message["id"] for message in got_reply.structured["messages"]] == [reply_two]
+    assert got_reply.structured["more_waiting"] == 1
+    assert got_reply.structured["clear_upto"] is None
+    assert "clear up to" not in got_reply.text
+    assert reply_one in {payload["message_id"] for payload in link.pending()}
+
+
+def test_clear_after_check_during_a_claim_keeps_or_lists_the_message(
+        rig, tools, link, monkeypatch):
+    old_a = post(rig, "clearable old a")
+    old_b = post(rig, "page old b")
+    assert wait_until(lambda: len(link.pending()) == 2)
+
+    real_hand = rig.daemon.books.hand
+    real_channel_name = rig.record.channel_name
+    at_hand = threading.Event()
+    release_hand = threading.Event()
+    release_after_hand = threading.Event()
+    known = {old_a, old_b}
+
+    def hold_hand(name, message_id, binding_id):
+        result = real_hand(name, message_id, binding_id)
+        if name == ME and str(message_id) not in known:
+            at_hand.set()
+            release_hand.wait(5)
+        return result
+
+    def hold_after_hand(channel_id):
+        if at_hand.is_set():
+            release_after_hand.wait(5)
+        return real_channel_name(channel_id)
+
+    monkeypatch.setattr(rig.daemon.books, "hand", hold_hand)
+    monkeypatch.setattr(rig.record, "channel_name", hold_after_hand)
+
+    posted_box: list[str] = []
+    first_box: list = []
+    reader_started = threading.Event()
+
+    def run_check():
+        reader_started.set()
+        first_box.append(call(tools, "check_messages", {"limit": 1})[0])
+
+    poster = threading.Thread(
+        target=lambda: posted_box.append(post(rig, "arriving in the gap")),
+        daemon=True,
+    )
+    poster.start()
+    try:
+        assert at_hand.wait(5), "claim never reached books.hand"
+        reader = threading.Thread(target=run_check, daemon=True)
+        reader.start()
+        assert reader_started.wait(5)
+        time.sleep(0.05)
+        release_hand.set()
+        reader.join(5)
+        assert not reader.is_alive()
+    finally:
+        release_hand.set()
+        release_after_hand.set()
+        poster.join(5)
+
+    assert len(posted_box) == 1 and len(first_box) == 1
+    gap_id = posted_box[0]
+    first = first_box[0]
+
+    shown_ids = [message["id"] for message in first.structured["messages"]]
+    if gap_id not in shown_ids:
+        assert wait_until(lambda: gap_id in {p["message_id"] for p in link.pending()})
+    bound = first.structured["clear_upto"]
+    assert bound is not None
+    cleared, _ = call(tools, "check_messages", {"clear_upto": bound})
+    assert cleared.structured["cleared"] >= 1
+
+    if gap_id not in shown_ids:
+        remaining, _ = call(tools, "check_messages", {"limit": 10})
+        assert gap_id in [message["id"] for message in remaining.structured["messages"]]
+
+
 def test_a_held_urgent_message_is_released_as_front_on_the_next_call(
         rig, tools, link):
     urgent = post(rig, "look now", interrupt=True, next_turn=True)

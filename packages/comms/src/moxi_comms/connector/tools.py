@@ -585,13 +585,26 @@ class Tools:
             backlog_read = await asyncio.to_thread(
                 self.link.unread, {"order": order, "limit": limit, "front": "exclude"})
             messages = await self._open_read(ctx, backlog_read.get("messages") or ())
-        total = int(backlog_read.get("total") or 0)
-        more = max(0, total - len(front) - len(messages))
-        front_more = max(0, int(front_read.get("front_total") or 0) - len(front))
+            total = int(backlog_read.get("total") or 0)
+            more = max(0, total - len(front) - len(messages))
+            front_more = max(0, int(front_read.get("front_total") or 0) - len(front))
+            unlisted = backlog_read.get("unlisted") or ()
+            unlisted_ids = {str(mid) for mid in unlisted}
+            candidate_bound = (backlog_read.get("backlog_upto")
+                               if more > front_more + len(unlisted) else None)
+            clear_bound = None
+            if candidate_bound is not None:
+                try:
+                    clearable_read = await asyncio.to_thread(
+                        self.link.unread, {"order": "oldest", "front": "exclude",
+                                           "upto": str(candidate_bound), "brief": True})
+                except (DaemonError, DaemonOffline):
+                    clearable_read = {}
+                if any(not message.get("kind")
+                       and str(message["message_id"]) not in unlisted_ids
+                       for message in clearable_read.get("messages") or ()):
+                    clear_bound = candidate_bound
         ages = [m["age_s"] for m in messages if m["age_s"] is not None]
-        unlisted = backlog_read.get("unlisted") or ()
-        clear_bound = (backlog_read.get("backlog_upto")
-                       if more > front_more + len(unlisted) else None)
         self._remember_clear(ctx, clear_bound, unlisted)
         ctx.log(returned=len(front) + len(messages), more_waiting=more)
         # `oldest_at` is the oldest of the whole read. An oldest-first page already
