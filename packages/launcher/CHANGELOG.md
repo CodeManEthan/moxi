@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- GitHub Copilot CLI launches on the `acp` target. It takes `model`, `effort` and the new
+  posture row `session_mode` (agent, plan, allow-all or autopilot). On a harness with an `acp`
+  mode in its catalog, a row that mode doesn't take is refused when you chose it.
 - Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
   workspace-write, agent or full-access mode through turns' shared ACP host.
 - `moxi launcher queue add` now refuses `fixer-in-queue` when a rounds fix job for the

@@ -86,7 +86,7 @@ def test_hook_placement_appends_the_persons_groups_and_per_launch_trust():
     launch_ = HookLaunch(env, "/run", (
         ("SessionStart", "turns start", 9),
         ("PreToolUse", "turns pre", 9),
-    ), "session-hooks", "Bash")
+    ), hooks_name="session-hooks", pre_matcher="Bash")
     assert codex.place(launch_) == ()
     hooks = json.loads(env["CODEX_CONFIG"])["hooks"]
     assert hooks["SessionStart"][0]["hooks"][0]["command"] == "mine"
@@ -104,7 +104,7 @@ def test_no_process_pre_tool_hook_is_added_when_no_launch_guard_matches():
     launch_ = HookLaunch(env, "/run", (
         ("SessionStart", "turns start", 9),
         ("PreToolUse", "turns pre", 9),
-    ), "session-hooks")
+    ), hooks_name="session-hooks")
     assert codex.place(launch_) == ()
     hooks = json.loads(env["CODEX_CONFIG"])["hooks"]
     assert "SessionStart" in hooks and "PreToolUse" not in hooks
@@ -228,7 +228,7 @@ def test_a_launch_inside_a_session_drops_the_outer_hosts_hooks(monkeypatch, shel
     outer = HookLaunch(env, "/run", tuple(
         (event, form_command(["/bin/moxi-turns-ping", event, "--hooks", "outer",
                               "--wait-s", "3"], shell=shell), 9)
-        for event in ("SessionStart", "PreToolUse")), "outer", "Bash")
+        for event in ("SessionStart", "PreToolUse")), hooks_name="outer", pre_matcher="Bash")
     codex.place(outer)
     assert "outer" in env["CODEX_CONFIG"]
     made = codex.process_config(ProcessLaunch(argv=("codex-acp",), cwd="/work", env=env))

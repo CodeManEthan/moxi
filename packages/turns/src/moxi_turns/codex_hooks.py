@@ -510,12 +510,13 @@ def hook_fields(data: dict, *, source: str | None = None, event: str | None = No
 
 def io_fields(data: dict) -> dict:
     """A PostToolUse's `tool_input` (an object) and `tool_response` where it has them,
-    and `tool_io_dropped` where it is true."""
+    and `tool_io_dropped` where it is true. Copilot calls the result `tool_result`."""
     fields: dict = {}
     if isinstance(data.get("tool_input"), dict):
         fields["tool_input"] = data["tool_input"]
-    if "tool_response" in data:
-        fields["tool_response"] = data["tool_response"]
+    for key in ("tool_result", "tool_response"):
+        if key in data:
+            fields["tool_response"] = data[key]
     if data.get("tool_io_dropped") is True:
         fields["tool_io_dropped"] = True
     return fields
