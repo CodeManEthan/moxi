@@ -368,21 +368,14 @@ def _median(values: Sequence[float | None]) -> float | None:
 def climb_pairs(known: Sequence[Any]) -> list[tuple[Any, Any]]:
     """The climbs of a period's readings (oldest first, each with a percent): each from
     a reading to the first later one at least `CLIMB_POINTS` higher, the next starting
-    where the last ended. A reset change or lower counter starts another partition."""
+    where the last ended."""
     out: list[tuple[Any, Any]] = []
     if not known:
         return out
     start = known[0]
     for reading in known[1:]:
-        start_reset = _reading_field(start, "resets_at")
-        reset = _reading_field(reading, "resets_at")
         start_percent = _reading_field(start, "used_percent")
         percent = _reading_field(reading, "used_percent")
-        if (start_reset is None or reset is None
-                or float(start_reset) != float(reset)
-                or float(percent) < float(start_percent)):
-            start = reading
-            continue
         if float(percent) - float(start_percent) >= CLIMB_POINTS:
             out.append((start, reading))
             start = reading

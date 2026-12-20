@@ -18,7 +18,7 @@ import sqlite3
 import statistics
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
 from . import accounts, readings, spend
@@ -219,6 +219,8 @@ class Calibration:
     usage_points_per_percent: ProvenancedNumber
     conservative: ProvenancedNumber
     optimistic: ProvenancedNumber
+    class_percent_per_token: Mapping[str, ProvenancedNumber] = field(default_factory=dict)
+    class_tokens_per_percent: Mapping[str, ProvenancedNumber] = field(default_factory=dict)
     reasons: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
@@ -228,7 +230,14 @@ class Calibration:
             "percent_delta": self.percent_delta, "span_s": self.span_s,
             "usage_points_per_percent": self.usage_points_per_percent.as_dict(),
             "conservative": self.conservative.as_dict(),
-            "optimistic": self.optimistic.as_dict(), "reasons": list(self.reasons),
+            "optimistic": self.optimistic.as_dict(),
+            "class_percent_per_token": {
+                name: value.as_dict() for name, value in self.class_percent_per_token.items()
+            },
+            "class_tokens_per_percent": {
+                name: value.as_dict() for name, value in self.class_tokens_per_percent.items()
+            },
+            "reasons": list(self.reasons),
         }
 
 
@@ -316,6 +325,7 @@ class _Interval:
     start: float
     end: float
     percent_delta: float
+    percent_quantum: float
     total: _Sum
     consistent: bool
 
@@ -428,20 +438,25 @@ def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[st
         "ORDER BY started_at DESC LIMIT 1", (account.id,)).fetchone()
     epoch_id = None if epoch is None else int(epoch["id"])
     plan = account.plan
+    if (plan is None or not plan.complete) and epoch is not None and not bool(epoch["mismatch"]):
+        stored_plan = _epoch_plan(epoch)
+        if stored_plan is not None:
+            plan = stored_plan
+    effective_account = account if plan is account.plan else replace(account, plan=plan)
     plan_windows = () if plan is None else plan.windows
     if not plan_windows:
         keys = sorted((key for key in limit_rows if key[0] == account.id),
                       key=lambda key: (key[2], key[1]))
         plan_windows = tuple(accounts.PlanWindow(limit_id, _window_name(minutes), minutes)
                              for _, limit_id, minutes in keys)
-    burn = _burn(account, index_conn, now, float(settings["points.burn_hours"]))
+    burn = _burn(effective_account, index_conn, now, float(settings["points.burn_hours"]))
     windows: list[UsageWindowPoints] = []
     for plan_window in plan_windows:
         if wanted_window is not None and wanted_window not in (
                 plan_window.name, f"{plan_window.minutes}m"):
             continue
         row = limit_rows.get((account.id, plan_window.id, plan_window.minutes))
-        calibration = _calibrate(account, plan_window, index_conn, readings_conn,
+        calibration = _calibrate(effective_account, plan_window, index_conn, readings_conn,
                                  epoch_id, epoch, now)
         counter_key = (account.harness, plan_window.unit or "")
         if (plan_window.allowance is not None
@@ -467,7 +482,7 @@ def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[st
                                            provenance_labels=("configured",),
                                            uncertainty=(MODEL_BLIND,))
             capacity = allowance
-            used_points = _flow_since_reset(account, plan_window, index_conn, now)
+            used_points = _flow_since_reset(effective_account, plan_window, index_conn, now)
             if used_points.value is not None:
                 labels = tuple(sorted(set(allowance.provenance_labels)
                                       | set(used_points.provenance_labels)))
@@ -503,6 +518,36 @@ def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[st
         windows=tuple(windows), usage_points_left=scalar, deciding_window=deciding)
 
 
+def _epoch_plan(epoch: Any) -> accounts.Plan | None:
+    """The effective plan facts stored with an active plan epoch."""
+    try:
+        raw_windows = json.loads(epoch["windows"])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(raw_windows, list):
+        return None
+    windows = []
+    for raw in raw_windows:
+        if not isinstance(raw, Mapping):
+            return None
+        minutes = _known_int(raw.get("minutes"))
+        limit_id = raw.get("id")
+        name = raw.get("name")
+        if minutes is None or not isinstance(limit_id, str) or not isinstance(name, str):
+            return None
+        windows.append(accounts.PlanWindow(
+            limit_id, name, minutes, _known_number(raw.get("allowance")), raw.get("unit"),
+            raw.get("period"), _known_number(raw.get("reset_anchor"))))
+    tier = epoch["tier"]
+    provider_plan_id = epoch["provider_plan_id"]
+    source = epoch["source"]
+    return accounts.Plan(
+        tier if isinstance(tier, str) else None, tuple(windows),
+        provider_plan_id if isinstance(provider_plan_id, str) else None,
+        source if isinstance(source, str) else "detected",
+        _known_number(epoch["observed_at"]))
+
+
 def _calibrate(account: accounts.UsageAccount, window: accounts.PlanWindow,
                index_conn: sqlite3.Connection | None, readings_conn: sqlite3.Connection,
                epoch_id: int | None, epoch: Any, now: float) -> Calibration:
@@ -527,17 +572,14 @@ def _calibrate(account: accounts.UsageAccount, window: accounts.PlanWindow,
         (account.id, account.harness, window.id, window.minutes,
          now - 2 * readings.DAY)).fetchall()
     intervals: list[_Interval] = []
-    for start, end in spend.climb_pairs(stored):
-        if start["plan_epoch_id"] != end["plan_epoch_id"] or (
-                epoch_id is not None and end["plan_epoch_id"] != epoch_id):
-            continue
-        if _crosses_period(start, end):
+    for start, end in _calibration_pairs(stored, window.minutes):
+        if epoch_id is not None and end["plan_epoch_id"] != epoch_id:
             continue
         total, consistent = _index_sum(index_conn, account, float(start["observed_at"]),
                                        float(end["observed_at"]))
         intervals.append(_Interval(float(start["observed_at"]), float(end["observed_at"]),
                                    float(end["used_percent"] - start["used_percent"]),
-                                   total, consistent))
+                                   _pair_quantum(start, end), total, consistent))
     complete = [item for item in intervals if item.consistent and item.total.value is not None]
     partial = len(intervals) - len(complete)
     movement = sum(item.percent_delta for item in complete)
@@ -560,17 +602,37 @@ def _calibrate(account: accounts.UsageAccount, window: accounts.PlanWindow,
             usage_points_per_percent=unknown, conservative=unknown,
             optimistic=unknown,
             reasons=("the newest three intervals do not overlap the active rate",))
-    method, typical = _fit_intervals(complete)
-    ratios = [item.total.value / item.percent_delta for item in complete
-              if item.total.value is not None and item.percent_delta > 0]
+    method, typical, class_coefficients = _fit_intervals(complete)
+    conservative_ratios = [
+        item.total.value / (item.percent_delta + item.percent_quantum)
+        for item in complete
+        if item.total.value is not None and item.percent_delta > 0
+    ]
+    optimistic_ratios = [
+        item.total.value / max(item.percent_quantum,
+                               item.percent_delta - item.percent_quantum)
+        for item in complete
+        if item.total.value is not None and item.percent_delta > 0
+    ]
     common = {"provenance_labels": labels, "uncertainty": (MODEL_BLIND,),
               "absent_classes": absent}
+    class_percent_per_token = {
+        name: ProvenancedNumber(value=value, **common)
+        for name, value in class_coefficients.items()
+    }
+    class_tokens_per_percent = {
+        name: ProvenancedNumber(value=None if value <= 0 else 1.0 / value, **common)
+        for name, value in class_coefficients.items()
+    }
     return Calibration(
         state="ready", method=method, intervals=len(complete), partial_intervals=partial,
         percent_delta=movement, span_s=span,
         usage_points_per_percent=ProvenancedNumber(value=typical, **common),
-        conservative=ProvenancedNumber(value=min(ratios), **common),
-        optimistic=ProvenancedNumber(value=max(ratios), **common), reasons=())
+        conservative=ProvenancedNumber(value=min(conservative_ratios), **common),
+        optimistic=ProvenancedNumber(value=max(optimistic_ratios), **common),
+        class_percent_per_token=class_percent_per_token,
+        class_tokens_per_percent=class_tokens_per_percent,
+        reasons=())
 
 
 def _rate_changed(intervals: Sequence[_Interval]) -> bool:
@@ -591,7 +653,7 @@ def _rate_changed(intervals: Sequence[_Interval]) -> bool:
             or min(newest_ratios) > max(active_ratios))
 
 
-def _fit_intervals(intervals: Sequence[_Interval]) -> tuple[str, float]:
+def _fit_intervals(intervals: Sequence[_Interval]) -> tuple[str, float, Mapping[str, float]]:
     present = [name for name in TOKEN_CLASSES
                if any(item.total.classes.get(name, 0) for item in intervals)]
     matrix = [[float(item.total.classes.get(name, 0)) for name in present]
@@ -610,16 +672,17 @@ def _fit_intervals(intervals: Sequence[_Interval]) -> tuple[str, float]:
                 coefficients[pos] * totals[name] / token_total
                 for pos, name in enumerate(present))
             if percent_per_token > 0:
-                return "class-fit", points_per_token / percent_per_token
+                return ("class-fit", points_per_token / percent_per_token,
+                        dict(zip(present, coefficients, strict=True)))
     points = [float(item.total.value) for item in intervals if item.total.value is not None]
-    denominator = sum(value * value for value in points)
-    coefficient = (sum(value * target[pos] for pos, value in enumerate(points)) / denominator
-                   if denominator > 0 else 0)
-    if coefficient <= 0:
-        return "single-rate", statistics.median(
+    movement = sum(target)
+    if movement <= 0:
+        typical = statistics.median(
             item.total.value / item.percent_delta for item in intervals
             if item.total.value is not None and item.percent_delta > 0)
-    return "single-rate", 1.0 / coefficient
+    else:
+        typical = sum(points) / movement
+    return "single-rate", typical, {}
 
 
 def _least_squares(matrix: Sequence[Sequence[float]], target: Sequence[float],
@@ -627,13 +690,18 @@ def _least_squares(matrix: Sequence[Sequence[float]], target: Sequence[float],
     if not matrix or not matrix[0]:
         return None
     width = len(matrix[0])
-    normal = [[sum(row[i] * row[j] for row in matrix) for j in range(width)]
+    norms = [math.sqrt(sum(row[col] * row[col] for row in matrix))
+             for col in range(width)]
+    if any(norm <= 0 for norm in norms):
+        return None
+    scaled = [[row[col] / norms[col] for col in range(width)] for row in matrix]
+    normal = [[sum(row[i] * row[j] for row in scaled) for j in range(width)]
               for i in range(width)]
-    values = [sum(row[i] * target[pos] for pos, row in enumerate(matrix))
+    values = [sum(row[i] * target[pos] for pos, row in enumerate(scaled))
               for i in range(width)]
     for col in range(width):
         pivot = max(range(col, width), key=lambda row: abs(normal[row][col]))
-        if abs(normal[pivot][col]) <= 1e-12:
+        if abs(normal[pivot][col]) <= 1e-10:
             return None
         normal[col], normal[pivot] = normal[pivot], normal[col]
         values[col], values[pivot] = values[pivot], values[col]
@@ -647,19 +715,54 @@ def _least_squares(matrix: Sequence[Sequence[float]], target: Sequence[float],
             normal[row] = [normal[row][j] - factor * normal[col][j]
                            for j in range(width)]
             values[row] -= factor * values[col]
-    return values
+    return [value / norms[pos] for pos, value in enumerate(values)]
 
 
-def _crosses_period(start: Any, end: Any) -> bool:
-    first = start["resets_at"]
-    second = end["resets_at"]
-    return first is None or second is None or float(first) != float(second)
+def _calibration_pairs(stored: Sequence[Any], window_minutes: int,
+                       ) -> list[tuple[Any, Any]]:
+    """Three-point climbs inside one approximate reset and plan epoch.
+
+    Provider reset timestamps can move by a few seconds as a source refreshes. A change
+    larger than half the window separates periods. A late reading with a lower percent
+    remains evidence from the same period and cannot become a new climb start.
+    """
+    groups: list[list[Any]] = []
+    tolerance_s = window_minutes * 30.0
+    for reading in stored:
+        reset = reading["resets_at"]
+        epoch_id = reading["plan_epoch_id"]
+        if reset is None:
+            continue
+        if not groups:
+            groups.append([reading])
+            continue
+        previous = groups[-1][-1]
+        previous_reset = previous["resets_at"]
+        same_period = (previous_reset is not None
+                       and abs(float(reset) - float(previous_reset)) <= tolerance_s)
+        if previous["plan_epoch_id"] != epoch_id or not same_period:
+            groups.append([reading])
+        else:
+            groups[-1].append(reading)
+    return [pair for group in groups for pair in spend.climb_pairs(group)]
+
+
+def _pair_quantum(start: Any, end: Any) -> float:
+    first = _percent_precision(start["used_percent"])
+    second = _percent_precision(end["used_percent"])
+    return (first + second) / 2
+
+
+def _percent_precision(value: Any) -> float:
+    text = format(float(value), ".12f").rstrip("0").rstrip(".")
+    return 1.0 if "." not in text else 10.0 ** -len(text.rsplit(".", 1)[1])
 
 
 def _index_sum(conn: sqlite3.Connection | None, account: accounts.UsageAccount,
                start: float, end: float) -> tuple[_Sum, bool]:
     if conn is None:
-        return _Sum(0.0, (), 0, dict.fromkeys(TOKEN_CLASSES, 0)), False
+        return _Sum(None, tuple(sorted(TOKEN_CLASSES)), 0,
+                    dict.fromkeys(TOKEN_CLASSES, 0)), False
     rows = conn.execute(
         "SELECT c.harness, c.input, c.cache_read, c.cache_write, c.output "
         "FROM claimed c WHERE c.usage_account_id = ? AND c.ts >= ? AND c.ts < ? "
@@ -670,7 +773,7 @@ def _index_sum(conn: sqlite3.Connection | None, account: accounts.UsageAccount,
         all(getattr(vector, name) is not None for vector in vectors)
         or all(getattr(vector, name) is None for vector in vectors)
         for name in TOKEN_CLASSES)
-    return total, bool(vectors) and consistent
+    return total, consistent
 
 
 def _burn(account: accounts.UsageAccount, conn: sqlite3.Connection | None, now: float,
