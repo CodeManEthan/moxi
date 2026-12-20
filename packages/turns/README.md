@@ -180,7 +180,9 @@ outside its sandbox included, without asking Moxi; the hooks still see it. An ap
 left open before a session is reopened is not asked again over ACP and may still wait in
 Muse's own screen. Muse
 starts Moxi's MCP servers only in a trusted folder. A guard that names no Muse tool,
-question mode among them, doesn't cover Muse; the launch names each one that is on. It doesn't report its background
+question mode among them, doesn't cover Muse. One that names only ACP kinds of call (`acp`
+patterns) judges a call only when Muse asks about it, because Muse's hook gives no kind. The
+launch names each such guard that is on. Muse doesn't report its background
 shells and subagents, so a session reads idle once its turn ends.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP

@@ -157,6 +157,19 @@ def test_a_guard_that_names_no_muse_tool_is_named_and_refuses_nothing(start, cap
     assert "t.writes name no Muse tool" in capfd.readouterr().err
 
 
+def test_a_guard_that_names_only_acp_kinds_is_said_to_judge_asks_alone(start, capfd):
+    start(guard=Guard(name="writes", calls={"acp": ("edit",)}, deny="no"))
+    said = capfd.readouterr().err
+    assert "t.writes name only ACP kinds of call" in said and "when Muse asks" in said
+    assert "name no Muse tool" not in said
+
+
+def test_a_guard_that_names_a_muse_tool_gets_neither_line(start, capfd):
+    start(guard=DENY)
+    said = capfd.readouterr().err
+    assert "name no Muse tool" not in said and "name only ACP kinds" not in said
+
+
 def test_a_permission_named_by_id_alone_is_judged_by_its_calls_name(start):
     host, endpoint = start(guard=DENY)
     host.hook_heard = True

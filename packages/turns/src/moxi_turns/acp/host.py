@@ -284,6 +284,10 @@ class AcpHost(Harness):
             print(f"moxi-turns-acp-host: {', '.join(left)} name no {self.profile.title} "
                   "tool, so they judge none of this session's calls", file=sys.stderr,
                   flush=True)
+        if by_kind := self._judging_asks_alone():
+            print(f"moxi-turns-acp-host: {', '.join(by_kind)} name only ACP kinds of call, "
+                  f"and {self.profile.title}'s hook gives no kind, so they judge a call only "
+                  f"when {self.profile.title} asks about it", file=sys.stderr, flush=True)
 
     def _not_covering(self) -> list[str]:
         """The guards that are on and name no tool of this harness."""
@@ -291,6 +295,16 @@ class AcpHost(Harness):
         return [] if loaded is None else [
             o.id for o in loaded.on if not o.guard.patterns(self.name)
             and not o.guard.patterns("acp")]
+
+    def _judging_asks_alone(self) -> list[str]:
+        """The guards that are on and match by ACP kind alone, where the harness's hook
+        gives no kind: only its permission requests reach them."""
+        loaded = self.guards.loaded if self.guards is not None else None
+        if loaded is None or not isinstance(self.profile.hooks, HookPath) \
+                or self.profile.tool_kind is not None:
+            return []
+        return [o.id for o in loaded.on if not o.guard.patterns(self.name)
+                and o.guard.patterns("acp")]
 
     def start(self) -> str:
         """Start and initialize the agent, create or resume its session, and announce it.

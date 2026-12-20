@@ -557,7 +557,8 @@ def _acp_hook_guard_row(profile) -> moxi_doctor.Row:
                   f"included (proved on {systems}, {profile.title} {profile.tested}); "
                   f"a guard that "
                   f"names no {profile.title} tool, question mode among them, doesn't "
-                  "cover it, and the launch names each one that is on")
+                  "cover it, and one that names only ACP kinds of call judges only what "
+                  f"{profile.title} asks about; the launch names each one that is on")
     else:
         system = {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}.get(
             sys.platform, sys.platform)
