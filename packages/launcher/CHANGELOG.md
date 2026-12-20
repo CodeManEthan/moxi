@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep-warm tells a launch's directors and the operator, once per spell, when it cannot
+  read a session's cache, with cache's reason. It tells again after a read succeeds and
+  a later one fails.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and

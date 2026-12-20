@@ -76,6 +76,11 @@ other end with no outcome: the launch log, cache's API or turns that could not b
 not read whole with no case found (`unreadable`), cache's `unknown`, or a refusal from
 finding the session. **A repeated `blocked` updates one run** (`store.end_blocked`).
 
+An unknown cache read or cache API that will not load opens an unread spell in the launch
+log and tells the launch's directors and the operator once, with cache's code and reason.
+A successful cache read closes the spell, so a later unread spell is told again. No run
+is written, and no nudge is made without a clock.
+
 **By hand.** `moxi launcher keep-warm --session ID` makes the same ask of one session, now.
 With `--dry-run` it takes the ask's reads and stops before its first write: it ends as a
 live ask would, except that one that would nudge ends quietly as `would-nudge`, one that
@@ -163,9 +168,9 @@ def ask(session_id: str, *, conn: sqlite3.Connection | None = None, turns: Any |
         caller_env: Mapping[str, str] | None = None, dry_run: bool = False) -> Verdict:
     """One keep-warm ask of the session `session_id`, to its end. Never raises for what it
     reads; a fault after its run was written ends the run `exc`. `comms` stands in for
-    comms' API (None for comms not installed); it is loaded only when the ask makes the
-    directed join. With `dry_run` the ask writes nothing and ends, where it would nudge,
-    as `would-nudge`."""
+    comms' API (None for comms not installed); it is loaded when an unread cache is told
+    or the ask makes the directed join. With `dry_run` the ask writes nothing and ends,
+    where it would nudge, as `would-nudge`."""
     from . import recycle
 
     env = dict(os.environ if caller_env is None else caller_env)
@@ -209,7 +214,26 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
             return Verdict(None, "not-live", f"session {session_id} is not live")
         session = found.session
         sid = found.session_id or session_id
-        shut = window(cache_read(cache, row, sid, env, strict=True))
+        current_settings = settings if settings is not None else _settings()
+        try:
+            clock = cache_read(cache, row, sid, env, strict=True)
+        except recycle.CacheUnloadable as unloadable_exc:
+            reason = str(unloadable_exc)
+            unread(conn, row, sid, "cache-unloadable", "cache-unloadable", reason,
+                   comms=comms, settings=current_settings, dry_run=dry_run)
+            return Verdict(None, "cache-unloadable", reason)
+        kind = str(getattr(clock, "kind", None) or "unknown")
+        if kind == "unknown":
+            code = str(getattr(clock, "code", None) or kind)
+            reason = str(getattr(clock, "reason", None) or
+                         "the session's cache is unknown, with no age and lifetime "
+                         "to time a nudge by")
+            unread(conn, row, sid, kind, code, reason, comms=comms,
+                   settings=current_settings, dry_run=dry_run)
+            return Verdict(None, kind, reason)
+        unread(conn, row, sid, None, None, None, comms=comms,
+               settings=current_settings, dry_run=dry_run)
+        shut = window(clock)
         if shut is not None:
             return shut
         try:
@@ -221,7 +245,6 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
             return Verdict(None, "busy", "a turn is open")
         sid = getattr(facts, "session_id", None) or sid
         number = getattr(facts, "turn_number", None)
-        current_settings = settings if settings is not None else _settings()
         caps = {case: int(current_settings[CAPS[case]]) for case in CASES}
         nudges = run_of_nudges(conn, row.request_id, sid, number)
         room = subagent_room(conn, row, sid, nudges, current_settings)
@@ -256,6 +279,66 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
                       final_read=lambda: cache_read(cache, row, sid, env, strict=True))
     finally:
         found.close()
+
+
+def unread(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
+           word: str | None, code: str | None, reason: str | None, *, comms: Any,
+           settings: Mapping[str, Any], dry_run: bool = False) -> None:
+    """Keep one unread-cache spell for ``session_id`` and tell its first fault.
+
+    ``word`` is None for a successful cache read, which closes an open spell. A dry run
+    reads the spell but writes and tells nothing.
+    """
+    from . import notices
+
+    unread_event = store.last_event(conn, row.request_id, "keep-warm-unread")
+    read_event = store.last_event(conn, row.request_id, "keep-warm-read")
+    open_spell = (unread_event is not None and unread_event.session_id == session_id
+                  and (read_event is None
+                       or (unread_event.at, unread_event.id) >
+                       (read_event.at, read_event.id)))
+    if word is None:
+        if open_spell and not dry_run:
+            store.add_event(conn, "keep-warm-read", request_id=row.request_id,
+                            session_id=session_id)
+        return
+    if dry_run:
+        return
+    if not open_spell:
+        event_id = store.add_event(
+            conn, "keep-warm-unread",
+            {"word": word, "code": code or word, "reason": reason or word},
+            request_id=row.request_id, session_id=session_id)
+    else:
+        event_id = unread_event.id
+    api = _notice_comms(comms)
+    if api is None:
+        return
+    key = ("keep-warm-unread", row.request_id, session_id, str(event_id))
+    recipients = notices.recipients(
+        api, notices.directors(row), notices.policy_directors(row, api))
+    if row.identity:
+        recipients = notices.without_identity(api, recipients, row.identity, row.scope)
+    fallback = str(settings.get("relaunch.fallback") or "").strip()
+    if fallback and fallback not in recipients:
+        recipients.append(fallback)
+    slot = f" in slot {row.slot}" if row.slot else ""
+    why = reason or word
+    body = (f"Moxi launcher: keep-warm can't read session {session_id}{slot}, launch "
+            f"{row.request_id} ({code or word}: {why}). It can't time a nudge until a "
+            "cache read succeeds.")
+    if recipients:
+        try:
+            api.tell(notices.MODULE, notices.SENDER, key, recipients, body, split=True,
+                     retry_reserved=True)
+        except Exception:  # noqa: BLE001 -- the next fault retries the teller's key
+            pass
+    ring_line = f"Moxi launcher: keep-warm can't read session {session_id}; details in comms"
+    try:
+        api.tell_operator(notices.MODULE, notices.SENDER, key + ("operator",), body,
+                          ring_line[:120], ring=True)
+    except Exception:  # noqa: BLE001 -- the next fault retries the operator's key
+        pass
 
 
 def run_counts(nudges: Iterable[store.Run]) -> dict[str, int]:
@@ -953,6 +1036,18 @@ def _comms() -> Any | None:
     return found.api if found.ok else waits.UNLOADED
 
 
+def _notice_comms(comms: Any) -> Any | None:
+    """comms' interface 7 for an unread-cache tell; None when it is unavailable."""
+    if comms is not LOOK:
+        return comms
+    from moxi import modules
+
+    if not modules.available("comms"):
+        return None
+    found = modules.load("comms", interface=7)
+    return found.api if found.ok else None
+
+
 def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
@@ -963,5 +1058,5 @@ __all__ = ["ASK_EVERY_S", "ASK_JOIN_BUDGET_S", "BLOCKED_REFUSALS", "CAPS", "CASE
            "on", "asked_before_shut", "check_name", "delivered",
            "hold", "holds", "keep_warm", "no_window", "nudge_text", "open_hold", "reading", "release",
            "release_hold", "run_counts", "run_of_nudges", "signal_now", "signal_of", "spent",
-           "timed", "window", "window_opens", "chosen", "launch_on", "would_nudge", "subagent_room",
+           "timed", "unread", "window", "window_opens", "chosen", "launch_on", "would_nudge", "subagent_room",
            "joins", "can_act"]

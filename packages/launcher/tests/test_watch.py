@@ -84,8 +84,13 @@ class Said:
 class FakeTeller:
     def __init__(self):
         self.tells, self.operators, self.retried = [], [], []
+        self._keys = set()
 
     def tell(self, module_name, name, key, to, text, **options):
+        key = tuple(key)
+        if key in self._keys:
+            return Said(key)
+        self._keys.add(key)
         self.tells.append(SimpleNamespace(module=module_name, name=name, key=tuple(key),
                                           to=list(to), text=text, options=options))
         return Said(key)
@@ -95,6 +100,10 @@ class FakeTeller:
         return ()
 
     def tell_operator(self, module_name, name, key, text, ring_line, *, ring=True):
+        key = tuple(key)
+        if key in self._keys:
+            return SimpleNamespace(copy_state="sent", ring_state="rung" if ring else "off")
+        self._keys.add(key)
         self.operators.append(SimpleNamespace(
             module=module_name, name=name, key=tuple(key), text=text,
             ring_line=ring_line, ring=ring))
@@ -507,6 +516,17 @@ def test_a_broken_config_after_a_read_with_the_watch_off_tells_nothing():
     assert not queue_pass(comms).enabled and comms.api.tells == []
 
 
+def test_a_broken_config_still_tells_an_unread_keep_warm_cache():
+    break_config()
+    launch()
+    cache = FakeCache(kind="unknown")
+    cache.code, cache.reason = "read-failed", "the transcript is unreadable"
+    comms = teller(watch.OPERATOR_INTERFACE)
+    found = watch.run(now=NOW, comms=comms, rounds_api=None, cache=cache)
+    assert not found.enabled and found.source is None
+    assert len(comms.api.tells) == len(comms.api.operators) == 1
+
+
 def test_a_watch_value_of_the_wrong_type_reads_as_a_broken_config():
     turn_on()
     queue_pass(teller())
@@ -740,10 +760,13 @@ class FakeCache:
     """A cache whose clock went cold `cold_minutes` ago on a one-hour lifetime."""
 
     def __init__(self, cold_minutes=20.0, kind="cold"):
-        self.kind, self.age = kind, 3600.0 + cold_minutes * 60
+        self.kind, self.age, self.reads = kind, 3600.0 + cold_minutes * 60, 0
+        self.code, self.reason = None, None
 
     def read(self, harness, session_id, **options):
-        return SimpleNamespace(kind=self.kind, age_s=self.age, ttl_s=3600.0)
+        self.reads += 1
+        return SimpleNamespace(kind=self.kind, age_s=self.age, ttl_s=3600.0,
+                               code=self.code, reason=self.reason)
 
 
 class FakeRounds:
@@ -786,6 +809,60 @@ def cold_pass(comms, *, session=None, cache=None, leads=("rounds-lead",), now=NO
     return watch.run(now=now, comms=comms, rounds_api=FakeRounds(*leads),
                      cache=cache or FakeCache(), turns=FakeTurns(session or FakeSession()),
                      directing=directing, running=lambda: [item])
+
+
+def test_the_watch_tells_an_unread_keep_warm_cache_once_until_a_read_succeeds():
+    comms = teller(watch.OPERATOR_INTERFACE)
+    cache = FakeCache(kind="unknown")
+    cache.code, cache.reason = "read-failed", "the transcript is unreadable"
+    launch()
+
+    first = watch.run(now=NOW, comms=comms, rounds_api=None, cache=cache)
+    assert not first.enabled
+    conn = store.connect()
+    try:
+        [opened] = store.events(conn, "r1")
+        assert opened.kind == "keep-warm-unread"
+        assert opened.detail["reason"] == "the transcript is unreadable"
+    finally:
+        conn.close()
+    assert len(comms.api.tells) == len(comms.api.operators) == 1
+
+    watch.run(now=NOW + 300, comms=comms, rounds_api=None, cache=cache)
+    assert len(comms.api.tells) == len(comms.api.operators) == 1
+    cache.kind, cache.code, cache.reason = "warm", None, None
+    watch.run(now=NOW + 600, comms=comms, rounds_api=None, cache=cache)
+    cache.kind, cache.code, cache.reason = "unknown", "read-failed", "unread again"
+    watch.run(now=NOW + 900, comms=comms, rounds_api=None, cache=cache)
+    conn = store.connect()
+    try:
+        assert [event.kind for event in store.events(conn, "r1")] == [
+            "keep-warm-unread", "keep-warm-read", "keep-warm-unread"]
+    finally:
+        conn.close()
+    assert len(comms.api.tells) == len(comms.api.operators) == 2
+    assert cache.reads == 4
+
+
+def test_the_watch_does_not_read_a_launch_keep_warm_is_off_for():
+    cache = FakeCache(kind="unknown")
+    launch(keep_warm="off")
+    watch.run(now=NOW, comms=teller(watch.OPERATOR_INTERFACE), rounds_api=None,
+              cache=cache)
+    assert cache.reads == 0
+
+
+def test_an_unread_keep_warm_cache_dry_run_writes_and_tells_nothing():
+    cache = FakeCache(kind="unknown")
+    comms = teller(watch.OPERATOR_INTERFACE)
+    launch()
+    watch.run(dry_run=True, now=NOW, comms=comms, rounds_api=None, cache=cache)
+    conn = store.connect()
+    try:
+        assert store.events(conn, "r1") == []
+    finally:
+        conn.close()
+    assert comms.api.tells == comms.api.operators == []
 
 
 def test_a_lead_cold_with_subagents_at_work_is_told_once_a_spell():
@@ -868,8 +945,10 @@ def test_a_plain_harness_s_session_is_never_read():
     plain = next(h for h in catalog.HARNESSES if catalog.plain(h))
     turn_on()
     comms = teller()
-    cold_pass(comms, session=FakeSession([agent("a1")]), harness=plain)
+    cache = FakeCache()
+    cold_pass(comms, session=FakeSession([agent("a1")]), cache=cache, harness=plain)
     assert comms.api.tells == []
+    assert cache.reads == 0
 
 
 def test_a_lead_cold_for_less_than_the_bound_is_not_told():

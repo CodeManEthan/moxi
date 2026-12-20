@@ -15,8 +15,9 @@ this one. Each pass reads its settings itself:
   `watch.enabled` off it skips the queue-stop and cold-lead checks, but still checks
   stale and overdue outside relaunches when `relaunch.stuck = restart`;
 - with the config unreadable (it won't parse, can't be read, or holds a value of the
-  wrong type), it acts on the settings it copied at its last good read, and does nothing
-  when it has none or both the watch and stuck-session restart were off.
+  wrong type), it acts on the settings it copied at its last good read. With none, or
+  with both the watch and stuck-session restart off, it still checks unread keep-warm
+  caches and does none of the settings-driven work.
 
 **The queue stop.** The watch never takes the queue's lock. It reads the gate's run lines
 of `launcher/queue` (`moxi.units.last_runs`) and the stamp a tick that took the lock
@@ -68,6 +69,11 @@ session (cache reads none) and a lead started by hand (no launch) are never read
 half reads the launch log through the modules the tick shares; when it fails (one of them
 won't import), the pass says so, keeps the spells it had, and the queue's half stands; the
 pass still writes its record, then exits non-zero, so its own run line reads as failed.
+
+**An unread keep-warm cache.** Every pass also reads the newest session of each live
+launch keep-warm is on for. An unknown read, or cache's API not loading, opens and tells
+the unread spell that `keepwarm.unread` keeps in the launch log. A successful read closes
+the spell. A plain harness and a launch keep-warm is off for are not read.
 
 **The record.** `watch.json` beside the launch log: the settings copied, `queue_seen_on`,
 the open stop and the open cold spells, each with its key and whether it was told. It is
@@ -906,6 +912,7 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
     except (OSError, ValueError, KeyError, TypeError) as exc:
         say(f"launcher watch: {path(env)} doesn't read ({exc}); the watch starts over")
         record = Record()
+    settings_driven = True
     try:
         current, source = read_settings(env), "config"
     except (ConfigError, OSError) as exc:
@@ -914,17 +921,23 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
                     and record.settings.relaunch_stuck != "restart")):
             say(f"launcher watch: the launcher's config can't be read ({exc}), and the "
                 "watch and stuck-session restart were not on at its last good read: "
-                "nothing done")
-            return Watched(enabled=False, source=None)
-        say(f"launcher watch: the launcher's config can't be read ({exc}); acting on "
-            "the settings read last")
-        current, source = record.settings, "copied"
+                "only unread keep-warm caches checked")
+            current, source, settings_driven = record.settings or Settings(), None, False
+        else:
+            say(f"launcher watch: the launcher's config can't be read ({exc}); acting on "
+                "the settings read last")
+            current, source = record.settings, "copied"
     if source == "config":
         record = replace(record, settings=current)
     needs_comms = current.enabled or current.relaunch_stuck == "restart"
     found_comms = comms_of() if comms is LOOK and needs_comms else comms
     if current.relaunch_stuck == "restart" and not dry_run:
         _run_outside(current, now=now, env=env, comms=found_comms, cache=cache, say=say)
+    notice_comms = found_comms.api if isinstance(found_comms, Comms) else found_comms
+    _keep_warm(current, now=now, env=env, comms=notice_comms, cache=cache,
+               dry_run=dry_run, say=say)
+    if not settings_driven:
+        return Watched(enabled=False, source=None, stop=record.stop, cold=record.cold)
     if not current.enabled:
         if not dry_run:
             _write_record(record, env)
@@ -952,6 +965,55 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
         _write_record(record, env)
     return Watched(enabled=True, source=source, reading=reading, stop=record.stop,
                    cold=record.cold, told=tuple(told), cold_failed=cold_failed)
+
+
+def _keep_warm(current: Settings, *, now: float, env: Mapping[str, str] | None,
+               comms: Any, cache: Any, dry_run: bool,
+               say: Callable[[str], None]) -> None:
+    """Read and keep the unread-cache spell of every live keep-warm launch."""
+    from . import catalog, keepwarm, live, recycle, store
+
+    settings = {"relaunch.fallback": current.relaunch_fallback,
+                "relaunch.stuck": current.relaunch_stuck}
+    read_env = dict(os.environ if env is None else env)
+    try:
+        conn = store.connect(create=False, env=env)
+    except store.NoLaunchLog:
+        return
+    try:
+        for row in live.live(conn):
+            session_id = row.newest_session_id
+            if (not session_id or not keepwarm.launch_on(row)
+                    or not catalog.traits(row.harness).cache):
+                continue
+            try:
+                clock = recycle.cache_read(cache, row, session_id, read_env, now=now,
+                                           strict=True)
+            except recycle.CacheUnloadable as exc:
+                reason = str(exc)
+                keepwarm.unread(conn, row, session_id, "cache-unloadable",
+                                "cache-unloadable", reason, comms=comms,
+                                settings=settings, dry_run=dry_run)
+                continue
+            except Exception as exc:  # noqa: BLE001 -- one unread launch leaves the rest
+                say(f"launcher watch: launch {row.request_id}'s cache can't be read "
+                    f"({_words(exc)})")
+                continue
+            kind = str(getattr(clock, "kind", None) or "unknown")
+            if kind == "unknown":
+                code = str(getattr(clock, "code", None) or kind)
+                reason = str(getattr(clock, "reason", None) or
+                             "the session's cache is unknown, with no age and lifetime "
+                             "to time a nudge by")
+                keepwarm.unread(conn, row, session_id, kind, code, reason, comms=comms,
+                                settings=settings, dry_run=dry_run)
+            else:
+                keepwarm.unread(conn, row, session_id, None, None, None, comms=comms,
+                                settings=settings, dry_run=dry_run)
+    except Exception as exc:  # noqa: BLE001 -- the pass's other checks still run
+        say(f"launcher watch: the keep-warm launches can't be read ({_words(exc)})")
+    finally:
+        conn.close()
 
 
 def _run_outside(current: Settings, *, now: float, env: Mapping[str, str] | None,
