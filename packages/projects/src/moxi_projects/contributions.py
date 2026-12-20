@@ -8,20 +8,21 @@ A module that depends on projects declares one entry in the entry-point group
     notes = "moxi_notes.projects_link"
 
 That module declares `INTERFACE`, the version of this contract it implements; this code
-reads versions 1 to 3. Interface 1 offers either or both of:
+reads versions 1 to 4. Interface 1 offers either or both of:
 
 - `KINDS`: a mapping of kind name to `(doc, check)`. `check(fields)` gets the proposed row
-  as a dict (`key`, `root`, `kind`, `lead`, `notes_root`) and returns a sentence refusing
-  it, or None.
+  as a dict (`key`, `root`, `kind`, `lead`, `notes_root`, `dirs`) and returns a sentence
+  refusing it, or None.
 - `refuse_remove(project)`: gets the `moxi_projects.api.Project` about to be removed and
   returns one sentence naming what still holds it and the command that frees it, or None.
 
 Interface 2 is interface 1 plus, each optional:
 
 - `prepare(fields)`: gets the fields `add` was given by the user (always `key` and `kind`,
-  and whichever of `root`, `lead` and `notes_root` the user passed; never another
-  module's defaults) and returns a dict of defaults, or None. It may default only `root`
-  and `notes_root`; each value is a string, an absolute path, or None for no default.
+  and whichever of `root`, `lead`, `notes_root` and `dirs` the user passed; never another
+  module's defaults) and returns a dict of defaults, or None. Under interfaces 2 and 3 it
+  may default only `root` and `notes_root`; each value is a string, an absolute path, or
+  None for no default.
 - a `KINDS` value of three, `(doc, check, mint)`, where `mint` says how `add --create`
   makes a root of that kind: `"git"` (a directory, then `git init`), `"dir"` (a directory
   only) or `"refuse"`. A value of two means `"git"`. Under interface 1 a value of three is
@@ -45,6 +46,10 @@ Interface 3 is interface 2 plus, offered both or neither:
   write: it runs after the add, outside the store's lock. If it raises, the project
   stays added, and the add's answer names the failure and the question's `later`.
 
+Interface 4 is interface 3 and lets `prepare(fields)` also default `dirs`, a mapping of
+directory name (valid by `rules.check_dir_name`) to a path string (absolute, or relative
+with no `..` part) or None for no default.
+
 Every other contribution function does local reads only: no subprocess, no network, no writes.
 
 The group is read afresh by every `load()`, so a long-lived process sees a module
@@ -54,7 +59,7 @@ read it.
 A broken contribution blocks only the acts it bears on, and every block names the module
 and the fix (repair it or uninstall it):
 
-- An entry that won't load (its import fails, its `INTERFACE` is not 1 to 3, its `KINDS`
+- An entry that won't load (its import fails, its `INTERFACE` is not 1 to 4, its `KINDS`
   is not a mapping, a function it offers is not callable, or it offers one of
   `questions` and `answer` without the other) blocks `remove`, since it
   can't say whether it holds the project, and `add` or `set` of a kind no loaded entry
@@ -83,16 +88,18 @@ import moxi.modules
 from . import api
 from .api import DEFAULT_KIND, Kind, Kinds, Project, Question
 from .errors import Broken, Refused, Usage
-from .rules import check_agent, check_key, check_kind_name, check_root
+from .rules import (check_agent, check_dir_name, check_dir_path, check_key,
+                    check_kind_name, check_root)
 
 #: The entry-point group other modules contribute through.
 GROUP = "moxi.projects"
 #: The versions of the contract this code reads.
-INTERFACES = frozenset({1, 2, 3})
+INTERFACES = frozenset({1, 2, 3, 4})
 #: How `add --create` may make a root.
 MINTS = ("git", "dir", "refuse")
-#: The fields a `prepare` may default.
-DEFAULTABLE = ("root", "notes_root")
+#: The fields a `prepare` may default (interface 4 adds `dirs`).
+DEFAULTABLE = ("root", "notes_root", "dirs")
+_DEFAULTABLE_V2 = ("root", "notes_root")
 #: The kinds projects itself declares: labels, with no rule on their roots.
 BUILT_IN = {
     "project": "a code project: a directory, usually a git repository",
@@ -351,25 +358,33 @@ class Contributions:
     def defaults(self, fields: Mapping[str, object], *,
                  notes_installed: bool | None = None) -> dict[str, tuple[str, str]]:
         """The defaults the contributions supply for an `add` given `fields`, as
-        `{field: (value, module)}`.
+        `{field: (value, module)}` (directory entries keyed as `dirs.<name>`).
 
-        Every loaded interface 2 entry's `prepare` is called with a copy of the user's
-        `fields`; an entry that won't load is skipped (`skipped` says so). A default fills only a field the user left unset: a default for a field
-        in `fields` is neither merged nor compared. A value of None is no default. A
-        default may name only `root` and `notes_root`, each an absolute path, given as a
-        string; it is returned normalized. A `notes_root` default is dropped unchecked
-        while notes is not installed (`notes_installed` overrides that test). Any other name, a
-        value that isn't a string, a relative path, or a `prepare` that raises or answers
-        other than a dict or None is `Broken` naming the module. Two modules defaulting
-        one field to different values is `Broken` naming both; the user settles it by
-        passing the field.
+        Every loaded interface 2+ entry's `prepare` is called with a copy of the user's
+        `fields`; an entry that won't load is skipped (`skipped` says so). A default fills
+        only a field (or `dirs` entry) the user left unset: a default for a field in
+        `fields` is neither merged nor compared. A value of None is no default. Under
+        interfaces 2 and 3 a default may name only `root` and `notes_root`, each an
+        absolute path given as a string; interface 4 also takes `dirs`, a mapping of
+        directory name to a path string (absolute, or relative with no `..` part) or None.
+        A `notes_root` default is dropped unchecked while notes is not installed
+        (`notes_installed` overrides that test). Any other name, a value of the wrong
+        shape, an invalid path, or a `prepare` that raises or answers other than a dict
+        or None is `Broken` naming the module. Two modules defaulting one field or `dirs`
+        entry to different values is `Broken` naming both; the user settles it by passing
+        the field.
         """
         proposals: dict[str, list[tuple[str, str]]] = {}
+        dir_proposals: dict[str, list[tuple[str, str]]] = {}
+        user_dirs = fields.get("dirs") or {}
         for c in self.loaded:
             if c.prepare is None:
                 continue
+            call_fields = dict(fields)
+            if "dirs" in call_fields:
+                call_fields["dirs"] = dict(call_fields["dirs"])
             try:
-                said = c.prepare(dict(fields))
+                said = c.prepare(call_fields)
             except Exception as exc:  # noqa: BLE001 - a raising prepare is the module's
                 raise Broken(c.module, f"{c.module}'s prepare raised {_describe(exc)}",
                              _fix(c.module)) from exc
@@ -379,12 +394,46 @@ class Contributions:
                 raise Broken(c.module, f"{c.module}'s prepare answered "
                                        f"{type(said).__name__}, not a dict or None",
                              _fix(c.module))
+            allowed = DEFAULTABLE if c.interface >= 4 else _DEFAULTABLE_V2
             for name, value in said.items():
-                if name not in DEFAULTABLE:
+                if name not in allowed:
+                    allowed_words = ("root, notes_root and dirs" if c.interface >= 4
+                                     else "root and notes_root")
                     raise Broken(c.module, f"{c.module}'s prepare defaults {name!r}; a "
-                                           "default may name only root and notes_root",
+                                           f"default may name only {allowed_words}",
                                  _fix(c.module))
                 if value is None:
+                    continue
+                if name == "dirs":
+                    if not isinstance(value, Mapping):
+                        raise Broken(c.module, f"{c.module}'s prepare defaults dirs to "
+                                               f"{value!r}, not a dict or None",
+                                     _fix(c.module))
+                    for dir_name, dir_path in value.items():
+                        try:
+                            checked_name = check_dir_name(dir_name)
+                        except Refused as exc:
+                            raise Broken(c.module, f"{c.module}'s prepare defaults dir "
+                                                   f"{dir_name!r}: {exc.reason}",
+                                         _fix(c.module)) from exc
+                        if dir_path is None:
+                            continue
+                        if not isinstance(dir_path, str):
+                            raise Broken(c.module, f"{c.module}'s prepare defaults dir "
+                                                   f"{checked_name!r} to {dir_path!r}, "
+                                                   "not a string", _fix(c.module))
+                        if checked_name in user_dirs:
+                            continue
+                        try:
+                            checked_path = check_dir_path(dir_path, checked_name)
+                        except Refused as exc:
+                            raise Broken(c.module, f"{c.module}'s prepare defaults dir "
+                                                   f"{checked_name!r} to {dir_path!r}: "
+                                                   f"{exc.reason}",
+                                         f"{_fix(c.module)}, or pass --dir "
+                                         f"{checked_name}=PATH yourself") from exc
+                        dir_proposals.setdefault(checked_name, []).append(
+                            (checked_path, c.module))
                     continue
                 if name == "notes_root":
                     if notes_installed is None:
@@ -412,6 +461,15 @@ class Contributions:
                                       f"{spelled}",
                              f"pass --{name.replace('_', '-')} yourself to settle it")
             out[name] = said[0]
+        for dir_name, said in dir_proposals.items():
+            values = {os.path.normcase(value) for value, _m in said}
+            if len(values) > 1:
+                modules = tuple(dict.fromkeys(module for _v, module in said))
+                spelled = "; ".join(f"{module} says {value}" for value, module in said)
+                raise Broken(modules, f"the modules disagree on the default dir "
+                                      f"{dir_name!r}: {spelled}",
+                             f"pass --dir {dir_name}=PATH yourself to settle it")
+            out[f"dirs.{dir_name}"] = said[0]
         return out
 
     def remove_refusals(self, project: Project) -> list[tuple[str, str]]:
@@ -726,17 +784,19 @@ class Planned:
 
 def plan_add(key: str, *, kind: str = DEFAULT_KIND, root: str | None = None,
              lead: str | None = None, notes_root: str | None = None,
+             dirs: Mapping[str, str] | None = None,
              contributions: Contributions | None = None,
              notes_installed: bool | None = None) -> Planned:
     """Check an `add` against every rule before anything is made or written.
 
-    In order: the key's rules; a typed `notes_root` only while notes is installed (`notes_installed`
-    overrides that test); while some entry won't load, a kind some module declares (else
-    `Broken`, since that entry may be the kind's home); the defaults the loaded
-    contributions supply for fields the user left unset, merged; a root, typed or
-    defaulted (else `Usage`, exit 2); the root, notes root and lead rules; the kind,
-    usable (`Contributions.kind`); then the kind's check on the merged row. Typed paths
-    must already be absolute (`rules.absolutize` makes a command line's so).
+    In order: the key's rules; a typed `notes_root` only while notes is installed
+    (`notes_installed` overrides that test); while some entry won't load, a kind some
+    module declares (else `Broken`, since that entry may be the kind's home); the
+    defaults the loaded contributions supply for fields (and `dirs` entries) the user
+    left unset, merged; a root, typed or defaulted (else `Usage`, exit 2); the root,
+    notes root, dirs and lead rules; the kind, usable (`Contributions.kind`); then the
+    kind's check on the merged row. Typed paths must already be absolute
+    (`rules.absolutize` or `rules.expand_dir_path` makes a command line's so).
 
     An entry that won't load is skipped otherwise: the plan carries the warning
     `Contributions.skipped` gives.
@@ -747,6 +807,14 @@ def plan_add(key: str, *, kind: str = DEFAULT_KIND, root: str | None = None,
     kind = check_kind_name(kind)
     if notes_root is not None:
         _notes_gate(notes_installed=notes_installed)
+    checked_dirs: dict[str, str] = {}
+    if dirs is not None:
+        if not isinstance(dirs, Mapping):
+            raise Refused("dirs must be a mapping of name to path",
+                          "pass --dir NAME=PATH")
+        for dir_name, dir_path in sorted(dirs.items()):
+            checked_name = check_dir_name(dir_name)
+            checked_dirs[checked_name] = check_dir_path(dir_path, checked_name)
     contributions = contributions if contributions is not None else load()
     if contributions.unloadable and kind not in contributions.names():
         contributions.kind(kind, "add")
@@ -758,12 +826,18 @@ def plan_add(key: str, *, kind: str = DEFAULT_KIND, root: str | None = None,
         fields["lead"] = lead
     if notes_root is not None:
         fields["notes_root"] = check_root(notes_root, "notes_root")
+    if checked_dirs:
+        fields["dirs"] = dict(checked_dirs)
     supplied = contributions.defaults(fields, notes_installed=notes_installed)
-    row = {"key": key, "root": fields.get("root"), "kind": kind,
-           "lead": None if lead is None else check_agent(lead, "lead"),
-           "notes_root": fields.get("notes_root")}
+    row_dirs = dict(checked_dirs)
+    row: dict[str, object] = {"key": key, "root": fields.get("root"), "kind": kind,
+                              "lead": None if lead is None else check_agent(lead, "lead"),
+                              "notes_root": fields.get("notes_root"), "dirs": row_dirs}
     for name, (value, _module) in supplied.items():
-        row[name] = value
+        if name.startswith("dirs."):
+            row_dirs[name[len("dirs."):]] = value
+        else:
+            row[name] = value
     if row["root"] is None:
         unloadable = tuple(dict.fromkeys(module for module, _r in contributions.unloadable))
         maybe = (f" ({', '.join(unloadable)} won't load, and may be the one that would)"
@@ -780,8 +854,9 @@ def plan_set(key: str, *, contributions: Contributions | None = None,
     """Check a `set` of `changes` on project `key` before it is written; return the kind
     whose check passed, or None when none ran.
 
-    `changes` holds the fields named (`root`, `kind`, `lead`, `notes_root`; None clears
-    `lead` and `notes_root`). A `set` never takes defaults. A typed `notes_root` needs
+    `changes` holds the fields named (`root`, `kind`, `lead`, `notes_root`, `dirs`; None
+    clears `lead` and `notes_root`, and a `dirs` mapping maps each directory name to a
+    path or None to clear it). A `set` never takes defaults. A typed `notes_root` needs
     notes installed. The row's kind, named or kept, must be usable (`Contributions.kind`)
     and has its check run on the row as it would stand. A blocked kind is `Broken`. An
     unknown kind is `Broken` while some entry won't load, since that entry may be its home
@@ -789,18 +864,32 @@ def plan_set(key: str, *, contributions: Contributions | None = None,
     module is gone, stays as a label with no check. A set of a usable kind goes ahead past
     an entry that won't load. Raises `NotFound` for an unknown key.
     """
-    unknown = set(changes) - {"root", "kind", "lead", "notes_root"}
+    unknown = set(changes) - {"root", "kind", "lead", "notes_root", "dirs"}
     if unknown:
         raise Usage(f"set can't change {', '.join(sorted(unknown))}",
-                    "it changes root, kind, lead and notes_root")
+                    "it changes root, kind, lead, notes_root and dirs")
     if changes.get("notes_root") is not None:
         _notes_gate(notes_installed=notes_installed)
     current = api.get(key)
     contributions = contributions if contributions is not None else load()
-    row = {"key": current.key, "root": current.root, "kind": current.kind,
-           "lead": current.lead, "notes_root": current.notes_root}
+    row: dict[str, object] = {"key": current.key, "root": current.root,
+                              "kind": current.kind, "lead": current.lead,
+                              "notes_root": current.notes_root,
+                              "dirs": dict(current.dirs)}
     for name, value in changes.items():
-        if value is None:
+        if name == "dirs":
+            if not isinstance(value, Mapping):
+                raise Refused("dirs must be a mapping of name to path or None",
+                              "pass --dir NAME=PATH or --no-dir NAME")
+            updated_dirs = dict(current.dirs)
+            for dir_name, dir_value in sorted(value.items()):
+                checked_name = check_dir_name(dir_name)
+                if dir_value is None:
+                    updated_dirs.pop(checked_name, None)
+                else:
+                    updated_dirs[checked_name] = check_dir_path(dir_value, checked_name)
+            row["dirs"] = updated_dirs
+        elif value is None:
             row[name] = None
         elif name in ("root", "notes_root"):
             row[name] = check_root(value, name)

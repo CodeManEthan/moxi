@@ -124,18 +124,38 @@ def test_a_version_1_store_still_reads_and_is_left_as_it_was(v1_copy, store_path
     before = _bytes(store_path)
     assert [p.key for p in api.list_projects()] == ["alpha", "Beta", "delta.web", "gamma"]
     assert api.get("alpha").associated == ("helper", "scout")
+    assert dict(api.get("alpha").dirs) == {}
     assert api.for_path(os.path.join(v1_copy, "work", "delta", "x")).key == "delta.web"
     assert store.remove_status("a" * 43) is None
     assert _bytes(store_path) == before
     assert _user_version(store_path) == 1
     assert "remove_status" not in _tables(store_path)
+    assert "project_dirs" not in _tables(store_path)
 
 
-def test_a_write_migrates_a_version_1_store_to_2(v1_copy, store_path):
+def test_a_write_migrates_a_version_1_store_to_3(v1_copy, store_path):
     store.write(lambda conn: store.add_agent(conn, "gamma", "new-agent"))
-    assert _user_version(store_path) == 2 == api._VERSION
-    assert "remove_status" in _tables(store_path)
+    assert _user_version(store_path) == 3 == api._VERSION
+    assert {"remove_status", "project_dirs"} <= _tables(store_path)
     assert api.get("gamma").associated == ("new-agent",)
+    assert [p.key for p in api.list_projects()] == ["alpha", "Beta", "delta.web", "gamma"]
+
+
+def test_a_version_2_store_still_reads_and_is_left_as_it_was(v2_copy, store_path):
+    before = _bytes(store_path)
+    assert [p.key for p in api.list_projects()] == ["alpha", "Beta", "delta.web", "gamma"]
+    assert dict(api.get("alpha").dirs) == {}
+    assert _bytes(store_path) == before
+    assert _user_version(store_path) == 2
+    assert "project_dirs" not in _tables(store_path)
+
+
+def test_a_write_or_setup_migrates_a_version_2_store_to_3(v2_copy, store_path):
+    assert store.setup() == 0
+    assert _user_version(store_path) == 3 == api._VERSION
+    assert "project_dirs" in _tables(store_path)
+    updated = store.write(lambda conn: store.update(conn, "gamma", dirs={"media": "code/gamma"}))
+    assert dict(updated.dirs) == {"media": os.path.normpath("code/gamma")}
     assert [p.key for p in api.list_projects()] == ["alpha", "Beta", "delta.web", "gamma"]
 
 
@@ -376,3 +396,34 @@ def test_delete_removes_the_row_and_returns_it(golden_copy):
     assert gone.key == "gamma"
     with pytest.raises(api.NotFound):
         api.get("gamma")
+
+
+def test_dirs_are_stored_updated_cleared_and_deleted_with_the_project(store_path):
+    added = store.write(lambda conn: store.insert(
+        conn, key="one", root=rooted("/srv/one"),
+        dirs={"media": "code/one", "datasets": rooted("/srv/data/one")}))
+    assert dict(added.dirs) == {"datasets": rooted("/srv/data/one"),
+                                "media": os.path.normpath("code/one")}
+    assert api.get("ONE").dirs == added.dirs
+    updated = store.write(lambda conn: store.update(
+        conn, "one", dirs={"media": rooted("/srv/other/one"), "datasets": None,
+                           "absent": None}))
+    assert dict(updated.dirs) == {"media": rooted("/srv/other/one")}
+    with pytest.raises(Usage):
+        store.write(lambda conn: store.update(conn, "one", dirs={}))
+    gone = store.write(lambda conn: store.delete(conn, "one"))
+    assert dict(gone.dirs) == {"media": rooted("/srv/other/one")}
+    again = store.write(lambda conn: store.insert(conn, key="one", root=rooted("/srv/one")))
+    assert dict(again.dirs) == {}
+
+
+def test_insert_and_update_refuse_bad_dir_names_and_paths(store_path):
+    for bad in ({"notes": "code/x"}, {"BAD": "code/x"}, {"media": "../escape"},
+                {"media": "a/../b"}):
+        with pytest.raises(Refused):
+            store.write(lambda conn, bad=bad: store.insert(
+                conn, key="one", root=rooted("/srv/one"), dirs=bad))
+    store.write(lambda conn: store.insert(conn, key="one", root=rooted("/srv/one")))
+    for bad in ({"notes": None}, {"BAD": None}, {"media": "../escape"}):
+        with pytest.raises(Refused):
+            store.write(lambda conn, bad=bad: store.update(conn, "one", dirs=bad))

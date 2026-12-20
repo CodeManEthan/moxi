@@ -3734,6 +3734,7 @@ projects	packages/projects/src/moxi_projects/cli.py	for action, help in (("add",
 projects	packages/projects/src/moxi_projects/cli.py	lead.add_argument("--lead", metavar="NAME", help="a new lead agent")	keep	NAME	NAME
 projects	packages/projects/src/moxi_projects/cli.py	p = pair.add_parser(action, help=help, description=help[0].upper() + help[1:] + ".")	use	help=help, description=help[0].upper() + help[1:]	help=action_help, description=action_help[0].upper() + action_help[1:]
 projects	packages/projects/src/moxi_projects/cli.py	p.add_argument("--lead", metavar="NAME", help="its lead agent")	keep	NAME	NAME
+projects	packages/projects/src/moxi_projects/cli.py	p.add_argument("--no-dir", action="append", metavar="NAME", type=_dir_name_text,	keep	NAME	NAME
 projects	packages/projects/src/moxi_projects/cli.py	p.add_argument("name", metavar="NAME")	keep	NAME	NAME
 projects	packages/projects/src/moxi_projects/contributions.py	Contributions.defaults	name	notes	notes_installed
 projects	packages/projects/src/moxi_projects/contributions.py	_notes_gate	kwonly	notes	notes

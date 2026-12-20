@@ -191,14 +191,18 @@ def test_the_page_declares_its_reads_and_acts_none_the_gateways():
 
 
 def _marks(shape: dict, at: str = "") -> dict[str, str]:
-    """Each marked value of an exported shape, by its dotted place (`[]` a list's item)."""
+    """Each marked value of an exported shape, by its dotted place (`[]` a list's item,
+    `.*` a table whose keys are data)."""
     found = {at: shape["mark"]} if shape.get("mark") else {}
     items = shape.get("items")
     if shape["type"] == "list":
         found.update(_marks(items, at + "[]"))
     elif shape["type"] == "table":
-        for key, sub in items.items():
-            found.update(_marks(sub, f"{at}.{key}"))
+        if isinstance(items, dict) and isinstance(items.get("type"), str):
+            found.update(_marks(items, at + ".*"))
+        else:
+            for key, sub in items.items():
+                found.update(_marks(sub, f"{at}.{key}"))
     return found
 
 
@@ -212,7 +216,7 @@ def test_every_root_is_marked_path_and_every_sentence_redact():
                               ("/api/add", "project"), ("/api/set", "project"),
                               ("/api/agents-add", "project"),
                               ("/api/agents-remove", "project"))
-             for field in ("root", "notes_root")}
+             for field in ("root", "notes_root", "dirs.*")}
     assert {k for k, v in marks.items() if v == "path"} == roots | {
         "/api/projects home", "/api/folder path", "/api/where store", "/api/where git"}
     assert {k for k, v in marks.items() if v == "redact"} == {

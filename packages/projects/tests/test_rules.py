@@ -94,3 +94,45 @@ def test_a_kind_name_follows_the_key_alphabet(name):
 def test_a_bad_kind_name_is_refused(name):
     with pytest.raises(Refused):
         rules.check_kind_name(name)
+
+
+@pytest.mark.parametrize("name", ["media", "datasets", "a", "a1_b-2", "a" * 32])
+def test_a_dir_name_in_the_rule_passes(name):
+    assert rules.check_dir_name(name) == name
+
+
+@pytest.mark.parametrize("name", ["", None, "Media", "1a", "-a", "_a", "a.b", "a b",
+                                  "a" * 33])
+def test_a_bad_dir_name_is_refused(name):
+    with pytest.raises(Refused) as caught:
+        rules.check_dir_name(name)
+    assert caught.value.exit_code == 3
+
+
+def test_the_dir_name_notes_is_reserved():
+    with pytest.raises(Refused, match="reserved") as caught:
+        rules.check_dir_name("notes")
+    assert caught.value.exit_code == 3
+    assert "--notes-root" in caught.value.fix
+
+
+def test_a_dir_path_takes_absolute_or_relative_without_dotdot(tmp_path):
+    assert rules.check_dir_path(str(tmp_path / "a" / "." / "b"), "media") == str(
+        tmp_path / "a" / "b")
+    assert rules.check_dir_path("code/alpha", "media") == os.path.normpath("code/alpha")
+    assert rules.check_dir_path("code/./alpha", "media") == os.path.normpath("code/alpha")
+
+
+@pytest.mark.parametrize("bad", ["", None, "/a\0b", "..", "../alpha", "a/../b", "a/.."])
+def test_a_bad_dir_path_is_refused(bad):
+    with pytest.raises(Refused) as caught:
+        rules.check_dir_path(bad, "media")
+    assert caught.value.exit_code == 3
+
+
+def test_expand_dir_path_expands_tilde_and_refuses_relative(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert rules.expand_dir_path("~/big/alpha", "media") == str(tmp_path / "big" / "alpha")
+    with pytest.raises(Refused, match="not an absolute path"):
+        rules.expand_dir_path("code/alpha", "media")
