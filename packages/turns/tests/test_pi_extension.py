@@ -543,6 +543,21 @@ def test_a_refused_stop_continues_once_and_is_asked_again(tmp_path, turns_env):
     assert r.reports("turn.complete")[0]["answer"] == "two"
 
 
+def test_a_turn_start_says_whether_a_prompt_ask_came_before_it(tmp_path, turns_env):
+    # A typed prompt's run is prompted; a run no before_agent_start asked for (a prompt
+    # another extension blocked, then a background task's notice) is not.
+    r = run(tmp_path, """
+        pi.model = [{ text: 'one' }]
+        await pi.start('startup')
+        await pi.prompt('typed')
+        await pi.idle()
+        await pi.emit('agent_start', {})
+        await pi.until(() => pi.asked('/report').filter(b => b.kind === 'turn.start').length === 2)
+        await pi.quit()
+    """)
+    assert [s["prompted"] for s in r.reports("turn.start")] == [True, False]
+
+
 REFUSE_ONCE = {"answers": {"/ask/stop": [{"reason": "check your work"}, {"reason": None}]}}
 
 

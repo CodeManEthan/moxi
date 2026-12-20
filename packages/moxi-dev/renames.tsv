@@ -303,6 +303,10 @@ comms	packages/comms/src/moxi_comms/adapters/harness.py	self.injected.append(tex
 comms	packages/comms/src/moxi_comms/adapters/harness.py	self.injected: list = []           # digest texts, for the tests and the smoke	keep	injected	injected
 comms	packages/comms/src/moxi_comms/adapters/harness.py	while len(self._opened) > 64:	keep	_opened	_opened
 comms	packages/comms/src/moxi_comms/adapters/headless.py	self.brief_refused = why or "refused"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/adapters/hosted.py	self.injected.append(text)	keep	injected	injected
+comms	packages/comms/src/moxi_comms/adapters/hosted_wrapper.py	raise refused("--headless goes with --name: a roster launch is not headless")	keep	refused	refused
+comms	packages/comms/src/moxi_comms/adapters/hosted_wrapper.py	raise refused(f"--headless runs no window and starts a new {state_noun}; drop "	keep	refused	refused
+comms	packages/comms/src/moxi_comms/adapters/hosted_wrapper.py	raise refused(str(exc)) from None	keep	refused	refused
 comms	packages/comms/src/moxi_comms/adapters/opencode.py	OpenCodeAdapter	name	_failed	_on_failed
 comms	packages/comms/src/moxi_comms/adapters/opencode.py	OpenCodeAdapter	name	_succeeded	_on_succeeded
 comms	packages/comms/src/moxi_comms/adapters/opencode.py	OpenCodeAdapter	name	delivered	on_delivered
@@ -625,7 +629,7 @@ comms	packages/comms/src/moxi_comms/secrets.py	StoreResolver.put	name	e	exc
 comms	packages/comms/src/moxi_comms/sender.py	-	name	OPERATOR_VAR	OPERATOR_ENV
 comms	packages/comms/src/moxi_comms/sender.py	_bounded	name	e	exc
 comms	packages/comms/src/moxi_comms/grants.py	POSTED, REFUSED, UNKNOWN = "posted", "refused", "unknown"	keep	refused	refused
-comms	packages/comms/src/moxi_comms/grants.py	answer = client.send(row["name"], credential, content, report=invocation)	keep	fail	fail
+comms	packages/comms/src/moxi_comms/grants.py	answer = client.send(row["name"], credential, content, report=invocation,	keep	fail	fail
 comms	packages/comms/src/moxi_comms/sending.py	"sent", "would-send", "refused", "cache-unread")	keep	refused	refused
 comms	packages/comms/src/moxi_comms/sending.py	"withdrawn": list(self.withdrawn), "delivered": list(self.delivered),	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/sending.py	#: Each outcome's exit code. A `refused` send exits `REFUSED`, or `USAGE` when what was	keep	refused	refused
@@ -1456,14 +1460,18 @@ launcher	packages/launcher/src/moxi_launcher/job.py	RelaunchJob.wait	name	error	
 launcher	packages/launcher/src/moxi_launcher/job.py	RepairJob._hold_recorded	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/job.py	RepairJob.steps	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/job.py	answer = api.answer_screen(slot, screen, wait=0)	use	wait=	wait_s=
+launcher	packages/launcher/src/moxi_launcher/job.py	came since that read (`busy-turn`, `stale-turn`) ends `changed` there.	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/job.py	detail["settle"] = "not-settled" if why.startswith(NOT_SETTLED) else "changed"	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/job.py	ended = api.wait_ended(slot, pane_id=pane, timeout=1)	use	timeout=	timeout_s=
+launcher	packages/launcher/src/moxi_launcher/job.py	gone) ends the run `changed`, untouched. So does a turn after the one the agent asked	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/job.py	know of it. The run ends `changed`, word `later-turn`, untouched. Facts not read say	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/job.py	mode=original.mode, handoff=original.handoff_path, actor=original.actor,	use	actor=	by=
 launcher	packages/launcher/src/moxi_launcher/job.py	return its outcome: the launch row's state, `refused` (recorded before the row), or	keep	refused	refused
 launcher	packages/launcher/src/moxi_launcher/job.py	run_request	name	error	request_exc
 launcher	packages/launcher/src/moxi_launcher/job.py	run_request.start	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/job.py	gone) ends the run `changed`, untouched. Then, for every run, the	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/job.py	one that would be refused ends the run `refused`, word the refusal's code, with the	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/job.py	self.end("changed", notices.LATER_TURN,	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/job.py	step 2's is: one that would be refused ends the repair `refused`, nothing launched. Its	keep	refused	refused
 launcher	packages/launcher/src/moxi_launcher/job.py	who may answer it), or `error` after it acted on the session (or in a repair, whose	keep	error	error
 launcher	packages/launcher/src/moxi_launcher/job.py	is no longer the run's (a `/clear` since) ends the run `changed`, untouched. A self	keep	changed	changed
@@ -1485,9 +1493,12 @@ launcher	packages/launcher/src/moxi_launcher/listen_handoff.py	where = handoffs.
 launcher	packages/launcher/src/moxi_launcher/listeners.py	-	name	RELAUNCH	RELAUNCH_ENV
 launcher	packages/launcher/src/moxi_launcher/listeners.py	-	name	REQUEST	REQUEST_ENV
 launcher	packages/launcher/src/moxi_launcher/names.py	-	name	folder	dir_name
+launcher	packages/launcher/src/moxi_launcher/notices.py	#: The word of a self run ended `changed` by a turn after the one the agent asked in.	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/notices.py	_record	kwonly	fallback	fallback
 launcher	packages/launcher/src/moxi_launcher/notices.py	_send	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/notices.py	note	name	error	exc
+launcher	packages/launcher/src/moxi_launcher/notices.py	return run.outcome == "changed" and run.word == LATER_TURN	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/notices.py	| `changed`, word `later-turn` | untouched: a turn came after the one that asked | the session, one note once no turn is open, unless it asked again: bring the handoff up to date and ask again |	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/notices.py	| `relaunch-failed`, `first-turn-not-sent`, `gone`, `error` | down, or up without its handoff | directors, then fallback |	keep	error	error
 launcher	packages/launcher/src/moxi_launcher/notices.py	| `changed` | untouched: a `/clear` since, the conversation that armed the run is gone | a self run's session, one note |	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/notices.py	| `error`, before the exit | still up | a self run's session, one note; a director's or repair's directors, then fallback |	keep	error	error
@@ -1639,6 +1650,7 @@ launcher	packages/launcher/src/moxi_launcher/targets.py	sweep	name	folder	run_di
 launcher	packages/launcher/src/moxi_launcher/targets.py	notes["CLAUDE_TRUST_DIR"] = {"folder": str(seed.trust_root(launch.cwd)),	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/targets.py	the home folder `env` names (`HOME`, else `USERPROFILE`); None when one is unset."""	keep	HOME	HOME
 launcher	packages/launcher/src/moxi_launcher/targets.py	trust = {"folder": seeded.root_dir, "file": seeded.file, "seed": seeded.outcome}	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/tick.py	round_dirs = _ROUND_DIRS.set({})	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/waits.py	Reads.shared	name	err	exc
 launcher	packages/launcher/src/moxi_launcher/waits.py	directed	name	err	exc
 launcher	packages/launcher/tests/launcher_child.py	main	name	error	exc
@@ -1734,6 +1746,7 @@ launcher	packages/launcher/tests/test_compose_env.py	-	name	test_the_childs_envi
 launcher	packages/launcher/tests/test_compose_env.py	-	name	test_the_scrub_leaves_the_callers_environment_alone	test_the_scrub_leaves_the_callers_env_alone
 launcher	packages/launcher/tests/test_doctor.py	-	name	test_a_system_that_cannot_read_an_environment_is_off	test_a_system_that_cannot_read_an_env_is_off
 launcher	packages/launcher/tests/test_doctor.py	cache.ask	name	environ	env
+launcher	packages/launcher/tests/test_doctor.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_exits.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	draft	draft
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	stale	stale
@@ -1793,6 +1806,7 @@ launcher	packages/launcher/tests/test_launch.py	test_a_headless_run_log_goes_whe
 launcher	packages/launcher/tests/test_launch.py	test_a_launch_with_a_handoff_key_makes_its_handoff_folder_after_the_row	name	folder	handoff_dir
 launcher	packages/launcher/tests/test_launch.py	test_a_launch_with_a_handoff_key_makes_its_handoff_folder_after_the_row	name	own_folder	own_handoffs_dir
 launcher	packages/launcher/tests/test_launch.py	turns	name	directory	turns_dir
+launcher	packages/launcher/tests/test_launch_settings.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_listeners.py	-	name	test_a_session_without_a_key_in_an_empty_folder_gets_nothing	test_a_session_without_a_key_in_an_empty_handoff_dir_gets_nothing
 launcher	packages/launcher/tests/test_listeners.py	-	name	test_the_own_folder_is_the_handoffs_store	test_the_own_dir_is_the_handoffs_store
 launcher	packages/launcher/tests/test_listeners.py	-	name	test_with_notes_a_launched_seat_is_pointed_into_notes_folder	test_with_notes_a_launched_seat_is_pointed_into_notes_dir
@@ -1816,6 +1830,7 @@ launcher	packages/launcher/tests/test_module.py	-	name	test_it_ships_its_skills_
 launcher	packages/launcher/tests/test_names.py	-	name	test_a_launch_is_shown_by_its_name_else_its_identity_else_its_folder_and_start	test_a_launch_is_shown_by_its_name_else_its_identity_else_its_dir_and_start
 launcher	packages/launcher/tests/test_names.py	store.insert(conn, request_id="running", actor="alice", harness="claude",	use	actor=	by=
 launcher	packages/launcher/tests/test_names.py	store.insert(conn, request_id=request_id, actor="alice", harness="claude",	use	actor=	by=
+launcher	packages/launcher/tests/test_notices.py	assert notices.note_text(run("changed", notices.LATER_TURN, "turn 5 came after the turn "	keep	changed	changed
 launcher	packages/launcher/tests/test_page.py	-	name	test_no_answer_declares_an_environment_a_brief_or_a_process	test_no_answer_declares_an_env_a_brief_or_a_process
 launcher	packages/launcher/tests/test_page.py	-	name	test_places_name_the_home_folder_the_page_server_sees	test_places_name_the_home_dir_the_page_server_sees
 launcher	packages/launcher/tests/test_page.py	NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",	keep	environ	environ
@@ -1895,7 +1910,12 @@ launcher	packages/launcher/tests/test_relaunch.py	test_the_caller_as_its_own_tar
 launcher	packages/launcher/tests/test_relaunch.py	test_the_warm_check_reads_the_cache_under_the_launchs_own_config_dir	name	connection	conn
 launcher	packages/launcher/tests/test_relaunch.py	test_the_warm_check_reads_the_cache_under_the_launchs_own_config_dir.Rooted.projects_root	name	environ	env
 launcher	packages/launcher/tests/test_relaunch.py	test_with_notes_installed_the_handoff_must_be_in_the_launchs_folder	name	folder	handoff_dir
+launcher	packages/launcher/tests/test_relaunch_called_off.py	assert rig.ended(run_id) == ("changed", "later-turn") and rig.comms.sent == []	keep	changed	changed
+launcher	packages/launcher/tests/test_relaunch_called_off.py	assert rig.ended(second) == ("changed", "later-turn")	keep	changed	changed
+launcher	packages/launcher/tests/test_relaunch_called_off.py	assert self.ended(run_id) == ("changed", "later-turn")	keep	changed	changed
+launcher	packages/launcher/tests/test_relaunch_called_off.py	assert status.data["outcome"] == "changed" and not status.data["job_gone"]	keep	changed	changed
 launcher	packages/launcher/tests/test_relaunch_job.py	FakeSession.__init__	kwonly	agents_complete	agents_complete
+launcher	packages/launcher/tests/test_relaunch_job.py	assert got.outcome == "changed" and got.run.word == "later-turn"	keep	changed	changed
 launcher	packages/launcher/tests/test_relaunch_job.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_relaunch_job.py	facts	kwonly	draft	draft
 launcher	packages/launcher/tests/test_relaunch_job.py	facts	kwonly	turn_open	turn_open
@@ -1921,6 +1941,9 @@ launcher	packages/launcher/tests/test_resume.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_resume.py	rig	name	directory	slots_dir
 launcher	packages/launcher/tests/test_resume.py	store.insert(conn, request_id="r2", actor="alice", harness="claude", target="slot",	use	actor=	by=
 launcher	packages/launcher/tests/test_resume.py	test_two_resumes_of_one_session_at_once_launch_it_once.one	name	error	exc
+launcher	packages/launcher/tests/test_rotation.py	assert cli.main(["presets", "set", "rotation", "codex", "preset=project.codex-queue",	keep	set	set
+launcher	packages/launcher/tests/test_rotation.py	assert cli.main(["presets", "set", "rotation", "codex", "target=slot", "--unset",	keep	set	set
+launcher	packages/launcher/tests/test_rotation.py	assert cli.main(["presets", "set", "rotation", "codex", "max_running=40"]) != 0	keep	set	set
 launcher	packages/launcher/tests/test_resume_store.py	-	name	test_the_base_environment_is_recorded_and_holds_no_credential	test_the_base_env_is_recorded_and_holds_no_credential
 launcher	packages/launcher/tests/test_resume_store.py	assert base == {"HOME": "/h", "PATH": "/bin", "LC_ALL": "C",	keep	HOME	HOME
 launcher	packages/launcher/tests/test_resume_store.py	child = {"HOME": "/h", "PATH": "/bin", "LC_ALL": "C", "XDG_RUNTIME_DIR": "/run/u",	keep	HOME	HOME
@@ -1969,6 +1992,7 @@ launcher	packages/launcher/tests/test_slot.py	rig.plan(frames=[{"screen": "CLAUD
 launcher	packages/launcher/tests/test_slot.py	rig.plan(frames=[{"screen": "CLAUDE_TRUST_FOLDER"}], dead_status=1,	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
 launcher	packages/launcher/tests/test_slot.py	turns	name	directory	turns_dir
 launcher	packages/launcher/tests/test_state.py	conn	name	connection	conn
+launcher	packages/launcher/tests/test_state.py	run = ran(conn, "changed", kind="relaunch", mode="self", word="later-turn")	keep	changed	changed
 launcher	packages/launcher/tests/test_store.py	-	name	test_a_project_and_its_folder_launched_without_it_are_two_places	test_a_project_and_its_dir_launched_without_it_are_two_places
 launcher	packages/launcher/tests/test_store.py	-	name	test_places_are_the_newest_launch_of_each_project_and_folder	test_places_are_the_newest_launch_of_each_project_and_dir
 launcher	packages/launcher/tests/test_store.py	args = {"request_id": request_id, "actor": "someone", "harness": "claude",	use	"actor"	"by"
@@ -2107,7 +2131,7 @@ loadout	packages/loadout/src/moxi_loadout/planner.py	folder (`moxi_loadout.copyb
 loadout	packages/loadout/src/moxi_loadout/planner.py	#: (copy-back copied the edit into the source, or both were edited alike): `stale`,	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/planner.py	return ("stale", f"{step.target} was edited, and holds what its source holds; "	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/planner.py	#: The `project_folders` setting as `settings` reads it: per harness, `{skills,	keep	project_folders	project_folders
-loadout	packages/loadout/src/moxi_loadout/planner.py	harnesses=list(rows), project_dirs=dict(machine.project_dirs))	keep	project_dirs	project_dirs
+loadout	packages/loadout/src/moxi_loadout/planner.py	harnesses=every, project_dirs=dict(machine.project_dirs))	keep	project_dirs	project_dirs
 loadout	packages/loadout/src/moxi_loadout/repo_link.py	"""Register the pieces in the work tree holding `folder` while `on`, or remove them	use	folder	loadout_dir
 loadout	packages/loadout/src/moxi_loadout/repo_link.py	"""Whether `folder` is an existing folder inside a git work tree: it, or a folder	use	`folder`	`loadout_dir`
 loadout	packages/loadout/src/moxi_loadout/repo_link.py	"""loadout's pieces registered in the repo holding `folder`, by id, each as repo's	use	folder	loadout_dir
@@ -2408,6 +2432,7 @@ memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("reindex", he
 memory	packages/memory/src/moxi_memory/cli.py	help="also derive each session's project label again from its folder")	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("status", help="print the index's state",	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	help="search sessions launched as forks of another session too")	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("name", metavar="NAME",	keep	NAME	NAME
 memory	packages/memory/src/moxi_memory/clock.py	Every time memory prints for a person goes through `show`, never formatted inline, so the	keep	show	show
 memory	packages/memory/src/moxi_memory/clock.py	__all__ = ["show"]	keep	show	show
 memory	packages/memory/src/moxi_memory/connector/__init__.py	return api.Provider(tools=tools, start=self.start, stop=self.stop,	keep	start	start
@@ -2886,6 +2911,7 @@ moxi	packages/moxi/src/moxi/units/_schtasks.py	self.folder = task_dir	use	self.f
 moxi	packages/moxi/src/moxi/units/_systemd.py	-	name	_environment	_env
 moxi	packages/moxi/src/moxi/units/_systemd.py	_login_line	kwonly	login	login
 moxi	packages/moxi/src/moxi/units/_systemd.py	_read_wrap	name	handle	fh
+moxi	packages/moxi/src/moxi/units/_systemd.py	SERVICE_FIELDS = (*EXEC_FIELDS, "WorkingDirectory", "Environment", "EnvironmentFiles",	keep	Environment	Environment
 moxi	packages/moxi/src/moxi/units/_systemd.py	effective_env.get("HOME") or os.path.expanduser("~"), ".config")	keep	HOME	HOME
 moxi	packages/moxi/src/moxi/units/_systemd.py	return [environment_line(name, value) for name, value in spec.environment]	use	spec.environment	spec.env
 moxi	packages/moxi/src/moxi/units/_systemd.py	unit_dir	name	environ	effective_env
@@ -3974,7 +4000,7 @@ rounds	packages/rounds/src/moxi_rounds/cli.py	form.add_argument("--lead", metava
 rounds	packages/rounds/src/moxi_rounds/cli.py	form.add_argument("--step", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/cli.py	parser.add_argument("--start-builder", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/cli.py	found = listing.rounds(args.name, ended=args.closed)	keep	closed	closed
-rounds	packages/rounds/src/moxi_rounds/cli.py	found = showing.show(args.round)	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cli.py	found = showing.show(args.round, reads_core=True)	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	frozen = freezing.freeze(args.round, by=_actor(args),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	given = [flag for flag, value in (("ROUND", args.round), ("--by", args.by),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	if args.round is None or args.by is None:	keep	round	round
@@ -4280,6 +4306,8 @@ rounds	packages/rounds/src/moxi_rounds/next_step.py	return {"reads": ["the numbe
 rounds	packages/rounds/src/moxi_rounds/next_step.py	said = {"round": found.name, "flow": found.state.flow}	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/next_step.py	said = {"round": found.name, "folder": str(found.folder), "notice": found.notice}	use	found.folder	found.round_dir
 rounds	packages/rounds/src/moxi_rounds/next_step.py	lines += [line for one in group.get("changed", ())	keep	changed	changed
+rounds	packages/rounds/src/moxi_rounds/next_step.py	shots_dir = places.expand_home(str(move.run.get("folder")))	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/next_step.py	shots_dir = places.expand_home(str(run.get("folder")))	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"""One open build: `round`, the name of the round that holds it, the `build` as its	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"own_commits", "hand_merge")	use	"own_commits"	"has_own_commits"
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"unreadable": list(self.unreadable), "no_folder": list(self.unplaced)}	keep	no_folder	no_folder
@@ -4318,6 +4346,7 @@ rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "stage": TEXT, "op
 rounds	packages/rounds/src/moxi_rounds/page.py	#: A round's lead, its own or its project's (`from`: `round` or `project`).	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/page.py	for key in ("round", "stage", "act")},	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/page.py	query={key: lb.Field("string", max=QUERY_MAX) for key in ("round", "stage")},	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"repo": _s(), "round": _s(), "after": WORDS,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/pageacts.py	"closed": any(one.closed is not None for one in writes),	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/pageacts.py	"closed": any(one.closed is not None for one in writes),	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/pageacts.py	closed = " The round closed." if receipt.get("closed") else ""	keep	closed	closed
@@ -5404,7 +5433,24 @@ rounds	packages/rounds/tests/test_queue_batch.py	"members": [{"round": ROUND, "s
 rounds	packages/rounds/tests/test_queue_carry.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_carry.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
 rounds	packages/rounds/tests/test_queue_carry.py	landed = {"event": queue_file.LANDED, "round": ROUND, "stage": "B1", "tip": "t" * 40,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	"members": [{"round": "r", "stage": "B1", "tip": "t1"}], "candidate": "c1"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	"members": [{"round": "r", "stage": "B2", "tip": "t2"}], "candidate": "c2"},	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	event["groups"] = [{"members": [{"round": n, "stage": s,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": kind, "at": AT, "round": name, "stage": stage,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.HOLD, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.JOIN, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.RELEASED, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	events.append({"event": queue_file.URGENT, "at": AT, "round": name,	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	key = (event.get("round"), event.get("stage"))	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	members = [{"round": n, "stage": s, "tip": tips[(n, s)]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	members=tuple((str(one["round"]), str(one["stage"]), str(one["tip"]))	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	name=str(event.get("round")), stage=str(event.get("stage")),	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	{"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B1",	keep	round	round
+rounds	packages/rounds/tests/test_queue_fold.py	{"event": queue_file.JOIN, "at": AT, "round": "r", "stage": "B2",	keep	round	round
 rounds	packages/rounds/tests/test_queue_join.py	"members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	assert [one["round"] for one in queue_file.read(REPO).events] == [	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	assert [one["round"] for one in queue_file.read(REPO).events] == ["round-a"]	keep	round	round
+rounds	packages/rounds/tests/test_queue_kept.py	return {"event": queue_file.JOIN, "at": AT, "round": name, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]},	keep	round	round
@@ -6598,11 +6644,14 @@ turns	packages/turns/src/moxi_turns/__init__.py	d.wait_started(timeout)  # Start
 turns	packages/turns/src/moxi_turns/__init__.py	e = s.environ(names)   # {name: value | None}: the session's own environment, read	use	environ	env
 turns	packages/turns/src/moxi_turns/__init__.py	r = s.command("clear" | "exit" | "compact", *, if_turn_number=None, timeout=None,	use	timeout=None	timeout_s=None
 turns	packages/turns/src/moxi_turns/__init__.py	s = turns.wait_ready(session_id="…", timeout=30)   # or pid=: found, and its Ready seen	use	timeout=30	timeout_s=30
+turns	packages/turns/src/moxi_turns/acp/host.py	if self._sessions.close and self.session_id and self._conn and not self._conn.closed:	keep	closed	closed
+turns	packages/turns/src/moxi_turns/acp/host.py	self.can = frozenset({"agents", "deliver", "environ", "exit", "keep",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ClaudeHarness	name	expired	on_expired
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.refused(delivery, "idle")	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.refused(w.delivery, reason if reason in leg.GATE_CODES	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.refused(w.delivery, reason)	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	ep.steered(delivery)	use	steered	on_steered
+turns	packages/turns/src/moxi_turns/claude_endpoint.py	self._closing.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	self.ended.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	self.session_known.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	slot[0].set()	keep	set	set
@@ -6762,13 +6811,15 @@ turns	packages/turns/src/moxi_turns/opencode.py	outcome_of	kwonly	errored	errore
 turns	packages/turns/src/moxi_turns/opencode.py	self._changed = threading.Condition(self._lock)	keep	_changed	_changed
 turns	packages/turns/src/moxi_turns/opencode.py	self._changed.notify_all()	keep	_changed	_changed
 turns	packages/turns/src/moxi_turns/opencode.py	self._changed.wait(WAIT_STEP)	keep	_changed	_changed
+turns	packages/turns/src/moxi_turns/opencode.py	self._stop.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, "busy-turn")	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, "gone")	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, "unsupported")     # the server turned the post down	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(d.id, reason)	use	refused	on_refused
 turns	packages/turns/src/moxi_turns/opencode.py	self.endpoint.refused(delivery.id, "unsupported")	use	refused	on_refused
+turns	packages/turns/src/moxi_turns/opencode.py	self.started.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/opencode.py	threading.Thread(target=self.endpoint.gone, args=(reason,), daemon=True,	use	gone	on_gone
-turns	packages/turns/src/moxi_turns/opencode.py	can = frozenset({"deliver", "only-if-idle", "compact", "agents", "environ", "keep"})	keep	environ	environ
+turns	packages/turns/src/moxi_turns/opencode.py	"environ",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/opencode_server.py	EventStream._read	name	e	exc
 turns	packages/turns/src/moxi_turns/opencode_server.py	EventStream.start	name	e	exc
 turns	packages/turns/src/moxi_turns/opencode_server.py	Http.connect	name	e	exc
@@ -6801,12 +6852,13 @@ turns	packages/turns/src/moxi_turns/protocol.py	sweep	name	directory	endpoint_di
 turns	packages/turns/src/moxi_turns/protocol.py	v1_hello	name	directory	endpoint_dir
 turns	packages/turns/src/moxi_turns/results.py	#: The most names one `environ` call may ask.	keep	environ	environ
 turns	packages/turns/src/moxi_turns/results.py	#: limits). `mcp-token`: the Codex host's `mcp.reload`. `environ`: the `environ` method.	keep	environ	environ
+turns	packages/turns/src/moxi_turns/results.py	"environ",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/results.py	-	name	ENVIRON_MAX_NAMES	ENV_MAX_NAMES
 turns	packages/turns/src/moxi_turns/results.py	Agents.busy	name	shells	include_shells
 turns	packages/turns/src/moxi_turns/results.py	LOST_EXPIRED = "expired"	keep	expired	expired
 turns	packages/turns/src/moxi_turns/results.py	after `compact`, None. `shells` reports the stop of a command given `stop_shells`, and	keep	shells	shells
 turns	packages/turns/src/moxi_turns/results.py	tells the endpoint's own two apart: True for `untied` and `expired`, where the	keep	expired	expired
-turns	packages/turns/src/moxi_turns/results.py	"mcp-token", "environ", "fork", "keep", "stale-agents")	keep	environ	environ
+turns	packages/turns/src/moxi_turns/results.py	"mcp-token", "environ", "fork", "keep", "stale-agents", "interactions",	keep	environ	environ
 turns	packages/turns/src/moxi_turns/rpc.py	"environ": self._env,	keep	environ	environ
 turns	packages/turns/src/moxi_turns/rpc.py	#: A name `environ` may ask: an environment variable's name.	keep	environ	environ
 turns	packages/turns/src/moxi_turns/rpc.py	Rpc	name	_environ	_env
@@ -6902,6 +6954,7 @@ turns	packages/turns/tests/test_commands.py	t, out = in_thread(lambda: s.command
 turns	packages/turns/tests/test_commands.py	t, out = in_thread(lambda: s.command("compact", timeout=3))	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_contract.py	"environ": ("environ", {"values"}),	keep	environ	environ
 turns	packages/turns/tests/test_contract.py	"environ": (True, True, True),	keep	environ	environ
+turns	packages/turns/tests/test_contract.py	"environ": ("yes",) * 7,	keep	environ	environ
 turns	packages/turns/tests/test_contract.py	"timeout_ms": 0}, timeout=5)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_contract.py	("environ", {"names": "HOME"}),	keep	HOME	HOME
 turns	packages/turns/tests/test_contract.py	("environ", {"names": "HOME"}),	keep	environ	environ
@@ -7017,9 +7070,10 @@ turns	packages/turns/tests/test_opencode_host.py	assert s.command("compact", tim
 turns	packages/turns/tests/test_opencode_host.py	assert s.command("compact", timeout=10) == Refused("rate")	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_opencode_host.py	assert s.command("compact", timeout=10) == Refused("unsupported")	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_opencode_host.py	host.make	kwonly	auto	auto
+turns	packages/turns/tests/test_opencode_host.py	release.set()	keep	set	set
 turns	packages/turns/tests/test_opencode_host.py	result = s.command("compact", timeout=10)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_opencode_host.py	world.fake.compacted(h.session_id)	keep	compacted	compacted
-turns	packages/turns/tests/test_opencode_host.py	"environ", "keep"})	keep	environ	environ
+turns	packages/turns/tests/test_opencode_host.py	"environ",	keep	environ	environ
 turns	packages/turns/tests/test_shipped_guards.py	assert REMOVAL.calls == {"claude": ("Bash",)} and REMOVAL.who == "any"	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	assert verdict(removal.judge(call_for(command))) == ("pass" if "R" in text else "T")	keep	R	R
 turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",)}, "any", ("prompts",), "deny", "guards.question_mode")	keep	any	any
@@ -7897,6 +7951,7 @@ launcher	packages/launcher/src/moxi_launcher/target.py	names, or by a replacemen
 launcher	packages/launcher/src/moxi_launcher/target.py	parent is refused `changed`, with `reclaim_pending` set when the held endpoint is gone,	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/wake.py	__all__ = ["CALLS", "GUARD_ID", "Live", "Looked", "MATCH", "NAME", "Proc", "Procs",	keep	NAME	NAME
 launcher	packages/launcher/tests/test_defaults.py	assert change("effort", "set", "high", here) == (True, [])	keep	set	set
+launcher	packages/launcher/tests/test_defaults.py	change("extra_flags", "set", '["build it"]', ALL)	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	change("keep_warm", "set", "off", here)	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	change("recycle_at_limit", "set", "relaunch", only("turns", "usage", "slots"))	keep	set	set
 launcher	packages/launcher/tests/test_defaults.py	assert change("effort", "set", "low") == (True, [])	keep	set	set
@@ -7976,6 +8031,7 @@ rounds	packages/rounds/src/moxi_rounds/watching.py	__all__ = ["NAME", "SWITCH", 
 launcher	packages/launcher/src/moxi_launcher/cachetimers.py	__all__ = ["COMPACT_BEFORE_EXPIRY", "JOB", "KEEP_WARM", "TIMERS"]	keep	KEEP_WARM	KEEP_WARM
 launcher	packages/launcher/src/moxi_launcher/recycle.py	its end), or `unconfirmed` or `error` after its `compact` event (bound at that event	keep	error	error
 launcher	packages/launcher/src/moxi_launcher/recycle.py	"""End `run` `error` on the fault `exc`; raise it again unless it is an `Exception`."""	keep	error	error
+launcher	packages/launcher/src/moxi_launcher/recycle.py	CHANGED = "changed"	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/store.py	`compact` event may have compacted, so it ends `error`, and that event bounds it as a	keep	error	error
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", *argv)	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", *argv, "--json")	keep	set	set
@@ -8005,6 +8061,7 @@ launcher	packages/launcher/src/moxi_launcher/compose/common.py	caller's terminal
 launcher	packages/launcher/src/moxi_launcher/job.py	A find that is not live, refused `changed` with the reclaim pending, or `unclaimed`	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/job.py	"""The pid of the endpoint a `changed` refusal names as serving the session, or None."""	keep	changed	changed
 launcher	packages/launcher/tests/test_relaunch_job.py	# finds are refused `changed`, the reclaim pending.	keep	changed	changed
+launcher	packages/launcher/tests/test_relaunch_job.py	self.was_read.set()	keep	set	set
 launcher	packages/launcher/tests/test_replay.py	assert common.base_env({"HOME": "/h", BUS: "unix:path=/run/user/7/bus"},	keep	HOME	HOME
 launcher	packages/launcher/tests/test_replay.py	is_windows=False) == {"HOME": "/h", BUS: "unix:path=/run/user/7/bus"}	keep	HOME	HOME
 launcher	packages/launcher/tests/test_replay.py	assert common.base_env({"HOME": "/h"}, is_windows=False) == {"HOME": "/h"}	keep	HOME	HOME
@@ -8060,6 +8117,8 @@ publishing	packages/publishing/tests/test_list.py	assert set(mine["pieces"]) == 
 rounds	packages/rounds/src/moxi_rounds/board.py	"""A ruling as a record gives it: its `id`, its sentence, its pointer (`record`),	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/board.py	return {"id": ruling.id, "text": ruling.text or ruling.rules, "record": ruling.record,	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name and waits.is_job(one["id"])))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/board.py	return {"repo": planned.repo, "round": planned.round, "after": list(planned.after),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/board.py	return {"repo": None, "round": None, "after": [], "needs": [], "waits": []}	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/corrections.py	"KINDS", "kind_of", "item_of", "stands", "live", "find", "newest_replacing",	keep	find	find
 rounds	packages/rounds/src/moxi_rounds/page.py	RULING = lb.Out("table", nullable=True, items={	keep	nullable	nullable
 rounds	packages/rounds/src/moxi_rounds/page.py	SINCE = lb.Out("table", nullable=True, items={	keep	nullable	nullable
@@ -8507,6 +8566,31 @@ rounds	packages/rounds/src/moxi_rounds/connector.py	"round": {"type": "string", 
 rounds	packages/rounds/src/moxi_rounds/connector.py	else one.get("round") or one.get("project") or "")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/connector.py	round_name = args.get("round")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/connector.py	holder = one.get("round")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/render_step.py	"""What a run's index must say: the `round` and `stage`, the commit it ran at	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/render_step.py	"tip": found.tip, "exit_code": code, "folder": places.contract_home(shots_dir),	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/render_step.py	`folder`; and `render.ran` is appended (`shot_at`, the argv, `T`, the exit code,	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/render_step.py	fields = {**check_line.me(), "round": name, "stage": stage, "step": RENDER,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/render_step.py	for key in ("round", "stage", "head", "since", "at")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/render_step.py	if event.get(SHOT_AT) == AT_TIP and made_set(event) and event.get("folder"):	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/render_step.py	place = Path(places.expand_home(str(event["folder"]))).resolve()	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/render_step.py	shots_dir = Path(places.expand_home(str(one["folder"])))	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/render_step.py	{**data, "folder": places.contract_home(shots_dir)}, indent=2) + "\n",	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/connector.py	"status": {"type": "string", "enum": ["open", "closed"], "default": "open",	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/connector.py	"round": {"type": "string", "minLength": 1, "description":	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	"required": ["round"],	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	"shown_at": _STR, "status": {"type": "string", "enum": ["open", "closed"]},	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/connector.py	"id": _STR, "repo": _NULL_STR, "branch": _NULL_STR, "round": _NULL_STR,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	"required": ["id", "repo", "branch", "round", "after", "after_more", "done", "build",	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	head = f"{_plural(count, 'round')} {verb} {where}{asked}"	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	child = stage.get("round") is not None	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	"round": _redacted(stage.get("round"), redact, chars=60) if child else None,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	what = (f"the round {row['round']}" if row["round"] is not None	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	"closed": len(every_decision) - len(open_decisions)},	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/connector.py	f"{ruled['lead']} the lead's, {ruled['closed']} closed). Rulings "	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/connector.py	found = listing.rounds(project, ended=status == "closed", refresh=False,	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/connector.py	if status == "closed":	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/connector.py	asked = str(args.get("round") or "")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	item = {**one, "round": name, "project": found.get("project"),	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	ITEM_KEYS = {"project", "round", "id", "text", "at", "kind", "blocks", "options",	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	"waits": [{"round": A, "id": "B1.W1", "text": "Choose a name", "at": T2},	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	{"round": C, "id": "B1.W2", "text": "Approve access", "at": T3},	keep	round	round
@@ -8521,6 +8605,27 @@ rounds	packages/rounds/tests/test_connector_open_questions.py	return {"project":
 rounds	packages/rounds/tests/test_connector_open_questions.py	return {"project": holder.partition("/")[0], "round": holder, "id": key,	keep	round	round
 rounds	packages/rounds/tests/test_connector_open_questions.py	({"round": B}, ["Q2", "B1.M1", "B1.W1"]),	keep	round	round
 rounds	packages/rounds/tests/test_connector_open_questions.py	"on": A, "folder": None})["plan"]	keep	folder	folder
+rounds	packages/rounds/tests/test_connector_rounds.py	assert all("folder" not in row for row in value["rows"])	keep	folder	folder
+rounds	packages/rounds/tests/test_connector_rounds.py	result, _fields = listed({"status": "closed"})	keep	closed	closed
+rounds	packages/rounds/tests/test_connector_rounds.py	log.append(path, "stage.declared", {"id": "B9", "round": "proj-a/child-round",	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	result, fields = shown({"round": A})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	assert fields["round"] == A and fields["part"] == "summary"	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	result, _fields = shown({"round": "proj-a/d-round"})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	result, _fields = shown({"round": A, "part": part, "skip": skip, "limit": 20})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	q, _fields = call(provider(), connector.TOOL, {"round": A})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	result, _fields = shown({"round": A, "part": "questions"})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	{"id": "B1", "round": "proj-a/child-round", "after": []}, by="planner")	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	rulings, _fields = shown({"round": A, "part": "rulings"})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	stages, _fields = shown({"round": A, "part": "stages"})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	assert stage["round"] == "proj-a/child-round" and stage["repo"] is None	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	result, _fields = shown({"round": "  B Round "})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	result, _fields = shown({"round": asked})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	result, _fields = shown({"round": "a-round"})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	result, _fields = shown({"round": A})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	every += [shown({"round": A, "part": part}, secrets=lambda: masked)[0]	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	shown_result, _fields = shown({"round": A}, secrets=broken)	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	shown({"round": A, "part": part})	keep	round	round
+rounds	packages/rounds/tests/test_connector_rounds.py	shown({"round": A})	keep	round	round
 connector	packages/connector/src/moxi_connector/provider.py	or any(not ch.isprintable() for ch in note)):	keep	any	any
 connector	packages/connector/src/moxi_connector/startup.py	unscanned=counts["unscanned"], chars=len(text), notes=len(notes),	keep	notes	notes
 connector	packages/connector/src/moxi_connector/startup.py	SESSION_STATES = ("recorded", "refused", "not-taken")	keep	refused	refused
@@ -8528,16 +8633,29 @@ connector	packages/connector/src/moxi_connector/startup.py	session_state = "refu
 connector	packages/connector/tests/test_startup.py	assert [r["session"] for r in logged] == ["recorded", "refused"]	keep	refused	refused
 connector	packages/connector/tests/test_startup.py	assert ctx.fields["session"] == "refused"	keep	refused	refused
 connector	packages/connector/tests/test_startup.py	gate.set()	keep	set	set
+comms	packages/comms/src/moxi_comms/chat_address.py	"lost": None, "kept": None, "refused": None, "alert": None, "alerted": []}	keep	refused	refused
+comms	packages/comms/src/moxi_comms/chat_address.py	"refused": None, "alert": None, "alerted": []}	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	* `stale`, null, or `{"at": ..., "reason": ...}` once a ring found the session gone;	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	doc["refused"] = None	keep	refused	refused
+comms	packages/comms/src/moxi_comms/chat_address.py	doc["refused"] = gone	keep	refused	refused
+comms	packages/comms/src/moxi_comms/chat_address.py	doc["refused"] = {"session": old.get("session"),	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	given and clears `stale`; an id for another session also sets `changed_at`. When the file	keep	stale	stale
 comms	packages/comms/src/moxi_comms/chat_address.py	ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale")	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	if same_session((doc.get("refused") or {}).get("session"), doc.get("session")):	keep	refused	refused
+comms	packages/comms/src/moxi_comms/chat_address.py	if stale and not doc["refused"]:            # a file from before `refused`	keep	refused	refused
+comms	packages/comms/src/moxi_comms/chat_address.py	kept, refused = doc["kept"], doc["refused"]	keep	refused	refused
+comms	packages/comms/src/moxi_comms/chat_address.py	one that hasn't yet; `refused`, the last id refused as archived or not found; `alert`,	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 comms	packages/comms/src/moxi_comms/chat_address.py	doc.update(identity=identity, session=session, at=at, stale=None,	keep	at	at
 comms	packages/comms/src/moxi_comms/chat_address.py	doc.update(identity=identity, session=session, at=at, stale=None,	keep	stale	stale
 comms	packages/comms/src/moxi_comms/chat_address.py	stale = doc.get("stale")	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	worked, kept, refused = _worked(doc), doc.get("kept"), doc.get("refused")	keep	refused	refused
 comms	packages/comms/tests/test_chat_address.py	assert (doc["identity"], doc["session"], doc["stale"]) == (ME, A, None)	keep	stale	stale
 comms	packages/comms/tests/test_chat_address.py	address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 5),	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	assert (doc["wake"], doc["kept"], doc["refused"], doc["alert"]) == (	keep	refused	refused
+comms	packages/comms/tests/test_chat_address.py	assert address.same_session(doc["refused"]["session"], B)	keep	refused	refused
 comms	packages/comms/tests/test_chat_address.py	assert doc["stale"] is None	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	assert state(doc) == "works" and doc["refused"] is None	keep	refused	refused
 comms	packages/comms/tests/test_chat_address.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 comms	packages/comms/tests/test_chat_address.py	assert proc.wait(timeout=60) == 0	keep	timeout	timeout
 comms	packages/comms/tests/test_chat_address.py	address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 90),	keep	stale	stale
@@ -8552,10 +8670,14 @@ comms	packages/comms/src/moxi_comms/ring.py	return REFUSED_CLASS, lines[0] if li
 comms	packages/comms/src/moxi_comms/connector/ringer.py	self.link.settle(digest, handled=cls == ACCEPTED)	keep	handled	handled
 comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "Session not found: x"}, "refused", False, ("refused", 1)),	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "not signed in"}, "refused", False, ("refused", 1)),	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"1": {"state": "refused", "tries": 2,	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert states() == {"1": ("refused", 2)}	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states()["1"] == ("refused", 1) and d["fails"] == 1	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"2": {"state": "refused", "tries": 1,	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states() == {"2": ("refused", 1)}	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	"2": {"state": "refused", "tries": 2, "seq": 2}}})	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert wake() == "stale" and "refused" in address.wake_line(ME)	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert wake() == "stale" and states() == {"1": ("refused", 1)}	keep	refused	refused
 comms	packages/comms/tests/test_ring_rig.py	tools = tools_mod.Tools(link, result=Result, on_refused=Result.refused,	keep	refused	refused
 comms	packages/comms/tests/test_ring_rig.py	], ids=["accepted", "not-found", "refused", "timeout", "no-answer", "raised", "abort"])	keep	refused	refused
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "show", "check", "set", "remove")	keep	set	set
@@ -8860,6 +8982,7 @@ cloud	packages/cloud/src/moxi_cloud/repos.py	if op != "set" and not file.exists(
 cloud	packages/cloud/src/moxi_cloud/repos.py	if op == "set":	keep	set	set
 cloud	packages/cloud/tests/test_doctor.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
 cloud	packages/cloud/tests/test_doctor.py	config.change_table("cloud", "repos.acme/web", "set",	keep	set	set
+cloud	packages/cloud/tests/test_fire.py	_Handler.leave.set()	keep	set	set
 cloud	packages/cloud/tests/test_script.py	config.change_table("cloud", "repos.acme/api", "set",	keep	set	set
 cloud	packages/cloud/tests/test_script.py	env = {"PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "HOME": str(home)}	keep	HOME	HOME
 cloud	packages/cloud/tests/test_settings.py	config.change_table("cloud", 'repos.acme/api', "set",	keep	set	set
@@ -8989,10 +9112,33 @@ launcher	packages/launcher/src/moxi_launcher/queue_foreground.py	__all__ = ["CAL
 launcher	packages/launcher/tests/test_queued_check.py	assert added.settings["one_per"] == "folder"	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	said = {"round": found.name, "stage": stage, "due": False, "reason": None,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	return (fields.get("round") == name and fields.get("stage") == stage	keep	round	round
+rounds	packages/rounds/tests/test_render_step.py	("round", "its round is"),	keep	round	round
+rounds	packages/rounds/tests/test_render_step.py	@pytest.mark.parametrize("whole", [False, True], ids=["build", "round"])	keep	round	round
+rounds	packages/rounds/tests/test_render_step.py	assert Path(copied["folder"]).expanduser() == rendered.shots_dir	keep	folder	folder
+rounds	packages/rounds/tests/test_render_step.py	said = next_step._group_lines({"round": ROUND, "flow": "fix"}, group)	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	assert found == {"round": ROUND, "stage": "B1", "due": True, "reason": None,	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	other = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B2",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	ticket = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	check_line.write_holder(lock, {**check_line.me(), "round": ROUND, "stage": "B1",	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": entry["round"].partition("/")[0], "round": entry["round"],	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name and waits.is_job(one["id"])),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/board.py	if one.get("round") == name))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/listing.py	the `round` that holds it, its id, its body, what it waits on (`asks`) and `how`	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/listing.py	return {"round": self.round, "id": self.id, **dict(self.body), "asks": self.asks,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/listing.py	lines += [f"  {row.round} {row.id}: {said}",	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/listing.py	holder = row.round if key in ("waits", "switches") else row.holder	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "id": TEXT, "key": _s(), "what": _s("scrub"), "how": _s("scrub"),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	holder = "round" if what in (board.WAIT, board.SWITCH) else "holder"	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"builds": [{"round": A}], "switches": [],	keep	round	round
+rounds	packages/rounds/tests/test_page.py	calls += [{"what": "switch", "round": one["round"], "id": one["id"]}	keep	round	round
+rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "switch", "round": BUSY, "id": "N1"}))	keep	round	round
+rounds	packages/rounds/tests/test_page.py	assert (item["round"], item["id"], item["asks"], item["due"]) == (	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	assert [(one["round"], one["id"], one["asks"], one["due"]) for one in waits] == [	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	"project": "proj-a", "round": A, "id": "N2",	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	return {"project": holder.partition("/")[0], "round": holder, "id": key,	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	by_round = answer(items, {"round": B}).structured	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	assert "yours to do" in answer(items, {"round": B}).text	keep	round	round
+rounds	packages/rounds/tests/test_switch_surfaces.py	waiting = {"switches": [{"round": A, "id": "N1"}, {"round": B, "id": "N2"}]}	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/queue_ci.py	self._done.set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/queue_ci.py	self._stop.set()	keep	set	set
 rounds	packages/rounds/tests/test_lander.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
@@ -9005,3 +9151,19 @@ turns	packages/turns/src/moxi_turns/pi_endpoint.py	__all__ = ["NAME", "EXTENSION
 turns	packages/turns/tests/test_pi_endpoint.py	status, _ = post(runner.mod_sock, leg.PATH_HOLD, {"hold": "any"})	keep	any	any
 turns	packages/turns/tests/test_pi_extension.py	JUDGE = {"id": "t.judge", "calls": ["bash"], "who": "any", "match": {"command": "danger"},	keep	any	any
 turns	packages/turns/tests/test_pi_extension.py	NO_WRITES = {"id": "t.nowrite", "calls": ["write"], "who": "any", "match": None,	keep	any	any
+rounds	packages/rounds/src/moxi_rounds/step_scratch.py	return {"round": self.name, "step": self.step, "state": self.state,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_scratch.py	return FOREIGN, f"its marker names {marker.round} {marker.step}, not this step"	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/sweeping.py	return {"round": self.name, "step": str(self.commissioned.get("step"))}	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/sweeping.py	of = f"the {called} of {names['round']} {names['step']}"	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert first["state"] == "open" and first["round"] == ROUND	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert step_left[0].candidate.names() == {"round": ROUND, "step": "verify-design"}	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/places.py	_STEP_FIELDS = ("round", "step", "host", "at")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/places.py	"""What a step marker names: the `round`, its `step`, the `host` it was made on and	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/removal.py	return Kept(place, "A4", f"its marker names {marker.round} {marker.step}, "	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert all(one["round"] == ROUND and one["kind"] == "step" for one in renamed)	keep	round	round
+rounds	packages/rounds/tests/test_step_scratch.py	assert one["round"] == ROUND and one["kind"] == "step" and one["gone"] is True	keep	round	round
+turns	packages/turns/src/moxi_turns/acp/host.py	state="closed")	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	assert item["state"] == "closed" and item["interaction"]["how"] == "answered"	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	self.closed = 0	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	self.closed += 1	keep	closed	closed
+turns	packages/turns/tests/test_acp_chat.py	until(lambda: found.closed == 1)	keep	closed	closed

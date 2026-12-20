@@ -12,6 +12,7 @@ write the preset; `Cancel` leaves it; a refusal sits under the row it names; a
 table that changed on disk is answered with `Reopen`. Opening the sheet closes
 Options, and the reverse. On a narrow page the sheet fills the screen. The sheet has
 the focus from the moment it opens, so Escape closes it while its form is still read.
+A names line that arrives after the Name field took the focus leaves the caret there.
 """
 
 from __future__ import annotations
@@ -359,6 +360,7 @@ def test_a_refusal_sits_under_its_row_and_a_changed_table_offers_reopen(page, pr
 
 
 def test_e_edits_the_active_preset_and_any_other_e_is_typed(page):
+    page.route(AGENT_NAMES, answer_names)
     piece = kit.open_home(page)
     menu = open_palette(piece, "project")
     find = menu.locator(".find")
@@ -384,7 +386,52 @@ def test_e_edits_the_active_preset_and_any_other_e_is_typed(page):
     sheet = piece.locator("[data-sheet]")
     expect(sheet.locator(".ph b")).to_have_text("Project preset proj-a")
     expect(menu).to_have_count(0)
+    expect(sheet.locator('[data-row="names"]')).to_be_visible()
     expect(piece.locator("[data-sheet]:focus-within")).to_have_count(1)
+    page.keyboard.press("Escape")
+    expect(sheet).to_have_count(0)
+
+
+class HeldSheetNames:
+    """Holds the sheet's names read (one with a `project` query) from the moment it is
+    made until `release`; every other names read is answered at once."""
+
+    def __init__(self, page):
+        self.page = page
+        self.held = []
+        self.holding = True
+        page.route(AGENT_NAMES, self.answer)
+
+    def answer(self, route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        if self.holding and "project" in query:
+            self.held.append(route)
+        else:
+            answer_names(route)
+
+    def release(self):
+        self.holding = False
+        for route in self.held:
+            answer_names(route)
+        self.held.clear()
+        self.page.unroute(AGENT_NAMES, self.answer)
+
+
+def test_the_sheet_keeps_the_caret_in_name_when_its_names_line_arrives_late(page):
+    held = HeldSheetNames(page)
+    piece = kit.open_home(page)
+    menu = open_palette(piece, "project")
+    menu.locator(".find").press("ArrowDown")
+    expect(menu.locator(".pr.act")).to_have_attribute("data-preset", "project:proj-a")
+    menu.locator(".find").press("e")
+    sheet = piece.locator("[data-sheet]")
+    expect(sheet.locator(".ph b")).to_have_text("Project preset proj-a")
+    expect(menu).to_have_count(0)
+    name = sheet.locator('[data-row="name"] input')
+    expect(name).to_be_focused()
+    held.release()
+    expect(sheet.locator('[data-row="names"]')).to_be_visible()
+    expect(name).to_be_focused()
     page.keyboard.press("Escape")
     expect(sheet).to_have_count(0)
 

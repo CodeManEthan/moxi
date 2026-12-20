@@ -42,7 +42,8 @@ def test_a_row_needing_two_modules_names_the_one_missing(readable):
     assert row.unoffered(without("cache"), "claude")[0] == "keep_warm needs cache"
 
 
-def test_the_cache_rows_are_offered_for_claude_only(readable):
+def test_the_cache_rows_are_offered_for_claude_only(readable, monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude",))
     assert "keep_warm" in catalog.offered("claude", everything)
     assert "keep_warm" not in catalog.offered("codex", everything)
     assert "recycle_on_expiry" not in catalog.offered("codex", everything)
@@ -178,10 +179,10 @@ def test_a_keep_warm_launch_has_its_identity_line():
 @pytest.mark.parametrize("name, flag, value", [
     ("subconscious", "--subconscious", "automatic"),
     ("subconscious_route", "--subconscious-route", "subagent")])
-def test_the_subconscious_rows_are_retired_with_a_pointer_to_the_child_preset(
-        name, flag, value):
+def test_the_subconscious_rows_are_retired_with_a_user_preset_remedy(name, flag, value):
     row = catalog.launcher()[name]
-    assert row.retired and "child.subconscious" in row.retired and not row.settable
+    assert row.retired and "child preset of your own" in row.retired and not row.settable
+    assert "child.subconscious" not in row.retired
     with pytest.raises(catalog.Retired) as caught:
         catalog.parse([flag, value], "claude", available=everything)
     assert caught.value.code == "retired" and caught.value.hint == row.retired

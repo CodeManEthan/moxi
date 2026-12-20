@@ -22,8 +22,8 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from test_browser_list import env_of, open_list, sid, tid
-from test_browser_running import T, LauncherStub, launch, launched_row, seed
+from test_browser_list import clock_pattern, env_of, in_zone, open_list, sid, tid
+from test_browser_running import LauncherStub, launch, launched_row, seed
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -104,6 +104,8 @@ class TurnsStub:
 def full_shell(ui_shells, tmp_path_factory):
     """A shell with every installed module, over the sessions `seed` writes."""
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("live-full")))
+    # Times are shown in the zone the shell's time setting names.
+    in_zone(shell)
     seed(shell.env)
     return shell
 
@@ -118,8 +120,8 @@ LAUNCHES = [launch("r-1", sid(1), "planner"), launch("r-2", sid(2), "builder-1",
             launch("r-3", tid(1), "codex-run", harness="codex", slot="5"), launch("r-4", None, "fresh", slot="6", said=None)]
 
 
-def test_running_rows_say_their_state_what_is_busy_and_their_trouble(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_running_rows_say_their_state_what_is_busy_and_their_trouble(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell).pages[0]
     TurnsStub(page, [
         live("claude-a", sid(1), agents=[agent("a1", "subagent", description="Check the plan"),
                                          agent("a2", "subagent", "done")]),
@@ -149,24 +151,26 @@ def test_running_rows_say_their_state_what_is_busy_and_their_trouble(full_shell,
     opened = working.locator('[data-part="opened"]')
     # The turn opened five minutes ago: just after midnight that was yesterday.
     expect(opened.locator('[data-line="now"]')).to_have_text(
-        re.compile(rf"^Now\s*working on turn 9 since (?:yesterday )?{T}$"))
+        re.compile(rf"^Now\s*working on turn 9 since (?:yesterday )?{clock_pattern(ui_times)}$"))
     expect(opened.locator('[data-line="agent"]')).to_have_text(
         [re.compile(r"Check the plan · subagent ·\s*running"), re.compile(r"^subagent ·\s*done$")])
     expect(opened.locator('[data-line="prompt-box"]')).to_have_text(re.compile(r"^Prompt box\s*empty$"))
+    ui_times.check(view)
 
 
-def test_after_a_heavy_lead_turns_words_come_second(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_after_a_heavy_lead_turns_words_come_second(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell).pages[0]
     TurnsStub(page, [live("claude-a", sid(1), turn_open=False, agents=[agent("s1", "shell")])])
     LauncherStub(page, [launch("r-1", sid(1), "builder-1", waits=2)])
     row = launched_row(open_list(page), "r-1")
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row).to_have_attribute("lead-heavy", "")
     expect(row).to_have_attribute("lead-more", "1 shell running")
+    ui_times.check(row)
 
 
-def test_when_turns_cant_be_read_each_launch_with_a_session_says_so(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_when_turns_cant_be_read_each_launch_with_a_session_says_so(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell).pages[0]
     stub = TurnsStub(page, [])
     stub.status = 502
     LauncherStub(page, LAUNCHES)
@@ -174,10 +178,11 @@ def test_when_turns_cant_be_read_each_launch_with_a_session_says_so(full_shell, 
     expect(launched_row(view, "r-1")).to_have_attribute(
         "note", "Moxi can't read its live state: turns' page server answered 502")
     expect(launched_row(view, "r-4")).not_to_have_attribute("note", re.compile(""))
+    ui_times.check(view)
 
 
-def test_live_sessions_leaves_the_band_and_the_list_links_it(full_shell, ui_contexts):
-    page = ui_contexts(full_shell).pages[0]
+def test_live_sessions_leaves_the_band_and_the_list_links_it(full_shell, ui_contexts, ui_times):
+    page = ui_times.context(full_shell).pages[0]
     TurnsStub(page, [])
     LauncherStub(page, [])
     view = open_list(page)
@@ -187,6 +192,7 @@ def test_live_sessions_leaves_the_band_and_the_list_links_it(full_shell, ui_cont
     link = filters.get_by_role("link", name="Live sessions")
     expect(link).to_have_attribute("href", "/m/turns/")
     expect(filters.locator(".n")).to_have_text(re.compile(r"^Live sessions\s*·\s*\d+ sessions$"))
+    ui_times.check(view)
     link.click()
     expect(page).to_have_url(re.compile(r"/m/turns/$"))
     expect(page.locator("#moxi-panel > moxi-turns-page")).to_be_attached()
@@ -200,13 +206,14 @@ def unlisted_shell(ui_shells, tmp_path_factory):
     return ui_shells(**env_of(tmp_path_factory.mktemp("live-unlisted")))
 
 
-def test_with_a_launch_running_and_no_session_listed_the_link_stands_alone(unlisted_shell, ui_contexts):
-    page = ui_contexts(unlisted_shell).pages[0]
+def test_with_a_launch_running_and_no_session_listed_the_link_stands_alone(unlisted_shell, ui_contexts, ui_times):
+    page = ui_times.context(unlisted_shell).pages[0]
     TurnsStub(page, [])
     LauncherStub(page, [launch("r-1", sid(1), "planner")])
     view = open_list(page)
     expect(launched_row(view, "r-1")).to_have_attribute("name", "planner")
     expect(view.locator('[data-part="filters"]')).to_have_count(0)
+    ui_times.check(view)
     link = view.locator('[data-line="turns"]').get_by_role("link", name="Live sessions")
     expect(link).to_have_attribute("href", "/m/turns/")
     link.click()
@@ -217,12 +224,13 @@ def test_with_a_launch_running_and_no_session_listed_the_link_stands_alone(unlis
 def no_turns_shell(ui_shells, tmp_path_factory):
     """A shell with every installed module but turns."""
     shell = ui_shells(leave_out=["turns"], **env_of(tmp_path_factory.mktemp("live-no-turns")))
+    in_zone(shell)
     seed(shell.env)
     return shell
 
 
-def test_without_turns_nothing_of_it_is_drawn_and_turns_is_never_read(no_turns_shell, ui_contexts):
-    page = ui_contexts(no_turns_shell).pages[0]
+def test_without_turns_nothing_of_it_is_drawn_and_turns_is_never_read(no_turns_shell, ui_contexts, ui_times):
+    page = ui_times.context(no_turns_shell).pages[0]
     assert page.evaluate("async () => (await import('/m/ui/client.js')).installed('turns')") is False
     reads: list[str] = []
     page.on("request", lambda request: reads.append(request.url) if "/m/turns/" in request.url else None)
@@ -238,6 +246,7 @@ def test_without_turns_nothing_of_it_is_drawn_and_turns_is_never_read(no_turns_s
     opened = row.locator('[data-part="opened"]')
     expect(opened.locator('[data-line="session"]')).to_be_visible()
     expect(opened.locator('[data-line="now"], [data-line="agents"], [data-line="prompt-box"]')).to_have_count(0)
+    ui_times.check(view)
     assert reads == [], reads
 
 

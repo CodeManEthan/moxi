@@ -19,6 +19,7 @@ import textwrap
 import time
 
 import pytest
+from claim_kit import wait_for_claim
 from conftest import LAUNCHES, UNIX_SOCKETS, WrapperHandle, wait_until
 
 import bind_kit
@@ -91,7 +92,7 @@ def test_the_launch_forks_a_bound_adapter_before_claude_and_it_ends_with_claude(
         assert b is not None, "bound before claude started"
         assert b.endpoint is False, "the session has no turns endpoint"
         assert b.session_id == SID, "the adapter states the named id from its bind"
-        record = claimfile.read(SID)
+        record = wait_for_claim(SID)
         assert [r["pid"] for r in record["roots"]] == [pid], "claude is the claim's root"
         sock = paths.claim_socket(SID)
         assert sock.is_socket() and record["socket"] == str(sock)
@@ -201,7 +202,8 @@ def test_on_windows_the_wrapper_starts_claude_through_its_cmd_shim_and_waits(
         # The wrapper is the root: this test's child, or the interpreter a venv's
         # redirector starts under it; claude runs under it.
         from moxi_comms.membership import DEFAULT_PROC
-        [root] = [r["pid"] for r in claimfile.read(SID)["roots"]]
+        record = wait_for_claim(SID)
+        [root] = [r["pid"] for r in record["roots"]]
         assert proc.pid in [p for p, _ in DEFAULT_PROC.ancestry(root)][:2]
         claude_pid = int(lines[0].split()[1])
         assert root in [p for p, _ in DEFAULT_PROC.ancestry(claude_pid)][1:]
@@ -279,7 +281,7 @@ def test_on_windows_a_headless_hosts_lifeline_closes_when_its_adapter_ends(
             line = next(x for x in log.read_text().splitlines() if "is up (pid" in x)
             kill_adapter(rig, int(line.rsplit("(pid ", 1)[1].rstrip(")")))
         else:
-            record = claimfile.read(sid)
+            record = wait_for_claim(sid)
             assert claimhold.call(record["socket"], "end") == {"ok": True, "ending": True}
         proc.wait(timeout=PROC_WAIT_S)
         assert "lifeline-closed" in out.read_text(), "the host ended on its lifeline"
@@ -1103,8 +1105,8 @@ def test_a_new_adapter_whose_bind_is_refused_says_mail_has_stopped_and_why(
         rig, fake_claude, turns_plugins):
     """A new adapter that can't bind (another session took the name meanwhile) keeps
     the claim file: the session is told that mail has stopped and why, and doctor names
-    it."""
-    from moxi_comms import checks, claimfile as cf
+    it. The why is read from the new adapter's word, waited for in full."""
+    from moxi_comms import checks, claimfile as cf, listener
 
     script, out, release = fake_claude
     sid = "5e55a1d0-0000-4000-8000-0000000000b2"
@@ -1116,7 +1118,8 @@ def test_a_new_adapter_whose_bind_is_refused_says_mail_has_stopped_and_why(
         kill_adapter(rig, adapter)
         rig.shim(name=NAME, global_=True)
         assert binding(rig) is not None
-        said = prompt(env)
+        said = " ".join((listener.respawn_gone_adapter(env, wait_s=PROC_WAIT_S)
+                         or "").split())
         assert said.startswith(f"comms: mail has stopped for {NAME}. This session's "
                                "comms adapter is gone, and a new one could not bind "
                                "it:"), said
@@ -1127,6 +1130,57 @@ def test_a_new_adapter_whose_bind_is_refused_says_mail_has_stopped_and_why(
         (row,) = checks.adapter_rows()
         assert row.state == "fail" and "mail has stopped" in row.detail
     finally:
+        release.touch()
+    proc.wait(timeout=PROC_WAIT_S)
+
+
+@LAUNCHES
+def test_a_refusal_that_comes_after_the_prompts_wait_is_told_at_the_next_prompt(
+        rig, fake_claude, turns_plugins, monkeypatch):
+    """A refusal after the listener's wait is kept for the next prompt. A later prompt
+    still retries, so a name freed after the refusal binds again without a relaunch."""
+    from moxi_comms import claimfile as cf
+    from moxi_comms import listener
+
+    script, out, release = fake_claude
+    sid = "5e55a1d0-0000-4000-8000-0000000000b7"
+    proc, adapter = start_wrapper(sid, script)
+    held = None
+    try:
+        assert wait_until(lambda: out.exists() and "args" in out.read_text(),
+                          timeout=PROC_WAIT_S)
+        env = claude_env(proc.pid)
+        kill_adapter(rig, adapter)
+        held = rig.shim(name=NAME, global_=True)
+        assert binding(rig) is not None
+        monkeypatch.setattr(listener, "QUERY_TIMEOUT", 0)
+
+        assert prompt(env).startswith(listener.respawn_line(NAME, None))
+        log = session.log_dir() / f"claude-{sid}.log"
+        assert wait_until(lambda: "the respawn of this session failed" in log.read_text(),
+                          timeout=PROC_WAIT_S), "the refused adapter recorded its word"
+        assert wait_until(lambda: lock_free(sid), timeout=PROC_WAIT_S)
+        assert cf.adapter_gone(cf.read(sid))
+
+        said = prompt(env)
+        assert said.startswith(f"comms: mail has stopped for {NAME}. "), said
+        assert "already bound" in said
+        assert listener.respawn_line(NAME, None) in said
+        assert wait_until(
+            lambda: log.read_text().count("the respawn of this session failed") >= 2,
+            timeout=PROC_WAIT_S), "the next refused adapter recorded its word"
+        assert wait_until(lambda: lock_free(sid), timeout=PROC_WAIT_S)
+
+        held.stop()
+        held = None
+        assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S)
+        prompt(env)
+        assert wait_until(lambda: binding(rig) is not None,
+                          timeout=PROC_WAIT_S), "the next prompt bound the freed name"
+        assert binding(rig).session_id == sid
+    finally:
+        if held is not None:
+            held.stop()
         release.touch()
     proc.wait(timeout=PROC_WAIT_S)
 

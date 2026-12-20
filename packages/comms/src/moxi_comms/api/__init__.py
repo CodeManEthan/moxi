@@ -204,11 +204,16 @@ every other refusal and comms' `unknown` end the send.
   `Agent`, `Owner` and `RosterRow` carry both lists, read from the claim files.
 * `CODEX_RESUME`: True when the Codex wrapper, `moxi comms codex --name N`, takes
   `--resume THREAD_ID`; a comms without it has no resume.
-* `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex"}`: the
+* `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
+  whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
+  A launcher treats a comms without it as offering only the Codex wrapper.
+* `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
+  "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
   its bind isn't answered in the wrapper's wait, and never starts the harness without
   the name. A comms without it has wrappers that start the harness anyway.
-* `HEADLESS`: a frozenset of harness names, `{"claude", "codex"}`: the harnesses whose
+* `HEADLESS`: a frozenset of harness names, `{"claude", "codex", "opencode", "pi"}`: the
+  harnesses whose
   comms wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session
   with no window that holds its name and ends by its exit rule. A comms without it has
   no headless launch; a comms whose set lacks a harness has none for that harness.
@@ -216,8 +221,8 @@ every other refusal and comms' `unknown` end the send.
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
   once the cache is cold waits for the name's next holder.
-* `BIND_WAIT`: the longest a wrapper the launcher starts (Claude's or Codex's) waits for
-  its bind, in seconds, read from the wrappers' own waits.
+* `BIND_WAIT`: the longest a wrapper the launcher starts waits for its bind, in seconds,
+  read from the wrappers' own waits.
 * `DaemonError`, `DaemonOffline`: what a read raises when the daemon refuses or is down.
 * `moxi_comms.api.tokens`: the token store the box's own consumers read.
 """
@@ -250,6 +255,7 @@ from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
 from ..adapters import codex_wrapper as _codex_wrapper
+from ..adapters import opencode_wrapper as _opencode_wrapper
 from ..adapters import session as _claude_wrapper
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
@@ -271,12 +277,28 @@ INTERFACE = 7
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
 
-#: The harnesses whose comms wrapper ends the launch, exit 75, when its bind isn't
-#: answered in its wait: neither starts its harness under a name it doesn't hold.
-ENDS_ON_BIND_TIMEOUT = frozenset({"claude", "codex"})
+#: The harnesses whose wrapper takes `--name`, scope and director flags, and turns'
+#: host flags.
+WRAPPERS = frozenset({
+    "codex",
+    "opencode",
+})
 
-#: The longest the Claude and Codex wrappers wait for their bind, in seconds.
-BIND_WAIT = max(_claude_wrapper.READY_WAIT, _codex_wrapper.READY_WAIT)
+#: The harnesses whose comms wrapper ends the launch, exit 75, when its bind isn't
+#: answered in its wait: none starts its harness under a name it doesn't hold.
+ENDS_ON_BIND_TIMEOUT = frozenset({
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+})
+
+#: The longest the hosted wrappers wait for their bind, in seconds.
+BIND_WAIT = max(
+    _claude_wrapper.READY_WAIT,
+    _codex_wrapper.READY_WAIT,
+    _opencode_wrapper.READY_WAIT,
+)
 
 #: A read's default wait for the daemon, in seconds.
 READ_DEADLINE = 10.0
@@ -1218,7 +1240,7 @@ __all__ = [
     "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
     "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
     "RINGING_STATES",
-    "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
+    "Recipient", "Refusal", "CODEX_RESUME", "WRAPPERS", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",

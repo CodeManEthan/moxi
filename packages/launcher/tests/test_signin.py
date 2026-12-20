@@ -14,7 +14,7 @@ from moxi_dev.testing import time_settings
 
 import launcher_fake_turns as fake_turns
 from launcher_remote_kit import write_harness
-from moxi_launcher import api, listing, signin, store, targets
+from moxi_launcher import api, catalog, listing, signin, store, targets
 from moxi_launcher.api import LaunchRequest, Remote
 
 #: The headless target's real waiter start, before the suite's in-process stand-in.
@@ -83,6 +83,49 @@ def test_a_keychain_item_tells_a_locked_sign_in_from_a_sign_out(bin_dir, keychai
     assert got.state == want
     assert signin.read("claude", env(FAKE_SIGNIN="out"), system="linux").state == \
         signin.SIGNED_OUT
+
+
+@pytest.fixture
+def asked(bin_dir, monkeypatch):
+    """Pi on PATH; each status command run is kept, and answers `answer[0]`."""
+    write_harness(bin_dir, "pi")
+    runs: list[list[str]] = []
+    answer = [(0, "ready")]
+
+    def ask(argv, run_env):
+        runs.append(list(argv))
+        return answer[0]
+
+    monkeypatch.setattr(signin, "_ask", ask)
+    return runs, answer
+
+
+def test_pis_status_command_takes_the_launchs_model_by_its_model_flag(asked):
+    runs, answer = asked
+    assert catalog.load("pi").signin.model_flag == "--model"
+    got = signin.read("pi", env(), model="anthropic/claude-haiku-4-5")
+    assert got.state == signin.SIGNED_IN
+    assert runs[-1][1:] == ["auth", "check", "--no-refresh", "--model",
+                            "anthropic/claude-haiku-4-5"]
+    assert got.status == "pi auth check --no-refresh --model anthropic/claude-haiku-4-5"
+    answer[0] = (1, "not_ready")
+    got = signin.read("pi", env(), model="anthropic/claude-haiku-4-5")
+    assert got.state == signin.SIGNED_OUT
+    assert got.fix.endswith("run pi auth login <provider>, then launch again")
+
+
+def test_a_pi_read_with_no_model_is_unknown_and_runs_nothing(asked):
+    runs, _answer = asked
+    got = signin.read("pi", env())
+    assert got.state == signin.UNKNOWN
+    assert got.fix == "user required: pick a model, or run pi auth login <provider>"
+    assert runs == []
+
+
+def test_a_model_flag_that_is_no_flag_is_refused():
+    with pytest.raises(catalog.CatalogError, match="model_flag"):
+        catalog._signin({"status": ["s"], "login": "x login", "model_flag": "model"},
+                        lambda problem: catalog.CatalogError("pi.toml", None, problem))
 
 
 def test_a_harness_with_no_table_or_no_command(bin_dir):

@@ -10,6 +10,9 @@ takes no pointer and writes no round's log.
 **Candidates.** Each `build.commissioned` event in a round's log, in the rounds folder of
 any project, names two folders. One is a candidate when its build has ended (finished, or
 dropped by its own drop or its round's) and something is at the path the record names.
+Each round's own step of an ended round is a candidate too, at the place `places` builds
+for it, with a marked temporary folder beside that place older than an hour; its quiet
+time is read from its `.rounds-step` marker, and its trash entry gets a fresh name.
 Where several ended builds name one place, the newest names it: a place is not reused
 while an earlier build's marked folder is there. A folder no record names is never a
 candidate. The rules are read for each, in this order, and the first that fails keeps
@@ -76,7 +79,7 @@ from pathlib import Path
 from moxi import exit as exits
 from moxi import files, owned, times
 
-from . import builds, checking, folders, log, paths, places, removal
+from . import builds, checking, flows, folders, log, paths, places, removal, steps
 from . import settings as own
 from . import state as states
 from .errors import NoLog, RoundsError, SharedFolder, Unmet, Unreadable
@@ -129,9 +132,11 @@ class Running(RoundsError):
 
 @dataclass(frozen=True)
 class Candidate:
-    """One folder an ended build's record names: the round `name`, its
-    `build.commissioned` event, the folder's `kind` (`removal.WORKTREE` or
-    `removal.SCRATCH`), and whether the build finished with no merge (`no_merge`)."""
+    """One folder an ended build's record names, or an ended round's own step's
+    scratch folder: the round `name`, its `build.commissioned` event (for a step, a
+    mapping with its `step`, and its `place` for a temporary folder), the folder's
+    `kind` (`removal.WORKTREE`, `removal.SCRATCH` or `removal.STEP`), and whether the
+    build finished with no merge (`no_merge`)."""
 
     name: str
     commissioned: Mapping
@@ -140,11 +145,26 @@ class Candidate:
 
     @property
     def place(self) -> Path:
-        """The path the record names, a `~`-led one under the home folder."""
+        """The path the record names, a `~`-led one under the home folder; for a step
+        the place `places` builds, or the temporary folder beside it."""
+        if self.kind == removal.STEP:
+            recorded = self.commissioned.get("place")
+            if isinstance(recorded, str) and recorded:
+                return Path(places.expand_home(recorded))
+            project, _, slug = self.name.partition("/")
+            return places.step_scratch_place(project, slug,
+                                             str(self.commissioned.get("step") or ""))
         return Path(places.expand_home(self.commissioned[self.kind]))
 
+    @property
+    def is_temp(self) -> bool:
+        """Whether this is a step's temporary folder, left beside its place."""
+        return self.kind == removal.STEP and bool(self.commissioned.get("place"))
+
     def names(self) -> dict:
-        """The build the folder is of, as the account and the log name it."""
+        """The build or step the folder is of, as the account and the log name it."""
+        if self.kind == removal.STEP:
+            return {"round": self.name, "step": str(self.commissioned.get("step"))}
         return _names(self.name, self.commissioned)
 
 
@@ -168,6 +188,16 @@ class Leftover:
     def line(self) -> str:
         """The account's line for it."""
         names = self.candidate.names()
+        if self.candidate.kind == removal.STEP:
+            called = ("temporary scratch folder" if self.candidate.is_temp
+                      else "step scratch folder")
+            of = f"the {called} of {names['round']} {names['step']}"
+            if self.fate == KEPT and self.kept is not None:
+                return f"{self.fate} {self.place}: {of}; {self.kept.line()}"
+            if self.fate == LEFT:
+                return (f"{self.fate} {self.place}: {of}; the run passed "
+                        f"{TIME_LIMIT_S:g} seconds, so the next run takes it")
+            return f"{self.fate} {self.place}: {of}"
         place_name = "worktree" if self.candidate.kind == removal.WORKTREE else "scratch folder"
         of = (f"the {place_name} of {names['round']} {names['stage']} "
               f"({names['repo']} {names['branch']})")
@@ -313,7 +343,8 @@ def _remove(candidate: Candidate, found: removal.Proven, settings) -> Leftover:
     B, so the read of the work comes last before the removal call."""
     records = _records(settings)
     kept = (_open_here(candidate, records) or _unread(found, records)
-            or _in_use(candidate, found, owned.Processes()) or _busy(found, settings))
+            or _in_use(candidate, found, owned.Processes())
+            or _busy(found, settings, temp=candidate.is_temp))
     if kept is None:
         again = _owned_and_clean(candidate, settings)
         if again is None:
@@ -389,6 +420,24 @@ def _records(settings) -> _Records:
                 unreadable.append(f"the log of {name} can't be read: {exc}")
                 continue
             state = states.fold(events)
+            if state.ended is not None:
+                for step, _entry in steps.order(state.steps):
+                    if flows.STEPS.get(step) != flows.ROUND:
+                        continue
+                    step_candidate = Candidate(name, {"step": step}, removal.STEP)
+                    if os.path.lexists(step_candidate.place):
+                        candidates.append(step_candidate)
+                    parent = step_candidate.place.parent
+                    try:
+                        siblings = sorted(os.listdir(parent))
+                    except OSError:
+                        siblings = []
+                    for sibling in siblings:
+                        if sibling.startswith(f"{step_candidate.place.name}.tmp-"):
+                            candidates.append(Candidate(
+                                name, {"step": step,
+                                       "place": str(parent / sibling)},
+                                removal.STEP))
             for build in builds.builds(state):
                 event = checking.commission_of(state, build)
                 for kind in (removal.WORKTREE, removal.SCRATCH):
@@ -439,7 +488,7 @@ def _judge(candidate: Candidate, records: _Records, settings,
     if not isinstance(found, removal.Proven):
         return found
     return (_unread(found, records) or _in_use(candidate, found, processes)
-            or _busy(found, settings) or found)
+            or _busy(found, settings, temp=candidate.is_temp) or found)
 
 
 def _open_here(candidate: Candidate, records: _Records) -> removal.Kept | None:
@@ -502,13 +551,16 @@ def _in_use(candidate: Candidate, found: removal.Proven,
     return removal.Kept(found.place, "D", "a running process uses it", tuple(users))
 
 
-def _busy(found: removal.Proven, settings) -> removal.Kept | None:
+def _busy(found: removal.Proven, settings, *, temp: bool = False) -> removal.Kept | None:
     """E: the marker was written, and nothing under the place changed, longer than the
-    grace ago."""
-    hours = int(settings["sweep.grace_hours"])
+    grace ago. A step's temporary folder is quiet past one hour."""
+    hours = 1 if temp else int(settings["sweep.grace_hours"])
     since = _now() - hours * 3600
-    within = f"within the grace of {hours} hour{'' if hours == 1 else 's'}"
+    within = (f"within an hour" if temp
+              else f"within the grace of {hours} hour{'' if hours == 1 else 's'}")
     marker = (places.worktree_marker(found.place) if found.kind == removal.WORKTREE
+              else places.read_step_marker(found.place / places.STEP_MARKER)
+              if found.kind == removal.STEP
               else places.read_marker(found.place / places.SCRATCH_MARKER))
     if marker is None:
         return removal.Kept(found.place, "E", "its marker can't be read for its time")
@@ -643,10 +695,10 @@ def _trash(*, removing: bool, began: float) -> tuple[list[TrashEntry], bool]:
 
 
 def _deleted_fields(line: Mapping, gone: bool) -> dict:  # noqa: FBT001 -- TrashLog.retry's callback protocol passes gone positionally
-    """A retried entry's delete line: the build its renamed line names, and the rules a
-    sweep proves."""
+    """A retried entry's delete line: the build or step its renamed line names, and the
+    rules a sweep proves."""
     return {**{key: line.get(key) for key in ("round", "stage", "repo", "branch", "build",
-                                              "kind")},
+                                              "kind", "step")},
             "entry": line.get("entry"), "gone": gone, "proven": list(PROVEN)}
 
 

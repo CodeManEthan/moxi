@@ -560,7 +560,11 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
             try:
                 from .jobs import ingest_source_sessions
 
-                ingest_source_sessions(env=env)
+                # only the lanes this pass read: a reap's pass reads its own lane, so
+                # its sweep stays the size of that lane's new or changed sessions
+                ingest_source_sessions(
+                    lanes=None if wanted is None else [lane.id for lane in chosen],
+                    env=env)
             except Exception as exc:                     # indexing remains independently useful
                 detail = f"job observations: {exc}"
                 result.readings_error = (detail if result.readings_error is None

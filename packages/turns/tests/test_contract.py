@@ -59,15 +59,16 @@ def test_every_public_name_loads_on_first_use():
 #: alone; a delivery's writes all three.
 VALUES = {
     "facts": ("session_id", "turn_number", "turn_open", "turn", "agents", "draft", "at",
-              "stale", "ready", "ended_at", "box", "live_error"),
+              "stale", "ready", "ended_at", "box", "live_error", "interactions"),
     "agents": ("entries", "complete", "at", "judged"),
     "started": ("delivery", "ref", "turn_id", "agent_id"),
     "refused": ("delivery", "ref", "reason"),
     "lost": ("delivery", "ref", "reason"),
-    "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error"),
-    "ran": ("new_session_id", "shells"),
+    "ended": ("delivery", "ref", "turn_id", "outcome", "answer", "error", "synthetic",
+              "error_kind", "resets_at"),
+    "ran": ("new_session_id", "shells", "warning"),
     "failed": ("reason",),
-    "passed": (),
+    "passed": ("warning",),
     "stop": ("turn_id", "session_id", "stop_hook_active", "task_types", "crons"),
 }
 
@@ -90,8 +91,11 @@ NOTIFICATIONS = {
     "turn.started": ("turn_id", "session_id", "turn_number", "deliveries", "command"),
     "turn.steered": ("turn_id", "session_id", "delivery"),
     "turn.ended": ("turn_id", "session_id", "turn_number", "outcome", "deliveries",
-                   "command", "error"),
+                   "command", "error", "stop_reason", "synthetic", "error_kind", "resets_at"),
     "session.gone": ("reason",),
+    "interaction.opened": ("interaction",),
+    "interaction.closed": ("interaction",),
+    "chat.items": ("items", "cursor"),
 }
 
 #: The error codes a caller can meet: JSON-RPC's and the hello's from `moxi.ipc`, then
@@ -110,24 +114,33 @@ ERRORS = {
 
 #: Each capability, and whether Claude Code, Codex and OpenCode offer it.
 CAPABILITIES = {
-    "deliver": (True, True, True),
-    "only-if-idle": (True, True, True),
-    "steer": (True, True, False),
-    "stop-handler": (True, True, False),
-    "clear": (True, False, False),
-    "exit": (True, False, False),
-    "compact": (True, True, True),
-    "agents": (True, True, True),
-    "shells": (False, True, False),
-    "stop-shells": (True, True, False),
-    "guards": (True, True, False),
+    # keep-sorted start
     "after-tool": (True, True, False),
-    "usage": (True, True, False),
-    "mcp-token": (False, True, False),
+    "agents": (True, True, True),
+    "cancel": (False, False, False),
+    "chat": (False, False, False),
+    "clear": (True, False, True),
+    "compact": (True, True, True),
+    "deliver": (True, True, True),
     "environ": (True, True, True),
+    "exit": (True, False, False),
     "fork": (True, False, False),
+    "guards": (True, True, False),
+    "interaction-guards": (False, False, False),
+    "interactions": (False, False, False),
     "keep": (True, True, True),
+    "mcp-token": (False, True, False),
+    "only-if-idle": (True, True, True),
+    "options": (False, False, False),
+    "reply-text": (True, True, False),
+    "shells": (False, True, False),
     "stale-agents": (True, False, False),
+    "steer": (True, True, False),
+    "stop-handler": (True, True, True),
+    "stop-shells": (True, True, False),
+    "turn-end": (False, False, False),
+    "usage": (True, True, False),
+    # keep-sorted end
 }
 
 #: Each method, the capability it needs (None: always there), and its result's keys
@@ -156,11 +169,25 @@ METHODS = {
     "launched": (None, {"taken", "state", "end"}),
     "invocation": (None, {"state", "end"}),
     "invocation.register": (None, {"state", "end"}),
+    "invocation.renew_life": (None, {"taken", "state", "end"}),
     "report": (None, {"held", "reason", "invocation"}),
+    "interactions": ("interactions", {"interactions"}),
+    "interaction.answer": ("interactions", {"taken"}),
+    "chat": ("chat", {"items", "cursor"}),
+    "options": ("options", {"options"}),
+    "options.set": ("options", {"taken"}),
+    "cancel": ("cancel", {"result"}),
+    "turn.end": ("turn-end", {"taken"}),
 }
 
 #: The fields of the `session` answer that may be absent.
-SESSION_OPTIONAL = {"trouble"}
+SESSION_OPTIONAL = {
+    "after_tool_dropped",
+    "agent_model",
+    "cache_source",
+    "transport",
+    "trouble",
+}
 
 #: One sample of every value, nested values filled in.
 SAMPLES = [
@@ -184,6 +211,8 @@ SAMPLES = [
     results.Ran(None, results.Shells((), (), complete=True)),
     results.Failed("expired: no word"),
     results.Passed(),
+    results.Passed("background work may stop"),
+    results.Ran(None, warning="background work may stop"),
     results.StopFacts("t", "s", stop_hook_active=True, task_types=("shell",), crons=2),
     results.StopFacts(),
     results.Started(None, "d1", "r1", agent_id="a1"),
@@ -197,8 +226,10 @@ NOTE_SAMPLES = [
     results.TurnSteered("t", "s", results.DeliveryRef("d2", "r2")),
     results.TurnEnded("t", "s", 1, "answer", (results.DeliveryRef("d1", "r1", "opened"),
                                         results.DeliveryRef("d2", None, "steered"))),
-    results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests"),
+    results.TurnEnded("t", "s", 2, "error", error="429 Too Many Requests",
+                      stop_reason="max_tokens"),
     results.Gone("the session ended"),
+    results.ChatItems(({"id": "chat-1", "kind": "message", "cursor": 4},), 4),
 ]
 
 
@@ -263,6 +294,47 @@ def test_each_adapter_offers_its_column_of_the_capability_table():
         assert set(adapter.can) == offered, adapter.__name__
 
 
+#: Each capability's ACP columns, in document order: ACP Claude, ACP Codex,
+#: ACP OpenCode, Copilot, Muse, Antigravity and Grok. `profile` is the document's word.
+ACP_CAPABILITIES = {
+    # keep-sorted start
+    "after-tool": ("profile",) * 7,
+    "agents": ("yes",) * 7,
+    "cancel": ("yes",) * 7,
+    "chat": ("yes",) * 7,
+    "clear": ("yes",) * 7,
+    "compact": ("profile",) * 7,
+    "deliver": ("yes",) * 7,
+    "environ": ("yes",) * 7,
+    "exit": ("yes",) * 7,
+    "fork": ("no",) * 7,
+    "guards": ("profile",) * 7,
+    "interaction-guards": ("profile",) * 7,
+    "interactions": ("profile",) * 7,
+    "keep": ("yes",) * 7,
+    "mcp-token": ("no",) * 7,
+    "only-if-idle": ("yes",) * 7,
+    "options": ("yes",) * 7,
+    "reply-text": ("no",) * 7,
+    "shells": ("no",) * 7,
+    "stale-agents": ("no",) * 7,
+    "steer": ("yes", "yes", "no", "no", "no", "yes", "yes"),
+    "stop-handler": ("yes",) * 7,
+    "stop-shells": ("profile",) * 7,
+    "turn-end": ("profile",) * 7,
+    "usage": ("profile",) * 7,
+    # keep-sorted end
+}
+
+
+def test_adapter_capabilities_reads_the_adapters_declaration():
+    from moxi_turns import adapter_capabilities
+    from moxi_turns.pi_endpoint import PiHarness
+
+    assert adapter_capabilities("pi") == PiHarness.can
+    assert adapter_capabilities("unknown") == frozenset()
+
+
 def test_the_table_and_the_document_agree():
     values = {row[0].strip("`"): _fields(row[1]) for row in _doc_table("kind", "fields")}
     assert values == {kind: set(fields) for kind, fields in VALUES.items()}
@@ -272,15 +344,26 @@ def test_the_table_and_the_document_agree():
     errors = {int(code): name.strip("`") for row in _doc_table("code", "name", "when")
               for code, name in [row[:2]]}
     assert errors == ERRORS
-    caps = {row[0].strip("`"): tuple(cell == "yes" for cell in row[1:4])
-            for row in _doc_table("capability", "Claude Code", "Codex", "OpenCode",
-                                  "what it offers")}
+    rows = _doc_table("capability", "Claude Code", "Codex", "OpenCode",
+                      "ACP Claude", "ACP Codex", "ACP OpenCode", "Copilot",
+                      "Muse", "Antigravity", "Grok", "what it offers")
+    caps = {row[0].strip("`"): tuple(cell == "yes" for cell in row[1:4]) for row in rows}
     assert caps == CAPABILITIES
+    acp_caps = {row[0].strip("`"): tuple(row[4:11]) for row in rows}
+    assert acp_caps == ACP_CAPABILITIES
     methods = [row[0].strip("`") for row in _doc_table("method", "params", "result")]
     assert methods == list(METHODS)
     headings = [line for line in DOC.splitlines() if line.startswith("### ")]
     for method in METHODS:
         assert any(f"`{method}`" in heading for heading in headings), method
+
+
+def test_the_complete_session_result_and_the_document_agree():
+    fields = DOC.split("### `session`\n\nResult: `{", 1)[1].split("}`.", 1)[0]
+    documented = {
+        field.removesuffix("?") for field in fields.replace("\n", " ").split(", ")
+    }
+    assert documented == METHODS["session"][1] | SESSION_OPTIONAL
 
 
 def test_the_refusals_and_names_the_document_spells():
@@ -335,7 +418,8 @@ def test_the_nested_shapes_on_the_wire():
     assert SAMPLES[12].to_wire()["shells"] == {
         "stopped": ["b1"], "left": [{"id": "b2", "why": "timeout"},
                                     {"id": None, "why": "unlisted"}], "complete": False}
-    assert results.Ran("s2").to_wire() == {"kind": "ran", "new_session_id": "s2", "shells": None}
+    assert results.Ran("s2").to_wire() == {"kind": "ran", "new_session_id": "s2",
+                                           "shells": None, "warning": None}
     assert results.Refused("rate").to_wire() == {"kind": "refused", "reason": "rate"}
 
 

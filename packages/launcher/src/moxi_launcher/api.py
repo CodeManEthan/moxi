@@ -23,6 +23,7 @@
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
     usage_state_home() -> str | None        # interface 5: queue-observed usage store
     fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
+    stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
 
@@ -201,7 +202,10 @@ import contextvars
 import dataclasses
 import logging
 import os
+import re
+import shlex
 import sqlite3
+import sys
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -216,6 +220,7 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 
 # keep-sorted start
+from . import accounts
 from . import caller
 from . import catalog
 from . import compose
@@ -231,6 +236,7 @@ from . import signin as signin_mod
 from . import slots
 from . import store
 from . import targets
+from . import usage_client
 from . import waiter
 from .compose import Composition
 from .compose import common
@@ -445,7 +451,9 @@ class LaunchRequest:
     caller filled in from an earlier launch (`filled`; a name that is no typed row counts
     for nothing), the caller's directory, and the request id, Claude session id and
     actor, each minted or read from the environment when left None. `declaration` is the
-    id `moxi launcher declare` gave for this launch, checked and used at its insert."""
+    id `moxi launcher declare` gave for this launch, checked and used at its insert.
+    `sequence_identity` is the identity a queued run already drew from its project
+    preset's name sequence; every other launch leaves it None."""
 
     seat: str | None = None
     project_preset: str | None = None
@@ -461,6 +469,7 @@ class LaunchRequest:
     filled: Sequence[str] = ()
     stamps: Mapping[str, str] = field(default_factory=dict)
     declaration: str | None = None
+    sequence_identity: str | None = None
     #: The child presets turned on by name for this launch (`--child`).
     children: Sequence[str] = ()
     wall_clock_s: int | None = None
@@ -490,6 +499,27 @@ class LaunchRequest:
     #: A launch for a round's step: `{round, stage, step, role}`, recorded on its row as
     #: `round_step`; None for every other launch.
     round_step: Mapping[str, object] | None = None
+    #: A queue rotation entry's legacy account pin. Preset resolution remains below the
+    #: command and above this pin; it is not a public request row.
+    rotation_account: str | None = None
+    #: The legacy usage selection already read for ``rotation_account``.
+    selected_account: usage_client.Selected | None = None
+    #: The queue's resolved account. Once present, launch composition uses this exact
+    #: choice instead of reading a changed preset, list default or rotation pin again.
+    account_choice: accounts.Choice | None = None
+    #: The queue process environment before its account choice was applied, used only to
+    #: name an inherited harness folder that lost.
+    account_caller_env: Mapping[str, str] | None = None
+    #: A queued round job's scratch folders, set only by the queue: a plain composer
+    #: adds them to its catalog's `reach` row after the hand-off folder. Empty for
+    #: every other launch.
+    queue_dirs: Sequence[str] = ()
+    #: Why no scratch folder was passed, set only by the queue beside `queue_dirs`:
+    #: a plain composer records it as the launch's `reach` line when it adds none.
+    #: None when a folder was passed or no round job was read.
+    queue_dirs_line: str | None = None
+    #: Where `extra` came from, for a refusal that must name it.
+    extra_source: str = "the API"
 
 
 @dataclass(frozen=True)
@@ -599,6 +629,8 @@ class Replayed(presets.Resolved):
     model_pin: str | None = None
     replacing: str | None = None
     replacing_pane: str | None = None
+    passed_words_left_out: int = 0
+    passed_words_kept: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -674,7 +706,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         _check_declaration(declaration, declared_check, env)
     resolved = _named(request, resolved, env)
 
-    ids = _with_ids(request, resolved.harness)
+    ids = _with_ids(request, resolved.harness, _target_of(resolved))
     child, base = _child_base(request, caller)
     composition = compose.build(ids, resolved, env=env, child_env=child,
                                 create=True, fork_of_name=_parent_name(reuse_parent))
@@ -688,7 +720,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         reading = _remote_signin(composition, launch_env)
     values = composition.values
     resume = bool(getattr(request, "resume_of", None))
-    session_id = ids.session_id if composition.harness == "claude" or resume else None
+    session_id = (ids.session_id if composition.harness in store.MINTED or resume
+                  else None)
 
     handoff_key = handoffs.key_of_row(SimpleNamespace(
         identity=resolved.identity, preset_kind=resolved.preset_kind,
@@ -723,6 +756,18 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         model_pin = getattr(resolved, "model_pin", None)
         if model_pin is not None:
             store.add_event(conn, MODEL_PIN, {"model": model_pin, "how": "pinned"},
+                            request_id=rid)
+        passed_words_left_out = int(getattr(resolved, "passed_words_left_out", 0) or 0)
+        if passed_words_left_out:
+            store.add_event(conn, PASSED_WORDS_LEFT_OUT,
+                            {"count": passed_words_left_out}, request_id=rid)
+        unjudged_pairs = _unjudged_pairs(resolved)
+        kept_words = list(getattr(resolved, "passed_words_kept", ()) or ())
+        if unjudged_pairs or kept_words:
+            store.add_event(conn, PASSED_WORDS_UNJUDGED,
+                            {"words": [word for word, _ in
+                                       (*kept_words, *unjudged_pairs)],
+                             "kept": [word for word, _ in kept_words]},
                             request_id=rid)
         warnings = _warnings(resolved, composition)
         if base == "no-credentials":
@@ -789,24 +834,36 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     """The composition `request` would launch: argv, the stamped environment, target and
     mode. Starts nothing and writes nothing of the launcher's. Its `warnings` are the
-    ones `launch` gives: the resolver's, then the composer's."""
+    ones `launch` gives, the resolver's then the composer's, and then, when the children
+    it turns on set `parent_instructions`, the start context's: those that pass the
+    harness's start total or take more than half of it, or the line that turns is too old
+    to keep them whole. Its `start_plan` is then turns' start plan for the session, the
+    instructions taken off first as kept text, and `start_kept` the length asked."""
+    from . import children
+
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
               or _stamps_refusal(request))
     if bad_id is not None:
         raise bad_id
-    resolved = _resolve(request, env)
+    resolved = _resolve(request, env, rewritten_allowed=False)
     reuse_parent = _reuse_parent(request, resolved, env)
     resolved = _named(request, resolved, env)
     if getattr(request, "replay", False):
         caller = dict(os.environ if env is None else env)
         child, _ = _child_base(request, caller)
-        composition = compose.build(_with_ids(request, resolved.harness), resolved,
-                                    env=env, child_env=child)
+        ids = _with_ids(request, resolved.harness, _target_of(resolved))
+        composition = compose.build(ids, resolved, env=env, child_env=child)
     else:
         composition = compose.build(request, resolved, env=env,
                                     fork_of_name=_parent_name(reuse_parent))
-    return dataclasses.replace(composition,
-                               warnings=_warnings(resolved, composition))
+    kids = tuple(getattr(resolved, "children", ()) or ())
+    start, lines = children.seat_start(composition.harness, kids, env=env)
+    seat = tuple(f"start context: {line}" for line in lines)
+    kept = len(children.parent_instructions(kid.settings for kid in kids))
+    return dataclasses.replace(
+        composition, start_plan=start,
+        start_kept={children.START_ENTRY: kept} if start is not None else {},
+        warnings=_warnings(resolved, composition) + seat)
 
 
 def prepare(request, composition: Composition,
@@ -924,7 +981,9 @@ def _remote_signin(composition: Composition, launch_env: Mapping[str, str]):
     """The harness's sign-in for a launch from another machine, read in its launch
     environment; raises the refusal its state calls for (see `signin`)."""
     where = here_name()
-    reading = signin_mod.read(composition.harness, launch_env, remote=True, where=where)
+    model = composition.values.get("model")
+    reading = signin_mod.read(composition.harness, launch_env, remote=True, where=where,
+                              model=str(model) if model else None)
     if reading.state == signin_mod.NOT_INSTALLED:
         raise NotInstalledThere(composition.harness, where, reading.found.tried
                                 if reading.found else ())
@@ -957,19 +1016,148 @@ def _with_remote(values: Mapping[str, object], remote: Remote | None
 # -- the parts ----------------------------------------------------------------------------
 
 
-def _resolve(request, env: Mapping[str, str] | None = None):
+def _extra_source(request, resolved) -> str:
+    """Where the resolved pass-through words came from, in refusal wording."""
+    source = resolved.sources.get(catalog.EXTRA)
+    if source == presets.DEFAULTS:
+        return "[defaults]"
+    if source == presets.PRESET and resolved.preset_kind and resolved.preset_name:
+        return f"preset {resolved.preset_kind}.{resolved.preset_name}"
+    if source == presets.TYPED:
+        return str(getattr(request, "extra_source", None) or "the API")
+    return "the API"
+
+
+def _typed_command_words(request, harness: str) -> list[str] | None:
+    """A fresh request's typed rows as canonical launcher words, or None when a typed
+    empty value has no command-line spelling."""
+    words: list[str] = []
+    for name, value in dict(getattr(request, "typed", {}) or {}).items():
+        if name in (catalog.EXTRA, "brief", "brief_file", "handoff"):
+            continue
+        row = catalog.row(harness, name)
+        if row is None:
+            return None
+        option = row.option
+        if isinstance(value, list):
+            if not value:
+                return None
+            words += [f"{option}={item}" for item in value]
+        elif row.type == "bool":
+            words.append(option if bool(value) else f"--no-{option[2:]}")
+        elif row.optional_value:
+            if value is True:
+                words.append(option)
+            elif value is False:
+                return None
+            else:
+                words.append(f"{option}={value}")
+        else:
+            words.append(f"{option}={value}")
+    return words
+
+
+_WINDOWS_BARE_COMMAND = re.compile(r"[A-Za-z0-9_.\-+\\/]+(?::[A-Za-z0-9_.\-+\\/]*)?")
+
+
+def _shell_command(argv: Sequence[str], *, windows: bool | None = None) -> str:
+    """`argv` quoted for this system's interactive shell family."""
+    windows = sys.platform == "win32" if windows is None else windows
+    if windows:
+        words = [str(word) for word in argv]
+        if not words:
+            return ""
+        quoted = ["'" + word.replace("'", "''") + "'" for word in words]
+        # PowerShell runs a bare command name, never a quoted one: a quoted first
+        # word is a string, not a command, so it needs the call operator.
+        first = words[0]
+        head = first if _WINDOWS_BARE_COMMAND.fullmatch(first) else "& " + quoted[0]
+        return " ".join([head, *quoted[1:]])
+    return shlex.join(list(argv))
+
+
+def _rewritten_command(request, resolved,
+                       issues: Sequence[catalog.PassthroughIssue]) -> str | None:
+    """A command-line request with bare prompt words moved to its brief, or None when
+    the same request cannot be represented safely."""
+    if _extra_source(request, resolved) != "the command line":
+        return None
+    values = resolved.values
+    if (values.get("brief") or values.get("brief_file") or values.get("handoff")
+            or str(resolved.posture).startswith(presets.WITH)
+            or getattr(request, "round_step", None)):
+        return None
+    if not issues or any(issue.reason != "prompt" or issue.flag is not None
+                         for issue in issues):
+        return None
+    extra = [str(word) for word in values.get(catalog.EXTRA) or ()]
+    omitted = {position for issue in issues for position in range(issue.start, issue.stop)}
+    prompt = " ".join(extra[position] for position in sorted(omitted))
+    if not prompt:
+        return None
+    typed = _typed_command_words(request, resolved.harness)
+    if typed is None:
+        return None
+    argv = ["moxi", "launcher", "run"]
+    if request.seat:
+        argv += ["--seat", request.seat]
+    if request.project_preset:
+        argv += ["--project-preset", request.project_preset]
+    if request.off_posture:
+        argv.append("--off-posture")
+    for name in request.left_out:
+        argv += ["--leave-out", str(name)]
+    for child in request.children:
+        argv += ["--child", str(child)]
+    if request.declaration:
+        argv += ["--declaration", request.declaration]
+    argv += [*typed, "--brief", prompt]
+    passed = [word for position, word in enumerate(extra) if position not in omitted]
+    if passed:
+        argv += ["--", *passed]
+    if sys.platform == "win32" and '"' in prompt:
+        return None
+    return _shell_command(argv)
+
+
+def _refuse_passed_words(request, resolved, *, rewritten_allowed: bool = True) -> None:
+    """Apply the catalog's pass-through check with this request's source and rewrite."""
+    extra = [str(word) for word in resolved.values.get(catalog.EXTRA) or ()]
+    issues = catalog.passthrough_issues(resolved.harness, extra, resolved.mode)
+    rewritten = (_rewritten_command(request, resolved, issues)
+                 if rewritten_allowed else None)
+    if rewritten is not None and sys.platform == "win32":
+        rewritten = f"# PowerShell\n{rewritten}"
+    catalog.refuse_passthrough(
+        resolved.harness, extra, resolved.mode,
+        source=_extra_source(request, resolved),
+        rewritten=rewritten,
+        off_posture=bool(getattr(resolved, "off_posture", False)
+                         or getattr(request, "off_posture", False)),
+        settings=getattr(resolved, "settings", None),
+    )
+
+
+def _resolve(request, env: Mapping[str, str] | None = None, *,
+             draw_name: bool = True, rewritten_allowed: bool = True):
     if getattr(request, "replay", False):
         return _replayed(request)
-    resolved = presets.resolve(request, env=env)
+    resolved = accounts.apply(
+        presets.resolve(request, env=env, draw_name=draw_name), env,
+        choice=getattr(request, "account_choice", None),
+        caller_env=getattr(request, "account_caller_env", None),
+        rotation_account=getattr(request, "rotation_account", None),
+        selected=getattr(request, "selected_account", None))
     appended = tuple(getattr(request, "append_flags", ()) or ())
-    if not appended:
-        return resolved
-    values = dict(resolved.values)
-    values[catalog.EXTRA] = [*values.get(catalog.EXTRA, ()), *appended]
-    sources = {**resolved.sources, catalog.EXTRA: presets.TYPED}
-    return dataclasses.replace(
-        resolved, values=MappingProxyType(values), sources=MappingProxyType(sources),
-        chosen=frozenset((*resolved.chosen, catalog.EXTRA)))
+    if appended:
+        values = dict(resolved.values)
+        values[catalog.EXTRA] = [*values.get(catalog.EXTRA, ()), *appended]
+        sources = {**resolved.sources, catalog.EXTRA: presets.TYPED}
+        resolved = dataclasses.replace(
+            resolved, values=MappingProxyType(values), sources=MappingProxyType(sources),
+            chosen=frozenset((*resolved.chosen, catalog.EXTRA)))
+    _refuse_passed_words(request, resolved, rewritten_allowed=rewritten_allowed)
+    return resolved
 
 
 _REUSE_JOB_ROWS = frozenset({
@@ -1016,7 +1204,13 @@ def _parent_sequences(resolved, parent_values: Mapping[str, object]
 def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
                    env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """Compared rows on which `request` differs from its reuse parent."""
-    resolved = _resolve(request, env)
+    return _mismatches(request, _resolve(request, env), parent_request_id, env=env)
+
+
+def _mismatches(request: LaunchRequest, resolved, parent_request_id: str, *,
+                env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """`reuse_mismatch` for a request already `resolved`, so a launch that compares
+    itself resolves, and reads its settings, once."""
     with store.reading(env=env) as conn:
         parent = store.get(conn, parent_request_id) if conn is not None else None
     if parent is None:
@@ -1047,13 +1241,16 @@ def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
 
 
 def compared_rows(request: LaunchRequest, *,
-                  env: Mapping[str, str] | None = None) -> dict[str, object]:
+                  env: Mapping[str, str] | None = None,
+                  draw_name: bool = True) -> dict[str, object]:
     """The rows `reuse_mismatch` compares, as `request` resolves fresh: every row of the
     launcher's and its harness's catalogs but the job-owned and per-launch ones, an absent
     row as its unset value, each as `compared_value` gives it (a drawn identity as its
     sequence), and `target` and `stable_prefix` beside them. Two requests with equal
-    answers pass the comparison against each other's launch."""
-    resolved = _resolve(request, env)
+    answers pass the comparison against each other's launch. With `draw_name` False the
+    resolution draws no name: a probe's rows still compare a sequence identity as its
+    sequence."""
+    resolved = _resolve(request, env, draw_name=draw_name)
     rows = {**catalog.launcher().rows, **catalog.load(resolved.harness).rows}
     out: dict[str, object] = {
         "harness": resolved.harness, "target": resolved.target,
@@ -1082,7 +1279,7 @@ def _reuse_parent(request: Any, resolved: Any,
     if resolved.harness != "claude" or parent.harness != "claude":
         raise ReuseRefused("reuse", "headless reuse is available only for Claude Code",
                            "start this request fresh")
-    mismatches = reuse_mismatch(request, parent.request_id, env=env)
+    mismatches = _mismatches(request, resolved, parent.request_id, env=env)
     if mismatches:
         raise ReuseMismatch(mismatches)
     return parent
@@ -1142,6 +1339,11 @@ def _live_names(env: Mapping[str, str] | None) -> frozenset[str]:
 LAST = "last"
 #: The event a relaunch's launch records when it runs on a model pin: `model`, `how`.
 MODEL_PIN = "model-pin"
+#: The event a replay records when unsafe words from the old row were omitted: `count`.
+PASSED_WORDS_LEFT_OUT = "passed-words-left-out"
+#: The event a launch records for each passed-on word it let through as one the
+#: launcher cannot judge: `words`, each with its reason.
+PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
 #: its own field, a fresh launch's record of what its request gave, a new inbox
@@ -1372,6 +1574,13 @@ def _forked(request: ReplayRequest) -> Replayed:
         identity_ = scope = None
         mode, turns, more = presets.mode_of(row.harness, target, identity=None)
     warnings += more
+    own_settings = request.child is not None and "settings" in dict(request.child.rows)
+    passed_words_left_out, passed_words_kept, given, said = _drop_passed_words(
+        row.harness, mode, values, row.cwd, recorded_settings=not own_settings)
+    warnings += said
+    warnings += [f"the passed-on word {word} from the earlier launch is kept as "
+                 f"one Moxi does not know ({reason})"
+                 for word, reason in passed_words_kept]
     if identity_ is not None:
         values.update(identity=identity_, scope=scope or "")
     links = {name for name, on in (
@@ -1382,9 +1591,11 @@ def _forked(request: ReplayRequest) -> Replayed:
         sources=MappingProxyType({}), chosen=frozenset(), preset_kind=None,
         preset_name=None, cwd=row.cwd, scratch=bool(values.get("scratch")),
         project_key=row.project_key, agents=(), identity=identity_, scope=scope, posture="",
-        target=target, off_posture=bool(row.values.get("off_posture", False)),
+        target=target, off_posture=bool(row.values.get("off_posture", False))
+        or bool(passed_words_kept),
         links=frozenset(links), warnings=tuple(warnings), hold=request.hold,
-        model_pin=model_pin)
+        model_pin=model_pin, passed_words_left_out=passed_words_left_out,
+        passed_words_kept=passed_words_kept, settings=given)
 
 
 def _replayed(request: ReplayRequest) -> Replayed:
@@ -1431,6 +1642,12 @@ def _replayed(request: ReplayRequest) -> Replayed:
                         f"{recycle.SCRATCH_RECYCLE[0]}")
     mode, turns, more = presets.mode_of(harness, target, identity=identity)
     warnings += more
+    passed_words_left_out, passed_words_kept, given, said = _drop_passed_words(
+        harness, mode, values, row.cwd)
+    warnings += said
+    warnings += [f"the passed-on word {word} from the earlier launch is kept as "
+                 f"one Moxi does not know ({reason})"
+                 for word, reason in passed_words_kept]
     if request.posture is not None:
         posture = request.posture
     elif request.resume_of:
@@ -1450,10 +1667,86 @@ def _replayed(request: ReplayRequest) -> Replayed:
         preset_kind=row.preset_kind, preset_name=row.preset_name, cwd=row.cwd,
         scratch=bool(values.get("scratch")), project_key=row.project_key, agents=(),
         identity=identity, scope=scope, posture=str(posture or ""), target=target,
-        off_posture=bool(stored.get("off_posture", False)), links=frozenset(links),
+        off_posture=bool(stored.get("off_posture", False)) or bool(passed_words_kept),
+        links=frozenset(links),
         warnings=tuple(warnings), hold=request.hold, model_pin=model_pin,
         replacing=request.replacing,
-        replacing_pane=row.pane_id if request.replacing else None)
+        replacing_pane=row.pane_id if request.replacing else None,
+        passed_words_left_out=passed_words_left_out,
+        passed_words_kept=passed_words_kept, settings=given)
+
+
+def _drop_passed_words(
+        harness: str, mode: str, values: dict[str, object], cwd: str, *,
+        recorded_settings: bool = True,
+) -> tuple[int, tuple, catalog.Settings | None, list[str]]:
+    """Remove every complete unsafe span from a replay's pass-through words, and its
+    settings when they now hold a key that sets what a posture row sets.
+
+    Return the number of original words removed, each word kept as one the
+    launcher cannot judge, with its reason, the settings the replay runs on, read once
+    from the launch's folder `cwd` (`catalog.read_settings`), and the warning lines. A
+    word known to set what a posture row sets is removed with its value, whole; a word
+    the launcher cannot judge is kept. The cleaned value is what the new row records, so
+    another replay has nothing to remove. `recorded_settings` is False when the replay
+    gives a `settings` row of its own, which is refused like any launch's.
+    """
+    given = (catalog.read_settings(harness, values, cwd=cwd)
+             if harness in catalog.POSTURE_SETTINGS else None)
+    said: list[str] = []
+    off = given if given is not None and given.posture else None
+    in_row = off is not None and off.row == "settings" and recorded_settings
+    if off is not None and in_row:
+        values["settings"], given = "", None
+        said.append("the earlier launch's settings are left out of this replay: "
+                    + ", ".join(f"{key} is set with the launcher's own {row_name} row"
+                                for key, row_name in off.posture))
+    extra = [str(word) for word in values.get(catalog.EXTRA) or ()]
+    issues = catalog.passthrough_issues(harness, extra, mode)
+    omitted = {position for issue in issues
+               for position in range(issue.start, issue.stop)}
+    rows = [row_ for row_ in catalog.load(harness) if row_.owned or row_.posture]
+    posture_flags = catalog.POSTURE_FLAGS.get(harness, {})
+    i = 0
+    while i < len(extra):
+        if i in omitted:
+            i += 1
+            continue
+        flag, attached = catalog._split_passed_flag(harness, extra[i])
+        if flag is None:
+            i += 1
+            continue
+        value = attached if attached is not None else (
+            extra[i + 1] if i + 1 < len(extra) else None)
+        known_off = flag in posture_flags or (
+            flag not in catalog.UNJUDGED_FLAGS.get(harness, ())
+            and any(catalog._spells(harness, row_, flag, value) for row_ in rows))
+        if flag == catalog.SETTINGS_FLAG and harness in catalog.POSTURE_SETTINGS:
+            # `settings` is a posture row judged by what it holds, not by its flag.
+            known_off = off is not None
+        if known_off:
+            omitted.add(i)
+            if attached is None and value is not None and i + 1 < len(extra):
+                omitted.add(i + 1)
+                i += 2
+                continue
+        i += 1
+    kept_words = [word for position, word in enumerate(extra)
+                  if position not in omitted]
+    if off is not None and off.row == catalog.EXTRA:
+        given = None
+    kept = catalog.unjudged_passed_words(harness, kept_words, settings=given)
+    if given is not None and given.row == "settings":
+        kept += given.pairs
+    if omitted:
+        values[catalog.EXTRA] = kept_words
+        said.append(_passed_words_warning(len(omitted)))
+    return len(omitted) + int(in_row), kept, given, said
+
+
+def _passed_words_warning(count: int) -> str:
+    word = "word" if count == 1 else "words"
+    return f"{count} passed-on {word} from the earlier launch left out of this replay"
 
 
 def _child_base(request, caller: Mapping[str, str]) -> tuple[dict[str, str], str | None]:
@@ -1649,10 +1942,16 @@ def _comms_api():
     return presets.comms_api()
 
 
-def _with_ids(request, harness: str):
-    """`request` with its request id, and a Claude launch's session id, minted when it
-    gives none. A resume's session id is the one it resumes, never minted; a replay that
-    has none to resume is refused."""
+def _target_of(resolved) -> str:
+    return str(resolved.values.get("target") or getattr(resolved, "target", "") or "")
+
+
+def _with_ids(request, harness: str, target: str = ""):
+    """`request` with its request id, and the session id of a launch whose harness the
+    launcher mints it for (`store.MINTED`), minted when it gives none. A launch on the
+    `acp` target is never minted one: the ACP adapter mints it. A resume's session
+    id is the one it resumes, never minted; a replay that has none to resume is
+    refused."""
     if getattr(request, "replay", False):
         session_id = request.session_id
         if request.resume_of:
@@ -1661,29 +1960,51 @@ def _with_ids(request, harness: str):
                 raise Refusal("resume", f"launch {request.row.request_id} has no session id "
                                         "to resume", "a Codex launch made without turns' "
                                                      "host has none: use codex resume")
-        elif harness == "claude" and not session_id:
+        elif harness in store.MINTED and not session_id and target != "acp":
             session_id = str(uuid.uuid4())
         return dataclasses.replace(request,
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
              "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child")
+             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child",
+             "queue_dirs", "queue_dirs_line")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
     reuse = getattr(request, "reuse", None)
     if reuse is not None and reuse.kind == "resume":
         session_id = reuse.session_id
-    if harness == "claude" and not session_id:
+    if harness in store.MINTED and not session_id and target != "acp":
         session_id = str(uuid.uuid4())
     return SimpleNamespace(**given, request_id=request_id, session_id=session_id)
+
+
+def _unjudged_pairs(resolved) -> tuple[tuple[str, str], ...]:
+    """Each passed-on word this launch lets through as one the launcher cannot
+    judge, with its reason, or none where it allows none."""
+    if not getattr(resolved, "off_posture", False):
+        return ()
+    given = getattr(resolved, "settings", None)
+    extra = [str(word) for word in resolved.values.get(catalog.EXTRA) or ()]
+    pairs = catalog.unjudged_passed_words(resolved.harness, extra, settings=given)
+    if given is not None and given.row == "settings":
+        pairs += given.pairs
+    return tuple(dict.fromkeys(pairs))
+
+
+def _unjudged_lines(resolved) -> tuple[str, ...]:
+    """The lines naming each word of `_unjudged_pairs`, with its reason."""
+    return tuple(
+        f"the passed-on word {word} is passed as one Moxi does not know ({reason})"
+        for word, reason in _unjudged_pairs(resolved))
 
 
 def _warnings(resolved, composition: Composition) -> tuple[str, ...]:
     """A launch's warning lines: the resolver's, then the composer's not already given."""
     given = tuple(getattr(resolved, "warnings", ()) or ())
-    return given + tuple(w for w in composition.warnings if w not in given)
+    lines = given + _unjudged_lines(resolved)
+    return lines + tuple(w for w in composition.warnings if w not in lines)
 
 
 def _slot_named(values: Mapping[str, object]) -> str | None:
@@ -1699,7 +2020,7 @@ def _actor(request, caller: Mapping[str, str]) -> str:
 def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
                 handoff_key: str | None = None) -> None:
     """What a launch makes before its start: Claude's system prompt file and settings run
-    file, a plain launch's first-turn run file, a scratch
+    file, a plain or Pi launch's first-turn run file, a scratch
     launch's directory (0700, never removed by the launcher), a new inbox one-off's
     folder (made by notes, `make_inbox`), and the handoff folder its
     identity block names when it has a handoff key. The scratch folder's parent is made
@@ -1723,6 +2044,10 @@ def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
         common.write_settings(composition.settings_file)
     if composition.brief_file is not None:
         common.write_prompt(composition.brief_file)
+    if composition.options_file is not None:
+        common.write_prompt(composition.options_file)
+    if composition.instructions_file is not None:
+        common.write_prompt(composition.instructions_file)
 
 
 def open_hold(request_id: str, name: str, *,
@@ -1765,6 +2090,27 @@ def launch_kinds(session_ids: Iterable[str], *,
                  timeout_s: float = 1.0) -> dict[str, str | None]:
     """`launch_kind` for each of `session_ids`, read in one opening of the launch log."""
     return store.kinds(session_ids, timeout=timeout_s)
+
+
+def stuck(session_id: str, *, timeout_s: float = 1.0) -> bool:
+    """Whether ``session_id`` has a stuck mark with no model request since it.
+
+    False when no launch holds the id, no launch log exists, the request history cannot
+    be read, the unanswered-input threshold has not been reached, or no ``stuck`` event
+    marks the current request-free stretch. Raises ``Busy`` when the launch log is held
+    past ``timeout_s`` seconds, and ``moxi.store.StoreTooNew`` when a newer launcher
+    wrote it.
+    """
+    from . import stuck as stuck_read
+
+    with store.reading(timeout=timeout_s) as conn:
+        if conn is None or (row := store.resolve(conn, session_id)) is None:
+            return False
+        if not stuck_read._marked(conn, row, session_id, None):
+            return False
+        found = stuck_read.read(conn, row, session_id)
+        return found.stuck and stuck_read._marked(
+            conn, row, session_id, found.newest_request_at)
 
 
 class ForkPoint(NamedTuple):
@@ -1950,7 +2296,8 @@ def _result(composition: Composition, request_id: str, session_id: str | None,
         state=started.state, exit_code=started.exit_code, session_id=session_id,
         mode=composition.mode, reason=started.reason, pid=started.pid,
         argv=composition.argv, warnings=warnings,
-        line=started.line or f"launch {request_id} {started.state}",
+        line=(started.line or f"launch {request_id} {started.state}")
+             + _account_note(composition.values, composition.harness),
         outcome=started.outcome, slot=started.slot, base=base, finding=started.finding,
         slot_made=started.slot_made)
 
@@ -1963,7 +2310,21 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
         mode=row.values.get("mode"), reason=row.reason, pid=row.pid, duplicate=True,
         argv=tuple(row.argv), slot=row.slot,
         line=f"launch {row.request_id} was already made; it is {row.state}{reason}, and "
-             "nothing was started again")
+             "nothing was started again" + _account_note(row.values, row.harness))
+
+
+def _account_note(values: Mapping[str, object], harness: str) -> str:
+    """The printed note when an inherited harness folder lost to account resolution."""
+    inherited = values.get(accounts.INHERITED_PROFILE_DIR)
+    if not inherited:
+        return ""
+    account = values.get(accounts.ACCOUNT) or accounts.UNLISTED
+    source = values.get(accounts.ACCOUNT_SOURCE) or "account resolution"
+    facts = harness_table.built_in().get(harness) or harness_table.known().get(harness)
+    variable = facts.own_dir_env if facts is not None and facts.own_dir_env \
+        else "CLAUDE_CONFIG_DIR"
+    return (f"; inherited {variable} {inherited} not used; account {account} "
+            f"from {source}")
 
 
 __all__ = [
@@ -1986,6 +2347,8 @@ __all__ = [
     "MODEL_PIN",
     "NoDirectory",
     "NotACallerChild",
+    "PASSED_WORDS_LEFT_OUT",
+    "PASSED_WORDS_UNJUDGED",
     "RECYCLE_ON_EXPIRY_ENV",
     "RELAUNCH_ENV",
     "REQUEST_ENV",
@@ -2027,6 +2390,7 @@ __all__ = [
     "session_roots",
     "settable_rows",
     "slots_here",
+    "stuck",
     "turn_result_path",
     "usage_state_home",
     "wait_report",
@@ -2056,8 +2420,9 @@ def launch_child(name: str, *, parent: str | None = None, text: str | None = Non
 def wait_report(request_id: str, *, timeout_s: float,
                 env: Mapping[str, str] | None = None) -> Report:
     """Interface 5: the report of the caller's child launch `request_id`, waited for up to
-    `timeout_s`: outcome `passed` with its text, `nothing-found`, `failed`, `child-gone`
-    or `pending`. A kept end read is acked, so it is read once. Raises
+    `timeout_s`: outcome `passed` with its text, `unchecked` with its text headed by
+    turns' unchecked line, `nothing-found`, `failed`, `child-gone` or `pending`. A kept
+    end read is acked, so it is read once. Raises
     `NotACallerChild` for a launch `launch_child` did not make (`caller.wait_report`)."""
     return caller.wait_report(request_id, timeout_s=timeout_s, env=env)
 

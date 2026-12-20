@@ -222,6 +222,14 @@ read = "start"
 label = "The Claude account a ring runs as"
 line = "Empty: the default Claude account."
 
+[connector.ring_alert_to]
+type = "list"
+default = []
+doc = "Names told, besides policy.queue_owner, when mail can no longer wake the chat: its session was refused as archived or not found, rings to it fail, or the claude command can't be found or started. One message each time; never to connector.identity itself. A bare name is global, name@scope names that scope."
+read = "use"
+label = "Also told when the chat can't be woken"
+line = "Comms names, beside the queue notice owner."
+
 [block]
 type = "bool"
 default = false

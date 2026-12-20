@@ -20,7 +20,7 @@ start, and the test asserts the 6 slots it made, through `moxi comms doctor`
 and the directory. Part one sets no backend or root and runs no provisioning.
 
 Part two adds the fixtures the exchange needs, each named: an OpenCode roster for two
-identities on slots part one asserted, and a stub `opencode` on PATH (`fake_opencode.py`,
+identities on slots part one asserted, and a stub `opencode` on PATH (turns' fake OpenCode server,
 with a turn that runs `moxi comms send`). Neither sets the backend or the slots. Then:
 
   * two identities, each launched with the installed `moxi-comms-opencode` on its own pty
@@ -74,6 +74,7 @@ from moxi_comms.paths import comms_db
 from moxi_dev.testing import console_script, toml_string
 
 TESTS = Path(__file__).resolve().parent
+TURNS_FAKE = Path(__file__).resolve().parents[2] / "turns" / "tests" / "fake_opencode.py"
 REPO = TESTS.parent
 #: The workspace's packages directory: comms and its siblings.
 PACKAGES = REPO.parent
@@ -127,13 +128,46 @@ pytestmark = [pytest.mark.build,
               pytest.mark.skipif(UV is None, reason="the clean-home test needs uv")]
 
 AUDIT_HOOK = r'''
-import os, sys
+import errno, os, sys, time
 
 _path = os.environ.get("CLEAN_HOME_AUDIT")
 if _path:
-    _fd = os.open(_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    _fd = os.open(_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT |
+                  getattr(os, "O_BINARY", 0), 0o600)
     _busy = []
+    _ready = os.environ.get("CLEAN_HOME_AUDIT_READY") == "1"
     _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+
+    def _say_ready():
+        global _ready
+        if _ready:
+            sys.stdout.write("audit-ready\n")
+            sys.stdout.flush()
+            _ready = False
+
+    def _write(line):
+        if sys.platform != "win32":
+            os.write(_fd, line)
+            _say_ready()
+            return
+        import msvcrt
+
+        os.lseek(_fd, 2 ** 62, os.SEEK_SET)
+        while True:
+            try:
+                msvcrt.locking(_fd, msvcrt.LK_NBLCK, 1)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EDEADLOCK):
+                    raise
+                _say_ready()
+                time.sleep(0.002)
+        try:
+            os.write(_fd, line)
+        finally:
+            os.lseek(_fd, 2 ** 62, os.SEEK_SET)
+            msvcrt.locking(_fd, msvcrt.LK_UNLCK, 1)
+        _say_ready()
 
     def _note(event, target):
         if isinstance(target, bytes):
@@ -149,7 +183,7 @@ if _path:
             return
         line = "%s\t%d\t%s\t%s\n" % (event, os.getpid(), os.path.basename(sys.argv[0]),
                                     target)
-        os.write(_fd, line.encode("utf-8", "surrogateescape"))
+        _write(line.encode("utf-8", "surrogateescape"))
 
     def _hook(event, args):
         if _busy:
@@ -181,6 +215,86 @@ if _path:
     sys.addaudithook(_hook)
 '''
 
+AUDIT_WRITE = r'''
+import os, sys
+
+sys.stdout.write("ready\n")
+sys.stdout.flush()
+sys.stdin.buffer.read(1)
+target_dir = sys.argv[1]
+for number in range(int(sys.argv[2])):
+    with open(os.path.join(target_dir, "%d-%d" % (os.getpid(), number)), "wb"):
+        pass
+'''
+
+
+def _audit_hook_env(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """An interpreter environment that loads the clean-home audit hook."""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(AUDIT_HOOK)
+    audit = tmp_path / "audit.tsv"
+    env = dict(os.environ)
+    env.update({"CLEAN_HOME_AUDIT": str(audit),
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONPATH": str(site)})
+    return site, audit, env
+
+
+def test_on_windows_the_audit_hook_waits_for_its_append_byte(tmp_path):
+    if not WINDOWS:
+        pytest.skip("the held append byte is a Windows lock")
+    import msvcrt
+
+    _, audit, env = _audit_hook_env(tmp_path)
+    target_dir = tmp_path / "targets"
+    target_dir.mkdir()
+    env["CLEAN_HOME_AUDIT_READY"] = "1"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    audit_fd = os.open(audit, flags, 0o600)
+    os.lseek(audit_fd, 2 ** 62, os.SEEK_SET)
+    msvcrt.locking(audit_fd, msvcrt.LK_NBLCK, 1)
+    proc = subprocess.Popen([sys.executable, "-c", AUDIT_WRITE, str(target_dir), "1"],
+                            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True)
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline() == "ready\n"
+        assert proc.stdin is not None
+        proc.stdin.write("1")
+        proc.stdin.close()
+        assert proc.stdout.readline() == "audit-ready\n"
+        assert audit.read_bytes() == b""
+    finally:
+        os.lseek(audit_fd, 2 ** 62, os.SEEK_SET)
+        msvcrt.locking(audit_fd, msvcrt.LK_UNLCK, 1)
+        os.close(audit_fd)
+        proc.wait(10)
+    fields = audit.read_text(encoding="utf-8").rstrip("\n").split("\t")
+    assert len(fields) == 4
+
+
+def test_audit_hook_processes_write_whole_lines(tmp_path):
+    _, audit, env = _audit_hook_env(tmp_path)
+    target_dir = tmp_path / "targets"
+    target_dir.mkdir()
+    procs = [subprocess.Popen([sys.executable, "-c", AUDIT_WRITE, str(target_dir), "2000"],
+                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True)
+             for _ in range(4)]
+    for proc in procs:
+        assert proc.stdout is not None
+        assert proc.stdout.readline() == "ready\n"
+    for proc in procs:
+        assert proc.stdin is not None
+        proc.stdin.write("1")
+        proc.stdin.close()
+    assert [proc.wait(60) for proc in procs] == [0, 0, 0, 0]
+    lines = audit.read_text(encoding="utf-8").splitlines()
+    malformed = [line for line in lines if len(line.split("\t")) != 4]
+    assert len(lines) == 8000, f"{8000 - len(lines)} audit lines were lost"
+    assert not malformed, f"{len(malformed)} audit lines were malformed"
+
 #: The stub `opencode`'s turn. The stub server (`fake_opencode.py`, run by the test's own
 #: interpreter, so it is no part of the install) admits each posted prompt; this turn
 #: logs the prompt's text, runs `moxi comms send` when the text asks for it, and only then
@@ -188,18 +302,34 @@ if _path:
 #: with the session's claim socket in its environment, so the `moxi comms send` it runs is
 #: inside that session and sends as the session's identity.
 STUB_TURN = r'''
-import os, subprocess, sys, threading
+import importlib.util, json, os, subprocess, sys, threading
 sys.dont_write_bytecode = True
-sys.path.insert(0, sys.argv.pop(1))
-import fake_opencode
+_spec = importlib.util.spec_from_file_location("fake_opencode", sys.argv.pop(1))
+fake_opencode = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fake_opencode)
+
+if sys.argv[1:3] == ["models", "--refresh"]:
+    raise SystemExit(0)
+if sys.argv[1:3] == ["models", "--verbose"]:
+    print("opencode/minimax-m3.1-flash-free")
+    print(json.dumps({"id": "minimax-m3.1-flash-free", "cost": {
+        "input": 0, "output": 0, "cache": {"read": 0, "write": 0}}}))
+    raise SystemExit(0)
+if sys.argv[1:2] == ["db"]:
+    print(os.path.join(os.environ.get("HOME", "."), "opencode.db"))
+    raise SystemExit(0)
+if sys.argv[1:3] == ["debug", "config"]:
+    print(os.environ.get("FAKE_OPENCODE_CONFIG") or json.dumps(
+        {"agent": {"build": {"model": "opencode/minimax-m3.1-flash-free"}}}))
+    raise SystemExit(0)
 
 admit = fake_opencode.FakeOpenCode.prompt
 
 
-def prompt(self, sid, mid, body=None, *, source="post", text=None):
+def prompt(self, sid, mid, body=None, *, text=None):
     said = text if text is not None else " ".join(
         p.get("text", "") for p in (body or {}).get("parts") or [])
-    admit(self, sid, mid, body, source=source, text=text)
+    admit(self, sid, mid, body, text=text)
     running = self.sessions[sid]["running"]
     if running is not None and running.get("parentID") == mid:
         threading.Thread(target=turn, args=(self, sid, said)).start()
@@ -550,12 +680,12 @@ def stranger_installs_and_two_agents_talk(installed, terminal):
             for name in ("alice", "bob")))
         if WINDOWS:
             console_script(home / "fakebin", "opencode",
-                           f"import sys\nsys.argv.insert(1, {str(TESTS)!r})\n" + STUB_TURN)
+                           f"import sys\nsys.argv.insert(1, {str(TURNS_FAKE)!r})\n" + STUB_TURN)
         else:
             (home / "opencode_stub.py").write_text(STUB_TURN)
             stub = home / "fakebin" / "opencode"
             stub.write_text(f"#!/bin/sh\nexec {sys.executable} {home / 'opencode_stub.py'} "
-                            f"{TESTS} \"$@\"\n")
+                            f"{TURNS_FAKE} \"$@\"\n")
             stub.chmod(0o755)
         assert "backend" not in (config / "config.toml").read_text()
 
@@ -590,7 +720,8 @@ def stranger_installs_and_two_agents_talk(installed, terminal):
                  + alice.text()[-2000:] + bob.text()[-2000:])
         for records in (alice_rec, bob_rec):
             wait_for(lambda: any(e["event"] == "window" for e in server_events(records)),
-                     what="the windows")
+                     what=lambda: "the windows: " + alice.text()[-2000:]
+                     + bob.text()[-2000:])
             stub_pids.extend(e["pid"] for e in server_events(records)
                              if e["event"] in ("serve", "window"))
         # A launch stamp alone is no live session holding a name: refused, nothing sent.

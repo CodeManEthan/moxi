@@ -7,8 +7,9 @@ repos and its own two keys. It reads no rounds: an admission holds the round's l
 
 **The lines**, in this order (`KINDS`):
 
-- `not-fed`: no full `RemoteTrigger` list has reached the ledger within
-  `triggers_check.fresh_s`, so the check can't see triggers made since then;
+- `not-fed`: one line for each list page that did not feed the ledger, and one when no
+  page fed it within `triggers_check.fresh_s`. The lines name the one-page limit, since
+  the check may not see triggers below the newest page;
 - `skipped-round`: a build whose brief hash no admission holds, with its name, repos,
   when and how it was made. A trigger is a build when it attaches a repo other than a
   data repo and its brief has no `Not a build:` line standing alone;
@@ -33,10 +34,12 @@ the first `HASH_CHARS` of its brief hash for a trigger's line, so a trigger give
 brief is a new line; round_on.json's time, or `never-on` and the current count, for
 `before-gate`; the session and where its first counted refusal stands in
 `refusals.jsonl` (`<at>#<n>`, its time and its place among the refusals of that time) for
-`refusals`; and the last full list's time (or `never`) for `not-fed`. The check's record,
-`check.json` in the gate's records folder, holds each key shown (told or printed), how
-far `refusals.jsonl` has been seen, and how far each session has been counted. A line
-whose key is there is not shown again;
+`refusals`; the segment `list` and that list's time for a page that did not feed; and the
+segment `fresh` and the last feeding page's time (or `never`) for the freshness line.
+The two `not-fed` keys stay distinct even when both list lines have the same time. The
+check's record, `check.json` in the gate's records folder, holds each key shown (told or
+printed), how far `refusals.jsonl` has been seen, and how far each session has been
+counted. A line whose key is there is not shown again;
 `--all` prints every line found, shown before or not. A tell that raises leaves its line
 unshown, so the next check tries it again. One check runs at a time (`check.lock`).
 """
@@ -131,9 +134,10 @@ def find(*, tell: tuple[str, ...], fresh_s: int, data: frozenset[str],
             admitted[one["brief_hash"]] = one
     since = gate.round_on_since(env)
     lines: dict[str, list[Line]] = {kind: [] for kind in KINDS}
+    lines[NOT_FED] += [_list_not_fed(at, tell) for at in found.not_fed_lists]
     last = _epoch(found.last_list)
     if last is None or now - last > fresh_s:
-        lines[NOT_FED].append(_not_fed(found.last_list, fresh_s, tell))
+        lines[NOT_FED].append(_fresh_not_fed(found.last_list, fresh_s, tell))
     data_names = {repo.casefold() for repo in data}
     before = []
     for trigger in sorted(found.triggers.values(),
@@ -310,16 +314,27 @@ def _refusal_line(session: str, ones: list[dict], first: str,
     return Line(REFUSALS, (KEY_HEAD, REFUSALS, session, first), text, tell)
 
 
-def _not_fed(last: str | None, fresh_s: int, tell: tuple[str, ...]) -> Line:
+def _list_not_fed(at: str, tell: tuple[str, ...]) -> Line:
+    text = (f"not fed: the RemoteTrigger list {_moment(at)} did not prove a continuous "
+            "newest-first page back to a trigger an earlier page held. RemoteTrigger "
+            "list returns only the newest page, so the ledger may have missed triggers "
+            "below it. Run list more often; a page feeds the ledger when its oldest "
+            "trigger was on an earlier newest-first page, or when it is the whole list.")
+    return Line(NOT_FED, (KEY_HEAD, NOT_FED, "list", at), text, tell)
+
+
+def _fresh_not_fed(last: str | None, fresh_s: int, tell: tuple[str, ...]) -> Line:
     from moxi import times
 
     span = f"since {_moment(last)}" if last else "ever"
     fresh = times.duration(fresh_s)
-    text = (f"not fed: no full RemoteTrigger list has reached the trigger ledger {span} "
-            f"(it counts as fresh for {fresh}), so this check can't see triggers made "
-            "since. Run RemoteTrigger list in a Claude Code session with turns and cloud "
-            "installed.")
-    return Line(NOT_FED, (KEY_HEAD, NOT_FED, last or "never"), text, tell)
+    text = (f"not fed: no RemoteTrigger list page has fed the trigger ledger {span} "
+            f"(it counts as fresh for {fresh}). RemoteTrigger list returns only the "
+            "newest page, so the ledger may have missed triggers below it. Run list "
+            "more often in a Claude Code session with turns and cloud installed; a "
+            "page feeds the ledger when its oldest trigger was on an earlier "
+            "newest-first page, or when it is the whole list.")
+    return Line(NOT_FED, (KEY_HEAD, NOT_FED, "fresh", last or "never"), text, tell)
 
 
 def _epoch(at: object) -> float | None:

@@ -394,6 +394,21 @@ def test_a_codex_resume_with_a_comms_name_and_an_older_comms_is_refused(conn,
     assert launches(conn) == 1
 
 
+def test_an_opencode_launch_with_a_comms_name_is_not_refused_when_codex_cannot(
+        conn, monkeypatch):
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms")
+    launched(conn, harness="opencode", target_name="terminal", session_id=SID,
+             identity="builder")
+    store.learn_session(conn, "r1", SID, "sender")
+    row = store.get(conn, "r1")
+    assert resume.static_refusal(row, SID, codex_resume=lambda: False) is None
+    launched(conn, request_id="r2", harness="codex", target_name="terminal",
+             session_id=THREAD, identity="builder")
+    codex_row = store.get(conn, "r2")
+    refused = resume.static_refusal(codex_row, THREAD, codex_resume=lambda: False)
+    assert refused is not None and refused.code == "not-yet"
+
+
 HOST = "/env/bin/moxi-turns-codex-host"
 
 
@@ -1010,3 +1025,19 @@ def test_a_launch_that_failed_or_was_left_starting_long_ago_does_not_block_a_res
     ended("r2")
     resume.resume(SID, request_id="r3", turns=None, slots_api=None)
     assert with_store(lambda c: store.get(c, "r3")).resume_of == "r1"
+
+
+def test_an_opencode_session_with_a_learned_id_is_resumable(conn):
+    launched(conn, harness="opencode")
+    store.learn_session(conn, "r1", SID, "sender")
+    entry = resume.entry(conn, resume.store.get(conn, "r1"), Turns(),
+                         codex_resume=lambda: True)
+    assert entry.resumable and entry.why is None
+
+
+def test_an_opencode_session_with_no_id_is_refused_naming_its_harness(conn):
+    launched(conn, harness="opencode", session_id=None)
+    row = store.get(conn, "r1")
+    refused = resume.static_refusal(row, None)
+    assert refused is not None and refused.code == "no-session-id"
+    assert "opencode --session <id>" in refused.hint

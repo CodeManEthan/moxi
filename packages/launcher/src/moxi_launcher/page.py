@@ -184,8 +184,8 @@ CHILD_FIELDS = _table(
 #: fields of every key a child preset takes and of its report, the same for every harness
 #: (null when the catalog can't be read).
 CATALOG = {**STANDING,
-           "harness_names": Out("table", items={name: _text() for name in (
-               "claude", "codex", "grok", "muse", "antigravity", "opencode")}),
+           "harness_names": Out("table", items={name: _text()
+                                                  for name in catalog.HARNESSES}),
            "harnesses": Out("list", items=_table(
                name=_text(), fields=Out("list", items=FIELD), child=CHILD_FIELDS)),
            "child_keys": _table(nullable=True, definition_fields=Out("list", items=FIELD),
@@ -307,7 +307,10 @@ FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
 #: none of its process facts, and of its recorded values only three. `name` is what the
 #: launch is called wherever it is listed (`names.shown`); `harness_name` is the name a
 #: person knows its harness by (`moxi.harnesses.display_name`); `model` and `effort` are the
-#: values it was launched with, as `/api/running` sends them, null where it set none.
+#: values it was launched with, as `/api/running` sends them, null where it set none. `run`
+#: is its run as `moxi launcher log` reads it (`listing.run_state`): `running`, `ended`,
+#: `gone` (its process went with no end written) or `-` (not known yet, or a failed row's),
+#: null when it could not be read.
 LAUNCH = _table(
     request_id=_text(), created_at=_text(), updated_at=_text(), actor=_text(),
     harness=_text(), harness_name=_text(), target=_text(), state=_text(),
@@ -317,7 +320,7 @@ LAUNCH = _table(
     identity=_text(nullable=True), scope=_text(nullable=True), name=_text(),
     model=_text(nullable=True), effort=_text(nullable=True),
     session_id=_text(nullable=True), relaunch_of=_text(nullable=True),
-    resume_of=_text(nullable=True),
+    resume_of=_text(nullable=True), run=_text(nullable=True),
 )
 #: With `request`, `launches` holds that launch's row once it is written, and `refused`
 #: the refusal of a page launch that was refused before its row was; `why` is the sentence
@@ -350,9 +353,13 @@ RUN_LINE = _table(run_id=_text(), kind=_text(), mode=_text(), state=_text(),
                   outcome=_text(nullable=True), word=_text(nullable=True),
                   detail=_text(nullable=True), created_at=_text(), updated_at=_text())
 _RUN_LINE_OR_NONE = Out("table", items=RUN_LINE.items, nullable=True)
-#: A launched session's state: its relaunch, recycle and keep-warm, and whether it is red.
-#: When one launch's state could not be read, its entry names the launch, says why in
-#: `unreadable`, and holds null for its relaunch, recycle and keep-warm; the others stand.
+#: One direct tell to the operator about a session: `key` names what it was about, `copy`
+#: and `ring` say how its copy and its ring went, `why` says why one failed.
+OPERATOR_TELL = _table(key=_texts(), copy=_text(), ring=_text(), why=_text(nullable=True))
+#: A launched session's state: its relaunch, recycle and keep-warm, its direct tells to the
+#: operator, and whether it is red. When one launch's state could not be read, its entry
+#: names the launch, says why in `unreadable`, holds null for its relaunch, recycle and
+#: keep-warm and no tells; the others stand.
 SESSION_STATE = _table(
     session_id=_text(), request_id=_text(),
     relaunch=_table(state=_text(nullable=True), run=_RUN_LINE_OR_NONE,
@@ -362,7 +369,8 @@ SESSION_STATE = _table(
                    told_at=_text(nullable=True), mark=_text(nullable=True), nullable=True),
     keep_warm=_table(on=Out("bool"), holds=_texts(), nudges=Out("int"),
                      last=_RUN_LINE_OR_NONE, window=_text(nullable=True), nullable=True),
-    red=Out("bool"), since=_text(nullable=True), why=_text(nullable=True),
+    red=Out("bool"), operators=Out("list", items=OPERATOR_TELL),
+    since=_text(nullable=True), why=_text(nullable=True),
     word=_text(nullable=True), run_id=_text(nullable=True),
     unreadable=_text(nullable=True),
 )

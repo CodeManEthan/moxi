@@ -27,7 +27,7 @@ Names are unique across projects, and `alerts` is taken: it is services' own tim
 ## Commands
 
 ```
-moxi services list [--project KEY] [--kind daemon|timer] [--health] [--json]
+moxi services list [--project KEY] [--kind daemon|timer|triggered] [--health] [--json]
 moxi services show ID [--json]
 moxi services add NAME [--timer (--every N | --at TIME[,TIME...] [--days mon,...])]
                        [--cwd DIR] [--health "CMD ARGS"] [--project KEY]
@@ -36,6 +36,7 @@ moxi services add NAME --unit REF (--enable | --disable)
                        [--timer [--every N | --at TIME[,TIME...] [--days mon,...]]]
                        [--health "CMD ARGS"] [--project KEY] [--launches-session]
                        [--doc TEXT]
+moxi services add NAME --unit REF.service --triggered [--project KEY] [--doc TEXT]
 moxi services remove ID
 moxi services start|stop|restart ID...
 moxi services enable|disable ID...
@@ -46,8 +47,15 @@ moxi services alerts [--dry-run] [--json]
 A command you add starts off unless you give `--enable`. `stop` stops a daemon until the
 next login or start, and is remembered; it changes nothing about whether the service is
 on. Adopting a unit takes `--enable` or `--disable`, so the row says what is true; with
-neither, `add` tells you what the supervisor reads now. On Windows an adopted task is a
-daemon, judged by whether its process runs, unless you give `--timer`; give it for a
+neither, `add` tells you what the supervisor reads now. The exception is `--triggered`:
+a systemd service that runs when another unit's run ends (an `OnSuccess` or `OnFailure`
+unit). It takes no `--enable`, `--disable`, `--timer` or schedule, and the row is stored
+on. It takes no `--health` either, since a health check runs only on a running daemon,
+nor `--launches-session`, since only a timer's run asks before it spends usage. `enable`
+and `disable` of that row are refused; turn off the unit whose run starts it. `start`
+runs it once and `stop` stops a run. Off systemd, `--triggered` is refused.
+On Windows an adopted task is a daemon, judged by whether its process runs, unless you
+give `--timer`; give it for a
 scheduled task, or for a launcher whose action starts a program and exits.
 
 An adopted timer may take `--every`, or `--at` with `--days`: the schedule its unit
@@ -114,6 +122,10 @@ are.
 Every row reads `ok`, `warn`, `fail` or `off`, with a reason and the command that fixes
 it, the same in `list`, `show`, `watch` and `moxi doctor`. A timer is judged by whether
 its schedule is armed and how its last run went, never by whether a process is running.
+A triggered row is judged by its last run: waiting is `ok`, a run in progress is `ok`,
+and a failed run is `warn`. The alerts pass tells that failure as the row's last run and
+clears it once a later run leaves the unit inactive. The silence count does not include
+it.
 A daemon that is on and not running is `fail`, unless you stopped it by hand (`warn`):
 services records each stop it makes, of your daemons and of Moxi's own, until the daemon is
 started, restarted or turned on again, or the machine boots. A
@@ -134,6 +146,7 @@ which case gave it without reading the reason. Each case has its own:
   rows is fixed by `moxi install <module> --units-only`, which writes its module's units;
 - `not-wrapped`: an adopted Linux timer whose drop-in is gone (`warn`);
 - `listening`: a daemon idle under its listening socket (`ok`);
+- `idle`: a triggered row waiting until another unit's run starts it (`ok`);
 - `stopped`: a daemon you stopped by hand, since the last boot (`warn`);
 - `not-running`: a daemon that is on and not running, with no stop by hand that holds
   (`fail`);
@@ -145,7 +158,8 @@ which case gave it without reading the reason. Each case has its own:
 - `armed-off`: a timer that is off whose schedule is armed (`warn`);
 - `not-armed`: a timer that is on whose schedule is not armed (`fail`);
 - `schedule-failed`: a timer whose schedule failed (`fail`);
-- `last-run`: a timer whose last run failed (`warn`);
+- `last-run`: a timer whose last run failed, or a triggered row whose last run failed
+  (`warn`);
 - `armed`: a timer that is on and armed, its last run fine or none yet (`ok`);
 - `health`: a running daemon whose health check failed (`fail`) or warned (`warn`).
 
@@ -194,11 +208,12 @@ first while one fails, and its `Services` link opens this page filtered to the p
   does it says `Nothing is down.`, counts the rest by state (running, ready, on
   schedule, stopped by hand, off) and says when the supervisor was read. Then the rows
   you added or adopted, by project and then those with no project, and Moxi's own rows
-  by module. Each row says in plain words what it is doing: since when it runs, when a
-  timer last ran, that its runs spend usage. Open a row to see its state,
-  command, unit, folder, schedule, health check, last runs and the supervisor's own
-  words. With no row of your own the page says what a service is and offers `Add a
-  service`. The page, the modules view's block and the Projects page's project facts
+  by module. An open row keeps its place while its state changes; once closed, it moves
+  to the first group if it needs attention. Each row says in plain words what it is
+  doing: since when it runs, when a timer last ran, that its runs spend usage. Open a row
+  to see its state, command, unit, folder, schedule, health check, last runs and the
+  supervisor's own words. With no row of your own the page says what a service is and
+  offers `Add a service`. The page, the modules view's block and the Projects page's project facts
   follow the rows as they change: while any of them is open, services' page server
   reads the supervisor every 5 seconds and runs the health checks every 30, at most
   eight at a time, and it keeps doing so for a while after the last one closes, until
@@ -297,4 +312,4 @@ and the `ui` extra (`moxi-ui`, the browser UI shell) adds the page.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.2/packages/services/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-services-v0.1.3/packages/services/LICENSE).

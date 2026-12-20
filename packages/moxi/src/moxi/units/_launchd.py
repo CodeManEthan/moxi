@@ -74,7 +74,7 @@ from ._backend import (
 from ._fence import Fence, Ran
 from ._fence import argv as _argv
 from ._home import home_tag
-from ._types import Acted, SearchPath, UnitChange, UnitState, Wrapped
+from ._types import Acted, Definition, SearchPath, UnitChange, UnitState, Wrapped
 
 #: The mark's comment, around `<module>/<name>`.
 MARK = "<!-- moxi unit: {} -->"
@@ -579,6 +579,23 @@ class LaunchdBackend:
         """The plist's StandardOutPath (or StandardErrorPath), None when it has neither."""
         return _log(_load(unit.paths[0] if unit.paths else self.plist(unit.ids[0])))
 
+    def definition(self, ref: str, fence: Fence) -> Definition:
+        """`ref`'s plist, `~/Library/LaunchAgents/<label>.plist`: one field per top-level
+        key, in key order, its value as canonical JSON. No supervisor call."""
+        import json
+
+        path = self.plist(ref)
+        if not path.is_file():
+            return Definition(ref, self.name, problem=f"{ref} has no plist at {path}")
+        body = _load(path)
+        if body is None:
+            return Definition(ref, self.name,
+                              problem=f"the plist at {path} can't be read as a plist")
+        return Definition(ref, self.name, tuple(
+            (ref, key, json.dumps(body[key], sort_keys=True, ensure_ascii=False,
+                                  separators=(",", ":"), default=_plain))
+            for key in sorted(body)))
+
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 
     def wrap(self, ref: str, *, module: str, key: str, name: str, fence: Fence) -> Acted:
@@ -723,6 +740,11 @@ def _escape(text: str) -> str:
 def _prologue(text: str) -> str:
     """The text before the `<plist` element, where the mark comments are."""
     return text.split("<plist", 1)[0]
+
+
+def _plain(value) -> str:
+    """A plist value JSON has no form for: data as hex, a date or a UID as its text."""
+    return value.hex() if isinstance(value, bytes) else str(value)
 
 
 def _load(path: Path) -> dict | None:

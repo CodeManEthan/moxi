@@ -15,12 +15,16 @@ leaves it latched, the endpoint's `gone` leaves the file in place, so a resume o
 session stays stopped, and only the doctor's `marks` sweep removes it, after
 `marks.max_age_days`.
 
-**The guard** `usage.stop` covers every tool call of the main loop on Claude and Codex,
-and runs only in a session whose launch stamped a stop mark (`on_for`), so it costs
+**The guard** `usage.stop` covers every tool call of the main loop on Claude, Codex and
+OpenCode, and runs only in a session whose launch stamped a stop mark (`on_for`), so it costs
 nothing on any other. Before judging each call it reads what the session's record gained
 since the last
 call. A request at the hard mark, or a compaction after the warn mark, writes the latch;
-the after-tool listener remains a second writer.
+the after-tool listener remains a second writer. On OpenCode the compaction is sessions'
+`compaction` marker (an assistant message by the `compaction` agent or with `summary`
+true), measured at the newest request before it. sessions' forward read of OpenCode's
+database hands a whole message on again whenever one of its rows changes, so the guard
+takes each tool call, finished request and marker of it once (`Rereads`).
 
 **The commit switch.** A launch that also stamps `MOXI_USAGE_STOP_AT_COMMIT=1` latches at
 its first commit after its stop mark (the warn mark). The guard reads the worktree's
@@ -47,7 +51,8 @@ With no latch it allows. Latched, it allows only:
   by the hand-off rule and `<work-paths>` one or more paths under the folder the command
   runs in;
 * comms' MCP tools (server `comms`, `mcp__comms__<tool>` on Claude and in Codex's
-  hooks alike), and `moxi comms <verb> ...` on the shell for the message verbs
+  hooks alike, and on OpenCode `comms_<tool>` for comms' tools `COMMS_VERBS`, the name
+  OpenCode gives an MCP server's tool), and `moxi comms <verb> ...` on the shell for the message verbs
   `COMMS_VERBS`, written bare and passing the allowlist's lexer;
 * the tools `WRAP_UP_TOOLS` (Claude's; Codex has neither): `Skill`, so a handoff skill
   can be loaded, and `ToolSearch`, so comms' MCP tools can be loaded where Claude Code
@@ -71,7 +76,8 @@ hand-off root and its commands alone.
 **The hand-in a caller reads.** `hand_in` reads a run's record for its hand-in steps,
 the calls this guard would let it make once stopped, judged by the same allowlist with
 the run's own roots and commands, so a waiter outside the run can tell whether it is
-still handing in. `stop_state` says whether a run has passed its stop mark: latched, or
+still handing in. It reads Claude's, Codex's and OpenCode's records (`SEEN_HARNESSES`); an
+OpenCode call runs in the folder its assistant message names (`path.cwd`). `stop_state` says whether a run has passed its stop mark: latched, or
 a request at or past its notice mark (`MOXI_USAGE_WARN_AT`) in its record.
 
 **Fail open.** A latch that can't be read is no latch, and the guard's breaks let the call
@@ -115,8 +121,13 @@ SKILL_TOOL = "Skill"
 WRAP_UP_TOOLS = (SKILL_TOOL, "ToolSearch")
 #: A skill's frontmatter key, and its value that runs the skill forked in a subagent.
 CONTEXT_KEY, FORK = "context", "fork"
-#: The comms verbs a stopped session may run on the shell: its message verbs.
+#: The comms verbs a stopped session may run on the shell: its message verbs, which are
+#: also comms' MCP tools.
 COMMS_VERBS = ("send", "reply", "agents", "whoami", "history", "remove")
+#: comms' MCP tools as OpenCode names them: `<server>_<tool>`.
+OPENCODE_COMMS_TOOLS = tuple(f"comms_{verb}" for verb in COMMS_VERBS)
+#: The harness whose forward read hands a message on again (`Rereads`).
+OPENCODE = "opencode"
 #: The commands a stopped session may run, as the allowlist's word lists.
 COMMANDS = (
     ("moxi", "launcher", "handoff", "dir"),
@@ -174,9 +185,9 @@ class _RecordReader:
     """The forward read of one marked run's record."""
 
     __slots__ = ("source", "cursor", "fold", "open_ids", "context_window", "provider",
-                 "commits", "lock")
+                 "commits", "rereads", "lock")
 
-    def __init__(self):
+    def __init__(self, harness: str | None = None):
         from .thresholds import Fold
 
         self.source = None
@@ -186,7 +197,49 @@ class _RecordReader:
         self.context_window: int | None = None
         self.provider: str | None = None
         self.commits: CommitWatch | None = None
+        self.rereads = Rereads(harness)
         self.lock = _thread.allocate_lock()
+
+
+class Rereads:
+    """What a forward read of an OpenCode record has already taken.
+
+    sessions' OpenCode cursor hands a whole message on again whenever any of its rows is
+    new or changed, so one tool call, finished request or compaction marker can come in
+    several batches. `again(record)` is True for one this reader already took, and takes
+    it otherwise: a tool call by its call id, a finished request by its id, a marker by
+    its message. An open request is never taken, so its finished reading comes through.
+    On every other harness `again` is always False."""
+
+    __slots__ = ("on", "taken")
+
+    def __init__(self, harness: str | None):
+        self.on = harness == OPENCODE
+        self.taken: set[tuple] = set()
+
+    def again(self, record) -> bool:
+        if not self.on:
+            return False
+        kind = getattr(record, "kind", None)
+        if kind == "tool_call":
+            key = (kind, getattr(record, "call_id", None))
+        elif kind == "request" and getattr(record, "final", None) is not False:
+            key = (kind, getattr(record, "request_id", None))
+        elif kind == "marker":
+            at = getattr(record, "at", None)
+            key = (kind, getattr(record, "marker", None),
+                   at.get("id") if isinstance(at, dict) else None)
+        else:
+            return False
+        if key[-1] is None:
+            return False
+        if key in self.taken:
+            return True
+        self.taken.add(key)
+        return False
+
+    def clear(self) -> None:
+        self.taken.clear()
 
 
 _record_readers: dict[tuple[str, str], _RecordReader] = {}
@@ -435,17 +488,21 @@ def decide(call, *, env=None) -> str | None:
 
     session_env = getattr(call, "env", None)
     session_env = session_env if isinstance(session_env, Mapping) else {}
-    if tool == SKILL_TOOL:
-        why = skill_refusal(getattr(call, "input", None), getattr(call, "cwd", None),
-                            session_env)
-        return None if why is None else f"{stop_text(session_env, env)} ({why})"
-    if isinstance(tool, str) and (tool.startswith(COMMS_TOOL_PREFIX)
-                                  or tool in WRAP_UP_TOOLS):
-        return None
+    if harness == OPENCODE:
+        if tool in OPENCODE_COMMS_TOOLS:
+            return None
+    else:
+        if tool == SKILL_TOOL:
+            why = skill_refusal(getattr(call, "input", None), getattr(call, "cwd", None),
+                                session_env)
+            return None if why is None else f"{stop_text(session_env, env)} ({why})"
+        if isinstance(tool, str) and (tool.startswith(COMMS_TOOL_PREFIX)
+                                      or tool in WRAP_UP_TOOLS):
+            return None
     home = session_env.get("HOME")
-    tool_input = getattr(call, "input", None)
-    from .allowlist import allowed
+    from .allowlist import allowed, view
 
+    tool, tool_input = view(harness, tool, getattr(call, "input", None))
     ok, why = allowed(tool, tool_input, getattr(call, "cwd", None),
                       handoff_roots=hand_in_roots(session_env), work_roots=(),
                       commands=commands(env, session_env), home=home)
@@ -466,7 +523,7 @@ def _read_cause(call, hard_mark: str, session_env, env) -> tuple | None:
     with _lock:
         reader = _record_readers.get(key)
         if reader is None:
-            reader = _record_readers[key] = _RecordReader()
+            reader = _record_readers[key] = _RecordReader(harness)
     with reader.lock:
         return _read_cause_locked(reader, call, hard_mark, session_env, env)
 
@@ -497,10 +554,13 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
         reader.fold = thresholds.Fold()
         reader.open_ids.clear()
         reader.context_window = reader.provider = None
+        reader.rereads.clear()
         if watch is not None:
             watch.restart()
     cause = None
     for record in batch.records:
+        if reader.rereads.again(record):
+            continue
         if record.kind == "tool_call":
             if watch is not None and record.agent_id is None:
                 watch.call(record.call_id)
@@ -864,7 +924,7 @@ def skill_forks(path) -> bool | None:
 #: name no `--timeout-s`.
 CHECK_LIMIT_S = 3600.0
 #: The harnesses whose tool names the allowlist knows.
-SEEN_HARNESSES = ("claude", "codex")
+SEEN_HARNESSES = ("claude", "codex", "opencode")
 #: The tools the allowlist judges, by the names Claude and Codex's hooks give them.
 KNOWN_TOOLS = ("Bash", "Edit", "Read", "Write", "apply_patch")
 #: Codex's shell tools as its rollouts name them; each is read as `Bash`.
@@ -976,6 +1036,16 @@ def _cwd_of(record) -> str | None:
     return found if isinstance(found, str) and os.path.isabs(found) else None
 
 
+def _opencode_cwd(record) -> str | None:
+    """The absolute folder an OpenCode assistant message names as its `path.cwd`."""
+    from collections.abc import Mapping
+
+    extra = getattr(record, "extra", None)
+    path = extra.get("path") if isinstance(extra, Mapping) else None
+    found = path.get("cwd") if isinstance(path, Mapping) else None
+    return found if isinstance(found, str) and os.path.isabs(found) else None
+
+
 def _time(value) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
@@ -1019,6 +1089,13 @@ def call_view(harness: str, name, tool_input, server=None) -> tuple[str, object]
 
     if not isinstance(name, str):
         return None
+    if harness == OPENCODE:
+        if name in OPENCODE_COMMS_TOOLS:
+            return "comms", None
+        from .allowlist import view
+
+        tool, viewed = view(harness, name, tool_input)
+        return (tool, viewed) if tool in KNOWN_TOOLS else None
     if name.startswith(COMMS_TOOL_PREFIX) or server == "comms":
         return "comms", None
     if harness == "codex":
@@ -1150,7 +1227,8 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
     home = session_env.get("HOME")
     roots, listed = hand_in_roots(session_env), commands(env, session_env)
     calls, ends, where = [], {}, None
-    kinds = ("tool_call", "tool_result") + (("marker",) if harness == "codex" else ())
+    kinds = ("tool_call", "tool_result") + (("marker",) if harness == "codex" else ()) \
+        + (("message",) if harness == OPENCODE else ())
     try:
         for record in sessions.records(source, kinds=kinds):
             if record.agent_id is not None:
@@ -1158,6 +1236,8 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
             if record.kind == "marker":
                 said = _cwd_of(record) if record.raw_kind in CODEX_WHERE_KINDS else None
                 where = said or where
+            elif record.kind == "message":
+                where = _opencode_cwd(record) or where
             elif record.kind == "tool_result":
                 ends.setdefault(record.call_id, _time(record.time))
             else:
@@ -1286,6 +1366,7 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "HandIn",
            "HandInStep",
            "KNOWN_TOOLS",
+           "OPENCODE_COMMS_TOOLS",
            "SEEN_HARNESSES",
            "STEP_KINDS",
            "STOP_AT_COMMIT_ENV",
@@ -1304,5 +1385,6 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "QUEUE",
            "QUEUE_COMMANDS",
            "RELAUNCH",
+           "Rereads",
            "handoff_roots",
            "way_out"]

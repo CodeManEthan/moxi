@@ -95,7 +95,7 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
                       {**question, "id": "B1.M2", "weight": "minor", "at": T2},
                       {**question, "id": "B1.M4", "weight": "major", "at": T4,
                        "not_put": "its build is not finished"}],
-        "builds": [{"round": A}],
+        "builds": [{"round": A}], "switches": [],
         "unreadable": ["one log", "another"], "no_folder": []}
 
     def waiting(*args, **kwargs):
@@ -108,7 +108,7 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
 
     assert asked == [((), {"refresh": False, "read_git": False})]
     assert set(got) == {"open", "decisions", "waits", "unreadable",
-                        "jobs", "answered", "owed"}
+                        "jobs", "answered", "owed", "switches"}
     assert got["open"] == [
         {"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1,
          "kind": "question", "blocks": "all",
@@ -388,7 +388,8 @@ def test_the_entry_is_named_for_rounds_and_declares_the_questions_section():
     assert entry.dist.name == "moxi-rounds"
     provider = entry.load()
     assert provider is connector.PROVIDER and isinstance(provider, API.Provider)
-    assert [tool.name for tool in provider.tools] == ["open_questions", "answer"]
+    assert [tool.name for tool in provider.tools] == ["open_questions", "answer", "list_rounds",
+                                                   "show_round"]
     section = provider.section
     assert (section.kind, section.title) == ("questions", "Questions and decisions for you")
     assert API.section_problem(section) is None
@@ -440,7 +441,8 @@ def test_with_only_interface_1_the_provider_gives_no_section_and_says_why():
     state, provider = connector.build(API, interface=1)
 
     assert provider.section is None
-    assert [tool.name for tool in provider.tools] == ["open_questions", "answer"]
+    assert [tool.name for tool in provider.tools] == ["open_questions", "answer", "list_rounds",
+                                                   "show_round"]
     [row] = state.status()
     assert row[:2] == ("questions", "warn") and "0.1.1" in row[2]
 

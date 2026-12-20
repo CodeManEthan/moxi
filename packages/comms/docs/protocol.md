@@ -17,8 +17,8 @@ live. Numbers named here are in `src/moxi_comms/constants.py`.
   lives in memory; restarting the daemon rebuilds it from the adapters that reconnect,
   and what each name is owed stays in the store.
 - **Delivery adapters** connect to the daemon, bind a name, and put mail in front of a
-  model at a turn boundary: `claude-shim` (a Claude Code session), `codex` (a Codex
-  app-server) and `opencode` (an OpenCode server). The kind `connector` is comms'
+  model at a turn boundary: `claude-shim` (a Claude Code session), `codex` (turns'
+  Codex host) and `opencode` (turns' OpenCode host). The kind `connector` is comms'
   provider in the connector, which serves the Claude apps, and `speech` is a person
   speaking through voice, which binds the operator's name as it. Both are person kinds,
   so their mail is never held and their cache is never read.
@@ -344,6 +344,7 @@ already handed, oldest first, with `held: true` on the payload:
 | `ready` with `source` `startup`, `clear` or `compact` | no | every row |
 | `ready` with `source` `resume`, or any other value | yes | every row if it passes |
 | `ready` with no `source` | - | nothing |
+| `turn_ended` with `hand_in_failed: true` | no | nothing; the report settles |
 | `turn_ended` with `answered: true` | no at the frame; its settle window reads | every row at once; then the report settles |
 | any other `turn_ended` | yes, and again for a settle window if it does not pass | every row at the first read that passes; then the report settles |
 | `look` | yes | every row if it passes; settles nothing |
@@ -371,16 +372,17 @@ opens a settle window for the binding and reads the cache again at 0.25, 0.5, 1,
 and 8 s after the frame (`RELEASE_SETTLE_STEPS`). At the first read that passes it
 releases every row then queued for the name, whenever the row was queued, except the
 rows of the digests that report named unhandled, which wait for the next release point.
-A newer `turn_ended` of the binding, or the binding's end, closes the window early; a `ready`, `look` or
-bind takes its own single read and leaves it open. A window whose last read still
-does not pass logs one line naming the binding, the read and the window's length, and
-the rows wait for the next release point. That line, and the line a release point's
-read that does not pass logs, are written only when rows wait for the name that the
-binding was not handed already; a turn end with an empty queue still opens its window,
-for a send that queues inside it, but logs nothing. Apart from a marked turn end, only
-cache's read of the harness's record says a cache is warm. A window lives in the daemon's memory,
-so a restart loses it; a `[held]` row then waits for the next turn end, and nothing goes
-out cold.
+A newer unmarked `turn_ended` of the binding, or the binding's end, closes the window
+early. A `turn_ended` with `hand_in_failed: true` leaves the window open and adds its
+unhandled ids to the window's exclusions. A `ready`, `look` or bind takes its own single
+read and leaves it open. A window whose last read still does not pass logs one line
+naming the binding, the read and the window's length, and the rows wait for the next
+release point. That line, and the line a release point's read that does not pass logs,
+are written only when rows wait for the name that the binding was not handed already; a
+turn end with an empty queue still opens its window, for a send that queues inside it,
+but logs nothing. Apart from a marked turn end, only cache's read of the harness's record
+says a cache is warm. A window lives in the daemon's memory, so a restart loses it; a
+`[held]` row then waits for the next turn end, and nothing goes out cold.
 
 A send whose gate read is cold inside a window is queued and goes at the window's pass;
 one whose read passes goes live. A send whose read began before a release of its name
@@ -456,13 +458,17 @@ or a release point that reads nothing. `moxi comms explain` names a queued messa
 
 ## Reply enforcement
 
-A Claude session that ends a turn owing a reply is held open once at its Stop: the
-session's adapter is the session's holder with Moxi turns, which asks it at each Stop.
+A Claude, Codex or OpenCode session that ends a turn owing a reply is held open once at
+its stop: the session's adapter is the session's holder with Moxi turns, which asks it
+at each stop.
 A message owes a reply when it is a verified `[reply-once]` ask from anyone, or is from
-the operator on any posture but `[no reply]` and `[reply-optional]`; and it is under a day old. Nothing else owes. The session pays it by messaging the
-author afterwards; a debt to the operator is paid only by a message to `operator`. With a debt and nothing else running, the Stop is held once,
-naming what is owed; a debt still unpaid at the next Stop is dropped and shown in
-`moxi comms agents --seats` as `unanswered`. `moxi comms help owed` is the agent-facing version.
+the operator on any posture but `[no reply]` and `[reply-optional]`; and it is under a
+day old. Nothing else owes. The session pays it by messaging the author afterwards. A
+debt to the operator is keyed to the configured name its message carries and is paid by
+a message to that name or to `operator`. With a debt and nothing else running, the Stop
+is held once, naming what is owed; a debt still unpaid at the next Stop is dropped and
+shown in `moxi comms agents --seats` as `unanswered`. `moxi comms help owed` is the
+agent-facing version.
 
 ## The daemon socket
 
@@ -470,8 +476,8 @@ Newline-delimited JSON-RPC 2.0 at `RUNTIME/comms/daemon.sock` (0600, in a 0700
 directory; Moxi's short socket path for it when that one is too long). Each adapter's
 claim socket speaks the same wire. Every connection opens with `rpc.hello`: the client
 offers a range of comms wire versions, and the daemon answers the highest common one and
-its capabilities (`connector`, `expiry`, `granted-senders`, `interrupt`, `mcp`,
-`remove`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
+its capabilities (`connector`, `expiry`, `grant-findings`, `granted-senders`,
+`interrupt`, `mcp`, `remove`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
 -32001 naming both ranges. The wire is version 1. A version is raised only for a
 breaking change; an addition is a new capability, which a client tests by name. A verb
 or adapter refused at its hello says which side is older and the cure: restart the
@@ -496,7 +502,7 @@ line that isn't JSON-RPC 2.0 gets the JSON-RPC error and the connection closes.
 ->  {"jsonrpc": "2.0", "method": "injected", "params": {"digest": 17, "text": "...", "seq": 7}}
 ->  {"jsonrpc": "2.0", "method": "activity", "params": {"ref": 17, "seq": 8}}
 ->  {"jsonrpc": "2.0", "id": 4, "method": "turn_ended",
-     "params": {"turn_id": "...", "handled": [17], "unhandled": []}}
+     "params": {"handled": [17], "unhandled": []}}
 <-  {"jsonrpc": "2.0", "id": 4, "result": {"cursor": "<id>"}}
 ->  {"jsonrpc": "2.0", "method": "ready", "params": {"source": "clear", "seq": 9}}
 ```
@@ -522,7 +528,9 @@ the daemon refuses it `grant-refused` when the grant is revoked, the credential 
 not match, line zero names anyone but the recipient, or `report` is missing. The
 invocation id is handed to the recipient with the message and is not part of the
 message text. A client sends under a granted sender only to a daemon whose hello
-lists `granted-senders`.
+lists `granted-senders`. A client posts a finding only when the hello also lists
+`grant-findings`; a daemon that does not list it refuses the finding and posts
+nothing, so the send is not stored as a final report.
 
 An adapter's methods, on the connection that holds its binding: `bind` (answers the
 identity, a fresh binding token and `high`, the catch-up boundary), `unread`, `open_digest`,
@@ -565,11 +573,13 @@ later.
 
 `turn_ended` is sent at every turn end of the agent's session: `handled` lists the
 digests whose turn ended with an answer, and `unhandled` those whose turn ended any other
-way (interrupted, errored, refused, or a hand-in turns could not tie to a turn); empty
+way (interrupted, errored or refused); empty
 lists are the person's own turn ending. `answered: true`, when the adapter sets it, says
 the turn itself ended with the model's answer (see "Held mail"); a daemon that predates
-it ignores it. A `turn_ended` with no `turn_id` settles a hand-in
-that failed before any turn. When a turn takes a digest, at its start or by a steer, the
+it ignores it. `hand_in_failed: true` says the frame only settles a hand-in that failed
+before any turn. It opens or closes no settle window, records no turn and releases no
+mail. Its unhandled rows wait for the next release point. When a turn takes a digest, at
+its start or by a steer, the
 adapter sends `activity` with that digest's id as `ref`; `explain` reads it for
 `delivered-but-the-turn-never-completed`, and `readable` for an open thread's hour. It is
 not an ack. `ready` is sent at every session start, clear, compaction and resume, with
@@ -644,17 +654,21 @@ it started, the daemon exits nonzero for its supervisor to start it again.
 A Codex or OpenCode adapter's reports carry `session_id` (the thread or session id),
 `cache_source` (the Codex sessions root its host reports, or the path `opencode db path`
 gives) and `turned`; `bind` also carries `new_session`. A Codex or OpenCode launch starts
-its own thread or session, as a Claude launch does: neither adapter reads its record, so
+its own thread or session, as a Claude launch does: neither adapter uses its record to
+choose the session, so
 every launch's `bind` reports `new_session: true` and its `turned` is false until its own
 first turn ends; a `bind` later in the same launch reports the held id with
 `new_session: false`, and no reconnect or restart inside the launch makes it fresh again.
-A Codex launch told to resume a thread reports that id from its first `bind`, with
+A Codex launch told to resume a thread, or an OpenCode launch told to resume a session,
+reports that id from its first `bind`, with
 `new_session: false`, and leaves `turned` out until the host's ready for the first load
 says whether the thread has had a turn: a thread can be resumed before its first turn,
 and then reads as one with no turn until a turn of this launch ends.
 The OpenCode adapter adds `agent_model`, `{"agent": <name>, "model": "<provider>/<model>"
-or null}`, the default agent it named from `opencode debug config` and that agent's model,
-or `null` when it could not name one (which withdraws an earlier report). A `ready` with
+or null}`, the default agent and its model as turns' host reports them in its `session`
+answer, or `null` when the host could not name one or the session has not been found yet,
+so a first `bind` before the session is found reports `agent_model: null` (which withdraws
+an earlier report). A `ready` with
 no `source` only carries a new report; it releases nothing.
 
 Errors use comms' codes, outside JSON-RPC's reserved range: refusals 1101-1149
@@ -813,7 +827,7 @@ binding's `handed`.
 | `STATE/comms/codex/`, `STATE/comms/opencode/` | the Codex and OpenCode adapters | thread and session ids per identity |
 | `RUNTIME/comms/daemon.sock` | the daemon | the daemon socket |
 | `RUNTIME/comms/claim-<key>.sock` | each adapter | its session's claim socket (Moxi's short socket path when this one is too long) |
-| `RUNTIME/comms/comms-sessions/` | the wrappers | each session's directory: the listener's roster memory, and Codex's comms instructions |
+| `RUNTIME/comms/comms-sessions/` | the wrappers | each session's directory: the listener's roster memory; Codex's and OpenCode's comms instructions; OpenCode's roster options |
 | `CONFIG/comms/config.toml` | you | comms' settings, `block` among them |
 
 comms 0.2's `STATE/comms/record.db`, `STATE/comms/cursors/`, `DATA/comms/directory.db`

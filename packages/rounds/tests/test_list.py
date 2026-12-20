@@ -337,6 +337,9 @@ decisions to rule:
 jobs: waiting items only you can do:
   none
 
+switches: your on or off, and steps only you can do:
+  none
+
 Owed by agents, not you:
 
 questions you answered, to word and record:
@@ -366,7 +369,7 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
     found = data(capsys, "--waiting")
 
     assert list(found) == ["computed", "project", "open", "answered", "parked", "waits",
-                           "misfiled", "decisions", "builds", "unreadable",
+                           "misfiled", "decisions", "builds", "switches", "unreadable",
                            "no_folder"]
     assert found["computed"] == NOW and found["project"] is None
     assert [(one["holder"], one["id"]) for one in found["open"]] == [
@@ -442,6 +445,9 @@ decisions to rule:
   none
 
 jobs: waiting items only you can do:
+  none
+
+switches: your on or off, and steps only you can do:
   none
 
 Owed by agents, not you:
@@ -543,7 +549,8 @@ def test_the_summary_counts_only_your_items_by_kind_and_by_project(rounds, capsy
     assert printed(capsys, "--waiting", "--summary") == (
         "Waiting on you: 3 questions (proj-a 2, proj-b 1).\n")
     found = data(capsys, "--waiting", "--summary")
-    assert found["counts"] == {"questions": 3, "decisions": 0, "jobs": 0}
+    assert found["counts"] == {"questions": 3, "decisions": 0, "jobs": 0,
+                               "switches": 0}
     assert (found["total"], found["projects"]) == (3, {"proj-a": 2, "proj-b": 1})
     assert found["unreadable"] == [] and found["no_folder"] == []
 
@@ -596,11 +603,12 @@ def test_the_summary_counts_the_decisions_put_to_you_minor_ones_too_and_only_job
         ("misfiled", (listing.WaitRow(A, "B1.W2", {"misfiled": "comms:1"}),)),
         ("decisions", (_decision("major"), _decision("minor", decision_id="B1.M2"),
                        _decision("major", "its build is not finished", "B1.M3"))),
-        ("builds", ())))
+        ("builds", ()), ("switches", ())))
 
     counted = listing.summary(found)
 
-    assert dict(counted.counts) == {"questions": 0, "decisions": 2, "jobs": 1}
+    assert dict(counted.counts) == {"questions": 0, "decisions": 2, "jobs": 1,
+                                    "switches": 0}
     assert listing.summary_as_text(counted) == (
         "Waiting on you: 2 decisions, 1 job (proj-a 3).\n")
     text = listing.waiting_as_text(found)

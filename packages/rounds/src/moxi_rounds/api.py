@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 5: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 8: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -26,7 +26,8 @@ and the last two of interface 1 have no command of their own:
 - `builds(repo=None)`: the open builds of every project, or of one repo, each with its
   state read from git now.
 - `operator_items()`: what waits on the operator's answer, short, with no git read: the
-  open questions and the decisions put to the operator as items, the rest as counts.
+  open questions, the decisions put to the operator, the jobs and the switches that are
+  the operator's as items, the rest as counts.
 
 Interface 2 adds two calls for launching round steps and pulling queued round work:
 
@@ -59,7 +60,20 @@ Interface 6 adds one call for whoever runs a project's cloud-check lanes:
 - `check_requests(project=None)`: each open request for a check in a cloud session
   (`check_by = "cloud"`) across every open round, or those of one project.
 
-A read never writes: no log, no generated file, and not the index either. Where the
+Interface 7 widens interface 5's call, with no new call of its own:
+
+- `stage_build(name, stage)` also gives an open build's `worktree` and `scratch`
+  folders, each None where the stage has no open build.
+
+Interface 8 adds one call, the one call of this API that writes:
+
+- `make_step_scratch(name, step)`: the scratch folder of a round's own step, made
+  where it is missing (`step_scratch.make`). It writes only that folder and its
+  marker, and no log and no index.
+
+A read never writes: no log, no generated file, and not the index either, the one
+exception being `make_step_scratch`, which makes a step's scratch folder and its
+marker and nothing else. Where the
 index is behind a log, or there is none, the read works the answer out from the log
 itself and leaves the index as it found it.
 
@@ -72,7 +86,7 @@ command exits with.
 
 from __future__ import annotations
 
-from . import export, listing, open_builds, showing, waits
+from . import export, listing, open_builds, showing, step_scratch, waits
 from . import step_launch as launch_reads
 from .errors import BadArgument
 
@@ -131,7 +145,7 @@ def round_data(name: str) -> dict:
 def waiting() -> dict:
     """What waits on the operator, across every project: `{"computed", "project",
     "open", "answered", "parked", "waits", "misfiled", "decisions", "builds",
-    "unreadable", "no_folder"}`.
+    "switches", "unreadable", "no_folder"}`.
     `open`, `answered` and `parked` hold the questions, each as the entry a questions
     export gives it: `open` those put to the operator, each with `since`, the rulings
     made since it was asked (`{"count", "newest"}`), and `replied` where a reply of the
@@ -139,8 +153,16 @@ def waiting() -> dict:
     word, each with its `answered` mark. `waits` each open waiting item of an open
     round, with its round, and `misfiled` those the lead marked agents' work;
     `decisions` each major decision of an open round not yet ruled, as its entry;
-    `builds` each open build to look at. `unreadable` names each log that can't
-    be read, whose rows are not here."""
+    `builds` each open build to look at. `switches` each open switch of an open round
+    that is the operator's, as `{"round", "id", "key", "what", "how", "needs", "stage",
+    "answer", "step", "due", "by", "at", "asks", "once_done"}`: `asks` is `answer` for
+    one that waits on the operator's on or off, due or not, `step` for a due step only
+    the operator does, and `mark` when an answered-off install question only needs its
+    mark; `once_done` is the command that answers it. It is read from
+    the log and the core, one `moxi config <module> show --json` per module in the
+    listing; a key whose install question the core reads answered is listed only when
+    the operator still owes its mark.
+    `unreadable` names each log that can't be read, whose rows are not here."""
     return listing.waiting(refresh=False).data()
 
 
@@ -200,8 +222,8 @@ def builds(repo: str | None = None) -> dict:
 
 def operator_items() -> dict:
     """What waits on the operator's answer across every project, read with git off: no
-    git, no other process, and no build listed. `{"open", "decisions", "waits",
-    "unreadable", "jobs", "answered", "owed"}`.
+    git and no build listed. `{"open", "decisions", "waits",
+    "unreadable", "jobs", "answered", "owed", "switches"}`.
 
     `open` holds every open question and `decisions` every decision put to the operator,
     major or minor, as `waiting()` lists them. A decision not put to the operator is
@@ -212,7 +234,13 @@ def operator_items() -> dict:
     put it to the operator, `since`
     rulings and newest unpaired `replied` mark. `jobs` holds each open waiting item only
     the operator can do (`B<n>.W<k>`), not a fix a rejected decision owes, as
-    `{"holder", "id", "text", "at"}`. `answered` holds the open questions the operator
+    `{"holder", "id", "text", "at"}`. `switches` holds each open switch that is the
+    operator's, as `waiting()` lists them, as `{"project", "round", "id", "text", "at"}`
+    with the switch's fields (`key`, `what`, `how`, `needs`, `stage`, `answer`, `step`,
+    `due`, `by`, `asks`, `once_done`); its `text` is its key or what it is, then its
+    `how`. A switch is read from the log and the core, one `moxi config <module> show
+    --json` per module in the listing; a key whose install question the core reads
+    answered is listed only when the operator still owes its mark. `answered` holds the open questions the operator
     answered and an agent owes. `owed` counts the other work agents owe: those fixes and
     the waits marked as agents' work. `waits` counts the jobs and those marked waits, so
     subtracting the jobs leaves the marked count. `unreadable` is how many logs can't be
@@ -234,6 +262,7 @@ def operator_items() -> dict:
         "answered": [_item(entry) for entry in found["answered"]],
         "owed": (sum(not waits.is_job(entry["id"]) for entry in found["waits"])
                  + len(found["misfiled"])),
+        "switches": [_switch_item(entry) for entry in found["switches"]],
     }
 
 
@@ -270,6 +299,20 @@ def _wait_item(entry: dict) -> dict:
     """A waiting item only the operator can do."""
     return {"holder": entry["round"], "id": entry["id"], "text": entry.get("text"),
             "at": entry.get("at")}
+
+
+#: The fields of a switch `operator_items()` keeps beside an item's own.
+_SWITCH_FIELDS = ("key", "what", "how", "needs", "stage", "answer", "step", "due", "by",
+                 "asks", "once_done")
+
+
+def _switch_item(entry: dict) -> dict:
+    """A switch of the operator's: an item, with the switch's fields."""
+    said = entry.get("key") or entry.get("what")
+    how = entry.get("how")
+    return {"project": entry["round"].partition("/")[0], "round": entry["round"],
+            "id": entry["id"], "text": f"{said}: {how}" if how else said,
+            "at": entry.get("at"), **{key: entry.get(key) for key in _SWITCH_FIELDS}}
 
 
 def queue_work() -> list[dict]:
@@ -330,7 +373,8 @@ def stage_build(name: str, stage: str) -> dict:
     """One stage of the round `name`, read for that stage alone (interface 5).
 
     Returns `{"round", "stage", "state", "why", "repo", "branch", "origin", "origin_why",
-    "lead"}`. `state` is `building` or `empty` for an open build git reads so; `gone`,
+    "lead", "worktree", "scratch"}`. `state` is `building` or `empty` for an open build
+    git reads so; `gone`,
     `merged` or `unclear` for an open build git reads otherwise; `finished` or `dropped`
     for an ended one; `round closed`, `not commissioned` or `no such stage` where there
     is no open build; and `unreadable` where git or the projects list could not read it.
@@ -338,12 +382,32 @@ def stage_build(name: str, stage: str) -> dict:
     its branch, None where neither its build nor the round's plan names them. `origin`
     is the URL `git remote get-url origin` gives in that project's root, or None with
     `origin_why`; no SSH host alias is resolved. `lead` is the round's lead's name, the
-    round's own else its project's, or None. Takes no lock and writes nothing.
+    round's own else its project's, or None. `worktree` and `scratch` are the open
+    build's folders with `~` expanded (interface 7), each None where the stage has no
+    open build. Takes no lock and writes nothing.
 
     Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
     `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
     """
     return launch_reads.stage_build(name, stage)
+
+
+def make_step_scratch(name: str, step: str) -> dict:
+    """The scratch folder of the round's own step `step` of the round `name`, made
+    where it is missing (interface 8).
+
+    Returns `{"round", "step", "state", "why", "round_dir", "scratch"}`: `state` is
+    `open` (the folder is there with this step's marker, made now or before), `stage
+    step`, `no such step`, `round ended`, `foreign` (something is at the place without
+    this step's marker) or `unmade` (the folder or marker could not be written).
+    `round_dir` is the round's folder, and `scratch` is set only when `open`. This is
+    the one call of this API that writes: only the folder and its marker, and no log
+    and no index.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
+    """
+    return step_scratch.make(name, step)
 
 
 def check_requests(project: str | None = None) -> dict:
@@ -408,6 +472,7 @@ __all__ = [
     "check_due",
     "check_requests",
     "check_runs",
+    "make_step_scratch",
     "operator_items",
     "questions",
     "queue_work",

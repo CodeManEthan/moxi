@@ -1,7 +1,8 @@
 """`moxi-turns-opencode-host`: a hosted OpenCode session as a process of its own.
 
     moxi-turns-opencode-host --cwd DIR [--model M] [--agent A] [--options-file F]
-                             [--instructions-file F] [--auto-approve]
+                             [--instructions-file F] [--instruction-file F]...
+                             [--auto-approve]
                              [--resume SESSION | --fork SESSION] [--no-window]
 
 An internal entry, spawned and never typed: a launcher spawns it, or execs it in a
@@ -15,7 +16,8 @@ from the one named with the server's fork route.
 `--options-file` holds OpenCode's config object, one JSON object, which the host lays
 into its server's `OPENCODE_CONFIG_CONTENT`; `--model` sets its `model` and `--agent`
 its `default_agent`, each replacing the file's. A key turns owns (`instructions`) is
-refused before anything starts; `--instructions-file` is the way to give instructions.
+refused before anything starts; `--instructions-file` gives turns' own instructions,
+and each `--instruction-file` appends one OpenCode instruction path after it.
 
 **The window.** Without `--no-window` the host runs `opencode attach <url> --session
 <id>` in its own terminal (`OpenCodeWindow`), with the server's password in its
@@ -39,8 +41,8 @@ stderr), 2 for a bad flag. A stop that comes once the session is up ends it with
 before that point exits 1. With a window, the host's log goes to `opencode-host.log` in
 turns' state folder; without one, to stderr.
 
-The host needs a Unix socket for turns' endpoint, which some Windows Pythons lack, and
-the `opencode` binary; `opencode_host_available()` says whether both are there.
+The host needs the `opencode` binary; `opencode_host_available()` says whether it is
+there.
 """
 
 from __future__ import annotations
@@ -49,12 +51,13 @@ import contextlib
 import logging
 import os
 import signal
-import socket
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+
+from .host_life import _Life, _Stopped
 
 PROG = "moxi-turns-opencode-host"
 #: The host's log file in turns' state folder, when it runs a window.
@@ -71,12 +74,11 @@ log = logging.getLogger("moxi.turns.opencode.host")
 
 def opencode_host_available() -> bool:
     """Whether the OpenCode host can start: an `opencode` binary resolves
-    (`opencode.resolve_binary`) and this Python has Unix sockets for turns' endpoint.
-    The entry `moxi-turns-opencode-host` is installed either way, so a launcher asks
-    this, not the path, before it picks the host."""
+    (`opencode.resolve_binary`). The entry `moxi-turns-opencode-host` is installed
+    either way, so a launcher asks this, not the path, before it picks the host."""
     from .opencode import resolve_binary
 
-    return hasattr(socket, "AF_UNIX") and resolve_binary() is not None
+    return resolve_binary() is not None
 
 
 def _parser():
@@ -91,6 +93,8 @@ def _parser():
                         help="a JSON object of OpenCode config")
     parser.add_argument("--instructions-file", metavar="F",
                         help="the session's instructions")
+    parser.add_argument("--instruction-file", action="append", default=[], metavar="F",
+                        help="an extra OpenCode instruction file")
     parser.add_argument("--auto-approve", action="store_true",
                         help="with no window, answer every permission ask once")
     session = parser.add_mutually_exclusive_group()
@@ -105,8 +109,9 @@ def _parser():
 
 def launch_args(argv) -> dict:
     """The keywords of `turns.opencode.launch()` from the host's flags: `cwd`,
-    `options`, `instructions`, `resume`, `fork`, `window` and `asks`. Reads the options
-    and instructions files. Raises `UsageError` for any flag the host refuses."""
+    `options`, `instructions`, `instruction_files`, `resume`, `fork`, `window` and
+    `asks`. Reads the options and turns instructions files. Raises `UsageError` for any
+    flag the host refuses."""
     from .codex_host import UsageError, _options_file, _why
     from .opencode import OWNED_OPTIONS
 
@@ -142,6 +147,7 @@ def launch_args(argv) -> dict:
     else:
         asks = "reject"
     return {"cwd": str(cwd), "options": options, "instructions": instructions,
+            "instruction_files": args.instruction_file,
             "resume": args.resume, "fork": args.fork, "window": args.window,
             "asks": asks}
 
@@ -170,11 +176,13 @@ class OpenCodeWindow:
         self.fd = terminal_fd() if fd is None else fd
         if self.fd is None:
             raise RuntimeError("an OpenCode window needs a controlling terminal")
-        self.terminal = Terminal(self.fd) if os.name != "nt" else None
+        self.terminal = Terminal(self.fd)
         self.proc: subprocess.Popen | None = None
         self.opened = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._take_back_lock = threading.Lock()
+        self._taken_back = False
 
     def start(self) -> "OpenCodeWindow":
         self._thread = threading.Thread(target=self.run, daemon=True,
@@ -184,14 +192,18 @@ class OpenCodeWindow:
 
     def stop(self) -> None:
         self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            from moxi import proc as moxi_proc
+
+            from .procs import TERM_GRACE
+
+            timeout_s = WINDOW_POLL + TERM_GRACE + TERM_GRACE + moxi_proc.KILL_GRACE
+            thread.join(timeout=timeout_s)
         proc = self.proc
         if proc is not None:
             self._end(proc)
-        thread = self._thread
-        if thread is not None and thread is not threading.current_thread():
-            from .procs import TERM_GRACE
-
-            thread.join(timeout=TERM_GRACE * 2)
+            self._take_back()
 
     def run(self) -> None:
         while not self._stop.is_set():
@@ -212,9 +224,10 @@ class OpenCodeWindow:
                     self._end(proc)
                     break
                 self._stop.wait(WINDOW_POLL)
-            self._take_back()
             if self._stop.is_set():
                 self._end(proc)
+            self._take_back()
+            if self._stop.is_set():
                 return
             if self._replaced(url) or not self._answers(url):
                 log.info("the window on %s exited as its server went; it opens again "
@@ -261,11 +274,13 @@ class OpenCodeWindow:
         if binary is None:
             raise OSError("no opencode binary resolves for the window")
         argv = window_argv(binary, url, harness.session_id)
+        with self._take_back_lock:
+            self._taken_back = False
+        self.terminal.save()
         out = None
-        if self.terminal is not None:
+        if os.name != "nt":
             from .procs import with_stdin
 
-            self.terminal.save()
             out = self.fd
             if self.fd != 0:
                 # The window inherits the host's stdin, which is not this terminal.
@@ -296,8 +311,11 @@ class OpenCodeWindow:
         _wait_exit(proc, TERM_GRACE + moxi_proc.KILL_GRACE)
 
     def _take_back(self) -> None:
-        if self.terminal is not None:
+        with self._take_back_lock:
+            if self._taken_back:
+                return
             self.terminal.take_back()
+            self._taken_back = True
 
 
 def _exited(proc: subprocess.Popen) -> bool:
@@ -339,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
     from moxi import exit as moxi_exit
     from moxi import proc as moxi_proc
 
-    from .codex_host import UsageError, _Life, _log_to, _Stopped, _why
+    from .codex_host import UsageError, _log_to, _why
 
     try:
         kwargs = launch_args(sys.argv[1:] if argv is None else argv)
@@ -349,26 +367,27 @@ def main(argv: list[str] | None = None) -> int:
 
     _log_to(window=kwargs["window"], prog=PROG, log_file=LOG_FILE)
     life = _Life()
-    life.install()
-    if kwargs["window"] and hasattr(signal, "SIGTSTP"):
-        from .codex_window import JOB_CONTROL_SIGNALS
-
-        # The window inherits what the host ignores; give it the defaults.
-        for sig in JOB_CONTROL_SIGNALS:
-            signal.signal(sig, signal.SIG_DFL)
-    if moxi_proc.lifeline_kind() is not None:
-        moxi_proc.lifeline(on_close=life.on_lifeline)
-
-    from . import opencode
-
     endpoint = None
     opened: list = []
     try:
+        life.install()
+        if kwargs["window"] and hasattr(signal, "SIGTSTP"):
+            from .codex_window import JOB_CONTROL_SIGNALS
+
+            # The window inherits what the host ignores; give it the defaults.
+            for sig in JOB_CONTROL_SIGNALS:
+                signal.signal(sig, signal.SIG_DFL)
+        if moxi_proc.lifeline_kind() is not None:
+            moxi_proc.lifeline(on_close=life.on_lifeline)
+
+        from . import opencode
+
         _, endpoint = opencode._launch(**kwargs, opened=opened)
         log.info("hosting OpenCode session %s", endpoint.harness.session_id)
         while not endpoint.wait_closed(_POLL):
             pass
     except _Stopped:
+        life.disarm()
         if endpoint is None and opened and opened[0].harness.started.is_set() \
                 and not opened[0].is_gone:
             # The session was up (a caller may hold it already) while the launch was
@@ -378,16 +397,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{PROG}: the launch was stopped before the session was ready "
                   f"({life.reason})", file=sys.stderr, flush=True)
             return moxi_exit.ERROR
-        life.armed = False
         endpoint.stop(f"the OpenCode host was stopped ({life.reason})")
     except Exception as exc:  # noqa: BLE001 - the launch failed; say why and exit 1
-        life.armed = False
+        life.disarm()
         if endpoint is not None:
             endpoint.stop(f"the OpenCode host failed: {exc}")
         print(f"{PROG}: the OpenCode launch failed: {_why(exc)}", file=sys.stderr,
               flush=True)
         return moxi_exit.ERROR
-    life.armed = False
+    life.disarm()
     log.info("the session ended: %s", endpoint.gone_reason)
     return moxi_exit.OK
 

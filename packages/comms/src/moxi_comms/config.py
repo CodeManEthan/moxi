@@ -49,6 +49,7 @@ line of doc and, for a few, the one variable that overrides it for one process:
     ring_chat      = true                   # ring the chat's recorded address
     ring_text      = true                   # a ring carries the mail's text
     claude         = ""                     # the claude command; empty: claude on PATH
+    ring_alert_to  = []                     # also told when the chat can't be woken
 
     [codex.agents."planner@proj-a"]         # the Codex roster (adapters/codex_roster)
     [opencode.agents."planner@proj-a"]      # the OpenCode roster
@@ -238,9 +239,10 @@ ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 @dataclass
 class ConnectorConfig:
     """`[connector]`: what comms' tools in the Claude apps send and receive as, how long
-    `send_and_wait` waits, and how mail rings the chat (`ring_chat`, `ring_text`, the
-    `claude` command and the Claude `account` it runs as). Read by comms' provider when
-    the connector starts it."""
+    `send_and_wait` waits, how mail rings the chat (`ring_chat`, `ring_text`, the
+    `claude` command and the Claude `account` it runs as), and who besides the queue
+    owner is told when rings can't wake it (`ring_alert_to`, read at each alert). The
+    rest is read by comms' provider when the connector starts it."""
 
     identity: str = _default("connector.identity")
     wait_default_s: int = _default("connector.wait_default_s")
@@ -249,6 +251,7 @@ class ConnectorConfig:
     ring_text: bool = _default("connector.ring_text")
     claude: str = _default("connector.claude")
     account: str = _default("connector.account")
+    ring_alert_to: tuple = tuple(_default("connector.ring_alert_to"))
 
 
 @dataclass
@@ -561,7 +564,9 @@ def _connector(bad, v, operator: str) -> ConnectorConfig:
                            wait_max_s=wait_max, ring_chat=bool(v["connector.ring_chat"]),
                            ring_text=bool(v["connector.ring_text"]),
                            claude=str(v["connector.claude"] or "").strip(),
-                           account=account)
+                           account=account,
+                           ring_alert_to=_declared(bad, "connector.ring_alert_to",
+                                                   v["connector.ring_alert_to"]))
 
 
 def _chain(bad, chain) -> tuple:
@@ -594,14 +599,19 @@ def _names(bad, key: str, value) -> tuple:
 
 
 def _policy_directors(bad, value) -> tuple:
-    """`[policy] directors`: each name qualified once, as `--director` qualifies it (a
-    bare name is the global identity, `name@global` is bare), de-duplicated in order."""
+    """`[policy] directors`, as `_declared` qualifies them."""
+    return _declared(bad, "policy.directors", value)
+
+
+def _declared(bad, key: str, value) -> tuple:
+    """The names `key` lists, each qualified once, as `--director` qualifies it (a bare
+    name is the global identity, `name@global` is bare), de-duplicated in order."""
     from .directors import BadDirector, declare
 
     try:
         return tuple(declare(value))
     except BadDirector as exc:
-        raise bad("policy.directors", f"holds a bad name: {exc}",
+        raise bad(key, f"holds a bad name: {exc}",
                   "write each as name or name@scope (letters, digits, dots, dashes, "
                   "underscores), or remove it") from None
 

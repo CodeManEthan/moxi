@@ -2,6 +2,62 @@
 
 ## Unreleased
 
+- New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
+  Moxi file it already loaded differs from the installed copy. The fail-open import
+  observer notices updates before later Moxi imports. Installed files are compared on one
+  background worker that neither an import nor a look waits for; a look answers `unknown`
+  until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
+  the process on its first read now makes the process `old` without a timestamp tolerance.
+
+## 0.1.15 (2026-12-19)
+
+- On Windows, Moxi commands started together on a new machine no longer fail with
+  "Permission denied" on the device-id file.
+- `moxi install NAME` now installs the modules that are on PyPI. The catalogue this core
+  ships no longer marks them unreleased; only comms and statusline keep the mark, until
+  the first core release after theirs.
+
+## 0.1.14 (2026-12-18)
+
+- GitHub's Copilot CLI is a harness the core ships a row for, `copilot`: the agent test
+  names a command its tools run, lines and pages call it Copilot CLI,
+  `moxi.harnesses.own_dir("copilot")` finds its folder (`COPILOT_HOME`, else
+  `~/.copilot`), and the terminal record holds `COPILOT_HOME`.
+- `moxi.proc.run(..., terminal=True)` takes `keys`, a callable shown the terminal's plain
+  text that returns what to type into its input (bytes, or text as UTF-8): on Linux and
+  macOS through the pseudo-terminal, written non-blocking, and on Windows through the
+  pseudo-console's input, written from a thread of its own. A write never holds the run
+  past its deadline, nothing is written at or after it, and what is left unwritten when
+  the run ends is dropped. `watch` and `keys` are now also called after each 0.25 s with
+  nothing read, so they see a still screen. `keys` without `terminal=True` raises
+  `ValueError`; without `keys` nothing is written, as before.
+- `moxi.proc.run` takes `leave_tree=True` for a command whose own process is the only
+  one the run may end. It waits on that process through temporary output files, leaving
+  every process the command started alone after an exit, timeout or interrupt. On
+  Windows, the command starts without opening a console window.
+- `moxi.files.shared_lock` holds a lock file shared: readers don't block each other, and
+  `lock` and readers exclude each other, on Windows, macOS and Linux.
+  `moxi.files.lock_held` says whether a process holds a lock file through `lock`, and
+  creates nothing.
+- New `files.open_onward`, with `Onward`, `Mark` and `HEAD_BYTES`: a forward read of one
+  file from a kept position, yielding raw complete lines with their starts and resuming
+  only after checks of the file's identity, size, head and optional tail.
+
+- New `moxi.units.definition(ref, *, runner=None)` and its record `moxi.units.Definition`:
+  what runs and when for one unit, as its supervisor holds it, read only. On systemd it is
+  the loaded timer's schedule and its services' commands, working directory and
+  environment, with `NeedDaemonReload` and without a wrap's gate; on launchd the label's
+  plist; on Task Scheduler the task's XML. What changes at each run is left out, so
+  `Definition.digest` changes only when the definition does. A unit it can't read gives
+  `problem`, never an error.
+
+- New public module `moxi.words`: text cut into words, each folded by case and accents,
+  so searches agree on what a word is. A character separates words when its category is
+  a separator, punctuation or a symbol, or a control, format or surrogate character; any
+  other is folded by its canonical decomposition without combining marks, then case
+  folded. `fold(text)` gives the text with each word folded and each separator a space,
+  `cut(text)` its words, folded, each once, in order, and `separates(ch)` whether one
+  character separates words. rounds' ruling search uses it.
 - The config reader now leaves out, with a warning, an unknown key or group that
   another copy of the same module installed on this machine declares, and still
   refuses every other unknown key, so typos are caught at start. Each copy records
@@ -74,6 +130,12 @@
   Where the deleted part or any name after it is a symlink or junction, the deleted name
   stands, so a link can't carry a write out of an allowed folder.
 
+- On Windows, `files.append_record` retries each log open for up to the same second as
+  `files.replace`, so an append that overlaps another writer's rollover rename waits and
+  writes instead of failing. A real access denial now raises after that retry rather than
+  at once.
+- `files.lock` with `nested=True` and `edit_toml` with a timeout no longer give up a few
+  milliseconds before the timeout on Windows under Python 3.13 and later.
 - `moxi.units.register_task` takes `enabled` (default true), written as the task's
   `Settings/Enabled`, so a tool can register its task off until a person turns it on.
   The read-back check reads `Enabled` too: a task that reads back otherwise is put back
@@ -742,6 +804,11 @@
   Linux sandbox, or Claude Code's tool mark. Unlike the walk it climbs past a Moxi
   program, a unit and the start mark, so a session a Moxi launcher started is still an
   agent's. Where the walk can't go on, it names none. A module needs `moxi>=0.1.11`.
+- New `moxi.terminal.person(stdin=None, stdout=None, view=None, run=None)`: whether a run
+  is at a person's own terminal, with terminals on both standard streams, no agent
+  harness above it, and a process walk that can place it and finds nothing Moxi or an
+  agent started above it. On Windows, Git Bash's mintty pty pipes count as the terminal
+  sides of standard input and output.
 - `moxi config` reaches a table a module keeps in a file of its own. A module names it in
   its announcement's new `CONFIG_TABLES` (`{name: "package.module:NAME"}`; `moxi modules
   --json` lists it as `config_tables`), and the hook it names lists the table's rows and

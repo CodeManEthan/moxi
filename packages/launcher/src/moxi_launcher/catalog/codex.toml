@@ -49,7 +49,8 @@ modes = ["interactive"]
 [profile]
 type = "string"
 default = ""
-doc = "A Codex config profile layered on the user's config."
+posture = true
+doc = "A Codex config profile layered on the user's config. Moxi can't see which keys a profile sets, so it is a posture row."
 fork = "copy"
 group = "config"
 sub = "Layers"
@@ -61,7 +62,8 @@ modes = ["interactive", "exec"]
 [search]
 type = "bool"
 default = false
-doc = "Turn on live web search."
+posture = true
+doc = "Turn on live web search. Moxi can't judge what it does to asking, so it is a posture row."
 fork = "copy"
 group = "tools"
 sub = "Web & browser"
@@ -177,6 +179,19 @@ status = ["login", "status"]
 login = "codex login"
 env = ["OPENAI_API_KEY", "CODEX_API_KEY"]
 
+# What the launcher does with a Codex launch's session: turns finds it by the pid of
+# turns' Codex host, and reads its open turn alone (its agents list holds background
+# terminals); the launcher resumes, forks and parks it, reads its prompt cache and
+# transcript, and binds a comms name through comms' Codex wrapper.
+[catalog.traits]
+agents = false
+batch_prompt = true
+cache = true
+fork = true
+identity = "wrapper"
+resume = true
+turns = "host"
+
 [catalog.modes.interactive]
 words = "codex"
 
@@ -204,5 +219,5 @@ others = [
   "--dangerously-bypass-hook-trust", "--disable", "--enable", "--ephemeral", "--help",
   "--ignore-rules", "--ignore-user-config", "--image", "--json", "--local-provider",
   "--oss", "--output-last-message", "--output-schema", "--strict-config",
-  "--thread-source", "--version", "-V", "-h", "-i", "-o",
+  "--thread-source", "--trust", "--version", "-V", "-h", "-i", "-o",
 ]

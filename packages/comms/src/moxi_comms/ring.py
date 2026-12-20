@@ -29,6 +29,13 @@ then writes nothing: it never runs `claude` when it finds its seq gone at its ch
 an outcome that comes late is only logged, its digest settled unread. Counts and the
 backoff change only from an accepted or refused outcome.
 
+**Whether the chat can be woken.** Every end of an attempt that ran `claude`, or couldn't
+start it, also goes to `chat_address.ended` in the same write, which keeps the one state
+of the address; an attempt closed past its age counts as no clear answer. When a refused
+id gives way to the one kept before it, the refused ring costs its messages nothing: no
+try, no backoff, no gap, so they ring the kept id at once. `tell_owed` posts the alert a
+state owes, once.
+
 **The clock.** At most one attempt every `RING_GAP_S`, counted from the start of the last
 one that may have run `claude`; after a refused one, `next_ring_at` is that start plus
 `RING_GAP_S x 2^fails`, at most `RING_BACKOFF_MAX_S`.
@@ -244,6 +251,7 @@ def close_aged(doc: dict, now: float) -> bool:
                                 "seq": attempt.get("seq")}
     doc["last_at"] = attempt.get("at")
     doc["attempt"] = None
+    address_mod.ended(doc, attempt.get("session"), address_mod.BAD, now)
     rows.info("ring attempt %s at %s by %s to a %s session: closed as %s, open past %s s",
               attempt.get("seq"), attempt.get("at"), attempt.get("by"),
               form(attempt.get("session")), UNKNOWN, RING_OPEN_MAX_S)
@@ -287,6 +295,16 @@ def outcome(doc: dict, seq: int, cls: str, *, session: str | None = None,
     attempt = doc.get("attempt")
     if not attempt or attempt.get("seq") != seq:
         return False
+    rung = attempt.get("session")
+    end, first = address_mod.BAD, None
+    if cls == ACCEPTED:
+        end = address_mod.ACCEPTED
+    elif cls == REFUSED_CLASS and reason and any(w in reason.lower() for w in STALE_WORDS):
+        end = address_mod.GONE
+        first = hide_session(envelope.one_line(reason.splitlines()[0]), rung)[:200]
+    if address_mod.ended(doc, rung, end, time.time(), first):
+        _uncounted(doc, seq)
+        return True
     at = attempt.get("at")
     start = parse_stamp(at) or 0.0
     for mid in carried(doc, seq):
@@ -304,14 +322,21 @@ def outcome(doc: dict, seq: int, cls: str, *, session: str | None = None,
         doc["fails"] = int(doc.get("fails") or 0) + 1
         gap = min(RING_GAP_S * 2 ** doc["fails"], RING_BACKOFF_MAX_S)
         doc["next_ring_at"] = address_mod.stamp(start + gap)
-        if (reason and any(w in reason.lower() for w in STALE_WORDS)
-                and address_mod.same_session(doc.get("session"), attempt.get("session"))):
-            first = envelope.one_line(reason.splitlines()[0])
-            doc["stale"] = {"at": address_mod.stamp(time.time()),
-                            "reason": hide_session(first, attempt.get("session"))[:200]}
     doc["last_at"] = at
     doc["attempt"] = None
     return True
+
+
+def _uncounted(doc: dict, seq: int) -> None:
+    """Close attempt `seq` as if it had never gone: its ids back as they were (a refused
+    one keeps its tries), the clock and the backoff unmoved."""
+    for mid in carried(doc, seq):
+        tries = int(doc["messages"][mid].get("tries") or 0)
+        if tries:
+            doc["messages"][mid] = {"state": REFUSED, "tries": tries, "seq": seq}
+        else:
+            del doc["messages"][mid]
+    doc["attempt"] = None
 
 
 def abort(doc: dict, seq: int, before: Mapping[str, dict | None]) -> bool:
@@ -631,6 +656,7 @@ class Attempt:
     at: float | None = None
     changed: bool = False                  # the claim found the file changed
     late: bool = False                     # the outcome came after the age close
+    fell_back: bool = False                # the kept id took the refused one's place
 
 
 def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: str,
@@ -696,7 +722,7 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
         done, error = run(claude, session, text, env=env, child_env=child_env), None
     except OSError as exc:
         return _aborted(got, before, env, settle, hide_session(
-            f"the claude command couldn't be started: {exc}", session))
+            f"the claude command couldn't be started: {exc}", session), session)
     except BaseException as exc:  # noqa: BLE001 - every other end of the run is unknown
         done, error = None, exc
     got.cls, got.reason = classify(done, error)
@@ -713,25 +739,29 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
 
 def _outcome(old, got: Attempt, session: str):
     doc = view(old)
+    held = doc.get("session")
     got.late = not outcome(doc, got.seq, got.cls, session=session, reason=got.reason)
     if got.late:
         rows.info("ring attempt %s: its outcome (%s) came after it was closed; nothing "
                   "changes", got.seq, got.cls)
         return None
+    got.fell_back = not address_mod.same_session(held, doc.get("session"))
     return doc
 
 
-def _aborted(got: Attempt, before, env, settle, reason: str) -> Attempt:
+def _aborted(got: Attempt, before, env, settle, reason: str, session: str) -> Attempt:
+    """`claude` couldn't be started: the abort, and the address's state, in one write."""
     got.cls, got.reason = ABORT, reason
-    address_mod.update(lambda old: _abort(old, got.seq, before), env)
+    address_mod.update(lambda old: _abort(old, got.seq, before, session), env)
     if settle:
         settle(ABORT)
     return got
 
 
-def _abort(old, seq, before):
+def _abort(old, seq, before, session):
     doc = view(old)
-    abort(doc, seq, before)
+    if abort(doc, seq, before):
+        address_mod.ended(doc, session, address_mod.NO_START, time.time())
     return doc
 
 
@@ -771,6 +801,101 @@ def close_open(env=None, clock: Callable[[], float] = time.time) -> None:
     doc = address_mod.read(env)
     if doc is not None and open_wait(view(doc), clock()) == 0.0:
         address_mod.update(lambda old: aged_closed(old, clock()), env)
+
+
+# --------------------------------------------------------------------------- the alert
+
+#: The send-only name the alert is sent under, its key's first segment, and how long comms
+#: goes on trying one it couldn't post, in seconds.
+ALERT_SENDER, ALERT_KEY = "comms-notices", "chat-wake"
+ALERT_BOUND_S = 7 * 86400.0
+
+
+def alert_text(identity: str, alert: Mapping, state: str) -> str:
+    """The alert's words: what happened to `identity`'s chat and when, and what ends it.
+    `state` is the address's state now. No id."""
+    from moxi import times
+
+    at = parse_stamp(alert.get("at"))
+    when = times.moment(at) if at is not None else "an unknown time"
+    repair = ("It can be woken again once that chat calls startup with its own current "
+              "session id.")
+    waits = "Mail to it waits until it next checks its messages."
+    text = {
+        address_mod.FAILING: (
+            f"The {identity} chat can't be woken since {when}: a ring to it timed out, got "
+            f"no clear answer or was refused. {waits} Rings go on, and one that is "
+            "accepted ends this; moxi connector status says how the last one ended."),
+        address_mod.FELL_BACK: (
+            f"The session id last given for the {identity} chat was refused at {when} as "
+            "archived or not found, so Moxi rings the session it rang before. Mail may "
+            f"not wake the chat now in use. {repair}"),
+        address_mod.NO_COMMAND: (
+            f"The {identity} chat can't be woken since {when}: the claude command can't be "
+            f"found or started on this machine. {waits} Put claude on the connector's "
+            "PATH, or set connector.claude in comms' config."),
+        address_mod.STALE: (
+            f"The {identity} chat can't be woken since {when}: its session was refused as "
+            f"archived or not found. {waits} {repair}"),
+    }[str(alert.get("state"))]
+    if state == address_mod.WORKS and alert.get("state") != address_mod.FELL_BACK:
+        text += " It has been woken again since."
+    return text
+
+
+def tell_owed(identity: str, env=None) -> bool:
+    """Post the alert the address file owes, if any, to the queue owner and to each name
+    of `[connector] ring_alert_to`, never to `identity` itself, and mark it sent. True
+    while it is still owed: nothing could be recorded, or comms couldn't take a send.
+
+    The teller keeps its key, so an alert posted just before a crash isn't posted twice.
+    A send comms refuses ends there, with a warning in the log."""
+    from moxi import files
+
+    from . import config as config_mod
+    from . import teller
+
+    doc = address_mod.read(env) or {}
+    alert = doc.get("alert")
+    if (doc.get("identity") != identity or not isinstance(alert, dict)
+            or alert.get("state") not in address_mod.ALERTS):
+        return False
+    key = (ALERT_KEY, identity, str(alert["state"]), str(alert.get("at")),
+           str(alert.get("seq")))
+    try:
+        cfg = config_mod.load(dict(env) if env is not None else None)
+        owner = cfg.policy.queue_owner
+        names = [n for n in cfg.connector.ring_alert_to if n not in (identity, owner)]
+        to_owner = bool(owner) and owner != identity
+        if to_owner or names:
+            told = teller.tell(
+                "comms", ALERT_SENDER, key, names,
+                alert_text(identity, alert, address_mod.wake_state(doc, identity)),
+                to_queue_owner=to_owner, split=True, expires="never",
+                bound_s=ALERT_BOUND_S)
+            if told.already_told and told.state == "trying":
+                told = next(iter(teller.retry_told("comms", prefix=key)), told)
+            if told.state == "trying":
+                return True
+            if told.state != "sent":
+                log.warning("the alert that the %s chat can't be woken wasn't sent to "
+                            "everyone: %s", identity, told.state)
+        else:
+            log.warning("the %s chat can't be woken as it should (%s), and "
+                        "policy.queue_owner and connector.ring_alert_to name no one else "
+                        "to tell", identity, alert["state"])
+    except (OSError, files.LockTimeout, config_mod.ConfigError) as exc:
+        log.warning("the alert that the %s chat can't be woken couldn't be sent: %s",
+                    identity, hide_session(str(exc)))
+        return True
+
+    def sent(old):
+        if not old or old.get("alert") != alert:
+            return None
+        return {**old, "alert": None}
+
+    address_mod.update(sent, env)
+    return False
 
 
 # --------------------------------------------------------------------------- ring_chat
@@ -836,6 +961,9 @@ def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> 
         got.reason = shown_reason(got.reason, redaction()[0])
     log_attempt(seq=got.seq, at=now, by=BY_RING_CHAT, session=doc["session"], carried=0,
                 counted=0, senders=f"the {by} module", cls=got.cls, reason=got.reason)
+    if got.fell_back:                      # once: the kept id is no longer kept
+        return _ring_chat(by=by, what=what, identity=identity, env=env, clock=clock,
+                          run=run)
     if got.cls == ACCEPTED:
         return Ringing("rung")
     return Ringing("failed", why=f"{got.cls}: {got.reason}" if got.reason else got.cls)
@@ -845,7 +973,7 @@ __all__ = ["ABORT", "ACCEPTED", "BY_LINK", "BY_RING_CHAT", "DONE", "OPEN", "REFU
            "REFUSED_CLASS", "RING_BACKOFF_MAX_S", "RING_BODY_CHARS", "RING_CHARS",
            "RING_GAP_S", "RING_OPEN_MAX_S", "RING_STATES_MAX", "RING_TIMEOUT_S",
            "RING_TRIES", "RINGING_STATES", "ROW_LOGGER", "SEQ_GONE", "STOPPED", "UNKNOWN",
-           "Attempt", "Plan", "Ringing", "abort", "aged_closed", "attempt", "claim", "classify", "close_aged",
+           "Attempt", "Plan", "Ringing", "abort", "alert_text", "aged_closed", "attempt", "claim", "classify", "close_aged",
            "close_open", "command", "log_attempt", "mark_done", "notice_from",
            "notice_text", "outcome", "plan", "ring_chat", "ring_env", "ring_identity",
-           "framed_text", "ringable", "verified_agent", "view", "write_done"]
+           "framed_text", "ringable", "tell_owed", "verified_agent", "view", "write_done"]

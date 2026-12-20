@@ -114,6 +114,22 @@ def test_no_supervisor_refuses_adoption():
         rows.check_ref("web.service", None)
 
 
+def test_a_triggered_ref_is_a_systemd_service():
+    assert rows.check_ref("x@failure.service", "systemd", triggered=True) == "triggered"
+    with pytest.raises(Usage) as timer:
+        rows.check_ref("x@failure.service", "systemd", is_timer=True, triggered=True)
+    assert timer.value.reason == "--triggered takes no --timer"
+    with pytest.raises(Refused) as suffix:
+        rows.check_ref("x.timer", "systemd", triggered=True)
+    assert suffix.value.reason == ("x.timer is not a .service; --triggered adopts a "
+                                   "service another unit starts")
+    for backend in ("launchd", "schtasks", None):
+        with pytest.raises(Refused) as caught:
+            rows.check_ref("x@failure.service", backend, triggered=True)
+        assert caught.value.reason == ("only systemd starts a unit when another unit's "
+                                       "run ends")
+
+
 # --- schedules --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("schedule", [
@@ -161,6 +177,18 @@ def test_an_adopted_rows_schedule_out_of_place_is_a_usage_error(fields, said):
     with pytest.raises(Usage) as caught:
         rows.check_fields(fields)
     assert said in caught.value.reason
+
+
+def test_a_triggered_row_is_adopted_and_takes_no_schedule():
+    rows.check_fields(_adopted(name="note", kind="triggered", unit="x@failure.service"))
+    with pytest.raises(Usage) as written:
+        rows.check_fields(dict(name="note", form="written", kind="triggered",
+                               argv=["/bin/true"], platform="linux"))
+    assert "give --unit REF.service" in written.value.reason
+    with pytest.raises(Usage) as scheduled:
+        rows.check_fields(_adopted(name="note", kind="triggered",
+                                   unit="x@failure.service", every="15m"))
+    assert scheduled.value.reason == "--triggered takes no schedule"
 
 
 def test_a_systemd_service_with_a_schedule_is_pointed_at_its_timer_not_at_timer():

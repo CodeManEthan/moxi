@@ -382,8 +382,10 @@ def test_writes_under_home_land_in_the_throwaway_dir(line, throwaway, tmp_path):
     assert not (Path(os.environ["HOME"]) / ".cache" / "line").exists()
     names = record["env"]
     assert "CLAUDE_CONFIG_DIR" not in names
-    # The core's start mark is the one Moxi variable the run carries.
-    assert [n for n in names if n.upper().startswith("MOXI_")] == ["MOXI_STARTED_BY"]
+    # The core's start mark is the one Moxi variable the run carries. A suite run in one
+    # process also hands down the real places its test fence watches; a worker doesn't.
+    carried = {n for n in names if n.upper().startswith("MOXI_")}
+    assert carried - {"MOXI_REAL_PLACES"} == {"MOXI_STARTED_BY"}
     assert [n for n in names if n.startswith("XDG_") and n.endswith("_HOME")] == []
 
 

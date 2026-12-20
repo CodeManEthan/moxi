@@ -3,11 +3,13 @@
 Each fake (`claude`, `codex`, and `moxi-comms-fake` standing in for comms' wrapper) is a
 `console_script` stand-in: Python under the suite's interpreter, an `.exe` on Windows. It
 records what it was started with (its argv, directory, environment, pid and open files)
-as one JSON file per run in the directory `LAUNCHER_FAKE_HARNESS` names (`runs-seen`
-beside its own `bin` when a replay's environment leaves that name out), prints one line
-and exits with `LAUNCHER_FAKE_EXIT` (default 0). Its `started` is its own start time as
-`moxi.proc.identity` reads it, so a test can compare the row's `pid` and `pid_started`
-with the process that ran.
+as `<pid>.json` in the directory `LAUNCHER_FAKE_HARNESS` names (`runs-seen` beside its
+own `bin` when a replay's environment leaves that name out), closes the file, creates an
+empty `<pid>.done` mark beside it (never renaming the record), prints one line and exits
+with `LAUNCHER_FAKE_EXIT` (default 0). `Harness.runs` lists `*.done` and reads only the
+record beside each mark, so a record is seen only after its writer has closed it. Its
+`started` is its own start time as `moxi.proc.identity` reads it, so a test can compare
+the row's `pid` and `pid_started` with the process that ran.
 """
 
 from __future__ import annotations
@@ -39,10 +41,11 @@ record = {"argv": sys.argv, "cwd": os.getcwd(), "env": dict(os.environ),
           "fds": fds}
 out = os.environ.get("LAUNCHER_FAKE_HARNESS") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0]))), "runs-seen")
-tmp = os.path.join(out, ".%d.tmp" % os.getpid())
-with open(tmp, "w") as f:
-    json.dump(record, f)
-os.replace(tmp, os.path.join(out, "%d.json" % os.getpid()))
+pid = os.getpid()
+with open(os.path.join(out, "%d.json" % pid), "w") as fh:
+    json.dump(record, fh)
+with open(os.path.join(out, "%d.done" % pid), "x"):
+    pass
 print("the fake harness ran", flush=True)
 sys.exit(int(os.environ.get("LAUNCHER_FAKE_EXIT", "0")))
 """
@@ -68,7 +71,8 @@ class Harness:
         return rig
 
     def runs(self) -> list[dict]:
-        return [json.loads(p.read_text()) for p in sorted(self.out.glob("*.json"))]
+        return [json.loads(p.with_suffix(".json").read_text())
+                for p in sorted(self.out.glob("*.done"))]
 
     def one(self, timeout: float = 30) -> dict:
         wait_for(lambda: len(self.runs()) >= 1, timeout=timeout)

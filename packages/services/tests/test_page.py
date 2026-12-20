@@ -776,6 +776,16 @@ def test_add_refuses_fields_out_of_shape_before_any_job(body, says):
     assert says in refused(post("/api/add", body))
 
 
+@pytest.mark.parametrize("extra, says", [
+    ({"health": PY}, "takes no health check"),
+    ({"launches_session": True}, "takes no spends-usage mark"),
+])
+def test_add_of_a_triggered_row_refuses_a_health_check_or_a_spends_usage_mark(extra, says):
+    body = {"name": "note", "kind": "triggered", "unit": "x@failure.service", **extra}
+    assert says in refused(post("/api/add", body))
+    assert store.read_rows() == []
+
+
 def test_add_adopts_a_unit_with_its_on_or_off(fake):
     from fake_units import Unit
 

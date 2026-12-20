@@ -60,7 +60,8 @@ from .provision import NAMES
 from .record import (AUTHOR_IDENTITY, AUTHOR_OPERATOR, AUTHOR_OPERATOR_OLD, AUTHOR_RESERVED,
                      open_record)
 from .replies import SentEntry
-from .scoping import GLOBAL, OPERATOR_NAME, identity_of, qualify, split_tag, tag_matches
+from .scoping import (GLOBAL, OPERATOR_NAME, identity_of, qualify, split_tag, tag_matches,
+                      tag_matches_address)
 from .store import open_read
 
 #: `/api/messages`' `limit` when the query names none.
@@ -463,7 +464,7 @@ def mail_state(call: Any) -> dict[str, Any]:
             rows = store.conn.execute(
                 "SELECT name, message_id, state FROM queue ORDER BY name, message_id"
             ).fetchall()
-            him = _him(store.conn)
+            him = directory.operator_names(store.conn)
             out["queued"] = _queued(store, rows, {e.id: who for _, who, e in items}, him)
             out["owed"] = _owed(items, now)
             out["asks"] = _asks(items, now, {(name, str(mid)) for name, mid, _ in rows})
@@ -472,12 +473,6 @@ def mail_state(call: Any) -> dict[str, Any]:
         return out
 
     return answer(empty, read)
-
-
-def _him(conn: sqlite3.Connection) -> frozenset[str]:
-    # The operator's names: `operator` and each name the directory gives the operator.
-    return frozenset({OPERATOR_NAME,
-                      *(str(row[0]) for row in conn.execute("SELECT name FROM operators"))})
 
 
 def _queued(store: Store, rows, known: dict[str, Authored],
@@ -608,7 +603,7 @@ class _Pair:
     def __init__(self, conn: sqlite3.Connection, a: str, b: str | None) -> None:
         self.conn = conn
         self.a, self.b = a, b
-        self.him = _him(conn)
+        self.him = directory.operator_names(conn)
         # A tag naming either side spells that side's name, so a line zero without it
         # is passed over before it is parsed.
         self.spelled = {side: (split_tag(side)[0], *((OPERATOR_NAME,) if side in self.him
@@ -630,11 +625,8 @@ class _Pair:
         return self._others[key]
 
     def _names(self, line: machine_line.MachineLine, side: str) -> bool:
-        for tag in line.recipients:
-            named = identity_of(tag)
-            if named == side or (named == OPERATOR_NAME and side in self.him):
-                return True
-        return False
+        return any(tag_matches_address(tag, side, operator=side in self.him)
+                   for tag in line.recipients)
 
     def _spells(self, msg, side: str) -> bool:
         zero = msg.content.partition("\n")[0]

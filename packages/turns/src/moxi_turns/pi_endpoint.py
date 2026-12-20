@@ -63,8 +63,8 @@ from moxi import doctor as moxi_doctor
 
 from . import claude_leg as leg
 from . import listeners as turns_listeners
-from .claude_endpoint import (Life, _opt_str, _outcome, _stop_facts, after_tool_ask,
-                              guard_ask, load_table, mod_sock_path)
+from .claude_endpoint import (Life, _opt_bool, _opt_str, _outcome, _stop_facts,
+                              after_tool_ask, guard_ask, load_table, mod_sock_path)
 from .guards import seen as guards_seen
 from .guards.run import GuardRunner
 from .harness import CommandRequest, Delivery, Harness, Live
@@ -106,6 +106,14 @@ def extension_path() -> Path:
     return Path(__file__).resolve().parent / EXTENSION_DIR / EXTENSION_FILE
 
 
+def pi_leg_available() -> bool:
+    """Whether turns can serve a Pi run's endpoint here: this Python has a Unix socket
+    server for the leg's `mod.sock` (`claude_leg.serves`). Where it has none (Windows),
+    the endpoint refuses at start, so a launcher asks this before a launch that would
+    run unguarded without it."""
+    return leg.serves()
+
+
 @dataclass
 class _Window:
     """One submit's window."""
@@ -120,8 +128,10 @@ class PiHarness(Harness):
     name = NAME
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                      "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
+                     "reply-text",
                      "environ", "keep"})
     live_wait_s = LIVE_WAIT_S
+    guards_read_restarts = True
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
@@ -187,12 +197,12 @@ class PiHarness(Harness):
         return self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "harness": NAME,
             "mod_sock": str(self.server.path),
-            "stop_wait_ms": int(ep.stop_wait_s * 1000),
+            "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(), "guards": table,
             "after_tool_wait_ms": int(ep.after_tool_wait_s * 1000),
-            "floors": ep.floors.values(), "after_tool_io": list(ep.after_tool_io),
+            "floors": ep.gate_floors(), "after_tool_io": list(ep.after_tool_io),
             **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -217,7 +227,8 @@ class PiHarness(Harness):
             tc, ids, step = guard_ask(body, session_id=ep.ledger.session_id,
                                       record_path=self.record_path, env=ep.env,
                                       launch_cwd=self.cwd,
-                                      turn_started_at=ep.turn_started_at(), harness=NAME)
+                                      turn_started_at=ep.turn_started_at(),
+                                      limit_start=ep.limit_started_at, harness=NAME)
             return self.guards.ask(tc, ids, step).to_leg()
         if path == leg.PATH_AFTER_TOOL:
             return {"context": after_tool_ask(ep, body)}
@@ -378,12 +389,13 @@ class PiHarness(Harness):
             self._learn(_opt_str(body, "session_id"))
         elif kind == leg.R_TURN_START:
             turn_id, delivery = _opt_str(body, "turn_id"), _opt_str(body, "delivery")
+            prompted = _opt_bool(body, "prompted")
             w = self._window
             if w is not None and delivery is not None and w.delivery == delivery:
                 self._window = None
-                ep.turn_started(turn_id, delivery)
+                ep.turn_started(turn_id, delivery, prompted=prompted)
             else:
-                ep.turn_started(turn_id)
+                ep.turn_started(turn_id, prompted=prompted)
         elif kind == leg.R_TURN_COMPLETE:
             answer = body.get("answer")
             ep.turn_ended(_opt_str(body, "turn_id"), _outcome(body),
@@ -633,4 +645,5 @@ def run(*, headless: bool = False) -> int:
 
 
 __all__ = ["NAME", "EXTENSION_DIR", "EXTENSION_FILE", "LIVE_WAIT_S", "RELEASE_REASONS",
-           "NO_LEG_SERVER", "SETTINGS_FILE", "PiHarness", "extension_path", "rows", "run"]
+           "NO_LEG_SERVER", "SETTINGS_FILE", "PiHarness", "extension_path", "pi_leg_available",
+           "rows", "run"]

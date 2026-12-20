@@ -18,7 +18,7 @@ import pytest
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript
-from test_browser_list import changed_at, env_of, sid
+from test_browser_list import changed_at, env_of, in_zone, sid
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -60,6 +60,8 @@ def ui_shell_options(tmp_path_factory) -> dict:
 
 @pytest.fixture(scope="module")
 def seeded(ui_shell) -> None:
+    # Times are shown in the zone the shell's time setting names.
+    in_zone(ui_shell)
     seed(ui_shell.env)
 
 
@@ -99,9 +101,13 @@ def check_words(page, route: str) -> None:
     assert style(failed, "color") == style(plain, "color")
 
 
-def test_a_failed_result_and_an_error_message_each_start_with_a_heavier_word(seeded, ui_page):
-    check_words(ui_page, f"claude/{sid(1)}")
+def test_a_failed_result_and_an_error_message_each_start_with_a_heavier_word(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    check_words(page, f"claude/{sid(1)}")
+    ui_times.check(page)
 
 
-def test_a_subagents_turns_say_the_same_words(seeded, ui_page):
-    check_words(ui_page, f"claude/{sid(1)}/{AGENT}")
+def test_a_subagents_turns_say_the_same_words(seeded, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    check_words(page, f"claude/{sid(1)}/{AGENT}")
+    ui_times.check(page)

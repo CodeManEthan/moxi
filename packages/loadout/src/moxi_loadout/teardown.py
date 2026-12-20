@@ -267,7 +267,7 @@ _GLOBAL_KINDS = ("global-line", "instructions", "global-block")
 def _runs_from(record: dict, loadout_dirs: list[str]) -> str | None:
     """The loadout folder a kept entry names (a hook's script, an MCP server's, the
     global file a global entry brings in), or None."""
-    if record.get("kind") not in ("hook", "mcp", "opencode-mcp") + _GLOBAL_KINDS:
+    if record.get("kind") not in ("hook", "mcp", "opencode-mcp", "pi-mcp") + _GLOBAL_KINDS:
         return None
     texts = list(_strings(record.get("written")))
     return next((f for f in loadout_dirs if any(f in t for t in texts)), None)

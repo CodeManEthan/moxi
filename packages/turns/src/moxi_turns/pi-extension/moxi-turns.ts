@@ -66,12 +66,16 @@
 //                      the run's answer so far.
 //   agent_start        `turn.start`, with a new turn id, tied to the open submit window
 //                      (`delivery`) when the window's input came; else the person's turn.
+//                      `prompted`: a before_agent_start asked the `prompt` since the
+//                      last agent_start.
 //                      An agent_start while a turn is open (no agent_settled yet) is Pi
 //                      running again inside the same prompt and continues that turn.
 //   tool_call          the guards (below).
 //   tool_result        after-tool, for a call the model made (no parentToolCallId), by
 //                      the floors rule of the leg; its answer and the guards' lines are
-//                      appended to the result's content. A nested result asks nothing,
+//                      appended to the result's content. While hidden wake items wait the
+//                      map names `WAKE_FLOOR_ROW` at 0, so the trip is made then. A nested
+//                      result asks nothing,
 //                      and its lines also go to the root call's result (below).
 //   agent_before_settle `/ask/stop`. A reason returns one more entry with it and
 //                      `continue: true`; Pi raises the boundary again after the run it
@@ -306,6 +310,8 @@ type State = {
   turns: number
   answer: string | null
   input: { source: string; text: string } | null
+  /** A `before_agent_start` asked the `prompt` since the last `agent_start`. */
+  prompted: boolean
   stopRefused: boolean
   compactions: number
   guardLines: Map<string, string[]>
@@ -326,7 +332,7 @@ function newState(): State {
     pumping: false, table: [], tableSeen: false, guardsOk: true, standInRemoval: false,
     record: undefined, floors: {}, contextTokens: null, sessionId: null, sessionFile: null,
     window: null, steers: new Map(), holds: new Map(), holdOpen: false, kept: [],
-    turnId: null, turns: 0, answer: null, input: null, stopRefused: false, compactions: 0,
+    turnId: null, turns: 0, answer: null, input: null, prompted: false, stopRefused: false, compactions: 0,
     guardLines: new Map(), blocked: new Set(), toolNames: new Map(), roots: new Map(), chains: new Map(),
   }
 }
@@ -1355,6 +1361,7 @@ export default function moxiTurns(pi: ExtensionAPI): void {
       const origin = custom ? (m.customType === CUSTOM_TYPE ? 'extension' : null) : (S.input?.source ?? null)
       const w = S.window
       const delivery = w !== null && w.matched ? w.delivery : null
+      S.prompted = true
       const answer = await ask('/ask/context', {
         event: 'prompt', session_id: S.sessionId, text, origin, opens: true, delivery,
         api: c.model?.api ?? null,
@@ -1410,6 +1417,8 @@ export default function moxiTurns(pi: ExtensionAPI): void {
     // compaction's recovery, messages queued at agent_end), each with its own agent_start
     // and agent_end, and settles once after the last. Such a run continues the open turn:
     // same id, same refusal, no second turn.start.
+    const prompted = S.prompted
+    S.prompted = false
     if (S.turnId !== null) return
     S.turns += 1
     S.turnId = `pi-${randomUUID()}`
@@ -1418,9 +1427,9 @@ export default function moxiTurns(pi: ExtensionAPI): void {
     const w = S.window
     if (w !== null && w.matched) {
       S.window = null
-      void report('turn.start', { turn_id: S.turnId, delivery: w.delivery })
+      void report('turn.start', { turn_id: S.turnId, delivery: w.delivery, prompted })
     } else {
-      void report('turn.start', { turn_id: S.turnId })
+      void report('turn.start', { turn_id: S.turnId, prompted })
     }
   })
 

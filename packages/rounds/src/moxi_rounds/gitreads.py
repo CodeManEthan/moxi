@@ -11,6 +11,10 @@ merge that brought a commit onto a branch's first-parent line, the commits of a 
 whether a range holds a commit that is not a merge, and the paths two commits differ
 in. It writes nothing.
 
+`Git.snapshot()` reads every branch head of the repo once, and gives a `Git` that answers
+`branch` from that read and every other question as `Git` does. Branch heads move, so a
+snapshot is kept only for one read of many builds (`Snapshots`, one per repo).
+
 git runs with the caller's environment less every `GIT_` variable, so a variable meant
 for another repo or another git never steers what is read here. `git_env` gives that
 environment, less `PASSED_ENV` too, and every command rounds runs gets its environment
@@ -117,6 +121,30 @@ class Git:
         """The commit the local branch `name` points at, or None when there is no such
         branch."""
         return self._commit(f"refs/heads/{name}")
+
+    def heads(self) -> dict[str, str]:
+        """Every local branch, by name, with the commit it points at, in one git read."""
+        # A head is what `branch` gives for it: the commit it points at, or the commit
+        # an annotated tag it points at names; one that leads to no commit is left out.
+        out = self._run("for-each-ref", "--format=%(refname)%00%(objecttype)%00"
+                        "%(objectname)%00%(*objecttype)%00%(*objectname)", "refs/heads")[1]
+        found = {}
+        for line in out.split("\n"):
+            parts = line.split("\0")
+            if len(parts) != 5 or not parts[0].startswith("refs/heads/"):
+                continue
+            ref, kind, name, peeled_kind, peeled = parts
+            if kind == "commit":
+                found[ref[len("refs/heads/"):]] = name
+            elif kind == "tag" and peeled_kind == "commit":
+                found[ref[len("refs/heads/"):]] = peeled
+        return found
+
+    def snapshot(self) -> Git:
+        """This repo's git with every branch head read now, once: its `branch` answers
+        from that read until the snapshot is dropped, so a branch moved after it is not
+        seen. Every other read runs git as this one does."""
+        return _Snapshot(self.root, self.heads())
 
     def top(self) -> Path | None:
         """The top folder of the work tree the root is in, or None when the root is in
@@ -318,4 +346,36 @@ class Git:
                                               f"{start}..{end}")))
 
 
-__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "git_env", "is_id"]
+class _Snapshot(Git):
+    """The git of the repo at `root`, whose branch heads are `heads` as read once."""
+
+    def __init__(self, root: str | os.PathLike, heads: dict[str, str]):
+        super().__init__(root)
+        self._heads = heads
+
+    def branch(self, name: str) -> str | None:
+        return self._heads.get(name)
+
+    def heads(self) -> dict[str, str]:
+        return dict(self._heads)
+
+
+class Snapshots:
+    """One `Git.snapshot()` per repo, read the first time a repo is asked for and kept
+    for the life of this object: what one render of a round reads every branch head
+    through. A snapshot git could not read is asked again next time."""
+
+    def __init__(self):
+        self._made: dict[Path, Git] = {}
+
+    def git(self, root: str | os.PathLike) -> Git:
+        """The snapshot of the repo at `root`. Raises `GitError` when git can't read its
+        branches."""
+        key = Path(root)
+        if key not in self._made:
+            self._made[key] = Git(key).snapshot()
+        return self._made[key]
+
+
+__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "Snapshots", "git_env",
+           "is_id"]

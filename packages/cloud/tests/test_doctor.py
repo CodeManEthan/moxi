@@ -158,9 +158,8 @@ def test_loadout_push_through_the_real_interface():
 
 def test_notes_is_an_information_row():
     row = doctor.notes_row()
-    assert row.state == "ok" and row.fix is None
-    assert row.detail == ("off: a cloud session gets notes only through notes' per-project "
-                          "export, which notes doesn't have yet")
+    assert row.name == "notes"
+    assert "no export rows" in row.detail or "exported" in row.detail
 
 
 # -- memory export ---------------------------------------------------------------------------
@@ -359,6 +358,16 @@ def test_the_rows_in_order(tmp_path, monkeypatch):
         "trigger ledger", "trigger ledger drops"]
 
 
+def test_the_notes_watcher_row_warns_only_on_a_lingering_push(monkeypatch):
+    monkeypatch.setattr("moxi_cloud.watch.doctor_lines", lambda: [
+        "notes watcher: running since now, watching 1 clones, 1 paths not pushed",
+        "api: push refused for more than five minutes: denied",
+        "session-start hook: on (last fired now, startup)"])
+    row = doctor.notes_watcher_row()
+    assert row.state == "warn"
+    assert "push refused for more than five minutes" in row.detail
+
+
 def test_the_announcement_names_the_rows():
     found = modules.load("cloud")
     assert found.ok and found.doctor == "moxi_cloud.doctor:rows"
@@ -384,10 +393,11 @@ def test_the_ledger_row_says_what_fed_it(monkeypatch):
     monkeypatch.setattr(modules, "extensions",
                         lambda group: [types.SimpleNamespace(name="cloud")])
     row = doctor.trigger_ledger_row()
-    assert row.state == "ok" and "no full RemoteTrigger list has fed it yet" in row.detail
+    assert row.state == "ok" and "no RemoteTrigger list page has fed it yet" in row.detail
+    assert "list returns only the newest page" in row.detail
     ledger.record("list", {"status": 200, "json": '{"data": [{"id": "trig_1", "name": "a"}]}'})
     row = doctor.trigger_ledger_row()
-    assert "holds 1 trigger, and a full RemoteTrigger list last fed it" in row.detail
+    assert "holds 1 trigger, and a RemoteTrigger list page last fed it" in row.detail
 
 
 def test_the_ledger_row_warns_while_its_latest_result_is_unread(monkeypatch):

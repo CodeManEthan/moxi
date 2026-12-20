@@ -62,8 +62,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from urllib.parse import quote, urlencode
 
-from . import clones, git, github, repos, session
-from .api import (CLI, DONE, HOWS, LINK, NOT_CHECKED, SKIPPED, WARNING, Line, Started)
+from . import clones, git, github, noteslink, repos, session
+from .api import (CLI, DONE, HOWS, LINK, NOT_CHECKED, SKIPPED, WARNING, Line,
+                  NotesChoice, NotesChoices, NotesGiven, Started)
 from .settings import Cloud
 from .setup import NOTES_LINE
 
@@ -125,7 +126,7 @@ def _refused(text: str, *, how: str = LINK, project: str | None = None,
 
 
 def start(*, key: str | None = None, root: str | os.PathLike | None = None,
-          task: str | None = None, how: str = LINK,
+          task: str | None = None, how: str = LINK, notes=(), own_notes: bool = True,
           env: Mapping[str, str] | None = None,
           own_terminal: OwnTerminal | None = None) -> Started:
     """Start a session for a project (see the module's docs). Never raises for a case it
@@ -174,16 +175,30 @@ def start(*, key: str | None = None, root: str | os.PathLike | None = None,
                         f"config set cloud repos.{row.name} '{{ ... }}'", how=how,
                         project=repo)
     found = Found(repo=repo, root=top, row=row, cloud=cloud)
+    refusal = noteslink.notes_repo_refusal(top)
+    if refusal is not None:
+        return _refused(refusal, how=how, project=repo)
+    picks = tuple(dict.fromkeys(notes or ()))
+    plan, refusal = _notes_plan(found, picks, own_notes=own_notes)
+    if refusal is not None:
+        return _refused(refusal, how=how, project=repo, data_repos=found.data_repos)
     refused = _judged(found, task, env)
     if refused is not None:
         return _refused(refused, how=how, project=repo, data_repos=found.data_repos)
     if how == CLI:
         return _start_cli(found, task=task, claude=claude, env=env,
-                          own_terminal=own_terminal)
-    lines = steps(found)
-    return Started(ok=True, how=LINK, project=repo, data_repos=found.data_repos,
-                   lines=tuple(lines), link=link((repo, *found.data_repos),
-                                                 environment=found.environment, task=task))
+                          own_terminal=own_terminal, plan=plan, how_cli=True)
+    lines, given, extra_repos, task_line = _notes_steps(found, plan, how=LINK)
+    all_lines = [*check_loadout(found.loadout_repo), *export_memory(found), *lines]
+    data = (*found.data_repos, *extra_repos)
+    # data order: loadout, memory, then notes (own first) -- rebuild in link order
+    ordered = _ordered_data(found, given)
+    full_task = _task_with_line(task, task_line)
+    return Started(ok=True, how=LINK, project=repo, data_repos=ordered,
+                   lines=tuple(all_lines), link=link((repo, *ordered),
+                                                     environment=found.environment,
+                                                     task=full_task),
+                   notes=tuple(given))
 
 
 def under_agent() -> bool:
@@ -247,6 +262,182 @@ def steps(found: Found) -> list[Line]:
     """Steps 1 to 3: the loadout check, memory's export and the notes line."""
     return [*check_loadout(found.loadout_repo), *export_memory(found),
             Line("notes", SKIPPED, NOTES_LINE)]
+
+
+class _Plan:
+    def __init__(self, api, exports, own, picks, *, own_notes=True):
+        self.api, self.exports, self.own, self.picks = api, exports, own, picks
+        self._own_notes = own_notes
+
+
+def _notes_plan(found: Found, picks, *, own_notes: bool):
+    api, state, reason = noteslink.notes_available()
+    if picks and api is None:
+        return None, noteslink.absent_line()
+    if api is None:
+        return _Plan(None, [], None, [], own_notes=own_notes), None
+    try:
+        exports = list(api.exports())
+    except Exception as exc:  # noqa: BLE001
+        return None, f"notes: exports can't be read: {exc}"
+    by_name = {e.name: e for e in exports}
+    for name in picks:
+        if name not in by_name:
+            return None, f"notes: no export named {name}; moxi notes export list names them"
+        problem = noteslink.pick_problem(by_name[name])
+        if problem == "unknown":
+            return None, f"notes: no export named {name}; moxi notes export list names them"
+        if problem:
+            return None, problem
+    own = None
+    try:
+        own = api.export_for(found.root) if own_notes or True else None
+    except Exception:  # noqa: BLE001
+        own = None
+    return _Plan(api, exports, own, [by_name[n] for n in picks], own_notes=own_notes), None
+
+
+def _notes_steps(found: Found, plan: _Plan, *, how: str):
+    lines: list[Line] = []
+    given: list[NotesGiven] = []
+    if plan.api is None:
+        lines.append(Line("notes", SKIPPED, noteslink.absent_line()))
+        return lines, given, (), None
+    api = plan.api
+    pick_names = [e.name for e in plan.picks]
+    try:
+        exported = list(api.export(pick_names, own_root=found.root if plan_own(plan) else None,
+                                   inline=True))
+    except Exception as exc:  # noqa: BLE001
+        exported = []
+        lines.append(Line("notes", WARNING, f"notes: export failed ({exc}); the session gets the last pushed export"))
+    by_name = {e.name: e for e in exported}
+    own_notes_flag = plan_own(plan)
+    if not own_notes_flag:
+        lines.append(Line("notes", SKIPPED, "notes: this project's own notes left out"))
+        if plan.own is not None:
+            given.append(NotesGiven(plan.own.name, own=True, given="left-out", export=None,
+                                    repo=plan.own.repo or noteslink.host_of(plan.own.url),
+                                    line="notes: this project's own notes left out"))
+    elif plan.own is None:
+        lines.append(Line("notes", SKIPPED, "notes: skipped (this project has no notes export; "
+                                           "moxi config set notes exports.<key> ...)"))
+    else:
+        exp = by_name.get(plan.own.name)
+        if exp is None:
+            lines.append(Line("notes", SKIPPED, f"notes: skipped ({plan.own.name} was not exported)"))
+            given.append(NotesGiven(plan.own.name, own=True, given="none", export=None,
+                                    repo=plan.own.repo or noteslink.host_of(plan.own.url), line=""))
+        else:
+            state = DONE if exp.state in ("done", "clean") else WARNING
+            lines.append(Line("notes", state, exp.line))
+            repo = exp.repo or noteslink.host_of(exp.url)
+            if exp.repo and how == LINK:
+                given.append(NotesGiven(exp.name, own=True, given="attached", export=exp.state, repo=repo, line=exp.line))
+            elif exp.repo or exp.url:
+                given.append(NotesGiven(exp.name, own=True, given="in-task", export=exp.state, repo=repo, line=exp.line))
+            else:
+                lines.append(Line("notes", WARNING, f"notes: {exp.name} has never been pushed or "
+                                                   "can't be reached; the session gets no own notes"))
+                given.append(NotesGiven(exp.name, own=True, given="none", export=exp.state, repo=repo, line=exp.line))
+    for pick in plan.picks:
+        if plan.own is not None and pick.name == plan.own.name and own_notes_flag:
+            continue
+        exp = by_name.get(pick.name)
+        if exp is None:
+            lines.append(Line("notes", WARNING, f"notes: {pick.name} was not exported"))
+            given.append(NotesGiven(pick.name, own=False, given="none", export="failed",
+                                    repo=pick.repo or noteslink.host_of(pick.url), line=""))
+            continue
+        state = DONE if exp.state in ("done", "clean") else WARNING
+        lines.append(Line("notes", state, exp.line))
+        repo = exp.repo or noteslink.host_of(exp.url)
+        if exp.repo and how == LINK:
+            given.append(NotesGiven(exp.name, own=False, given="attached", export=exp.state, repo=repo, line=exp.line))
+        elif exp.repo or exp.url:
+            given.append(NotesGiven(exp.name, own=False, given="in-task", export=exp.state, repo=repo, line=exp.line))
+        else:
+            given.append(NotesGiven(exp.name, own=False, given="none", export=exp.state, repo=repo, line=exp.line))
+    sentences = []
+    if not own_notes_flag:
+        sentences.append("Run moxi cloud setup --no-own-notes: this session leaves its "
+                         "project's notes out.")
+    in_task = [g.name for g in given if g.given == "in-task"]
+    if in_task:
+        sentences.append("After moxi cloud setup, run: moxi cloud notes " + " ".join(in_task))
+    task_line = " ".join(sentences) if sentences else None
+    if task_line:
+        lines.append(Line("notes", DONE, f"notes: the task gains one line: {task_line}"))
+    extra = tuple(g.repo for g in given if g.given == "attached" and g.repo)
+    return lines, given, extra, task_line
+
+
+def plan_own(plan: _Plan) -> bool:
+    return getattr(plan, "_own_notes", True)
+
+
+def _ordered_data(found: Found, given) -> tuple[str, ...]:
+    return (*found.data_repos, *(g.repo for g in given if g.given == "attached" and g.repo))
+
+
+def _task_with_line(task, task_line):
+    if not task_line:
+        return task
+    return f"{task}\n{task_line}" if task else task_line
+
+
+def notes_choices(*, key=None, root=None) -> NotesChoices:
+    api, state, reason = noteslink.notes_available()
+    if api is None:
+        return NotesChoices(available=False, reason=noteslink.choices_reason(), place_refused=None, choices=())
+    top = None
+    place_refused = None
+    if key is not None or root is not None:
+        top, why = _top(key, root)
+        if top is None:
+            place_refused = why
+        else:
+            place_refused = noteslink.notes_repo_refusal(top)
+    try:
+        exports = list(api.exports())
+    except Exception:  # noqa: BLE001
+        exports = []
+    own = None
+    if top is not None:
+        try:
+            own = api.export_for(top)
+        except Exception:  # noqa: BLE001
+            own = None
+    elif key is not None:
+        own = next((e for e in exports if e.name == key), None)
+    choices = []
+    for e in exports:
+        is_own = own is not None and e.name == own.name
+        if e.problem:
+            pickable, why = False, f"export problem: {e.problem}"
+        elif not e.made:
+            pickable, why = False, "never exported"
+        elif not noteslink.reachable(e):
+            pickable, why = False, "no session can reach it"
+        else:
+            pickable, why = True, ""
+        choices.append(NotesChoice(e.name, e.name, own=is_own, pickable=pickable, reason=why))
+    # projects keys with no export row
+    try:
+        from moxi import modules
+        if modules.available("projects"):
+            loaded = modules.load("projects", interface=1)
+            if loaded.ok and loaded.api is not None:
+                names = {e.name for e in exports}
+                for project in loaded.api.list_projects():
+                    if project.key in names:
+                        continue
+                    label = project.key if project.kind == "project" else f"{project.key} {project.kind}"
+                    choices.append(NotesChoice(project.key, label, own=False, pickable=False, reason="no export set up"))
+    except Exception:  # noqa: BLE001
+        pass
+    choices.sort(key=lambda c: (not c.own, c.name))
+    return NotesChoices(available=True, reason="", place_refused=place_refused, choices=tuple(choices))
 
 
 # -- step 1: the loadout folder ------------------------------------------------------------
@@ -449,14 +640,21 @@ def _output_lines(text: str) -> tuple[str, ...]:
 
 
 def _start_cli(found: Found, *, task: str, claude: str, env: Mapping[str, str],
-               own_terminal: OwnTerminal | None) -> Started:
+               own_terminal: OwnTerminal | None, plan=None, how_cli: bool = False) -> Started:
     """`how="cli"` once the project is known (see the module's docs)."""
     from moxi import proc
 
-    lines = [*steps(found), *cost_lines(found.data_repos)]
-    argv = [claude, "--cloud", task]
+    if plan is None:
+        plan, _ = _notes_plan(found, (), own_notes=True)
+    notes_lines, given, _, task_line = _notes_steps(found, plan, how=CLI)
+    full_task = _task_with_line(task, task_line)
+    notes_repos = tuple(g.repo for g in given if g.given == "in-task" and g.repo and "/" in g.repo)
+    cli_data = (*found.data_repos, *notes_repos)
+    lines = [*check_loadout(found.loadout_repo), *export_memory(found), *notes_lines,
+             *cost_lines(cli_data)]
+    argv = [claude, "--cloud", full_task]
     done = Started(ok=False, how=CLI, project=found.repo, data_repos=found.data_repos,
-                   lines=tuple(lines))
+                   lines=tuple(lines), notes=tuple(given))
     if own_terminal is not None:
         try:
             code = own_terminal(tuple(lines), argv, found.root)

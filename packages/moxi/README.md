@@ -177,13 +177,35 @@ commit)` answers whether the install holds a commit, and `moxi.source.behind()` 
 commits on each source's branch since its commit change its paths, each by asking git in
 the source repo.
 
-A module that keeps an act for the person at the keyboard asks `moxi.terminal.agent()`,
-which names the harness whose session started the run (a row's name in the harness table
-below), or None. It reads the process tree and the tool marks a harness sets, on Windows,
-macOS and Linux. It is a fence, not a lock: a process that clears its environment and
-runs outside the agent's process tree is not caught. Inside a pytest run that a test kit
-names, by its pid, in `MOXI_TEST_RUN_PID`, it names no harness, so a test run started in
-an agent's session answers as one in CI; a process merely called `pytest` passes nothing.
+Long-lived Moxi processes can tell when an update replaced code they already loaded.
+`moxi.code.Held(files=None)` records the installed Moxi packages and adds a fail-open
+import observer for that process; importing `moxi.code` alone adds nothing. `files` may
+map a package name to a placed copy, such as a harness plugin, that the process would load
+again after a restart. `moxi.code.look(held)` returns `state` (`current`, `old` or
+`unknown`), the changed `packages`, the update time in `since`, and an explanation in
+`why` when it cannot decide. Imports and looks read only the stamps of the RECORDs and
+placed files, and note which files are loaded. When a stamp moved they start one
+background comparison of the hashes and never wait for it: until it ends a look answers
+`unknown`, and a later look gives what it found. While the newest RECORD is under a minute
+old, or one is missing for under a minute, the answer stays `unknown`, and the next
+comparison starts when a stamp moves again or that minute is over. Once `old`, a process
+stays `old`. On the first read, a RECORD newer than the process means the process started
+during that update and is `old`. A command that installs and then runs Python in the same
+process counts as one process, so it can be asked once to restart; a session started from
+an installed environment does not span its own install. An editable install is `unknown`,
+because its RECORD does not move with its source.
+
+A module asks `moxi.terminal.person()` whether a run is at a person's own terminal. It
+is true only with terminals on both standard input and output, no agent harness above
+the run, and a process walk that can place the run and finds nothing Moxi or an agent
+started above it. A module that only needs the harness asks
+`moxi.terminal.agent()`, which names the harness whose session started the run (a row's
+name in the harness table below), or None. The tests read the process tree and the tool
+marks a harness sets, on Windows, macOS and Linux. They are fences, not locks: a process
+that clears its environment and runs outside the agent's process tree is not caught.
+Inside a pytest run that a test kit names, by its pid, in `MOXI_TEST_RUN_PID`, `agent()`
+names no harness, so a test run started in an agent's session answers as one in CI; a
+process merely called `pytest` passes nothing.
 
 ## The harness table
 
@@ -231,11 +253,11 @@ another shipped harness has is not read from any row. So no row makes the agent 
 fewer harnesses, or name another harness's process. To add a harness Moxi doesn't ship,
 give it a row with every key it has:
 
-    moxi config set moxi harnesses --add '{name = "copilot", display_name = "Copilot CLI", programs = ["copilot"], own_dir_env = "COPILOT_HOME", own_dir = "~/.copilot"}'
+    moxi config set moxi harnesses --add '{name = "kilo", display_name = "Kilo CLI", programs = ["kilo"], own_dir_env = "KILO_HOME", own_dir = "~/.kilo"}'
 
-From then on the agent test names a command its tools run `copilot`, the terminal record
-doesn't record from its shell, lines and pages call it Copilot CLI, and
-`moxi.harnesses.own_dir("copilot")` finds its folder. No module has an adapter for it:
+From then on the agent test names a command its tools run `kilo`, the terminal record
+doesn't record from its shell, lines and pages call it Kilo CLI, and
+`moxi.harnesses.own_dir("kilo")` finds its folder. No module has an adapter for it:
 launching it, reading its sessions and messaging it come from each module's own code.
 Its `own_dir_env` is not in the terminal record.
 
@@ -451,4 +473,4 @@ shortcut file, or reinstall.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.14/packages/moxi/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.15/packages/moxi/LICENSE).
