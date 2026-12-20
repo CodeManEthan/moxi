@@ -211,7 +211,9 @@ class UnitState:
     the failure in `detail`. `since` is a wall-clock time. `log` is the hint for reading
     the unit's output (`journalctl --user -u <unit>`, a log file's path), or None.
     `enabled` is whether it starts at login or on schedule, None when the backend cannot
-    say. `wrapped` is set only for a foreign timer that a module wrapped.
+    say. `held` is set only for a foreign daemon: whether `moxi.units.hold` keeps its
+    next start from using a changed definition, or None when it cannot be read.
+    `wrapped` is set only for a foreign timer that a module wrapped.
 
     A daemon with a `socket` has a second state, kind `socket`, under its name, right
     after its own, on every backend. On systemd it reads the daemon's socket units:
@@ -283,6 +285,7 @@ class UnitState:
     wrapped: Wrapped | None = None
     epoch: str | None = None
     triggers: str | None = None
+    held: bool | None = None
 
 
 @dataclass(frozen=True)

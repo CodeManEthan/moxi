@@ -74,12 +74,14 @@ from ._types import (
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
 WRAP_MARK = "# moxi wrap: "
+HOLD_MARK = "# moxi hold: "
 _WRAP_LINE = re.compile(r"# moxi: timer = (?P<ref>\S+), if = (?P<switch>\S+)")
 _DROPIN = re.compile(r"50-moxi-(?P<module>[^/]+)\.conf")
+HOLD_DROPIN = "80-moxi-hold.conf"
 _SUFFIXES = (".service", ".timer", ".socket")
 _DAY_NAMES = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri",
               "sat": "Sat", "sun": "Sun"}
-#: The oldest systemd whose services take `ExecCondition=`, which a wrap needs.
+#: The oldest systemd whose services take `ExecCondition=`, which a wrap and hold need.
 WRAP_VERSION = 243
 #: The service types a wrap takes: one main process, whose exit `$EXIT_STATUS` gives.
 WRAP_TYPES = ("oneshot", "simple", "exec")
@@ -1312,13 +1314,16 @@ class SystemdBackend:
             last = {"result": _one(service, "Result"),
                     "status": _one(service, "ExecMainStatus")}
         wrapped = None
+        held = None
         if unit.kind == "timer" and not unit.marked and service is not head:
             wrapped = self._wrapped(unit.ids[0], _one(service, "DropInPaths").split())
+        elif unit.kind == "daemon" and not unit.marked:
+            held = self._held(unit.name, _one(head, "DropInPaths").split())
         # The unit the `.timer` names, from its own block: a timer names one.
         named = _one(head, "Triggers").split() if unit.kind == "timer" else []
         return UnitState(unit.module, unit.name, unit.kind, self.name, state, pid=pid,
                          since=since, last=last, detail=detail, log=self.log(unit),
-                         enabled=enabled, wrapped=wrapped,
+                         enabled=enabled, held=held, wrapped=wrapped,
                          triggers=named[0] if named else None)
 
     def log(self, unit: UnitRef) -> str | None:
@@ -1367,15 +1372,19 @@ class SystemdBackend:
             if _one(block, "LoadState") != "loaded":
                 return no(f"{service} is not loaded "
                           f"({_one(block, 'LoadState') or 'not found'})")
-            wrapped = (self._wrapped(ref, _one(block, "DropInPaths").split())
-                       if ref.endswith(".timer") else None)
+            paths = _one(block, "DropInPaths").split()
+            wrapped = self._wrapped(ref, paths) if ref.endswith(".timer") else None
+            held = self._held(ref, paths) if ref.endswith(".service") else False
             for name in SERVICE_FIELDS:
                 if name not in EXEC_FIELDS:
                     fields += [(service, name, value) for value in block.get(name, [])]
                     continue
+                skipped_hold = False
                 for value in block.get(f"{name}Ex", block.get(name, [])):
                     value = _unrun(value)
-                    if not (wrapped and _wrap_form(name, value, wrapped)):
+                    if held and not skipped_hold and _hold_form(name, value):
+                        skipped_hold = True
+                    elif not (wrapped and _wrap_form(name, value, wrapped)):
                         fields.append((service, name, value))
         return Definition(ref, self.name, tuple(fields))
 
@@ -1391,6 +1400,72 @@ class SystemdBackend:
                 module, _, key, name = mark
                 return Wrapped(module, key, name)
         return None
+
+    # -- holding a foreign daemon -----------------------------------------------------------
+
+    def _hold_dropin(self, ref: str) -> Path:
+        return self.root / f"{ref}.d" / hold_dropin_name()
+
+    @staticmethod
+    def _held(ref: str, paths: Sequence[str]) -> bool:
+        return any(_read_hold(Path(path)) == ref for path in paths)
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Write a failing `ExecCondition` in its own marked drop-in, then reload."""
+        from .. import files
+
+        def no(line: str) -> Acted:
+            return Acted(None, ref, "hold", ok=False, lines=(line,))
+
+        if self.own(ref) or not ref.endswith(".service"):
+            return no(f"{ref} is not a foreign .service daemon; not held")
+        ran = fence.run("show", "--property=Version")
+        if not ran.ok:
+            return no(ran.failure())
+        version = _version(_one(next(iter(_blocks(ran.stdout)), {}), "Version"))
+        if version is None:
+            return no(f"the systemd version could not be read ({ran.stdout.strip()!r}); "
+                      "not held")
+        if version < WRAP_VERSION:
+            return no(f"systemd {version} has no ExecCondition= (it needs {WRAP_VERSION}); "
+                      "not held")
+        ran = fence.run("show", "--property=Id,LoadState", ref)
+        if not ran.ok:
+            return no(ran.failure())
+        shown = _by_id(ran, [ref]).get(ref, {})
+        if _one(shown, "LoadState") != "loaded":
+            return no(f"{ref} is not loaded ({_one(shown, 'LoadState') or 'not found'}); "
+                      "not held")
+        path = self._hold_dropin(ref)
+        if path.exists() or path.is_symlink():
+            marked = _read_hold(path)
+            if marked != ref:
+                return no(f"{path} exists and was not written as {ref}'s moxi hold; "
+                          "not changed")
+        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        files.atomic_write(path, _text([f"{HOLD_MARK}{ref}", "[Service]",
+                                       "ExecCondition=false"]), mode=0o644)
+        ran = fence.run("daemon-reload")
+        if not ran.ok:
+            return no(ran.failure() + f"; {path} is written, and applies at the next "
+                      "daemon-reload")
+        return Acted(None, ref, "hold", ok=True,
+                     lines=(f"{ref}: its next start is held",))
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Remove this backend's hold drop-in, then reload, without starting the unit."""
+        path = self._hold_dropin(ref)
+        if not (path.exists() or path.is_symlink()):
+            return Acted(None, ref, "release", ok=True,
+                         lines=(f"{ref} is not held",))
+        if _read_hold(path) != ref:
+            return Acted(None, ref, "release", ok=False, lines=(
+                f"{path} was not written as {ref}'s moxi hold; not removed",))
+        _delete(path)
+        ran = fence.run("daemon-reload")
+        lines = () if ran.ok else (ran.failure() + f"; {path} is removed, and applies at "
+                                   "the next daemon-reload",)
+        return Acted(None, ref, "release", ran.ok, lines)
 
     def wrap(self, ref: str, *, module: str, key: str, name: str, fence: Fence) -> Acted:
         """Put the foreign timer `ref`'s runs behind `module`'s switch `key`, recorded as
@@ -1571,11 +1646,27 @@ def _wrap_form(name: str, value: str, wrapped: Wrapped) -> bool:
     return rest == tail
 
 
+def _hold_form(name: str, value: str) -> bool:
+    """Whether `value` is the failing condition the hold drop-in adds."""
+    match = _COMMAND.fullmatch(value)
+    if name != "ExecCondition" or match is None:
+        return False
+    words = match[2].split(" ")
+    return len(words) == 1 and os.path.basename(match[1]) == "false" \
+        and os.path.basename(words[0]) == "false"
+
+
 def dropin_name(module: str) -> str:
     """The file name of `module`'s wrap drop-in: `50-moxi-<module>.conf`, or
     `50-moxi-<tag>-<module>.conf` for a tagged home."""
     tag = home_tag()
     return f"50-moxi-{module}.conf" if tag is None else f"50-moxi-{tag}-{module}.conf"
+
+
+def hold_dropin_name() -> str:
+    """This home's hold drop-in name, distinct from every wrap's name."""
+    tag = home_tag()
+    return HOLD_DROPIN if tag is None else f"80-moxi-{tag}-hold.conf"
 
 
 def _env(spec: Spec) -> list[str]:
@@ -1598,6 +1689,17 @@ def _read_wrap(path: Path) -> tuple[str, str, str, str] | None:
     if not sep or not match or not match["switch"].startswith(module + "."):
         return None
     return module, match["ref"], match["switch"][len(module) + 1:], name
+
+
+def _read_hold(path: Path) -> str | None:
+    """The daemon ref in this backend's hold mark, or None."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            first = fh.readline().rstrip("\n")
+    except OSError:
+        return None
+    ref = first.removeprefix(HOLD_MARK)
+    return ref if first.startswith(HOLD_MARK) and ref.endswith(".service") else None
 
 
 class SocketStarts:

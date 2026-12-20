@@ -31,6 +31,8 @@ file it did not mark unless told to move it aside (`replace=True`).
                                    what the supervisor says (`UnitState` per unit)
     definition(ref)                what runs and when for one unit, as its supervisor
                                    holds it (`Definition`)
+    hold(ref) and release(ref)     keep a foreign daemon's next start from using a change,
+                                   without stopping its running process
     starts(found)                  what starts each socket daemon now: login or connection
     switched_timers(module, key)   the timers a setting is the switch of
     write_fix(module, replace=, shared=)
@@ -47,7 +49,8 @@ file it did not mark unless told to move it aside (`replace=True`).
                                    one job run once in that session (`SessionJob`)
 
 `plan`, `status`, `definition`, `last_runs` and `wraps` only read and take no lock. `apply`, `remove`,
-the acts, `resume`, `wrap` and `unwrap` take the core lock with `nested=True`, so a module
+the acts, `resume`, `hold`, `release`, `wrap` and `unwrap` take the core lock with
+`nested=True`, so a module
 or services may call them alone and the settle step calls them under its install. To plan
 and apply as one step outside an install, hold
 `moxi.files.lock(moxi.paths.core_lock(), nested=True)` around both, so a plan is never
@@ -90,6 +93,7 @@ from ._apply import apply, apply_held, core_lock, remove
 from ._backend import Backend, backend
 from ._declare import UNITS_FROM_SECONDS, declarations, digest, switch_problem
 from ._home import unit_env, home_tag
+from ._hold import hold, release
 from ._listener import is_listener
 from ._path import NOT_INSTALLED, NO_SUPERVISOR, recorded_path
 from ._fence import TASK_REFS_ENV, FenceError
@@ -377,10 +381,14 @@ __all__ = [
     "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
     "apply", "apply_switch", "backend", "core_lock", "declarations", "definition", "digest",
     "disable",
-    "enable", "has_session", "unit_env", "home_tag", "ids",
+    "enable", "has_session",
+    "hold",
+    "home_tag", "ids", "unit_env",
     "is_listener",
     "last_runs", "path_source", "plan", "recorded_path",
-    "register_task", "remove", "remove_task", "restart", "search_path",
+    "register_task",
+    "release",
+    "remove", "remove_task", "restart", "search_path",
     "resume", "start", "start_in_session", "starts", "status", "stop", "switch_problem", "switched_daemons",
     "switched_timers", "timer_turned_on", "unwrap", "unwritten_timers", "wrap", "wraps",
     "write_fix"]
