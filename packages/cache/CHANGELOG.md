@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- `api.lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
-  model, 0 for a free one and None for one with no row.
 - A Claude session whose newest requests up to the read's bound are all synthetic reads
   `unknown`, code `limit-blocked`, since when, not "no request found"; a read that can't
   finish names the line it couldn't parse.
