@@ -6,6 +6,12 @@
   gives it and the rest of its group up to that long to end by themselves before it signals
   the group (Linux and macOS; on Windows it changes nothing). It is refused with
   `terminal=True`, `leave_tree=True` or `end_leftovers=True`.
+- New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
+  Moxi file it already loaded differs from the installed copy. The fail-open import
+  observer notices updates before later Moxi imports. Installed files are compared on one
+  background worker that neither an import nor a look waits for; a look answers `unknown`
+  until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
+  the process on its first read now makes the process `old` without a timestamp tolerance.
 
 ## 0.1.15 (2026-12-19)
 
