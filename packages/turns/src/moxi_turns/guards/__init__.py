@@ -166,7 +166,10 @@ class ToolCall:
     when the guard `wants` them, else nothing. `permission_mode` is the session's
     permission mode as an ask carries it (`bypassPermissions`, `plan`, ...), None at the
     call step. `turn_started_at` is the endpoint ledger's wall-clock start of the open
-    main turn, or None when no start was reported.
+    main turn, or None when no start was reported. `limit_started_at` is when the run
+    limit's seconds last started again in that turn, or None when nothing restarted them;
+    `limit_start` reads it now, for a judge that decides some time after the call was
+    asked, and is None where the harness cannot.
     """
 
     harness: str
@@ -183,6 +186,9 @@ class ToolCall:
     #: The endpoint ledger's wall-clock start of the open main turn, or None when no turn
     #: is open or its start was not reported.
     turn_started_at: float | None = None
+    limit_started_at: float | None = None
+    limit_start: Callable[[], float | None] | None = field(default=None, repr=False,
+                                                           compare=False)
 
 
 @dataclass(frozen=True)
@@ -988,11 +994,15 @@ NO_NESTED_AGENTS_DENY = (
 #: OpenCode 1 names the shell call `bash` and a spawn `task`, OpenCode 2 `shell` and
 #: `subagent`; the names don't collide, so each guard names both. Pi's shell tools are
 #: `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
-#: question tool, so no-nested-agents and question mode name nothing there. Copilot's hooks
-#: give Claude Code's tool names.
+#: question tool, so no-nested-agents and question mode name nothing there. Muse runs a
+#: command by `bash` or `powershell` and `monitor`, and types into a live shell by
+#: `bash_input` or `powershell_input`, whose text its profile gives as `command`. Muse
+#: starts subagents by `workflow`.
 GUARDS = (
     Guard(name="removal",
           calls={"claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
+                 "muse": ("bash", "bash_input", "monitor", "powershell",
+                          "powershell_input"),
                  "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
           match={"command": REMOVAL_MATCH}, match_flags="i",
           judge="moxi_turns.guards.removal:judge", on_error="allow", switch="guards.removal",
@@ -1003,10 +1013,11 @@ GUARDS = (
           calls={"claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
                  "copilot": ("Agent",),
+                 "muse": ("workflow",),
                  "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
-    Guard(name="question-mode", calls={"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)},
+    Guard(name="question-mode", calls={"claude": ("AskUserQuestion",)},
           judge="moxi_turns.guards.question:judge", wants=("prompts",), on_error="deny",
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "

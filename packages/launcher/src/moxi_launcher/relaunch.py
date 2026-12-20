@@ -44,7 +44,10 @@ modified after the session's current id began (`began`), so a stale one is refus
 notes installed, in notes' handoff folder for the launch), and no live subagent (a
 background shell never refuses: the exit dialog stops it). Then it prints the armed text
 and the agent ends its turn, making no further tool call; the job waits for the session
-to be quiet. The armed text names the model the session comes back on.
+to be quiet. The run records the turn the agent asked in and whether a delivery opened it
+(the event `ASKED_IN`), since the job may start after that turn has ended: where none did,
+or turns can't say yet, the person has `relaunch.person_s` from its end. Any later turn calls the run off, and the
+agent brings its handoff up to date and arms again. The armed text names the model the session comes back on.
 
 **A director's call** needs comms: the caller's identity, proven by its session's claim
 (never a variable it sets); the target by session id (anything shaped like a UUID, found
@@ -138,9 +141,12 @@ FOLLOW_POLL_S = 1.0
 REACHABLE = ("warm", "fresh")
 
 ARMED = ("armed {run}: this session exits once its turn has ended and nobody has used its "
-         "pane or\nsent it a message for {person}; then it comes back in slot {slot} with "
-         "your handoff,\non {model} ({how}). `moxi launcher relaunch --status {run}` shows "
-         "what it is waiting on.\nEnd your turn now and make no further tool call.")
+         "pane for\n{person}; a turn a person opened leaves them {person} from its end. Then "
+         "it comes back in\nslot {slot} with your handoff, on {model} ({how}). Any turn after "
+         "this one, a background\nshell's or a subagent's notice too, calls this off: then "
+         "bring your handoff up to date and\nrun this command again. `moxi launcher relaunch "
+         "--status {run}` shows what it is waiting on.\nEnd your turn now and make no further "
+         "tool call.")
 
 #: What the job records as comms' state of the identity when its read failed, before
 #: the reason.
@@ -193,7 +199,8 @@ def arm_self(handoff: str, *, dry_run: bool = False,
             may_recycle(row, slots_here=lambda: True)    # `offered` asked slots already
             _no_open_run(c, row, api)
             path = check_handoff(handoff, c, row, sid, sessions=sessions, env=env)
-            number = _no_live_agents(found.session)
+            facts = _no_live_agents(found.session)
+            number = getattr(facts, "turn_number", None)
             chosen = _pin(row, sid, sessions, env)
             data = {"session_id": sid, "request_id": row.request_id, "slot": row.slot,
                     "handoff": str(path), "turn_number": number,
@@ -212,6 +219,10 @@ def arm_self(handoff: str, *, dry_run: bool = False,
                 pane_id=row.pane_id, turn_number=number,
                 job=f"slots:{job.job_name('relaunch', run_id)}",
                 gone=lambda j: job.gone(j, slots_api=api), run_id=run_id)
+            store.add_run_event(c, run.run_id, ASKED_IN,
+                                {"turn_number": number,
+                                 "no_delivery": None if facts.turn is None
+                                 else quiet.person_turn(facts.turn)})
             failed = start_job(c, run, "relaunch", api, env)
             if failed is not None:
                 return failed
@@ -466,9 +477,9 @@ def _transcript_began(row: store.LaunchRow, session_id: str, sessions: Any,
     return min(times) if times else None
 
 
-def _no_live_agents(session: Any) -> int | None:
+def _no_live_agents(session: Any) -> Any:
     """Refuse a session with a live subagent or teammate (a shell never refuses), and
-    return its turn number."""
+    return its facts."""
     try:
         agents = session.agents()
         facts = session.facts()
@@ -483,7 +494,7 @@ def _no_live_agents(session: Any) -> int | None:
         kinds = ", ".join(sorted({a.kind for a in live}))
         raise Refused("subagents", f"{len(live)} still working in this session ({kinds})",
                       "wait for them to finish, or stop them, then arm the relaunch again")
-    return getattr(facts, "turn_number", None)
+    return facts
 
 
 # -- the director's call ----------------------------------------------------------------
@@ -774,6 +785,10 @@ def run_next(run: store.Run) -> str | None:
 
 #: The run event naming an entry turns judged stale that the relaunch went past.
 PASSED_STALE = "passed-stale"
+#: The run event naming the turn a self relaunch was asked in, and whether it is one no
+#: delivery opened (`no_delivery`; None when turns could not say: the turn not yet tied to
+#: what opened it, or none open).
+ASKED_IN = "asked-in"
 
 
 def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None:

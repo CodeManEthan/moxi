@@ -68,11 +68,27 @@ def registry(monkeypatch):
     return holder
 
 
+def test_the_transcript_mark_row_reads_the_last_record(monkeypatch):
+    from moxi_turns import claude_host
+
+    monkeypatch.setattr(claude_host, "read_field_record", lambda env=None: None)
+    row = doctor._field_row()
+    assert (row.state, row.detail) == ("ok", "not seen yet")
+    monkeypatch.setattr(claude_host, "read_field_record",
+                        lambda env=None: {"version": "2.1.999", "marked": True})
+    row = doctor._field_row()
+    assert row.state == "ok" and "2.1.999" in row.detail
+    monkeypatch.setattr(claude_host, "read_field_record",
+                        lambda env=None: {"version": "2.1.999", "marked": False})
+    row = doctor._field_row()
+    assert row.state == "warn" and "2.1.999" in row.detail
+
+
 def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -190,6 +206,29 @@ def test_the_base_acp_row_versions_the_command_in_use(
     assert rows[0].state == "ok"
 
 
+def test_a_profile_can_version_the_platforms_resolved_launch_command(monkeypatch):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("/tools/sample-bin.exe", "acp"),
+        tested="9.9",
+        version_cmd=("sample", "--version"),
+        version_from_command=True,
+    )
+    only_profile(monkeypatch, profile)
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    seen = []
+
+    def run(cmd, **_kwargs):
+        seen.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout=b"sample 9.9\n", stderr=b"")
+
+    monkeypatch.setattr(moxi_proc, "run", run)
+    rows = list(doctor._acp_rows({}, []))  # noqa: SLF001 -- doctor seam test
+    assert seen == [("/tools/sample-bin.exe", "--version")]
+    assert rows[0].state == "ok"
+
+
 @pytest.mark.parametrize(
     ("override", "expected"),
     [
@@ -212,6 +251,8 @@ def test_an_override_replaces_a_separate_default_version_command(
         doctor, "_found_command",
         lambda word: word if os.path.dirname(word) else f"/tools/{word}",
     )
+    monkeypatch.setattr(profiles.shutil, "which", lambda word, path=None: word
+                        if os.path.dirname(word) else f"/tools/{word}")
     seen = []
 
     def run(cmd, **_kwargs):

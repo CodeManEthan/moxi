@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import uuid
+from pathlib import Path
 
 
 def send(frame: dict) -> None:
@@ -31,6 +32,11 @@ CONFIG_OPTIONS = [{"id": "model", "name": "Model", "category": "model", "type": 
 LEGACY_MODES = {"currentModeId": "ask",
                 "availableModes": [{"id": "ask", "name": "Ask"},
                                    {"id": "code", "name": "Code"}]}
+
+
+if modes := os.environ.get("FAKE_ACP_AGENT_MODE"):
+    CONFIG_OPTIONS = [{"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                       "currentValue": modes, "options": []}]
 
 
 def opened(value: dict, kind: str | None = None) -> dict:
@@ -69,6 +75,14 @@ for line in sys.stdin:
             pending_interaction = None
         continue
     if method == "initialize":
+        if delay := os.environ.get("FAKE_ACP_INITIALIZE_DELAY"):
+            time.sleep(float(delay))
+        if contact := os.environ.get("MOXI_TURNS_OPENCODE_PLUGIN_CONTACT"):
+            mark = json.loads(contact)
+            how = os.environ.get("FAKE_ACP_PLUGIN_CONTACT", "right")
+            if how != "missing":
+                Path(mark["path"]).write_text(
+                    mark["value"] if how == "right" else "wrong", encoding="utf-8")
         bad = os.environ.get("FAKE_ACP_BAD")
         result(request_id, {
             "protocolVersion": 2 if bad == "version" else 1,
@@ -82,6 +96,8 @@ for line in sys.stdin:
             },
         })
     elif method == "session/new":
+        if delay := os.environ.get("FAKE_ACP_SESSION_NEW_DELAY"):
+            time.sleep(float(delay))
         news += 1
         session_id = str(uuid.uuid4())
         clear_kind = os.environ.get("FAKE_ACP_CLEAR_OPTIONS") if news > 1 else None
@@ -111,6 +127,29 @@ for line in sys.stdin:
         result(request_id, {})
     elif method == "session/prompt":
         text = "".join(part.get("text", "") for part in params.get("prompt", []))
+        if silent := os.environ.get("FAKE_ACP_SILENT"):
+            if silent == "usage":
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "usage_update", "used": 1},
+                }})
+            elif silent == "metadata":
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "available_commands_update",
+                               "availableCommands": []},
+                }})
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "usage_update", "used": 0,
+                               "size": 1000},
+                }})
+            elif silent == "response-usage":
+                result(request_id, {"stopReason": "end_turn",
+                                    "usage": {"totalTokens": 0}})
+                continue
+            result(request_id, {"stopReason": "end_turn"})
+            continue
         if "hold-me" in text:
             pending_prompt = request_id
             continue
@@ -129,12 +168,18 @@ for line in sys.stdin:
                     {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
                     {"optionId": "cancel", "name": "Cancel", "kind": "reject_always"},
                 ]
+            if tool := os.environ.get("FAKE_ACP_CALL_TITLE"):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": params["sessionId"],
+                    "update": {"sessionUpdate": "tool_call", "toolCallId": "call-1",
+                               "title": tool, "kind": "execute", "status": "pending"}}})
             send({"jsonrpc": "2.0", "id": "perm-1",
                   "method": "session/request_permission", "params": {
                       "sessionId": "child-9" if text == "ask-permission-child"
                       else params["sessionId"],
                       "toolCall": {"toolCallId": "call-1", "title": "Run a command",
-                                   "kind": "execute", "rawInput": {"command": "ls"}},
+                                   "kind": os.environ.get("FAKE_ACP_KIND", "execute"),
+                                   "rawInput": {"command": "ls"}},
                       "options": options}})
             if text == "ask-permission-cancel":
                 send({"jsonrpc": "2.0", "method": "$/cancel_request",

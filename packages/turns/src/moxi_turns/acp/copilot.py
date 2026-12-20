@@ -274,7 +274,7 @@ PROFILE = Profile(
     self_start=True,
     idle_signal="assistant.idle",
     hooks=HookPath(systems=SYSTEMS, place=place, check=check, render=render, shell="argv",
-                   events=("SessionStart", "PreToolUse", "Stop")),
+                   events=("SessionStart", "PreToolUse", "Stop"), all_sessions=True),
     mcp=Mcp(reference=server_reference),
     tool_name=lambda call: call.get("name") if isinstance(call.get("name"), str) else None,
     question_tool="AskUserQuestion",

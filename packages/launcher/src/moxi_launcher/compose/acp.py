@@ -12,12 +12,11 @@ the session is ready (`Composition.first`), as a Codex or OpenCode host launch's
 
 The ACP adapter mints the session id, so a fresh launch carries none; a resume
 (`Context.resume`) passes the stored one on `--resume`. What the host takes no flag
-for is refused, never dropped: a `model` row the harness's `acp` mode doesn't take, flags
-passed on, a fork, and a comms name. Where the harness's catalog has an `acp` mode, its
-other rows are checked against it: a row the mode takes goes to the host (`HOST_FLAGS`)
-or, by `--agent-arg`, to the agent's own command line; one it does not take is refused
-when it was chosen for this launch, and left out and recorded when it is only a default
-(`catalog.fit`).
+for is refused, never dropped: a `model` row the harness's ACP mode doesn't take, flags passed on, a fork, and a comms
+name. Where the harness's catalog has an `acp` mode, its other rows are checked against
+it: a row the mode takes goes to the host (`--mode`) or, by `--agent-arg`, to the agent's
+own command line; one it does not take is refused when it was chosen for this launch, and
+left out and recorded when it is only a default (`catalog.fit`).
 """
 
 from __future__ import annotations
@@ -30,6 +29,14 @@ from .common import Composition, Context, NotYet, PromptFile
 
 MODE = "acp"
 TARGET = "acp"
+# OpenCode's ACP profile resolves these itself under the same environment it gives the
+# agent. The shared composer must not scrub the person's config sources first.
+OPENCODE_CONFIG_ENV = frozenset({
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_PERMISSION",
+})
 #: The flags that are the host's own; any other goes to the agent.
 HOST_FLAGS = frozenset({"--mode", "--model"})
 
@@ -54,18 +61,20 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if values.get("identity") and "comms" in ctx.modules:
         raise NotYet("identity", "an ACP launch with a comms name is not composed yet",
                      "leave the identity out, or launch with another target")
-    cat = catalog.load(harness)
-    mode = cat.modes.get(MODE)
-    if catalog.is_set(values.get("model")) and not (
-            mode is not None and MODE in cat["model"].modes):
-        raise NotCarried("model", "turns' ACP host takes no model yet",
-                         "leave model out, or launch with another target")
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     if extra:
         raise NotCarried(catalog.EXTRA, "turns' ACP host takes no flags passed on",
                          "leave the extra flags out, or launch with another target")
     cwd = common.cwd_of(values)
+    cat = catalog.load(harness)
+    mode = cat.modes.get(MODE)
+    if catalog.is_set(values.get("model")) and (
+            "model" not in cat or MODE not in cat["model"].modes):
+        raise NotCarried("model", f"{harness}'s ACP profile takes no model yet",
+                         "leave model out, or launch with another target")
     fit = None if mode is None else catalog.fit(harness, MODE, values, ctx.chosen)
+    not_applied = () if fit is None else fit.not_applied
+    off = None if mode is None or ctx.compaction_enabled else mode.compaction_off
     posture = ctx.posture_of(values)
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
@@ -88,21 +97,28 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.resume:
         argv += ["--resume", str(ctx.session_id)]
     for name, value in () if fit is None else fit.applied.items():
+        if cat[name].owned:
+            continue                          # the directory, on the host's own --cwd
         words = cat[name].tokens(MODE, value, cwd=cwd)
         own = bool(words) and words[0] in HOST_FLAGS
         if own and words[0] == "--mode" and name not in ctx.chosen:
             words = [*words, "--keep-stricter"]
         argv += words if own else [f"--agent-arg={word}" for word in words]
+    argv += [f"--agent-arg={word}" for word in (() if off is None else off.args)]
     env = common.stamps(ctx.request_id, turns=True, options=ctx.options(values))
-    recorded = common.recorded(harness, values, MODE,
-                               () if fit is None else fit.not_applied)
+    if off is not None:
+        env = {**env, **off.env}
+    recorded = common.recorded(harness, values, MODE, not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,
                        is_windows=ctx.windows)
-    unset = tuple(name for name in cat.env_remove if name not in env)
+    kept_env = OPENCODE_CONFIG_ENV if harness == "opencode" else frozenset()
+    unset = tuple(name for name in cat.env_remove
+                  if name not in env and name not in kept_env)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,
-                       unset_env=unset)
+                       not_applied=not_applied, unset_env=unset,
+                       compaction_controlled=off is not None)
 
 
 __all__ = ["MODE", "NotCarried", "TARGET", "compose"]
