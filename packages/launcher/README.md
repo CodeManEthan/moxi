@@ -2399,17 +2399,20 @@ A brief written by rounds carries a fixed line naming its round, stage and role.
 that role is `fix`, `queue add` allows at most one job for that round and stage that has
 not ended. Waiting, held, launching, running and continuing fix jobs all count. A second
 add is refused `fixer-in-queue`, names the job in the way and tells the lead either to
-let it go on, replace it from a hand-off, or wait for it to end. This also means that
+let it go on, replace it from a hand-off, remove it where its newest run left no
+`state: left` hand-off, or wait for it to end. This also means that
 groups from a deliberately split fix are added one at a time; `--after` does not reserve
 a later group while the earlier one remains in the queue.
 
 `--handoff-of JOB` is the one replacement. JOB must be a fix job of the same round and
 stage, must have finished a run and now be continuing or held, and its newest hand-off
-must begin `state: left`. The new id must differ. In one store write, JOB ends `removed`
+must begin `state: left`. The new id must differ, and the new job takes no `--after JOB`
+(`after-its-handoff`). In one store write, JOB ends `removed`
 with reason `handed-off`, jobs waiting `--after JOB` wait after the replacement instead,
 and the replacement keeps JOB's chain and hand-off path. Its first run starts from that
 file when it remains; if the file has gone, the run starts without it and its launch
-event records `handoff_missing`. `queue show --json` exposes the replacement's
+event records `handoff_missing`. A later run starts from it the same way while every run
+before it ended rate-limited. `queue show --json` exposes the replacement's
 `handoff_of` setting. A failed add changes none of these jobs.
 
 The guard reads only rounds' fixed line. A hand-written brief with no such line, a fix

@@ -51,7 +51,8 @@ every setting before it writes anything:
 - a rounds fix brief: at most one job for its round and stage not yet ended
   (`fixer-in-queue`). `--handoff-of JOB` replaces a continuing fixer, or one held after a
   run, whose newest hand-off says `state: left`; the new job takes its chain, hand-off and
-  waiters, and the old one ends `removed` (`not-a-handoff` when those facts do not hold);
+  waiters, and the old one ends `removed` (`not-a-handoff` when those facts do not hold).
+  It takes no `--after` the same JOB (`after-its-handoff`);
 - `--pre-merge`: refs that don't start with '-' (`bad-value`), and with `--cwd`, a folder
   in a git repository (`pre-merge-needs-git`); a job with no `--cwd` runs where its preset
   resolves to, known only at the pick, where a folder outside git fails it
@@ -244,6 +245,13 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if command:
             return _add_command(conn, asked, base, here, env=env, comms=comms,
                                 notify_default=notify_default)
+        if asked.handoff_of is not None and asked.handoff_of.casefold() in {
+                dep.casefold() for dep in asked.after}:
+            raise QueueRefused(
+                "after-its-handoff", f"--after and --handoff-of both name "
+                f"{asked.handoff_of}, which ends as the new job takes its place",
+                f"leave --after {asked.handoff_of} out", row="after",
+                exit_code=codes.USAGE)
         # An `--again` copy of a round step's job reads its step from rounds again, so its
         # folder and its tier's models are the step's now; its work and notify name are
         # the copied job's, as with any copy.
@@ -403,7 +411,7 @@ def _fix_add_decision(conn, asked: Asked, brief: str,
         matching = [job for job in open_jobs if _same_fix(job, fixed)]
         if asked.handoff_of is None:
             if matching:
-                raise _fixer_in_queue(matching[0], fixed)
+                raise _fixer_in_queue(matching[0], fixed, env)
             return ()
         source = next((job for job in open_jobs
                        if job.job_id == asked.handoff_of), None)
@@ -419,7 +427,7 @@ def _fix_add_decision(conn, asked: Asked, brief: str,
                 "leave --handoff-of off", row=HANDOFF_OF)
         other = next((job for job in matching if job.seq != source.seq), None)
         if other is not None:
-            raise _fixer_in_queue(other, fixed)
+            raise _fixer_in_queue(other, fixed, env)
         if source.state in ("launching", "running"):
             raise QueueRefused(
                 "not-a-handoff", f"job {source.job_id} is {source.state}; its run is going",
@@ -500,14 +508,24 @@ def _rebind_after(binding: object, source: queue_store.Job,
     return {"id": added.job_id, "seq": added.seq, "end": None}
 
 
-def _fixer_in_queue(job: queue_store.Job,
-                    fixed: round_step.BriefRound) -> QueueRefused:
-    """The state-specific refusal for a second fix job of one build."""
+def _fixer_in_queue(job: queue_store.Job, fixed: round_step.BriefRound,
+                    env: Mapping[str, str] | None) -> QueueRefused:
+    """The state-specific refusal for a second fix job of one build. It names
+    `--handoff-of` only for a job whose newest run left a `state: left` hand-off."""
+    from . import tick
+
     problem = (f"{fixed.round} {fixed.stage} already has a fix job not yet ended: "
                f"{job.job_id} ({job.state}); one fixer works a build at a time")
     if job.state in ("launching", "running"):
         hint = (f"{job.job_id} goes on by itself if it hands off; add a fix job for this "
                 "build once it has ended")
+    elif (job.state in ("continuing", "held") and job.runs
+          and tick.handoff_result(job, job.last_run or {}, env).state != "left"):
+        goes_on = ("goes on by itself" if job.state == "continuing" else
+                   "is held after a run; release it to let it go on")
+        hint = (f"{job.job_id} {goes_on}; its newest run left no state: left hand-off, "
+                f"so to give the rest a fresh brief instead, remove it (moxi launcher "
+                f"queue remove {job.job_id}), then add yours")
     elif job.state == "continuing":
         hint = (f"{job.job_id} goes on by itself from its hand-off; to give the rest a "
                 f"fresh brief instead, hold it first (moxi launcher queue hold "

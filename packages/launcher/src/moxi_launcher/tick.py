@@ -1593,7 +1593,7 @@ class _Tick:
                          **marks_choice.as_run(item.harness)})
             launch_detail = {"request_id": request_id, "entry": item.name,
                              "harness": item.harness, "run": len(runs)}
-            inherited_handoff = _inherited_handoff(job) if first else None
+            inherited_handoff = _inherited_handoff(job, len(runs))
             if inherited_handoff is not None:
                 launch_detail["handoff"] = inherited_handoff
                 if "handoff" not in request.typed:
@@ -1767,10 +1767,15 @@ class _Tick:
 # -- the pieces a tick and a waiter share ------------------------------------------------
 
 
-def _inherited_handoff(job: queue_store.Job) -> str | None:
-    """The hand-off path a replacement fix job inherits for its first run."""
+def _inherited_handoff(job: queue_store.Job, run_n: int) -> str | None:
+    """The hand-off path a replacement fix job's run `run_n` inherits from the job it
+    replaced: its first run's, and a later run's while every run before it ended
+    rate-limited, as none of those carried the work on."""
     found = job.settings.get(queue.HANDOFF_OF)
     if not isinstance(found, Mapping):
+        return None
+    if any((run.get("end") or {}).get("outcome") != "rate-limited"
+           for run in job.runs[:run_n - 1]):
         return None
     path = found.get("handoff")
     return str(path) if isinstance(path, str) and path else None
@@ -1812,7 +1817,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         "handoff_to": str(handoff_path(job, run)),
         "target": found.get("target") or item.target,
     }
-    inherited_handoff = _inherited_handoff(job) if first else None
+    inherited_handoff = _inherited_handoff(job, int(run["n"]))
     if inherited_handoff is not None and Path(inherited_handoff).is_file():
         typed["handoff"] = inherited_handoff
     elif not first and run["n"] > 1:
