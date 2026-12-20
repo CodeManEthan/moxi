@@ -1873,14 +1873,18 @@ def test_a_part_refused_beside_a_part_or_with_no_whole_check_leaves_the_window_o
     assert rounds_in_line()[0] == "proj-a/whole"
 
 
-def test_a_part_by_its_own_estimate_weighs_the_whole_checks_estimate(fenced, holder, wall):
-    """A part with no peaks of its own needs `need_mib`; the check's own peaks say less."""
+@pytest.mark.parametrize("declares", [True, False])
+def test_a_part_by_its_own_estimate_weighs_the_whole_checks_estimate(
+        fenced, holder, wall, declares):
+    """A part with no peaks of its own needs `need_mib`; the check's own peaks say less.
+    A whole check that declares no memory_mib could not start beside the lander."""
     measure = check_line.system_measure()
     hold_as(holder, 1, "merge", run="proj-a/lander", memory_mib=100, expect_mib=0)
     on = check_line.Limits(at_once=3, need_mib=600, by_package=True, reserve_mib=10,
                            growth_mib=5, between_checks_s=600)
     opened()
-    whole()
+    check_line.take(lock(), {**fields("proj-a/whole"),
+                             **({"memory_mib": 100} if declares else {})})
     refused_part = {"limits": on, "available": lambda: 500}
     assert "waiting for memory" in poll_once(part(), **refused_part)
     assert "ended_at_s" not in window()
@@ -1891,7 +1895,7 @@ def test_a_part_by_its_own_estimate_weighs_the_whole_checks_estimate(fenced, hol
     for _ in range(20):
         check_line.remember_peak(lock(), "proj-a", "check", 485, measure=measure)
     assert "waiting for memory" in poll_once(part(), **refused_part)
-    assert "ended_at_s" in window()
+    assert ("ended_at_s" in window()) is declares
 
 
 @pytest.mark.parametrize("gate", ["load", "floor"])
