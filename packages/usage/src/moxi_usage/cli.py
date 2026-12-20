@@ -515,12 +515,20 @@ def point_job_lines(result: Any) -> list[str]:
     return lines
 
 
+def _point_marks(value: Any) -> str:
+    """A value's labels, its uncertainty and the token classes missing from it."""
+    marks = [*value.provenance_labels, *value.uncertainty]
+    if value.absent_classes:
+        marks.append("absent " + " and ".join(value.absent_classes))
+    return " [" + ", ".join(marks) + "]"
+
+
 def _point_cell(value: Any) -> str:
     if value.value is None:
         shown = "?"
     else:
         shown = f"{value.value:.2f} usage points"
-    return shown + " [" + ", ".join(value.provenance_labels) + "]"
+    return shown + _point_marks(value)
 
 
 def _point_bounds(typical: Any, conservative: Any, optimistic: Any) -> str:
@@ -530,12 +538,12 @@ def _point_bounds(typical: Any, conservative: Any, optimistic: Any) -> str:
 
 def _percent_rate_cell(value: Any) -> str:
     shown = "?" if value.value is None else f"{value.value:.2f}%/h"
-    return shown + " [" + ", ".join(value.provenance_labels) + "]"
+    return shown + _point_marks(value)
 
 
 def _point_time(value: Any) -> str:
     shown = "?" if value.value is None else times.moment(value.value, show_seconds=True)
-    return shown + " [" + ", ".join(value.provenance_labels) + "]"
+    return shown + _point_marks(value)
 
 
 def _point_since(value: str) -> float:

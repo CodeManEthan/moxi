@@ -312,8 +312,18 @@ def test_unindexed_climbs_widen_bounds_and_count_in_the_pooled_rate():
     assert calibration.intervals == 7
     assert calibration.partial_intervals == 0
     assert calibration.usage_points_per_percent.value == pytest.approx(5 / 21)
-    assert calibration.conservative.value == 0
+    # Seven climbs of 3 points, each read to 1: work elsewhere lowers the bound, and
+    # doesn't make it zero.
+    assert calibration.conservative.value == pytest.approx(5 / 28)
     assert calibration.optimistic.value > calibration.usage_points_per_percent.value
+
+
+def test_a_climb_from_another_machine_leaves_the_account_points():
+    now = _seed_vector_calibration(
+        [[(1_000, 10_000, 800, 200)]] * 5 + [[]], [3] * 6)
+    account = points.usage_points(fresh=False, pull=False, now=now).accounts[0]
+    assert account.windows[0].capacity_conservative.value == pytest.approx(500 / 24)
+    assert 0 < account.usage_points_left.value < account.windows[0].usage_points_left.value
 
 
 def test_detected_plan_from_open_epoch_calibrates_without_configured_plan():
@@ -506,6 +516,20 @@ def test_fill_pace_age_bounds_and_reasons_are_in_json_and_real_text():
     assert "conservative 25.00 usage points" in text
     assert "provider pace" in text and "age <1m" in text
     assert "reset " in text and "fills " in text and "resets first" in text
+    capacity, _, rest = text.partition("  burn ")
+    assert capacity.count("[estimate, local-only, model-blind]") == 6
+    burn, _, fills = rest.partition("  fills ")
+    assert "[local-only]/h" in burn and "model-blind" not in burn
+    assert "[estimate, local-only, model-blind]" in fills
+
+
+def test_the_text_table_names_the_absent_classes():
+    value = points.ProvenancedNumber(
+        value=2, provenance_labels=("estimate", "local-only"),
+        uncertainty=("model-blind",), absent_classes=("cache_write", "cache_read"))
+    assert cli._point_cell(value) == (
+        "2.00 usage points [estimate, local-only, model-blind, "
+        "absent cache_read and cache_write]")
 
 
 def test_points_since_uses_the_historical_local_offset():

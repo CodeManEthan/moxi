@@ -728,11 +728,15 @@ def _calibrate(account: accounts.UsageAccount, window: accounts.PlanWindow,
             optimistic=unknown,
             reasons=("the newest three intervals do not overlap the active rate",))
     method, typical, class_coefficients = _fit_intervals(complete)
-    conservative_ratios = [
+    # A climb with no local flow shows that something else spent the plan, not that a
+    # point costs nothing. It lowers the pooled rate and gives no ratio of its own.
+    pooled = (sum(item.total.value for item in complete)
+              / (movement + sum(item.percent_quantum for item in complete)))
+    conservative_ratios = [pooled, *(
         item.total.value / (item.percent_delta + item.percent_quantum)
         for item in complete
-        if item.total.value is not None and item.percent_delta > 0
-    ]
+        if item.total.value and item.percent_delta > 0
+    )]
     optimistic_ratios = [
         item.total.value / max(item.percent_quantum,
                                item.percent_delta - item.percent_quantum)

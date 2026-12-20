@@ -349,7 +349,9 @@ intervals and at least three percentage points of movement. It fits token classe
 separately when their mix identifies them, and otherwise publishes a `single-rate`
 fallback. A class fit publishes each class's percent-per-token and tokens-per-percent
 rate. Plan changes never share a rate. Each window publishes conservative, typical and
-optimistic capacity and remaining-point values. The account shorthand takes the least
+optimistic capacity and remaining-point values. A climb with no local requests counts in
+the conservative value through the rate over all climbs, so work on another machine
+lowers it without making it zero. The account shorthand takes the least
 conservative remaining value across every window, even when `--window` narrows the rows
 shown. Capacity and remaining points stay unknown while evidence is collecting, the plan
 is incomplete, or configured and detected plan facts disagree.
