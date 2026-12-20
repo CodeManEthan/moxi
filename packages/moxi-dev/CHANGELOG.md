@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Under `moxi-dev timed`, a timed test that passes without calling `timed_reading` fails
+  and says so. The timed record keeps a skip's and an xfail's reason, and
+  `moxi-dev timed show` prints a row's cause after "no reading".
+
 - `moxi-dev check --with-dependents`, and `--pick` with it, no longer carries a change
   past a dependency group. It follows dependencies and optional dependencies from package
   to package as before, then adds each package whose dependency groups name one it
