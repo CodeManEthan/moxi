@@ -224,6 +224,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -499,9 +500,11 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
             try:
                 conn = store.connect(env=env)
                 try:
-                    done = _Tick(conn, env=env, room_api=room_api, teller=teller,
-                                 launch=launch, at=at, rounds_api=rounds_api,
-                                 check_api=check_api).run()
+                    ticking = _Tick(conn, env=env, room_api=room_api,
+                                    teller=teller, launch=launch, at=at,
+                                    rounds_api=rounds_api, check_api=check_api)
+                    with _rounds_reading(ticking.rounds_api, ticking.check_api):
+                        done = ticking.run()
                 finally:
                     conn.close()
             finally:
@@ -512,6 +515,18 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
                       {"outcome": "busy"})
     finally:
         _ROUND_DIRS.reset(round_dirs)
+
+
+def _rounds_reading(rounds_api: Any, check_api: Any) -> AbstractContextManager[Any]:
+    """The block the tick's whole pass runs in, so its calls of rounds' read API share
+    one read of each round: rounds' `reading()` on `rounds_api`, else on `check_api`
+    where it is an API object, when that API offers it; a block that does nothing
+    otherwise."""
+    api = rounds_api if rounds_api is not None else check_api
+    if api is None or api is ...:
+        return nullcontext()
+    reading = getattr(api, "reading", None)
+    return reading() if callable(reading) else nullcontext()
 
 
 def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) -> None:
