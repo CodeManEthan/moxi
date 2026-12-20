@@ -39,6 +39,35 @@ _PLACE = """async () => {
   return element === null ? null : element.localName;
 }"""
 
+#: A document marked as the gateway's that loads sessions' component alone.
+_UNDER_GATEWAY = """<!doctype html>
+<html lang="en" data-gateway="on" data-gateway-acts="off"><head><meta charset="utf-8">
+<script type="module" src="/m/sessions/session-facts.js"></script></head><body></body></html>"""
+
+#: Keeps every path fetched before the component is attached.
+_FETCHED = """window.fetched = [];
+window.pendingFetches = [];
+const fetchAs = window.fetch;
+window.fetch = function (input, init) {
+  window.fetched.push(new URL(input instanceof Request ? input.url : String(input), location.href).pathname);
+  const pending = fetchAs.call(this, input, init);
+  window.pendingFetches.push(pending);
+  return pending;
+};"""
+
+#: Attaches the component under the gateway and returns its reports and sessions API reads.
+_ATTACH_UNDER_GATEWAY = """async () => {
+  await customElements.whenDefined("moxi-sessions-session-facts");
+  const { gateway } = await import("/m/ui/client.js");
+  const reports = [];
+  document.addEventListener("moxi-home-facts", (event) => reports.push(event.detail));
+  document.body.append(document.createElement("moxi-sessions-session-facts"));
+  await Promise.all(window.pendingFetches);
+  await Promise.resolve();
+  const reads = window.fetched.filter((path) => path.startsWith("/m/sessions/api/"));
+  return { gateway: gateway(), reports, reads };
+}"""
+
 
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
@@ -81,3 +110,13 @@ def test_it_reports_each_typed_name_by_claim_and_reads_only_sessions(ui_shell, u
     others = [path for path in asked
               if path.startswith("/m/") and not path.startswith(("/m/sessions/", "/m/ui/"))]
     assert others == [], others
+
+
+def test_under_gateway_it_reads_nothing_and_reports_nothing(ui_shell, ui_contexts):
+    context = ui_contexts(ui_shell)
+    context.add_init_script(_FETCHED)
+    page = context.pages[0]
+    page.route("**/m/ui/under-gateway", lambda route: route.fulfill(
+        status=200, content_type="text/html; charset=utf-8", body=_UNDER_GATEWAY))
+    page.goto("/m/ui/under-gateway")
+    assert page.evaluate(_ATTACH_UNDER_GATEWAY) == {"gateway": True, "reports": [], "reads": []}
