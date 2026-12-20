@@ -440,7 +440,7 @@ launch after the plugin is placed can take a minute or more. Muse's takes `trust
 `disable_request_user_input` and `session_mode`, a posture row that says when Muse asks
 before a tool runs; left at its default, Muse
 asks on request, or keeps a stricter mode you set in Muse yourself.
-Codex's takes `session_mode`, a posture row with `agent` as its default; its adapter uses
+Codex's takes `access_mode`, a posture row with `agent` as its default; its adapter uses
 your installed Codex unless turns' `acp.bundled_cli` names `codex`.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the

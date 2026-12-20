@@ -47,16 +47,16 @@ flag = "-a"
 aliases = ["--ask-for-approval"]
 modes = ["interactive"]
 
-[session_mode]
+[access_mode]
 type = "enum"
 default = "agent"
 values = ["read-only", "workspace-write", "agent", "agent-full-access"]
 posture = true
-doc = "Over ACP, Codex's session mode: read-only, workspace-write, agent (Codex reviews unsafe calls) or agent-full-access."
+doc = "Over ACP, what Codex may do by itself: read-only, workspace-write, agent (Codex reviews unsafe calls) or agent-full-access."
 fork = "copy"
 group = "access"
 sub = "Mode"
-label = "Session mode"
+label = "Access mode"
 flag = "--mode"
 hidden = true
 modes = ["acp"]

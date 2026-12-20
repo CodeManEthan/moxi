@@ -43,8 +43,8 @@ def test_a_resume_passes_the_stored_session_id():
 
 
 def test_codexs_acp_mode_goes_to_the_host_and_other_defaults_are_not_applied():
-    got = compose.compose(values(harness="codex", session_mode="agent-full-access"),
-                          ctx(chosen=frozenset({"session_mode"})))
+    got = compose.compose(values(harness="codex", access_mode="agent-full-access"),
+                          ctx(chosen=frozenset({"access_mode"})))
     assert list(got.argv[:5]) == [HOST, "--harness", "codex", "--cwd", "/work"]
     assert list(got.argv[-2:]) == ["--mode", "agent-full-access"]
     assert {"sandbox", "approval"} <= set(got.not_applied)

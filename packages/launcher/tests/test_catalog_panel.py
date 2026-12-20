@@ -37,7 +37,8 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 ASSIGNED = {
     ("model", None): {"harness", "model", "effort", "max_budget_usd", "thinking", "variant",
                       "small_model"},
-    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile",
+    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "access_mode",
+                           "sandbox_profile",
                            "approval_mode", "approval_judge", "permission_profile",
                            "session_mode",
                            "disable_approval", "disable_sandbox", "sandbox_network",
@@ -86,6 +87,7 @@ NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "han
                "target", "slot", "name"}
 LABELS = {
     # keep-sorted start
+    "access_mode": "Access mode",
     "account": "Account",
     "add_dir": "Extra folders",
     "agent": "Agent role",

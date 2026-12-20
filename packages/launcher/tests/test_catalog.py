@@ -32,9 +32,9 @@ CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed
                "permission_mode", "add_dir", "remote_control", "native_name",
                "mcp_config", "session_id", "append_system_prompt_file", "plugin_dir",
                "resume", "max_budget_usd", "settings", "strict_mcp_config"}
-CODEX_ROWS = {"model", "sandbox", "approval", "session_mode", "profile", "search", "add_dir", "config",
-              "cwd", "model_auto_compact_token_limit", "model_context_window",
-              "update_check", "skip_git_check", "trust_cwd"}
+CODEX_ROWS = {"model", "sandbox", "approval", "access_mode", "profile", "search",
+              "add_dir", "config", "cwd", "model_auto_compact_token_limit",
+              "model_context_window", "update_check", "skip_git_check", "trust_cwd"}
 PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
            "prompt_templates", "mcp", "session_dir", "session_id", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
@@ -103,7 +103,7 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("claude", "settings", ""),
     ("codex", "sandbox", "workspace-write"),
     ("codex", "approval", "on-request"),
-    ("codex", "session_mode", "agent"),
+    ("codex", "access_mode", "agent"),
     ("codex", "profile", ""),
     ("grok", "permission_mode", "default"),
     ("grok", "sandbox_profile", ""),
@@ -130,7 +130,7 @@ def test_only_the_posture_rows_are_posture():
     assert posture == {("claude", "permission_mode"), ("claude", "allowed_tools"),
                        ("claude", "disallowed_tools"), ("claude", "settings"),
                        ("codex", "sandbox"), ("codex", "profile"),
-                       ("codex", "approval"), ("codex", "session_mode"),
+                       ("codex", "approval"), ("codex", "access_mode"),
                        ("codex", "search"),
                        ("grok", "permission_mode"),
                        ("grok", "sandbox_profile"), ("muse", "session_mode"),
