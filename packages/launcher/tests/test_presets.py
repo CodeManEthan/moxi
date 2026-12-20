@@ -28,6 +28,9 @@ from moxi_launcher.compose import common
 from moxi_launcher.presets import Request
 # keep-sorted end
 
+#: The launcher's read of turns' reason, before conftest stands in for it.
+REAL_CODEX_HOST_REFUSAL = presets.codex_host_refusal
+
 
 #: Absolute paths as a presets file spells them (TOML strings) and as a launch reads them.
 WORK = rooted("/work")
@@ -993,6 +996,89 @@ def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_i
     mode, turns, warned = presets.mode_of("codex", "headless", available=only("turns"))
     assert (mode, turns) == ("exec", False)
     assert "no steer reaches its turn" in warned[0]
+
+
+WINDOWS = "it doesn't run on Windows yet"
+
+
+def refusing(monkeypatch, *, extra=True):
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: WINDOWS)
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: extra)
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_turns_reason_refuses_a_named_codex_launch_before_anything_starts(monkeypatch,
+                                                                          target):
+    refusing(monkeypatch)
+    with pytest.raises(presets.NotYet) as caught:
+        resolve(typed={"harness": "codex", "target": target, "identity": "x"},
+                available=only("comms", "turns"))
+    assert caught.value.exit_code == codes.REFUSED
+    assert caught.value.problem.endswith(
+        "runs under turns' Codex host, which can't start here: it doesn't run on Windows "
+        "yet")
+    assert "launch headless without an identity" in caught.value.hint
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+def test_turns_reason_refuses_an_unnamed_codex_window_only_with_the_extra(monkeypatch,
+                                                                         target):
+    refusing(monkeypatch)
+    with pytest.raises(presets.NotYet) as caught:
+        presets.mode_of("codex", target, available=only("turns"))
+    assert caught.value.exit_code == codes.REFUSED
+    assert caught.value.problem == ("a Codex launch in a window runs under turns' Codex "
+                                    "host, which can't start here: it doesn't run on "
+                                    "Windows yet")
+    assert caught.value.hint.endswith("or launch headless, which runs codex exec")
+    refusing(monkeypatch, extra=False)
+    mode, turns, warned = presets.mode_of("codex", target, available=only("turns"))
+    assert (mode, turns) == ("interactive", False) and "codex extra" in warned[0]
+
+
+def test_turns_reason_leaves_an_unnamed_headless_codex_launch_codex_exec(monkeypatch):
+    refusing(monkeypatch)
+    assert presets.mode_of("codex", "headless", available=only("turns")) == (
+        "exec", False, ["turns' Codex host can't start here: it doesn't run on Windows "
+                        "yet. Launching codex exec without turns, so no steer reaches "
+                        "its turn"])
+    # Without turns the reason isn't asked, and the launch is plain as before.
+    assert presets.mode_of("codex", "terminal", available=only()) == (
+        "interactive", False, [])
+
+
+@pytest.mark.parametrize("api, reason", [
+    (None, None),
+    (SimpleNamespace(), None),
+    (SimpleNamespace(codex_host_refusal=lambda: None), None),
+    (SimpleNamespace(codex_host_refusal=lambda: WINDOWS), WINDOWS),
+], ids=["no-turns", "older-turns", "no-reason", "reason"])
+def test_the_launcher_reads_turns_reason_only_where_turns_gives_one(monkeypatch, api,
+                                                                    reason):
+    from moxi_launcher import first
+
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+    assert REAL_CODEX_HOST_REFUSAL() == reason
+
+
+@pytest.mark.parametrize("api, found", [
+    (SimpleNamespace(codex_extra_installed=lambda: True,
+                     codex_host_available=lambda: False), True),
+    (SimpleNamespace(codex_extra_installed=lambda: False), False),
+    (SimpleNamespace(codex_host_available=lambda: True), True),
+    (None, False),
+], ids=["extra", "no-extra", "older-turns", "no-turns"])
+def test_the_extra_counts_whether_or_not_the_host_can_start(monkeypatch, tmp_path, api,
+                                                            found):
+    from moxi import paths
+
+    from moxi_launcher import first
+
+    monkeypatch.setattr(paths, "script", lambda name: tmp_path / name)
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+    assert presets._codex_extra_installed() is found
 
 
 def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkeypatch):

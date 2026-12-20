@@ -12,7 +12,7 @@ import pytest
 from moxi import config
 
 import launcher_starts as starts
-from moxi_launcher import names, settings, startup, store
+from moxi_launcher import names, presets, settings, startup, store
 from moxi_launcher.compose import common
 
 #: Why a test marked `slot_target` is skipped on native Windows.
@@ -101,6 +101,13 @@ def no_reaper(monkeypatch):
     from moxi import proc
 
     monkeypatch.setattr(proc, "reap", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def no_codex_host_refusal(monkeypatch):
+    """turns gives no reason its Codex host can't start, whatever system the test runs on:
+    a test of the refusal puts its own reason in."""
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
 
 
 @pytest.fixture(autouse=True)

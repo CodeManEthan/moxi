@@ -15,6 +15,7 @@ from moxi.paths import Layout
 
 from moxi_launcher import catalog, compose
 from moxi_launcher import first as first_mod
+from moxi_launcher import presets
 from moxi_launcher import store
 from moxi_launcher.compose import Additions, Context, claude, codex, common
 
@@ -744,6 +745,90 @@ def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkey
     got = codex.compose(codex_values(target="headless"), ctx(**HEADLESS_CODEX, brief="b"))
     assert got.mode == "exec" and got.argv[:2] == ("codex", "exec")
     assert got.warnings == (codex.HOST_MISSING,)
+
+
+WINDOWS = "it doesn't run on Windows yet"
+
+
+def refusing(monkeypatch, *, extra=True):
+    """turns says its Codex host can't start here, with the codex extra installed or not;
+    the host then counts as absent, as turns' `codex_host_available` answers."""
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: WINDOWS)
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: extra)
+    return {**HEADLESS_CODEX, "host": None}
+
+
+def test_a_refused_host_refuses_a_named_codex_launch_with_turns_reason(monkeypatch):
+    fields = refusing(monkeypatch)
+    for target in ("terminal", "slot", "headless"):
+        with pytest.raises(common.NotYet) as caught:
+            codex.compose(codex_values(identity="coder", target=target),
+                          ctx(**fields, brief="b"))
+        assert caught.value.problem == (
+            "a Codex launch with an identity runs under turns' Codex host, which can't "
+            "start here: it doesn't run on Windows yet")
+        assert caught.value.hint == codex.REFUSED_HINT
+        assert "headless without an identity, which runs codex exec" in caught.value.hint
+
+
+def test_a_refused_host_refuses_an_unnamed_window_while_the_extra_is_installed(
+        monkeypatch):
+    fields = refusing(monkeypatch)
+    for target in ("terminal", "slot"):
+        with pytest.raises(common.NotYet) as caught:
+            codex.compose(codex_values(target=target), ctx(**fields))
+        assert caught.value.problem == (
+            "a Codex launch in a window runs under turns' Codex host, which can't start "
+            "here: it doesn't run on Windows yet")
+        assert caught.value.hint == (
+            "run codex yourself in that folder (codex resume for an earlier session), or "
+            "launch headless, which runs codex exec")
+
+
+def test_an_unnamed_window_without_the_extra_still_opens_plain_codex(monkeypatch):
+    fields = refusing(monkeypatch, extra=False)
+    got = codex.compose(codex_values(target="terminal"), ctx(**fields))
+    assert got.mode == "interactive" and got.argv[0] == "codex"
+    assert any("codex extra" in w for w in got.warnings)
+
+
+def test_a_refused_host_leaves_an_unnamed_headless_launch_codex_exec_with_the_reason(
+        monkeypatch):
+    got = codex.compose(codex_values(target="headless"),
+                        ctx(**refusing(monkeypatch), brief="b"))
+    assert got.mode == "exec" and got.argv[:2] == ("codex", "exec")
+    assert got.warnings == (
+        "turns' Codex host can't start here: it doesn't run on Windows yet. Launching "
+        "codex exec without turns, so no steer reaches its turn",)
+
+
+def test_a_refused_host_refuses_a_headless_resume_or_fork_with_the_reason(monkeypatch):
+    fields = refusing(monkeypatch)
+    with pytest.raises(common.NotYet) as caught:
+        codex.compose(codex_values(target="headless"),
+                      ctx(**{**fields, "session_id": THREAD}, resume=True, brief="b"))
+    assert (caught.value.problem, caught.value.hint) == (
+        "only turns' Codex host resumes a Codex thread, and it can't start here: it "
+        "doesn't run on Windows yet", "use codex resume")
+    with pytest.raises(common.NotYet) as caught:
+        codex.compose(codex_values(target="headless"),
+                      ctx(**fields, fork_of=THREAD, brief="b"))
+    assert (caught.value.problem, caught.value.hint) == (
+        "only turns' Codex host forks a Codex thread, and it can't start here: it "
+        "doesn't run on Windows yet", "use codex fork")
+
+
+def test_without_a_reason_every_codex_branch_is_as_before(monkeypatch):
+    """No reason, as from a turns older than the call: the host where it is, today's
+    words where it isn't."""
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: True)
+    assert codex.compose(codex_values(target="headless"),
+                         ctx(**HEADLESS_CODEX, brief="b")).mode == "host"
+    got = codex.compose(codex_values(target="headless"),
+                        ctx(**{**HEADLESS_CODEX, "host": None}, brief="b"))
+    assert got.warnings == (codex.HOST_MISSING,)
+    assert codex.compose(codex_values(target="terminal"),
+                         ctx(**{**HEADLESS_CODEX, "host": None})).mode == "interactive"
 
 
 def test_a_headless_codex_launch_under_the_host_needs_a_first_turn():

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On Windows, turns says its Codex host doesn't run there yet. `codex_host_refusal()` gives
+  that reason, `codex_extra_installed()` says whether the `codex` extra is there, and
+  `codex_host_available()` answers False on Windows. `moxi-turns-codex-host` exits 1 with
+  the reason before it opens anything, and `moxi doctor turns` keeps the extra row `ok`
+  and adds a `Codex host` row, `off`, with the reason.
 - turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
   installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
   block-form instructions, token-referenced MCP servers and process-wide trusted hooks.

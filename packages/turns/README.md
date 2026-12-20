@@ -1309,10 +1309,13 @@ the other modules give them.
 - `moxi`, Moxi's core, 0.1.12 or later.
 - The `ui` extra adds `moxi-ui`, the browser UI shell, for the panel.
 - The `codex` extra adds `websockets`, which the Codex host needs; it also needs the
-  Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is installed either way; `turns.codex_host_available()` says
-  whether the extra is there. The Codex host runs on Linux and macOS; on Windows it can't
-  start yet, because it reaches Codex's app-server by a Unix socket, and
-  `codex_host_available()` doesn't check for that.
+  Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is
+  installed either way; `turns.codex_extra_installed()` says whether the extra is there,
+  and `turns.codex_host_available()` whether the host can start: the extra is there and
+  `turns.codex_host_refusal()` gives no reason. The Codex host runs on Linux and macOS. On
+  Windows it doesn't run yet: there `codex_host_available()` answers False and
+  `codex_host_refusal()` says why, `moxi-turns-codex-host` exits 1 with that reason before
+  it opens anything, and `moxi doctor turns` shows a `Codex host` row, `off`, with it.
 - Claude Code sessions need Claude Code with the two plugins loaded. The plugins are
   TypeScript hook modules (`hooks/register.ts`) that Claude Code loads itself. They have
   been run against Claude Code 2.1.296; `moxi doctor turns` says `ok` for that version
