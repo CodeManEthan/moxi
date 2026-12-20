@@ -8,6 +8,7 @@ import contextlib
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -93,11 +94,9 @@ class _HookServer(codex_hooks.IpcHookServer):
         params = params if isinstance(params, dict) else {}
         given = params.get("input")
         sid = given.get("session_id") if isinstance(given, dict) else None
-        mine = sid == self.harness.session_id or (
-            isinstance(self.harness.profile.hooks, HookPath)
-            and self.harness.profile.hooks.all_sessions)
-        if mine:
-            self.harness.hook_heard = True
+        mine = sid is not None and sid == self.harness.session_id
+        if self.harness.owns_session(sid):
+            self.harness.hook_from(sid)
         event = params.get("event")
         if event not in ("SessionStart", "Stop"):
             return super().answer(params)
@@ -145,7 +144,6 @@ def _counted(usage: object) -> bool:
     if isinstance(usage, Mapping):
         return any(_counted(one) for one in usage.values())
     return isinstance(usage, (int, float)) and not isinstance(usage, bool) and usage > 0
-
 
 def _option(given: dict) -> dict:
     """A permission option as an interaction holds it: its ACP `optionId` as `option`."""
@@ -204,6 +202,10 @@ class AcpHost(Harness):
         self._hook_launch: HookLaunch | None = None
         self._hook_ping: Path | None = None
         self._hook_snapshot: bytes | None = None
+        self._hook_matcher: str | None = None
+        #: The sessions this launch's own hook was heard from, and those of them, with the
+        #: host's own, that a clear left behind.
+        self._hooked_sessions: set[str] = set()
         self._hook_context: str | None = None
         #: Why the session ends once its turn does: its hooks never ran.
         self._unguarded: str | None = None
@@ -266,6 +268,8 @@ class AcpHost(Harness):
         self._sessions_resolved = profile.sessions
         self.mcp = mcp.Plan()
         self.process_config = ProcessConfig()
+        self._process_launch: ProcessLaunch | None = None
+        self._pre_tool_complete = profile.pre_tool_complete
         self.needs_guards = needs_guards
         self.guards = None
         self.exit_warning: str | None = None
@@ -303,6 +307,10 @@ class AcpHost(Harness):
                                   acp_match=True)
         self.guards.reload()
         self.hooks = codex_hooks.hooks_name(endpoint.name)
+        self._say_uncovered()
+
+    def _say_uncovered(self) -> None:
+        """Name the guards that are on and judge none, or not all, of this session's calls."""
         if isinstance(self.profile.hooks, HookPath) and (left := self._not_covering()):
             print(f"moxi-turns-acp-host: {', '.join(left)} name no {self.profile.title} "
                   "tool, so they judge none of this session's calls", file=sys.stderr,
@@ -311,6 +319,20 @@ class AcpHost(Harness):
             print(f"moxi-turns-acp-host: {', '.join(by_kind)} name only ACP kinds of call, "
                   f"and {self.profile.title}'s hook gives no kind, so they judge a call only "
                   f"when {self.profile.title} asks about it", file=sys.stderr, flush=True)
+        if no_tool := self._judging_no_hooked_kind():
+            print(f"moxi-turns-acp-host: {', '.join(no_tool)} name only ACP kinds of call "
+                  f"that no tool at {self.profile.title}'s hook has, so they judge a call "
+                  f"only when {self.profile.title} asks about it", file=sys.stderr,
+                  flush=True)
+
+    def _judging_no_hooked_kind(self) -> list[str]:
+        """The call-step guards that name only ACP kinds, where the harness's hook knows
+        its tools by kind and has none of theirs."""
+        if self.guards is None or not isinstance(self.profile.hooks, HookPath) \
+                or not self.profile.kind_tools:
+            return []
+        return [e.id for e in self.guards.entries if e.step == "call" and e.by_kind
+                and not self._hook_entry(e).calls]
 
     def _not_covering(self) -> list[str]:
         """The guards that are on and name no tool of this harness."""
@@ -397,7 +419,10 @@ class AcpHost(Harness):
             wait_s = max([HOOK_WAIT_S, *(e.deadline_ms / 1000 + 1 for e in entries)])
             name = self.hooks
             assert name is not None
-            table = codex_hooks.refuse_table([e for e in entries if e.step == "call"])
+            judged = [self._hook_entry(e) for e in entries if e.step == "call"]
+            table = codex_hooks.refuse_table(judged)
+            pre_matcher = codex_hooks.matcher(
+                pattern for entry in judged for pattern in entry.calls)
             ping = script(codex_hooks.PING_SCRIPT)
             commands = []
             for event in path.events:
@@ -410,7 +435,8 @@ class AcpHost(Harness):
                         words += ["--io-tool", tool]
                 commands.append((event, form_command(words, shell=path.shell),
                                  math.ceil(wait_s + HOOK_MARGIN_S)))
-            launch = HookLaunch(agent_env, str(self.endpoint.dir), tuple(commands), self.cwd)
+            launch = HookLaunch(agent_env, str(self.endpoint.dir), tuple(commands),
+                                cwd=self.cwd, hooks_name=name, pre_matcher=pre_matcher)
             flags = path.place(launch)
             snapshot = path.snapshot(launch) if path.snapshot is not None else None
             server = _HookServer(self, name, render=path.render)
@@ -427,7 +453,29 @@ class AcpHost(Harness):
         self._hook_launch = launch
         self._hook_ping = ping
         self._hook_snapshot = snapshot
+        self._hook_matcher = pre_matcher
         return tuple(flags)
+
+    def _cli_env(self, settings: Mapping[str, object]) -> dict[str, str]:
+        """The agent environment after an adapter's own-or-bundled CLI choice."""
+        env = dict(self.env)
+        choice = self.profile.own_cli
+        if choice is None:
+            return env
+        variable, command = choice
+        bundled = settings["acp.bundled_cli"] if "acp.bundled_cli" in settings else []
+        if isinstance(bundled, (list, tuple)) and self.name in bundled:
+            env.pop(variable, None)
+            return env
+        found = shutil.which(command, path=env.get("PATH"))
+        if found is None:
+            raise ValueError(
+                f"{self.profile.title} over ACP defaults to your own {command}, but it is "
+                f"not on PATH; install {command}, or add {self.name!r} to turns' "
+                "acp.bundled_cli setting")
+        own = self.profile.own_cli_program
+        env[variable] = found if own is None else own(found)
+        return env
 
     def _guard_hook_reason(self, detail: str) -> str | None:
         """Why losing a hook path is fatal where a guard covers this harness."""
@@ -477,8 +525,8 @@ class AcpHost(Harness):
         v2 = settings["acp.v2_harnesses"] if "acp.v2_harnesses" in settings else []
         if isinstance(v2, (list, tuple)) and self.name in v2:
             raise ValueError(f"{self.name} requests ACP v2, but this turns has only a v1 layer")
-        argv = self.profile.argv(settings, self.env)
-        if not argv:
+        command = self.profile.argv(settings, self.env)
+        if not command:
             raise ValueError(f"the {self.profile.title} ACP command is empty")
         if self.profile.launch_rule is not None and (why := self.profile.launch_rule(
                 {**self.launch, "session_mode": self.mode, "cwd": self.cwd,
@@ -487,7 +535,7 @@ class AcpHost(Harness):
         if self.resume is not None and self.profile.before_resume is not None \
                 and (why := self.profile.before_resume(self.resume, self.env)):
             raise ValueError(why)
-        argv = (*argv, *self.agent_args)
+        argv = (*command, *self.agent_args)
         servers, notes = self._mcp_servers()
         if self.profile.guard_check is not None:
             guarded = ProcessLaunch(
@@ -498,9 +546,13 @@ class AcpHost(Harness):
         if self.profile.guard_gap is not None and self._covering() \
                 and (gap := self.profile.guard_gap(self.env, argv)):
             print(f"moxi-turns-acp-host: {gap}", file=sys.stderr, flush=True)
-        agent_env = self._configure(argv, servers)
+        agent_env = self._configure(argv, servers, self._cli_env(settings), command=command)
         self._serve_plugin(agent_env)
         argv = (*argv, *self._register_hooks(agent_env))
+        self._process_launch = ProcessLaunch(
+            argv=argv, cwd=self.cwd, env=agent_env, runtime_dir=self.endpoint.dir,
+            command=command, servers=servers,
+            guards=self.guards.entries if self.guards is not None else ())
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
@@ -628,10 +680,13 @@ class AcpHost(Harness):
 
         return acp_servers(self.name, cwd=self.cwd, env=self.env, session_id=self.resume)
 
-    def _configure(self, argv: tuple[str, ...], servers: Mapping) -> dict[str, str]:
+    def _configure(self, argv: tuple[str, ...], servers: Mapping,
+                   base_env: Mapping[str, str] | None = None, *,
+                   command: tuple[str, ...] = ()) -> dict[str, str]:
         """The agent's environment, with the profile's process config in it."""
+        base_env = self.env if base_env is None else dict(base_env)
         if self.profile.process_config is None:
-            return self.env
+            return dict(base_env)
         path = None
         if self.instructions and self.profile.instructions == "process-config":
             from moxi.files import atomic_write
@@ -639,8 +694,8 @@ class AcpHost(Harness):
             path = self.endpoint.dir / protocol.INSTRUCTIONS
             atomic_write(path, self.instructions)
         self.process_config = made = self.profile.process_config(ProcessLaunch(
-            argv=argv, cwd=self.cwd, env=self.env, instructions=path,
-            runtime_dir=self.endpoint.dir, servers=servers,
+            argv=argv, cwd=self.cwd, env=base_env, instructions=path,
+            runtime_dir=self.endpoint.dir, command=command, servers=servers,
             guards=self.guards.entries if self.guards is not None else ()))
         if made.unforced:
             detail = "; ".join(f"{tool} ({why})"
@@ -649,7 +704,11 @@ class AcpHost(Harness):
                 else "judged only by turns' plugin"
             print(f"moxi-turns-acp-host: {how} in this launch: {detail}",
                   file=sys.stderr, flush=True)
-        env = {name: value for name, value in self.env.items() if name not in made.unset}
+        if made.guard_warning:
+            print(f"moxi-turns-acp-host: {made.guard_warning}", file=sys.stderr, flush=True)
+        if made.pre_tool_complete is not None:
+            self._pre_tool_complete = made.pre_tool_complete
+        env = {name: value for name, value in base_env.items() if name not in made.unset}
         return {**env, **made.env}
 
     def _plan_mcp(self, servers: dict, notes: tuple[str, ...]) -> mcp.Plan:
@@ -719,7 +778,10 @@ class AcpHost(Harness):
                 self._first_prompt_context = "\n\n".join(
                     p for p in (self._first_prompt_context, self.instructions) if p)
             if pieces and self._system_prompt_allowed():
-                params["systemPrompt"] = {"content": "\n\n".join(pieces), "mode": "append"}
+                text = "\n\n".join(pieces)
+                content: object = ([{"type": "text", "text": text}]
+                                   if self.profile.system_prompt_blocks else text)
+                params["systemPrompt"] = {"content": content, "mode": "append"}
             elif pieces:
                 self._first_prompt_context = "\n\n".join(
                     p for p in (self._first_prompt_context, *pieces) if p)
@@ -792,7 +854,7 @@ class AcpHost(Harness):
         if self.profile.self_start and (self.profile.idle_signal is None
                                         or self.profile.extensions):
             offered.add("turn-end")
-        if self._hooks_registered() and self.profile.pre_tool_complete:
+        if self._hooks_registered() and self._pre_tool_complete:
             offered.add("guards")
         else:
             offered.add("interaction-guards")
@@ -906,6 +968,11 @@ class AcpHost(Harness):
             return
         try:
             self._check_hook_file()
+            if self._pre_tool_complete and self.profile.prompt_guard is not None \
+                    and self._process_launch is not None:
+                reason = self.profile.prompt_guard(self._process_launch)
+                if reason is not None:
+                    raise _GuardHooksLost(reason)
             self._check_hook_ping()
         except _GuardHooksLost as exc:
             with self._lock:
@@ -1132,7 +1199,7 @@ class AcpHost(Harness):
                     raise ProtocolError("session/new returned no sessionId")
                 with self._lock:
                     self.session_id = session_id
-                    self.hook_heard = False
+                    self.hook_heard = session_id in self._hooked_sessions
                 self._apply_posture()
                 self._write_agent_record()
                 self.endpoint.ready("clear", session_id)
@@ -1215,10 +1282,37 @@ class AcpHost(Harness):
             return False
         if not isinstance(self.profile.hooks, HookPath):
             return True
-        if self.profile.hooks.all_sessions:
+        if self.profile.hooks_all_sessions:
             return True
         with self._lock:
             return session_id in self._own_session_ids
+
+    def hook_from(self, session_id: str) -> None:
+        """This launch's own hook ran for `session_id`. One of another session, left by a
+        clear or begun by the harness itself, says nothing of the session open now."""
+        with self._lock:
+            self._hooked_sessions.add(session_id)
+            if session_id == self.session_id:
+                self.hook_heard = True
+
+    def answers_for(self, session_id: str, tool: str) -> bool:
+        """Whether this process's hook judges a call, so that turns' user-level Codex hook
+        can leave it: only for a session that hook was heard from, and a tool its matcher
+        selects. A Codex started from a shell of this session inherits the host's name and
+        runs none of its hooks, so its sessions are never heard here. A session of this
+        host's not heard yet is judged by both.
+        """
+        return self._hooks_registered() and session_id in self._hooked_sessions \
+            and codex_hooks.selects(self._hook_matcher, tool)
+
+    def _hook_entry(self, entry):
+        """A call-step guard's entry as the hook's matcher and refusals read it: one that
+        names only ACP kinds gets the names this harness's hook gives tools of them."""
+        if not entry.by_kind or not self.profile.kind_tools:
+            return entry
+        return replace(entry, calls=tuple(
+            tool for kind, tools in self.profile.kind_tools.items()
+            if entry.names("", kind) for tool in tools))
 
     def foreign_hook(self, _event: object, _session_id: object) -> None:
         """Nothing to do for a hook of a session that isn't this host's (`owns_session`)."""
@@ -1520,6 +1614,16 @@ class AcpHost(Harness):
             if action == "accept":
                 content = answer.get("content")
                 payload["content"] = content if isinstance(content, dict) else {}
+            with self._lock:
+                idle = self._turn_id is None
+            if self.profile.idle_question_prompt and idle and action == "accept":
+                text = json.dumps(payload["content"], ensure_ascii=False,
+                                  separators=(",", ":"))
+                if not self._answer_record(record, {"action": "cancel"},
+                                           how="answered", by=by):
+                    return False
+                self.endpoint.deliver(text, by=by)
+                return True
         return self._answer_record(record, payload, how="answered", by=by)
 
     def _withdraw(self, params: dict) -> None:

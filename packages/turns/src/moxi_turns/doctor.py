@@ -572,11 +572,18 @@ def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
                             .get(system, system) for system in profile.hooks.systems)
         question_mode = next(g for g in GUARDS if g.name == "question-mode")
         unnamed = "" if question_mode.patterns(profile.name) else ", question mode among them,"
+        typed = ("" if profile.prompt_guard is None else
+                 ", but not text typed into a running shell where the terminal shells row "
+                 "says case 2")
+        kinds = ("judges only what " if not profile.kind_tools else
+                 f"judges the tools of {', '.join(sorted(profile.kind_tools))} and, for any "
+                 "other kind, only what ")
         detail = (f"turns' hooks judge every tool call, a subagent's and an MCP call "
-                  f"included (proved on {systems}, {profile.title} {profile.tested}); "
+                  f"included{typed} ({profile.hook_proof or f'proved on {systems}'}; "
+                  f"{profile.title} {profile.tested}); "
                   f"a guard that "
                   f"names no {profile.title} tool{unnamed} doesn't "
-                  "cover it, and one that names only ACP kinds of call judges only what "
+                  f"cover it, and one that names only ACP kinds of call {kinds}"
                   f"{profile.title} asks about; the launch names each one that is on")
     else:
         system = {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}.get(

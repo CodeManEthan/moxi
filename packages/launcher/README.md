@@ -429,7 +429,7 @@ any harness. Resume, exit, steer and the wrap-up reach such a launch whatever th
 harness's own traits say; a resume passes the stored id to the host, and is refused
 only when the profile offers neither resume nor load. A model the harness's ACP mode
 doesn't take, flags passed on, a fork and a comms name are refused on this target for
-now, never dropped. A harness with an `acp` mode in its catalog (OpenCode, Copilot and
+now, never dropped. A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot and
 Muse) has its other rows checked against it: one you chose that the mode doesn't take is
 refused, and one that is only a default is left out and recorded on the launch.
 OpenCode's takes none of its rows but the directory; with `compaction.enabled` off, it
@@ -447,6 +447,8 @@ set them. A launch that should ask is refused while `COPILOT_ALLOW_ALL` is set, 
 would turn the asking off unseen. While a guard covers a shell command or a file write, a
 launch is refused before Copilot starts when workflow scripts are enabled through Copilot's
 visible settings, feature-flags variable or `acp.commands` words.
+Codex's takes `access_mode`, a posture row with `agent` as its default; its adapter uses
+your installed Codex unless turns' `acp.bundled_cli` names `codex`.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in

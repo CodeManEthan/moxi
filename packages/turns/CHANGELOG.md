@@ -10,6 +10,11 @@
   mode guards cover Copilot. `moxi-turns-acp-host` takes `--mode`, `--keep-stricter`,
   `--model` and `--agent-arg`, and reads back what it set. A covered launch is refused when
   workflow scripts can bypass the hooks. Copilot's post-tool hook runs after-tool rows.
+- turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
+  installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
+  block-form instructions, token-referenced MCP servers and process-wide trusted hooks.
+  A guarded launch turns terminal shells off only when that Codex confirms the switch,
+  and otherwise reports the uncovered input and offers interaction-point guards only.
 - A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
   weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file

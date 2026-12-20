@@ -440,7 +440,8 @@ def test_the_shipped_approval_default_never_reaches_exec_or_the_host():
     for target, links in (("headless", frozenset()), ("terminal", frozenset({"turns"}))):
         got = codex.compose(codex_values(target=target),
                             ctx(session_id=None, modules=links, host=HOST, brief="b"))
-        assert "-a" not in got.argv and got.not_applied == ("approval",)
+        assert "-a" not in got.argv
+        assert got.not_applied == ("approval", "access_mode")
 
 
 def test_the_codex_orders_cover_every_row():
@@ -1083,7 +1084,8 @@ def test_write_prompt_is_private(tmp_path):
 def test_the_recorded_values_carry_the_mode_and_what_was_not_applied():
     got = codex.compose(codex_values(target="headless", off_posture=True),
                         ctx(session_id=None, brief="b"))
-    assert got.values["mode"] == "exec" and got.values["not_applied"] == ["approval"]
+    assert got.values["mode"] == "exec"
+    assert got.values["not_applied"] == ["approval", "access_mode"]
     assert got.values["off_posture"] is True and got.values["sandbox"] == "workspace-write"
     # Rows the launcher owns are not values a user set.
     assert not {"model_auto_compact_token_limit", "model_context_window", "skip_git_check",

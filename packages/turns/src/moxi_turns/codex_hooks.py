@@ -74,11 +74,12 @@ so the call runs. A call or a table it can't read refuses. A deny guard turned o
 still refuses through a dead host until the next launch, which fails closed.
 
 One judge per call. turns also places a guards-only hook in the user's own Codex config
-(`codex_user`), and Codex runs it beside the host's hooks on a hosted call. The host sets
-`HOST_ENV` on its app-server, so that hook reads the host's socket, and before judging it
-asks the host (`HOLDS`) whether it holds the call's thread now and whether its launch's
-matcher names the call's tool. It passes the call at once only on a yes to both, since
-the host's own hook then judges it; on anything else (no socket, no answer within
+(`codex_user`), and Codex runs it beside the host's hooks on a hosted call. The Codex host
+sets `HOST_ENV` and the ACP Codex profile sets `IPC_HOST_ENV` on their app-servers, so that
+hook reads the host's socket and before judging asks the host (`HOLDS`) whether it holds the
+call's thread now and whether its launch's matcher names the call's tool. It passes the call
+at once only on a yes to both, since the host's own hook then judges it; on anything else
+(no socket, no answer within
 `HOLDS_WAIT_S`, another thread, a tool the matcher doesn't name) it judges the call
 itself (`host_answers`).
 
@@ -175,9 +176,13 @@ PING_SCRIPT = "moxi-turns-ping"
 #: reads it: the host's hook socket. The user-level guards hook asks the host there
 #: whether it answers for a call (`HOLDS`).
 HOST_ENV = "MOXI_TURNS_CODEX_HOST"
+#: The shared ACP host's `moxi.ipc` hook-server name, inherited by Codex's hooks.
+IPC_HOST_ENV = "MOXI_TURNS_CODEX_ACP_HOST"
 #: The question the user-level guards hook asks the host: does it hold the call's thread
 #: now, and does its launch's matcher name the call's tool. Answered `{"ok", "holds"}`.
 HOLDS = "holds"
+#: The `moxi.ipc` method that asks whether an ACP host judges one call itself.
+HOLDS_METHOD = "hook.holds"
 #: How long the user-level guards hook waits for the host's answer, in seconds.
 HOLDS_WAIT_S = 1.0
 #: The characters a matcher regex escapes in a pattern's literal parts.
@@ -971,6 +976,18 @@ class IpcHookServer:
 
         if method == HOOK_METHOD:
             return await aio.offload(self.answer, params)
+        if method == HOLDS_METHOD:
+            params = params if isinstance(params, dict) else {}
+            answers = getattr(self.harness, "answers_for", None)
+            session_id, tool = params.get("session_id"), params.get("tool_name")
+            holds = False
+            if answers is not None and isinstance(session_id, str) \
+                    and isinstance(tool, str):
+                try:
+                    holds = bool(answers(session_id, tool))
+                except Exception:  # noqa: BLE001 -- a host fault answers for nothing
+                    log.exception("the ACP host could not say whether it answers a call")
+            return {"ok": True, "holds": holds}
         if method == PRINTED_METHOD:
             self.printed += 1
             return {"ok": True}
@@ -1173,11 +1190,27 @@ def host_answers(data: dict, env=None, *, wait_s: float = HOLDS_WAIT_S) -> bool:
     this `PreToolUse` call: it holds the call's thread and its matcher names the call's
     tool. A missing socket, one that doesn't answer within `wait_s`, or any other answer
     is no."""
-    path = (os.environ if env is None else env).get(HOST_ENV)
+    source_env = os.environ if env is None else env
+    path = source_env.get(HOST_ENV)
+    ipc_name = source_env.get(IPC_HOST_ENV)
     session_id, tool = data.get("session_id"), data.get("tool_name")
-    if not path or not isinstance(session_id, str) or not session_id \
+    if (not path and not ipc_name) or not isinstance(session_id, str) or not session_id \
             or not isinstance(tool, str) or not tool:
         return False
+    if not path:
+        from moxi import ipc
+
+        try:
+            with ipc.connect(ipc.address("turns", ipc_name, env=source_env),
+                             timeout_s=wait_s) as client:
+                client.hello(HOOKS_VERSIONS)
+                reply = client.call(HOLDS_METHOD, {"session_id": session_id,
+                                                   "tool_name": tool},
+                                    timeout_s=wait_s)
+        except (OSError, ValueError, ipc.IpcError):
+            return False
+        return isinstance(reply, dict) and reply.get("ok") is True \
+            and reply.get("holds") is True
     deadline = time.monotonic() + wait_s
     conn = None
     try:
@@ -1258,7 +1291,8 @@ __all__ = [
     "EVENTS", "EVENT_NAMES", "EVERY_TOOL", "HookEvent", "HookServer", "HooksUntrusted",
     "KEY_SOURCE_POSIX", "KEY_SOURCE_WINDOWS", "PING_EVENTS", "POST_TOOL", "PRE_TOOL",
     "TOOL_EVENTS", "TOOL_EVENT_NAMES",
-    "CANNOT_CHECK", "HOLDS", "HOLDS_WAIT_S", "HOST_ENV", "PING_SCRIPT", "TRUSTED",
+    "CANNOT_CHECK", "HOLDS", "HOLDS_METHOD", "HOLDS_WAIT_S", "HOST_ENV",
+    "IPC_HOST_ENV", "PING_SCRIPT", "TRUSTED",
     "command", "handler", "hook_fields", "hook_key", "hooks_socket", "host_answers",
     "key_source", "main", "matcher", "names", "read_refuse_table", "refuse_table",
     "refuses", "selects", "session_flags",
