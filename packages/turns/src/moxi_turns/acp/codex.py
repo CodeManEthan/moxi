@@ -72,10 +72,17 @@ def _shell_guarded(guards) -> bool:
 
 
 def _terminal_answer(launch: ProcessLaunch):
-    program = launch.env.get(PATH_ENV) or shutil.which("codex", path=launch.env.get("PATH"))
-    if not program:
-        return codex_tty.Answer(codex_tty.UNKNOWN, "codex is not on PATH")
-    return codex_tty.terminal_shells(program, env=launch.env, cwd=launch.cwd)
+    flags = () if codex_tty.turned_on(_config(launch.env)) else codex_tty.OFF_FLAGS
+    program = launch.env.get(PATH_ENV)
+    if program:
+        return codex_tty.terminal_shells(program, env=launch.env, cwd=launch.cwd,
+                                         flags=flags)
+    adapter = launch.command or launch.argv
+    if not adapter:
+        return codex_tty.Answer(codex_tty.UNKNOWN, "the Codex ACP command is empty")
+    return codex_tty.terminal_shells(
+        adapter[0], env=launch.env, cwd=launch.cwd,
+        program_args=(*adapter[1:], "cli"), flags=flags)
 
 
 def _terminal_reason(answer) -> str | None:
@@ -114,8 +121,9 @@ def process_config(launch: ProcessLaunch) -> ProcessConfig:
         features[codex_tty.FEATURE] = False
     encoded = json.dumps(config, separators=(",", ":"))
     env = {**launch.env, CONFIG_ENV: encoded}
-    answer = _terminal_answer(ProcessLaunch(argv=launch.argv, cwd=launch.cwd, env=env,
-                                             guards=launch.guards)) if guarded else None
+    answer = _terminal_answer(ProcessLaunch(
+        argv=launch.argv, cwd=launch.cwd, env=env, command=launch.command,
+        guards=launch.guards)) if guarded else None
     reason = None if answer is None else _terminal_reason(answer)
     return ProcessConfig(
         env={CONFIG_ENV: encoded},
@@ -137,6 +145,10 @@ def place(launch: HookLaunch) -> tuple[str, ...]:
     """Append turns' process-wide hooks and their per-launch trust to CODEX_CONFIG."""
     if not isinstance(launch.env, MutableMapping):
         raise HookUnplaced("the Codex launch environment cannot hold its hooks")
+    if not launch.hooks_name:
+        raise HookUnplaced("the Codex launch has no hook host name")
+    launch.env.pop(codex_hooks.HOST_ENV, None)
+    launch.env[codex_hooks.IPC_HOST_ENV] = launch.hooks_name
     config = _config(launch.env)
     hooks = _table(config, "hooks")
     state = hooks.get("state")
@@ -146,6 +158,8 @@ def place(launch: HookLaunch) -> tuple[str, ...]:
     if not isinstance(state, dict):
         raise HookUnplaced(f"{CONFIG_ENV}.hooks.state must be an object")
     for event, command_line, timeout in launch.commands:
+        if event == "PreToolUse" and launch.pre_matcher is None:
+            continue
         groups = hooks.get(event)
         if groups is None:
             groups = []
@@ -154,7 +168,7 @@ def place(launch: HookLaunch) -> tuple[str, ...]:
             raise HookUnplaced(f"{CONFIG_ENV}.hooks.{event} must be a list")
         one = {"type": "command", "command": command_line, "timeout": timeout,
                "async": False}
-        matcher = codex_hooks.EVERY_TOOL if event == "PreToolUse" else None
+        matcher = launch.pre_matcher if event == "PreToolUse" else None
         group = {"hooks": [one]}
         if matcher is not None:
             group["matcher"] = matcher
@@ -193,11 +207,25 @@ def tool_kind(tool: str) -> str:
 
 
 def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
-    program = env.get(PATH_ENV) or shutil.which("codex", path=env.get("PATH"))
+    from moxi.config import ConfigError
+
+    from moxi_turns import config as turns_config
+
+    try:
+        settings = turns_config.load(env)
+    except ConfigError:
+        settings = {}
+    bundled = settings["acp.bundled_cli"] if "acp.bundled_cli" in settings else []
+    use_bundled = isinstance(bundled, (list, tuple)) and "codex" in bundled
+    argv = PROFILE.argv(settings, env) if use_bundled else ()
+    program = argv[0] if argv else env.get(PATH_ENV) or shutil.which(
+        "codex", path=env.get("PATH"))
     if not program:
         yield "ACP codex CLI", "off", "codex is not on PATH; use acp.bundled_cli or install it"
     else:
+        program_args = (*argv[1:], "cli") if argv else ()
         answer = codex_tty.terminal_shells(program, env=env, cwd=os.getcwd(),
+                                           program_args=program_args,
                                            flags=codex_tty.OFF_FLAGS)
         reason = _terminal_reason(answer)
         if reason is None:

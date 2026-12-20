@@ -67,6 +67,10 @@ class HookLaunch:
     env: Mapping[str, str]
     hooks_dir: str
     commands: tuple[tuple[str, str, int], ...]
+    #: The `moxi.ipc` hook-server name, for a process hook that identifies its host.
+    hooks_name: str | None = None
+    #: The tools the process's own pre-tool hook judges; None places no such hook.
+    pre_matcher: str | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,8 @@ class ProcessLaunch:
     runtime_dir: Path | None = None
     servers: Mapping[str, McpServer] = field(default_factory=dict)
     guards: tuple = ()
+    #: The profile command before the launch's agent arguments were appended.
+    command: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

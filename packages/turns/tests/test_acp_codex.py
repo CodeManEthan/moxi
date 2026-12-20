@@ -7,6 +7,7 @@ import os
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -79,19 +80,123 @@ def test_hook_placement_appends_the_persons_groups_and_per_launch_trust():
     own = {"hooks": {"SessionStart": [{"hooks": [{"type": "command",
                                                      "command": "mine"}]}],
                      "state": {"mine": {"trusted_hash": "sha256:mine"}}}}
-    env = {"CODEX_CONFIG": json.dumps(own)}
+    env = {"CODEX_CONFIG": json.dumps(own), codex_hooks.HOST_ENV: "/outer/host.sock"}
     launch_ = HookLaunch(env, "/run", (
         ("SessionStart", "turns start", 9),
         ("PreToolUse", "turns pre", 9),
-    ))
+    ), "session-hooks", "Bash")
     assert codex.place(launch_) == ()
     hooks = json.loads(env["CODEX_CONFIG"])["hooks"]
     assert hooks["SessionStart"][0]["hooks"][0]["command"] == "mine"
     assert hooks["SessionStart"][1]["hooks"][0]["command"] == "turns start"
-    assert hooks["PreToolUse"][0]["matcher"] == "*"
+    assert hooks["PreToolUse"][0]["matcher"] == "Bash"
     assert hooks["state"]["mine"]["trusted_hash"] == "sha256:mine"
     key = codex_hooks.hook_key("pre_tool_use", 0, 0)
     assert hooks["state"][key]["trusted_hash"].startswith("sha256:")
+    assert env[codex_hooks.IPC_HOST_ENV] == "session-hooks"
+    assert codex_hooks.HOST_ENV not in env
+
+
+def test_no_process_pre_tool_hook_is_added_when_no_launch_guard_matches():
+    env = {}
+    launch_ = HookLaunch(env, "/run", (
+        ("SessionStart", "turns start", 9),
+        ("PreToolUse", "turns pre", 9),
+    ), "session-hooks")
+    assert codex.place(launch_) == ()
+    hooks = json.loads(env["CODEX_CONFIG"])["hooks"]
+    assert "SessionStart" in hooks and "PreToolUse" not in hooks
+
+
+def test_bundled_codex_is_asked_through_the_adapter_not_path(monkeypatch):
+    asked = []
+
+    def answer(program, **given):
+        asked.append((program, given))
+        return codex_tty.Answer(codex_tty.OFF)
+
+    monkeypatch.setattr(codex_tty, "terminal_shells", answer)
+    launch_ = ProcessLaunch(argv=("/bin/codex-acp", "--trace", "agent-word"), cwd="/work",
+                            env={"PATH": "/unrelated"},
+                            command=("/bin/codex-acp", "--trace"))
+    assert codex._terminal_answer(launch_).state == codex_tty.OFF  # noqa: SLF001
+    assert asked == [("/bin/codex-acp", {
+        "env": {"PATH": "/unrelated"}, "cwd": "/work",
+        "program_args": ("--trace", "cli"), "flags": codex_tty.OFF_FLAGS})]
+
+
+def test_guard_completeness_is_rechecked_before_each_prompt(monkeypatch):
+    answers = iter((codex_tty.Answer(codex_tty.OFF),
+                    codex_tty.Answer(codex_tty.ABSENT)))
+    monkeypatch.setattr(codex, "_terminal_answer", lambda _launch: next(answers))
+    launch_ = ProcessLaunch(argv=("codex-acp",), cwd="/work",
+                            env={"CODEX_PATH": "/bin/codex"},
+                            guards=(entry("Bash"),))
+    assert codex.prompt_guard(launch_) is None
+    assert "guarded launch changed" in codex.prompt_guard(launch_)
+
+
+def test_the_user_level_hook_defers_to_the_acp_process_hook(turns_env, tmp_path):
+    host = AcpHost(codex.PROFILE, cwd=tmp_path)
+    host.hooks = "codex-acp-test-hooks"
+    server = codex_hooks.IpcHookServer(host, host.hooks)
+    server.start()
+    host.hook_server = server
+    host._hook_matcher = "Bash"  # noqa: SLF001
+    try:
+        env = {**os.environ, codex_hooks.IPC_HOST_ENV: host.hooks}
+        assert codex_hooks.host_answers(
+            {"session_id": "title-or-cleared", "tool_name": "Bash"}, env)
+        assert not codex_hooks.host_answers(
+            {"session_id": "title-or-cleared", "tool_name": "apply_patch"}, env)
+        assert not codex_hooks.host_answers(
+            {"session_id": "", "tool_name": "Bash"}, env)
+    finally:
+        server.stop()
+
+
+def test_a_lost_ping_stops_the_next_guarded_prompt(tmp_path, monkeypatch):
+    host = AcpHost(codex.PROFILE, cwd=tmp_path)
+    host._hook_ping = tmp_path / "gone-ping"  # noqa: SLF001
+    monkeypatch.setattr(host, "_covering", lambda: ["t.shell"])
+    with pytest.raises(RuntimeError, match="no longer installed"):
+        host._check_hook_ping()  # noqa: SLF001
+
+
+def test_an_idle_form_answer_is_cancelled_and_delivered_as_a_prompt(tmp_path,
+                                                                    monkeypatch):
+    profile = replace(
+        codex.PROFILE,
+        command=lambda _settings, _env: (sys.executable, FAKE),
+        server_name=None,
+        process_config=None,
+        hooks=None,
+        own_cli=None,
+        modes={},
+    )
+    host, endpoint = launch(profile, cwd=tmp_path, env=dict(os.environ))
+    try:
+        record = host._open_interaction(  # noqa: SLF001
+            "question", "Which colour?", {}, None,
+            {"type": "object", "properties": {"colour": {"type": "string"}}},
+            host.session_id)
+        delivered = []
+        monkeypatch.setattr(host.endpoint, "deliver",
+                            lambda text, by=None: delivered.append((text, by)))
+        assert host.answer_interaction(record["interaction"], {
+            "action": "accept", "content": {"colour": "blue"}})
+        assert delivered == [('{"colour":"blue"}', "page")]
+        closed = host.endpoint._interactions[record["interaction"]]  # noqa: SLF001
+        assert closed["chosen_kind"] == "cancel"
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+def test_codexs_mcp_reference_is_process_config_only():
+    assert codex.reference("comms", SimpleNamespace()) == {}
+    assert codex.PROFILE.mcp.reference is codex.reference
+    assert not codex.PROFILE.mcp.bridge and codex.PROFILE.mcp.shell_filter
 
 
 def test_system_prompt_uses_content_blocks(turns_env, tmp_path):

@@ -1240,7 +1240,7 @@ def test_a_row_newer_than_the_installed_harness_is_not_expected(monkeypatch):
     old_harness = catalog.diff("codex", read=FakeHarness(helps, version="1.5.0"))
     new_harness = catalog.diff("codex", read=FakeHarness(helps, version="2.1.0"))
     assert all(h.removed == () for h in old_harness.helps)
-    assert all(h.removed == ("-m",) for h in new_harness.helps)
+    assert [h.removed for h in new_harness.helps] == [("-m",), ("-m",), ()]
 
 
 def test_a_harness_not_on_path_is_missing_and_one_that_fails_says_why():

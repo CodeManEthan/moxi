@@ -22,6 +22,10 @@ modes = ["interactive"]
 [catalog.help.exec]
 command = ["codex", "exec", "--help"]
 modes = ["exec"]
+
+[catalog.help.acp]
+command = ["moxi-turns-acp-host", "--help"]
+modes = ["acp"]
 """
 ROW = ('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nflag = "-x"\nmodes = ["interactive"]\n'
        'fork = "copy"\n')

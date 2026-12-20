@@ -189,6 +189,7 @@ class AcpHost(Harness):
         self._hook_launch: HookLaunch | None = None
         self._hook_ping: Path | None = None
         self._hook_snapshot: bytes | None = None
+        self._hook_matcher: str | None = None
         self._hook_context: str | None = None
         #: Why the session ends once its turn does: its hooks never ran.
         self._unguarded: str | None = None
@@ -374,6 +375,9 @@ class AcpHost(Harness):
             name = self.hooks
             assert name is not None
             table = codex_hooks.refuse_table([e for e in entries if e.step == "call"])
+            pre_matcher = codex_hooks.matcher(
+                pattern for entry in entries if entry.step == "call"
+                for pattern in entry.calls)
             ping = script(codex_hooks.PING_SCRIPT)
             commands = []
             for event in ("SessionStart", "PreToolUse"):
@@ -383,7 +387,8 @@ class AcpHost(Harness):
                     words += ["--refuse-unanswered", table]
                 commands.append((event, form_command(words, shell=path.shell),
                                  math.ceil(wait_s + HOOK_MARGIN_S)))
-            launch = HookLaunch(agent_env, str(self.endpoint.dir), tuple(commands))
+            launch = HookLaunch(agent_env, str(self.endpoint.dir), tuple(commands), name,
+                                pre_matcher)
             flags = path.place(launch)
             snapshot = path.snapshot(launch) if path.snapshot is not None else None
             server = _HookServer(self, name)
@@ -400,6 +405,7 @@ class AcpHost(Harness):
         self._hook_launch = launch
         self._hook_ping = ping
         self._hook_snapshot = snapshot
+        self._hook_matcher = pre_matcher
         return tuple(flags)
 
     def _cli_env(self, settings: Mapping[str, object]) -> dict[str, str]:
@@ -461,17 +467,18 @@ class AcpHost(Harness):
         v2 = settings["acp.v2_harnesses"] if "acp.v2_harnesses" in settings else []
         if isinstance(v2, (list, tuple)) and self.name in v2:
             raise ValueError(f"{self.name} requests ACP v2, but this turns has only a v1 layer")
-        argv = self.profile.argv(settings, self.env)
-        if not argv:
+        command = self.profile.argv(settings, self.env)
+        if not command:
             raise ValueError(f"the {self.profile.title} ACP command is empty")
-        argv = (*argv, *self.agent_args)
+        argv = (*command, *self.agent_args)
         servers, notes = self._mcp_servers()
-        agent_env = self._configure(argv, servers, self._cli_env(settings))
+        agent_env = self._configure(argv, servers, self._cli_env(settings), command=command)
         self._serve_plugin(agent_env)
         argv = (*argv, *self._register_hooks(agent_env))
         self._process_launch = ProcessLaunch(
             argv=argv, cwd=self.cwd, env=agent_env, runtime_dir=self.endpoint.dir,
-            servers=servers, guards=self.guards.entries if self.guards is not None else ())
+            command=command, servers=servers,
+            guards=self.guards.entries if self.guards is not None else ())
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
@@ -600,7 +607,8 @@ class AcpHost(Harness):
         return acp_servers(self.name, cwd=self.cwd, env=self.env, session_id=self.resume)
 
     def _configure(self, argv: tuple[str, ...], servers: Mapping,
-                   base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+                   base_env: Mapping[str, str] | None = None, *,
+                   command: tuple[str, ...] = ()) -> dict[str, str]:
         """The agent's environment, with the profile's process config in it."""
         base_env = self.env if base_env is None else dict(base_env)
         if self.profile.process_config is None:
@@ -613,7 +621,7 @@ class AcpHost(Harness):
             atomic_write(path, self.instructions)
         self.process_config = made = self.profile.process_config(ProcessLaunch(
             argv=argv, cwd=self.cwd, env=base_env, instructions=path,
-            runtime_dir=self.endpoint.dir, servers=servers,
+            runtime_dir=self.endpoint.dir, command=command, servers=servers,
             guards=self.guards.entries if self.guards is not None else ()))
         if made.unforced:
             detail = "; ".join(f"{tool} ({why})"
@@ -1152,6 +1160,15 @@ class AcpHost(Harness):
             return True
         with self._lock:
             return session_id in self._own_session_ids
+
+    def answers_for(self, session_id: str, _tool: str) -> bool:
+        """Whether this process's hook judges a call before the user-level Codex hook.
+
+        Codex's process hook matches every tool. Other profiles never put the ACP Codex
+        host variable in their agent's environment, so they do not ask this method.
+        """
+        return self._hooks_registered() and self.owns_session(session_id) \
+            and codex_hooks.selects(self._hook_matcher, _tool)
 
     def foreign_hook(self, _event: object, _session_id: object) -> None:
         """Nothing to do for a hook of a session that isn't this host's (`owns_session`)."""

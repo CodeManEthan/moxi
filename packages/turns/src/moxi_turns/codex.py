@@ -505,6 +505,7 @@ class CodexHarness(Harness):
         # Every hook Codex runs for this session reads the app-server's environment, so
         # the user-level guards hook finds this host's socket there.
         app_env = {**self.env, codex_hooks.HOST_ENV: str(hook_socket)}
+        app_env.pop(codex_hooks.IPC_HOST_ENV, None)
         if removal_on:
             why = codex_tty.why_unjudged(
                 terminal_shells(self.binary, env=app_env, cwd=self.cwd, flags=flags))
