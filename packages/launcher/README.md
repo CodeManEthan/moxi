@@ -1507,7 +1507,9 @@ log's schema update; a log held past `timeout_s` (1 second) raises `Busy`.
 
 Interface 7 gives another module the queue jobs that may still hold work.
 `stage_jobs(ended_since)` returns each open job and each job that ended after the given
-UTC ISO 8601 time, in added order. Every item is an ordinary dictionary with `job_id`,
+ISO 8601 time, in added order. `ended_since` takes either `Z` or a numeric UTC offset,
+and fractional seconds are optional. A time without an offset is refused. Every item is
+an ordinary dictionary with `job_id`,
 `state`, `folder`, `round`, `stage`, `step` and `ended_at`. `round`, `stage` and `step`
 are None when the job records no round step. `ended_at` is None for an open job. Open
 means every state other than `done`, `failed` and `removed`, including `waiting`, `held`,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from moxi import store as core_store
 
 from moxi_launcher import api, queue_store, store
@@ -53,6 +55,27 @@ def test_stage_jobs_gives_plain_rows_for_open_held_and_recently_ended_jobs():
     assert all(type(row) is dict for row in rows)
     assert all(value is None or isinstance(value, str)
                for row in rows for value in row.values())
+
+
+def test_stage_jobs_compares_cutoffs_as_instants():
+    ended_at = "2026-12-01T11:00:00.500000Z"
+    add("half-second", state="done", ended_at=ended_at)
+
+    assert [row["job_id"] for row in api.stage_jobs("2026-12-01T11:00:00Z")] == [
+        "half-second"]
+    assert [row["job_id"] for row in api.stage_jobs(
+        "2026-12-01T11:00:00+00:00")] == ["half-second"]
+    assert api.stage_jobs("2026-12-01T06:00:00.500000-05:00") == ()
+    assert api.stage_jobs(ended_at) == ()
+
+
+@pytest.mark.parametrize("ended_since", [
+    "not-a-time",
+    "2026-12-01T11:00:00",
+])
+def test_stage_jobs_refuses_a_cutoff_without_an_iso_8601_offset(ended_since):
+    with pytest.raises(ValueError, match="ISO 8601 time.*offset"):
+        api.stage_jobs(ended_since)
 
 
 def test_stage_jobs_with_no_queue_returns_empty_and_makes_nothing():
