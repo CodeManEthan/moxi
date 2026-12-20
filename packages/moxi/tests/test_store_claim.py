@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -149,6 +150,33 @@ def test_a_newer_plain_copy_finishes_a_new_store_and_is_then_refused(tmp_path, m
         store.migrate(conn, ["SELECT 1", "SELECT 2", pytest.fail])
     assert (caught.value.version, caught.value.known) == (2, 3)
     assert _store_claim._row(conn) is None
+    conn.close()
+
+
+@pytest.mark.parametrize("user", ["loose", "checkout"])
+def test_an_open_at_the_codes_version_ends_a_half_made_store(tmp_path, monkeypatch, user):
+    path = tmp_path / "store.db"
+    conn = store.connect(path)
+    monkeypatch.setattr(_store_claim, "source", lambda: source("loose"))
+    with pytest.raises(RuntimeError):
+        store.migrate(conn, ["SELECT 1", "SELECT 2", stops])
+    assert _store_claim._row(conn) == ("new", "3")
+
+    monkeypatch.setattr(_store_claim, "core_may_be_installed", lambda: False)
+    monkeypatch.setattr(_store_claim, "source", pytest.fail)
+    held = sqlite3.connect(path, isolation_level=None)
+    held.execute("BEGIN IMMEDIATE")
+    assert store.migrate(conn, ["SELECT 1", "SELECT 2"]) == 2
+    held.execute("ROLLBACK")
+    held.close()
+    assert _store_claim._row(conn) == ("new", "3")
+
+    assert store.migrate(conn, ["SELECT 1", "SELECT 2"]) == 2
+    assert _store_claim._row(conn) is None
+    root = None if user == "loose" else tmp_path / user
+    monkeypatch.setattr(_store_claim, "source", lambda: source(user, root))
+    with pytest.raises(store.StoreUpgradeRefused):
+        store.migrate(conn, ["SELECT 1", "SELECT 2", pytest.fail])
     conn.close()
 
 
@@ -347,6 +375,19 @@ def test_a_package_without_a_checkout_is_loose(tmp_path, monkeypatch, files):
     else:
         paths = files
     assert _store_claim._package_source(paths).kind == "loose"
+
+
+def test_a_removed_worktree_is_not_the_checkout_around_it(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    worktree = checkout / ".worktrees" / "one"
+    file = Path(package_file(worktree))
+    (checkout / ".git").mkdir()
+    (worktree / ".git").write_text("gitdir: elsewhere")
+    monkeypatch.setattr(_store_claim, "_sites", ())
+    assert _store_claim._package_source((str(file),)) == source("checkout", worktree)
+
+    shutil.rmtree(worktree)
+    assert _store_claim._package_source((str(file),)).kind == "loose"
 
 
 def test_two_checkouts_make_one_loose_process(tmp_path, monkeypatch):

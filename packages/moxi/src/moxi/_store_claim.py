@@ -18,7 +18,9 @@ one that can't be written never stops an installed copy.
 A new store is never gated, and it stays new until it reaches the version its maker knew.
 A maker that owns no store leaves the ``new`` mark with that version in the same row, so
 another process, or the next run after one that stopped halfway, carries the store on.
-The mark goes with the step that reaches the version; from then on the gate holds.
+The mark goes with the step that reaches the version, or when other code opens the store
+at that code's own version, which puts it in use; from then on the gate holds. A Moxi
+older than this rule can't take the mark off.
 """
 
 from __future__ import annotations
@@ -127,18 +129,17 @@ def _being_made(conn, version: int) -> bool:
 
 
 def claim_current(conn, known: int) -> None:
-    """Best-effort installed claim of a store already at ``known``.
+    """Best-effort claim of a store already at ``known``: an installed copy's own claim,
+    and for any other code the end of a leftover ``new`` mark.
 
     It waits for no lock and never makes an otherwise successful open fail. The version
     and owner are read again under the lock; a changed store is left alone.
     """
-    if not core_may_be_installed():
+    row = _row(conn)
+    if row is not None and row[0] == _INSTALLED:
         return
-    current = owner(conn)
-    if current is not None and current.kind == _INSTALLED:
-        return
-    found = source()
-    if found.kind != _INSTALLED:
+    found = source() if core_may_be_installed() else Source(_LOOSE)
+    if found.kind != _INSTALLED and (row is None or row[0] != _NEW):
         return
     old_timeout = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
     began = False
@@ -147,9 +148,7 @@ def claim_current(conn, known: int) -> None:
         conn.execute("BEGIN IMMEDIATE")
         began = True
         if _version(conn) == known:
-            current = owner(conn)
-            if current is None or current.kind != _INSTALLED:
-                _set_owner(conn, found)
+            in_use(conn, found)
         conn.execute("COMMIT")
         began = False
     except Exception:
@@ -160,6 +159,17 @@ def claim_current(conn, known: int) -> None:
             conn.execute(f"PRAGMA busy_timeout = {old_timeout}")
         except Exception:
             pass
+
+
+def in_use(conn, found: Source) -> None:
+    """Record, under the write lock, that code opened the store at its own version: an
+    installed copy claims it, and any other code ends a ``new`` mark."""
+    row = _row(conn)
+    if found.kind == _INSTALLED:
+        if row is None or row[0] != _INSTALLED:
+            _set_owner(conn, found)
+    elif row is not None and row[0] == _NEW:
+        _set_owner(conn, None)
 
 
 def test_owned(conn, found: Source, version: int) -> bool | None:
@@ -221,7 +231,9 @@ def _package_source(files: tuple[str | None, ...]) -> Source:
     for path in files:
         if path is not None and _file_is_installed(path):
             continue
-        if path is None or _in_archive(path):
+        # A folder that is gone names no checkout: the next ``.git`` above a removed
+        # worktree may be another checkout's.
+        if path is None or not os.path.isdir(os.path.dirname(path)):
             loose_roots.add(None)
             continue
         from ._guard_impl import checkout_of

@@ -276,8 +276,9 @@ def migrate(conn: sqlite3.Connection,
 
     A store whose version is past `len(steps)` was written by a newer version of its
     module: `StoreTooNew`. Loose code that does not own a store with a pending step
-    raises `StoreUpgradeRefused` before the step runs. A new store is never refused, also
-    when another process began it or an earlier run stopped before its last step.
+    raises `StoreUpgradeRefused` before the step runs. A store at version 0 is never
+    refused. Code that owns no store may also finish one that such code began, until an
+    installed copy or a checkout claims it or other code opens it at its own version.
     """
     from . import _store_claim
 
@@ -297,10 +298,7 @@ def migrate(conn: sqlite3.Connection,
             if version > known:
                 raise StoreTooNew(_db_path(conn), version, known)
             if version == known:
-                if found.kind == "installed":
-                    current = _store_claim.owner(conn)
-                    if current is None or current.kind != "installed":
-                        _store_claim._set_owner(conn, found)
+                _store_claim.in_use(conn, found)
                 conn.execute("COMMIT")
                 return known
             _store_claim.before_step(conn, found, version, known,
