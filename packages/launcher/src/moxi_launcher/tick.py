@@ -2455,9 +2455,10 @@ def began_on(runs: Sequence[Mapping[str, Any]]) -> str | None:
 
 
 def off_branch(run: Mapping[str, Any], began: str | None = None) -> str | None:
-    """Why a run left its branch, or None: the folder's branch changed, or `began`, the
-    HEAD its job began on (the run's own starting HEAD when None), is not an ancestor of
-    its HEAD now. A run may rewrite the commits its own job made."""
+    """Why a run left its branch, or None: the folder's branch changed, or neither the HEAD
+    it started on nor `began`, the HEAD its job began on, is an ancestor of its HEAD now.
+    A run may rewrite the commits its own job made, and one that keeps what it started on
+    lost nothing, whoever rewrote the branch before it."""
     if not run.get("branch") or not run.get("head") or not run.get("cwd"):
         return None
     now = git_at(str(run["cwd"]))
@@ -2466,7 +2467,8 @@ def off_branch(run: Mapping[str, Any], began: str | None = None) -> str | None:
     if now["branch"] != run["branch"]:
         return f"its folder moved from {run['branch']} to {now['branch']}"
     start = began or str(run["head"])
-    if not _is_ancestor(str(run["cwd"]), start, now["head"]):
+    if not any(_is_ancestor(str(run["cwd"]), oid, now["head"])
+               for oid in dict.fromkeys((start, str(run["head"])))):
         return f"{run['branch']}'s history lost {start[:12]}, the HEAD the job began " \
                "on: it is no longer an ancestor of its HEAD"
     return None

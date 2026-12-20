@@ -2517,6 +2517,18 @@ def test_a_job_that_loses_a_commit_from_before_it_began_fails_off_branch(
                for _, _, text in comms.sent)
 
 
+def test_a_run_on_a_branch_someone_rewrote_before_it_lost_nothing(usage, brief, tmp_path):
+    repo, one = began_in_git(usage, brief, tmp_path)
+    git(repo, "commit", "-q", "--allow-empty", "--amend", "-m", "one, by someone else")
+    run = {"branch": "main", "head": head_of(repo), "cwd": str(repo)}
+    two = commit_empty(repo, "two")
+    assert tick.off_branch(run, one) is None
+    assert tick.run_commits(run, one) == {"end_head": two, "commits": [two]}
+    git(repo, "reset", "-q", "--hard", "HEAD~2")
+    commit_empty(repo, "instead")
+    assert f"lost {one[:12]}" in tick.off_branch(run, one)
+
+
 @pytest.mark.parametrize(("case", "said"), [
     ("branch", "its folder moved from main to elsewhere"),
     ("no-git", "its folder is no longer in a git repository"),
