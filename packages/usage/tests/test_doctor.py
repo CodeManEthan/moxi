@@ -1,6 +1,7 @@
-"""usage's doctor rows: the model table's age and gaps, the token index, Codex's import
-marks, turns, and which main windows the readings store has read. Every root is in the
-test's tmp; `now` is an argument."""
+"""usage's doctor rows: models, the index, usage points, turns, and plan windows.
+
+Every root is in the test's tmp; ``now`` is an argument.
+"""
 
 import calendar
 import datetime as dt
@@ -70,7 +71,7 @@ def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
     assert [r.name for r in found] == ["store", "accounts", "models.snapshot",
                                        "models.unpriced", "index", "codex.imports",
-                                       "marks", "turns", "notices", "windows"]
+                                       "points", "marks", "turns", "notices", "windows"]
     assert {r.module for r in found} == {"usage"}
 
 
@@ -576,7 +577,7 @@ def test_the_cores_doctor_runs_usages_rows_and_its_stores(capsys):
     assert all(r["state"] != "fail" for r in out if r not in refused), out
     assert code == (1 if refused else 0), out
     assert {"models.snapshot", "models.unpriced", "index", "codex.imports",
-            "marks", "turns"} <= set(names)
+            "points", "marks", "turns"} <= set(names)
     assert names["store index"] == names["store readings"] == "ok"
 
 
