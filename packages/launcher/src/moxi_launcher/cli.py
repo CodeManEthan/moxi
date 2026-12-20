@@ -378,8 +378,13 @@ def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
 
 def _preview(args: argparse.Namespace, prog: str) -> int:
     from . import api
+    from . import key_helper
 
-    composition = api.preview(_request(args))
+    request = _request(args)
+    composition = api.preview(request)
+    key_refusal = key_helper.refusal(composition, api.child_env(request, composition))
+    if key_refusal is not None:
+        raise key_refusal
     if args.json:
         print(_dump(preview_json(composition)))
         return codes.OK

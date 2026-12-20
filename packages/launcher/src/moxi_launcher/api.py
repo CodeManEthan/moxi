@@ -228,6 +228,7 @@ from . import compose
 from . import first
 from . import handoffs
 from . import identity
+from . import key_helper
 from . import live
 from . import names
 from . import parks
@@ -721,6 +722,9 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     located = reading = None
     if remote is not None:
         launch_env, located = _remote_harness(composition, launch_env)
+    key_refusal = key_helper.refusal(composition, launch_env)
+    if key_refusal is not None:
+        raise key_refusal
     command = target.prepare(composition, launch_env)
     if remote is not None:
         reading = _remote_signin(composition, launch_env)
@@ -875,11 +879,13 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
 def prepare(request, composition: Composition,
             env: Mapping[str, str] | None = None) -> str:
     """The command `request`'s launch would run, as its target finds it in the child's
-    environment (`preview`'s `composition`). Raises the target's refusal (a harness that
-    is not on the child's `PATH`); starts and writes nothing."""
-    caller = dict(os.environ if env is None else env)
-    child, _ = _child_base(request, caller)
-    launch_env = common.child_env(child, composition, moxi_modules.session_env())
+    environment (`preview`'s `composition`). Raises what `launch` refuses there: a
+    credential that takes precedence over the settings' `apiKeyHelper`, then the target's
+    refusal (a harness that is not on the child's `PATH`). Starts and writes nothing."""
+    launch_env = child_env(request, composition, env)
+    key_refusal = key_helper.refusal(composition, launch_env)
+    if key_refusal is not None:
+        raise key_refusal
     return targets.get(composition.target).prepare(composition, launch_env)
 
 
