@@ -6,7 +6,10 @@ switch-off, recorded on the run; a hand-off the queue asked for continues with n
 from __future__ import annotations
 
 import os
+import sqlite3
+import threading
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +32,8 @@ HARNESS = "claude"
 TICK_SETTINGS = tick._settings
 WRAP_RULE = ('\n[rotation.a1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n'
              'wrap_marks = [{ window = "5h", percent = 80 }]\n')
+QUOTA_CAPTURE = Path(__file__).parent / "fixtures" / "agy-1.5.32-quota-card.txt"
+QUOTA_CAPTURE_160 = Path(__file__).parent / "fixtures" / "agy-1.6.0-quota-card.txt"
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +49,7 @@ class Usage:
     def __init__(self) -> None:
         self.wrap = False
 
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
         return {"has_room": True, "wrap": self.wrap, "reason": "room",
                 "why": "5h at 85%" if self.wrap else "room"}
 
@@ -58,14 +63,21 @@ class Usage:
 class Session:
     def __init__(self, turns) -> None:
         self.turns = turns
+        self.session_id = "s1"
 
     def steer(self, text, *, by=None, ref=None, senders=()):
         self.turns.steers.append((text, by, ref))
-        return SimpleNamespace(wait_started=lambda timeout: self.turns.answer)
+
+        def wait_started(timeout):
+            if isinstance(self.turns.answer, BaseException):
+                raise self.turns.answer
+            return self.turns.answer
+
+        return SimpleNamespace(wait_started=wait_started)
 
     def facts(self):
         return SimpleNamespace(turn_number=self.turns.turn_number,
-                               turn_open=self.turns.turn_open)
+                               turn_open=self.turns.turn_open, agents=self.turns.agents)
 
     def close(self):
         pass
@@ -78,10 +90,20 @@ class Turns:
         self.found = found
         self.steers: list = []
         self.answer = SimpleNamespace(KIND="started", turn_id="t1")
+        self.follow_answers: list = []
+        self.waited_refs: list = []
         self.turn_number, self.turn_open = 1, False
+        self.agents: int | None = 0
 
     def find(self, *, session_id=None, harness_pid=None):
         return Session(self) if self.found else None
+
+    def wait_ref(self, ref, *, session_id, until="ended", timeout_s=None):
+        self.waited_refs.append((ref, session_id, until, timeout_s))
+        answer = self.follow_answers.pop(0) if self.follow_answers else TimeoutError()
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
 
 
 class Launcher:
@@ -187,6 +209,79 @@ def test_a_run_turns_cant_reach_gets_no_steer_and_is_not_asked_again(tmp_path,
     run = find("j").runs[-1]
     assert run["wrap"]["outcome"] == "unreachable" and not run.get("wrap_asked")
     assert turns.steers == []
+
+
+def running_line(job_id: str = "j") -> str:
+    return next(line for line in tick.listing().lines if line.startswith(f"  {job_id}  "))
+
+
+def test_a_wrap_mark_timeout_warns_in_the_listing_and_notices_once(tmp_path,
+                                                                   monkeypatch):
+    from moxi import times
+
+    turns = Turns()
+    turns.answer = TimeoutError()
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    usage = Usage()
+    job = running(tmp_path, usage=usage, notify="lead")
+    usage.wrap = True
+
+    done = tick.tick(room_api=usage, teller=None, launch=Launcher())
+    run = find("j").last_run
+    assert run is not None
+    assert run["wrap"]["outcome"] == "unconfirmed"
+    assert run["wrap"]["ref"] == f"queue-wrap:{job.request_id}"
+    assert run["wrap"]["session_id"] == "s1"
+    asked = times.moment(run["wrap"]["at"], show_seconds=True)
+    wall = times.moment(run["ends_by"], show_seconds=True)
+    words = (f"wrap-up asked {asked}, not confirmed: it may run to its end "
+             f"(wall clock {wall}); end it now with moxi launcher queue remove --end j")
+    assert running_line().endswith(", " + words)
+    assert f"j: {words}" in done.lines
+    [notice] = events(job, "notice")
+    assert notice.detail["to"] == ["lead"]
+    assert notice.detail["text"] == (
+        "j was asked to wrap up (a1's wrap mark is over: 5h at 85%) and turns could not "
+        f"confirm the ask went in; it may run to its end, wall clock {wall}. End it now "
+        "with moxi launcher queue remove --end j.")
+
+    tick.tick(room_api=usage, teller=None, launch=Launcher())
+    assert len(events(job, "notice")) == 1
+    assert len(turns.steers) == 1
+
+
+def test_a_wrap_mark_that_cannot_reach_the_run_warns_and_notices(tmp_path,
+                                                                 monkeypatch):
+    turns = Turns(found=False)
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    usage = Usage()
+    job = running(tmp_path, usage=usage, notify="lead")
+    usage.wrap = True
+
+    tick.tick(room_api=usage, teller=None, launch=Launcher())
+    assert ", wrap-up can't reach it: it runs to its end (wall clock " in running_line()
+    assert running_line().endswith("; end it now with moxi launcher queue remove --end j")
+    [notice] = events(job, "notice")
+    assert notice.detail["text"].startswith(
+        "j was asked to wrap up (a1's wrap mark is over: 5h at 85%), but the ask could "
+        "not reach the run; it runs to its end, wall clock ")
+    assert notice.detail["text"].endswith(" End it now with moxi launcher queue remove "
+                                          "--end j.")
+    tick.tick(room_api=usage, teller=None, launch=Launcher())
+    assert len(events(job, "notice")) == 1
+
+
+def test_a_started_wrap_adds_no_words_and_no_notice(tmp_path, monkeypatch):
+    turns = Turns()
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    usage = Usage()
+    job = running(tmp_path, usage=usage, notify="lead")
+    usage.wrap = True
+    done = tick.tick(room_api=usage, teller=None, launch=Launcher())
+    assert "j: asked to wrap up (started)" in done.lines
+    assert "wrap-up" not in running_line()
+    assert events(job, "notice") == []
+    assert wrapup.warning(find("j")) is None
 
 
 def test_an_entry_with_no_wrap_marks_asks_nothing(tmp_path, monkeypatch):
@@ -304,6 +399,363 @@ def test_the_switch_off_does_not_ask_a_fork_base_job_to_wrap_up(tmp_path, monkey
         conn.close()
 
 
+def unconfirmed_watch(tmp_path, turns, *, found=None):
+    """A running job whose switch-off ask timed out at the watch's first poll."""
+    turns.answer = TimeoutError()
+    job = running(tmp_path, rule="", notify="lead")
+    found = found if found is not None else {"queue.enabled": False}
+    clock = Clock()
+    conn, watch, _ = a_watch(job, found=found, turns=turns, clock=clock)
+    watch(store.get(conn, job.request_id))
+    return job, conn, watch, clock
+
+
+def wait_until(call, *, tries=200):
+    """Wait briefly for a test thread to publish a state change."""
+    for _ in range(tries):
+        if call():
+            return
+        threading.Event().wait(0.005)
+    pytest.fail("the held wrap thread did not publish its result")
+
+
+def test_the_switch_watch_records_a_late_started_wrap_and_clears_its_warning(tmp_path):
+    turns = Turns()
+    turns.follow_answers.append(SimpleNamespace(KIND="started", turn_id="t2"))
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
+    try:
+        assert watch.lines[-1].startswith("switch off: wrap-up asked ")
+        assert ", not confirmed: it may run to its end (wall clock " in watch.lines[-1]
+        assert watch.lines[-1].endswith(
+            f"; end it now with moxi launcher queue remove --end {job.job_id}")
+        assert len(events(job, "notice")) == 1
+        assert "not confirmed" in running_line()
+
+        watch(store.get(conn, job.request_id))
+        assert turns.waited_refs == []
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+
+    assert turns.waited_refs == [
+        (f"queue-wrap:{job.request_id}", "s1", "started", None)]
+    assert watch.lines[-1] == "wrap-up started late"
+    wraps = events(job, "wrap")
+    assert [event.detail["outcome"] for event in wraps] == ["unconfirmed", "started"]
+    assert wraps[-1].detail["detail"] == "late"
+    assert wraps[-1].detail["why"] == wrapup.SWITCH_OFF
+    run = find(job.job_id).last_run
+    assert run["wrap"]["outcome"] == "started" and run["wrap_asked"] is True
+    assert "wrap-up" not in running_line()
+    listed = tick.listing()
+    assert listed.data["running"][0]["wrap"]["outcome"] == "started"
+    assert len(events(job, "notice")) == 1
+
+
+def test_an_unconfirmed_wrap_is_read_again_until_turns_answers(tmp_path, monkeypatch):
+    turns = Turns()
+    turns.follow_answers += [TimeoutError(), TimeoutError()]
+    monkeypatch.setattr(wrapup, "FOLLOW_RETRY_S", 0.005)
+    monkeypatch.setattr(wrapup, "FOLLOW_END_WAIT_S", 0.01)
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: len(turns.waited_refs) >= 3)
+        watch.at_end()
+    finally:
+        conn.close()
+    assert len(turns.waited_refs) >= 3
+    assert [e.detail["outcome"] for e in events(job, "wrap")] == ["unconfirmed"]
+    assert "not confirmed" in running_line()
+
+
+def test_an_unanswered_held_wait_stops_at_end_before_the_ended_event(
+        tmp_path, monkeypatch):
+    turns = Turns()
+    entered = threading.Semaphore(0)
+    release = threading.Semaphore(0)
+
+    def wait_ref(ref, *, session_id, until="ended", timeout_s=None):
+        turns.waited_refs.append((ref, session_id, until, timeout_s))
+        entered.release()
+        release.acquire(timeout=1)
+        raise TimeoutError
+
+    turns.wait_ref = wait_ref
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
+    end_clock = Clock()
+
+    def wait_for_end(timeout_s):
+        end_clock.now += timeout_s
+        return False
+
+    monkeypatch.setattr(wrapup.time, "monotonic", end_clock)
+    monkeypatch.setattr(watch.follow_ready, "wait", wait_for_end)
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        assert entered.acquire(timeout=1)
+        waiter.follow(conn, job.request_id, 4242, status=lambda _pid: 0, watch=watch)
+        ended = [event for event in store.events(conn, job.request_id)
+                 if event.kind == waiter.ENDED]
+    finally:
+        release.release()
+        conn.close()
+    assert end_clock.now == wrapup.FOLLOW_END_WAIT_S
+    assert watch.follow_stop.is_set()
+    assert [event.kind for event in ended] == [waiter.ENDED]
+
+
+@pytest.mark.parametrize("kind", ["refused", "lost"])
+def test_a_refused_or_lost_wrap_is_read_no_more(tmp_path, kind):
+    turns = Turns()
+    turns.follow_answers.append(SimpleNamespace(KIND=kind, reason="gone"))
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+    assert len(turns.waited_refs) == 1
+    assert f"wrap-up not started: {kind}: gone" in watch.lines
+    assert [e.detail["outcome"] for e in events(job, "wrap")] == ["unconfirmed"]
+    assert "not confirmed" in running_line()
+
+
+def test_a_wrap_that_starts_as_the_switch_returns_on_is_recorded_then_read_no_more(
+        tmp_path):
+    turns = Turns()
+    turns.follow_answers.append(SimpleNamespace(KIND="started", turn_id="t2"))
+    found = {"queue.enabled": False}
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns, found=found)
+    found["queue.enabled"] = True
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+    assert turns.waited_refs == [
+        (f"queue-wrap:{job.request_id}", "s1", "started", None)]
+    assert [e.detail["outcome"] for e in events(job, "wrap")] == [
+        "unconfirmed", "started"]
+    assert watch.lines[-1] == "wrap-up started late"
+
+
+def test_a_turns_error_is_retried_while_at_end_stays_bounded(tmp_path, monkeypatch):
+    turns = Turns()
+    turns.follow_answers += [RuntimeError("endpoint gone"), RuntimeError("endpoint gone")]
+    monkeypatch.setattr(wrapup, "FOLLOW_RETRY_S", 0.005)
+    monkeypatch.setattr(wrapup, "FOLLOW_END_WAIT_S", 0.01)
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: len(turns.waited_refs) >= 2)
+        watch(store.get(conn, job.request_id))
+        watch.at_end()
+    finally:
+        conn.close()
+    assert len(turns.waited_refs) >= 2
+    assert sum(line.startswith("wrap-up unread: ") for line in watch.lines) == 1
+    assert watch.follow_stop.is_set()
+
+
+def test_a_late_start_keeps_its_answer_after_one_lock_timeout(tmp_path, monkeypatch):
+    turns = Turns()
+    turns.follow_answers.append(SimpleNamespace(KIND="started", turn_id="t2"))
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+        busy = busy_lock(monkeypatch)
+        watch(store.get(conn, job.request_id))
+        assert [event.detail["outcome"] for event in events(job, "wrap")] == [
+            "unconfirmed"]
+        assert watch.follow_answer is not None and not watch.follow_done
+        busy.clear()
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+    assert [event.detail["outcome"] for event in events(job, "wrap")] == [
+        "unconfirmed", "started"]
+    assert watch.lines[-1] == "wrap-up started late"
+
+
+def test_a_late_start_record_error_is_said_once_and_retried(tmp_path, monkeypatch):
+    turns = Turns()
+    turns.follow_answers.append(SimpleNamespace(KIND="started", turn_id="t2"))
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+
+        real_record = wrapup._record
+
+        def failing_record(*_args, **_kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(wrapup, "_record", failing_record)
+        for _ in range(3):
+            watch(store.get(conn, job.request_id))
+        assert not watch.follow_done and watch.follow_answer is not None
+        monkeypatch.setattr(wrapup, "_record", real_record)
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+    assert [line for line in watch.lines if line.startswith("watch: ")] == []
+    assert [line for line in watch.lines
+            if line.startswith("wrap-up unread: ")] == [
+                "wrap-up unread: OperationalError: database is locked"]
+    assert [event.detail["outcome"] for event in events(job, "wrap")] == [
+        "unconfirmed", "started"]
+    assert watch.lines[-1] == "wrap-up started late"
+
+
+def test_a_late_start_busy_through_at_end_is_said_unrecorded_before_ended(
+        tmp_path, monkeypatch):
+    from moxi import files
+
+    turns = Turns()
+    turns.follow_answers.append(SimpleNamespace(KIND="started", turn_id="t2"))
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
+    lock_waits_s = []
+
+    def locked(_lock, wait_s, _call):
+        lock_waits_s.append(wait_s)
+        raise files.LockTimeout(Path("queue.lock"), 4242)
+
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+        monkeypatch.setattr(wrapup, "_locked", locked)
+        waiter.follow(conn, job.request_id, 4242, status=lambda _pid: 0, watch=watch)
+        ended = [event for event in store.events(conn, job.request_id)
+                 if event.kind == waiter.ENDED]
+    finally:
+        conn.close()
+    assert len(lock_waits_s) == 2
+    assert lock_waits_s[0] == wrapup.FOLLOW_LOCK_WAIT_S
+    assert 0 <= lock_waits_s[1] <= wrapup.FOLLOW_END_WAIT_S
+    assert watch.lines[-1] == (
+        "wrap-up started late, unrecorded: the queue's lock was busy")
+    assert [event.detail["outcome"] for event in events(job, "wrap")] == ["unconfirmed"]
+    assert [event.kind for event in ended] == [waiter.ENDED]
+
+
+def test_the_held_wait_is_a_daemon_and_only_the_waiter_thread_records(
+        tmp_path, monkeypatch):
+    turns = Turns()
+    release = threading.Semaphore(0)
+
+    def wait_ref(ref, *, session_id, until="ended", timeout_s=None):
+        turns.waited_refs.append((ref, session_id, until, timeout_s))
+        assert release.acquire(timeout=1)
+        return SimpleNamespace(KIND="started", turn_id="t2")
+
+    turns.wait_ref = wait_ref
+    job, conn, watch, clock = unconfirmed_watch(tmp_path, turns)
+    writes = []
+    real_record = wrapup._record
+
+    def write_record(*args, **kwargs):
+        writes.append(threading.current_thread())
+        return real_record(*args, **kwargs)
+
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        assert watch.follow_thread is not None and watch.follow_thread.daemon
+        monkeypatch.setattr(wrapup, "_record", write_record)
+        release.release()
+        wait_until(lambda: watch.follow_answer is not None)
+        assert writes == []
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+    assert writes == [threading.current_thread()]
+    assert [event.detail["outcome"] for event in events(job, "wrap")] == [
+        "unconfirmed", "started"]
+
+
+def test_a_wrap_mark_ask_is_read_again_by_the_waiter(tmp_path, monkeypatch):
+    turns = Turns()
+    turns.answer = TimeoutError()
+    turns.follow_answers.append(SimpleNamespace(KIND="started", turn_id="t2"))
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    usage = Usage()
+    job = running(tmp_path, usage=usage)
+    usage.wrap = True
+    tick.tick(room_api=usage, teller=None, launch=Launcher())
+    clock = Clock()
+    conn, watch, _ = a_watch(job, turns=turns, clock=clock)
+    try:
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        wait_until(lambda: watch.follow_answer is not None)
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+    wraps = events(job, "wrap")
+    assert [(e.detail["outcome"], e.detail.get("detail")) for e in wraps] == [
+        ("unconfirmed", "not started within 30 s"), ("started", "late")]
+    assert "wrap-up" not in running_line()
+
+
+def test_a_wrap_that_starts_just_before_its_run_ends_is_recorded_started(
+        tmp_path, monkeypatch):
+    """A held delivery catches a start between the old 30-second reads."""
+    turns = Turns()
+    turns.answer = TimeoutError()
+    started = threading.Semaphore(0)
+
+    def wait_ref(ref, *, session_id, until="ended", timeout_s=None):
+        turns.waited_refs.append((ref, session_id, until, timeout_s))
+        if timeout_s == 0 or not started.acquire(timeout=1):
+            raise TimeoutError
+        return SimpleNamespace(KIND="started", turn_id="t2")
+
+    turns.wait_ref = wait_ref
+    job = running(tmp_path, rule="", notify="lead")
+    clock = Clock()
+    conn, watch, _ = a_watch(job, found={"queue.enabled": False}, turns=turns,
+                             clock=clock)
+
+    def status(_pid):
+        clock.now += 10
+        if clock.now == 100:
+            started.release()
+        return 0 if clock.now >= 110 else None
+
+    monkeypatch.setattr(waiter.time, "sleep",
+                        lambda _seconds: threading.Event().wait(0.01))
+    try:
+        waiter.follow(conn, job.request_id, 4242, status=status, clock=clock,
+                      watch=watch)
+        ended = [event for event in store.events(conn, job.request_id)
+                 if event.kind == "ended"]
+    finally:
+        conn.close()
+
+    wraps = events(job, "wrap")
+    assert [(event.detail["outcome"], event.detail.get("detail"))
+            for event in wraps] == [("unconfirmed", "not started within 30 s"),
+                                    ("started", "late")]
+    assert [event.kind for event in ended] == ["ended"]
+    assert watch.lines[-1] == "wrap-up started late"
+
+
 def launcher_config(text: str) -> None:
     from moxi.paths import Layout
 
@@ -381,6 +833,26 @@ def test_a_slot_run_is_exited_once_its_first_turn_has_ended(tmp_path):
         clock.now += wrapup.EXIT_POLL_S
         watch(store.get(conn, job.request_id))
         assert exits == [job.request_id]
+        clock.now += wrapup.EXIT_POLL_S
+        watch(store.get(conn, job.request_id))
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("agents", [1, None])
+def test_a_slot_run_is_not_exited_while_an_agent_it_started_runs(tmp_path, agents):
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    clock = Clock()
+    conn, watch, exits = a_watch(job, slot=True, turns=turns, clock=clock)
+    try:
+        first_sent(job)
+        turns.agents = agents
+        clock.now += wrapup.EXIT_POLL_S
+        watch(store.get(conn, job.request_id))
+        assert exits == []  # its turn has ended, but a subagent is still to come back
+        turns.agents = 0
         clock.now += wrapup.EXIT_POLL_S
         watch(store.get(conn, job.request_id))
         assert exits == [job.request_id]
@@ -510,12 +982,16 @@ class HeldApi:
         pass
 
     def __init__(self, *, name="AGY_FILE_ACCESS", error=False, rows=()):
+        self.quota_screen_obj = SimpleNamespace(name="AGY_QUOTA")
         self.file_screen_obj = SimpleNamespace(name="AGY_FILE_ACCESS")
         self.card_screen_obj = SimpleNamespace(
             name="AGY_CARD", phrases=("↑/↓ Navigate", "esc to cancel"), marker=">")
         self.AGY_FILE_ACCESS = self.file_screen_obj
+        self.AGY_QUOTA = self.quota_screen_obj
         self.AGY_CARD = self.card_screen_obj
-        self.screen_obj = self.card_screen_obj if name == "AGY_CARD" else self.file_screen_obj
+        self.screen_obj = ({"AGY_CARD": self.card_screen_obj,
+                            "AGY_QUOTA": self.quota_screen_obj}.get(
+                                name, self.file_screen_obj))
         self.showing = True
         self.error = error
         self.rows = tuple(rows)
@@ -543,22 +1019,171 @@ def held_row(conn, job):
                                harness="antigravity", target="slot", slot="3")
 
 
-def held_watch(conn, job, api, clock, *, slot=True):
-    return wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=slot,
-                        keep_open=False, turns=Turns(),
-                        settings=lambda: {"queue.enabled": True},
-                        slots_api=api, clock=clock)
+class WallClock:
+    def __init__(self, start: float) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def held_watch(conn, job, api, clock, *, slot=True, exit_session=None,
+               settings=None, wall_clock=None):
+    return wrapup.Watch(
+        conn, job.request_id, lock=tick.lock_path(), slot=slot,
+        keep_open=False, turns=Turns(),
+        settings=settings or (lambda: {"queue.enabled": True}),
+        exit_session=exit_session, slots_api=api, clock=clock,
+        wall_clock=wall_clock or WallClock(
+            datetime.now(timezone.utc).timestamp()))
 
 
 def test_startup_held_skips_a_name_an_older_slots_lacks():
     from moxi_launcher import startup
 
     api = HeldApi()
-    assert startup.held("antigravity", api) == [api.file_screen_obj, api.card_screen_obj]
+    assert startup.held("antigravity", api) == [api.quota_screen_obj, api.file_screen_obj,
+                                                 api.card_screen_obj]
     older = SimpleNamespace(AGY_FILE_ACCESS=api.file_screen_obj)
     assert startup.held("antigravity", older) == [api.file_screen_obj]
     assert startup.held("antigravity", SimpleNamespace()) == []
     assert startup.held("claude", api) == []
+
+
+def test_an_agy_quota_card_records_tells_and_exits_once(tmp_path, monkeypatch):
+    job = running(tmp_path, rule="")
+    seen_at = "2026-12-13T20:25:00Z"
+    monkeypatch.setattr(store, "now", lambda: seen_at)
+    api = HeldApi(
+        name="AGY_QUOTA",
+        rows=QUOTA_CAPTURE.read_text(encoding="utf-8").splitlines(),
+    )
+    clock = Clock()
+    exits = []
+    conn = store.connect()
+    try:
+        fresh = queue_store.find(conn, job.job_id)
+        assert fresh is not None
+        run = {**fresh.last_run, "usage_account": "neon"}
+        queue_store.update(conn, fresh.seq, runs=[run])
+        watch = held_watch(
+            conn,
+            job,
+            api,
+            clock,
+            exit_session=lambda request_id: exits.append(request_id) or SimpleNamespace(
+                exit_code=0, data={"outcome": "exited"}),
+        )
+        row = held_row(conn, job)
+        watch(row)
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+    finally:
+        conn.close()
+
+    [event] = events(job, "quota-card")
+    assert event.detail == {
+        "card": "Individual quota reached.",
+        "entry": "a1",
+        "harness": "antigravity",
+        "request_id": job.request_id,
+        "room_at": datetime(2026, 12, 15, 13, 51, 2, tzinfo=timezone.utc).timestamp(),
+        "seen_at": seen_at,
+        "slot": "3",
+        "usage_account": "neon",
+    }
+    quota_notices = [event for event in events(job, "notice")
+                     if "stopped at agy's quota card" in event.detail.get("text", "")]
+    assert len(quota_notices) == 1
+    assert exits == [job.request_id]
+    assert api.keys == []
+
+
+def test_an_agy_1_6_0_quota_card_with_picker_open_records_tells_and_exits_once(
+        tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    job = running(tmp_path, rule="")
+    seen_at = "2026-12-17T03:45:00Z"
+    monkeypatch.setattr(store, "now", lambda: seen_at)
+    api = HeldApi(
+        name="AGY_QUOTA",
+        rows=QUOTA_CAPTURE_160.read_text(encoding="utf-8").splitlines(),
+    )
+    clock = Clock()
+    exits = []
+    conn = store.connect()
+    try:
+        fresh = queue_store.find(conn, job.job_id)
+        assert fresh is not None
+        run = {**fresh.last_run, "usage_account": "neon"}
+        queue_store.update(conn, fresh.seq, runs=[run])
+        watch = held_watch(
+            conn,
+            job,
+            api,
+            clock,
+            exit_session=lambda request_id: exits.append(request_id) or SimpleNamespace(
+                exit_code=0, data={"outcome": "exited"}),
+        )
+        row = held_row(conn, job)
+        watch(row)
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+    finally:
+        conn.close()
+
+    moment = datetime(2026, 12, 17, 3, 45, tzinfo=timezone.utc)
+    local = datetime.fromtimestamp(moment.timestamp()).astimezone()  # noqa: MX7 -- the machine zone the parse must use
+    naive = datetime(local.date().year, local.date().month, local.date().day, 22, 47)
+    want = naive.astimezone(timezone.utc)  # noqa: MX7 -- the machine zone the parse must use
+    if want.timestamp() <= moment.timestamp():
+        day = local.date() + timedelta(days=1)
+        naive = datetime(day.year, day.month, day.day, 22, 47)
+        want = naive.astimezone(timezone.utc)  # noqa: MX7 -- the machine zone the parse must use
+    [event] = events(job, "quota-card")
+    assert event.detail["card"] == "You've reached your Google AI Pro quota limit."
+    assert event.detail["room_at"] == want.timestamp()
+    assert event.detail["harness"] == "antigravity"
+    assert event.detail["usage_account"] == "neon"
+    quota_notices = [event for event in events(job, "notice")
+                     if "stopped at agy's quota card" in event.detail.get("text", "")]
+    assert len(quota_notices) == 1
+    assert "\"You've reached your Google AI Pro quota limit.\"" \
+        in quota_notices[0].detail["text"]
+    assert exits == [job.request_id]
+    assert api.keys == []
+
+
+def test_an_unread_agy_quota_reset_names_the_card_and_24_hour_fallback(
+        tmp_path, monkeypatch):
+    job = running(tmp_path, rule="")
+    seen_at = "2026-12-13T20:25:00Z"
+    monkeypatch.setattr(store, "now", lambda: seen_at)
+    api = HeldApi(
+        name="AGY_QUOTA",
+        rows=("Individual quota reached for this account", "Resets in tomorrow"),
+    )
+    conn = store.connect()
+    try:
+        held_watch(
+            conn,
+            job,
+            api,
+            Clock(),
+            exit_session=lambda request_id: SimpleNamespace(
+                exit_code=0, data={"outcome": "exited"}),
+        )(held_row(conn, job))
+    finally:
+        conn.close()
+
+    [event] = events(job, "quota-card")
+    assert event.detail["room_at"] == datetime(
+        2026, 12, 14, 20, 25, tzinfo=timezone.utc).timestamp()
+    [notice] = [event for event in events(job, "notice")
+                if "stopped at agy's quota card" in event.detail.get("text", "")]
+    assert '"Individual quota reached for this account"' in notice.detail["text"]
+    assert "Its reset did not parse, so the lane holds 24 h." in notice.detail["text"]
 
 
 def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):
@@ -596,6 +1221,309 @@ def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):
         conn.close()
 
 
+def _held_bound_watch(conn, job, api, clock, wall, exits, *, bound=60, row=None):
+    settings = lambda: {"queue.enabled": True,  # noqa: E731
+                        "queue.held_screen_end_s": bound}
+    watch = held_watch(
+        conn, job, api, clock, settings=settings, wall_clock=wall,
+        exit_session=lambda rid: exits.append(rid) or SimpleNamespace(
+            exit_code=0, data={"outcome": "exited"}))
+    return watch, (row if row is not None else held_row(conn, job))
+
+
+def _held_at(job) -> float:
+    return store.parse_time(events(job, "held-screen")[-1].detail["at"]).timestamp()
+
+
+def test_held_screen_unanswered_past_bound_ends_run(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits)
+        watch(row)
+        wall.now = _held_at(job) + 59
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == [] and exits == []
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        [event] = events(job, "held-screen-ended")
+        assert event.detail["screen"] == "AGY_FILE_ACCESS"
+        assert event.detail["bound_s"] == 60
+        assert event.detail["held_since"] == events(job, "held-screen")[0].detail["at"]
+        assert event.detail["request_id"] == job.request_id
+        notices = [e for e in events(job, "notice")
+                   if "sat at AGY_FILE_ACCESS" in e.detail.get("text", "")]
+        assert len(notices) == 1
+        assert "failed, held-screen (queue.held_screen_end_s = 60)" \
+            in notices[0].detail["text"]
+        assert "Its worktree is left as it is." in notices[0].detail["text"]
+        assert exits == [job.request_id]
+        assert any("held screen: ended after 1 min at AGY_FILE_ACCESS" in line
+                   for line in watch.lines)
+    finally:
+        conn.close()
+
+
+def test_held_screen_bound_zero_only_tells(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits, bound=0)
+        watch(row)
+        wall.now = _held_at(job) + 7200
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == [] and exits == []
+        assert len(events(job, "held-screen")) == 1
+    finally:
+        conn.close()
+
+
+def test_held_screen_cleared_and_back_has_its_own_bound(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits)
+        watch(row)
+        api.showing = False
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen-cleared")) == 1
+        api.showing = True
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen")) == 2
+        wall.now = _held_at(job) + 59
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == []
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen-ended")) == 1
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+
+
+def test_held_screen_card_change_is_one_showing(tmp_path):
+    job = running(tmp_path, rule="")
+    rows = (
+        "Run this command?",
+        "> 1. Yes, run command",
+        "  2. No, cancel",
+        "  ↑/↓ Navigate",
+        "esc to cancel                         auto · Gemini 4 Neon · high",
+    )
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits)
+        watch(row)
+        api.screen_obj = api.card_screen_obj
+        api.rows = rows
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen")) == 1
+        [event] = events(job, "held-screen-ended")
+        assert event.detail["screen"] == "AGY_CARD"
+        assert event.detail["question"] == "Run this command?"
+        assert event.detail["held_since"] == events(job, "held-screen")[0].detail["at"]
+    finally:
+        conn.close()
+
+
+def test_held_screen_wall_clock_comes_first(tmp_path):
+    import dataclasses
+    import json
+
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        base = held_row(conn, job)
+        row = dataclasses.replace(
+            base, values_json=json.dumps({waiter.BOUND: 30}),
+            pid_started=wall.now)
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits, row=row)
+        watch(row)
+        notices = [e for e in events(job, "notice")
+                   if "is held at" in e.detail.get("text", "")]
+        assert "If nobody answers it by" not in notices[0].detail["text"]
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == [] and exits == []
+    finally:
+        conn.close()
+
+
+def test_held_screen_bound_unread_ends_nothing(tmp_path):
+    job = running(tmp_path, rule="")
+
+    def bad_settings():
+        raise RuntimeError("settings gone")
+
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch = held_watch(
+            conn, job, api, clock, settings=bad_settings, wall_clock=wall,
+            exit_session=lambda rid: exits.append(rid) or SimpleNamespace(
+                exit_code=0, data={"outcome": "exited"}))
+        row = held_row(conn, job)
+        watch(row)
+        wall.now = _held_at(job) + 3600
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == [] and exits == []
+        assert sum("held screen bound unread" in line for line in watch.lines) == 1
+    finally:
+        conn.close()
+
+
+def test_held_screen_end_exit_refused_tries_again(tmp_path):
+    from moxi_launcher import catalog
+
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    tries: list = []
+
+    def exit_session(rid):
+        tries.append(rid)
+        if len(tries) == 1:
+            raise catalog.Refused(None, "a person is typing", "try later")
+        return SimpleNamespace(exit_code=0, data={"outcome": "exited"})
+
+    conn = store.connect()
+    try:
+        settings = lambda: {"queue.enabled": True,  # noqa: E731
+                            "queue.held_screen_end_s": 60}
+        watch = held_watch(conn, job, api, clock, settings=settings,
+                           wall_clock=wall, exit_session=exit_session)
+        row = held_row(conn, job)
+        watch(row)
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen-ended")) == 1 and len(tries) == 1
+        api.showing = False
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(tries) == 2
+        assert len(events(job, "held-screen-ended")) == 1
+        assert events(job, "held-screen-cleared") == []
+    finally:
+        conn.close()
+
+
+def test_held_screen_end_lock_busy_tries_next_read(tmp_path, monkeypatch):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits)
+        watch(row)
+        busy = busy_lock(monkeypatch)
+        wall.now = _held_at(job) + 60
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == [] and exits == []
+        busy.clear()
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert len(events(job, "held-screen-ended")) == 1
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+
+
+def test_held_screen_notice_names_end_time(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits)
+        watch(row)
+        [notice] = [e for e in events(job, "notice")
+                    if "is held at" in e.detail.get("text", "")]
+        assert "If nobody answers it by" in notice.detail["text"]
+        assert "the queue ends the job failed (held-screen)." \
+            in notice.detail["text"]
+    finally:
+        conn.close()
+
+
+def test_held_screen_notice_with_zero_names_no_end_time(tmp_path):
+    job = running(tmp_path, rule="")
+    api, clock = HeldApi(), Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        watch, row = _held_bound_watch(conn, job, api, clock, wall, exits, bound=0)
+        watch(row)
+        [notice] = [e for e in events(job, "notice")
+                    if "is held at" in e.detail.get("text", "")]
+        assert "If nobody answers it by" not in notice.detail["text"]
+        assert "the queue ends the job failed (held-screen)." \
+            not in notice.detail["text"]
+    finally:
+        conn.close()
+
+
+def test_quota_card_opens_no_bound(tmp_path):
+    job = running(tmp_path, rule="")
+    api = HeldApi(name="AGY_QUOTA",
+                  rows=QUOTA_CAPTURE.read_text().splitlines())
+    clock = Clock()
+    wall = WallClock(datetime.now(timezone.utc).timestamp())
+    exits: list = []
+    conn = store.connect()
+    try:
+        settings = lambda: {"queue.enabled": True,  # noqa: E731
+                            "queue.held_screen_end_s": 60}
+        watch = held_watch(
+            conn, job, api, clock, settings=settings, wall_clock=wall,
+            exit_session=lambda rid: exits.append(rid) or SimpleNamespace(
+                exit_code=0, data={"outcome": "exited"}))
+        row = held_row(conn, job)
+        watch(row)
+        wall.now += 7200
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(row)
+        assert events(job, "held-screen-ended") == []
+        assert events(job, "held-screen") == []
+        assert len(events(job, "quota-card")) == 1
+    finally:
+        conn.close()
+
+
 def test_an_agy_card_is_told_with_its_anchored_question(tmp_path):
     job = running(tmp_path, rule="")
     rows = (
@@ -629,7 +1557,8 @@ def test_an_agy_card_is_told_with_its_anchored_question(tmp_path):
         assert len(notices) == 1
         assert 'is held at agy\'s card "Run this command?" in slot 3' \
             in notices[0].detail["text"]
-        assert api.reads == [("3", [api.file_screen_obj, api.card_screen_obj])]
+        assert api.reads == [("3", [api.quota_screen_obj, api.file_screen_obj,
+                                     api.card_screen_obj])]
     finally:
         conn.close()
 
@@ -864,8 +1793,9 @@ def plain_row(*, state="started", pid_started=1_700_000_000.0, harness="antigrav
                            pid_started=pid_started)
 
 
-def ended_read(last=(5, 1_700_000_060.0)):
-    return SimpleNamespace(session="s1", ended=True, last=last, why="turn ended")
+def ended_read(last=(5, 1_700_000_060.0), *, links=()):
+    return SimpleNamespace(session="s1", ended=True, last=last, why="turn ended",
+                           links=frozenset(links))
 
 
 def plain_watch(job, sessions, *, exits=None, clock=None, keep_open=False):
@@ -924,6 +1854,22 @@ def test_a_plain_run_with_a_changed_last_record_waits_for_agreement(tmp_path):
     sessions = PlainSessions(ended_read(last=(5, 1_700_000_060.0)),
                              ended_read(last=(6, 1_700_000_090.0)),
                              ended_read(last=(6, 1_700_000_090.0)))
+    clock = Clock()
+    conn, watch, exits = plain_watch(job, sessions, clock=clock)
+    try:
+        poll(watch, plain_row(), clock, times=2)
+        assert exits == []
+        poll(watch, plain_row(), clock)
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+
+
+def test_a_plain_run_with_changed_tracking_links_waits_for_agreement(tmp_path):
+    job = running(tmp_path, rule="")
+    child = (("s1", "child-1"),)
+    sessions = PlainSessions(ended_read(), ended_read(links=child),
+                             ended_read(links=child))
     clock = Clock()
     conn, watch, exits = plain_watch(job, sessions, clock=clock)
     try:

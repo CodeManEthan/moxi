@@ -110,6 +110,9 @@ export interface LaunchRow {
   /** The model and effort it was launched with; null where it set none. */
   model: string | null;
   effort: string | null;
+  /** Its run as `moxi launcher log` reads it: `running`, `ended`, `gone` (its process went
+   * with no end written) or `-` (not known yet); null when it could not be read. */
+  run?: string | null;
 }
 
 /** The value of `/api/launches` and of the topic `launches`. */

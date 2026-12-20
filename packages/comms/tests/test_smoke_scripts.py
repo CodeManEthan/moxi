@@ -25,6 +25,15 @@ def test_the_daemon_starting_scripts_are_found():
     assert {"codex-smoke.py", "smoke.py"} <= names
 
 
+def test_the_smoke_sets_only_variables_comms_reads():
+    """Each `MOXI_COMMS_*` name `smoke.py` sets is one comms' source names."""
+    source = "".join(path.read_text(encoding="utf-8")
+                     for path in (SCRIPTS.parent / "src").rglob("*.py"))
+    named = set(re.findall(r'"(MOXI_COMMS_[A-Z_]*[A-Z])"', (SCRIPTS / "smoke.py").read_text()))
+    assert named
+    assert {name for name in named if name not in source} == set()
+
+
 def test_no_script_passes_a_profile():
     """comms has no profile, so no script passes `--profile`."""
     for script in sorted(SCRIPTS.glob("*.py")):

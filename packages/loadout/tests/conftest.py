@@ -29,7 +29,7 @@ import moxi.modules
 
 #: The variables that place a harness's home.
 HARNESS_HOMES = ("HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME",
-                 "OPENCODE_CONFIG_DIR")
+                 "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR")
 FAKE_CLIS = ("claude", "codex")
 
 

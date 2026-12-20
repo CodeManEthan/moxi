@@ -6,8 +6,10 @@ The `turns.run-limit` guard checks calls for the open turn, and the guard runner
 one only after every guard admits it. The call that crosses `run_limit.warn_percent` of
 either bound runs with one added line, the warning (`run_limit.warning_text`, by default
 naming the hand-off file, else the report), once per turn. The guard refuses every call
-after either bound with `REFUSAL`. A reporting child's listed `moxi turns report` shell
-command remains available so it can finish.
+after either bound with `REFUSAL`. Seconds count from the turn's start, or from when a
+steer last started them again in it (`ToolCall.limit_started_at`); the seconds' warning
+then comes once more. The call count is the turn's and never restarts. A reporting child's
+listed `moxi turns report` shell command remains available so it can finish.
 The guard fails closed: `on_error = "deny"`, a stamp that doesn't read refuses every call
 (`BAD_STAMP`), as does a call whose turn start is unknown (`NO_TURN`), and a stamped
 session whose table lacks the guard refuses every call other than that safe report command
@@ -106,8 +108,10 @@ def stamped(env: Mapping[str, str]) -> bool:
 
 _lock = threading.Lock()
 _counts: OrderedDict[tuple[object, float], int] = OrderedDict()
-#: Each turn's warning settings while it has not been warned, and None once it has.
-_warned: OrderedDict[tuple[object, float], tuple[int, str] | None] = OrderedDict()
+#: Each turn's warning settings (None: no warning), and the start its seconds counted from
+#: when it was last warned (None: not yet).
+_warned: OrderedDict[tuple[object, float],
+                     tuple[tuple[int, str] | None, float | None]] = OrderedDict()
 _KEPT = 256
 _clock = time.time
 
@@ -119,6 +123,27 @@ def _turn_key(call) -> tuple[object, float] | None:
         return None
     session = call.session_id if call.session_id is not None else id(call.env)
     return session, float(started_at)
+
+
+def _seconds(call, turn_start: float) -> tuple[int, float]:
+    """The whole seconds `call`'s limit has run, and the start they count from: the latest
+    restart of the turn's limit, else the turn's start. The restart is read again here,
+    after the clock, so one that came since the call was asked counts."""
+    now = _clock()
+    read = getattr(call, "limit_start", None)
+    started = [getattr(call, "limit_started_at", None), read() if read is not None else None]
+    start = max([turn_start, *(at for at in started if at is not None)])
+    return max(0, int(now - start)), start
+
+
+def calls_spent(session: object, turn_start: float, env: Mapping[str, str] | None) -> bool:
+    """Whether the turn of `session` that started at `turn_start` has used every call its
+    stamped limit admits; False with no calls limit."""
+    limit = read_stamp((env or {}).get(RUN_LIMIT_ENV))
+    if limit is None or not limit.calls:
+        return False
+    with _lock:
+        return _counts.get((session, float(turn_start)), 0) >= limit.calls
 
 
 def _report_call(call) -> bool:
@@ -146,7 +171,7 @@ def judge(call):
     if key is None:
         _mark(call)
         return Deny(NO_TURN)
-    elapsed = max(0, int(_clock() - key[1]))
+    elapsed, _ = _seconds(call, key[1])
     with _lock:
         calls = _counts.get(key, 0)
         reached = (limit.calls and calls >= limit.calls) or \
@@ -160,8 +185,8 @@ def judge(call):
 def admit(call):
     """Count `call` atomically after every guard admitted it, or refuse it if a bound was
     reached since `judge` checked it. The call that crosses `run_limit.warn_percent` of
-    either bound is answered `Allow(warning)`, once per turn; any other admitted call
-    None."""
+    either bound is answered `Allow(warning)`, once per turn, and again by the seconds
+    alone after each restart of them; any other admitted call None."""
     from .guards import Allow, Deny
 
     if _report_call(call):
@@ -174,12 +199,10 @@ def admit(call):
     if key is None:
         _mark(call)
         return Deny(NO_TURN)
-    elapsed = max(0, int(_clock() - key[1]))
+    elapsed, start = _seconds(call, key[1])
     with _lock:
-        known = key in _warned
-        conf = _warned.get(key)
-    if not known:
-        conf = _warn_settings(call.env)
+        known = _warned.get(key)
+    conf, warned_from = known if known is not None else (_warn_settings(call.env), None)
     warn = False
     with _lock:
         calls = _counts.get(key, 0)
@@ -192,10 +215,12 @@ def admit(call):
             _counts.move_to_end(key)
             while len(_counts) > _KEPT:
                 _counts.popitem(last=False)
-            if key in _warned:
-                conf = _warned[key]
-            warn = conf is not None and _crosses(limit, calls + 1, elapsed, conf[0])
-            _warned[key] = None if warn else conf
+            conf, warned_from = _warned.get(key, (conf, warned_from))
+            if conf is not None and (warned_from is None or start > warned_from):
+                # A turn warned before its seconds started again warns by them alone.
+                warn = _crosses(limit, calls + 1 if warned_from is None else 0, elapsed,
+                                conf[0])
+            _warned[key] = (conf, start if warn else warned_from)
             _warned.move_to_end(key)
             while len(_warned) > _KEPT:
                 _warned.popitem(last=False)
@@ -353,7 +378,7 @@ def _reset() -> None:
 
 __all__ = ["RUN_LIMIT_ENV", "GUARD_ID", "STAND_IN", "REPORT_COMMAND", "REFUSAL",
            "BAD_STAMP", "NO_TURN", "NO_GUARD", "Stamp", "run_limit_stamp", "read_stamp",
-           "stamped", "stand_in_admits", "stand_in_judge", "judge", "admit",
+           "stamped", "stand_in_admits", "stand_in_judge", "judge", "admit", "calls_spent",
            "WARN_PERCENT_KEY", "WARNING_TEXT_KEY", "WARN_PERCENT_DEFAULT", "WARNING_HANDOFF",
            "WARNING_REPORT", "STORE", "warning", "store_dir", "mark_refused",
            "run_limit_reached", "run_limit_covers"]

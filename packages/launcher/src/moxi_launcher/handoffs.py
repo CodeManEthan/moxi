@@ -287,15 +287,18 @@ def file_name(key: str, date: str, count: int = 1) -> str:
 
 def write_pointer_handoff(handoff_dir: str | Path, key: str, session_id: str, *,
                           began_at: str, stopped_at: str, sessions_installed: bool,
-                          at: str | None = None) -> Path:
+                          at: str | None = None,
+                          refuse_env: Mapping[str, str] | None = None) -> Path:
     """Write the pointer handoff for a session that stopped taking input.
 
     The file is named as the seat's handoffs are, using the first free count for the
     day.  It names the newest handoff written before the session began, when there is
-    one, and the sessions read command when sessions is installed.  A new file is
-    claimed rather than replacing an existing handoff.
+    one, and the sessions read command when sessions is installed and the session that
+    reads it may run it: `refuse_env` carries the refuse stamp of the launch it is
+    written for, and a stamp refusing the command (`parent_refuse.refused`) leaves the
+    line out.  A new file is claimed rather than replacing an existing handoff.
     """
-    from . import store
+    from . import first, parent_refuse, store
 
     handoff_dir = Path(handoff_dir)
     written_at = at or store.now()
@@ -313,7 +316,9 @@ def write_pointer_handoff(handoff_dir: str | Path, key: str, session_id: str, *,
         ]
         if earlier is not None:
             lines += ["", f"The seat's newest earlier handoff is {earlier.path}."]
-        if sessions_installed:
+        read_refused = bool(refuse_env) and parent_refuse.refused(
+            refuse_env, first.SESSIONS_READ_COMMAND) is not None
+        if sessions_installed and not read_refused:
             lines += ["", f"To see how the session ended, run `moxi sessions read "
                            f"{session_id}`."]
         text = "\n".join(lines) + "\n"

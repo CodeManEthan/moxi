@@ -3,12 +3,16 @@
 `TestShell(home, ...)` starts `python -P -m moxi_ui.testing.run` with an environment of
 its own: `HOME`, the XDG homes, `XDG_RUNTIME_DIR`, `TMPDIR` and `MOXI_HOME` all under
 `home`, `PYTHONPATH` the `site` directories given (and nothing of this process's), and
-`PATH` and the locale kept, with any `env` a test adds. So the shell, its page servers and
-the `moxi` commands it runs keep every file under `home`, and this process's own
-environment never reaches them. `MOXI_TEST_RUN_PID`, the test kit's name for its pytest
-run, is passed on from this process when set, so the core's agent test answers in the
-shell and everything it starts as it does in the test (no harness inside a run the kit
-names). `MOXI_ANCHOR_HOME`, the test kits' stand-in for the
+the locale kept, with any `env` a test adds. `PATH` keeps temporary programs a test put
+beside the shell's home first, then stand-ins for every harness program the core knows,
+then the rest of the given path. `without` names harness programs the shell must not find:
+their stand-ins are left out, along with every given PATH directory that holds one. Thus a
+test's fake harness still runs unless it is left out, but neither the shell, its page
+servers nor a command they start can reach a real harness program. They also keep every
+file under `home`, and this process's own environment never reaches them.
+`MOXI_TEST_RUN_PID`, the test kit's name for its pytest run, is passed on from this
+process when set, so the core's agent test stops its process walk at the test run, as it
+does in the test process. `MOXI_ANCHOR_HOME`, the test kits' stand-in for the
 account's own folder, which places the core's record of the terminal's environment, is
 passed on from this process (the test kit's fence sets it to the test's home), else set
 under `home`: so the shell reads the record a test wrote with the kit's
@@ -37,8 +41,9 @@ runtime directory, as they do for a user. On Windows, where the roots come from 
 folders and not from those variables, platformdirs' `WIN_PD_OVERRIDE_APPDATA` and
 `WIN_PD_OVERRIDE_LOCAL_APPDATA` point them under `home`. Two guards keep that environment
 off the user's own system: `PYTEST_CURRENT_TEST` is set, so the core refuses every real
-`systemctl`, `launchctl` or `schtasks` call a process under the shell asks for, and stand-ins
-for `tailscale` and `cloudflared` come first on `PATH`, so no tunnel provider runs.
+`systemctl`, `launchctl` or `schtasks` call a process under the shell asks for, and the
+same stand-in directory also holds `tailscale` and `cloudflared`, so no tunnel provider
+runs.
 `moxi_ui.testing.phone` reaches such a shell's gateway from a browser.
 """
 
@@ -78,8 +83,8 @@ SESSION_CHECK = "/m/ui/api/modules"
 
 #: The variables passed on from this process, when set. `MOXI_ANCHOR_HOME` is the test
 #: kit's stand-in for the account's folder, so the shell reads the test's record;
-#: `MOXI_TEST_RUN_PID` names the kit's pytest run, where the core's agent test names no
-#: harness.
+#: `MOXI_TEST_RUN_PID` names the kit's pytest run, where the core's agent test stops its
+#: process walk.
 _KEPT = ("PATH", "LANG", "LANGUAGE", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
          ANCHOR_HOME_ENV, TEST_RUN_PID_ENV)
 #: The variables that keep a test shell under its home; a test's `env` can't set them.
@@ -91,8 +96,8 @@ _OWNED = frozenset({"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"
 #: A Moxi locator variable: `MOXI_HOME`, `MOXI_<M>_HOME`, `MOXI_<M>_<KIND>_HOME` or
 #: `MOXI_<M>_RUNTIME_DIR`. Gateway mode sets none.
 _LOCATOR = re.compile(r"MOXI_(?:HOME|[A-Z0-9_]+_(?:HOME|RUNTIME_DIR))")
-#: The tunnel providers gateway mode puts stand-ins for, first on `PATH`.
-STAND_INS = ("tailscale", "cloudflared")
+#: The tunnel providers added to the harness stand-ins in gateway mode.
+_GATEWAY_STAND_INS = ("tailscale", "cloudflared")
 _BROWSER = (("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "cors"),
             ("Sec-Fetch-Dest", "empty"))
 
@@ -103,7 +108,8 @@ class ShellError(RuntimeError):
 
 def shell_env(home: str | os.PathLike, site: Sequence[str | os.PathLike] = (),
               extra: Mapping[str, str] | None = None, *,
-              gateway: bool = False, anchor_at_home: bool = False) -> dict[str, str]:
+              gateway: bool = False, anchor_at_home: bool = False,
+              without: Sequence[str] = ()) -> dict[str, str]:
     """The whole environment a test shell under `home` runs with (see the module doc).
 
     `extra` adds variables of a test's own, or replaces a kept one such as `PATH`. Raises
@@ -112,7 +118,8 @@ def shell_env(home: str | os.PathLike, site: Sequence[str | os.PathLike] = (),
     forms, and `MOXI_ANCHOR_HOME`), or a name or value that isn't a string. With
     `gateway`, the gateway mode's environment (see the module doc), which also refuses any
     Moxi locator variable. With `anchor_at_home`, `MOXI_ANCHOR_HOME` is under `home`
-    whatever this process has.
+    whatever this process has. `without` names built-in harness programs the shell must
+    not find; any other name raises `ValueError`.
     """
     home = Path(home)
     extra = dict(extra or {})
@@ -149,20 +156,101 @@ def shell_env(home: str | os.PathLike, site: Sequence[str | os.PathLike] = (),
     if site:
         env["PYTHONPATH"] = os.pathsep.join(str(Path(path)) for path in site)
     env.update(extra)
+    left_out = _without_names(without)
+    env["PATH"] = _stand_in_path(home, env.get("PATH", ""), left_out,
+                                 pathext=env.get("PATHEXT", ""))
     if gateway:
         env["PYTEST_CURRENT_TEST"] = os.environ.get("PYTEST_CURRENT_TEST") or "moxi_ui.testing"
-        env["PATH"] = os.pathsep.join(filter(None, (str(home / "bin"), env.get("PATH"))))
     return env
 
 
-def write_stand_ins(home: str | os.PathLike) -> Path:
-    """Write gateway mode's stand-ins for the tunnel providers into `<home>/bin`: each
-    says on stderr that no real provider runs under the test kit, and exits 1."""
+def _stand_in_path(home: Path, path: str, without: Sequence[str] = (), *,
+                   pathext: str = "") -> str:
+    """`path` with `<home>/bin` after its leading paths under the test's temp root.
+
+    Test fakes made beside a shell's home stay first. Everything else follows the
+    stand-ins, so an installed harness program cannot win merely by being on the PATH
+    pytest inherited.
+    """
+    where = str(home / "bin")
+    parts = path.split(os.pathsep) if path else []
+    parts = [part for part in parts
+             if not any(_holds_program(part or os.curdir, name, pathext)
+                        for name in without)]
+    root = os.path.normcase(os.path.realpath(home.parent))
+    before = 0
+    for part in parts:
+        if not part:
+            break
+        try:
+            common = os.path.commonpath((root, os.path.normcase(os.path.realpath(part))))
+        except ValueError:
+            break
+        if os.path.normcase(common) != root:
+            break
+        before += 1
+    return os.pathsep.join([*parts[:before], where, *parts[before:]])
+
+
+def _holds_program(part: str, name: str, pathext: str) -> bool:
+    """Whether PATH directory `part` holds executable harness program `name`."""
+    for candidate in _program_candidates(Path(part), name, pathext):
+        if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
+            return True
+    return False
+
+
+def _program_candidates(where: Path, name: str, pathext: str) -> tuple[Path, ...]:
+    """Files PATH lookup considers for harness program `name` in `where`."""
+    suffixes = ("",)
+    if os.name == "nt":
+        suffixes += tuple(suffix for suffix in pathext.split(os.pathsep) if suffix)
+    return tuple(where / (name if not suffix else name + suffix) for suffix in suffixes)
+
+
+def _harness_programs() -> tuple[str, ...]:
+    """The program names in the core's built-in harness rows."""
+    from moxi.harnesses import built_in
+
+    programs = (program for facts in built_in().values() for program in facts.programs)
+    return tuple(dict.fromkeys(programs))
+
+
+def _without_names(given: Sequence[str]) -> tuple[str, ...]:
+    """Validated, de-duplicated built-in harness programs in `given`."""
+    known = set(_harness_programs())
+    names = tuple(dict.fromkeys(given))
+    unknown = [name for name in names if not isinstance(name, str) or name not in known]
+    if unknown:
+        raise ValueError(f"a test shell's without names built-in harness programs, not "
+                         + ", ".join(repr(name) for name in unknown))
+    return names
+
+
+def _stand_in_names(*, gateway: bool) -> tuple[str, ...]:
+    """The core harness programs, with the tunnel providers in gateway mode."""
+    return tuple(dict.fromkeys([*_harness_programs(),
+                                *(_GATEWAY_STAND_INS if gateway else ())]))
+
+
+def write_stand_ins(home: str | os.PathLike, *, gateway: bool = False,
+                    without: Sequence[str] = (), pathext: str | None = None) -> Path:
+    """Write the shell's harness stand-ins into `<home>/bin`, plus tunnel-provider
+    stand-ins in gateway mode. No stand-in is written for a harness program in `without`.
+    Each says what it stands in for on stderr and exits 1."""
     from moxi import files
 
     where = Path(home) / "bin"
-    for name in STAND_INS:
-        said = f"{name}: a stand-in; no real {name} runs under the test kit"
+    left_out = set(_without_names(without))
+    for name in left_out:
+        extensions = pathext or os.environ.get("PATHEXT", "")
+        for candidate in _program_candidates(where, name, extensions):
+            if candidate.is_file():
+                candidate.unlink()
+    for name in _stand_in_names(gateway=gateway):
+        if name in left_out:
+            continue
+        said = f"{name}: a stand-in; no real {name} runs under the test shell"
         if sys.platform == "win32":
             files.atomic_write(where / f"{name}.cmd", f"@echo {said} 1>&2\r\n@exit /b 1\r\n")
         else:
@@ -187,6 +275,7 @@ class TestShell:
     shell's environment, which its page servers and the `moxi` commands it runs inherit
     (for example `{"GIT_CONFIG_NOSYSTEM": "1"}`); see `shell_env` for the ones it can't set.
     `gateway` runs the shell with its gateway, in gateway mode (see the module doc).
+    `without` names built-in harness programs the shell and its children must not find.
     `checks` lets the shell run the doctor for its kept run. Without it (the default)
     `/m/ui/api/checks` and its run act answer with what is kept and start no doctor, so
     no test starts a process it did not ask for. `kept` is a doctor run to keep before the
@@ -204,7 +293,8 @@ class TestShell:
                  env: Mapping[str, str] | None = None,
                  start_timeout: float = START_TIMEOUT, gateway: bool = False,
                  checks: bool = False, kept: Mapping[str, Any] | None = None,
-                 anchor_at_home: bool = False):
+                 anchor_at_home: bool = False,
+                 without: Sequence[str] = ()):
         self.home = Path(home)
         self.site = tuple(Path(path) for path in site)
         self.child_args = tuple(str(arg) for arg in child_args)
@@ -215,8 +305,9 @@ class TestShell:
         self.gateway = bool(gateway)
         self.checks = bool(checks)
         self.kept = None if kept is None else dict(kept)
+        self.without = _without_names(without)
         self.env = shell_env(self.home, self.site, env, gateway=self.gateway,
-                             anchor_at_home=anchor_at_home)
+                             anchor_at_home=anchor_at_home, without=self.without)
         self.port: int | None = None
         self.info: Any = None
         self._process: subprocess.Popen | None = None
@@ -252,8 +343,8 @@ class TestShell:
         for sub in ("tmp", "run"):
             (self.home / sub).mkdir(parents=True, exist_ok=True)
         os.chmod(self.home / "run", 0o700)
-        if self.gateway:
-            write_stand_ins(self.home)
+        write_stand_ins(self.home, gateway=self.gateway, without=self.without,
+                        pathext=self.env.get("PATHEXT", ""))
         if self.kept is not None:
             self._write_kept()
         cwd = Layout("ui").runtime_dir(self.env, create=True)

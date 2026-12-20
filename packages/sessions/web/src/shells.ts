@@ -4,9 +4,10 @@
 // sessions' `/api/shells` gives every Claude Code and Codex shell the session and its
 // subagents (or spawned threads) ran: its start, its end, how it exited and the last of its
 // output. A shell with no end recorded is `open`, which is not running: it reads running
-// only while turns lists the session, and on Codex only while turns' whole agent list for
-// the session names the shell. turns' own `/api/shells` gives a running Codex shell's live
-// tail, which the pane shows in place of sessions' when it was written later.
+// only while turns lists the session, and where the session offers `shells` (Codex) only
+// while turns' whole agent list for the session names the shell. turns' own `/api/shells`
+// gives such a running shell's live tail, which the pane shows in place of sessions' when
+// it was written later.
 //
 // A shell's output comes as its program wrote it; `shownTail` strips the terminal's escapes
 // and control characters before the page draws it. Every string here goes into the page
@@ -63,6 +64,12 @@ export function shellsPath(harness: string, session: string): string {
   return `api/shells?${new URLSearchParams({ harness, session })}`;
 }
 
+/** Whether turns reads `live`'s running shells, their ids in its agent list and their
+ * tails from its `/api/shells`: the session offers `shells`. */
+export function tailsLive(live: LiveSession | null): boolean {
+  return live !== null && live.capabilities.includes("shells");
+}
+
 /** The harnesses whose sessions have shells to read. */
 export const SHELL_HARNESSES: readonly string[] = ["claude", "codex"];
 
@@ -113,16 +120,17 @@ export function shellKey(shell: Shell): string {
 
 /**
  * The keys of the open shells that read running. With no turns session for it (`live`
- * null: turns isn't installed, isn't read, or doesn't list the session) none does. On
- * Codex an open shell runs only while turns' agent list for the session was read whole and
- * names its id as a shell; on Claude Code, whose agent list names no shells, every open
- * shell of a session turns lists runs.
+ * null: turns isn't installed, isn't read, or doesn't list the session) none does. Where
+ * the session offers `shells` (Codex, whose agent list names its shells), an open shell
+ * runs only while turns' agent list for the session was read whole and names its id as a
+ * shell; elsewhere, where the agent list names no shells, every open shell of a session
+ * turns lists runs.
  */
-export function runningKeys(shells: readonly Shell[], live: LiveSession | null, harness: string): Set<string> {
+export function runningKeys(shells: readonly Shell[], live: LiveSession | null): Set<string> {
   const running = new Set<string>();
   if (live === null) return running;
   let named: Set<string> | null = null;
-  if (harness === "codex") {
+  if (tailsLive(live)) {
     if (live.agents === null || !live.agents.complete) return running;
     named = new Set(live.agents.entries.filter((agent) => agent.kind === "shell").map((agent) => agent.id));
   }

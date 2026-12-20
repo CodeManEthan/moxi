@@ -22,7 +22,12 @@ summary). Its stamp is the latest time known to be at or before the request's st
 message's creation for its first step, the end of the step before it for a later one. So
 the clock errs old. The last pair is that message's `providerID` and `modelID`. Pairs that
 differ read `cold`; equal pairs are looked up in the lifetime table, `"*"` matching any
-model of the provider.
+model of the provider. A clock with a lifetime carries `response_s` 0.0: its stamp is
+already at or before the request's start, so the response adds nothing to its age.
+
+**The newest requests** (`last_requests`): the main session's last request, the clock's,
+and each child session's newest, by the same rule, read through sessions' child listing,
+children's children included.
 
 **`fresh`** only for a session the launcher's own start attempt created after a read that
 found no session, until its first turn ends (`turned` false), whose rows are all on the
@@ -35,14 +40,16 @@ The versions and the totals are sessions' (its OpenCode reader's `CHECKED_VERSIO
 
 from __future__ import annotations
 
-from moxi_sessions.api import Source, Unreadable, known, records
+from moxi_sessions.api import Source, Unreadable, known, records, subagents
 from moxi_sessions.api import claude as transcripts
 from moxi_sessions.api import opencode as reader
 
 from . import clock as _clock
 from . import table as _table
-from .clock import (COLD, FRESH, MISSING, NO_CACHE, WARM, Clock, bad_id, free_reason,
-                    future_stamp, no_row, pair_text, unknown)
+from .claude import LISTED, NONE
+from .clock import (COLD, FRESH, MISSING, NO_CACHE, READ, WARM, Clock, Requests,
+                    SubagentRequest, bad_id, free_reason, future_stamp, no_row, pair_text,
+                    unknown, unknown_requests)
 
 HARNESS = "opencode"
 
@@ -276,7 +283,62 @@ def _read(session: _Session, session_id, *, table, cache_source, turned, new_ses
                      code=_clock.FREE)
     kind = COLD if age >= row_.seconds else WARM
     return Clock(kind, age_s=age, ttl_s=row_.seconds, key=key,
-                 basis="documented", provider=provider, model=model)
+                 basis="documented", provider=provider, model=model, response_s=0.0)
+
+
+def _newest_at(cache_source, session_id, now) -> float | None:
+    """The stamp of a session's last request (None when it has no assistant message).
+    Raises Unread."""
+    session = _Session(cache_source, session_id)
+    try:
+        messages = session.messages()
+        session.no_revert()
+        last = _last_request(messages)
+    finally:
+        session.close()
+    if last is None:
+        return None
+    skew = future_stamp(last[0], now)
+    if skew:
+        raise Unread(skew, _clock.FUTURE_STAMP)
+    return last[0]
+
+
+def last_requests(session_id, *, cache_source, now) -> Requests:
+    """The times of an OpenCode session's newest requests: the main session's last request
+    (the clock's stamp) and each child session's, every child at any depth through
+    sessions' `subagents`. `unknown` when one can't be read: no database or session id, a
+    session or child the database can't give, a child listing that fails, or a request
+    with no readable time or stamped too far after `now`."""
+    if not session_id:
+        return unknown_requests(_clock.NO_SESSION_YET, NO_SESSION_YET)
+    if not isinstance(session_id, str) or not transcripts.SAFE_ID_RE.match(session_id):
+        return unknown_requests(_clock.BAD_ID, f"the session id {session_id!r} is not one "
+                                               "that can be looked up")
+    if not cache_source:
+        return unknown_requests(_clock.NO_SOURCE, NO_SOURCE)
+    try:
+        main_at = _newest_at(cache_source, session_id, now)
+        times = []
+        pending, seen = [session_id], {session_id}
+        while pending:
+            listing = subagents(Source(HARNESS, str(cache_source), pending.pop(0)))
+            if listing.state == NONE:
+                continue
+            if listing.state != LISTED:
+                return unknown_requests(_clock.SUBAGENTS_UNREADABLE,
+                                        "the session's child sessions could not be listed "
+                                        f"({listing.reason or listing.state})")
+            for entry in listing:
+                if entry.agent_id in seen:
+                    continue
+                seen.add(entry.agent_id)
+                pending.append(entry.agent_id)
+                times.append(SubagentRequest(
+                    entry.agent_id, _newest_at(cache_source, entry.agent_id, now)))
+    except Unread as exc:
+        return unknown_requests(exc.code, str(exc))
+    return Requests(READ, main_at=main_at, subagents=tuple(times))
 
 
 def _qualifies(message) -> bool:
@@ -334,4 +396,10 @@ def _no_request(row, session_records, turned) -> Clock:
     return Clock(FRESH)
 
 
-__all__ = ["HARNESS", "read", "next_pair", "Unread"]
+__all__ = [
+    "HARNESS",
+    "Unread",
+    "last_requests",
+    "next_pair",
+    "read",
+]

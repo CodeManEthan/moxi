@@ -197,7 +197,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -238,6 +238,10 @@ REPORT_REPLIES_KEPT = 128
 #: One long context ask waits this many milliseconds per HTTP request. Claude Code caps
 #: one mod HTTP request at 30 seconds, so the runner polls before that cap.
 CONTEXT_WAIT_MS = 20_000
+#: The longest a Stop can take on the runner's path: the runner asks `/ask/stop` in one
+#: mod HTTP request under the same 30 second cap, so the Stop bound and the runner's 1 s
+#: margin stay 4 s under it.
+STOP_CEILING_S = 25.0
 #: The prompt of the turn a held steer opens. Claude Code sends the held note with the
 #: session's next request, beside this prompt, so the prompt does not repeat its text.
 HELD_PROMPT = ("A note came in as your last turn ended, after its last request, so it "
@@ -298,6 +302,8 @@ class ClaudeHarness(Harness):
                      "reply-text",
                      "environ", "fork", "keep", "stale-agents"})
     live_wait_s = LIVE_WAIT_S
+    stop_ceiling_s = STOP_CEILING_S
+    guards_read_restarts = True
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
@@ -388,7 +394,7 @@ class ClaudeHarness(Harness):
         table, health = load_table(self.guards)
         return self._lines.write({
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
-            "stop_wait_ms": int(ep.stop_wait_s * 1000),
+            "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(),
@@ -763,7 +769,11 @@ class ClaudeHarness(Harness):
             # A turn with no final text ends with no answer (None), as on Codex.
             answer = body.get("answer")
             ep.turn_ended(_opt_str(body, "turn_id"), _outcome(body),
-                          answer=answer if isinstance(answer, str) and answer else None)
+                          answer=answer if isinstance(answer, str) and answer else None,
+                          error=_opt_str(body, "error"),
+                          synthetic=_opt_bool(body, "synthetic") or False,
+                          error_kind=_opt_str(body, "error_kind"),
+                          resets_at=_resets_at(body))
         elif kind == leg.R_TURN_UNCARRIED:
             turn_id = _opt_str(body, "turn_id")
             if turn_id is None or not ep.end_carried(
@@ -1036,7 +1046,8 @@ class ClaudeHarness(Harness):
         tc, ids, step = guard_ask(body, session_id=ep.ledger.session_id,
                                   record_path=self.record_path, env=ep.env,
                                   launch_cwd=self.cwd,
-                                  turn_started_at=ep.turn_started_at())
+                                  turn_started_at=ep.turn_started_at(),
+                                  limit_start=ep.limit_started_at)
         return self.guards.ask(tc, ids, step).to_leg()
 
     def _after_tool(self, body: dict[str, Any]) -> str | None:
@@ -1216,11 +1227,13 @@ def after_tool_ask(endpoint, body: dict[str, Any]) -> str | None:
 def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str | None,
               env: dict[str, str], launch_cwd: str,
               turn_started_at: float | None = None,
+              limit_start: Callable[[], float | None] | None = None,
               harness: str = "claude") -> tuple[ToolCall, list[str], str]:
     """An `/ask/guard` body as `harness`'s call to judge, the guard ids named, and the
     step. The call's `transcript_path` is its record path, else `record_path`. The call
     runs in its `cwd` when that is an absolute path, else in `launch_cwd`: a shell `cd`
-    moves the first and never the second. Raises `leg.BadRequest` for a body that is not
+    moves the first and never the second. `limit_start` reads when the run limit's seconds
+    last started again (`ToolCall.limit_start`). Raises `leg.BadRequest` for a body that is not
     an ask."""
     call, ids = body.get("call"), body.get("guards")
     if not isinstance(call, dict) or not isinstance(call.get("tool"), str) \
@@ -1241,7 +1254,9 @@ def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str 
                   _opt_str(call, "tool_use_id"), dict(given or {}),
                   cwd if cwd is not None and os.path.isabs(cwd) else launch_cwd,
                   record_path, env, prompts_of(call.get("prompts")), mode,
-                  turn_started_at)
+                  turn_started_at,
+                  limit_started_at=limit_start() if limit_start is not None else None,
+                  limit_start=limit_start)
     return tc, ids, step
 
 
@@ -1363,6 +1378,23 @@ def _outcome(body: dict[str, Any]) -> str:
         return "aborted"
     reason = body.get("reason")
     return reason if reason in OUTCOMES else "error"
+
+
+def _resets_at(body: dict[str, Any]) -> float | None:
+    """A report's `resets_at`: ISO 8601 or Unix seconds, as Unix seconds."""
+    value = body.get("resets_at")
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value:
+        try:
+            from datetime import datetime
+
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
 
 
 def _stop_facts(body: dict[str, Any]) -> StopFacts:

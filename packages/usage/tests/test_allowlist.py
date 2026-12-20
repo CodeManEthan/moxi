@@ -845,3 +845,84 @@ def test_a_listed_command_with_two_work_paths_words_matches_nothing(tmp_path):
 ])
 def test_a_path_is_under_a_root_by_its_own_oss_separator(flavour, path, root, under):
     assert _under(path, root, flavour=flavour) is under
+
+
+# --- OpenCode's tools -------------------------------------------------------------------
+
+def _oc_judge(tmp_path, tool, tool_input):
+    from moxi_usage.allowlist import view
+
+    root = os.path.realpath(tmp_path)
+    work, notes = os.path.join(root, "work"), os.path.join(root, "notes")
+    os.makedirs(work)
+    os.makedirs(notes)
+    filled = {k: v.format(work=work, notes=notes) if isinstance(v, str) else v
+              for k, v in tool_input.items()}
+    seen, seen_input = view("opencode", tool, filled)
+    return allowed(seen, seen_input, work, handoff_roots=[notes], home=root)
+
+
+#: Each OpenCode file tool with each of its path fields, both generations, and the rest of
+#: its input as OpenCode sends it.
+OC_FILE_CALLS = [(tool, field, rest)
+                 for tool, rest in (("write", {"content": "x"}),
+                                    ("edit", {"oldString": "a", "newString": "b",
+                                              "replaceAll": False}),
+                                    ("read", {"offset": 1, "limit": 20}))
+                 for field in ("filePath", "path")]
+
+
+@pytest.mark.parametrize("tool,field,rest", OC_FILE_CALLS)
+def test_each_opencode_file_tool_and_path_field_is_judged_as_its_claude_tool(
+        tmp_path, tool, field, rest):
+    assert _oc_judge(tmp_path, tool, {field: "{notes}/handoff.md", **rest}) == (True, "")
+    ok, why = _oc_judge(tmp_path / "b", tool, {field: "{work}/a.md", **rest})
+    assert not ok and "outside the hand-off roots" in why
+
+
+@pytest.mark.parametrize("tool", ["write", "edit", "read"])
+def test_an_opencode_file_call_naming_two_files_is_refused(tmp_path, tool):
+    ok, _why = _oc_judge(tmp_path, tool, {"filePath": "{notes}/a.md", "path": "{notes}/b.md",
+                                          "limit": 1})
+    assert not ok
+    ok, _why = _oc_judge(tmp_path / "b", tool, {"filePath": "{notes}/a.md",
+                                                "path": "{notes}/a.md", "limit": 1})
+    assert ok
+
+
+def test_an_opencode_read_keeps_the_read_bounds(tmp_path):
+    ok, why = _oc_judge(tmp_path, "read", {"filePath": "{notes}/a.md"})
+    assert not ok and "limit" in why
+
+
+@pytest.mark.parametrize("tool_input,ok", [
+    ({"command": "git status --short", "timeout": 120000, "description": "status"}, True),
+    ({"command": "git status --short", "workdir": "{work}"}, True),
+    ({"command": "git status --short", "workdir": "{notes}"}, False),
+    ({"command": "rm -rf ."}, False),
+])
+def test_opencode_bash_is_judged_as_bash_with_its_workdir(tmp_path, tool_input, ok):
+    assert _oc_judge(tmp_path, "bash", tool_input)[0] is ok
+
+
+def test_opencode_apply_patch_reads_its_patch_text(tmp_path):
+    text = "*** Begin Patch\n*** Add File: {notes}/h.md\n+done\n*** End Patch\n"
+    assert _oc_judge(tmp_path, "apply_patch", {"patchText": text}) == (True, "")
+    ok, _why = _oc_judge(tmp_path / "b", "apply_patch",
+                         {"patchText": text.replace("{notes}/h.md", "{work}/h.py")})
+    assert not ok
+
+
+@pytest.mark.parametrize("tool", ["glob", "grep", "task", "webfetch", "Bash", "Write"])
+def test_any_other_opencode_tool_is_refused_by_its_own_name(tmp_path, tool):
+    ok, why = _oc_judge(tmp_path, tool, {"command": "git status --short",
+                                         "file_path": "{notes}/a.md"})
+    named = f"OpenCode's {tool}" if tool[0].isupper() else tool
+    assert not ok and why == f"{named} is not a wrap-up operation"
+
+
+def test_another_harness_s_call_is_read_as_given():
+    from moxi_usage.allowlist import view
+
+    assert view("codex", "apply_patch", {"command": "x"}) == ("apply_patch", {"command": "x"})
+    assert view("claude", "bash", {"command": "x"}) == ("bash", {"command": "x"})

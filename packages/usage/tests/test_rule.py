@@ -24,9 +24,11 @@ def test_a_rule_with_no_marks_is_no_rule():
 
 def test_a_rule_keeps_marks_wrap_marks_and_the_default():
     found = limits.rule({
+        "plan": "codex",
         "marks": [{"window": "5h", "percent": 90}, {"window": "7d", "pace": 2.8}],
         "wrap_marks": [{"window": "5h", "percent": 92}],
     })
+    assert found.plan == "codex"
     assert found.marks == (LimitMark("5h", 90.0, None), LimitMark("7d", None, 2.8))
     assert found.wrap_marks == (LimitMark("5h", 92.0, None),)
     assert found.when_unknown == "wait"
@@ -115,11 +117,38 @@ def test_a_rule_object_of_good_shape_is_judged_as_its_mapping():
     assert by_rule.reason == "no-reader"
 
 
+def test_a_rule_object_keeps_the_old_positional_fields_and_plan_parity():
+    positional = Rule((LimitMark("5h", 90),), (), "go")
+    assert positional == Rule(marks=(LimitMark("5h", 90),), when_unknown="go")
+    mapped = {"marks": [{"window": "5h", "percent": 90}], "when_unknown": "go"}
+    assert limits.room("codex", positional, now=1.0, pull=False) == limits.room(
+        "codex", mapped, now=1.0, pull=False)
+
+    planned = Rule((LimitMark("5h", 90),), (), "go", "codex")
+    assert limits.room("opencode", planned, now=1.0, pull=False) == limits.room(
+        "opencode", {**mapped, "plan": "codex"}, now=1.0, pull=False)
+
+
 def test_an_unknown_field_is_named():
     with pytest.raises(RuleError, match="spend"):
         limits.rule({"spend": 1})
     with pytest.raises(RuleError, match="marks\\[0\\].note"):
         limits.rule({"marks": [{"window": "5h", "percent": 1, "note": "x"}]})
+
+
+@pytest.mark.parametrize("plan", [None, 1, True, "", "opencode", "missing"])
+def test_plan_names_a_harness_whose_limits_usage_reads(plan):
+    with pytest.raises(RuleError, match="plan"):
+        limits.rule({"plan": plan})
+
+
+def test_check_rule_checks_the_selected_plan_reader():
+    mark = {"marks": [{"window": "5h", "percent": 90}]}
+    assert limits.check_rule("opencode", {**mark, "plan": "codex"}) == []
+    assert limits.check_rule("opencode", mark) == [
+        "opencode has no reader, so a limit rule cannot be read"]
+    assert limits.check_rule("opencode", {**mark, "plan": "grok"}) == [
+        "grok's reader does not give 5h"]
 
 
 @pytest.mark.parametrize("value", ["later", "", 1, True])

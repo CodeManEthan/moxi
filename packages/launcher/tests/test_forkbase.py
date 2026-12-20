@@ -17,7 +17,7 @@ from moxi import times as moxi_times
 from moxi_dev.testing import assert_no_raw_times, time_settings
 
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, cli, forkbase, live, presets, queue, queue_store,
+from moxi_launcher import (api, catalog, cli, forkbase, live, presets, queue, queue_store,
                            rotation, store, targets, tick, wrapup)
 from moxi_launcher import brief as brief_result
 
@@ -81,9 +81,11 @@ class World:
 
     def write(self, *, table: str | None = None, max_running: int = 20,
               accepts: tuple[str, ...] = ("check", "build"), extra: str = "",
-              wall_clock_s: int | None = None, account: str | None = None) -> None:
+              wall_clock_s: int | None = None, account: str | None = None,
+              preset: str | None = None) -> None:
         text = (f"[rotation.c1]\nharness = \"claude\"\nmax_running = {max_running}\n"
                 f"accepts = {_toml(list(accepts))}\n"
+                + (f"preset = \"{preset}\"\n" if preset else "")
                 + (f"wall_clock_s = {wall_clock_s}\n" if wall_clock_s is not None else "")
                 + (f"usage_account = \"{account}\"\n" if account else "")
                 + (self.table() if table is None else table) + extra)
@@ -130,7 +132,7 @@ def reads(kind: str | None, age_s: float | None = None):
 
 
 class Room:
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
         return {"has_room": True, "wrap": False, "reason": "room", "why": "room"}
 
     def check_rule(self, harness, rule):
@@ -224,7 +226,7 @@ def launch_row(request_id: str) -> store.LaunchRow:
 
 
 def assert_queue_marks(row: store.LaunchRow, job: queue_store.Job, run_) -> None:
-    """The run was given the 1x notice and the 1.5x queue stop, whose way out is the
+    """The run was given the queue marks, whose way out is the
     queue and whose hand-off file is the run's own."""
     assert (row.values["warn_at"], row.values["stop_at"]) == ("1x", "1.5x")
     assert run_["marks"] == {"warn_at": "1x", "stop_at": "1.5x"}
@@ -260,6 +262,39 @@ def asked() -> list[queue_store.Demand]:
         conn.close()
 
 
+def make_version_11(conn) -> None:
+    """Put the current test log's two base tables back in their version 11 shape."""
+    conn.executescript("""
+        CREATE TABLE queue_bases_old (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, entry TEXT NOT NULL, work TEXT NOT NULL,
+          common_dir TEXT NOT NULL, generation TEXT NOT NULL, oid TEXT NOT NULL,
+          inputs_digest TEXT NOT NULL, rows_digest TEXT NOT NULL, cause TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN
+            ('building','ready','failed','expired','displaced')),
+          why TEXT, job_seq INTEGER, job_id TEXT, request_id TEXT, session_id TEXT,
+          started_at TEXT NOT NULL, ended_at TEXT
+        );
+        INSERT INTO queue_bases_old
+          SELECT id, entry, work, common_dir, generation, oid, inputs_digest, rows_digest,
+            cause, state, why, job_seq, job_id, request_id, session_id, started_at, ended_at
+          FROM queue_bases ORDER BY id;
+        DROP TABLE queue_bases;
+        ALTER TABLE queue_bases_old RENAME TO queue_bases;
+        CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
+        CREATE TABLE queue_base_demand_old (
+          entry TEXT NOT NULL, work TEXT NOT NULL, common_dir TEXT NOT NULL,
+          cause TEXT NOT NULL, job_id TEXT, notify TEXT, at TEXT NOT NULL,
+          PRIMARY KEY (entry, work, common_dir)
+        );
+        INSERT INTO queue_base_demand_old
+          SELECT entry, work, common_dir, cause, job_id, notify, at
+          FROM queue_base_demand;
+        DROP TABLE queue_base_demand;
+        ALTER TABLE queue_base_demand_old RENAME TO queue_base_demand;
+        PRAGMA user_version = 11;
+    """)
+
+
 # -- the table's checks --------------------------------------------------------------------
 
 
@@ -275,7 +310,7 @@ def test_a_table_reads_with_its_defaults(world):
     found = presets.read()
     item = rotation.entries(found)[0]
     base = item.fork_base_for("check")
-    assert base.builds_per_day == 8
+    assert base.model is None and base.builds_per_day == 8
     assert set(base.as_json()) == set(rotation.FORK_BASE_KEYS)
     assert rotation.check_entry(item, found) == []
 
@@ -372,6 +407,231 @@ def test_one_table_per_repository_and_work(world):
     found = presets.read()
     codes = [p.code for p in rotation.check_entry(rotation.entries(found)[0], found)]
     assert codes == ["fork-base-twice"]
+
+
+def test_one_repository_and_work_takes_one_table_per_model(world):
+    world.write(table=world.table(model="opus") + world.table(model="sonnet"))
+    found = presets.read()
+    item = rotation.entries(found)[0]
+    assert rotation.check_entry(item, found) == []
+    assert [table.as_json()["model"] for table in item.fork_bases] == ["opus", "sonnet"]
+
+    for tables in ((world.table(model="opus") + world.table(model="opus")),
+                   (world.table() + world.table()),
+                   (world.table() + world.table(model=""))):
+        world.write(table=tables)
+        problems = rotation.check_entry(rotation.entries(presets.read())[0], presets.read())
+        assert [(problem.key, problem.code) for problem in problems] == [
+            ("fork_base[1].model", "fork-base-twice")]
+
+
+def test_a_table_model_is_checked_as_a_launch_model(world):
+    world.write(table=world.table(model=1))
+    [problem] = rotation.check_entry(rotation.entries(presets.read())[0], presets.read())
+    with pytest.raises(catalog.BadValue) as caught:
+        catalog.row("claude", "model").check(1)
+    assert (problem.key, problem.code, problem.problem, problem.hint) == (
+        "fork_base[0].model", caught.value.code, caught.value.problem, caught.value.hint)
+
+
+def test_a_model_table_builds_on_that_model_and_two_models_keep_separate_bases(
+        world, monkeypatch):
+    world.write(table=world.table(model="opus") + world.table(model="sonnet"))
+    world.add("opus-ask", model="opus")
+    world.add("sonnet-ask", model="sonnet")
+    done = run()
+    first_job = base_job()
+    assert f"made base job {first_job.job_id} for c1/check model opus (first)" in done.lines
+    assert first_job.settings["model"] == "opus"
+    assert [(base.model, base.state) for base in builds()] == [("opus", "building")]
+    assert [(demand.model, demand.cause) for demand in asked()] == [("sonnet", "first")]
+
+    finish(first_job)
+    run(T0 + timedelta(seconds=60))
+    second_job = base_job()
+    assert second_job.job_id != first_job.job_id and second_job.settings["model"] == "sonnet"
+    finish(second_job)
+    run(T0 + timedelta(seconds=120))
+    assert [(base.model, base.state) for base in builds()] == [
+        ("opus", "ready"), ("sonnet", "ready")]
+
+    monkeypatch.setattr(api, "reuse_mismatch", lambda request, request_id, env=None: ())
+    monkeypatch.setattr(api, "_mismatches",
+                        lambda request, resolved, parent_request_id, env=None: ())
+    world.add("opus-fork", model="opus")
+    world.add("sonnet-fork", model="sonnet")
+    run(T0 + timedelta(seconds=180))
+    by_model = {base.model: base for base in builds()}
+    opus_run = find("opus-fork").last_run
+    sonnet_run = find("sonnet-fork").last_run
+    assert opus_run["fork_base"] is not None, opus_run.get("fresh_because")
+    assert sonnet_run["fork_base"] is not None, sonnet_run
+    assert opus_run["fork_base"]["base"] == by_model["opus"].id
+    assert sonnet_run["fork_base"]["base"] == by_model["sonnet"].id
+
+
+@pytest.mark.parametrize("models", [(None, "opus"), ("opus", None)])
+def test_the_first_of_a_no_model_and_default_model_pair_serves_the_jobs(world, models):
+    project = '\n[project.p]\nharness = "claude"\nmodel = "opus"\n'
+    tables = [world.table() if model is None else world.table(model=model)
+              for model in models]
+    world.write(table="".join(tables), preset="project.p", extra=project)
+    world.add("ask")
+    run()
+    [base] = builds()
+    assert base.model == (models[0] or "")
+    assert base_job().settings.get("model") == models[0]
+    assert asked() == []
+
+
+def test_a_job_in_another_repository_names_the_repository_not_the_model(world):
+    other = world.root / "other"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    (other / "x.md").write_text("x\n")
+    git(other, "add", ".")
+    git(other, "commit", "-q", "-m", "one")
+    world.write(table=world.table(model="opus") + world.table(model="sonnet"))
+    queue.add(queue.Asked(brief_file=str(world.job_brief), job_id="away",
+                          harness="claude", cwd=str(other), caller_cwd=str(world.root),
+                          work="check", model="opus"))
+    run()
+    assert find("away").last_run["fresh_because"] == ["another repository"]
+    assert builds() == [] and asked() == []
+
+
+def two_models_built(world, monkeypatch, *, ready: int) -> queue_store.Job:
+    """Tables for opus and sonnet, the first `ready` of their bases ready, no ordinary job
+    left running. Returns the last base job."""
+    monkeypatch.setattr(api, "reuse_mismatch", lambda request, request_id, env=None: ())
+    monkeypatch.setattr(api, "_mismatches",
+                        lambda request, resolved, parent_request_id, env=None: ())
+    world.write(table=world.table(model="opus") + world.table(model="sonnet"))
+    for model in ("opus", "sonnet"):
+        world.add(f"{model}-ask", model=model)
+    run()
+    for job_id in ("opus-ask", "sonnet-ask"):
+        finish(find(job_id))
+    finish(base_job())
+    run(T0 + timedelta(seconds=60))
+    if ready == 2:
+        finish(base_job())
+        run(T0 + timedelta(seconds=120))
+    return base_job()
+
+
+def test_a_cold_base_of_one_model_expires_and_the_others_is_forked(world, monkeypatch):
+    two_models_built(world, monkeypatch, ready=2)
+    opus, sonnet = builds()
+    assert [(opus.model, opus.state), (sonnet.model, sonnet.state)] == [
+        ("opus", "ready"), ("sonnet", "ready")]
+    monkeypatch.setattr(forkbase, "cache_clock", by_session({
+        opus.session_id: forkbase.Reading("cold", 400.0),
+        sonnet.session_id: forkbase.Reading("warm", 30.0)}))
+    world.add("opus-next", model="opus")
+    world.add("sonnet-next", model="sonnet")
+    run(T0 + timedelta(seconds=180))
+    states = {base.id: base.state for base in builds()}
+    assert (states[opus.id], states[sonnet.id]) == ("expired", "ready")
+    assert find("opus-next").last_run.get("fork_base") is None
+    assert find("sonnet-next").last_run["fork_base"]["base"] == sonnet.id
+
+
+def test_displacing_the_base_of_one_model_leaves_the_others_ready(world, monkeypatch):
+    building = two_models_built(world, monkeypatch, ready=1)
+    assert building.settings["model"] == "sonnet" and building.state == "running"
+    world.write(table=world.table(model="opus") + world.table(model="sonnet"),
+                max_running=1)
+    world.add("j", model="opus")
+    run(T0 + timedelta(seconds=120))
+    assert [(base.model, base.state) for base in builds()] == [
+        ("opus", "ready"), ("sonnet", "displaced")]
+    assert find("j").last_run["fork_base"]["base"] == builds()[0].id
+    assert [demand.model for demand in asked()] == ["sonnet"]
+
+
+def test_an_alias_table_does_not_match_a_job_naming_a_full_model_id(world):
+    world.write(table=world.table(model="opus"))
+    world.add("full", model="claude-opus-5-5")
+    run()
+    assert find("full").last_run["fresh_because"] == ["model"]
+    assert builds() == [] and asked() == []
+
+
+def test_models_keep_separate_budgets_failures_and_latches(world):
+    world.write(table=world.table(model="opus", builds_per_day=3)
+                + world.table(model="sonnet", builds_per_day=1))
+    conn = store.connect()
+    try:
+        ticking = tick._Tick(conn, env=None, room_api=Room(), teller=None, launch=None,
+                             at=T0)
+        ticking._load_rotation()
+        item = ticking.entries[0]
+        bases = forkbase.Bases(ticking)
+        tables = {table.model: bases.table_now(item, table) for table in item.fork_bases}
+        opus, sonnet = tables["opus"], tables["sonnet"]
+        for n in range(3):
+            _, built_base = bases.make(opus, "retry")
+            queue_store.end_base(conn, built_base.id, "failed", why=f"failure {n}",
+                                 at=store.stamp(T0 + timedelta(seconds=n)))
+        assert bases.blocked(queue_store.bases(conn, opus.key), opus) == "generation latched"
+        assert queue_store.bases(conn, sonnet.key) == []
+        assert bases.blocked([], sonnet) is None
+
+        _, sonnet_base = bases.make(sonnet, "first")
+        queue_store.end_base(conn, sonnet_base.id, "ready", request_id="request",
+                             session_id="session", at=store.stamp(T0))
+        assert bases.blocked(queue_store.bases(conn, sonnet.key), sonnet) \
+            == "builds_per_day spent"
+        assert queue_store.bases(conn, opus.key)[0].state == "failed"
+    finally:
+        conn.close()
+
+
+def test_a_ready_no_model_base_is_forked_after_the_version_12_migration(
+        world, monkeypatch):
+    build = built(world, ids=())
+    assert build.state == "ready" and build.model == ""
+    conn = store.connect()
+    try:
+        make_version_11(conn)
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(api, "reuse_mismatch", lambda request, request_id, env=None: ())
+    monkeypatch.setattr(api, "_mismatches",
+                        lambda request, resolved, parent_request_id, env=None: ())
+    world.add("after-migration")
+    run(T0 + timedelta(seconds=120))
+    assert find("after-migration").last_run["fork_base"]["base"] == build.id
+
+
+def test_a_waiting_base_is_still_checked_against_its_own_table_after_migration(world):
+    world.write()
+    world.add("ask")
+    run()
+    waiting = base_job()
+    conn = store.connect()
+    try:
+        waiting = queue_store.update(
+            conn, waiting.seq, state="waiting", entry=None, request_id=None, place=None,
+            runs=[])
+        make_version_11(conn)
+    finally:
+        conn.close()
+
+    conn = store.connect()
+    try:
+        ticking = tick._Tick(conn, env=None, room_api=Room(), teller=None, launch=None,
+                             at=T0 + timedelta(seconds=60))
+        ticking._load_rotation()
+        migrated = queue_store.get(conn, waiting.seq)
+        assert migrated.state == "waiting"
+        assert forkbase.Bases(ticking).refusal(migrated) is None
+        [base] = builds()
+        assert base.model == "" and base.job_seq == migrated.seq
+    finally:
+        conn.close()
 
 
 def test_a_table_in_each_repository_serves_its_own_jobs(world):
@@ -567,7 +827,7 @@ def test_a_base_job_never_continues(world):
 def test_a_wrap_mark_does_not_put_a_base_build_in_the_failure_wait_or_latch(
         world, monkeypatch):
     class WrapRoom(Room):
-        def room(self, harness, rule):
+        def room(self, harness, rule, *, usage_account=None):
             return {"has_room": True, "wrap": True, "reason": "room",
                     "why": "5h at 85%"}
 
@@ -695,7 +955,7 @@ def test_a_continuation_forks_the_base_again(world):
 
 
 def stopped(job: queue_store.Job, monkeypatch) -> None:
-    """End a job's last run as its 1.5x queue stop leaves it: the brief turn completed,
+    """End a job's last run as its queue stop leaves it: the brief turn completed,
     no hand-off written, and usage reading the stop fired inside the run."""
     run_ = job.last_run
     path = tick.handoff_path(job, run_)
@@ -1158,7 +1418,7 @@ def test_one_free_lane_makes_only_one_of_two_demanded_bases(world):
     conn = store.connect()
     try:
         for work in ("check", "build"):
-            queue_store.demand(conn, ("c1", work, common_dir), "first",
+            queue_store.demand(conn, ("c1", work, common_dir, ""), "first",
                                job=occupant, at=store.stamp(T0))
     finally:
         conn.close()
@@ -1173,14 +1433,14 @@ def test_one_free_lane_makes_only_one_of_two_demanded_bases(world):
 
 
 class NoRoom(Room):
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
         return {"has_room": False, "wrap": False, "reason": "at-mark", "why": "at mark"}
 
 
 def ask(world: World, work: str, job: queue_store.Job, at: datetime) -> None:
     conn = store.connect()
     try:
-        queue_store.demand(conn, ("c1", work, forkbase.common_dir(str(world.repo))),
+        queue_store.demand(conn, ("c1", work, forkbase.common_dir(str(world.repo)), ""),
                            "first", job=job, at=store.stamp(at))
     finally:
         conn.close()
