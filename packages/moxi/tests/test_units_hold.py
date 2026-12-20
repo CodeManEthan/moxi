@@ -6,8 +6,10 @@ import json
 import plistlib
 import subprocess
 
+import pytest
+
 from moxi import units
-from moxi.units import _backend
+from moxi.units import _backend, _state
 from moxi.units._launchd import LaunchdBackend
 from moxi.units._schtasks import SchtasksBackend
 from moxi.units._systemd import SystemdBackend, hold_dropin_name
@@ -144,7 +146,7 @@ def test_launchd_hold_and_release_keep_the_loaded_process_and_digest(tmp_path):
     assert held.ok and released.ok
     assert state.state == "active" and state.pid == 123 and state.held is True
     assert before == during == after
-    assert [call[0] for call in launchctl.calls] == ["disable", "print", "enable"]
+    assert [call[0] for call in launchctl.calls] == ["print", "disable", "print", "enable"]
 
 
 TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
@@ -198,3 +200,182 @@ def test_task_hold_and_release_keep_the_running_task_and_digest():
         ("/change", "/tn", "\\Backup", "/disable"),
         ("/change", "/tn", "\\Backup", "/enable"),
     ]
+
+
+# -- a hold is told apart from a disable a person made ------------------------------------------
+
+class World:
+    """One supervisor with one on/off setting: its ref, its fake and its backend."""
+
+    def __init__(self, system, tmp_path):
+        self.system = system
+        if system == "launchd":
+            self.ref = "com.example.backup"
+            self.plist = tmp_path / f"{self.ref}.plist"
+            self.write_plist()
+            self.fake = Launchctl(self.ref)
+            self.backend = LaunchdBackend(agents=tmp_path, uid=501)
+        else:
+            self.ref = "Backup"
+            self.fake = Tasks()
+            self.backend = SchtasksBackend()
+
+    def write_plist(self, **more):
+        self.plist.write_bytes(plistlib.dumps(
+            {"Label": self.ref, "ProgramArguments": ["/opt/backup"], **more}))
+
+    @property
+    def enabled(self):
+        return not self.fake.disabled if self.system == "launchd" else self.fake.enabled
+
+    def person_sets(self, *, enabled):
+        if self.system == "launchd":
+            self.fake.disabled = not enabled
+        else:
+            self.fake.enabled = enabled
+
+    def hold(self):
+        return units.hold(self.ref, runner=self.fake)
+
+    def release(self):
+        return units.release(self.ref, runner=self.fake)
+
+    def held(self):
+        state, = units.status([], foreign=[self.ref], kinds={self.ref: "daemon"},
+                              runner=self.fake)
+        return state.held
+
+
+@pytest.fixture(params=["launchd", "schtasks"])
+def world(request, tmp_path):
+    found = World(request.param, tmp_path)
+    with _backend.use(found.backend):
+        yield found
+
+
+def test_a_daemon_a_person_disabled_is_not_held_and_release_leaves_it(world):
+    world.person_sets(enabled=False)
+    assert world.held() is False
+    world.fake.calls.clear()
+    released = world.release()
+    assert released.ok and "is not held" in released.lines[0]
+    assert not world.enabled and world.fake.calls == []
+
+
+def test_a_release_with_no_hold_calls_nothing(world):
+    assert world.release().ok
+    assert world.enabled and world.fake.calls == [] and not _state.path().exists()
+
+
+def test_a_daemon_disabled_before_its_hold_stays_disabled_after_release(world):
+    world.person_sets(enabled=False)
+    assert world.hold().ok and world.held() is True
+    assert world.hold().ok and world.held() is True
+    assert world.release().ok
+    assert not world.enabled and world.held() is False and _state.holds() == {}
+
+
+def test_a_second_hold_keeps_what_was_there_before_the_first(world):
+    assert world.hold().ok and world.hold().ok
+    assert world.held() is True and not world.enabled
+    assert world.release().ok
+    assert world.enabled and world.held() is False
+
+
+def test_a_held_daemon_a_person_enabled_is_not_held_and_its_record_goes(world):
+    assert world.hold().ok and len(_state.holds()) == 1
+    world.person_sets(enabled=True)
+    assert world.held() is False and _state.holds() == {}
+    world.person_sets(enabled=False)
+    assert world.held() is False
+    assert world.release().ok and not world.enabled
+
+
+def test_release_drops_the_record_of_a_hold_a_person_ended(world):
+    assert world.hold().ok
+    world.person_sets(enabled=True)
+    assert world.release().ok
+    assert world.enabled and _state.holds() == {}
+
+
+def test_a_hold_the_supervisor_refuses_leaves_no_record(world):
+    def runner(cmd, *, env=None, timeout=None):
+        if "disable" in cmd or "/disable" in cmd:
+            return _ran(cmd, code=5, err="Access is denied.")
+        return world.fake(cmd, env=env, timeout=timeout)
+
+    acted = units.hold(world.ref, runner=runner)
+    assert not acted.ok and "Access is denied." in acted.lines[0]
+    assert world.enabled and world.held() is False and _state.holds() == {}
+
+
+def test_a_hold_is_not_placed_when_the_daemon_cannot_be_read(world):
+    calls = []
+
+    def runner(cmd, *, env=None, timeout=None):
+        calls.append(cmd)
+        return _ran(cmd, code=1, err="no answer")
+
+    acted = units.hold(world.ref, runner=runner)
+    assert not acted.ok and acted.lines[0].endswith("no answer; not held")
+    assert len(calls) == 1 and _state.holds() == {}
+
+
+def test_a_release_the_supervisor_refuses_keeps_the_hold(world):
+    assert world.hold().ok
+    acted = units.release(world.ref, runner=lambda cmd, *, env=None, timeout=None:
+                          _ran(cmd, code=5, err="Access is denied."))
+    assert not acted.ok and world.held() is True
+    assert world.release().ok and world.enabled
+
+
+def test_a_hold_stopped_after_its_disable_reads_held_and_is_released(world):
+    (key,) = _keys_after_hold(world)
+    _state.record_hold(key, disabled=False, placed=False)
+    assert world.held() is True
+    assert world.release().ok and world.enabled and _state.holds() == {}
+
+
+def test_status_leaves_the_record_of_a_hold_being_placed(world):
+    (key,) = _keys_after_hold(world)
+    _state.record_hold(key, disabled=False, placed=False)
+    world.person_sets(enabled=True)
+    assert world.held() is False and set(_state.holds()) == {key}
+
+
+def _keys_after_hold(world):
+    assert world.hold().ok
+    return list(_state.holds())
+
+
+def test_a_plist_disabled_by_its_own_key_is_left_to_it(tmp_path):
+    world = World("launchd", tmp_path)
+    world.write_plist(Disabled=True)
+    with _backend.use(world.backend):
+        assert world.held() is False
+        assert world.hold().ok and world.held() is True
+        assert world.release().ok and world.held() is False
+    assert not any(call[0] in ("enable", "disable") for call in world.fake.calls)
+
+
+def test_holds_and_timers_share_the_record_without_touching_each_other():
+    _state.record("demo", "sweep", "d1")
+    _state.record_hold("launchd:com.example.a", disabled=False, placed=True)
+    _state.record_hold("launchd:com.example.b", disabled=True, placed=True)
+    old = _state.holds()["launchd:com.example.a"]
+    _state.forget_hold("launchd:com.example.a", seen={**old, "placed": False})
+    assert set(_state.holds()) == {"launchd:com.example.a", "launchd:com.example.b"}
+    _state.forget_hold("launchd:com.example.a", seen=old)
+    _state.forget("demo")
+    assert set(_state.holds()) == {"launchd:com.example.b"}
+    assert _state.recorded("demo", "sweep") is None
+    _state.forget_hold("launchd:com.example.b")
+    assert _state.read() == {}
+
+
+def test_a_task_is_one_unit_however_its_ref_is_written():
+    tasks = Tasks()
+    with _backend.use(SchtasksBackend()):
+        assert units.hold("Backup", runner=tasks).ok
+        assert units.release("\\Backup", runner=tasks).ok
+    assert tasks.enabled and _state.holds() == {}

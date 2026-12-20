@@ -60,8 +60,10 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from ..paths import HOME_ENV
+from . import _state
 from ._backend import ApplyIO, ReadError, Rendered, RenderError, Schedule, Spec, UnitRef
 from ._fence import Fence, Ran, default_runner, task_refs_env
+from ._hold import place, settle_hold, take_off
 from ._home import home_tag
 from ._types import (
     TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, SearchPath,
@@ -118,6 +120,15 @@ def _definition_xml(text: str) -> str:
     if namespace == NS:
         ET.register_namespace("", NS)
     return ET.tostring(root, encoding="unicode")
+
+
+def _xml_enabled(root: ET.Element) -> bool:
+    """Whether task XML has the task turned on: its `Settings`' own `Enabled`, on when it
+    names none."""
+    flags = [(setting.text or "").strip().lower() for part in root
+             if _xml_name(part.tag) == "Settings" for setting in part
+             if _xml_name(setting.tag) == "Enabled"]
+    return not any(flag in ("false", "0") for flag in flags)
 
 
 def _xml_name(tag) -> str:
@@ -597,6 +608,7 @@ class SchtasksBackend:
         if marked:
             query = fence.run("/query")
             listed = _listed_tasks(query.stdout) if query.ok else None
+        holds = _state.holds()
         tasks, why = self._read_tasks([u.ids[0] for u in units], fence)
         out = []
         for unit in units:
@@ -605,7 +617,7 @@ class SchtasksBackend:
             if unit.marked:
                 out.append(self._marked_state(unit, listed, query, tasks, info, why))
             else:
-                out.append(self._foreign_state(unit, tasks, info, why))
+                out.append(self._foreign_state(unit, tasks, info, why, holds))
         return out
 
     def _marked_state(self, unit: UnitRef, listed, query, tasks, info, why) -> UnitState:
@@ -646,13 +658,15 @@ class SchtasksBackend:
         return UnitState(state=state, detail=detail, enabled=enabled,
                          log=self.log(unit), **more, **common)
 
-    def _foreign_state(self, unit: UnitRef, tasks, info, why) -> UnitState:
+    def _foreign_state(self, unit: UnitRef, tasks, info, why, holds) -> UnitState:
         """A task outside moxi's folder, from the PowerShell read. Read as a timer (the
         kind with no hint): `State` `Disabled` is `inactive`, any other `active` with the
         raw `State` in `detail` (so a run in progress still shows). `last` holds
         `LastRunTime` and `LastTaskResult` as they came; whether that result is a failure
         is the caller's to judge, and no timer state here is `failed`. Read as a daemon,
-        see `_foreign_daemon_state`. A ref the read doesn't find is `missing`; no
+        see `_foreign_daemon_state`; its `held` is the core's own record of a hold (one of
+        `holds`), true while the task is also disabled, so a task disabled with no record
+        is not held. A ref the read doesn't find is `missing`; no
         PowerShell, or a failed read, `unknown`."""
         common = dict(module=None, name=unit.name, kind=unit.kind, backend=self.name)
         if tasks is None:
@@ -664,7 +678,9 @@ class SchtasksBackend:
         code = info.get("last_result")
         last = {"last_run": info.get("last_run"), "last_result": code}
         if unit.kind == "daemon":
-            return _foreign_daemon_state(info, last, common)
+            read = _foreign_daemon_state(info, last, common)
+            return _replaced(read, held=settle_hold(holds, _hold_key(unit.ids[0]),
+                                                    enabled=read.enabled))
         state = "inactive" if raw == "Disabled" else "active"
         detail = raw if not isinstance(code, int) else f"{raw}, last result 0x{code:08X}"
         return UnitState(state=state, detail=detail, last=last, enabled=raw != "Disabled",
@@ -694,16 +710,21 @@ class SchtasksBackend:
     # -- holding a foreign daemon -----------------------------------------------------------
 
     def hold(self, ref: str, fence: Fence) -> Acted:
-        """Disable the task without ending a run in progress."""
+        """Disable the task without ending a run in progress, and record the hold. What
+        the task is now comes from its XML, which an account may read where PowerShell's
+        task read is denied."""
         task = _path(ref)
-        ran = fence.run("/change", task, "/disable")
-        return Acted(None, ref, "hold", ran.ok, () if ran.ok else (ran.failure(),))
+        root, why = self._read_xml(task, fence)
+        if root is None:
+            return Acted(None, ref, "hold", ok=False, lines=(f"{why}; not held",))
+        return place(ref, _hold_key(task), enabled=_xml_enabled(root),
+                     disable=lambda: fence.run("/change", task, "/disable"))
 
     def release(self, ref: str, fence: Fence) -> Acted:
-        """Enable the task without starting it."""
+        """Enable the task a recorded hold disabled, without starting it."""
         task = _path(ref)
-        ran = fence.run("/change", task, "/enable")
-        return Acted(None, ref, "release", ran.ok, () if ran.ok else (ran.failure(),))
+        return take_off(ref, _hold_key(task),
+                        enable=lambda: fence.run("/change", task, "/enable"))
 
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 
@@ -858,6 +879,16 @@ class SchtasksBackend:
                     found[path.casefold()] = item
         return found, None
 
+    def _read_xml(self, task: str, fence: Fence) -> tuple[ET.Element | None, str | None]:
+        """`task`'s XML as Task Scheduler holds it: `(root, None)`, or `(None, why)`."""
+        ran = fence.run("/query", task, "/xml")
+        if not ran.ok:
+            return None, ran.failure()
+        try:
+            return ET.fromstring(re.sub(r"\A\s*<\?xml[^>]*\?>\s*", "", ran.stdout)), None
+        except ET.ParseError as exc:
+            return None, f"`{ran.command}` printed no XML that parses: {exc}"
+
     def _runtime(self, module: str, name: str) -> tuple[int, float] | None:
         return self._live_file(self.runtime_file(module, name))
 
@@ -987,7 +1018,7 @@ def _foreign_daemon_state(info: dict, last: dict, common: dict) -> UnitState:
     else:
         state, detail = "unknown", f"Task Scheduler reads {raw or 'no state'}"
     return UnitState(state=state, detail=detail, last=last, enabled=enabled, since=since,
-                     held=not enabled, **common)
+                     **common)
 
 
 def _failure(code: int | None) -> bool:
@@ -1023,6 +1054,11 @@ def _unchecked(task: str, why: str | None, verbs: list[str]) -> tuple[str, ...]:
     if "/run" in verbs:
         line += ", so a task that allows parallel instances may now run a second copy"
     return (line,)
+
+
+def _hold_key(task: str) -> str:
+    """The key of `task`'s hold in the core's record; Task Scheduler ignores case."""
+    return f"schtasks:{task.casefold()}"
 
 
 def _path(ref: str) -> str:

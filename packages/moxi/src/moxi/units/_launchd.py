@@ -69,10 +69,12 @@ from pathlib import Path
 
 from ..log import LOG_FILE_ENV
 
+from . import _state
 from ._backend import (
     ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef, listen_address, socket_name)
 from ._fence import Fence, Ran
 from ._fence import argv as _argv
+from ._hold import place, settle_hold, take_off
 from ._home import home_tag
 from ._types import Acted, Definition, SearchPath, UnitChange, UnitState, Wrapped
 
@@ -528,11 +530,14 @@ class LaunchdBackend:
         One state per unit, in the order of `units`. `last` is launchd's own result only,
         `{"status": <last exit status>}` for a timer (None for a daemon and a socket); the
         core adds the gate's run line. A foreign label from `foreign(ref, None)` is read
-        in the same call."""
+        in the same call. A foreign daemon's `held` is the core's own record of a hold,
+        true while the label is also disabled; a label disabled with no record is not
+        held."""
         if not units:
             return []
         from . import write_fix
 
+        holds = _state.holds()
         ran = fence.run("print", self.domain)
         services, disabled = _domain(ran.stdout) if ran.ok else ({}, {})
         out = []
@@ -569,7 +574,9 @@ class LaunchdBackend:
             else:
                 state, detail = "missing", f"no plist at {path}"
             enabled = None if state in ("missing", "unknown") else disabled.get(label, True)
-            held = (not enabled if unit.module is None and unit.kind == "daemon"
+            held = (settle_hold(holds, _hold_key(label),
+                                enabled=_starts(label, disabled, body))
+                    if unit.module is None and unit.kind == "daemon"
                     and enabled is not None else None)
             out.append(UnitState(unit.module, unit.name, unit.kind, self.name, state,
                                  pid=pid, since=since, last=last, detail=detail,
@@ -601,18 +608,24 @@ class LaunchdBackend:
     # -- holding a foreign daemon -----------------------------------------------------------
 
     def hold(self, ref: str, fence: Fence) -> Acted:
-        """Set launchd's disabled override without unloading the running job."""
+        """Set launchd's disabled override without unloading the running job, and record
+        the hold."""
         path = self.plist(ref)
         if not path.is_file():
             return Acted(None, ref, "hold", ok=False,
                          lines=(f"{ref} has no plist at {path}; not held",))
-        ran = fence.run("disable", self.target(ref))
-        return Acted(None, ref, "hold", ran.ok, () if ran.ok else (ran.failure(),))
+        ran = fence.run("print", self.domain)
+        if not ran.ok:
+            return Acted(None, ref, "hold", ok=False,
+                         lines=(ran.failure() + "; not held",))
+        return place(ref, _hold_key(ref),
+                     enabled=_starts(ref, _domain(ran.stdout)[1], _load(path)),
+                     disable=lambda: fence.run("disable", self.target(ref)))
 
     def release(self, ref: str, fence: Fence) -> Acted:
-        """Clear launchd's disabled override without loading the job."""
-        ran = fence.run("enable", self.target(ref))
-        return Acted(None, ref, "release", ran.ok, () if ran.ok else (ran.failure(),))
+        """Clear the disabled override a recorded hold set, without loading the job."""
+        return take_off(ref, _hold_key(ref),
+                        enable=lambda: fence.run("enable", self.target(ref)))
 
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 
@@ -855,6 +868,17 @@ def _domain(text: str) -> tuple[dict[str, tuple[int | None, int | str | None]],
             if found and found["value"] in ("disabled", "enabled", "true", "false"):
                 disabled[found["label"]] = found["value"] in ("enabled", "false")
     return services, disabled
+
+
+def _hold_key(label: str) -> str:
+    """The key of `label`'s hold in the core's record."""
+    return f"launchd:{label}"
+
+
+def _starts(label: str, disabled: Mapping[str, bool], body: Mapping | None) -> bool:
+    """Whether launchd would load `label`: its override when the domain lists one, else
+    whatever the plist's own `Disabled` key says."""
+    return disabled.get(label, not (body and body.get("Disabled") is True))
 
 
 def _started(pid: int) -> float | None:

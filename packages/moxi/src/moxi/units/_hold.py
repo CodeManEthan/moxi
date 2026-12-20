@@ -3,13 +3,24 @@
 `hold(ref)` keeps a changed foreign daemon from starting again while its current process
 continues. `release(ref)` lets later starts use the changed definition. Both take the core
 lock and make every supervisor call through its fence.
+
+A hold is Moxi's own and is told apart from a disable a person made. systemd's is a marked
+drop-in. launchd and Task Scheduler have one on/off setting whoever changes it, so there
+the core records each hold it places, and whether the unit was already disabled before it,
+in `units.json` (`moxi.units._state`): `place`, `take_off` and `settle_hold` keep that
+record for both backends. A daemon reads held while it has a record and is disabled.
+
+A disable a person makes while Moxi's hold is on looks the same as the hold there, so
+`release` undoes it.
 """
 
 from __future__ import annotations
 
-from . import _backend
+from collections.abc import Callable, Mapping
+
+from . import _backend, _state
 from ._apply import core_lock, fence as _fence
-from ._fence import FenceError
+from ._fence import FenceError, Ran
 from ._types import Acted
 
 
@@ -26,7 +37,7 @@ def release(ref: str, *, runner=None) -> Acted:
     """Remove `hold(ref)`, without starting the daemon now.
 
     One `Acted` (act `release`). Releasing a daemon that is not held is successful and
-    changes nothing.
+    changes nothing, and one that was disabled before its hold stays disabled.
     """
     return _change("release", ref, runner)
 
@@ -56,3 +67,64 @@ def _change(act: str, ref: str, runner) -> Acted:
             return change(ref, fence)
         except FenceError as exc:
             return Acted(None, ref, act, ok=False, lines=(f"{ref}: {exc}; not changed",))
+
+
+# -- the record of a hold, for a supervisor with one on/off setting ---------------------------
+
+def place(ref: str, key: str, *, enabled: bool, disable: Callable[[], Ran]) -> Acted:
+    """Hold `ref`, recorded as `key`. `enabled` is the supervisor's setting read just now;
+    `disable` turns it off.
+
+    The record is written before `disable`, so a stop between the two never leaves a
+    disabled unit that no record explains. A unit that is already disabled needs no call.
+    """
+    entry = _state.holds().get(key)
+    if not enabled:
+        # With an entry the hold is already on, and the entry says what was there before it.
+        was_disabled = entry is None or entry.get("disabled") is True
+        _state.record_hold(key, disabled=was_disabled, placed=True)
+        return Acted(None, ref, "hold", ok=True)
+    _state.record_hold(key, disabled=False, placed=False)
+    ran = disable()
+    if not ran.ok:
+        # A call with no exit code (the time limit) may still have disabled the unit.
+        if ran.returncode is not None:
+            _state.forget_hold(key)
+        return Acted(None, ref, "hold", ok=False, lines=(ran.failure(),))
+    _state.record_hold(key, disabled=False, placed=True)
+    return Acted(None, ref, "hold", ok=True)
+
+
+def take_off(ref: str, key: str, *, enable: Callable[[], Ran]) -> Acted:
+    """Take the recorded hold `key` off `ref`; `enable` turns the supervisor's setting on.
+    With no record nothing is called, and a unit disabled before its hold stays so."""
+    entry = _state.holds().get(key)
+    if entry is None:
+        return Acted(None, ref, "release", ok=True, lines=(f"{ref} is not held",))
+    lines: tuple[str, ...] = ()
+    if entry.get("disabled") is True:
+        lines = (f"{ref} was disabled before its hold, and is left as it is",)
+    else:
+        ran = enable()
+        if not ran.ok:
+            return Acted(None, ref, "release", ok=False, lines=(ran.failure(),))
+    _state.forget_hold(key)
+    return Acted(None, ref, "release", ok=True, lines=lines)
+
+
+def settle_hold(entries: Mapping[str, dict], key: str, *, enabled: bool) -> bool:
+    """Whether the daemon recorded as `key` is held, given the supervisor's `enabled`.
+
+    `entries` is `_state.holds()` read before the supervisor was. A unit a person has
+    enabled since its hold is not held, and its entry is dropped, unless a `hold` wrote a
+    new one meanwhile or is placing it now.
+    """
+    entry = entries.get(key)
+    if entry is None:
+        return False
+    if enabled and entry.get("placed") is True:
+        try:
+            _state.forget_hold(key, seen=entry)
+        except OSError:
+            pass  # a status that can't write still reads; the next one drops the entry
+    return not enabled

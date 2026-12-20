@@ -48,7 +48,8 @@ file it did not mark unless told to move it aside (`replace=True`).
     start_in_session(name, argv, env=, cwd=, output=)
                                    one job run once in that session (`SessionJob`)
 
-`plan`, `status`, `definition`, `last_runs` and `wraps` only read and take no lock. `apply`, `remove`,
+`plan`, `status`, `definition`, `last_runs` and `wraps` change no unit and take no core
+lock. `apply`, `remove`,
 the acts, `resume`, `hold`, `release`, `wrap` and `unwrap` take the core lock with
 `nested=True`, so a module
 or services may call them alone and the settle step calls them under its install. To plan

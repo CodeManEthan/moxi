@@ -211,8 +211,9 @@ class UnitState:
     the failure in `detail`. `since` is a wall-clock time. `log` is the hint for reading
     the unit's output (`journalctl --user -u <unit>`, a log file's path), or None.
     `enabled` is whether it starts at login or on schedule, None when the backend cannot
-    say. `held` is set only for a foreign daemon: whether `moxi.units.hold` keeps its
-    next start from using a changed definition, or None when it cannot be read.
+    say. `held` is set only for a foreign daemon: whether a hold `moxi.units.hold` placed
+    keeps its next start from using a changed definition, or None when it cannot be read.
+    A daemon a person disabled is not held, and neither is one a person enabled since.
     `wrapped` is set only for a foreign timer that a module wrapped.
 
     A daemon with a `socket` has a second state, kind `socket`, under its name, right

@@ -3,7 +3,8 @@
 `status(modules)` reads every declared unit of each module, and every unit carrying its
 mark, in one supervisor call per backend (the backend's `status`, plus one call for the
 units foreign timers trigger), and `status(foreign=[...])` reads foreign units in that
-same call. It only reads, so it takes no lock.
+same call. It changes no unit, so it takes no core lock; the one thing it writes is the
+core's own record of a hold, dropped once a person has enabled the held daemon.
 
 What it gives a unit that has no unit file to read:
 
