@@ -405,7 +405,7 @@ def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any
     The rows hold only the fields another module needs to tie a job to a round's work.
     A job not added for a round's step has None for `round`, `stage` and `step`.
     """
-    fields = ("job_id", "state", "folder", "round", "stage", "step", "ended_at")
+    fields = ("job_id", "state", "work_dir", "round", "stage", "step", "ended_at")
     rows = conn.execute(
         "SELECT job_id, state, cwd, "
         "json_extract(settings_json, '$.round_step.round'), "

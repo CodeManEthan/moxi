@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Interface 7 adds `stage_jobs(ended_since)`: each queue job still open or ended after
-  the given time, with its state, folder, recorded round step and end time as plain
+  the given time, with its state, `work_dir`, recorded round step and end time as plain
   values. It opens the launch log read-only, changes no schema and returns an empty tuple
   without creating a store when no queue exists.
 - The queue reads a round's folder once a tick, not several times for each job. With many

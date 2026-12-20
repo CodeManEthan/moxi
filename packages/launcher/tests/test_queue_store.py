@@ -99,7 +99,7 @@ def test_stage_jobs_reads_every_open_state_and_only_lately_ended_jobs(conn):
 
     assert [row["job_id"] for row in rows] == [job.job_id for job in made] + ["recent"]
     assert rows[0] == {"job_id": "waiting", "state": "waiting",
-                       "folder": "/work/site", "round": "site/fix", "stage": "B2",
+                       "work_dir": "/work/site", "round": "site/fix", "stage": "B2",
                        "step": "build", "ended_at": None}
     assert rows[-1]["ended_at"] == at(3)
 

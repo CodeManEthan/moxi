@@ -42,13 +42,13 @@ def test_stage_jobs_gives_plain_rows_for_open_held_and_recently_ended_jobs():
     rows = api.stage_jobs(SINCE)
 
     assert rows == (
-        {"job_id": "waiting", "state": "waiting", "folder": "/work/waiting",
+        {"job_id": "waiting", "state": "waiting", "work_dir": "/work/waiting",
          "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None},
-        {"job_id": "held", "state": "held", "folder": "/work/held", "round": None,
+        {"job_id": "held", "state": "held", "work_dir": "/work/held", "round": None,
          "stage": None, "step": None, "ended_at": None},
-        {"job_id": "running", "state": "running", "folder": "/work/running",
+        {"job_id": "running", "state": "running", "work_dir": "/work/running",
          "round": "moxi/example", "stage": "B3", "step": "build", "ended_at": None},
-        {"job_id": "recent", "state": "failed", "folder": "/work/recent",
+        {"job_id": "recent", "state": "failed", "work_dir": "/work/recent",
          "round": "moxi/example", "stage": "B3", "step": "build",
          "ended_at": AFTER},
     )

@@ -1510,7 +1510,7 @@ Interface 7 gives another module the queue jobs that may still hold work.
 ISO 8601 time, in added order. `ended_since` takes either `Z` or a numeric UTC offset,
 and fractional seconds are optional. A time without an offset is refused. Every item is
 an ordinary dictionary with `job_id`,
-`state`, `folder`, `round`, `stage`, `step` and `ended_at`. `round`, `stage` and `step`
+`state`, `work_dir`, `round`, `stage`, `step` and `ended_at`. `round`, `stage` and `step`
 are None when the job records no round step. `ended_at` is None for an open job. Open
 means every state other than `done`, `failed` and `removed`, including `waiting`, `held`,
 `launching`, `running` and `continuing`.

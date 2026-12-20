@@ -2163,7 +2163,7 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     `ended_since` is ISO 8601 text with `Z` or a numeric UTC offset; fractional seconds
     are optional. A time without an offset is refused.
 
-    Each dictionary holds `job_id`, `state`, `folder`, `round`, `stage`, `step` and
+    Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step` and
     `ended_at`. The last four are None where the job records no round step or has not
     ended. Times are UTC ISO 8601 text as the queue stores them. Jobs stay in added
     order.
