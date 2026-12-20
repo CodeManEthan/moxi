@@ -10,9 +10,6 @@
   harness reads, such as a `.claude/settings.json` with a `defaultMode` or Grok's own
   `config.toml` with a `permission_mode`, would change its permission mode; `--off-posture`
   allows it.
-  allows it. A launch is refused (`guard-missed`) when a mode or an allow rule of yours lets
-  calls that a guard covers run without asking, and a guard that misses calls Grok never asks
-  about is named in a warning.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may
