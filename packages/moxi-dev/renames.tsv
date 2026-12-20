@@ -8632,12 +8632,16 @@ connector	packages/connector/src/moxi_connector/startup.py	session_state = "refu
 connector	packages/connector/tests/test_startup.py	assert [r["session"] for r in logged] == ["recorded", "refused"]	keep	refused	refused
 connector	packages/connector/tests/test_startup.py	assert ctx.fields["session"] == "refused"	keep	refused	refused
 connector	packages/connector/tests/test_startup.py	gate.set()	keep	set	set
+comms	packages/comms/src/moxi_comms/chat_address.py	"lost": None, "kept": None, "refused": None, "alert": None, "alerted": []}	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	"refused": None, "alert": None, "alerted": []}	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	* `stale`, null, or `{"at": ..., "reason": ...}` once a ring found the session gone;	keep	stale	stale
 comms	packages/comms/src/moxi_comms/chat_address.py	doc["refused"] = None	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	doc["refused"] = gone	keep	refused	refused
+comms	packages/comms/src/moxi_comms/chat_address.py	doc["refused"] = {"session": old.get("session"),	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	given and clears `stale`; an id for another session also sets `changed_at`. When the file	keep	stale	stale
 comms	packages/comms/src/moxi_comms/chat_address.py	ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale")	keep	stale	stale
+comms	packages/comms/src/moxi_comms/chat_address.py	if same_session((doc.get("refused") or {}).get("session"), doc.get("session")):	keep	refused	refused
+comms	packages/comms/src/moxi_comms/chat_address.py	if stale and not doc["refused"]:            # a file from before `refused`	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	kept, refused = doc["kept"], doc["refused"]	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	one that hasn't yet; `refused`, the last id refused as archived or not found; `alert`,	keep	refused	refused
 comms	packages/comms/src/moxi_comms/chat_address.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok

@@ -307,6 +307,77 @@ def test_the_line_a_chat_gets_in_each_state(steps, said):
     assert not address.SESSION_ID.search(line)
 
 
+# --------------------------------------------------------------------------- startup's word
+
+LEGACY = {"identity": ME, "session": A, "at": "x", "changed_at": "x", "stale": None,
+          **address.RING_DEFAULTS}
+LEGACY_STALE = {**LEGACY, "stale": {"at": "x", "reason": "archived"}}
+
+
+@pytest.mark.parametrize(("before", "given", "word"), [
+    ((), A, "not-tested"),
+    ((A,), A, "not-tested"),
+    (WORKING, A, "works"),
+    (WORKING, B, "not-tested"),
+    ((*WORKING, BAD_A), A, "not-tested"),                    # its last ring wasn't accepted
+    ((*WORKING, BAD_A, OK_A), A, "works"),
+    ((*WORKING, BAD_A, BAD_A, BAD_A), A, "not-tested"),
+    # no claude command: nothing can ring any id, a new one included
+    ((*WORKING, False), A, "no-command"),
+    ((*WORKING, False), B, "no-command"),
+    ((*WORKING, B, False), A, "no-command"),
+    ((A, False), A, "no-command"),
+    ((A, DEAD_A), A, "no-command"),
+    ((A, DEAD_A), B, "no-command"),
+    ((*WORKING, False, True), A, "works"),
+    ((A, False, True), A, "not-tested"),
+    ((A, DEAD_A, OK_A), A, "works"),
+    ((A, GONE_A, A, False), A, "refused-before"),            # the chat can give its own id
+    # refused, whatever took its place, until a ring to it is accepted
+    ((A, GONE_A), A, "refused-before"),
+    ((A, GONE_A, A), A, "refused-before"),
+    ((A, GONE_A), B, "not-tested"),
+    ((A, GONE_A, B), A, "refused-before"),
+    ((A, GONE_A, A, BAD_A), A, "refused-before"),
+    ((A, GONE_A, A, OK_A), A, "works"),
+    ((*WORKING, GONE_A), A, "refused-before"),
+    ((*WORKING, B, GONE_B), B, "refused-before"),
+    ((*WORKING, B, GONE_B, B, OK_B), B, "works"),
+    # the kept id keeps its own last end
+    ((*WORKING, B), A, "works"),
+    ((*WORKING, B, GONE_B), A, "works"),
+    ((*WORKING, BAD_A, B), A, "not-tested"),
+    ((*WORKING, BAD_A, B, OK_A), A, "works"),
+    ((*WORKING, B, BAD_A), A, "not-tested"),
+    ((*WORKING, B, GONE_A), A, "refused-before"),
+])
+def test_startups_word_for_an_id(before, given, word):
+    other_form = "cse_" + given.partition("_")[2]
+    old = after(*before)
+    for same in (given, other_form):
+        assert address.startup_word(after(*before, same), state(old)) == word
+        address.address_path().unlink(missing_ok=True)
+        if old is not None:
+            address.update(lambda _: old)
+        assert address.record_session(ME, same) == word
+        assert address.read()["session"] == same
+
+
+@pytest.mark.parametrize(("doc", "before", "given", "word"), [
+    (LEGACY, (), A, "not-tested"),
+    (LEGACY, (A,), A, "not-tested"),                         # still so at the second call
+    (LEGACY, (BAD_A,), A, "not-tested"),
+    (LEGACY, (OK_A,), A, "works"),
+    (LEGACY, (B, GONE_B), A, "not-tested"),
+    (LEGACY_STALE, (), A, "refused-before"),
+    (LEGACY_STALE, (A,), A, "refused-before"),
+    (LEGACY_STALE, (B,), A, "refused-before"),
+    (LEGACY_STALE, (), B, "not-tested"),
+])
+def test_startups_word_from_a_file_older_than_the_state(doc, before, given, word):
+    assert address.startup_word(after(*before, given, doc=dict(doc))) == word
+
+
 # --------------------------------------------------------------------------- the status row
 
 def test_the_status_row_says_when_and_never_shows_the_id():
@@ -363,6 +434,44 @@ def test_under_interface_3_the_provider_takes_the_session_and_gives_its_note():
     rows = {r.name: r for r in provider.status()}
     assert rows["chat address"].level == "ok"
     assert A not in rows["chat address"].text
+
+
+@needs_3
+@pytest.mark.parametrize("rings", [True, False])
+def test_startup_is_told_the_word_while_ringing_is_on_and_nothing_is_rung(rings, monkeypatch):
+    words = getattr(_host.api, "SESSION_WORDS", None)
+    if words is None:
+        pytest.skip("the connector module has no SESSION_WORDS")
+    ran = []
+    monkeypatch.setattr(connector.ring_mod, "ring_chat", lambda **kw: ran.append(kw))
+    comms, provider = connector.build(_host.api, make_link=fake_link)
+    comms.config = SimpleNamespace(identity=ME, ring_chat=rings)
+    comms.env = dict(os.environ)
+    said = [provider.on_chat_session(A)]
+    address.update(lambda old: after(OK_A, doc=old))
+    said.append(provider.on_chat_session(A))
+    address.update(lambda old: after(GONE_A, doc=old))
+    said.append(provider.on_chat_session(A))
+    address.update(lambda old: after(DEAD_A, doc=old))
+    said.append(provider.on_chat_session(B))
+    assert said == (["not-tested", "works", "refused-before", "no-command"] if rings
+                    else [None] * 4)
+    assert set(said) <= {*words, None}
+    assert address.read()["session"] == B and address.read()["attempt"] is None
+    assert ran == []
+
+
+@needs_3
+def test_a_connector_without_the_words_gets_no_answer_and_the_id_is_kept():
+    api = _host.api
+    older = SimpleNamespace(**{n: getattr(api, n) for n in (
+        "Gate", "NOTE_MAX_CHARS", "Provider", "Reading", "Result", "Section", "StatusRow",
+        "Tool")})
+    comms, provider = connector.build(older, make_link=fake_link)
+    comms.config = SimpleNamespace(identity=ME, ring_chat=True)
+    comms.env = dict(os.environ)
+    assert provider.on_chat_session(A) is None
+    assert address.read()["session"] == A
 
 
 def test_under_interface_2_the_provider_takes_no_session_and_gives_no_note():
