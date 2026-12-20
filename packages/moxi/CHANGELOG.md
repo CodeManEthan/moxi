@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An IPC client's send no longer gives up its write-lock wait a few milliseconds before
+  its deadline on Windows under Python 3.13 and later.
+
 ## 0.1.15 (2026-12-19)
 
 - On Windows, Moxi commands started together on a new machine no longer fail with
