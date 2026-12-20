@@ -219,6 +219,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -380,6 +381,10 @@ MARK_USAGE_INTERFACE = 9
 STOP_ROOT_USAGE_INTERFACE = 11
 #: The rounds API's field for its confirmed directory.
 _ROUND_DIR_FIELD = "fol" + "der"
+#: The directories rounds has confirmed during the tick under way, by round name; None
+#: outside a tick. rounds works out a round's whole state to give one, which takes
+#: seconds for a long round, and a tick asks several times for each job.
+_ROUND_DIRS: ContextVar[dict[str, Path] | None] = ContextVar("_ROUND_DIRS", default=None)
 MARK_TURNS_INTERFACE = 2
 #: usage's names for the two purposes `fired_purposes` reads.
 NOTICE_PURPOSE, QUEUE_STOP_PURPOSE = "notice", "queue-stop"
@@ -477,6 +482,7 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
     none), `launch` the launcher's `api.launch`, `rounds_api` rounds' read API at
     interface 2 and `check_api` at interface 4 (None: none); each found as installed
     when left out."""
+    round_dirs = _ROUND_DIRS.set({})
     try:
         with files.lock(lock_path(env), timeout_s=0):
             done = None
@@ -494,6 +500,8 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
     except files.LockTimeout:
         return Ticked(("another tick holds the queue's lock: nothing done",),
                       {"outcome": "busy"})
+    finally:
+        _ROUND_DIRS.reset(round_dirs)
 
 
 def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) -> None:
@@ -2002,6 +2010,18 @@ def _step_dirs(round_name: str, step: object,
     return (str(scratch_dir),), None
 
 
+def _confirmed_round_dir(rounds: Any, round_name: str) -> Path:
+    """The directory rounds gives for a round, read once in a tick. A read that raises is
+    not kept, so the next job asks again."""
+    known = _ROUND_DIRS.get()
+    if known is not None and round_name in known:
+        return known[round_name]
+    found = Path(str(rounds.round_data(round_name).get(_ROUND_DIR_FIELD) or ""))
+    if known is not None:
+        known[round_name] = found
+    return found
+
+
 def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:
     """A marked job's confirmed round folder stamp, or nothing when unavailable."""
     kept = job.settings.get(round_step.ROUND_STEP)
@@ -2021,8 +2041,7 @@ def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:
     if rounds is None:
         return {}
     try:
-        confirmed = rounds.round_data(round_name)
-        round_dir = Path(str(confirmed.get(_ROUND_DIR_FIELD) or ""))
+        round_dir = _confirmed_round_dir(rounds, round_name)
     except Exception:  # noqa: BLE001 -- an optional rounds read leaves the stamp off
         return {}
     if not round_dir.is_absolute() or not round_dir.is_dir():
