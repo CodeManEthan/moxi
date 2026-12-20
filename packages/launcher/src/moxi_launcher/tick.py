@@ -673,9 +673,9 @@ class _Tick:
                                    expect=("launching", "running"),
                                    request_id=request_id)
             else:
-                self._fail(job, row.reason or "failed", f"its launch failed: "
-                           f"{row.reason or 'failed'}", expect=("launching", "running"),
-                           request_id=request_id)
+                self._fail(job, row.reason or "failed",
+                           _launch_failed_words(self.conn, request_id, row.reason),
+                           expect=("launching", "running"), request_id=request_id)
             return
         if job.state == "launching":
             job = queue_store.update(self.conn, job.seq, expect=("launching",),
@@ -1686,9 +1686,9 @@ class _Tick:
         if result.state == "failed":
             self._finish_usage(job, "launch-failed",
                                session_id=getattr(result, "session_id", None))
-            self._fail(job, result.reason or "failed", "its launch failed: "
-                       f"{result.reason or 'failed'}", expect=("launching",),
-                       request_id=request_id)
+            self._fail(job, result.reason or "failed",
+                       _launch_failed_words(self.conn, request_id, result.reason, result),
+                       expect=("launching",), request_id=request_id)
             return None
         session_id = getattr(result, "session_id", None)
         if session_id:
@@ -1769,7 +1769,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
     a marked round job also carries its confirmed round directory as usage's stop root;
     an unmarked one carries none of them. Every headless run, marked or not, carries its
-    job id (`queue_job`), which stamps its session for the queue-foreground guard. A
+    job id (`queue_job`), which stamps its session for the queue-foreground guard, and
+    every run on any target is marked as the queue's (`queued`). A
     round step job with no model of its own runs on its tier's model for the entry's
     harness, and its row records its mark. A round job on a harness whose catalog
     names a `reach` row also carries its scratch folder (`queue_dirs`): its stage's
@@ -1829,11 +1830,33 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         context_handoff=CONTEXT_HANDOFF if marked else None,
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
+        queued=True,
         stamps=stamps,
         round_step=found.get(round_step.ROUND_STEP),
         rotation_account=item.usage_account, selected_account=selected,
         account_choice=choice,
         queue_dirs=queue_dirs, queue_dirs_line=queue_dirs_line)
+
+
+def _launch_failed_words(conn, request_id: str, reason: str | None,
+                         result: Any = None) -> str:
+    """What a job whose launch ended `failed` is told: the reason and the launch's own
+    words. `result` is the launch just made, whose line carries them; without one, or for
+    a request id launched before, they are the stored ones: the newest `start-failed`
+    event's, and what came of ending its session at a startup screen (`screen-ended`). A
+    row with neither gives the reason alone."""
+    reason = reason or "failed"
+    detail = ""
+    if result is not None and not getattr(result, "duplicate", False):
+        detail = (getattr(result, "line", "") or "").removeprefix(
+            f"launch {request_id} failed: ")
+    if not detail:
+        failed = store.last_event(conn, request_id, "start-failed")
+        ended = store.last_event(conn, request_id, targets.SCREEN_ENDED)
+        detail = "; ".join(str(words) for words in (
+            failed.detail.get("why") if failed is not None else None,
+            ended.detail.get("outcome_why") if ended is not None else None) if words)
+    return f"its launch failed: {reason}" + (f": {detail}" if detail else "")
 
 
 def _run_account_choice(run: Mapping[str, object] | None, harness: str, *,

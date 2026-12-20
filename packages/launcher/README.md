@@ -457,7 +457,7 @@ trust screen does not show. A Muse slot launch likewise passes its per-run works
 trust flag, so Muse's trust screen does not show and no saved trust choice is written.
 An Antigravity slot launch watches for agy's folder-trust screen but never answers it.
 If it appears, the launch ends `failed`, `screen-not-answered`, with the session left in
-its slot for you to attach and answer. Every Antigravity slot launch now waits up to
+its slot for you to attach and answer (unless the run queue made the launch, below). Every Antigravity slot launch now waits up to
 `startup.wait_s` when the screen does not appear, then ends `started`, `ready-unknown`.
 
 Three more Claude Code screens are on the watch with no setting, and the launcher never
@@ -475,12 +475,29 @@ reason `ready-unknown`: attach to the slot to see it. A launch of a new session 
 launch or a resume) that finds a screen it won't answer, or no ready in time (`no-ready`),
 ends `failed`, exit 1, naming the slot. The `no-ready` line names both causes a launch
 can't tell apart: a screen the launcher doesn't know, and a session turns isn't running
-in. The session is never stopped: it stays in its slot for you to attach to. A relaunch
+in. Unless the run queue made the launch, the session is never stopped: it stays in its slot
+for you to attach to. A relaunch
 has already exited the session it replaces, so the same
 findings only flag it: its row stays `started` with a `flagged` event, a self relaunch's
 run ends `first-turn-not-sent` (its handoff is not sent), a director's ends `relaunched`
 with the finding as its word, and either tells the directors. A relaunch fails only when
 its new session is not running.
+
+A slot launch the run queue made is not left at a startup screen, since its job has failed
+by then and a session revived by hand would run outside the queue:
+
+- With `startup.trust_dialog` off, a Claude launch reads Claude Code's own config before it
+  takes a slot. When nothing there trusts the folder, a folder above it, or a linked
+  worktree's main checkout, the launch ends `failed`, `folder-untrusted`, exit 3, and no
+  slot is taken. Its line names the folder, the file and the fix. A config that can't be
+  read refuses nothing.
+- A launch that fails while one of the screens above shows, at the watch or at the end of
+  the ready wait, has its session ended, whoever is attached, so the slot takes the next
+  launch. Its line says whether the session was ended, and `moxi launcher exits` lists the
+  end. One that ends `no-ready` with none of those screens showing keeps its session and
+  its slot.
+
+The job's failure notice carries the same words.
 
 **Codex folder trust.** Every Codex launch, interactive, under turns' host or headless,
 passes its folder's trust level itself, so Codex neither asks nor writes a `[projects]`
@@ -3699,6 +3716,8 @@ Set with `moxi config set launcher <key> <value>`:
   `startup.trust_dialog` on, a slot launch also marks its folder's git root trusted in
   `~/.claude.json` before the session starts. The launcher presses a key only on a screen
   it has just seen; a screen whose setting is off fails the launch `screen-not-answered`.
+  With `startup.trust_dialog` off, a slot launch the run queue made is refused before it
+  takes a slot, `folder-untrusted`, when Claude Code does not trust its folder.
 - `startup.bypass_warning` (off): whether a slot launch accepts Claude Code's
   bypass-permissions warning when the per-launch key did not keep it away. Claude Code then
   writes `skipDangerousModePermissionPrompt: true` into `~/.claude/settings.json`, which

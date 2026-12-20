@@ -30,6 +30,15 @@ gets this far, so it writes nothing.
 
 `seed` returns a `Seeded`: the folder, the file, and one of `already`, `seeded`,
 `seed-refused(<why>)` or `home-dir`. The caller records it as a `trust-seed` event.
+
+`read_trust` writes nothing: it says whether the same file already trusts a launch's
+folder, for a launch the run queue made with `startup.trust_dialog` off, which is refused
+before it takes a slot when it does not. Only `untrusted` refuses, so the read leans to
+`trusted`: an entry that trusts the launch folder, any folder above it, or, in a linked
+git worktree, the main checkout (whose trust Claude Code carries to its worktrees) or any
+folder above that, counts. A file that can't be read or has another shape, or git giving
+no answer about a folder no entry trusts, is `unknown`. A folder wrongly read as trusted
+only lets the trust screen show, and the startup watch finds it there.
 """
 
 from __future__ import annotations
@@ -39,9 +48,11 @@ import os
 import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 
 from moxi import files, harnesses as harness_table, paths
+
+from . import folder_trust
 
 #: The `events` kind of a seed's outcome.
 EVENT = "trust-seed"
@@ -54,6 +65,14 @@ HOME_DIR = "home-dir"
 REFUSED = "seed-refused({why})"
 #: The file Claude Code keeps folder trust in, in its config folder or the home folder.
 CONFIG_FILE = ".claude.json"
+#: The `events` kind of what `read_trust` found.
+CHECK_EVENT = "trust-check"
+#: What `read_trust` says of a folder.
+TRUSTED = "trusted"
+UNTRUSTED = "untrusted"
+UNKNOWN = "unknown"
+#: Why a home folder no entry trusts is `untrusted`.
+HOME_WHY = "Claude Code keeps trust of the home folder for one session only"
 #: How long the git root is waited for, in seconds.
 GIT_WAIT_S = 5.0
 
@@ -73,6 +92,22 @@ class Seeded:
 
     def detail(self) -> dict:
         return {"folder": self.root_dir, "file": self.file, "outcome": self.outcome}
+
+
+@dataclass(frozen=True)
+class TrustRead:
+    """Whether Claude Code already trusts a launch's folder: the `verdict` (`trusted`,
+    `untrusted` or `unknown`), the folder the seed would key (`root_dir`), the file read
+    (`file`) and why."""
+
+    verdict: str
+    root_dir: str
+    file: str
+    why: str
+
+    def detail(self) -> dict:
+        return {"folder": self.root_dir, "file": self.file, "verdict": self.verdict,
+                "why": self.why}
 
 
 class _Changed(Exception):
@@ -152,6 +187,70 @@ def seed(cwd: str | os.PathLike, env: Mapping[str, str], *,
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+def read_trust(cwd: str | os.PathLike, env: Mapping[str, str], *,
+               is_windows: bool = os.name == "nt") -> TrustRead:
+    """Whether Claude Code's config file already trusts `cwd` for a session with
+    environment `env`; see the module's text for the rule. Writes nothing."""
+    root = trust_root(cwd)
+    path = config_file(env)
+
+    def read(verdict: str, why: str) -> TrustRead:
+        return TrustRead(verdict, str(root), str(path), why)
+
+    try:
+        doc = json.loads(path.read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return read(UNTRUSTED, "no such file")
+    except OSError as exc:
+        return read(UNKNOWN, f"unreadable: {type(exc).__name__}")
+    except ValueError:
+        return read(UNKNOWN, "not JSON")
+    if not isinstance(doc, dict):
+        return read(UNKNOWN, "top level is not an object")
+    projects = doc.get("projects", {})
+    if not isinstance(projects, dict):
+        return read(UNKNOWN, "projects is not an object")
+    trusting = [key for key, entry in projects.items()
+                if isinstance(entry, dict) and entry.get(KEY) is True]
+
+    def entry_for(folder: str) -> str | None:
+        kind = PureWindowsPath if is_windows else PurePath
+        above = [str(part) for form in folder_trust._forms(folder)
+                 for part in (kind(form), *kind(form).parents)]
+        return next((key for key in trusting for part in above
+                     if folder_trust._same(key, part, is_windows=is_windows)), None)
+
+    # The root is `cwd` or above it, but for a `cwd` reached through a symlink.
+    found = entry_for(os.fspath(cwd)) or entry_for(str(root))
+    if found is not None:
+        return read(TRUSTED, f"the entry for {found}")
+    if trusting:
+        try:
+            common = _common_dir(cwd)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return read(UNKNOWN, f"git gave no answer: {type(exc).__name__}")
+        found = entry_for(str(common)) if common is not None else None
+        if found is not None:
+            return read(TRUSTED, f"the entry for {found}, above the worktree's git folder")
+    try:
+        is_home = root == home_of(env).resolve()
+    except OSError:
+        is_home = False
+    return read(UNTRUSTED, HOME_WHY if is_home else "no entry trusts it")
+
+
+def _common_dir(cwd: str | os.PathLike) -> Path | None:
+    """The git folder `cwd`'s checkout shares with its main checkout, or None outside a
+    repository. Raises when git can't be run or does not answer in time."""
+    here = Path(cwd).resolve()
+    found = subprocess.run(["git", "-C", str(here), "rev-parse", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=GIT_WAIT_S, check=False)
+    common = found.stdout.strip()
+    if found.returncode != 0 or not common:
+        return None
+    return (here / common).resolve()
+
+
 def _done(root: Path, path: Path) -> Callable[[str], Seeded]:
     return lambda outcome: Seeded(str(root), str(path), outcome)
 
@@ -209,6 +308,6 @@ def _write(path: Path, key: str, between: Callable[[Path], None] | None) -> str:
     return SEEDED
 
 
-__all__ = ["ALREADY", "CONFIG_FILE", "EVENT", "HOME_DIR", "KEY",
-           "REFUSED", "SEEDED", "Seeded", "config_file", "home_of", "seed",
-           "settings_file", "trust_root"]
+__all__ = ["ALREADY", "CHECK_EVENT", "CONFIG_FILE", "EVENT", "HOME_DIR", "HOME_WHY", "KEY",
+           "REFUSED", "SEEDED", "Seeded", "TRUSTED", "TrustRead", "UNKNOWN", "UNTRUSTED",
+           "config_file", "home_of", "read_trust", "seed", "settings_file", "trust_root"]

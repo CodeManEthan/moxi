@@ -242,6 +242,139 @@ def test_a_file_changed_twice_is_not_written_and_keeps_the_other_writers_bytes(t
     assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
 
 
+# -- reading a folder's trust -----------------------------------------------------------------
+
+
+def trusting(*folders: object) -> dict:
+    return {"projects": {str(folder): {"hasTrustDialogAccepted": True}
+                         for folder in folders}}
+
+
+def read_unwritten(cwd, env, **kw) -> seed.TrustRead:
+    """`read_trust`, checked to leave Claude Code's config as it was."""
+    path = config_of(env)
+    before = path.read_bytes() if path.exists() else None
+    found = seed.read_trust(cwd, env, **kw)
+    assert (path.read_bytes() if path.exists() else None) == before
+    return found
+
+
+def test_trusted_root_entry(tmp_path, env):
+    repo = git_repo(tmp_path / "repo")
+    inner = repo / "a" / "b"
+    inner.mkdir(parents=True)
+    write_config(config_of(env), trusting(repo))
+    found = read_unwritten(inner, env)
+    assert found == seed.TrustRead(seed.TRUSTED, str(repo), str(config_of(env)),
+                                   f"the entry for {repo}")
+
+
+def test_trusted_cwd_entry(tmp_path, env):
+    repo = git_repo(tmp_path / "repo")
+    inner = repo / "a" / "b"
+    inner.mkdir(parents=True)
+    for folder in (inner, inner.parent):
+        write_config(config_of(env), trusting(folder))
+        assert read_unwritten(inner, env).verdict == seed.TRUSTED
+
+
+def test_trusted_cwd_when_root_is_home(env):
+    home = git_repo(Path(env["HOME"]))
+    inner = home / "work"
+    inner.mkdir()
+    write_config(config_of(env), trusting(inner))
+    found = read_unwritten(inner, env)
+    assert (found.verdict, found.root_dir) == (seed.TRUSTED, str(home))
+
+
+def test_trusted_folder_above(tmp_path, env):
+    repo = git_repo(tmp_path / "above" / "repo")
+    write_config(config_of(env), trusting(repo.parent))
+    assert read_unwritten(repo, env).verdict == seed.TRUSTED
+
+
+def test_trusted_main_checkout_of_a_worktree(tmp_path, env):
+    """Claude Code shows no trust screen in a linked worktree whose main checkout is
+    trusted, so such a launch is not refused."""
+    main = git_repo(tmp_path / "main")
+    named = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for words in ([*named, "commit", "-q", "--allow-empty", "-m", "x"],
+                  ["worktree", "add", "-q", str(tmp_path / "linked")]):
+        subprocess.run(["git", "-C", str(main), *words], check=True, capture_output=True)
+    linked = (tmp_path / "linked").resolve()
+    write_config(config_of(env), trusting(main))
+    found = read_unwritten(linked, env)
+    assert (found.verdict, found.root_dir) == (seed.TRUSTED, str(linked))
+    write_config(config_of(env))
+    assert read_unwritten(linked, env).verdict == seed.UNTRUSTED
+
+
+def test_untrusted_no_entry(tmp_path, env):
+    repo = git_repo(tmp_path / "repo")
+    below = repo / "below"
+    below.mkdir()
+    doc = trusting("/elsewhere", below, f"{repo}-2")
+    doc["projects"][str(repo)] = {"hasTrustDialogAccepted": False}
+    doc["projects"][str(repo.parent)] = "trusted"
+    write_config(config_of(env), doc)
+    found = read_unwritten(repo, env)
+    assert (found.verdict, found.root_dir, found.why) == (
+        seed.UNTRUSTED, str(repo), "no entry trusts it")
+
+
+def test_untrusted_missing_file(tmp_path, env):
+    found = read_unwritten(git_repo(tmp_path / "repo"), env)
+    assert (found.verdict, found.why) == (seed.UNTRUSTED, "no such file")
+
+
+def test_untrusted_home(env):
+    write_config(config_of(env))
+    found = read_unwritten(env["HOME"], env)
+    assert (found.verdict, found.why) == (seed.UNTRUSTED, seed.HOME_WHY)
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]"])
+def test_unknown_not_json(tmp_path, env, text):
+    write_config(config_of(env), text=text)
+    assert read_unwritten(git_repo(tmp_path / "repo"), env).verdict == seed.UNKNOWN
+
+
+def test_unknown_projects_not_object(tmp_path, env):
+    write_config(config_of(env), {"projects": ["/w"]})
+    found = read_unwritten(git_repo(tmp_path / "repo"), env)
+    assert (found.verdict, found.why) == (seed.UNKNOWN, "projects is not an object")
+
+
+def test_unknown_when_git_gives_no_answer(tmp_path, env, monkeypatch):
+    """Without git nothing says whether the folder is a worktree of a trusted checkout."""
+    repo = git_repo(tmp_path / "repo")
+    write_config(config_of(env))
+
+    def run(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+    monkeypatch.setattr(seed.subprocess, "run", run)
+    assert read_unwritten(repo, env).verdict == seed.UNKNOWN
+
+
+@pytest.mark.parametrize("key", ["C:/Work/Repo", "c:\\work\\repo", "c:/work"])
+def test_windows_separator_and_case(env, monkeypatch, key):
+    monkeypatch.setattr(seed, "trust_root", lambda cwd: Path(cwd))
+    write_config(config_of(env), trusting(key))
+    assert read_unwritten("C:\\work\\repo", env, is_windows=True).verdict == seed.TRUSTED
+    assert read_unwritten("D:\\work\\repo", env, is_windows=True).verdict != seed.TRUSTED
+
+
+def test_config_dir_from_env(tmp_path, env):
+    repo = git_repo(tmp_path / "repo")
+    write_config(Path(env["HOME"]) / ".claude.json", trusting(repo))
+    assert read_unwritten(repo, env).verdict == seed.UNTRUSTED
+    del env["CLAUDE_CONFIG_DIR"]
+    found = seed.read_trust(repo, env)
+    assert (found.verdict, found.file) == (seed.TRUSTED,
+                                           str(Path(env["HOME"]) / ".claude.json"))
+
+
 # -- which launches seed --------------------------------------------------------------------
 
 

@@ -90,9 +90,19 @@ none was running (a fresh launch or a resume) ends `failed` with it, exit 1. A r
 already exited the session it replaces, so the new one is the seat now: the finding only
 flags it. Its row stays `started`, the finding goes on the row as a `flagged` event with its
 code and line, the launch's line says it, and `Started.finding` carries the code; a
-relaunch held on a screen sends no first turn. Neither a failure nor a flag stops the
-session: it stays in its slot for a person to attach to. A session that died during the
-watch fails every kind of launch (`exited`).
+relaunch held on a screen sends no first turn. In a launch the run queue did not make,
+neither a failure nor a flag stops the session: it stays in its slot for a person to attach
+to. A session that died during the watch fails every kind of launch (`exited`).
+
+**A slot launch the run queue made** (`Launch.queued`) does not wait for a person at a
+startup screen, since its job fails with the launch. With `startup.trust_dialog` off, a
+Claude one reads whether Claude Code already trusts its folder (`seed.read_trust`), records
+a `trust-check` event, and ends `failed`, `folder-untrusted` (exit 3), before slots starts
+anything when it does not. One that fails while a screen on the startup list shows, at the
+watch or at the last read of a session that never got ready, has its process tree ended
+once the failure is stored, a relaunch included. Its pane dies, so its slot takes the next
+launch. A `screen-ended` event records what came of the end, and the launch's line says it.
+One not ready with no such screen showing keeps its session and its slot.
 
 **The sweep.** A launch's run files (its run log, its system prompt file and its
 settings run file) and the hash-named settings files of launches that keep skills
@@ -193,6 +203,11 @@ READY_UNKNOWN = "ready-unknown"
 FLAGGED = "flagged"
 #: The event of a slot launch for which slots made a new slot, with its number.
 SLOT_MADE = "slot-made"
+#: The reason a Claude slot launch the run queue made ends `failed` with, before it takes
+#: a slot, when Claude Code does not trust its folder and `startup.trust_dialog` is off.
+FOLDER_UNTRUSTED = "folder-untrusted"
+#: The event of a queued slot launch's end at a startup screen, with what came of it.
+SCREEN_ENDED = "screen-ended"
 #: The startup watch's findings that flag a relaunch: its session is running, held on a
 #: screen. `exited` is not here: a session that died fails every launch.
 FLAGGED_AT_SCREENS = frozenset({startup.SCREEN_NOT_ANSWERED, startup.SCREEN_MISMATCH})
@@ -336,7 +351,8 @@ class Launch:
     For the slot target: `hold` is the slot hold the launch comes with, which lets it into
     the slot it holds and ends with its start; `respawn` starts it in the slot's ended run
     pane, keeping the pane; `chain` is the first request id of its chain of relaunches,
-    kept in the slot's `meta` (None reads as the launch's own id)."""
+    kept in the slot's `meta` (None reads as the launch's own id); `queued` says the run
+    queue made it, so it is refused or ended at a startup screen, never left there."""
 
     conn: sqlite3.Connection
     request_id: str
@@ -350,6 +366,7 @@ class Launch:
     respawn: bool = False
     chain: str | None = None
     desktop: bool = False
+    queued: bool = False
 
     @property
     def first_owed(self) -> bool:
@@ -740,6 +757,9 @@ class Slot(Target):
         relaunch = bool(row is not None and row.relaunch_of)
         current = _settings()
         notes = _seed(conn, rid, launch, current)
+        untrusted = _trust_check(conn, rid, launch, current)
+        if untrusted is not None:
+            return untrusted
         meta = {"request_id": rid, "session_id": row.session_id if row else None,
                 "chain": launch.chain or rid}
         # Codex ends with status 0 on SIGHUP and SIGTERM alike, so its exit status can't
@@ -814,20 +834,25 @@ class Slot(Target):
         if screens:
             bound = None if current is not None else _number(None, "startup.wait_s")
             watched = startup.watch(conn, rid, slot, screens, api=api, ready=ready,
-                                    wait_s=bound, notes=notes)
+                                    wait_s=bound, notes=notes,
+                                    queued=launch.queued)
             if watched.failed:
                 capture = f"; the screen is saved at {watched.capture}" \
                     if watched.capture else ""
                 more = {"capture": watched.capture, "screen": watched.screen,
                         "rows": list(watched.rows) or None}
-                if relaunch and watched.reason in FLAGGED_AT_SCREENS:
+                at_screen = watched.reason in FLAGGED_AT_SCREENS
+                if relaunch and at_screen and not launch.queued:
                     return _flag(conn, rid, watched.reason, watched.why + capture,
                                  Started("started", exits.OK, reason, pid, pane_id,
                                          str(slot), here), **more)
                 done = fail(conn, rid, watched.reason or startup.EXITED, watched.why,
                             **more)
-                return Started(done.state, done.exit_code, done.reason, pid, pane_id,
-                               str(slot), done.line + capture)
+                failed = Started(done.state, done.exit_code, done.reason, pid, pane_id,
+                                 str(slot), done.line + capture)
+                if launch.queued and at_screen:
+                    return _end_at_screen(conn, rid, slot, watched.screen, failed)
+                return failed
             is_ready = watched.ended == "ready"
 
         if ready is None:
@@ -840,7 +865,14 @@ class Slot(Target):
             why = ("not ready: turns never reported the session ready; a screen the "
                    "launcher does not know may be waiting, or turns may not be running in "
                    f"the session; attach to slot {slot}")
-            rows = _rows(api, slot, screens)
+            rows, held_on = _last_read(api, slot, screens)
+            if launch.queued and held_on is not None:
+                done = fail(conn, rid, first.NO_READY,
+                            startup.held_words(held_on, slot, queued=True),
+                            screen=held_on.name, rows=rows)
+                return _end_at_screen(conn, rid, slot, held_on.name,
+                                      Started(done.state, done.exit_code, done.reason, pid,
+                                              pane_id, str(slot), done.line))
             if relaunch:
                 return _flag(conn, rid, first.NO_READY, why,
                              Started("started", exits.OK, reason, pid, pane_id, str(slot),
@@ -855,9 +887,15 @@ class Slot(Target):
         outcome = first.send(conn, rid, pid=pid, turns=turns)
         line = f"{here}; {outcome.line()}"
         now = store.get(conn, rid)
-        return Started(now.state if now else "started", outcome.exit_code,
+        sent = Started(now.state if now else "started", outcome.exit_code,
                        now.reason if now else outcome.reason, pid, pane_id, str(slot),
                        line, outcome)
+        if launch.queued and ready is None and sent.state == "failed":
+            # No ready wait read the pane after the watch, so it is read here.
+            _, held_on = _last_read(api, slot, screens)
+            if held_on is not None:
+                return _end_at_screen(conn, rid, slot, held_on.name, sent)
+        return sent
 
 
 #: The targets by the `target` row's values.
@@ -1398,6 +1436,54 @@ def _seed(conn: sqlite3.Connection, request_id: str, launch: Launch,
     return notes
 
 
+def _trust_check(conn: sqlite3.Connection, request_id: str, launch: Launch,
+                 current: Any | None) -> Started | None:
+    """Fail a Claude launch the run queue made, before slots starts anything, when its
+    folder is one Claude Code does not trust and `startup.trust_dialog` is off (or the
+    settings can't be read). Records a `trust-check` event; None lets the launch go on."""
+    if not launch.queued or launch.composition.harness != "claude" \
+            or (current is not None and current["startup.trust_dialog"]):
+        return None
+    found = seed.read_trust(launch.cwd, launch.env)
+    store.add_event(conn, seed.CHECK_EVENT, {**found.detail(), "queued": True},
+                    request_id=request_id)
+    if found.verdict != seed.UNTRUSTED:
+        return None
+    # Trust given in a terminal lasts only that session in the home folder.
+    once = "" if found.why == seed.HOME_WHY else \
+        "; or trust the folder once in a terminal session"
+    return fail(conn, request_id, FOLDER_UNTRUSTED,
+                f"the folder {found.root_dir} is not trusted by Claude Code ({found.file}) "
+                "and startup.trust_dialog is off, so this queued launch was refused before "
+                f"it took a slot: {startup.HINTS['CLAUDE_TRUST_DIR']}{once}")
+
+
+def _end_at_screen(conn: sqlite3.Connection, request_id: str, slot: Any, screen: str | None,
+                   failed: Started) -> Started:
+    """End the session of a launch the run queue made that failed while startup screen
+    `screen` showed, once its row is `failed`, so its slot is free for the next launch.
+    Records a `screen-ended` event and returns `failed` with what came of the end on its
+    line. Nothing tries a failed end again."""
+    from . import exits as launcher_exits
+
+    row = store.get(conn, request_id)  # read again: the start wrote its process
+    assert row is not None
+    try:
+        data = launcher_exits.end_process_tree(conn, row).data or {}
+        outcome, why = str(data["outcome"]), str(data["detail"])
+    except catalog.Refused as exc:
+        outcome, why = exc.code, exc.problem
+    if outcome == "exited":
+        words = f"its session was ended, so slot {slot} is free"
+    else:
+        words = (f"its session could not be ended ({why}); moxi slots list shows slot "
+                 f"{slot}")
+    store.add_event(conn, SCREEN_ENDED,
+                    {"screen": screen, "reason": failed.reason, "outcome": outcome,
+                     "outcome_why": words, "queued": True}, request_id=request_id)
+    return replace(failed, line=f"{failed.line}; {words}")
+
+
 def _came_ready(ready: Callable[[float], Any], wait_s: float) -> bool:
     """Whether the session says it is ready within `wait_s`."""
     try:
@@ -1406,17 +1492,19 @@ def _came_ready(ready: Callable[[float], Any], wait_s: float) -> bool:
         return False
 
 
-def _rows(api: Any, slot: Any, screens: list[startup.Listed]) -> list[str] | None:
-    """The rows one more read of the pane shows, for a launch whose session is not ready.
-    slots reads a pane only against screens, so a harness with none on the startup list
-    gets none."""
+def _last_read(api: Any, slot: Any, screens: list[startup.Listed]
+               ) -> tuple[list[str] | None, startup.Listed | None]:
+    """The rows one more read of the pane shows, for a launch whose session is not ready,
+    and the startup screen it shows, if its pane is alive. slots reads a pane only against
+    screens, so a harness with none on the startup list gets neither."""
     if not screens:
-        return None
+        return None, None
     try:
         seen = api.read_screen(slot, screens=[entry.screen for entry in screens])
     except api.SlotsError:
-        return None
-    return list(seen.rows or ()) or None
+        return None, None
+    shown = None if seen.dead else startup.named(seen.screen, screens)
+    return list(seen.rows or ()) or None, shown
 
 
 def _flag(conn: sqlite3.Connection, request_id: str, code: str, why: str,
