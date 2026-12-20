@@ -115,9 +115,11 @@ def take_file(session_dir: Path, name: str) -> str | None:
     cannot block the next take on Windows. None means no file was moved; an unreadable
     or empty file that was moved answers "".
     """
+    from moxi import files
+
     taken = session_dir / f".{name}.taken.{os.getpid()}"
     try:
-        os.replace(session_dir / name, taken)
+        files.replace(session_dir / name, taken)
     except OSError:
         return None
     try:
