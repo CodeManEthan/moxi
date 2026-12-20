@@ -80,9 +80,10 @@ class Pytest:
     """A stand-in for each run's pytest: what `ui_render` writes for each page the
     package's render tests shoot, or the empty-shell test the pages asked for."""
 
-    def __init__(self, *, codes=None):
+    def __init__(self, *, codes=None, pages=None):
         self.calls = []
         self.codes = codes or {}
+        self.pages = pages or {}
 
     def __call__(self, cmd, cwd, env):
         args = dict(arg.split("=", 1) for arg in cmd if arg.startswith("--ui-shot"))
@@ -94,7 +95,8 @@ class Pytest:
         code = self.codes.get(Path(cwd).name, 0)
         if code == 2:
             return 2, "ERROR collecting\nboom"
-        pages = asked if empty else PACKAGES[Path(cwd).name][1] or []
+        pages = asked if empty else self.pages.get(Path(cwd).name,
+                                                   PACKAGES[Path(cwd).name][1] or [])
         shots_dir = Path(args["--ui-shots"])
         shots_dir.mkdir(parents=True, exist_ok=True)
         for page in pages:
@@ -259,3 +261,49 @@ def test_a_since_git_cannot_read_stops_the_verb(repo, monkeypatch, capsys):
     assert shots.main(["--root", str(repo), "--since", "nosuch", "--out",
                        str(repo.parent / "set")]) == 2
     assert "git diff nosuch HEAD" in capsys.readouterr().err
+
+
+def test_a_shared_kit_sample_drops_pages_of_undeclared_modules(repo):
+    (repo / "packages" / "ui" / "tests" / "test_page.py").write_text(
+        "@pytest.mark.render\ndef test_page(): pass\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "ui render test")
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "packages/ui/web/src/kit.ts")
+    run = Pytest(codes={"ui": 1}, pages={
+        "ui": ["fixture"],
+        "rounds": ["rounds", "fixture:kit", "rounds:alpha/ranking"],
+    })
+    taken, out_dir = take(repo, base, run, max_pages=5)
+    assert taken.failed is None
+    assert {page: one["why"] for page, one in taken.pages.items()} == {
+        "usage": "shared", "rounds": "shared", "rounds:alpha/ranking": "shared",
+        "cache": "shared", "repo": "shared"}
+    assert taken.left_out == []
+    assert not any(path.name.startswith("fixture") for path in out_dir.iterdir())
+    assert {"package": "ui", "exit_code": 1, "pages": 0} in taken.runs
+    assert {"package": "rounds", "exit_code": 0, "pages": 2} in taken.runs
+
+    # Over-cap pages of an undeclared module do not enter left_out either.
+    over_run = Pytest(pages={"rounds": ["rounds", "rounds:alpha/ranking", "zzz_fixture"]})
+    over, _ = take(repo, base, over_run, max_pages=2)
+    assert over.failed is None
+    assert list(over.pages) == ["usage", "rounds"]
+    assert all(one["page"] != "zzz_fixture" for one in over.left_out)
+
+
+def test_a_changed_module_whose_tests_shoot_only_undeclared_pages_falls_back_to_empty(repo):
+    (repo / "packages" / "ui" / "tests" / "test_page.py").write_text(
+        "@pytest.mark.render\ndef test_page(): pass\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "ui render test")
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "packages/ui/src/moxi_ui/page.py")
+    run = Pytest(codes={"ui": 1}, pages={"ui": ["fixture"]})
+    taken, out_dir = take(repo, base, run)
+    assert taken.failed is None
+    assert list(taken.pages) == ["ui"]
+    assert taken.pages["ui"]["data"] == "empty" and taken.pages["ui"]["why"] == "changed"
+    assert sorted(path.name for path in out_dir.iterdir()) == ["ui-390-shown.png"]
+    assert taken.runs == [{"package": "ui", "exit_code": 1, "pages": 0},
+                          {"package": "empty", "exit_code": 0, "pages": 1}]

@@ -594,7 +594,8 @@ commits from `--since` to HEAD change and finds the pages:
   shoots is listed under `missing`.
 
 Each package's run is `pytest -m render --ui-shots DIR` in its own directory, in the
-check's environment, so its conftest and the test kit's fence hold. `--widths` and
+check's environment, so its conftest and the test kit's fence hold. Only pages of modules
+the workspace declares are kept. `--widths` and
 `--dark-widths` reach the fixture as `--ui-shot-widths` and `--ui-shot-dark-widths`.
 `--round`, `--stage`, `--since` and `--at` are given back in the index, with HEAD as its
 `head`. It exits 0 whenever it wrote the index, 1 when a package's run failed before any

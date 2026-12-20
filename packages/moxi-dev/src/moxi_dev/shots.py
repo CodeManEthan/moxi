@@ -19,6 +19,8 @@ index"): the PNGs and `index.json`, version 1, in `--out`. Which pages:
 
 A changed module none of whose render tests shot a page is shot on an empty shell
 (`empty_page/test_empty_page.py`, run in moxi-dev's own directory), marked `data = "empty"`.
+Only pages whose `module` a workspace package declares are kept; a record for an
+undeclared module (such as a test fixture) is ignored and takes no slot.
 
 Each package's render tests run in its own directory, `pytest -m render --ui-shots DIR`
 with the widths and the pages asked for, in the check's environment, so the package's
@@ -44,7 +46,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -268,11 +270,18 @@ def _keep(taken: Taken, out_dir: Path, record: dict, *, why: str, data: str | No
     taken.pages[record["page"]] = record
 
 
-def _ran(taken: Taken, label: str, code: int, output: str, records: Sequence) -> bool:
+def _declared_records(records: Sequence[dict], declared: Collection[str]) -> list[dict]:
+    """Only the shot records whose `module` is declared by the workspace."""
+    return [record for record in records
+            if isinstance(record.get("module"), str) and record["module"] in declared]
+
+
+def _ran(taken: Taken, label: str, code: int, output: str, records: Sequence, *,
+         has_shots: bool = False) -> bool:
     """Record a run; False, naming it in `taken.failed`, when it failed before any
     page was shot."""
     taken.runs.append({"package": label, "exit_code": code, "pages": len(records)})
-    if code in (0, NO_TESTS) or records:
+    if code in (0, NO_TESTS) or records or has_shots:
         return True
     tail = "\n".join(output.strip().splitlines()[-TAIL_LINES:])
     taken.failed = f"{label}'s render tests failed before any shot (exit {code}):\n{tail}"
@@ -322,14 +331,16 @@ def _take(taken: Taken, root: Path, out_dir: Path, request: Request, *, python: 
         elif plan.get(module.package.dir, []) is not None:
             plan.setdefault(module.package.dir, []).append(name)
     dirs = {package.dir: package for package in packages}
+    declared = frozenset(by_name)
     for package_dir, pages in plan.items():
         say(f"shots: {package_dir}'s render tests"
             + (f" for {', '.join(pages)}" if pages else ""))
         code, output, records = shoot_package(cwd=dirs[package_dir].path, label=package_dir,
                                               pages=pages or (), **shoot)
-        if not _ran(taken, package_dir, code, output, records):
+        kept = _declared_records(records, declared)
+        if not _ran(taken, package_dir, code, output, kept, has_shots=bool(records)):
             return taken
-        for record in records:
+        for record in kept:
             _keep(taken, out_dir, record, why="changed" if pages is None else "named")
 
     empty = [module.name for module in changed if module.name not in taken.modules()]
@@ -339,9 +350,10 @@ def _take(taken: Taken, root: Path, out_dir: Path, request: Request, *, python: 
         code, output, records = shoot_package(
             cwd=moxi_dev.path if moxi_dev else EMPTY_PAGE_TEST.parent, label="empty",
             pages=empty, tests=[str(EMPTY_PAGE_TEST)], **shoot)
-        if not _ran(taken, "empty", code, output, records):
+        kept = _declared_records(records, declared)
+        if not _ran(taken, "empty", code, output, kept, has_shots=bool(records)):
             return taken
-        for record in records:
+        for record in kept:
             _keep(taken, out_dir, record, why="changed", data="empty")
 
     taken.missing += [{"page": name, "why": "no render test of its module shoots it"}
@@ -360,6 +372,7 @@ def _sample(taken: Taken, out_dir: Path, modules: Sequence[Module], plan: Mappin
     """The shared kit's sample: the render tests of the modules no run shot yet, in the
     band's order, up to `request.max_pages` pages; the rest under `left_out`."""
     room = request.max_pages
+    declared = frozenset(module.name for module in modules)
     ran = {package_dir for package_dir, pages in plan.items() if pages is None}
     for module in sorted(modules, key=Module.band_key):
         if not module.has_render_test or module.name in taken.modules():
@@ -372,9 +385,10 @@ def _sample(taken: Taken, out_dir: Path, modules: Sequence[Module], plan: Mappin
         say(f"shots: {module.package.dir}'s render tests, for the shared kit's sample")
         code, output, records = shoot_package(cwd=dirs[module.package.dir].path,
                                               label=module.package.dir, **shoot)
-        if not _ran(taken, module.package.dir, code, output, records):
+        kept = _declared_records(records, declared)
+        if not _ran(taken, module.package.dir, code, output, kept, has_shots=bool(records)):
             return
-        for record in records:
+        for record in kept:
             if record["page"] in taken.pages:
                 continue
             if room <= 0:
