@@ -758,7 +758,12 @@ default or alternate into words (`cat ${x:- <transcript> }`), each of them is ju
 word. A script a command hands a shell is read the
 same way, in that shell's language: a `-c` argument (`bash -lc`, `bash --login -c`,
 `bash -co pipefail`), a heredoc or here-string fed to a shell, literal text `echo` or
-`cat` pipes into one, and `pwsh -Command` and `cmd /c` scripts. The refusal points the agent to `moxi sessions read <session>` (adding `--harness <harness>`
+`cat` pipes into one, and `pwsh -Command` and `cmd /c` scripts. What the command's own text
+settles is followed too: a glob that can match a transcript root or something under one
+(`cat ~/.cl*/projects/*/x.jsonl`), a variable set in the same command (`d=~/.claude; ls
+$d/projects`), and a path or bare word after a literal `cd` (`cd ~/.claude && ls projects`).
+A glob is compared by its text, so it is refused whether or not a file is there, and one
+that reaches a root through a symbolic link is found by a short look at the disk. The refusal points the agent to `moxi sessions read <session>` (adding `--harness <harness>`
 for every harness other than `claude`). The roots are each harness's live roots (Claude's
 configured account folders included), any enabled Cowork roots, each archive folder, and
 each folder of a configured cut list. An archive
@@ -788,7 +793,16 @@ loaded, since then it refuses every call that names a path.
 
 The guard is a nudge, not a boundary. Its known gaps:
 
-- A relative path after `cd`, a variable, or a path a script builds gets past it.
+- A variable the command doesn't set itself, a command's output used as a path, a brace
+  expansion (`~/.{claude,codex}/...`), or a path a script builds gets past it.
+- Of a command over 64 KiB, or one with more variables, values and globs than turns' reader
+  follows, only the paths as written are judged.
+- In a glob a leading dot must be written: `~/*/projects` passes, since bash and zsh match
+  no `.claude` with `*`. After `shopt -s dotglob` they do, and the guard doesn't see it.
+- A glob that could match a root is refused even when you mean another folder beside it:
+  `ls ~/.claude/*/` names `projects` too. Name the folder instead.
+- It needs a turns that offers interface 9. With an older one, shell commands run unjudged,
+  and the log says the guard couldn't judge them.
 - A heredoc's body fed to anything but a shell is not read as commands; only the
   substitutions of an unquoted one are.
 - A path counts only when it is a transcript root or lies under one, so a search that
@@ -819,7 +833,9 @@ The guard is a nudge, not a boundary. Its known gaps:
 
 Another guard can read a call's paths with the same reader. `named_under(call, roots, *,
 reach=False, escapes=())` takes turns' tool call and a list of absolute roots, and gives,
-in the order given, each root a path the call names is at or under. Any call the
+in the order given, each root a path the call names is at or under. It reads a shell
+command's paths as they are written, and follows no glob, variable or `cd`; a guard that
+needs those reads them with turns' `shell_paths`. Any call the
 transcript-read guard doesn't judge is read by turns' `touched_files`, so every file a
 write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`,
 OpenCode's and Pi's `write` and `edit`, and each file of a Codex `apply_patch`, both ends
@@ -832,8 +848,7 @@ tool or harness neither reader knows reaches nothing. A simple command running o
 environment's own `moxi` verbs passes only when the caller names the verb in `escapes`;
 the guard's `guard.transcript_read_escapes` setting is not read. A Pi path Pi's reader
 can't place raises ValueError, so a guard that must fail closed can, and a call that needs
-turns' reader raises LookupError when turns can't be loaded. The transcript-read guard
-doesn't call it, and what it refuses is unchanged.
+turns' reader raises LookupError when turns can't be loaded or is too old to have it.
 
 ## The page
 

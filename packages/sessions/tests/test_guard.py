@@ -391,11 +391,12 @@ def test_every_script_handed_to_a_shell_is_judged_in_its_own_dialect(home):
 def test_a_script_past_the_depth_is_judged_by_its_words(home):
     t = word(transcript(home))
     deep = f"cat {t}"
-    for _ in range(readguard.DEPTH):
+    depth = importlib.import_module("moxi_turns.guards.paths").SCRIPT_DEPTH
+    for _ in range(depth):
         deep = f"bash -c {shlex.quote(deep)}"
     assert refused("Bash", {"command": deep}, home)
     past = t
-    for _ in range(readguard.DEPTH + 1):
+    for _ in range(depth + 1):
         past = f"bash -c {shlex.quote(past)}"
     assert refused("Bash", {"command": past}, home)
 

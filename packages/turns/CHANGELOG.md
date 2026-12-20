@@ -21,6 +21,11 @@
   of OpenCode's own tools and turns' OpenCode plugin won't load in it. The launch and
   `moxi doctor turns` give the same reason and the way out. A launch waits up to 180 seconds
   for OpenCode to install what its plugins need.
+- Interface 9 adds `shell_paths`, the paths a shell command's text names: as written, and as
+  its own assignments, literal `cd` and globs settle them, in sh, PowerShell and cmd.
+  `ShellPath.near` says where one meets a folder, by text alone, and `glob_links` finds,
+  within fixed limits, the globs a symbolic link carries elsewhere. A guard that protects a
+  folder reads commands with these in place of a reader of its own.
 - A time limit on an OpenCode command ends everything the command started, on Windows too.
 
 ## 0.2.12 (2026-12-19)

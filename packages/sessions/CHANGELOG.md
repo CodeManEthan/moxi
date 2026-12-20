@@ -22,6 +22,13 @@
   `moxi sessions list`, and fall under its project there. The page offers such a session's
   resume command, `muse resume <id>`, to run in that folder, where it offered none. usage's
   project figures count one from the next time usage reads its file.
+- The transcript-read guard follows what a shell command's own text settles, so it refuses
+  more: a glob that can match a transcript root or something under one, a variable set in the
+  same command, and a path or word after a literal `cd`. `cat ~/.cl*/projects/*/x.jsonl`,
+  `d=~/.claude; ls $d/projects` and `cd ~/.claude && ls projects` got past it before. What it
+  refused before it still refuses. It reads commands with turns' `shell_paths` and needs a
+  turns that offers interface 9; with an older one, shell commands run unjudged.
+  `named_under` gives the answers it gave.
 - In the Sessions page's live chat, text you type while a message is still being sent stays
   in the box. It was cleared when the first message's answer came.
 

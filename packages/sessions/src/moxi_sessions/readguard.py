@@ -23,19 +23,16 @@ the call run) or turns' `Deny(reason)`, whose reason names `moxi sessions read <
   codemode call itself is not judged.
 - A shell command (Claude Code's `Bash`, Codex's shell tool, which Codex's hooks also
   name `Bash`, and Pi's `bash`, read as `sh`, and `powershell`, read in turns'
-  PowerShell dialect): each simple command, as turns' shell reader (`read_shell`) reads it, is
-  judged on its own, and so are the commands of each substitution in it, a `$(...)` in
-  double quotes included; one is refused when one of its words, or the file one of its
-  redirects names, is such a path. A word is read as a path when it starts with `/`, `~`, `$HOME`
-  or `${HOME}`, or holds a `/` (then it is joined to the working directory); a word
-  `--name=value` or `NAME=value` is read by its value too, and each word bash splits a
-  word into where a `${...}` default or alternate outside double quotes is used (turns'
-  `fields`: `cat ${x:- <path> }` names `<path>`) is judged as a word. Each script a command hands a
-  shell, as turns' `shell_scripts` finds it (a `-c`, `-Command` or `/c` argument, or a
-  heredoc, here-string or literal text piped into a shell), is read the same way in that
-  shell's dialect, down to `DEPTH` scripts deep, and the words it was made from are not
-  judged as words; past `DEPTH` they are. Codex's list of words is written back into
-  shell text (`shlex.join`) and read as `sh`.
+  PowerShell dialect), by the paths turns' shell-path reader (`shell_paths`) finds in its
+  words, redirects, substitutions and the scripts it hands a shell. A command is refused
+  for a path as its word writes it, and for one its text settles: a variable assigned in
+  the same call put in where it is used, a relative path or a bare word joined to the
+  folder a literal `cd` went to, and a glob that can match a root or something under one,
+  whether or not a file is there. A glob is compared with each root by its text
+  (`ShellPath.near`); then turns' `glob_links` looks, within its limits, for matches a
+  symbolic link carries into a root, and opens no archive folder or Cowork root. A glob,
+  variable or `cd` that stops above a root passes, as a path above one does. Codex's list
+  of words is written back into shell text (`shlex.join`) and read as `sh`.
 
 **On Windows** a path is absolute when it names a drive (`C:\\` or `C:/`) or a share, either
 separator divides it, `~` and `$HOME` take `HOME` (else `USERPROFILE`, as Git Bash does),
@@ -78,13 +75,15 @@ command after it on the same line is judged on its own, so `moxi sessions root; 
 <transcript>` is refused. sessions' own reads happen in its own
 process, which is no tool call, so the guard never sees them.
 
-**A nudge, not a boundary.** A relative path after `cd`, a variable, a path built at run
-time, a heredoc's body fed to anything but a shell, or a script file gets past it. Of a word that holds a
-substitution, the text before its first one is judged, and so is the text after each one,
-up to the next, when that starts with `/`, `~`, `$HOME` or `${HOME}`.
+**A nudge, not a boundary.** A variable the call doesn't set, a path built at run
+time, a brace expansion, a heredoc's body fed to anything but a shell, or a script file gets
+past it. Of a word that holds a substitution, the text before its first one is judged, and
+so is the text after each one, up to the next, when that starts with `/`, `~`, `$HOME` or
+`${HOME}`. A text past the reader's limits is judged by its paths as written.
 
 **The roots a call reaches (`named_under`).** The same reader, opened to other guards: it
-gives the roots of a list that a call's paths are at or under. Beside the guard's own
+gives the roots of a list that a call's paths, as they are written, are at or under: a
+shell command's globs, variables and `cd` are not followed for it. Beside the guard's own
 calls it reads every file a write call touches as turns' `touched_files` reads them
 (Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, OpenCode's and Pi's
 `write` and `edit`, and each file of a Codex `apply_patch`, both ends of a move), which
@@ -111,7 +110,6 @@ import _thread
 import ntpath
 import os
 import posixpath
-import shlex
 import sys
 import sysconfig
 from collections.abc import Iterable, Iterator, Mapping
@@ -129,8 +127,11 @@ LOGGER = "moxi.sessions"
 #: name, and its shipped default (settings.toml holds the same list).
 ESCAPES_KEY = "guard.transcript_read_escapes"
 ESCAPES = frozenset({"sessions"})
-#: How many scripts deep a script handed to a shell inside another is read.
-DEPTH = 3
+#: The dialect each shell tool's command is read in, per harness.
+SHELLS = {"claude": {"Bash": "sh"}, "codex": {"Bash": "sh"},
+          "pi": {"bash": "sh", "powershell": "powershell"}}
+#: The turns interface whose `shell_paths` and `glob_links` read a shell command.
+SHELL_INTERFACE = 9
 
 DENY = (
     "Refused before it ran (sessions transcript-read guard): {what} {path}, which is under "
@@ -172,8 +173,6 @@ _MACOS = sys.platform == "darwin"
 _SEP = "\\" if _WINDOWS else "/"
 _SEPS = "/\\" if _WINDOWS else "/"
 _HOME_PREFIXES = ("${HOME}", "$HOME", "~")
-#: How the text after one of a word's substitutions starts when it is judged as a path.
-_TAIL_STARTS = ("/", *_HOME_PREFIXES)
 _said: set[str] = set()
 _lock = _thread.allocate_lock()
 _config_cache: list = [None, None]
@@ -260,14 +259,23 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
                         if isinstance(croot, str) and _isabs(croot))
     if not known and not kept and not cowork_kept and fault is None:
         return None
+    shell = _shell(harness, tool, tool_input, cwd, home)
     try:
-        named = list(_named(harness, tool, tool_input, cwd, home, env=env))
+        named = (list(_named(harness, tool, tool_input, cwd, home, env=env))
+                 if shell is None else list(_shell_named(shell, home)))
     except _Unplaced as exc:
         return UNPLACED.format(what=exc.what, value=exc.value, reason=exc.reason)
     if fault is not None and named:
         what, path, _ = named[0]
         return CUT_FAULT.format(what=what, path=path, cut_list=fault[0], reason=fault[1])
-    for what, path, reaches_below in named:
+    def judged():
+        yield from named
+        if shell is not None:
+            unopened = [top for _harness, top in (*kept, *cowork_kept)]
+            yield from _shell_resolved(shell, home, unopened,
+                                       [*unopened, *(form for _h, _r, form in known)])
+
+    for what, path, reaches_below in judged():
         hit = _under_written(path, kept)
         if hit is None and cowork_kept:
             hit = _under_cowork(path, cowork_kept, reaches_below=reaches_below)
@@ -281,9 +289,9 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
 def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False,
                 escapes: Iterable[str] = ()) -> tuple[str, ...]:
     """The roots of `roots` that `call` (turns' `ToolCall`) reaches, in the order given,
-    each once, as the transcript-read guard reads a call's paths: each root a path the
-    call names is at or under, and for any other call each root a file it touches is at
-    or under, as turns' `touched_files` reads them. With `reach`, also each root at or
+    each once, as the transcript-read guard reads a call's paths as written: each root a
+    path the call names is at or under, and for any other call each root a file it touches
+    is at or under, as turns' `touched_files` reads them. With `reach`, also each root at or
     under a path the call searches below, and, for a shell command, at or under its
     working folder. A shell command running one of this environment's own `moxi` verbs
     named in `escapes` (none by default) passes, as `escaped` reads it; the guard's own
@@ -303,15 +311,15 @@ def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False
     home = _absolute(env.get("HOME") or (env.get("USERPROFILE") if _WINDOWS else None))
     named: list[tuple[str, bool]] = []
     if tool in CALLS.get(harness, ()):
+        shell = _shell(harness, tool, tool_input, cwd, home)
         try:
-            named.extend((path, below)
-                         for _what, path, below in _named(harness, tool, tool_input, cwd,
-                                                         home, env=env,
-                                                         verbs=frozenset(escapes)))
+            named.extend((path, below) for _what, path, below in (
+                _named(harness, tool, tool_input, cwd, home, env=env) if shell is None
+                else _shell_named(shell, home, frozenset(escapes))))
         except _Unplaced as exc:
             raise ValueError(f"{exc.what} {exc.value!r}, a path Pi's reader can't place "
                              f"({exc.reason})") from None
-        if reach and cwd is not None and tool in ("Bash", "bash", "powershell"):
+        if reach and cwd is not None and shell is not None:
             named.append((cwd, True))
     else:
         for touched in _turns().touched_files(call):
@@ -341,7 +349,7 @@ def _pi_write(value: object, cwd: str | None, env: Mapping[str, str]) -> str | N
     """A Pi write call's path, read as Pi's `read` reads its path. Raises ValueError
     when Pi's reader can't place it."""
     try:
-        named = list(_pi_named("read", {"path": value}, cwd, None, env))
+        named = list(_pi_named("read", {"path": value}, cwd, env))
     except _Unplaced as exc:
         raise ValueError(f"this write names {exc.value!r}, a path Pi's reader can't place "
                          f"({exc.reason})") from None
@@ -349,18 +357,16 @@ def _pi_write(value: object, cwd: str | None, env: Mapping[str, str]) -> str | N
 
 
 def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
-           home: str | None, *, env: Mapping[str, str] | None = None,
-           verbs: frozenset[str] | None = None) -> Iterator[tuple[str, str, bool]]:
-    """What the call names, as `(what it is, absolute path, reaches_below)` triples.
-    `Read` and Pi's `read` reach only the file they name (`reaches_below=False`); `Grep`,
-    `Glob`, Pi's `grep`, `find` and `ls`, and shell words reach what they name and
-    everything below it (`reaches_below=True`). Pi's tools are told from Claude Code's by
-    the call's harness, and a Pi path tool's path is read by the core's reader over `env`
-    (`_pi_named`). A shell command escaped for `verbs` (`escapes()` when None) names
-    nothing. Raises `_Unplaced` for a Pi path the core's reader can't place."""
+           home: str | None, *, env: Mapping[str, str] | None = None
+           ) -> Iterator[tuple[str, str, bool]]:
+    """What a call of a tool that is no shell names, as `(what it is, absolute path,
+    reaches_below)` triples. `Read` and Pi's `read` reach only the file they name
+    (`reaches_below=False`); `Grep`, `Glob` and Pi's `grep`, `find` and `ls` reach what they
+    name and everything below it (`reaches_below=True`). Pi's tools are told from Claude
+    Code's by the call's harness, and a Pi path tool's path is read by the core's reader over
+    `env` (`_pi_named`). Raises `_Unplaced` for a Pi path the core's reader can't place."""
     if harness == "pi":
-        yield from _pi_named(tool, tool_input, cwd, home, os.environ if env is None else env,
-                             verbs=verbs)
+        yield from _pi_named(tool, tool_input, cwd, os.environ if env is None else env)
     elif tool == "Read":
         path = _path(tool_input.get("file_path"), cwd, home)
         if path is not None:
@@ -380,8 +386,6 @@ def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
             path = base
         if path is not None:
             yield "this Glob searches", path, True
-    elif tool == "Bash":
-        yield from _shell_named(tool_input.get("command"), "sh", cwd, home, verbs=verbs)
 
 
 #: What a refusal calls each of Pi's path tools' call.
@@ -398,18 +402,15 @@ class _Unplaced(Exception):
         self.what, self.value, self.reason = what, value, reason
 
 
-def _pi_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None,
-              env: Mapping[str, str], *, verbs: frozenset[str] | None = None
-              ) -> Iterator[tuple[str, str, bool]]:
+def _pi_named(tool: str, tool_input: Mapping, cwd: str | None,
+              env: Mapping[str, str]) -> Iterator[tuple[str, str, bool]]:
     """What a Pi call names: `read` its `path`; `grep`, `find` and `ls` their `path`, or
     the working directory when they name none (a `find`'s `pattern` is not joined), each
     path read by the core's reader in its tool form (`moxi.paths.pi_path`): odd spaces made
     plain, one leading `@` dropped, Pi's Windows drive and `file://` rules, and a `~` in
     Pi's own home (a leading `$HOME` or `${HOME}` is taken as that home too). Raises
     `_Unplaced` when the reader can't place it, or when it leads with `$HOME` or `${HOME}`
-    and the reader can't place Pi's home, so the call is refused rather than let through.
-    `bash` its `command` read as `sh`, `powershell` its `command` read as PowerShell, each
-    `~` in them placed in `home`, the guard's shared home, since a shell expands its own."""
+    and the reader can't place Pi's home, so the call is refused rather than let through."""
     if tool in _PI_SAYS:
         from moxi.paths import pi_path
 
@@ -437,28 +438,72 @@ def _pi_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None,
             path = _path(given, cwd, pi_home) if given else cwd
         if path is not None:
             yield _PI_SAYS[tool], path, tool != "read"
-    elif tool == "bash":
-        yield from _shell_named(tool_input.get("command"), "sh", cwd, home, verbs=verbs)
-    elif tool == "powershell":
-        yield from _shell_named(tool_input.get("command"), "powershell", cwd, home,
-                                verbs=verbs)
 
 
-def _shell_named(text: object, dialect: str, cwd: str | None, home: str | None, *,
-                 verbs: frozenset[str] | None = None) -> Iterator[tuple[str, str, bool]]:
-    """The paths a shell call's words name, each simple command judged on its own and one
-    escaped for `verbs` (`escapes()` when None) passed (`escaped`)."""
-    for words in commands(text, dialect):
-        if escaped(words, home, verbs):
+def _shell(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
+           home: str | None):
+    """The paths a shell tool's command names (turns' `ShellPaths`), each `~` in it placed in
+    `home`, the guard's shared home, since a shell expands its own; None for any other
+    tool."""
+    dialect = SHELLS.get(harness, {}).get(tool)
+    if dialect is None:
+        return None
+    return _turns(SHELL_INTERFACE).shell_paths(tool_input.get("command"), dialect=dialect,
+                                               cwd=cwd, home=home, windows=_WINDOWS)
+
+
+def _shell_passed(paths, home: str | None, verbs: frozenset[str] | None) -> Iterator[tuple]:
+    """`(the command's name, path)` for each of turns' `paths`, each simple command judged
+    on its own and one escaped for `verbs` (`escapes()` when None) left out (`escaped`)."""
+    words, passed, name = None, False, ""
+    for path in paths:
+        if path.words is not words:
+            words = path.words
+            passed = escaped(list(words), home, verbs)
+            name = (_past_assignments(list(words)) or words)[0]
+        if not passed:
+            yield name, path
+
+
+def _shell_named(shell, home: str | None, verbs: frozenset[str] | None = None
+                 ) -> Iterator[tuple[str, str, bool]]:
+    """The paths a shell call's words name as they are written, as `_named` gives them."""
+    for name, path in _shell_passed(shell.written, home, verbs):
+        yield f"the shell command `{name}` names", path.path, True
+
+
+def _shell_resolved(shell, home: str | None, unopened: list[str], tops: list[str]
+                    ) -> Iterator[tuple[str, str, bool]]:
+    """The paths a shell call's text settles through a variable, a `cd` or a glob, as
+    `_named` gives them: for a glob, each path at or under a folder of `tops` it can match,
+    by its text and then through the links there now, opening nothing under `unopened`. A
+    bare word counts only after a `cd`."""
+    globs, seen = [], set()
+    for name, path in _shell_passed(shell.resolved, home, None):
+        key = (path.path, path.pattern, path.dialect)
+        if not path.via or (path.bare and "cd" not in path.via) or key in seen:
             continue
-        named = (_past_assignments(words) or words)[0]
-        for word in words:
-            for value in _values(word):
-                if not _pathlike(value):
-                    continue
-                path = _path(value, cwd, home)
-                if path is not None:
-                    yield f"the shell command `{named}` names", path, True
+        seen.add(key)
+        if path.pattern is None:
+            yield f"the shell command `{name}` reaches", path.path, True
+        else:
+            globs.append(path)
+            yield from _matched(name, path, tops)
+    if globs:
+        links = _turns(SHELL_INTERFACE).glob_links(globs, untouched=unopened)
+        for name, path in _shell_passed(links.resolved, home, None):
+            if path.pattern is None:
+                yield f"the shell command `{name}` reaches", path.path, True
+            else:
+                yield from _matched(name, path, tops)
+
+
+def _matched(name: str, path, tops: list[str]) -> Iterator[tuple[str, str, bool]]:
+    """What a glob can match at or under each folder of `tops`."""
+    for top in tops:
+        met = path.near(top)
+        if met is not None and _within(met, _normpath(top)):
+            yield f"the shell command `{name}` can match", met, True
 
 
 # --- the roots --------------------------------------------------------------------------
@@ -698,8 +743,7 @@ def _absolute(p: object) -> str | None:
 def _path(value: object, base: str | None, home: str | None) -> str | None:
     """`value` as an absolute path: `~`, `$HOME` and `${HOME}` taken from `home`, a
     relative one joined to `base`, cut at its first wildcard to the directory before it.
-    A word's substitution, which turns' shell reader gives as a NUL, cuts it there: the
-    text before it is the path's start. None when it can't be placed."""
+    A NUL, which no file's name holds, cuts it too. None when it can't be placed."""
     if not isinstance(value, str) or not value:
         return None
     value = value.partition("\0")[0]
@@ -720,79 +764,7 @@ def _path(value: object, base: str | None, home: str | None) -> str | None:
     return _normpath(value)
 
 
-def _pathlike(word: str) -> bool:
-    return (word.startswith(("/", "~", "$HOME", "${HOME}")) or _divided(word)
-            or word in (".", ".."))
-
-
-def _divided(text: str) -> bool:
-    return any(sep in text for sep in _SEPS)
-
-
-def _values(word: str) -> Iterator[str]:
-    """The word, and the value of a `--name=value` or `NAME=value` word; for each that
-    holds a substitution (a NUL), also the text after each one, up to the next, when that
-    starts like an absolute path (`$(x)/<path>`, `$(x)$HOME/<path>`,
-    `$(x)/<path>$(y)`, and on Windows `$(x)C:/<path>`)."""
-    found = [word]
-    name, eq, value = word.partition("=")
-    if eq and value and not _divided(name):
-        found.append(value)
-    for each in found:
-        yield each
-        for piece in each.split("\0")[1:]:
-            if piece.startswith(_TAIL_STARTS) or _isabs(piece):
-                yield piece
-
-
-# --- the shell --------------------------------------------------------------------------
-
-def commands(text: object, dialect: str = "sh", depth: int = DEPTH) -> list[list[str]]:
-    """The simple commands of a shell call's `text`, read in `dialect` by turns' shell
-    reader, each as its words with quotes taken off, then the word each of its
-    redirects names (so `wc -l < f` names `f`), then the words bash splits those into
-    where a `${...}` default is used (each word's `fields`).
-
-    The commands of each substitution in a command, a word's, a redirect's or an unquoted
-    heredoc's body's, follow it, read at the same `depth`: a substitution runs in the same
-    shell. So do the commands of each script the command hands a shell (turns'
-    `shell_scripts`), read in that shell's dialect at `depth - 1` while `depth` is above
-    0; the words such a script was made from are then left out of the command's own. At
-    `depth` 0 a script is not read, and its words stay. A substitution stands in its word
-    as a NUL. A list of words is written back into `sh` text with `shlex.join` and read
-    the same way. Text the reader can't read (nested too deep) gives no commands."""
-    if isinstance(text, (list, tuple)) and all(isinstance(w, str) for w in text):
-        if not text:
-            return []
-        text, dialect = shlex.join(text), "sh"
-    elif not isinstance(text, str):
-        return []
-    turns = _turns()
-    shell = turns.read_shell(text, dialect=dialect)
-    scripts = turns.shell_scripts(shell, dialect=dialect) if depth > 0 else ()
-    out: list[list[str]] = []
-    for index, command in enumerate(shell.commands):
-        own = [script for script in scripts if script.command_index == index]
-        taken = {i for script in own for i in script.word_indexes}
-        words = [w.text for i, w in enumerate(command.words) if i not in taken]
-        targets = [r.target for r in command.redirects if r.target is not None]
-        words += [target.text for target in targets]
-        words += [f for i, w in enumerate(command.words) if i not in taken
-                  for f in w.fields]
-        words += [f for target in targets for f in target.fields]
-        if words:
-            out.append(words)
-        subs = [sub for w in command.words for sub in w.subs]
-        for r in command.redirects:
-            subs += r.subs
-            if r.target is not None:
-                subs += r.target.subs
-        for sub in subs:
-            out.extend(commands(sub, dialect, depth))
-        for script in own:
-            out.extend(commands(script.text, script.dialect, depth - 1))
-    return out
-
+# --- the escape -------------------------------------------------------------------------
 
 def _past_assignments(words: list[str]) -> list[str]:
     """The words from the command word on, past leading `NAME=value` assignments."""
@@ -848,10 +820,12 @@ def _env(value) -> Mapping[str, str]:
     return os.environ
 
 
-def _turns():
+def _turns(interface: int | None = None):
+    """turns' API. Raises LookupError when turns can't be loaded, or doesn't offer
+    `interface`."""
     from moxi import modules
 
-    found = modules.load("turns")
+    found = modules.load("turns", interface=interface)
     if not found.ok or found.api is None:
         raise LookupError(f"turns is {found.state}: {found.reason}")
     return found.api
@@ -870,4 +844,4 @@ def _fail(kind: str, message: str) -> None:
 
 __all__ = ["NAME", "GUARD_ID", "SWITCH", "CALLS", "ESCAPES_KEY", "ESCAPES", "DENY", "judge",
            "decide", "named_under", "transcript_roots", "guard_cowork_roots", "escapes",
-           "commands", "escaped", "own_moxi", "reset"]
+           "escaped", "own_moxi", "reset"]

@@ -107,8 +107,8 @@ The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how 
 is read):
 
 * `named_under(call, roots, *, reach=False, escapes=())`: the roots of `roots` that
-  turns' tool call `call` reaches, read as the transcript-read guard reads a call's paths,
-  with every file a write call touches as turns' `touched_files` reads them: each root a
+  turns' tool call `call` reaches, read as the transcript-read guard reads a call's paths
+  as written (no glob, variable or `cd` of a shell command is followed), with every file a write call touches as turns' `touched_files` reads them: each root a
   path it names is at or under; with `reach`, also each root at or under a path it
   searches below or a shell command's working folder. A shell command running a `moxi`
   verb named in `escapes` passes. Raises ValueError for a Pi path Pi's reader can't place,
