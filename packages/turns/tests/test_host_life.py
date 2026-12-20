@@ -38,9 +38,10 @@ def _installed(life_type=_Life):
             signal.signal(number, handler)
 
 
-def _lose_in_finalizer(call, monkeypatch) -> list[BaseException]:
+def _lose_in_finalizer(call, monkeypatch) -> list[type[BaseException]]:
+    # The types alone: to keep a dropped exception is to keep it from being gone.
     ignored = []
-    monkeypatch.setattr(sys, "unraisablehook", lambda args: ignored.append(args.exc_value))
+    monkeypatch.setattr(sys, "unraisablehook", lambda args: ignored.append(args.exc_type))
     thing = _Finalized()
     ref = weakref.ref(thing, lambda _ref: call())
     del thing
@@ -64,7 +65,7 @@ def test_a_signal_lost_in_a_finalizer_is_repeated_in_a_hosts_wait_loop(
                 lambda: signal.raise_signal(signal.SIGTERM), monkeypatch
             )
             _wait_for_retry()
-    assert len(ignored) == 1 and isinstance(ignored[0], host_module._Stopped)
+    assert ignored == [host_module._Stopped]  # noqa: SLF001 -- process-host seam
     assert life.reason == "SIGTERM"
 
 
@@ -80,7 +81,7 @@ def test_a_thread_ask_lost_in_a_finalizer_is_repeated(ask, reason, monkeypatch):
         with pytest.raises(_Stopped):
             ignored = _lose_in_finalizer(lambda: ask(life), monkeypatch)
             _wait_for_retry()
-    assert len(ignored) == 1 and isinstance(ignored[0], _Stopped)
+    assert ignored == [_Stopped]
     assert life.reason == reason
 
 
@@ -101,6 +102,49 @@ def test_repeated_asks_do_not_interrupt_cleanup_and_keep_the_first_reason(ask):
             ask(life)
         time.sleep(0.1)
         assert life.reason == "first"
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda life: signal.raise_signal(signal.SIGTERM),
+        lambda life: life.ask("the run failed"),
+        lambda life: life.on_lifeline(),
+    ],
+)
+def test_a_launchs_own_cleanup_is_not_interrupted_while_the_stop_passes_through(ask):
+    broken = []
+
+    def launch(life):
+        try:
+            life.ask("first")
+            _wait_for_retry()
+        except BaseException:
+            # Longer than several retries, with more asks meanwhile.
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                try:
+                    ask(life)
+                    time.sleep(0.01)
+                except _Stopped:
+                    broken.append(time.monotonic())
+            raise
+
+    with _installed() as life:
+        with pytest.raises(_Stopped):
+            launch(life)
+        assert life.reason == "first"
+    assert broken == []
+
+
+def test_a_stop_that_is_caught_and_forgotten_is_raised_again():
+    with _installed() as life:
+        with contextlib.suppress(_Stopped):
+            life.ask("first")
+            _wait_for_retry()
+        with pytest.raises(_Stopped):
+            _wait_for_retry()
+    assert life.reason == "first"
 
 
 class _Endpoint:
@@ -132,7 +176,7 @@ class _Endpoint:
 def test_the_codex_host_repeats_a_signal_lost_during_launch_or_wait(
         phase, monkeypatch, tmp_path):
     ignored = []
-    monkeypatch.setattr(sys, "unraisablehook", lambda args: ignored.append(args.exc_value))
+    monkeypatch.setattr(sys, "unraisablehook", lambda args: ignored.append(args.exc_type))
     monkeypatch.setattr(moxi_proc, "lifeline_kind", lambda: None)
     monkeypatch.setattr(codex_host, "launch_args", lambda _argv: {
         "cwd": str(tmp_path), "window": False
@@ -156,7 +200,7 @@ def test_the_codex_host_repeats_a_signal_lost_during_launch_or_wait(
     with _installed(lambda: codex_host._Life()) as _life:  # noqa: SLF001 -- host seam
         status = codex_host.main([])
     assert status == (1 if phase == "launch" else 0)
-    assert len(ignored) == 1 and isinstance(ignored[0], _Stopped)
+    assert ignored == [_Stopped]
     if phase == "wait":
         assert endpoint.stops == ["the Codex host was stopped (SIGTERM)"]
 
@@ -166,7 +210,7 @@ def test_the_codex_host_repeats_a_signal_lost_during_launch_or_wait(
 def test_the_claude_host_repeats_a_signal_lost_during_launch_or_wait(
         phase, monkeypatch, tmp_path):
     ignored = []
-    monkeypatch.setattr(sys, "unraisablehook", lambda args: ignored.append(args.exc_value))
+    monkeypatch.setattr(sys, "unraisablehook", lambda args: ignored.append(args.exc_type))
     monkeypatch.setattr(moxi_proc, "lifeline_kind", lambda: None)
     plan = SimpleNamespace(session_id="session-1")
     monkeypatch.setattr(claude_host, "parse", lambda _argv: plan)
@@ -205,6 +249,6 @@ def test_the_claude_host_repeats_a_signal_lost_during_launch_or_wait(
     with _installed(lambda: claude_host._Life()) as _life:  # noqa: SLF001 -- host seam
         status = claude_host.main(["--cwd", str(tmp_path)])
     assert status == 0
-    assert len(ignored) == 1 and isinstance(ignored[0], _Stopped)
+    assert ignored == [_Stopped]
     assert endpoint.stops == ["the Claude host was stopped (SIGTERM)"]
     assert endpoint.harness.ended == [("the host is ending", True)]

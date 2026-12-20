@@ -1,27 +1,35 @@
-"""Stop delivery shared by the process hosts."""
+"""How a process host is asked to end, shared by every host that runs one."""
 
 from __future__ import annotations
 
 import _thread
+import queue
 import signal
 import threading
 import time
+import weakref
 
 _RETRY_S = 0.05
 
 
 class _Stopped(BaseException):
-    """An ask to end a host, delivered in its main thread."""
+    """An ask to end a host, raised in its main thread."""
 
 
 class _Life:
-    """Keep the first stop ask and deliver it until the host starts ending."""
+    """Keeps the first reason a host was asked to end, and raises `_Stopped` for it in
+    the main thread. Python drops an exception raised in a weak reference's callback or
+    a finalizer, so a raise that was dropped is made again. One still on its way up is
+    not: the launch it passes through may be cleaning up."""
 
     def __init__(self):
         self.reason: str | None = None
-        self.armed = True
-        self._asked = False
         self._ended = False
+        #: The last `_Stopped` raised. It is gone once nothing carries it any more.
+        self._raised: weakref.ref[_Stopped] | None = None
+        #: Wakes the retry thread. A signal handler may put to a SimpleQueue at any
+        #: moment; an Event's lock could already be held by the code it interrupts.
+        self._wake: queue.SimpleQueue[None] = queue.SimpleQueue()
         self._retry_thread: threading.Thread | None = None
 
     def install(self) -> None:
@@ -38,39 +46,42 @@ class _Life:
     def _on_signal(self, signum, _frame) -> None:
         if self.reason is None:
             self.reason = signal.Signals(signum).name
-        self._asked = True
-        if self._ended:
-            self.armed = False
-            return
-        if self.armed:
-            self.armed = False
-            raise _Stopped(self.reason)
+        self._wake.put(None)
+        if not self._ended and not self._on_its_way():
+            # No name may hold it here: this frame is in its traceback, and the two
+            # would keep each other after Python dropped it.
+            raise self._stop()
+
+    def _stop(self) -> _Stopped:
+        stop = _Stopped(self.reason)
+        self._raised = weakref.ref(stop)
+        return stop
+
+    def _on_its_way(self) -> bool:
+        return self._raised is not None and self._raised() is not None
 
     def _retry(self) -> None:
+        self._wake.get()
         while not self._ended:
             time.sleep(_RETRY_S)
-            if self._asked and not self._ended:
-                self.armed = True
+            if not self._ended and not self._on_its_way():
                 _thread.interrupt_main(signal.SIGTERM)
 
     def ask(self, reason: str) -> None:
-        """Ask the host to end from any thread."""
+        """Ask the host to end, from any thread."""
         if self.reason is None:
             self.reason = reason
-        if self._ended:
-            return
-        self._asked = True
-        _thread.interrupt_main(signal.SIGTERM)
+        self._wake.put(None)
+        if not self._ended:
+            _thread.interrupt_main(signal.SIGTERM)
 
     def on_lifeline(self) -> None:
-        """Ask the host to end when its lifeline closes."""
+        """Ask the host to end because its lifeline closed."""
         self.ask("its lifeline closed")
 
     def disarm(self) -> None:
-        """Acknowledge the ask before the host cleans up."""
-        self.armed = False
+        """The host has begun to end: no later ask raises."""
         self._ended = True
-        thread = self._retry_thread
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(_RETRY_S * 2)
-
+        self._wake.put(None)
+        if self._retry_thread is not None:
+            self._retry_thread.join(_RETRY_S * 2)
