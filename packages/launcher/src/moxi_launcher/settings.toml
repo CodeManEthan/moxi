@@ -423,7 +423,7 @@ group = "Queue"
 [queue.context_handoffs]
 type = "int"
 default = 3
-doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end. A fix job, read from the rounds fixed line in its brief, spends one only for a run with no known commit."
+doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end. A fix or build job, read from the rounds fixed line in its brief, spends one only for a run with no known commit. A fix job also runs at most 10 sessions in total, which this setting does not change; a build job has no such cap."
 read = "use"
 label = "End a job after verified context hand-offs"
 group = "Queue"
