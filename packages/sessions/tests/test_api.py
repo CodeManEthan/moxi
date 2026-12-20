@@ -23,7 +23,7 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
 
 
 def test_the_announcement_offers_interfaces_2_to_12():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -66,7 +66,8 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=10).ok
     assert modules.load("sessions", interface=11).ok
     assert modules.load("sessions", interface=12).ok
-    assert not modules.load("sessions", interface=13).ok
+    assert modules.load("sessions", interface=13).ok
+    assert not modules.load("sessions", interface=14).ok
 
 
 def test_interface_3_adds_retention():

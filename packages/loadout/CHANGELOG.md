@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.6 (2026-12-18)
+
 - Pi is a shipped loadout adapter. Its agent folder, including `PI_CODING_AGENT_DIR`
   and Pi's `file://` path form, takes the managed `AGENTS.md`, user skills and
   `mcp.json`; project skills default to `.pi/skills`. Pi has no loadout agent, hook or
